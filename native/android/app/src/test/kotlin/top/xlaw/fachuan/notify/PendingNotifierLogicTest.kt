@@ -92,4 +92,17 @@ class PendingNotifierLogicTest {
             assertTrue(NotifyPolicy.shouldNotify(notificationsEnabled = true, kind = kind))
         }
     }
+
+    @Test
+    fun canDeliverRequiresSystemPermissionSettingAndKind() {
+        // D-22 / S-06：旧实现把 POST_NOTIFICATIONS 权限误当设置开关（shouldNotify 第一参数），
+        // 现拆成四道明确闸控：系统通知总开关 + 运行时权限 + 用户设置开关 + 类别策略，缺一不可。
+        for (kind in NotifyKind.values()) {
+            assertTrue(NotifyPolicy.canDeliver(true, true, true, kind))
+            assertFalse(NotifyPolicy.canDeliver(false, true, true, kind))
+            assertFalse(NotifyPolicy.canDeliver(true, false, true, kind))
+            assertFalse(NotifyPolicy.canDeliver(true, true, false, kind))
+            assertFalse(NotifyPolicy.canDeliver(false, false, false, kind))
+        }
+    }
 }

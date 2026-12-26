@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
@@ -41,15 +42,20 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionSpec
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import java.time.Instant
+import java.time.OffsetDateTime
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -105,6 +111,149 @@ fun questionRemainingSeconds(timeoutSeconds: Double?, elapsedMillis: Long): Int?
 
 private const val APPROVAL_ARGS_COLLAPSED_LINES = 3
 private const val APPROVAL_ARGS_EXPANDED_MAX_LINES = 12
+private const val APPROVAL_ARG_VALUE_MAX_CHARS = 160
+
+/**
+ * 工具名 → 律师可读的中文动作摘要（纯函数，真机深测 N6 / 审计 D-32）。
+ *
+ * 先剥掉 MCP 前缀（`mcp__fachuan__rewrite_folder_file` → `rewrite_folder_file`），
+ * 命中精确表优先，再按前缀（`delete_`/`send_`/`submit_`…）兜底；都不命中时保留原始短名，
+ * 绝不让用户只看到一串 JSON 式工具名却不知道为什么被拦。
+ */
+fun approvalActionSummary(toolName: String): String {
+    val short = toolName.trim().substringAfterLast("__").lowercase()
+    if (short.isEmpty()) return "工具调用"
+    EXACT_TOOL_SUMMARIES[short]?.let { return it }
+    for ((prefix, label) in PREFIX_TOOL_SUMMARIES) {
+        if (short.startsWith(prefix)) return label
+    }
+    return "调用工具 $short"
+}
+
+private val EXACT_TOOL_SUMMARIES: Map<String, String> = mapOf(
+    "rewrite_folder_file" to "修改卷宗文件",
+    "write_case_folder_file" to "写入卷宗文件",
+    "create_folder_file" to "新建卷宗文件",
+    "apply_document_revisions" to "应用文书修订",
+    "add_document_comments" to "添加文书批注",
+    "review_folder_file" to "审查卷宗文件",
+    "draft_document" to "起草文书",
+    "delete_case" to "删除案件",
+    "confirm_archive" to "确认归档",
+    "execute_court_filing" to "向法院递交立案",
+    "trigger_oa_filing" to "提交 OA 立案",
+    "trigger_case_import" to "导入案件材料",
+    "trigger_client_import" to "导入客户资料",
+    "archive_pdf_split_to_case_folder" to "扫描件拆分归档",
+    "save_user_skill" to "保存个人技能（会影响后续每轮对话）",
+    "remember" to "写入长期记忆",
+    "restore_memory" to "恢复长期记忆",
+    "file_lawsuit" to "提交起诉材料",
+    "send_document" to "外发文书",
+    "submit_court_document" to "提交法院文书",
+    "batch_create_cases" to "批量新建案件",
+    "batch_create_clients" to "批量新建客户",
+)
+
+private val PREFIX_TOOL_SUMMARIES: List<Pair<String, String>> = listOf(
+    "delete_" to "删除数据",
+    "remove_" to "移除数据",
+    "destroy_" to "销毁数据",
+    "forget_" to "删除记忆",
+    "send_" to "对外发送内容",
+    "submit_" to "提交内容",
+    "upload_" to "上传文件",
+    "file_" to "提交/归档文件",
+    "confirm_" to "确认流程",
+    "approve_" to "批准流程",
+    "execute_" to "执行外部操作",
+    "trigger_" to "触发流程",
+    "batch_" to "批量操作",
+    "clear_all" to "清空全部数据",
+    "reset_and_" to "重置数据",
+    "clear_" to "清空数据",
+    "reset_" to "重置数据",
+    "rewrite_" to "改写文件",
+    "move_" to "移动文件",
+    "rename_" to "重命名",
+    "generate_" to "生成内容",
+    "draft_" to "起草内容",
+    "export_" to "导出数据",
+    "create_" to "新建数据",
+    "update_" to "更新数据",
+    "save_" to "保存设置",
+)
+
+/**
+ * 审批已等待时长文案（纯函数）：`createdAt` 是后端 ISO-8601（`+08:00` 偏移或 `Z`）。
+ * 解析失败/空则返回 null（卡片不显示等待行）；时钟回拨（负数）也返回 null。
+ */
+fun approvalWaitingText(createdAt: String?, nowMs: Long): String? {
+    val createdMs = parseIsoEpochMillis(createdAt) ?: return null
+    val elapsedMs = nowMs - createdMs
+    if (elapsedMs < 0L) return null
+    val minutes = elapsedMs / 60_000L
+    if (minutes < 1L) return "刚刚创建"
+    if (minutes < 60L) return "已等待 $minutes 分钟"
+    val hours = minutes / 60L
+    if (hours < 24L) return "已等待 $hours 小时"
+    return "已等待 ${hours / 24L} 天"
+}
+
+private fun parseIsoEpochMillis(raw: String?): Long? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    return runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
+}
+
+/**
+ * 把 `toolArgs` 格式化为律师可读的多行「键: 值」列表（纯函数）：
+ * 去掉 JSON 引号噪音；字符串值用引号包裹、过长截断（默认 160 字符）并追加 `…`；嵌套对象/数组紧凑显示。
+ */
+fun formatApprovalArgs(toolArgs: JsonObject, maxValueChars: Int = APPROVAL_ARG_VALUE_MAX_CHARS): List<String> {
+    if (toolArgs.isEmpty()) return emptyList()
+    return toolArgs.entries.map { (key, value) ->
+        val rendered = when (value) {
+            is JsonPrimitive -> {
+                if (value.isString) {
+                    val text = value.content
+                    if (maxValueChars > 0 && text.length > maxValueChars) {
+                        "\"${text.take(maxValueChars)}…\""
+                    } else {
+                        "\"$text\""
+                    }
+                } else {
+                    value.content
+                }
+            }
+
+            else -> value.toString()
+        }
+        "$key: $rendered"
+    }
+}
+
+/** 拒绝审批时的常用理由（纯函数，作为输入框快捷回显；用户仍可自定义理由）。 */
+val APPROVAL_REJECT_REASONS: List<String> = listOf(
+    "操作有风险，暂不执行",
+    "参数或对象不正确",
+    "现在不需要",
+)
+
+/** 审批同意/拒绝后的动作文案（纯函数，用于按钮与二次确认对话）。 */
+fun approvalDecisionVerb(approved: Boolean): String = if (approved) "同意" else "拒绝"
+
+/**
+ * 审批提交键（纯函数）：`(approvalId, approved)` → 稳定字符串，供本地防抖/提交去重逻辑单测引用。
+ */
+fun approvalDecisionKey(approvalId: String, approved: Boolean): String = "$approvalId:$approved"
+
+/** 提问提交按钮文案（纯函数，D-32：零答案时明确是「跳过」而不是“空提交”）。 */
+fun questionSubmitLabel(itemCount: Int): String = if (itemCount > 0) "提交（$itemCount 题）" else "跳过（未作答）"
+
+/** 审批/提问提交态合并（纯函数）：本地点击防抖 与 store 的 in-flight 集合任一为真即禁用按钮。 */
+fun isSubmissionLocked(localSubmitting: Boolean, storeSubmitting: Boolean): Boolean = localSubmitting || storeSubmitting
 
 /**
  * 工具审批卡片（对齐 REVIEW §8 Phase 1 审批卡片、lanes/backend-contract.md §2.2 与 §14-9，
@@ -112,14 +261,23 @@ private const val APPROVAL_ARGS_EXPANDED_MAX_LINES = 12
  * `needsSecondConfirmation` 时同意必须经 [AlertDialog] 二次确认；`waiterDead` 时禁用操作。
  *
  * - `toolArgs` 折叠展示（最多 3 行 + 「展开/收起」），避免大参数（整份文档/长 JSON）撑爆卡片；
- * - 提交中（点击同意/拒绝后）本地置忙、禁用按钮并显示「提交中…」，防止快速双击重复提交。
+ * - 提交中（点击同意/拒绝后本地置忙，且合并 store 的 `submittingApprovalIds`）禁用按钮并显示「提交中…」，防止快速双击重复提交；
+ * - 中文动作摘要（[approvalActionSummary]）+ 已等待时长（[approvalWaitingText]）+ 拒绝理由输入
+ *   （仅当调用方提供 `onDecideWithReason` 时可用，旧调用签名 `onDecide: (Boolean) -> Unit` 保持兼容）。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ApprovalCard(
+    approval: PendingApproval,
+    onDecide: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    submittingFromStore: Boolean = false,
+    onDecideWithReason: ((Boolean, String) -> Unit)? = null,
+) {
     var showSecondConfirmation by remember(approval.approvalId) { mutableStateOf(false) }
-    var submitting by remember(approval.approvalId) { mutableStateOf(false) }
+    var submittingLocal by remember(approval.approvalId) { mutableStateOf(false) }
     var argsExpanded by remember(approval.approvalId) { mutableStateOf(false) }
+    var showRejectReason by remember(approval.approvalId) { mutableStateOf(false) }
     val riskRaw = approval.riskLevel?.trim()?.lowercase().orEmpty()
     val riskLabel = when (riskRaw) {
         "critical" -> "极高风险"
@@ -135,23 +293,33 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
         "low" -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val submitting = isSubmissionLocked(submittingLocal, submittingFromStore)
     val blocked = approval.waiterDead || submitting
     val semantic = LocalFachuanColors.current
-    val toolArgsText = remember(approval.approvalId, approval.toolArgs) {
-        approval.toolArgs.entries.joinToString(",\n") { (key, value) -> "\"$key\": $value" }
+    val toolArgsLines = remember(approval.approvalId, approval.toolArgs) { formatApprovalArgs(approval.toolArgs) }
+    val toolArgsText = remember(toolArgsLines) { toolArgsLines.joinToString("\n") }
+    val hasArgs = toolArgsLines.isNotEmpty()
+    val actionSummary = remember(approval.toolName) { approvalActionSummary(approval.toolName) }
+    val waitingText = remember(approval.approvalId, approval.createdAt) {
+        approvalWaitingText(approval.createdAt, System.currentTimeMillis())
     }
-    val hasArgs = approval.toolArgs.isNotEmpty()
+    val reasonState = rememberTextFieldState()
 
     fun decide(approved: Boolean) {
         if (submitting) return
-        submitting = true
-        onDecide(approved)
+        submittingLocal = true
+        val reason = if (approved) "" else reasonState.text.toString().trim()
+        if (onDecideWithReason != null) {
+            onDecideWithReason(approved, reason)
+        } else {
+            onDecide(approved)
+        }
     }
     // 本地防抖提交态：若请求失败卡片未被移除，10s 后自动解锁以免永久禁用
-    LaunchedEffect(submitting) {
-        if (submitting) {
+    LaunchedEffect(submittingLocal) {
+        if (submittingLocal) {
             delay(10_000)
-            submitting = false
+            submittingLocal = false
         }
     }
 
@@ -171,7 +339,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = approval.toolName.ifBlank { "工具调用" },
+                    text = actionSummary,
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
@@ -181,6 +349,16 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                     color = riskColor,
                 )
             }
+            Text(
+                text = buildString {
+                    append(approval.toolName.ifBlank { "工具调用" })
+                    if (waitingText != null) append(" · ").append(waitingText)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (approval.message.isNotBlank()) {
                 Text(
                     text = approval.message,
@@ -231,16 +409,48 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (onDecideWithReason != null && showRejectReason && !blocked) {
+                Text(
+                    text = "拒绝理由（可选，会回传给模型）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    state = reasonState,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("拒绝理由") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    APPROVAL_REJECT_REASONS.forEach { preset ->
+                        TextButton(
+                            onClick = { reasonState.edit { replace(0, length, preset) } },
+                        ) {
+                            Text(preset, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 OutlinedButton(
-                    onClick = { decide(false) },
+                    onClick = {
+                        if (onDecideWithReason != null && !showRejectReason) {
+                            reasonState.edit { replace(0, length, "") }
+                            showRejectReason = true
+                        } else {
+                            decide(false)
+                        }
+                    },
                     enabled = !blocked,
                     modifier = Modifier.testTag(UiTestTags.APPROVAL_REJECT),
                 ) {
-                    Text("拒绝")
+                    Text(if (onDecideWithReason != null && !showRejectReason) "拒绝…" else approvalDecisionVerb(false))
                 }
                 Button(
                     onClick = {
@@ -253,7 +463,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                     enabled = !blocked,
                     modifier = Modifier.testTag(UiTestTags.APPROVAL_APPROVE),
                 ) {
-                    Text("同意")
+                    Text(approvalDecisionVerb(true))
                 }
             }
         }
@@ -263,7 +473,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
             onDismissRequest = { showSecondConfirmation = false },
             modifier = Modifier.semantics { testTagsAsResourceId = true },
             title = { Text("二次确认") },
-            text = { Text("即将执行 ${approval.toolName.ifBlank { "工具调用" }}，请确认是否同意。") },
+            text = { Text("即将执行「$actionSummary」（${approval.toolName.ifBlank { "工具调用" }}），请确认是否同意。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -297,6 +507,7 @@ fun QuestionCard(
     onAnswer: (List<QuestionAnswerItem>, Boolean) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier,
+    submittingFromStore: Boolean = false,
 ) {
     key(question.questionId) {
         QuestionCardContent(
@@ -304,6 +515,7 @@ fun QuestionCard(
             onAnswer = onAnswer,
             onSkip = onSkip,
             modifier = modifier,
+            submittingFromStore = submittingFromStore,
         )
     }
 }
@@ -314,9 +526,11 @@ private fun QuestionCardContent(
     onAnswer: (List<QuestionAnswerItem>, Boolean) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier,
+    submittingFromStore: Boolean,
 ) {
     var selections by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
-    var submitting by remember { mutableStateOf(false) }
+    var submittingLocal by remember { mutableStateOf(false) }
+    val submitting = isSubmissionLocked(submittingLocal, submittingFromStore)
     // 先在组合外（remember 块内）按 spec.id 预建 TextFieldState，避免在 associate 内联循环里调 remember 导致位置记忆错位
     val freeTextStates: Map<String, TextFieldState> = remember(question.questionId, question.questions) {
         question.questions.filter { it.allowFreeform }.associate { spec -> spec.id to TextFieldState() }
@@ -330,16 +544,22 @@ private fun QuestionCardContent(
 
     fun submit(answers: List<QuestionAnswerItem>, skipped: Boolean) {
         if (submitting) return
-        submitting = true
+        submittingLocal = true
         onAnswer(answers, skipped)
     }
     // 本地防抖提交态：失败未移除卡片时 10s 自动解锁
-    LaunchedEffect(submitting) {
-        if (submitting) {
+    LaunchedEffect(submittingLocal) {
+        if (submittingLocal) {
             delay(10_000)
-            submitting = false
+            submittingLocal = false
         }
     }
+    val draftItemCount = buildAnswerItems(
+        questions = question.questions,
+        selections = selections,
+        freeText = freeTextStates.mapValues { (_, state) -> state.text.toString() },
+        comments = commentStates.mapValues { (_, state) -> state.text.toString() },
+    ).size
 
     Card(
         modifier = modifier.fillMaxWidth().testTag(UiTestTags.questionCard(question.questionId)),
@@ -398,7 +618,7 @@ private fun QuestionCardContent(
                 OutlinedButton(
                     onClick = {
                         if (!submitting) {
-                            submitting = true
+                            submittingLocal = true
                             onSkip()
                         }
                     },
@@ -417,7 +637,7 @@ private fun QuestionCardContent(
                     enabled = !submitting,
                     modifier = Modifier.testTag(UiTestTags.QUESTION_SUBMIT),
                 ) {
-                    Text("提交")
+                    Text(questionSubmitLabel(draftItemCount))
                 }
             }
         }

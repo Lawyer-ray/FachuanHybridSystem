@@ -75,8 +75,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -85,11 +87,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
@@ -97,9 +101,15 @@ import org.koin.compose.koinInject
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.data.AppConfig
+import top.xlaw.fachuan.data.settings.DefaultsSync
+import top.xlaw.fachuan.data.settings.ModelSelectionSnapshot
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.StoredDefaults
 import top.xlaw.fachuan.debug.DebugShellHooks
 import top.xlaw.fachuan.debug.DebugShellSnapshot
 import top.xlaw.fachuan.debug.appDebugBridge
+import top.xlaw.fachuan.notify.PendingNotifier
+import top.xlaw.fachuan.notify.diffPendingIds
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.bot.AdaptiveBotShell
@@ -174,11 +184,16 @@ fun ShellScreen(
     // 根层只订阅控制字段（每帧 SSE delta 不会命中这些字段 → 根组件不重组）
     val needsAccessVerification by store.stateSlice { it.needsAccessVerification }
     val errorMessage by store.stateSlice { it.errorMessage }
-    val statusNotice by store.stateSlice { it.statusNotice }
+    val offline by store.stateSlice { it.offline }
+    val accountId by store.stateSlice { it.accountId }
+    val approvals by store.stateSlice { it.approvals }
+    val questions by store.stateSlice { it.questions }
+    val currentSessionId by store.stateSlice { it.currentSessionId }
     val pendingWebPath by store.stateSlice { it.pendingWebPath }
     val pendingTab by store.stateSlice { it.pendingTab }
     val pendingDownload by store.stateSlice { it.pendingDownload }
     val pendingExternalUrl by store.stateSlice { it.pendingExternalUrl }
+    val pendingNotifier: PendingNotifier = koinInject()
 
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val twoPane = isTwoPane(adaptiveInfo.windowSizeClass, adaptiveInfo.windowSizeClass)
@@ -307,6 +322,7 @@ fun ShellScreen(
         store.refreshPending()
     }
     DraftSyncEffect(store = store, shellViewModel = shellViewModel)
+    ModelDefaultsSyncEffect(store = store)
     // 输入即落草稿（与 Apple DraftBook.edit 的 250ms 合并写同口径）：
     // 之前只在点发送时才 flushToDraft，导致输入到一半退进程/重启后草稿全丢（「重进恢复草稿」失效）。
     LaunchedEffect(shellViewModel) {
@@ -331,12 +347,57 @@ fun ShellScreen(
             store.clearError()
         }
     }
-    // 一次性提示（含 compact 结果）：`consumeNotice()` 会把 statusNotice 置空并让本 effect key 变化；
-    // 因此在 composition 作用域另起协程展示 snackbar，避免 showSnackbar 随 key 变化被立即取消（旧实现只闪一帧）。
-    LaunchedEffect(statusNotice) {
-        val msg = store.consumeNotice()
-        if (msg != null) {
-            scope.launch { snackbarHostState.showSnackbar(msg) }
+    // 一次性提示（含 compact 结果 / 提问 note，F-11 根治）：订阅 store.notices SharedFlow（showNotice 双写
+    // notices 与 statusNotice），由收集协程顺序展示 snackbar，不再因 consumeNotice() 把 state 置空而取消自己；
+    // 进入壳先用 consumeNotice() 兜底一次收集开始前已发出的提示（SharedFlow 无 replay，不会重复）。
+    LaunchedEffect(Unit) {
+        store.consumeNotice()?.takeIf { it.isNotBlank() }?.let { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(store) {
+        store.notices.collect { message ->
+            if (message.isNotBlank()) snackbarHostState.showSnackbar(message)
+        }
+    }
+    // 本地通知闭环（X2 / H1 / H4）：新增待办 → PendingNotifier 发脱敏高优先级通知（内部按通知 id 幂等去重）；
+    // 待办从当前会话消失（已提交/跳过）→ 撤回对应通知；切会话只换基线不撤回（见 diffPendingIds）。
+    val notifiedApprovals = remember { mutableSetOf<String>() }
+    val notifiedQuestions = remember { mutableSetOf<String>() }
+    var notifiedAccount by remember { mutableStateOf<String?>(null) }
+    var notifiedSession by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountId, currentSessionId, approvals, questions) {
+        val account = accountId
+        if (account.isNullOrBlank()) {
+            notifiedApprovals.clear()
+            notifiedQuestions.clear()
+            notifiedAccount = null
+            notifiedSession = null
+            return@LaunchedEffect
+        }
+        val accountChanged = notifiedAccount != account
+        val sessionChanged = accountChanged || notifiedSession != currentSessionId
+        if (accountChanged) {
+            notifiedApprovals.clear()
+            notifiedQuestions.clear()
+        }
+        notifiedAccount = account
+        notifiedSession = currentSessionId
+        val approvalIds = approvals.map { it.approvalId }.toSet()
+        val questionIds = questions.map { it.questionId }.toSet()
+        diffPendingIds(notifiedApprovals, approvalIds, sessionChanged).removed.forEach {
+            pendingNotifier.cancelApproval(it)
+        }
+        diffPendingIds(notifiedQuestions, questionIds, sessionChanged).removed.forEach {
+            pendingNotifier.cancelQuestion(it)
+        }
+        notifiedApprovals.retainAll(approvalIds)
+        notifiedQuestions.retainAll(questionIds)
+        approvals.forEach { approval ->
+            pendingNotifier.notifyApproval(approval, account)
+            notifiedApprovals += approval.approvalId
+        }
+        questions.forEach { question ->
+            pendingNotifier.notifyQuestion(question, account)
+            notifiedQuestions += question.questionId
         }
     }
     LaunchedEffect(pendingWebPath) {
@@ -533,6 +594,17 @@ fun ShellScreen(
                     onWebReload = onWebReload,
                 )
                 HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+                // 离线提示条（F-07）：store.offline 置位时在 Bot 页顶部持续展示，可手动重试
+                if (selectedTab == ShellTab.Bot && offline) {
+                    OfflineBanner(
+                        onRetry = {
+                            store.refreshSessions()
+                            store.refreshPending()
+                            store.refreshStats()
+                        },
+                    )
+                }
 
                 // ── 主画布：Bot 与 Web 同 Box 保活，160ms 交叉淡入淡出 ──
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1166,6 +1238,98 @@ private fun RenameSessionDialog(initialTitle: String, onDismiss: () -> Unit, onC
             ) { Text("取消") }
         },
     )
+}
+
+/** Bot 页离线提示条（F-07）：store.offline 置位时持续可见，提供「重试」重新拉取会话/待办/水位。 */
+@Composable
+private fun OfflineBanner(onRetry: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "离线模式 · 显示缓存内容",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry) {
+                Text("重试", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+/**
+ * 默认模型 / 思考强度 / 后端与 SettingsStore 的双向同步（F-08 / X8）：
+ * - 设置 → store：账号绑定且后端列表返回后回填一次 `defaultAgentKind/defaultModel/defaultThinkingLevel`；
+ * - store → 设置：用户切换后写回设置（区分 loadBackends 的自动填充，规则见 [DefaultsSync]）。
+ */
+@Composable
+private fun ModelDefaultsSyncEffect(store: AppSessionStore) {
+    val settingsStore: SettingsStore = koinInject()
+    val accountId by store.stateSlice { it.accountId }
+    val backends by store.stateSlice { it.backends }
+    val snapshot by store.stateSlice {
+        ModelSelectionSnapshot(it.selectedBackend, it.selectedModel, it.selectedThinkingLevel)
+    }
+    val storedDefaults: StoredDefaults? by remember(settingsStore) {
+        settingsStore.flow
+            .map { StoredDefaults(it.defaultAgentKind, it.defaultModel, it.defaultThinkingLevel) }
+            .distinctUntilChanged()
+            .map<StoredDefaults, StoredDefaults?> { it }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    var appliedAccount by remember(store) { mutableStateOf<String?>(null) }
+    var lastSnapshot by remember(store) { mutableStateOf<ModelSelectionSnapshot?>(null) }
+
+    LaunchedEffect(accountId, backends, storedDefaults) {
+        val account = accountId ?: return@LaunchedEffect
+        val stored = storedDefaults ?: return@LaunchedEffect
+        if (backends.isEmpty() || appliedAccount == account) return@LaunchedEffect
+        appliedAccount = account
+        val current = store.state.value.let {
+            ModelSelectionSnapshot(it.selectedBackend, it.selectedModel, it.selectedThinkingLevel)
+        }
+        val apply = DefaultsSync.computeApply(stored, current, backends.map { it.kind })
+        apply.backend?.let { store.selectBackend(it) }
+        apply.model?.let { store.selectModel(it) }
+        apply.thinkingLevel?.let { store.selectThinkingLevel(it) }
+        // 回填属于程序写入而非用户选择：把基线刷新成写入后的快照，避免立刻被写回逻辑判为用户变更。
+        lastSnapshot = store.state.value.let {
+            ModelSelectionSnapshot(it.selectedBackend, it.selectedModel, it.selectedThinkingLevel)
+        }
+    }
+
+    LaunchedEffect(accountId, snapshot, storedDefaults) {
+        val account = accountId
+        val stored = storedDefaults
+        if (account == null || stored == null || appliedAccount != account) {
+            lastSnapshot = null
+            return@LaunchedEffect
+        }
+        val previous = lastSnapshot
+        lastSnapshot = snapshot
+        if (previous == null) return@LaunchedEffect
+        val writeBack = DefaultsSync.computeWriteBack(previous, snapshot, stored) ?: return@LaunchedEffect
+        settingsStore.update {
+            it.copy(
+                defaultAgentKind = writeBack.agentKind,
+                defaultModel = writeBack.model,
+                defaultThinkingLevel = writeBack.thinkingLevel,
+            )
+        }
+    }
 }
 
 enum class ShellTab { Bot, Web }

@@ -1,6 +1,8 @@
 package top.xlaw.fachuan.ui
 
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +51,7 @@ import top.xlaw.fachuan.ui.auth.LoginScreen
 import top.xlaw.fachuan.ui.shell.ShellScreen
 import top.xlaw.fachuan.ui.theme.FachuanTheme
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 根导航：恢复会话 → Login / Shell（Nav3 + SaveableStateHolder + ViewModelStore 两个 decorator）。
@@ -130,6 +133,33 @@ fun FachuanRoot(
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        // 网络恢复自动刷新（F-07 / N5）：断开后恢复网络时自动拉会话/待办/水位，离线条随之消掉。
+        // 首次 onAvailable（注册时已有网）交给 Shell 的初始 LaunchedEffect，不重复刷；
+        // 注册时无网（飞行模式/断网冷启）则首次 onAvailable 就是恢复时刻，若 store.offline 为真照常刷。
+        DisposableEffect(context, user, store) {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            var registered = false
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private val sawInitial = AtomicBoolean(false)
+
+                override fun onAvailable(network: Network) {
+                    val first = sawInitial.compareAndSet(false, true)
+                    val state = store.state.value
+                    if (state.user == null) return
+                    if (first && !state.offline) return
+                    store.refreshSessions()
+                    store.refreshPending()
+                    if (state.currentSessionId != null) store.refreshStats()
+                }
+            }
+            if (user != null && cm != null) {
+                registered = runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
+            }
+            onDispose {
+                if (registered) runCatching { cm?.unregisterNetworkCallback(callback) }
+            }
         }
 
         LaunchedEffect(user, sessionsLoaded, incoming.value) {

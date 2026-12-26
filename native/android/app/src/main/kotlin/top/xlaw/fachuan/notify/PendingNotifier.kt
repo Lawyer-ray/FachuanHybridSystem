@@ -22,43 +22,63 @@ import top.xlaw.fachuan.core.model.PendingQuestion
  * - 正文只用 [NotifyPolicy.maskedBody] 的固定通用文案，绝不带会话标题/案名/当事人/工具参数/错误详情；
  * - 通知 id 用 [NotifyPolicy.notificationKey] 稳定哈希，同一项重复投递覆盖而不是叠加；
  * - [PendingIntent] 只携带账号与会话 id 用于点击导航，不携带动作参数，不直接审批或执行；
- * - 系统通知关闭或未授权 `POST_NOTIFICATIONS` 时静默跳过。
+ * - 投递闸控依次检查：系统通知总开关 → `POST_NOTIFICATIONS` 运行时权限 → 用户设置开关
+ *   （[notificationsEnabled]）→ [NotifyPolicy.shouldNotify]；旧实现把权限误当设置开关（审计 D-22 / S-06）；
+ * - 本进程投递过的待办记在 [PendingNotificationTracker]：同一条目不重复提醒，审批/提问处理完后
+ *   用 [cancelApproval] / [cancelQuestion] 撤回对应通知，切会话不误撤。
  */
-class PendingNotifier(private val context: Context, private val notificationManager: NotificationManager) {
+class PendingNotifier(
+    private val context: Context,
+    private val notificationManager: NotificationManager,
+    private val notificationsEnabled: () -> Boolean = { true },
+) {
+    private val tracker = PendingNotificationTracker()
+
     init {
         NotificationChannels.ensureChannels(context)
     }
 
     fun notifyApproval(approval: PendingApproval, accountId: String) {
         val sessionId = approval.sessionId.orEmpty()
-        if (approval.approvalId.isBlank() || sessionId.isBlank() || accountId.isBlank()) return
-        post(
+        val itemId = approval.approvalId
+        if (itemId.isBlank() || sessionId.isBlank() || accountId.isBlank()) return
+        if (tracker.contains(NotifyKind.Approval, itemId)) return
+        val posted = post(
             kind = NotifyKind.Approval,
-            channelId = NotificationChannels.CHANNEL_PENDING,
+            channelId = NotificationChannels.channelFor(NotifyKind.Approval),
             action = ACTION_APPROVAL,
             accountId = accountId,
             sessionId = sessionId,
-            itemId = approval.approvalId,
+            itemId = itemId,
         )
+        if (posted) {
+            tracker.mark(PendingNotificationRef(NotifyKind.Approval, accountId, sessionId, itemId))
+        }
     }
 
     fun notifyQuestion(question: PendingQuestion, accountId: String) {
-        if (question.questionId.isBlank() || question.sessionId.isBlank() || accountId.isBlank()) return
-        post(
+        val itemId = question.questionId
+        if (itemId.isBlank() || question.sessionId.isBlank() || accountId.isBlank()) return
+        if (tracker.contains(NotifyKind.Question, itemId)) return
+        val posted = post(
             kind = NotifyKind.Question,
-            channelId = NotificationChannels.CHANNEL_PENDING,
+            channelId = NotificationChannels.channelFor(NotifyKind.Question),
             action = ACTION_QUESTION,
             accountId = accountId,
             sessionId = question.sessionId,
-            itemId = question.questionId,
+            itemId = itemId,
         )
+        if (posted) {
+            tracker.mark(PendingNotificationRef(NotifyKind.Question, accountId, question.sessionId, itemId))
+        }
     }
 
     fun notifyTaskDone(sessionId: String, finished: Boolean, accountId: String) {
         if (sessionId.isBlank() || accountId.isBlank()) return
+        val kind = if (finished) NotifyKind.TaskDone else NotifyKind.TaskFailed
         post(
-            kind = if (finished) NotifyKind.TaskDone else NotifyKind.TaskFailed,
-            channelId = NotificationChannels.CHANNEL_TASKS,
+            kind = kind,
+            channelId = NotificationChannels.channelFor(kind),
             action = ACTION_TASK_DONE,
             accountId = accountId,
             sessionId = sessionId,
@@ -72,8 +92,10 @@ class PendingNotifier(private val context: Context, private val notificationMana
      */
     fun notifyCourtSmsUploaded(count: Int) {
         if (count <= 0) return
+        // 直接以 areNotificationsEnabled() 作为首个早退条件：既跳过系统关闭，也满足 Lint NotificationPermission 静态检查。
         if (!notificationManager.areNotificationsEnabled()) return
         if (!hasPostNotificationPermission(context)) return
+        if (!NotifyPolicy.shouldNotify(notificationsEnabled(), NotifyKind.TaskDone)) return
         val body = "已自动上报 $count 条法院短信，点击查看处理进度"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("fachuan://web/inbox"), context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -98,19 +120,36 @@ class PendingNotifier(private val context: Context, private val notificationMana
         notificationManager.notify(COURT_SMS_NOTIFY_TAG, COURT_SMS_NOTIFY_ID, notification)
     }
 
+    /**
+     * 审批已处理（成功提交/卡片消失）后撤回对应通知。
+     * 只撤回本进程确实投递过的条目，返回是否真的撤回了通知。
+     */
+    fun cancelApproval(approvalId: String): Boolean = cancelTracked(NotifyKind.Approval, approvalId)
+
+    /** 提问已处理（提交/跳过）后撤回对应通知；只撤回本进程确实投递过的条目。 */
+    fun cancelQuestion(questionId: String): Boolean = cancelTracked(NotifyKind.Question, questionId)
+
     /** 退登/换号时撤回本应用投递的全部通知。 */
     fun cancelAll() {
+        tracker.clear()
         notificationManager.cancelAll()
     }
 
     /** 按会话撤回通知（退出/删除会话、退登时使用）；通知 tag 即 sessionId，跨进程仍可定位。 */
     fun cancelForSession(sessionId: String) {
         if (sessionId.isBlank()) return
+        tracker.clearSession(sessionId)
         for (active in notificationManager.activeNotifications) {
             if (active.tag == sessionId) {
                 notificationManager.cancel(sessionId, active.id)
             }
         }
+    }
+
+    private fun cancelTracked(kind: NotifyKind, itemId: String): Boolean {
+        val ref = tracker.remove(kind, itemId) ?: return false
+        notificationManager.cancel(ref.sessionId, ref.notificationKey)
+        return true
     }
 
     private fun post(
@@ -120,19 +159,21 @@ class PendingNotifier(private val context: Context, private val notificationMana
         accountId: String,
         sessionId: String,
         itemId: String,
-    ) {
+    ): Boolean {
         // 直接以 areNotificationsEnabled() 作为首个早退条件：既跳过系统关闭，也满足 Lint NotificationPermission 静态检查。
-        if (!notificationManager.areNotificationsEnabled()) return
-        if (!NotifyPolicy.shouldNotify(hasPostNotificationPermission(context), kind)) return
+        if (!notificationManager.areNotificationsEnabled()) return false
+        if (!hasPostNotificationPermission(context)) return false
+        if (!NotifyPolicy.shouldNotify(notificationsEnabled(), kind)) return false
         val key = NotifyPolicy.notificationKey(accountId, sessionId, itemId)
         val body = NotifyPolicy.maskedBody(kind)
+        val highPriority = NotificationChannels.isHighPriority(kind)
         val notification =
             NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle(NOTIFICATION_TITLE)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(true)
@@ -140,6 +181,7 @@ class PendingNotifier(private val context: Context, private val notificationMana
                 .setContentIntent(navigationIntent(action, accountId, sessionId, key))
                 .build()
         notificationManager.notify(sessionId, key, notification)
+        return true
     }
 
     private fun navigationIntent(

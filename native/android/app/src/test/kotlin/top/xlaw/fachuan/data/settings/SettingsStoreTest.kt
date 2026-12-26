@@ -1,0 +1,127 @@
+package top.xlaw.fachuan.data.settings
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/** [SettingsStore] / [SettingsMirror] 单测（F-08 / X8 / D-22：通知开关与默认模型/思考强度持久化）。 */
+class SettingsStoreTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private lateinit var scope: CoroutineScope
+    private lateinit var settingsFile: File
+    private lateinit var store: SettingsStore
+
+    @Before
+    fun setUp() {
+        SettingsMirror.resetForTest()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        settingsFile = File(temp.root, "settings.preferences_pb")
+        store = SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { settingsFile })
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        SettingsMirror.resetForTest()
+    }
+
+    @Test
+    fun flowStartsWithAppSettingsDefaults() = runBlocking {
+        val settings = store.flow.first()
+        assertEquals(AppSettings(), settings)
+        assertFalse(settings.notificationsEnabled)
+        assertEquals("pi", settings.defaultAgentKind)
+        assertNull(settings.defaultModel)
+        assertEquals("", settings.defaultThinkingLevel)
+    }
+
+    @Test
+    fun updatePersistsNewFieldsAndRefreshesMirror() = runBlocking {
+        store.update {
+            it.copy(
+                notificationsEnabled = true,
+                defaultAgentKind = "pydantic-ai",
+                defaultModel = "kimi-2.6",
+                defaultThinkingLevel = "high",
+            )
+        }
+        val settings = store.flow.first()
+        assertTrue(settings.notificationsEnabled)
+        assertEquals("pydantic-ai", settings.defaultAgentKind)
+        assertEquals("kimi-2.6", settings.defaultModel)
+        assertEquals("high", settings.defaultThinkingLevel)
+        assertEquals(settings, store.latest)
+        assertEquals(settings, SettingsMirror.latest)
+        assertTrue(SettingsMirror.notificationsEnabledSnapshot())
+    }
+
+    @Test
+    fun clearingDefaultModelRemovesKeyInsteadOfWritingEmptyString() = runBlocking {
+        store.update { it.copy(defaultModel = "kimi-2.6") }
+        assertEquals("kimi-2.6", store.flow.first().defaultModel)
+        store.update { it.copy(defaultModel = null) }
+        assertNull(store.flow.first().defaultModel)
+        assertNull(store.latest.defaultModel)
+    }
+
+    @Test
+    fun notificationsSnapshotColdReadsPersistedSwitchWhenMirrorIsCold() = runBlocking {
+        store.update { it.copy(notificationsEnabled = true, defaultModel = "m1") }
+        // 模拟推送/后台任务冷启动：进程内镜像尚未被任何 UI 收集器刷新过。
+        SettingsMirror.resetForTest()
+        assertFalse(SettingsMirror.latest.notificationsEnabled)
+        SettingsMirror.attach(store)
+        assertTrue(SettingsMirror.notificationsEnabledSnapshot())
+        // 首读完成后镜像已被回填
+        assertTrue(SettingsMirror.latest.notificationsEnabled)
+        assertEquals("m1", SettingsMirror.latest.defaultModel)
+    }
+
+    @Test
+    fun notificationsSnapshotStaysFalseWhenSwitchWasNeverOpened() = runBlocking {
+        SettingsMirror.resetForTest()
+        SettingsMirror.attach(store)
+        assertFalse(SettingsMirror.notificationsEnabledSnapshot())
+    }
+
+    @Test
+    fun updateWritesThroughToDisk() = runBlocking {
+        store.update {
+            it.copy(
+                notificationsEnabled = true,
+                defaultAgentKind = "pi",
+                defaultModel = "m-persisted",
+                defaultThinkingLevel = "high",
+            )
+        }
+        // 用拷贝文件另开一个 DataStore 验证确实落盘（同路径不能并存两个 DataStore 实例）。
+        val copy = File(temp.root, "reopened.preferences_pb")
+        settingsFile.copyTo(copy, overwrite = true)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val reopened = SettingsStore(PreferenceDataStoreFactory.create(scope = secondScope) { copy })
+            val settings = reopened.flow.first()
+            assertTrue(settings.notificationsEnabled)
+            assertEquals("m-persisted", settings.defaultModel)
+            assertEquals("high", settings.defaultThinkingLevel)
+        } finally {
+            secondScope.cancel()
+        }
+    }
+}
