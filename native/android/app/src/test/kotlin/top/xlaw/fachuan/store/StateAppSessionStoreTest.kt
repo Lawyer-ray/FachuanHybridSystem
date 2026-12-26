@@ -44,8 +44,14 @@ import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.security.AesGcmCryptoProvider
 import top.xlaw.fachuan.core.state.InMemoryDraftStorage
 import top.xlaw.fachuan.core.state.RunRegistry
+import top.xlaw.fachuan.data.cache.CachedMessageEntity
+import top.xlaw.fachuan.data.cache.CachedSessionEntity
+import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
+import top.xlaw.fachuan.data.cache.SessionCacheDao
+import top.xlaw.fachuan.data.cache.SessionCacheRepository
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -201,6 +207,62 @@ private class FakeApi : SessionApi {
     }
 }
 
+/** 内存版 [SessionCacheDao]：语义与 Room 实现一致（按 account_id 过滤/清理/主键 (account, session[, message])）。 */
+private class InMemorySessionCacheDao : SessionCacheDao {
+    val sessions = LinkedHashMap<Pair<String, String>, CachedSessionEntity>()
+    val messages = LinkedHashMap<Triple<String, String, Int>, CachedMessageEntity>()
+
+    override suspend fun upsertSessions(rows: List<CachedSessionEntity>) {
+        rows.forEach { sessions[it.accountId to it.sessionId] = it }
+    }
+
+    override suspend fun latestSessions(accountId: String, limit: Int): List<CachedSessionEntity> =
+        sessions.values.filter { it.accountId == accountId }.sortedByDescending { it.updatedAt }.take(limit)
+
+    override suspend fun sessionsByIds(accountId: String, sessionIds: List<String>): List<CachedSessionEntity> =
+        sessionIds.mapNotNull { sessions[accountId to it] }
+
+    override suspend fun upsertMessages(rows: List<CachedMessageEntity>) {
+        rows.forEach { messages[Triple(it.accountId, it.sessionId, it.messageId)] = it }
+    }
+
+    override suspend fun latestMessages(accountId: String, sessionId: String, limit: Int): List<CachedMessageEntity> =
+        messages.values
+            .filter { it.accountId == accountId && it.sessionId == sessionId }
+            .sortedByDescending { it.messageId }
+            .take(limit)
+
+    override suspend fun messagesByIds(
+        accountId: String,
+        sessionId: String,
+        messageIds: List<Int>,
+    ): List<CachedMessageEntity> = messageIds.mapNotNull { messages[Triple(accountId, sessionId, it)] }
+
+    override suspend fun clearSessions(accountId: String) {
+        sessions.keys.filter { it.first == accountId }.forEach { sessions.remove(it) }
+    }
+
+    override suspend fun clearMessages(accountId: String) {
+        messages.keys.filter { it.first == accountId }.forEach { messages.remove(it) }
+    }
+
+    override suspend fun deleteSession(accountId: String, sessionId: String) {
+        sessions.remove(accountId to sessionId)
+    }
+
+    override suspend fun deleteMessagesForSession(accountId: String, sessionId: String) {
+        messages.keys.filter { it.first == accountId && it.second == sessionId }.forEach { messages.remove(it) }
+    }
+
+    override suspend fun clearAllSessions() {
+        sessions.clear()
+    }
+
+    override suspend fun clearAllMessages() {
+        messages.clear()
+    }
+}
+
 private class RecordingDraftBookStorage : top.xlaw.fachuan.core.state.DraftStorage {
     private val delegate = InMemoryDraftStorage()
     val wiped = CopyOnWriteArrayList<String>()
@@ -279,11 +341,14 @@ class StateAppSessionStoreTest {
         store = newStore()
     }
 
-    private fun newStore(onCleanup: (() -> Unit)? = null): AppSessionStore = AppSessionStore(
+    private fun newStore(
+        onCleanup: (() -> Unit)? = null,
+        sessionCache: SessionCacheRepository? = null,
+    ): AppSessionStore = AppSessionStore(
         auth = auth,
         api = api,
         draftStorage = draftStorage,
-        sessionCache = null,
+        sessionCache = sessionCache,
         pendingIndex = top.xlaw.fachuan.core.state.PendingIndex(),
         runRegistry = RunRegistry(maxConcurrent = 1),
         onAccountBound = { accountId -> cleanupCalls.add(accountId to System.nanoTime()) },
@@ -291,6 +356,32 @@ class StateAppSessionStoreTest {
         mainDispatcher = mainDispatcher,
         ioDispatcher = ioDispatcher,
     )
+
+    private fun newCache(): Pair<InMemorySessionCacheDao, SessionCacheRepository> {
+        val dao = InMemorySessionCacheDao()
+        val crypto = AesGcmCryptoProvider(ByteArray(32) { (it + 7).toByte() })
+        return dao to SessionCacheRepository(dao, crypto)
+    }
+
+    /** 轮询等待某账号的会话缓存为空（bindAccount 清理跑在 IO 线程）。 */
+    private fun awaitAccountCacheEmpty(
+        repo: SessionCacheRepository,
+        accountId: String,
+        message: String = "cache cleared for $accountId",
+    ) {
+        val deadline = System.currentTimeMillis() + 4000
+        var sessions: List<AgentSession> = emptyList()
+        var history: List<AgentHistoryMessage> = emptyList()
+        while (System.currentTimeMillis() < deadline) {
+            pump()
+            sessions = kotlinx.coroutines.runBlocking { repo.loadSessions(accountId) }
+            history = kotlinx.coroutines.runBlocking { repo.loadHistory(accountId, "s1") }
+            if (sessions.isEmpty() && history.isEmpty()) return
+            Thread.sleep(3)
+        }
+        pump()
+        assertTrue("等待超时: $message (sessions=${sessions.map { it.sessionId }}, history=${history.size})", false)
+    }
 
     @After
     fun tearDown() {
@@ -1502,5 +1593,254 @@ class StateAppSessionStoreTest {
         assertTrue("error 帧后的 done 不能确认", assistant.failed)
         assertEquals("上游超时", store.state.value.errorMessage)
         assertEquals(1, store.state.value.recoverableSends.size)
+    }
+
+    // ── C-01 账号级缓存接线（PR #801 SessionCacheRepository 新 API） ─────────
+
+    @Test
+    fun cacheReadsAreScopedByAccountAfterUnauthorizedThenLoginOtherAccount() {
+        val (dao, cache) = newCache()
+        store = newStore(sessionCache = cache)
+        assertNull(loginBlocking("alice"))
+        val aliceAccount = store.state.value.accountId!!
+        seedSessions(session("s1"))
+        api.history["s1"] = listOf(AgentHistoryMessage(messageId = 1, role = "user", content = "alice 的问题"))
+        store.selectSession("s1")
+        pump()
+        awaitUntil(message = "alice 历史落缓存") {
+            !store.state.value.loadingHistory && store.state.value.messages.isNotEmpty()
+        }
+        // 缓存按 alice 的账号命名空间写入（不是 __legacy__）
+        assertEquals(
+            listOf("s1"),
+            kotlinx.coroutines.runBlocking {
+                cache.loadSessions(aliceAccount)
+            }.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("alice 的问题"),
+            kotlinx.coroutines.runBlocking { cache.loadHistory(aliceAccount, "s1") }.map { it.content },
+        )
+        assertTrue(dao.sessions.keys.none { it.first == LEGACY_CACHE_ACCOUNT_ID })
+        assertTrue(dao.messages.keys.none { it.first == LEGACY_CACHE_ACCOUNT_ID })
+
+        // 401：统一登出走 beginLogout 的 clearAll()（#802 口径），两张缓存表全部清空
+        api.listSessionsImpl = { throw ApiError.Unauthorized }
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "401 统一登出") { store.state.value.loggedOutByAuth }
+
+        // 登录 bob：api 离线兜底（抛传输错误）时只能读缓存，绝不能读到 alice 的数据
+        api.listSessionsImpl = null
+        api.sessions = emptyList()
+        api.historyImpl = { _, _, _ -> throw ApiError.Transport(IOException("offline")) }
+        assertNull(loginBlocking("bob"))
+        val bobAccount = store.state.value.accountId!!
+        assertTrue("alice 的缓存命名空间与 bob 不同", bobAccount != aliceAccount)
+        // 模拟 alice 的缓存行仍留在其账号命名空间（例如清理前被其他进程/时序写回）：bob 也读不到
+        kotlinx.coroutines.runBlocking {
+            cache.saveSessions(aliceAccount, listOf(session("alice-s1")))
+            cache.saveHistory(
+                aliceAccount,
+                "s1",
+                listOf(AgentHistoryMessage(messageId = 9, role = "assistant", content = "alice 的旧消息")),
+            )
+        }
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "bob 刷新完成") { store.state.value.sessionsLoaded && !store.state.value.loading }
+        pump()
+        assertTrue("bob 不得读到 alice 的会话缓存: ${store.state.value.sessions}", store.state.value.sessions.isEmpty())
+        // 点会话（离线无服务端历史）：只可能读 bob 命名空间缓存 → 空，不得读到 alice 的旧消息
+        store.selectSession("s1")
+        pump()
+        awaitUntil(message = "bob 历史加载结束") { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(
+            "bob 不得读到 alice 的历史缓存: ${store.state.value.messages.map {
+                it.content
+            }}",
+            store.state.value.messages.isEmpty(),
+        )
+        // alice 的缓存行仍在其账号命名空间下（未被 bob 误删，bob 只是看不到）
+        assertEquals(
+            listOf("alice-s1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(aliceAccount) }.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("alice 的旧消息"),
+            kotlinx.coroutines.runBlocking { cache.loadHistory(aliceAccount, "s1") }.map { it.content },
+        )
+    }
+
+    @Test
+    fun bindAccountSwitchClearsOldAccountCacheNamespace() {
+        val (_, cache) = newCache()
+        store = newStore(sessionCache = cache)
+        assertNull(loginBlocking("alice"))
+        val aliceAccount = store.state.value.accountId!!
+        seedSessions(session("s1"))
+        api.history["s1"] = listOf(AgentHistoryMessage(messageId = 1, role = "user", content = "alice 历史"))
+        store.selectSession("s1")
+        pump()
+        awaitUntil(message = "alice 历史落缓存") {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.isNotEmpty()
+        }
+
+        // 换号（bob）：bindAccount 清掉旧账号（alice）缓存命名空间
+        assertNull(loginBlocking("bob"))
+        val bobAccount = store.state.value.accountId!!
+        awaitAccountCacheEmpty(cache, aliceAccount)
+        assertTrue(daoIsEmpty(cache, bobAccount))
+
+        // bob 的会话/历史按 bob 命名空间写入，互不干扰
+        seedSessions(session("b1"))
+        api.history["b1"] = listOf(AgentHistoryMessage(messageId = 2, role = "user", content = "bob 历史"))
+        store.selectSession("b1")
+        pump()
+        awaitUntil(message = "bob 历史落缓存") {
+            !store.state.value.loadingHistory && store.state.value.messages.isNotEmpty()
+        }
+        assertEquals(
+            listOf("b1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(bobAccount) }.map { it.sessionId },
+        )
+        assertTrue(kotlinx.coroutines.runBlocking { cache.loadSessions(aliceAccount) }.isEmpty())
+    }
+
+    private fun daoIsEmpty(cache: SessionCacheRepository, accountId: String): Boolean = kotlinx.coroutines.runBlocking {
+        cache.loadSessions(accountId).isEmpty() && cache.loadHistory(accountId, "s1").isEmpty()
+    }
+
+    @Test
+    fun webTokenUpdateDifferentAccountClearsOldCacheAndBindsNewNamespace() {
+        val (_, cache) = newCache()
+        store = newStore(sessionCache = cache)
+        assertNull(loginBlocking("alice"))
+        val aliceAccount = store.state.value.accountId!!
+        seedSessions(session("s1"))
+        api.history["s1"] = listOf(AgentHistoryMessage(messageId = 1, role = "user", content = "alice 历史"))
+        store.selectSession("s1")
+        pump()
+        awaitUntil(message = "alice 历史落缓存") {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.isNotEmpty()
+        }
+
+        // Web 拿到 bob 的 token：restoreSession 校验为 bob → bindAccount 清理 alice 缓存命名空间
+        store.onWebTokenUpdate("a.bob.c", "refresh-bob")
+        pump()
+        awaitUntil(message = "Web 换号绑定") { store.state.value.user?.username == "bob" }
+        val bobAccount = store.state.value.accountId!!
+        assertTrue(bobAccount != aliceAccount)
+        awaitAccountCacheEmpty(cache, aliceAccount)
+        // 新账号命名空间干净；随后 bob 写入只落 bob
+        seedSessions(session("b1"))
+        api.history["b1"] = listOf(AgentHistoryMessage(messageId = 2, role = "user", content = "bob 历史"))
+        store.selectSession("b1")
+        pump()
+        awaitUntil(message = "bob 历史落缓存") {
+            !store.state.value.loadingHistory && store.state.value.messages.isNotEmpty()
+        }
+        assertEquals(
+            listOf("b1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(bobAccount) }.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("bob 历史"),
+            kotlinx.coroutines.runBlocking { cache.loadHistory(bobAccount, "b1") }.map { it.content },
+        )
+        assertTrue(kotlinx.coroutines.runBlocking { cache.loadSessions(aliceAccount) }.isEmpty())
+        assertTrue(kotlinx.coroutines.runBlocking { cache.loadHistory(aliceAccount, "s1") }.isEmpty())
+    }
+
+    @Test
+    fun sameAccountWebTokenUpdateAndReloginDoNotClearCache() {
+        val (_, cache) = newCache()
+        store = newStore(sessionCache = cache)
+        assertNull(loginBlocking("alice"))
+        val aliceAccount = store.state.value.accountId!!
+        seedSessions(session("s1"))
+        api.history["s1"] = listOf(AgentHistoryMessage(messageId = 1, role = "user", content = "alice 历史"))
+        store.selectSession("s1")
+        pump()
+        awaitUntil(message = "alice 历史落缓存") {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.isNotEmpty()
+        }
+
+        // 同账号 Web tokenUpdate（/organization/me 仍返回 alice）：不触发换号清理
+        val tokenVersionBefore = store.state.value.tokenVersion
+        store.onWebTokenUpdate("a.alice.c", "refresh-alice-2")
+        pump()
+        awaitUntil(message = "同账号 token 更新") {
+            store.state.value.user?.username == "alice" &&
+                store.state.value.tokenVersion > tokenVersionBefore
+        }
+        pump()
+        Thread.sleep(50)
+        pump()
+        assertEquals(
+            listOf("s1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(aliceAccount) }.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("alice 历史"),
+            kotlinx.coroutines.runBlocking { cache.loadHistory(aliceAccount, "s1") }.map { it.content },
+        )
+
+        // 同账号再次登录（bindAccount 幂等提前返回）：也不清缓存
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(50)
+        pump()
+        assertEquals(
+            listOf("s1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(aliceAccount) }.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("alice 历史"),
+            kotlinx.coroutines.runBlocking { cache.loadHistory(aliceAccount, "s1") }.map { it.content },
+        )
+    }
+
+    @Test
+    fun cacheIsSkippedWhenAccountIdIsNotRestored() {
+        val (dao, cache) = newCache()
+        // 未登录（state.accountId == null）时，缓存里即使有 legacy / 任意账号数据，也不得读取或崩溃
+        kotlinx.coroutines.runBlocking {
+            cache.saveSessions(LEGACY_CACHE_ACCOUNT_ID, listOf(session("legacy-s1")))
+            cache.saveHistory(
+                LEGACY_CACHE_ACCOUNT_ID,
+                "legacy-s1",
+                listOf(AgentHistoryMessage(messageId = 1, role = "user", content = "legacy 旧数据")),
+            )
+            cache.saveSessions("acct-other", listOf(session("other-s1")))
+        }
+        store = newStore(sessionCache = cache)
+        assertNull(store.state.value.accountId)
+        api.listSessionsImpl = { throw ApiError.Transport(IOException("offline")) }
+        api.historyImpl = { _, _, _ -> throw ApiError.Transport(IOException("offline")) }
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "未登录刷新离线状态") { store.state.value.sessionsLoaded && !store.state.value.loading }
+        pump()
+        assertTrue(
+            "accountId 为空不得读取 legacy/其它账号缓存: ${store.state.value.sessions}",
+            store.state.value.sessions.isEmpty(),
+        )
+        // 未登录点会话：跳过缓存读取，也不抛异常
+        store.selectSession("legacy-s1")
+        pump()
+        awaitUntil(message = "未登录历史离线状态") { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.messages.isEmpty())
+        // legacy 数据未被误删（无账号态只是跳过，不做跨账号清理）
+        assertEquals(
+            listOf("legacy-s1"),
+            kotlinx.coroutines.runBlocking { cache.loadSessions(LEGACY_CACHE_ACCOUNT_ID) }.map { it.sessionId },
+        )
+        assertTrue(dao.sessions.isNotEmpty())
     }
 }
