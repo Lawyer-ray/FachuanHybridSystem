@@ -78,7 +78,8 @@ final class AppModel {
     let notificationSink: any AppNotificationSink
     private(set) var monitorAccountID: String?
     var pendingRoute: (accountID: String, sessionId: String)?
-    var monitorPresence: [UUID: TaskPresence] = [:]
+    /// 窗口可见性/焦点登记：仅写入 `TaskMonitor` 的内部缓存，不参与 SwiftUI 观察。
+    @ObservationIgnored var monitorPresence: [UUID: TaskPresence] = [:]
 
     /// 外部唤起（深链 / file:// 附件）在未登录或尚未就绪时的待处理队列；仅显式登出时清空。
     enum PendingOpenEvent {
@@ -96,7 +97,12 @@ final class AppModel {
 
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
-    var secondaryStores: [WeakStoreBox] = []
+    /// 辅助窗口 Store 的弱引用缓存：纯内部状态，必须 `@ObservationIgnored`。
+    /// `isOwnedStore(_:)` 会被 `BotTabView.resolvedStore` 在 SwiftUI body 求值期调用；
+    /// 若该数组仍被 Observation 跟踪，body 内读写（哪怕只是 `removeAll` 空清理）会经
+    /// `_modify` → `ObservationRegistrar.willSet` 触发观察失效 → 重建 → 再读再失效的
+    /// 自激循环（MAC-R1-001：打开独立办案窗口后主线程 100% CPU、AX 无响应）。
+    @ObservationIgnored var secondaryStores: [WeakStoreBox] = []
     private(set) var taskMonitor: TaskMonitor?
     /// macOS 菜单栏工作台：与主 Bot / Web 共用同一登录凭据与网络监视器；退登/换号时立即清场。
     private(set) var menuBarStore: MenuBarWorkbenchStore?
