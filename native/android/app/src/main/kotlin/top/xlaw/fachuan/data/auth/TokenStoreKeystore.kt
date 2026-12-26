@@ -19,10 +19,15 @@ import java.io.IOException
  * - [save] 失败统一抛 [IllegalStateException]（`AuthManager.persist` 只捕获 `RuntimeException`，
  *   借此走内存副本兜底，避免已到手的新 token 因落盘失败而丢失）。
  * - [clear] 删除密文与临时文件，可重复调用（幂等）。
+ *
+ * 读盘频率由 [top.xlaw.fachuan.core.auth.AuthManager] 的内存常驻副本收敛（首次 `load()` 后不再读盘）；
+ * 本类每次 `load()` 仍只做一次文件读 + 一次解密。
  */
-class TokenStoreKeystore(context: Context, private val crypto: CryptoProvider = KeystoreCryptoProvider(context)) :
-    TokenStore {
-    private val directory: File = context.filesDir
+class TokenStoreKeystore internal constructor(directory: File, private val crypto: CryptoProvider) : TokenStore {
+    constructor(context: Context, crypto: CryptoProvider = KeystoreCryptoProvider(context)) :
+        this(context.filesDir, crypto)
+
+    private val directory: File = directory
     private val file = File(directory, FILE_NAME)
     private val tempFile = File(directory, "$FILE_NAME.tmp")
 

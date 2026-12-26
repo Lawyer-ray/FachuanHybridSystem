@@ -63,6 +63,12 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
     private var loginEpoch: String = UUID.randomUUID().toString()
     private var generation: String = UUID.randomUUID().toString()
 
+    // 变化追踪：只有档案内容真的变了才重新过滤 + 落盘；未变化的草稿/快照复用已编码 JSON。
+    private var archiveRevision: Long = 0
+    private var persistedRevision: Long = -1
+    private val draftJsonCache = HashMap<DraftKey, Pair<ComposerDraft, String>>()
+    private val outboxJsonCache = HashMap<String, Pair<SendSnapshot, String>>()
+
     init {
         val store = pendingStorage
         if (store != null) {
@@ -86,8 +92,11 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         }
         pendingStorage = null
         if (archive.drafts[selection] == null) {
+            // 初始 selection 是空本地稿，flush 的过滤规则不会把它写进档案；不记变化，避免冷启 bindAccount 后
+            // 为一份空草稿白白加密 + fsync 一次。
             archive.drafts[selection] = ComposerDraft(key = selection, editorId = UUID.randomUUID().toString())
         }
+        persistedRevision = 0L
     }
 
     val current: ComposerDraft
@@ -125,8 +134,10 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
             DraftKey(destination.accountId, destination.sessionId, destination.localId, scope.kind, scope.refId)
         }
         val previous = selection
+        var changed = false
         if (archive.drafts[key] == null) {
             archive.drafts[key] = ComposerDraft(key = key, editorId = UUID.randomUUID().toString())
+            changed = true
         }
         selection = key
         generation = UUID.randomUUID().toString()
@@ -135,8 +146,13 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
             archive.outbox.none { it.draft.key == previous }
         ) {
             archive.drafts.remove(previous)
+            changed = true
         }
-        if (scope != null) archive.lastKey = key
+        if (scope != null && archive.lastKey != key) {
+            archive.lastKey = key
+            changed = true
+        }
+        if (changed) archiveRevision += 1
         flush()
     }
 
@@ -167,6 +183,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         }
         if (selection == local) selection = real
         if (archive.lastKey == local) archive.lastKey = real
+        archiveRevision += 1
         flush()
         return real
     }
@@ -180,6 +197,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         val next = candidate.copy(revision = before.revision + 1, key = before.key, editorId = before.editorId)
         archive.drafts[selection] = next
         archive.lastKey = selection
+        archiveRevision += 1
         flush()
         return true
     }
@@ -195,6 +213,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
             editorId = UUID.randomUUID().toString(),
         )
         archive.lastKey = original.key
+        archiveRevision += 1
         flush()
     }
 
@@ -223,15 +242,18 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         if (saved.draft.revision != snapshot.draft.revision) return null
         val wasActive = inFlight.remove(snapshot.id)
         var restored: ComposerDraft? = null
+        var changed = false
         if (confirmed) {
-            archive.outbox.removeAll { it.id == snapshot.id }
+            changed = archive.outbox.removeAll { it.id == snapshot.id }
         } else if (wasActive) {
             val editing = archive.drafts[key]
             if (editing != null && editing.revision == snapshot.draft.revision + 1 && editing.isEmpty) {
                 restore(saved, editing)
                 restored = archive.drafts[key]
+                changed = true
             }
         }
+        if (changed) archiveRevision += 1
         flush()
         return restored
     }
@@ -241,6 +263,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         if (!isActive || !current.isEmpty) return false
         val saved = recoverable.firstOrNull { it.id == id } ?: return false
         restore(saved, current)
+        archiveRevision += 1
         flush()
         return true
     }
@@ -263,12 +286,14 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         archive.outbox.filter { it.draft.key.sessionId == sessionId }.forEach { inFlight.remove(it.id) }
         archive.outbox.removeAll { it.draft.key.sessionId == sessionId }
         if (archive.lastKey?.sessionId == sessionId) archive.lastKey = null
+        archiveRevision += 1
         flush()
     }
 
     fun flush() {
         val store = storage ?: return
         if (!isActive) return
+        if (archiveRevision == persistedRevision) return
         try {
             val saved = Archive(
                 drafts = archive.drafts.filter { (key, draft) ->
@@ -284,7 +309,31 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
                 outbox = archive.outbox.filter { savedDraftKey(it.draft.key) }.toMutableList(),
                 lastKey = archive.lastKey,
             )
-            store.write(accountId, DraftCodec.encodeArchive(saved))
+            val draftsJson = saved.drafts.map { (key, draft) ->
+                val cached = draftJsonCache[key]
+                if (cached != null && cached.first == draft) {
+                    cached.second
+                } else {
+                    val encoded = DraftCodec.encodeDraft(draft)
+                    draftJsonCache[key] = draft to encoded
+                    encoded
+                }
+            }
+            val outboxJson = saved.outbox.map { snapshot ->
+                val cached = outboxJsonCache[snapshot.id]
+                if (cached != null && cached.first == snapshot) {
+                    cached.second
+                } else {
+                    val encoded = DraftCodec.encodeSnapshot(snapshot)
+                    outboxJsonCache[snapshot.id] = snapshot to encoded
+                    encoded
+                }
+            }
+            store.write(accountId, DraftCodec.encodeArchiveParts(draftsJson, outboxJson, saved.lastKey))
+            draftJsonCache.keys.retainAll(saved.drafts.keys)
+            val remainingOutboxIds = saved.outbox.map { it.id }.toSet()
+            outboxJsonCache.keys.retainAll(remainingOutboxIds)
+            persistedRevision = archiveRevision
             memoryOnly = false
         } catch (_: Exception) {
             memoryOnly = true
@@ -299,6 +348,8 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         isActive = false
         inFlight.clear()
         archive = Archive()
+        draftJsonCache.clear()
+        outboxJsonCache.clear()
         selection = DraftKey.local(accountId, SessionScope.chat, UUID.randomUUID().toString())
         loginEpoch = UUID.randomUUID().toString()
         generation = UUID.randomUUID().toString()
@@ -359,6 +410,28 @@ internal object DraftCodec {
         )
         return top.xlaw.fachuan.core.model.FachuanJson.encodeToString(ArchiveWire.serializer(), wire)
             .toByteArray(Charsets.UTF_8)
+    }
+
+    fun encodeDraft(draft: ComposerDraft): String =
+        top.xlaw.fachuan.core.model.FachuanJson.encodeToString(ComposerDraft.serializer(), draft)
+
+    fun encodeSnapshot(snapshot: SendSnapshot): String =
+        top.xlaw.fachuan.core.model.FachuanJson.encodeToString(SendSnapshot.serializer(), snapshot)
+
+    /** 与 [encodeArchive] 输出逐字节一致的部件拼装（未变化项可直接复用已编码片段，避免重复序列化）。 */
+    fun encodeArchiveParts(draftsJson: List<String>, outboxJson: List<String>, lastKey: DraftKey?): ByteArray {
+        val builder = StringBuilder()
+        builder.append("{\"drafts\":[")
+        draftsJson.joinTo(builder, ",")
+        builder.append("],\"outbox\":[")
+        outboxJson.joinTo(builder, ",")
+        builder.append(']')
+        if (lastKey != null) {
+            builder.append(",\"lastKey\":")
+            builder.append(top.xlaw.fachuan.core.model.FachuanJson.encodeToString(DraftKey.serializer(), lastKey))
+        }
+        builder.append('}')
+        return builder.toString().toByteArray(Charsets.UTF_8)
     }
 
     fun decodeArchive(bytes: ByteArray): DraftBook.Archive {
