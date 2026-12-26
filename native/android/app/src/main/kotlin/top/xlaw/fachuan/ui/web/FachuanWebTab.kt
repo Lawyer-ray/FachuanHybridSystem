@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +54,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.URLUtilCompat
@@ -69,7 +74,6 @@ import top.xlaw.fachuan.core.net.CloudflareAccessPolicy
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.WebRefreshResult
 import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -113,7 +117,13 @@ class WebTabController {
  *   [onDownloadReady]；`data:` URI 直接解码。无 accessToken / 非 http(s) / 超限时静默丢弃，站外
  *   http(s) 交 [onOpenExternal]。`blob:` 由前端改走 `nativeDownload` 桥（本组件不经 DownloadListener 处理）
  * - 崩溃重建：`onRenderProcessGone` 递增 generation，用 `key(generation)` 重建 WebView 并重新注册双桥与脚本
- * - 生命周期：`DisposableEffect` 移除双 listener、移除脚本句柄、清文件选择回调、`removeView + destroy`
+ * - 生命周期：`DisposableEffect` 移除双 listener、移除脚本句柄、清文件选择回调、`removeView + destroy`；
+ *   宿主 `ON_PAUSE/ON_RESUME` 与 `visible` 驱动 `WebView.onPause()/onResume()` 与 `pauseTimers()/resumeTimers()`
+ *   （切到 Bot 页后保活的 WebView 不再跑 JS 定时器/轮询耗电，见 `WebViewLifecyclePolicy`）
+ * - 状态恢复：`WebViewCompat.saveState`（上限 128KB）/ 原生 `WebView.restoreState` + `lastUrl` 白名单校验，
+ *   配置重建（深浅色/fontScale）后回到用户所在 SPA 路由而不是 `/`
+ * - refresh 结果不丢：`refreshResults` 在外层（generation 之外）常驻收集，WebView 未就绪时由
+ *   `WebRefreshBuffer` 排队，页面 `onPageFinished` 后 FIFO 重放（审计 D-34 的 UI 侧兜底）
  */
 @Composable
 @Suppress("LongParameterList")
@@ -189,8 +199,81 @@ fun FachuanWebTab(
     val fileCallbackSlot = remember { FileCallbackSlot() }
     // 配置重建（深浅色/fontScale 切换）后恢复最后的站内 URL，至少回到用户所在 SPA 路由
     var lastUrl by rememberSaveable { mutableStateOf(webUrl) }
+    // WebView 自身历史/表单/滚动状态（上限 128KB，Bundle 经字节数组 Saver 跨配置重建保留）
+    var savedWebState by rememberSaveable(stateSaver = webStateBundleSaver) { mutableStateOf<Bundle?>(null) }
     val coroutineScope = rememberCoroutineScope()
     var generation by remember { mutableIntStateOf(0) }
+    // 跨 generation 共享的当前 WebView 引用（供 refresh 队列重放/生命周期观察读取）
+    val webViewState = remember { mutableStateOf<WebView?>(null) }
+    val refreshBuffer = remember { WebRefreshBuffer() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hostResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    fun deliverRefresh(result: WebRefreshResult) {
+        val view = webViewState.value ?: return
+        val ok = !result.access.isNullOrEmpty() && !result.refresh.isNullOrEmpty()
+        appDebugBridge.recordWebEvent(
+            kind = "auth",
+            detail = "refresh_res#${result.id} ok=$ok",
+            isError = !ok,
+        )
+        view.evaluateJavascript(
+            refreshResolveScript(result.id, result.access, result.refresh, result.error),
+            null,
+        )
+    }
+
+    // 宿主前后台切换：记录 RESUMED 状态并把 WebView 历史/滚动快照写入 rememberSaveable（ON_PAUSE 先于
+    // Activity.onSaveInstanceState，保证配置重建能拿到状态）；对 WebView 的实际 pause/resume 由下面的
+    // 统一 effect 执行（避免与 visible 状态两处抢着调用）。
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> hostResumed = true
+
+                Lifecycle.Event.ON_PAUSE -> {
+                    hostResumed = false
+                    webViewState.value?.let { view ->
+                        WebViewStateCodec.capture(view)?.let { savedWebState = it }
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Tab 可见性 / 宿主前后台驱动：切到 Bot 页后暂停 WebView（onPause + pauseTimers），
+    // 回到 Web 页且在宿主 RESUMED 时恢复（resumeTimers + onResume）。
+    DisposableEffect(visible, hostResumed, webViewState.value) {
+        val view = webViewState.value
+        val active = WebViewLifecyclePolicy.shouldRemainActive(hostResumed, visible)
+        if (view != null) {
+            runCatching {
+                if (active) {
+                    view.resumeTimers()
+                    view.onResume()
+                } else {
+                    view.onPause()
+                    if (WebViewLifecyclePolicy.shouldPauseGlobalTimers(hostResumed, visible)) {
+                        view.pauseTimers()
+                    }
+                }
+            }
+        }
+        onDispose { }
+    }
+
+    // refresh 结果在 generation 之外常驻收集：WebView 重建/首建间隙不丢事件，就绪后由 buffer 重放
+    LaunchedEffect(refreshResults) {
+        refreshResults.collect { result ->
+            refreshBuffer.offer(result) { deliverRefresh(it) }
+        }
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -209,13 +292,17 @@ fun FachuanWebTab(
 
     key(generation) {
         val tabHolder = remember { WebTabGenerationHolder() }
-        val webViewState = remember { mutableStateOf<WebView?>(null) }
 
         DisposableEffect(tabHolder) {
             onDispose {
                 val view = tabHolder.webView
                 tabHolder.webView = null
+                // 重建/销毁前保存 WebView 历史与滚动状态（上限 128KB，失败静默忽略）
+                if (view != null) {
+                    WebViewStateCodec.capture(view)?.let { savedWebState = it }
+                }
                 webViewState.value = null
+                refreshBuffer.markNotReady()
                 if (webController?.webView === view) {
                     webController?.webView = null
                 }
@@ -251,40 +338,21 @@ fun FachuanWebTab(
             view.evaluateJavascript(themeScript(darkTheme), null)
         }
 
-        // 精确按 id 结算每一次 fetch('/token/refresh')，无论成功或失败都不挂死 Promise
-        LaunchedEffect(webViewState.value, refreshResults) {
-            val view = webViewState.value ?: return@LaunchedEffect
-            refreshResults.collect { result ->
-                val ok = !result.access.isNullOrEmpty() && !result.refresh.isNullOrEmpty()
-                appDebugBridge.recordWebEvent(
-                    kind = "auth",
-                    detail = "refresh_res#${result.id} ok=$ok",
-                    isError = !ok,
-                )
-                val payload = if (ok) {
-                    refreshResultJson(ok = true, access = result.access, refresh = result.refresh)
-                } else {
-                    refreshResultJson(ok = false, error = result.error ?: "refresh failed")
-                }
-                view.evaluateJavascript(
-                    "window.__fachuanNativeRefreshResolve(${jsStringLiteral(result.id)}, $payload)",
-                    null,
-                )
-            }
-        }
-
         AndroidView(
             factory = { viewContext ->
                 WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
-                val initialUrl = lastUrl
+                val initialUrl = WebViewLifecyclePolicy.resolveInitialUrl(
+                    webUrl = webUrl,
+                    lastUrl = lastUrl,
+                    isAllowedOrigin = { currentController.isAllowedOrigin(it) },
+                )
+                val restoredState = savedWebState
                 val webView = WebView(viewContext)
                 webView.setBackgroundColor(if (darkTheme) 0xFF17171B.toInt() else 0xFFFCFCFD.toInt())
                 tabHolder.webView = webView
                 tabHolder.requestedUrl = webUrl
                 tabHolder.scriptAccess = accessToken.orEmpty()
                 tabHolder.scriptRefresh = refreshToken.orEmpty()
-                webViewState.value = webView
-                webController?.webView = webView
                 configureWebSettings(webView)
                 webView.webViewClient = FachuanWebViewClient(
                     siteUrl = webUrl,
@@ -295,6 +363,12 @@ fun FachuanWebTab(
                     onRenderProcessGone = { generation += 1 },
                     onUrlChanged = {
                         lastUrl = it
+                    },
+                    onPageStarted = {
+                        refreshBuffer.markNotReady()
+                    },
+                    onPageReady = {
+                        refreshBuffer.markReady { deliverRefresh(it) }
                     },
                     documentStartSupported = documentStartSupported,
                     bootstrapScript = {
@@ -340,7 +414,26 @@ fun FachuanWebTab(
                         allowedOrigins,
                     )
                 }
-                webView.loadUrl(initialUrl)
+                val restored = if (restoredState != null && WebViewStateCodec.restore(webView, restoredState)) {
+                    savedWebState = null
+                    true
+                } else {
+                    false
+                }
+                if (!restored) {
+                    webView.loadUrl(initialUrl)
+                }
+                webController?.webView = webView
+                webViewState.value = webView
+                // 创建时按当前可见性/宿主状态决定是否立即暂停（首次从 Bot 页切入前不会显示）
+                if (!WebViewLifecyclePolicy.shouldRemainActive(hostResumed, visible)) {
+                    runCatching {
+                        webView.onPause()
+                        if (WebViewLifecyclePolicy.shouldPauseGlobalTimers(hostResumed, visible)) {
+                            webView.pauseTimers()
+                        }
+                    }
+                }
                 webView
             },
             modifier = modifier.fillMaxSize(),
@@ -383,6 +476,12 @@ private fun BridgeUnsupportedPlaceholder(webViewVersion: String, modifier: Modif
         }
     }
 }
+
+/** `rememberSaveable` 的 Bundle 字节数组 Saver（`Bundle` 本身不能直接进自动 Saver）。 */
+private val webStateBundleSaver: Saver<Bundle?, ByteArray> = Saver(
+    save = { bundle -> WebViewStateCodec.encode(bundle) },
+    restore = { bytes -> WebViewStateCodec.decode(bytes) },
+)
 
 private class WebTabGenerationHolder {
     var webView: WebView? = null
@@ -509,6 +608,8 @@ private class FachuanWebViewClient(
     private val onAccessVerificationRequired: () -> Unit,
     private val onRenderProcessGone: () -> Unit,
     private val onUrlChanged: (String) -> Unit,
+    private val onPageStarted: () -> Unit,
+    private val onPageReady: () -> Unit,
     private val documentStartSupported: Boolean,
     private val bootstrapScript: () -> String,
     private val tokenScript: () -> String,
@@ -566,6 +667,7 @@ private class FachuanWebViewClient(
     }
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+        onPageStarted()
         if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
             onUrlChanged(url)
         }
@@ -583,6 +685,8 @@ private class FachuanWebViewClient(
             isAllowedOrigin(url)
         ) {
             view.evaluateJavascript(themeScriptProvider(), null)
+            // 页面可执行 JS 后再重放缓冲的 refresh 结果（未完成的 Promise 不会挂死）
+            onPageReady()
         }
     }
 }
@@ -782,7 +886,8 @@ private fun fetchDirectDownload(
             val headerDisposition = connection.getHeaderField("Content-Disposition")
             val disposition = headerDisposition?.takeIf { it.isNotBlank() } ?: contentDisposition
             val filename = resolveFilename(currentUrl, disposition, effectiveMime)
-            val bytes = readBodyCapped(connection) ?: return null
+            val expected = connection.contentLengthLong.takeIf { it in 1..MAX_DOWNLOAD_BYTES }
+            val bytes = readBodyCapped(connection, expected?.toInt()) ?: return null
             return DownloadEnvelope(filename = filename, mime = effectiveMime, bytes = bytes)
         } catch (e: IOException) {
             return null
@@ -793,28 +898,16 @@ private fun fetchDirectDownload(
     return null
 }
 
-private fun readBodyCapped(connection: HttpURLConnection): ByteArray? {
+private fun readBodyCapped(connection: HttpURLConnection, expectedBytes: Int?): ByteArray? {
     val stream = try {
         connection.inputStream
     } catch (e: IOException) {
         return null
     }
     stream.use { input ->
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DOWNLOAD_READ_BUFFER_BYTES)
-        var total = 0L
-        while (true) {
-            val read = try {
-                input.read(buffer)
-            } catch (e: IOException) {
-                return null
-            }
-            if (read < 0) break
-            total += read
-            if (total > MAX_DOWNLOAD_BYTES) return null
-            output.write(buffer, 0, read)
-        }
-        return output.toByteArray()
+        // 已知 Content-Length 时一次性分配精确 ByteArray（不再 ByteArrayOutputStream 扩容 + toByteArray 双拷贝，
+        // 旧实现 50MB 上限峰值 >= 150MB）；未知长度或声明偏小回落流式封顶读取。
+        return WebDownloadPolicy.readStreamCapped(input, expectedBytes, MAX_DOWNLOAD_BYTES)
     }
 }
 
@@ -829,6 +922,8 @@ private fun decodeDataUri(url: String, contentDisposition: String?, mimeType: St
     val effectiveMime = declaredMime
         .ifEmpty { mimeType?.substringBefore(';')?.trim().orEmpty() }
         .ifEmpty { "text/plain" }
+    // 解码前先按原文/base64 上界快速拒收超限 data URI（避免大 payload 先 Uri.decode + Base64.decode 瞬时 OOM）
+    if (WebDownloadPolicy.dataUriExceedsLimit(payload, isBase64, MAX_DOWNLOAD_BYTES)) return null
     val decodedPayload = Uri.decode(payload)
     val bytes = try {
         if (isBase64) Base64.getDecoder().decode(decodedPayload) else decodedPayload.toByteArray(Charsets.UTF_8)
@@ -869,4 +964,3 @@ private fun stripTicketParameter(url: String): String {
 private const val DOWNLOAD_CONNECT_TIMEOUT_MS = 15_000
 private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
 private const val DOWNLOAD_MAX_REDIRECTS = 3
-private const val DOWNLOAD_READ_BUFFER_BYTES = 16 * 1024

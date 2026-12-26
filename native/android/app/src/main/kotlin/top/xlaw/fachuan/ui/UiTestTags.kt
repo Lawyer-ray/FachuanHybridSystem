@@ -101,6 +101,14 @@ object UiTestTags {
 
     fun messageToolToggle(messageId: String): String = "bot.message.$messageId.toolToggle"
 
+    /** 朗读 TTS（X8）：操作栏「更多」菜单里的本地动作 id，不改变 `core.MessageActions` 枚举语义。 */
+    const val MESSAGE_ACTION_TTS = "tts"
+
+    fun messageTts(messageId: String): String = messageAction(messageId, MESSAGE_ACTION_TTS)
+
+    /** 消息正文长按文本选择区域（`SelectionContainer` 包裹的正文）。 */
+    fun messageSelection(messageId: String): String = "bot.message.$messageId.selection"
+
     // 模型 / 思考强度胶囊
     fun botBackendPill(kind: String): String = "bot.config.backend.$kind"
 
