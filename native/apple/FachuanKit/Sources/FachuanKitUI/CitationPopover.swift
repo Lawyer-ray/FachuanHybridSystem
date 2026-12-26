@@ -15,26 +15,26 @@ public struct CitationPopover: View {
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             HStack(spacing: FachuanSpacing.xs) {
                 Text("K\(citation.citeNo)")
-                    .font(FachuanType.micro.weight(.medium))
+                    .fachuanFont(.micro, weight: .medium)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .monospacedDigit()
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
                 Text(CitationView.kindLabel(kind: citation.kind))
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.statusBlueFg)
                     .padding(.horizontal, FachuanSpacing.xs)
                     .padding(.vertical, 1)
                     .background(FachuanColor.statusBlueBg, in: Capsule())
                 Text(CitationView.locationNote(page: citation.page, clause: citation.clause, kind: citation.kind))
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Spacer(minLength: 0)
             }
 
             Text(citation.name)
-                .font(FachuanType.lead)
+                .fachuanFont(.lead)
                 .foregroundStyle(FachuanColor.foreground)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -46,7 +46,7 @@ public struct CitationPopover: View {
             if let text = citation.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
                 ScrollView {
                     Text(highlighted(text))
-                        .font(FachuanType.small)
+                        .fachuanFont(.small)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineSpacing(4)
                         .textSelection(.enabled)
@@ -56,7 +56,7 @@ public struct CitationPopover: View {
                 .frame(maxHeight: 220)
             } else {
                 Text("原文未随本轮保存")
-                    .font(FachuanType.small)
+                    .fachuanFont(.small)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
         }

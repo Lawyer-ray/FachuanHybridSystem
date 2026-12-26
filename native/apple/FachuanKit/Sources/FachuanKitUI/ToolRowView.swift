@@ -66,21 +66,21 @@ public struct ToolRowView: View {
             } label: {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                     stateIcon
                         .frame(width: 12, height: 12)
                     Text(name)
-                        .font(FachuanType.meta.weight(.medium))
+                        .fachuanFont(.meta, weight: .medium)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineLimit(1)
                     Text(stateText)
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(toneColor(tone))
                     if let duration = ToolView.durationText(message) {
                         Text(duration)
-                            .font(FachuanType.micro)
+                            .fachuanFont(.micro)
                             .foregroundStyle(FachuanColor.mutedForeground)
                             .monospacedDigit()
                     }
@@ -91,14 +91,14 @@ public struct ToolRowView: View {
             Spacer(minLength: 0)
             if let rewrite = settledRewrite, let onOpenRewrite {
                 Button("审阅修订") { onOpenRewrite(message.id, rewrite) }
-                    .font(FachuanType.micro.weight(.medium))
+                    .fachuanFont(.micro, weight: .medium)
                     .buttonStyle(.plain)
                     .foregroundStyle(FachuanColor.statusBlueFg)
                     .help("在成果区检查器中逐条审阅修订差异")
             }
             if state == .running, let callId = message.toolCallId, let onCancelTool {
                 Button("停止") { onCancelTool(callId) }
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .buttonStyle(.plain)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .help("只取消这一个工具调用，不影响本轮")
@@ -119,22 +119,22 @@ public struct ToolRowView: View {
                 .controlSize(.mini)
         case .paused:
             Image(systemName: "pause.fill")
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.statusYellowFg)
                 .accessibilityHidden(true)
         case .ok:
             Image(systemName: "checkmark")
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.statusGreenFg)
                 .accessibilityHidden(true)
         case .error:
             Image(systemName: "xmark")
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.statusRedFg)
                 .accessibilityHidden(true)
         case .stopped:
             Image(systemName: "minus")
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .accessibilityHidden(true)
         }
@@ -147,7 +147,7 @@ public struct ToolRowView: View {
             if let rewrite = settledRewrite {
                 if let outcome = rewriteOutcome {
                     Text(outcome.caption)
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(outcomeColor(outcome))
                 }
                 DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
@@ -155,11 +155,11 @@ public struct ToolRowView: View {
             if let args = message.toolArgs {
                 VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                     Text("入参")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     ScrollView {
                         Text(prettyArgs(ToolRedaction.redactArgs(args)))
-                            .font(FachuanType.meta.monospaced())
+                            .fachuanFont(.meta, design: .monospaced)
                             .foregroundStyle(FachuanColor.foreground)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,11 +171,11 @@ public struct ToolRowView: View {
             if !output.isEmpty {
                 VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                     Text("返回")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     ScrollView {
                         Text(output)
-                            .font(FachuanType.meta.monospaced())
+                            .fachuanFont(.meta, design: .monospaced)
                             .foregroundStyle(FachuanColor.foreground)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -187,15 +187,15 @@ public struct ToolRowView: View {
             if output.isEmpty {
                 if state == .error {
                     Text("工具失败，未返回内容")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.statusRedFg)
                 } else if state == .stopped {
                     Text("已取消，无返回内容")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 } else if settledRewrite == nil && message.toolArgs == nil {
                     Text("（无返回内容）")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
             }
@@ -266,7 +266,7 @@ public struct ToolActivityGroupView: View {
             } label: {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                     if summary.isActive {
@@ -274,17 +274,17 @@ public struct ToolActivityGroupView: View {
                             .controlSize(.mini)
                     } else if summary.hasFailure {
                         Image(systemName: "exclamationmark.triangle")
-                            .font(FachuanType.micro)
+                            .fachuanFont(.micro)
                             .foregroundStyle(FachuanColor.statusRedFg)
                             .accessibilityHidden(true)
                     } else {
                         Image(systemName: "checkmark")
-                            .font(FachuanType.micro)
+                            .fachuanFont(.micro)
                             .foregroundStyle(FachuanColor.statusGreenFg)
                             .accessibilityHidden(true)
                     }
                     Text(summary.headline)
-                        .font(FachuanType.meta.weight(.medium))
+                        .fachuanFont(.meta, weight: .medium)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -325,33 +325,33 @@ private struct ToolActivityStepRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: FachuanSpacing.xs) {
                 Image(systemName: iconName)
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(iconColor)
                     .frame(width: 12)
                     .accessibilityHidden(true)
                 Text(step.toolName)
-                    .font(FachuanType.meta.weight(.medium))
+                    .fachuanFont(.meta, weight: .medium)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Text(step.stateText)
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(iconColor)
                 if let duration = step.durationText {
                     Text(duration)
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
                 }
                 Spacer(minLength: 0)
                 if let rewrite = step.rewriteArgs, let onOpenRewrite {
                     Button("审阅修订") { onOpenRewrite(step.id, rewrite) }
-                        .font(FachuanType.micro.weight(.medium))
+                        .fachuanFont(.micro, weight: .medium)
                         .buttonStyle(.plain)
                         .foregroundStyle(FachuanColor.statusBlueFg)
                 }
                 if let callId = step.cancelCallId, let onCancelTool {
                     Button("停止") { onCancelTool(callId) }
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .buttonStyle(.plain)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .help("只取消这一个工具调用，不影响本轮")
@@ -359,18 +359,18 @@ private struct ToolActivityStepRow: View {
             }
             if let object = step.objectText, !object.isEmpty {
                 Text("对象：\(object)")
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .textSelection(.enabled)
             }
             if let caption = step.rewriteCaption, !caption.isEmpty {
                 Text(caption)
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(rewriteCaptionColor(caption))
             }
             if let reason = step.failureReason, !reason.isEmpty {
                 Text("失败原因：\(reason)")
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.statusRedFg)
                     .textSelection(.enabled)
             }

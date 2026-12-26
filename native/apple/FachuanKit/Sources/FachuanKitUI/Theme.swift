@@ -52,6 +52,24 @@ public enum FachuanType {
     public static let display = Font.system(size: 21, weight: .semibold)
     public static let hero = Font.system(size: 26, weight: .bold)
 
+    /// 字号倍率纯函数：`textScale == 1.0` 原样返回 baseSize（保住 12.5pt 等非整数基准的既有视觉），
+    /// 其他倍率按与 `font()` 一致的 `(base * scale).rounded()` 取整；NaN/非有限值回退 1.0。
+    public static func scaledSize(
+        baseSize: CGFloat,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) -> CGFloat {
+        let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        if abs(applied - FachuanTextScale.defaultValue) < 0.0001 { return baseSize }
+        return (baseSize * applied).rounded()
+    }
+
+    public static func scaledSize(
+        _ style: FachuanTypeStyle,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) -> CGFloat {
+        scaledSize(baseSize: style.baseSize, textScale: textScale)
+    }
+
     /// 非 View 路径（NSFont / headingFont / 缓存键）与单测用；默认 `textScale == 1.0` 时与上方 8 个静态令牌同值。
     public static func font(
         _ style: FachuanTypeStyle,
@@ -59,7 +77,7 @@ public enum FachuanType {
         design: Font.Design = .default,
         textScale: CGFloat = FachuanTextScale.defaultValue
     ) -> Font {
-        let size = (style.baseSize * textScale).rounded()
+        let size = scaledSize(style, textScale: textScale)
         return Font.system(size: size, weight: weight ?? style.weight, design: design)
     }
 

@@ -44,6 +44,8 @@ struct EquatableMarkdownBody: View, Equatable {
     let hasQuoteSelection: Bool
     let onCitationTap: (Int) -> Void
     let onQuoteSelection: ((String) -> Void)?
+    /// 界面字号倍率纳入判等边界：否则外层 Equatable 短路会让 1.0→1.6 切换不重排正文。
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.stableID == rhs.stableID
@@ -51,6 +53,7 @@ struct EquatableMarkdownBody: View, Equatable {
             && lhs.text == rhs.text
             && lhs.citations == rhs.citations
             && lhs.hasQuoteSelection == rhs.hasQuoteSelection
+            && lhs.textScale == rhs.textScale
     }
 
     var body: some View {
@@ -104,22 +107,24 @@ enum ThinkingTextChunker {
 private struct ThinkingChunkRow: View, Equatable {
     let text: String
     let selectable: Bool
+    /// 界面字号倍率纳入判等边界：字号切换必须重渲染已展开的思考分片。
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.selectable == rhs.selectable
+        lhs.text == rhs.text && lhs.selectable == rhs.selectable && lhs.textScale == rhs.textScale
     }
 
     var body: some View {
         if selectable {
             Text(text)
-                .font(FachuanType.small)
+                .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             Text(text)
-                .font(FachuanType.small)
+                .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -134,6 +139,8 @@ struct ThinkingBlockView: View, Equatable {
     let thinking: String
     let thinkingDone: Bool
     let isScrolling: (() -> Bool)?
+    /// 由 `MessageRow` 从环境 `\.fachuanTextScale` 传入并纳入 Equatable 边界。
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Bool
@@ -141,15 +148,21 @@ struct ThinkingBlockView: View, Equatable {
     @State private var isHovered = false
     #endif
 
-    init(thinking: String, thinkingDone: Bool, isScrolling: (() -> Bool)? = nil) {
+    init(
+        thinking: String,
+        thinkingDone: Bool,
+        isScrolling: (() -> Bool)? = nil,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) {
         self.thinking = thinking
         self.thinkingDone = thinkingDone
         self.isScrolling = isScrolling
+        self.textScale = textScale
         _expanded = State(initialValue: !thinkingDone)
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.thinking == rhs.thinking && lhs.thinkingDone == rhs.thinkingDone
+        lhs.thinking == rhs.thinking && lhs.thinkingDone == rhs.thinkingDone && lhs.textScale == rhs.textScale
     }
 
     var body: some View {
@@ -164,12 +177,12 @@ struct ThinkingBlockView: View, Equatable {
                         StreamingDots()
                     } else {
                         Image(systemName: "sparkles")
-                            .font(FachuanType.micro)
+                            .fachuanFont(.micro)
                             .foregroundStyle(FachuanColor.mutedForeground)
                             .accessibilityHidden(true)
                     }
                     Text(thinkingDone ? "思考过程" : "正在思考…")
-                        .font(FachuanType.meta.weight(.medium))
+                        .fachuanFont(.meta, weight: .medium)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -203,7 +216,7 @@ struct ThinkingBlockView: View, Equatable {
                         .padding(.vertical, 2)
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
-                            ThinkingChunkRow(text: chunk, selectable: thinkingDone)
+                            ThinkingChunkRow(text: chunk, selectable: thinkingDone, textScale: textScale)
                                 .equatable()
                         }
                     }

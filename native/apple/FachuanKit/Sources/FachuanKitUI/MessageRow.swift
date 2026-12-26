@@ -34,6 +34,8 @@ public struct MessageRow: View {
     /// 流式助手消息的叶子文本缓冲：存在时仅内部叶子视图订阅 `content`/`thinking`，整条消息行与外层视图零重算。
     public let liveStreamBuffer: StreamingMessageBuffer?
 
+    /// 界面字号倍率：传给下层 Equatable 边界（思考块 / 落定正文），保证 1.0→1.6 切换时重排。
+    @Environment(\.fachuanTextScale) private var textScale
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?
     @State private var activeCitation: EvidenceItem?
@@ -89,7 +91,7 @@ public struct MessageRow: View {
                     MessageUserBubbleView(message: message, isScrolling: isScrolling)
                 } label: {
                     Label("本地提问副本 · 无编号可关联", systemImage: "doc.on.doc")
-                        .font(FachuanType.meta)
+                        .fachuanFont(.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
             } else {
@@ -116,14 +118,16 @@ public struct MessageRow: View {
                         liveBuffer: liveStreamBuffer,
                         isScrolling: isScrolling,
                         onCitationTap: { citeNo in openCitation(citeNo) },
-                        onQuoteSelection: onInsertExcerpt
+                        onQuoteSelection: onInsertExcerpt,
+                        textScale: textScale
                     )
                 } else {
                     if !message.thinking.isEmpty {
                         ThinkingBlockView(
                             thinking: message.thinking,
                             thinkingDone: message.thinkingDone,
-                            isScrolling: isScrolling
+                            isScrolling: isScrolling,
+                            textScale: textScale
                         )
                         .equatable()
                     }
@@ -150,7 +154,8 @@ public struct MessageRow: View {
                                 stableID: message.id,
                                 hasQuoteSelection: onInsertExcerpt != nil,
                                 onCitationTap: { citeNo in openCitation(citeNo) },
-                                onQuoteSelection: onInsertExcerpt
+                                onQuoteSelection: onInsertExcerpt,
+                                textScale: textScale
                             )
                             .equatable()
                         }
@@ -242,11 +247,11 @@ public struct MessageRow: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text("K\(item.citeNo)")
-                                .font(FachuanType.micro)
+                                .fachuanFont(.micro)
                                 .foregroundStyle(FachuanColor.mutedForeground)
                                 .monospacedDigit()
                             Text(item.displayName)
-                                .font(FachuanType.micro)
+                                .fachuanFont(.micro)
                                 .foregroundStyle(item.conflict ? FachuanColor.statusRedFg : FachuanColor.foreground)
                                 .lineLimit(1)
                         }
@@ -344,14 +349,14 @@ public struct MessageRow: View {
             }
             if let model = message.model, !model.isEmpty {
                 Text(model)
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(1)
                     .padding(.leading, FachuanSpacing.xs)
             }
             if let createdAt = message.createdAt {
                 Text(fachuanClock(createdAt))
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .monospacedDigit()
                     .padding(.leading, FachuanSpacing.xs)
@@ -409,7 +414,7 @@ public struct MessageRow: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(FachuanType.small)
+                .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .frame(width: actionHitTarget, height: actionHitTarget)
                 .contentShape(Rectangle())
@@ -453,9 +458,9 @@ public struct MessageRow: View {
         Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: systemName)
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .accessibilityHidden(true)
-                Text(label).font(FachuanType.meta)
+                Text(label).fachuanFont(.meta)
             }
             .foregroundStyle(FachuanColor.mutedForeground)
             .padding(.horizontal, 6)
@@ -479,7 +484,7 @@ public struct MessageRow: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(FachuanType.small)
+                .fachuanFont(.small)
                 .foregroundStyle(active ? FachuanColor.statusBlueFg : FachuanColor.mutedForeground)
                 .frame(width: 24, height: 24)
                 .background(active ? FachuanColor.statusBlueBg : Color.clear)
@@ -496,7 +501,7 @@ public struct MessageRow: View {
 
     private func statusBadge(_ text: String, bg: Color, fg: Color) -> some View {
         Text(text)
-            .font(FachuanType.micro)
+            .fachuanFont(.micro)
             .foregroundStyle(fg)
             .padding(.horizontal, FachuanSpacing.sm)
             .padding(.vertical, 2)
@@ -514,6 +519,7 @@ private struct LiveStreamingAssistantBody: View {
     let isScrolling: (() -> Bool)?
     let onCitationTap: (Int) -> Void
     let onQuoteSelection: ((String) -> Void)?
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     var body: some View {
         let thinking = liveBuffer.thinking
@@ -524,7 +530,8 @@ private struct LiveStreamingAssistantBody: View {
                 ThinkingBlockView(
                     thinking: thinking,
                     thinkingDone: thinkingDone,
-                    isScrolling: isScrolling
+                    isScrolling: isScrolling,
+                    textScale: textScale
                 )
                 .equatable()
             }

@@ -18,6 +18,7 @@ public struct MarkdownContentView: View {
     public let onQuoteSelection: ((String) -> Void)?
 
     @Environment(\.markdownRenderCache) private var renderCache
+    @Environment(\.fachuanTextScale) private var textScale
 
     public init(text: String, citations: [Citation] = [], streaming: Bool = false,
                 stableID: String? = nil, onCitationTap: ((Int) -> Void)? = nil,
@@ -49,11 +50,13 @@ public struct MarkdownContentView: View {
                                 for: cacheKey,
                                 version: snapshot.version,
                                 knownCitations: knownCitations,
-                                sliceIndex: offset
+                                sliceIndex: offset,
+                                textScale: textScale
                             ) {
                                 UnifiedMarkdownDocumentBuilder.build(
                                     blocks: slice,
-                                    knownCitations: knownCitations
+                                    knownCitations: knownCitations,
+                                    textScale: textScale
                                 )
                             },
                             knownCitations: knownCitations,
@@ -67,7 +70,8 @@ public struct MarkdownContentView: View {
                             blockIndex: index,
                             knownCitations: knownCitations,
                             streaming: false,
-                            renderCache: renderCache
+                            renderCache: renderCache,
+                            textScale: textScale
                         )
                         .equatable()
                     }
@@ -81,7 +85,8 @@ public struct MarkdownContentView: View {
                         blockIndex: index,
                         knownCitations: knownCitations,
                         streaming: streaming,
-                        renderCache: renderCache
+                        renderCache: renderCache,
+                        textScale: textScale
                     )
                     .equatable()
                 }
@@ -139,19 +144,22 @@ struct EquatableMarkdownBlockView: View, Equatable {
     let knownCitations: Set<Int>
     let streaming: Bool
     let renderCache: MarkdownRenderCache
+    /// 界面字号倍率纳入判等边界：1.0→1.6 切换时必须重算 body，不能沿用 Equatable 缓存。
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.blockIndex == rhs.blockIndex
             && lhs.streaming == rhs.streaming
             && lhs.knownCitations == rhs.knownCitations
             && lhs.contentHash == rhs.contentHash
+            && lhs.textScale == rhs.textScale
     }
 
     var body: some View {
         switch block {
         case .heading(let level, let content):
             Text(inline(content))
-                .font(headingFont(level))
+                .fachuanFont(Self.headingStyle(level), weight: Self.headingWeight(level))
                 .foregroundStyle(FachuanColor.foreground)
                 .modifier(SettledTextSelectionModifier(enabled: !streaming))
                 .padding(.top, level <= 2 ? FachuanSpacing.xs : 0)
@@ -159,7 +167,7 @@ struct EquatableMarkdownBlockView: View, Equatable {
 
         case .paragraph(let content):
             Text(inline(content))
-                .font(FachuanType.body)
+                .fachuanFont(.body)
                 .foregroundStyle(FachuanColor.foreground)
                 .lineSpacing(4)
                 .modifier(SettledTextSelectionModifier(enabled: !streaming))
@@ -170,20 +178,20 @@ struct EquatableMarkdownBlockView: View, Equatable {
                 HStack(spacing: FachuanSpacing.sm) {
                     if !language.isEmpty {
                         Text(language)
-                            .font(FachuanType.micro)
+                            .fachuanFont(.micro)
                             .foregroundStyle(FachuanColor.mutedForeground)
                     }
                     Spacer(minLength: 0)
                     Button("复制") {
                         fachuanCopy(MarkdownExport.codeCopyText(from: block) ?? content)
                     }
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .buttonStyle(.plain)
                     .accessibilityLabel("复制代码")
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(renderCache.highlightedCode(content, language: language))
+                    Text(renderCache.highlightedCode(content, language: language, textScale: textScale))
                         .modifier(SettledTextSelectionModifier(enabled: !streaming))
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -203,7 +211,8 @@ struct EquatableMarkdownBlockView: View, Equatable {
                         ordinal: nil,
                         knownCitations: knownCitations,
                         streaming: streaming,
-                        renderCache: renderCache
+                        renderCache: renderCache,
+                        textScale: textScale
                     )
                     .equatable()
                 }
@@ -217,7 +226,8 @@ struct EquatableMarkdownBlockView: View, Equatable {
                         ordinal: index + 1,
                         knownCitations: knownCitations,
                         streaming: streaming,
-                        renderCache: renderCache
+                        renderCache: renderCache,
+                        textScale: textScale
                     )
                     .equatable()
                 }
@@ -229,7 +239,7 @@ struct EquatableMarkdownBlockView: View, Equatable {
                     .fill(FachuanColor.border)
                     .frame(width: 2)
                 Text(inline(content))
-                    .font(FachuanType.body)
+                    .fachuanFont(.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineSpacing(4)
                     .modifier(SettledTextSelectionModifier(enabled: !streaming))
@@ -239,7 +249,7 @@ struct EquatableMarkdownBlockView: View, Equatable {
         case .math(let formula):
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(formula)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.system(size: FachuanType.scaledSize(baseSize: 12.5, textScale: textScale), design: .monospaced))
                     .foregroundStyle(FachuanColor.foreground)
                     .modifier(SettledTextSelectionModifier(enabled: !streaming))
             }
@@ -263,7 +273,7 @@ struct EquatableMarkdownBlockView: View, Equatable {
                 Button("复制表格") {
                     fachuanCopy(MarkdownExport.tableTSV(header: header, rows: rows))
                 }
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .buttonStyle(.plain)
                 .accessibilityLabel("复制表格 TSV")
@@ -294,7 +304,7 @@ struct EquatableMarkdownBlockView: View, Equatable {
             ForEach(0..<columnCount, id: \.self) { column in
                 let value = column < cells.count ? cells[column] : ""
                 Text(inline(value))
-                    .font(isHeader ? FachuanType.small.weight(.semibold) : FachuanType.small)
+                    .fachuanFont(.small, weight: isHeader ? .semibold : nil)
                     .foregroundStyle(isHeader ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.92))
                     .lineSpacing(2)
                     .modifier(SettledTextSelectionModifier(enabled: !streaming))
@@ -311,12 +321,17 @@ struct EquatableMarkdownBlockView: View, Equatable {
         .background(isHeader ? FachuanColor.muted : Color.clear)
     }
 
-    private func headingFont(_ level: Int) -> Font {
+    private static func headingStyle(_ level: Int) -> FachuanTypeStyle {
         switch level {
-        case 1: return FachuanType.title
-        case 2: return FachuanType.lead
-        default: return FachuanType.body.weight(.semibold)
+        case 1: return .title
+        case 2: return .lead
+        default: return .body
         }
+    }
+
+    private static func headingWeight(_ level: Int) -> Font.Weight? {
+        // `.lead` 自带 medium；H3+ 原为 `body + semibold`。
+        level <= 2 ? nil : .semibold
     }
 
     private func inline(_ source: String) -> AttributedString {
@@ -331,22 +346,24 @@ private struct EquatableMarkdownListItemView: View, Equatable {
     let knownCitations: Set<Int>
     let streaming: Bool
     let renderCache: MarkdownRenderCache
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.ordinal == rhs.ordinal
             && lhs.streaming == rhs.streaming
             && lhs.knownCitations == rhs.knownCitations
             && lhs.rawItem == rhs.rawItem
+            && lhs.textScale == rhs.textScale
     }
 
     var body: some View {
         if let ordinal {
             HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
                 Text("\(ordinal).")
-                    .font(FachuanType.body.monospacedDigit())
+                    .fachuanFont(.body).monospacedDigit()
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Text(renderCache.inlineAttributed(rawItem, knownCitations: knownCitations))
-                    .font(FachuanType.body)
+                    .fachuanFont(.body)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineSpacing(4)
                     .modifier(SettledTextSelectionModifier(enabled: !streaming))
@@ -357,16 +374,16 @@ private struct EquatableMarkdownListItemView: View, Equatable {
             HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
                 if let checked = parsed.taskChecked {
                     Image(systemName: checked ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 12))
+                        .font(.system(size: FachuanType.scaledSize(baseSize: 12, textScale: textScale)))
                         .foregroundStyle(checked ? FachuanColor.statusGreenFg : FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                 } else {
                     Text(parsed.indentLevel == 0 ? "•" : "◦")
-                        .font(FachuanType.body)
+                        .fachuanFont(.body)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 Text(renderCache.inlineAttributed(parsed.text, knownCitations: knownCitations))
-                    .font(FachuanType.body)
+                    .fachuanFont(.body)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineSpacing(4)
                     .modifier(SettledTextSelectionModifier(enabled: !streaming))
