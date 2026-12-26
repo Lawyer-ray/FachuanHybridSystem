@@ -167,7 +167,7 @@ function FolderRow({
             <button
               type="button"
               title="新建子文件夹"
-              className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+              className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:p-2"
               onClick={(e) => {
                 e.stopPropagation()
                 // 创建输入框只在 isOpen 时渲染：对已展开的文件夹 toggle 等于收起，
@@ -181,7 +181,7 @@ function FolderRow({
             <button
               type="button"
               title="重命名"
-              className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+              className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:p-2"
               onClick={(e) => {
                 e.stopPropagation()
                 ctx.setRenaming({ subpath: folder.subpath, name: folder.name })

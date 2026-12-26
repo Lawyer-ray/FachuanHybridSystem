@@ -154,7 +154,7 @@ export function CopilotHeader({
     <header className="flex h-12 flex-none items-center gap-1.5 border-b border-border px-2.5">
       <button
         type="button"
-        className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
         onClick={onToggleRail}
         aria-label={railVisible ? '收起会话栏' : '展开会话列表'}
         title={railVisible ? '收起会话栏' : '展开会话列表'}
@@ -196,7 +196,7 @@ export function CopilotHeader({
         <button
           ref={recipientTriggerRef}
           type="button"
-          className="flex h-7 max-w-40 flex-none items-center gap-1 rounded-card bg-secondary px-2 text-meta text-muted-foreground transition-colors hover:text-foreground"
+          className="flex h-7 max-w-40 flex-none items-center gap-1 rounded-card bg-secondary px-2 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-3"
           onClick={() => setRecipientOpen((v) => !v)}
           aria-haspopup="listbox"
           aria-expanded={recipientOpen}
@@ -227,7 +227,7 @@ export function CopilotHeader({
       {context?.origin === 'contract' && (
         <button
           type="button"
-          className={`flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small transition-colors hover:bg-secondary hover:text-foreground ${
+          className={`flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-3 ${
             treeDrawerOpen ? 'bg-secondary text-foreground' : 'text-muted-foreground'
           }`}
           onClick={onToggleTreeDrawer}
@@ -242,7 +242,7 @@ export function CopilotHeader({
       {dockCapable && onDockToggle && (
         <button
           type="button"
-          className={`flex h-7 w-7 flex-none items-center justify-center rounded-card transition-colors hover:bg-secondary hover:text-foreground ${
+          className={`flex h-7 w-7 flex-none items-center justify-center rounded-card transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11 ${
             docked ? 'bg-secondary text-foreground' : 'text-muted-foreground'
           }`}
           onClick={onDockToggle}
@@ -267,7 +267,7 @@ export function CopilotHeader({
       )}
       <button
         type="button"
-        className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-3"
         onClick={() => setHistoryOpen(true)}
         aria-label="AI 操作历史"
         title="查看 AI 需要审批的操作记录：谁批的、页面报的成功是否真的在库里发生"
@@ -279,7 +279,7 @@ export function CopilotHeader({
       <button
         type="button"
         aria-label="新对话"
-        className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-3"
         onClick={onNewSession}
         title="需要换后端请新建对话——后端在建会话时确定，中途更换会丢失上下文"
       >
@@ -290,7 +290,7 @@ export function CopilotHeader({
       {onExitFullscreen && (
         <button
           type="button"
-          className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-3"
           onClick={onExitFullscreen}
           aria-label="退出全屏"
           title="退出全屏，回到进入前的页面"
@@ -302,7 +302,7 @@ export function CopilotHeader({
       {onExpand && (
         <button
           type="button"
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
           onClick={onExpand}
           aria-label="在全屏窗口中打开 Bot"
           title="全屏打开（多 agent 并排时更宽敞）"
@@ -313,7 +313,7 @@ export function CopilotHeader({
       {onClose && (
         <button
           type="button"
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
           onClick={onClose}
           aria-label="收起 Bot"
         >

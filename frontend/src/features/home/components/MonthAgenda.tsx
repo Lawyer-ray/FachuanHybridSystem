@@ -94,7 +94,7 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
         type="button"
         aria-label={`${date.getDate()} 日，${events.length} 个安排，查看该日全部`}
         title="查看这一天"
-        className="flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-ctl px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="tap-expand flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-ctl px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         <span
           className={cn(
@@ -179,7 +179,8 @@ const AgendaEventLine = memo(function AgendaEventLine({ event: e, density, actio
           onToggleComplete(e)
         }}
         className={cn(
-          'flex h-[13px] w-[13px] flex-none items-center justify-center rounded-full border-[1.5px] transition-colors',
+          // 触屏用 tap-expand 把 13px 视觉勾选器的点击区扩到 44×44（不挤占行宽）
+          'tap-expand flex h-[13px] w-[13px] flex-none items-center justify-center rounded-full border-[1.5px] transition-colors',
           e.is_completed ? 'border-foreground bg-foreground text-background' : 'border-input hover:border-foreground',
         )}
       >

@@ -98,7 +98,7 @@ export function SessionRow({
       role="button"
       tabIndex={0}
       aria-current={active ? 'true' : undefined}
-      className={`group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-1.5 pr-1.5 pl-2 text-small transition-colors ${
+      className={`group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-1.5 pr-1.5 pl-2 text-small transition-colors pointer-coarse:min-h-11 ${
         active
           ? 'bg-secondary font-medium text-foreground'
           : 'text-secondary-foreground hover:bg-secondary/50'
@@ -129,7 +129,7 @@ export function SessionRow({
       <span className="relative -my-1 -ml-14 hidden flex-none gap-0.5 rounded-ctl bg-secondary shadow-sm group-hover:flex group-focus-visible:flex focus-within:flex pointer-coarse:flex">
         <button
           type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
           aria-label="重命名"
           onClick={(e) => {
             e.stopPropagation()
@@ -143,7 +143,7 @@ export function SessionRow({
         </button>
         <button
           type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-destructive"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-destructive pointer-coarse:h-11 pointer-coarse:w-11"
           aria-label="删除对话"
           onClick={(e) => {
             e.stopPropagation()

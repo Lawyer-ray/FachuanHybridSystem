@@ -52,7 +52,7 @@ export function SessionGroupBlock({
           当前项目在左缘加一条实心强调条，和「你正站在这个委托里」对应 */}
       <button
         type="button"
-        className={`relative flex w-full items-center gap-1.5 rounded-ctl py-1.5 pr-2 pl-2.5 text-left transition-colors hover:bg-secondary/70 ${
+        className={`relative flex w-full items-center gap-1.5 rounded-ctl py-1.5 pr-2 pl-2.5 text-left transition-colors hover:bg-secondary/70 pointer-coarse:min-h-11 ${
           current ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
         }`}
         onClick={onToggleCollapsed}

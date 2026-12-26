@@ -192,7 +192,7 @@ function LlmCard() {
               value={selected}
               onChange={(e) => setModelId(e.target.value)}
               disabled={models.length === 0}
-              className="h-8 min-w-0 flex-1 rounded-card border border-border bg-background px-2 text-small outline-none disabled:opacity-50"
+              className="h-8 min-w-0 flex-1 rounded-card border border-border bg-background px-2 text-small outline-none disabled:opacity-50 pointer-coarse:h-11"
               aria-label="选择测试模型"
             >
               {models.length === 0 ? <option value="">（无可用模型）</option> : null}

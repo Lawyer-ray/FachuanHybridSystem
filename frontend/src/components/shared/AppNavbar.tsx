@@ -189,7 +189,7 @@ export function AppNavbar({
         onMouseEnter={() => onPrefetch?.(ROUTES.home)}
         onFocus={() => onPrefetch?.(ROUTES.home)}
         onTouchStart={() => onPrefetch?.(ROUTES.home)}
-        className="flex flex-none items-center pr-1.5 no-underline"
+        className="flex flex-none items-center pr-1.5 no-underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
       >
         <BrandMark pet subClassName="max-[420px]:hidden" />
       </Link>
@@ -354,7 +354,7 @@ function NavLink({
       onMouseEnter={prefetch}
       onFocus={prefetch}
       onTouchStart={prefetch}
-      className={`cursor-pointer rounded-card px-3 py-[7px] text-body font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground max-[760px]:px-2.5 ${
+      className={`flex cursor-pointer items-center rounded-card px-3 py-[7px] text-body font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:min-h-11 max-[760px]:px-2.5 ${
         active ? 'bg-secondary text-foreground' : 'text-secondary-foreground'
       }`}
     >

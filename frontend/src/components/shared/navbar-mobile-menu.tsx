@@ -50,7 +50,7 @@ export function NavbarMobileMenu({
           type="button"
           aria-label="更多操作"
           title="更多"
-          className="hidden h-8 w-8 flex-none items-center justify-center rounded-card text-foreground max-[760px]:flex"
+          className="hidden h-8 w-8 flex-none items-center justify-center rounded-card text-foreground pointer-coarse:h-11 pointer-coarse:w-11 max-[760px]:flex"
         >
           <MoreHorizontal className="h-[18px] w-[18px]" />
         </button>

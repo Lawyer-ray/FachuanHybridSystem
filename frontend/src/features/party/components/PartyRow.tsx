@@ -92,7 +92,7 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
           checked={selected}
           onChange={() => onToggle(party.id)}
           aria-label={`选择 ${party.name}`}
-          className="h-3 w-3 cursor-pointer accent-foreground"
+          className="h-3 w-3 cursor-pointer accent-foreground pointer-coarse:h-[22px] pointer-coarse:w-[22px]"
         />
       </td>
 
@@ -152,7 +152,7 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
             // 可访问名带编号：当事人库**把同名当成常态**（有 duplicate_group 与「重复候选」徽章），
             // 只写姓名时两行同名会导致读屏无法区分、`getByRole` 也会一次命中两个
             aria-label={`预览 ${party.name}（#${party.id}）`}
-            className="flex size-[26px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+            className="tap-expand flex size-[26px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
             onClick={(e) => {
               e.stopPropagation()
               onPreview(party.id)

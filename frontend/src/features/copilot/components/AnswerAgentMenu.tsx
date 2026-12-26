@@ -86,7 +86,7 @@ import { AgentRow } from './AgentRow'
  * 会一个高一低。
  */
 const TRIGGER_CLASS =
-  'flex h-8 flex-none items-center gap-1 rounded-card px-1.5 text-meta transition-colors disabled:opacity-40 @min-[480px]:h-7'
+  'flex h-8 flex-none items-center gap-1 rounded-card px-1.5 text-meta transition-colors disabled:opacity-40 @min-[480px]:h-7 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center pointer-coarse:px-2'
 
 export function AnswerAgentMenu({
   backends,

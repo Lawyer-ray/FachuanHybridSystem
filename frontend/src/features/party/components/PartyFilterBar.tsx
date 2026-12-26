@@ -71,7 +71,7 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[680px]:w-full">
+      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[680px]:w-full pointer-coarse:h-11">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           value={keyword}
@@ -156,7 +156,7 @@ function Chip({
       aria-pressed={on}
       title={title}
       className={
-        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors pointer-coarse:min-h-11 ' +
         (on
           ? 'border-foreground bg-foreground font-[550] text-background'
           : 'border-border bg-card text-secondary-foreground hover:border-input hover:bg-secondary')

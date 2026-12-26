@@ -56,7 +56,10 @@ export function ActionButton({
     : dark
       ? 'border-foreground bg-foreground font-semibold text-background hover:opacity-85'
       : 'border-border bg-card font-[550] text-secondary-foreground hover:border-input hover:bg-secondary'
-  const cls = 'inline-flex flex-none items-center rounded-card border whitespace-nowrap transition-all ' + size + tone
+  const cls =
+    'inline-flex flex-none items-center rounded-card border whitespace-nowrap transition-all pointer-coarse:min-h-11 ' +
+    size +
+    tone
   if (to) {
     return (
       <Link to={to} title={title} className={cls}>
@@ -221,7 +224,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
       type="button"
       onClick={onClick}
       className={
-        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors ' +
+        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors pointer-coarse:min-h-11 pointer-coarse:px-3 ' +
         (active ? 'bg-secondary font-[620] text-secondary-foreground' : 'text-muted-foreground hover:text-foreground')
       }
     >
@@ -233,7 +236,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
 /** 右栏文字小动作（＋ 新增） */
 export function RailAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground" onClick={onClick}>
+    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={onClick}>
       {children}
     </button>
   )

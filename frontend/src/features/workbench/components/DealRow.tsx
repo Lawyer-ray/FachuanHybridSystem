@@ -130,7 +130,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           data-prev
           title="快速预览（右键行同效）"
           aria-label="快速预览"
-          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:opacity-75"
+          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:opacity-75"
           onClick={(e) => {
             e.stopPropagation()
             onOpenSheet(deal)
@@ -142,7 +142,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           type="button"
           title="打开详情"
           aria-label="打开详情"
-          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:hidden"
+          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:hidden"
           onClick={(e) => {
             e.stopPropagation()
             onOpenDetail(deal)

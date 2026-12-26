@@ -11,7 +11,7 @@ export const BTN = SMALL_OUTLINE_BTN
  * 28px 宽的按钮内容区只剩 2px，图标（本应 14px）被压成 0 宽——表现为"图标丢了"。
  */
 export const BTN_ICON =
-  'flex h-[30px] w-[28px] flex-none items-center justify-center rounded-ctl border border-border bg-transparent text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300'
+  'flex h-[30px] w-[28px] flex-none items-center justify-center rounded-ctl border border-border bg-transparent text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300 pointer-coarse:h-11 pointer-coarse:w-11'
 
 /** 深色主操作按钮（记一笔 / 提交 / 转换 / 计算）：与 shared/panel-styles 同款，直接复用 */
 export const BTN_PRIMARY = BTN_PRIMARY_CLS

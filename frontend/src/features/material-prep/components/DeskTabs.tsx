@@ -71,7 +71,7 @@ export function DeskTabs({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setStage(sectionToStage(sec.key, stage))}
                 className={cn(
-                  'flex items-center gap-[6px] rounded-ctl px-[13px] py-[6px] text-body transition-colors',
+                  'flex items-center gap-[6px] rounded-ctl px-[13px] py-[6px] text-body transition-colors pointer-coarse:min-h-11',
                   active
                     ? 'bg-card font-medium text-foreground shadow-sm'
                     : 'text-secondary-foreground hover:text-foreground',
@@ -105,7 +105,7 @@ export function DeskTabs({
                 aria-current={stage === p.key ? 'page' : undefined}
                 onClick={() => setStage(p.key)}
                 className={cn(
-                  'flex items-center gap-[6px] rounded-ctl px-[11px] py-[5px] text-small transition-colors',
+                  'flex items-center gap-[6px] rounded-ctl px-[11px] py-[5px] text-small transition-colors pointer-coarse:min-h-11',
                   stage === p.key
                     ? 'bg-secondary font-medium text-foreground'
                     : 'text-secondary-foreground hover:bg-secondary/60 hover:text-foreground',

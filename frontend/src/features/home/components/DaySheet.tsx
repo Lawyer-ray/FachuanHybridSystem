@@ -91,7 +91,8 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
                     onToggleComplete(e)
                   }}
                   className={cn(
-                    'mt-[3px] flex h-[17px] w-[17px] flex-none items-center justify-center rounded-full border-[1.5px] transition-colors',
+                    // 触屏用 tap-expand 把 17px 视觉勾选器的点击区扩到 44×44（不挤占行宽）
+                    'tap-expand mt-[3px] flex h-[17px] w-[17px] flex-none items-center justify-center rounded-full border-[1.5px] transition-colors',
                     e.is_completed
                       ? 'border-foreground bg-foreground text-background'
                       : 'border-input text-transparent hover:border-ring/50',

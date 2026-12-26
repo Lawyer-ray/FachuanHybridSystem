@@ -108,7 +108,7 @@ export function FolderFileRow({
           <button
             type="button"
             title="AI 审查此文件"
-            className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+            className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:p-2"
             onClick={(e) => {
               e.stopPropagation()
               ctx.onReviewFile?.({ subpath: file.subpath, name: file.name })
@@ -120,7 +120,7 @@ export function FolderFileRow({
         <button
           type="button"
           title="重命名"
-          className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+          className="cursor-pointer rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:p-2"
           onClick={(e) => {
             e.stopPropagation()
             ctx.setRenaming({ subpath: file.subpath, name: file.name })

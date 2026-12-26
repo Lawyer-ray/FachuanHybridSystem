@@ -27,7 +27,7 @@ function Chip({ label, count, on, onClick }: { label: string; count: number; on:
       onClick={onClick}
       aria-pressed={on}
       className={
-        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors pointer-coarse:min-h-11 ' +
         (on
           ? 'border-foreground bg-foreground font-[550] text-background'
           : 'border-border bg-card text-secondary-foreground hover:border-input hover:bg-secondary')
@@ -111,7 +111,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
       className="ml-auto flex flex-wrap items-center gap-2 max-[760px]:order-last max-[760px]:ml-0 max-[760px]:w-full max-[760px]:basis-full"
       ref={wrapRef}
     >
-      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[760px]:w-auto max-[760px]:min-w-0 max-[760px]:flex-1">
+      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[760px]:w-auto max-[760px]:min-w-0 max-[760px]:flex-1 pointer-coarse:h-11">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           ref={inputRef}
@@ -130,7 +130,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
         <button
           type="button"
           className={
-            'inline-flex h-[33px] items-center gap-[7px] rounded-panel border px-3.5 text-small font-[550] transition-colors ' +
+            'inline-flex h-[33px] items-center gap-[7px] rounded-panel border px-3.5 text-small font-[550] transition-colors pointer-coarse:h-11 ' +
             (panelOpen
               ? 'border-foreground bg-card text-foreground'
               : 'border-border bg-card/65 text-secondary-foreground hover:border-input hover:bg-card')
