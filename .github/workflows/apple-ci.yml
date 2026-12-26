@@ -27,6 +27,12 @@ jobs:
       - name: Ensure xcodegen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
+      - name: Localization catalog gate
+        run: python3 native/apple/scripts/check-localization-gate.py native/apple/Apps/Shared/Localizable.xcstrings
+
+      - name: Apple scripts unit tests (stdlib unittest)
+        run: python3 -m unittest discover -s native/apple/scripts/tests -p 'test_*.py'
+
       - name: FachuanKit tests (swift test — XCTest + Swift Testing)
         working-directory: native/apple/FachuanKit
         run: swift test
