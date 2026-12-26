@@ -27,6 +27,8 @@ data class AppSettings(
     val defaultAgentKind: String = "pi",
     val defaultModel: String? = null,
     val defaultThinkingLevel: String = "",
+    /** 外观："system"（跟随系统）/ "light" / "dark"（对齐 Apple `SettingsStore.appearance`）。 */
+    val appearance: String = "system",
 )
 
 /**
@@ -56,6 +58,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         defaultAgentKind = this[Keys.defaultAgentKind] ?: DEFAULT_AGENT_KIND,
         defaultModel = this[Keys.defaultModel],
         defaultThinkingLevel = this[Keys.defaultThinkingLevel] ?: "",
+        appearance = this[Keys.appearance] ?: "system",
     )
 
     private fun MutablePreferences.write(settings: AppSettings) {
@@ -65,6 +68,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         this[Keys.defaultAgentKind] = settings.defaultAgentKind
         putOrRemove(Keys.defaultModel, settings.defaultModel)
         this[Keys.defaultThinkingLevel] = settings.defaultThinkingLevel
+        this[Keys.appearance] = settings.appearance
     }
 
     private fun <T> MutablePreferences.putOrRemove(key: Preferences.Key<T>, value: T?) {
@@ -82,6 +86,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val defaultAgentKind = stringPreferencesKey("default_agent_kind")
         val defaultModel = stringPreferencesKey("default_model")
         val defaultThinkingLevel = stringPreferencesKey("default_thinking_level")
+        val appearance = stringPreferencesKey("appearance")
     }
 
     companion object {

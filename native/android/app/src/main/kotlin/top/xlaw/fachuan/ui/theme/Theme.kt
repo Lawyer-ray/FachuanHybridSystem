@@ -66,6 +66,12 @@ private val DarkSemantic = FachuanSemanticColors(
 
 val LocalFachuanColors = staticCompositionLocalOf { LightSemantic }
 
+/**
+ * 当前是否深色（已计入设置里的外观覆盖）：给 `FachuanBrandMedallion` 等需要区分明暗的
+ * 非 Material 控件用，避免它们直接读 `isSystemInDarkTheme()` 绕过外观设置。
+ */
+val LocalFachuanIsDark = staticCompositionLocalOf { false }
+
 private val LightColors = lightColorScheme(
     primary = Color(0xFF18181B),
     onPrimary = Color(0xFFFFFFFF),
@@ -142,7 +148,10 @@ fun FachuanTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composabl
         }
     }
     val semantic = if (darkTheme) DarkSemantic else LightSemantic
-    CompositionLocalProvider(LocalFachuanColors provides semantic) {
+    CompositionLocalProvider(
+        LocalFachuanColors provides semantic,
+        LocalFachuanIsDark provides darkTheme,
+    ) {
         MaterialTheme(
             colorScheme = if (darkTheme) DarkColors else LightColors,
             content = content,

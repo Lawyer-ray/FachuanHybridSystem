@@ -1,0 +1,26 @@
+# 03: 新建对话归属搜索弹窗 + 调试注入高水位上下文触发压缩弹窗
+appId: top.xlaw.fachuan
+tags:
+  - scope
+  - context
+---
+- launchApp:
+    clearState: false
+- tapOn:
+    id: "shell.newChat"
+- openLink: "fachuan-debug://nav/scope"
+- assertVisible:
+    id: "scope.search"
+- assertVisible:
+    id: "scope.item.chat"
+- tapOn:
+    id: "scope.item.chat"
+- openLink: "fachuan-debug://mock/context_high"
+- assertVisible:
+    id: "bot.context.badge"
+- tapOn:
+    id: "bot.context.badge"
+- assertVisible:
+    id: "bot.context.compactConfirm"
+- tapOn: "取消"
+- openLink: "fachuan-debug://mock/clear"

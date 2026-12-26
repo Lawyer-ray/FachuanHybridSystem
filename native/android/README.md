@@ -87,6 +87,26 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 
 > 模拟器/设备联调本地栈：`adb reverse tcp:8002 tcp:8002`、`adb reverse tcp:5090 tcp:5090` 后，设备上直接用 `127.0.0.1`（首选；lanes/webview.md §5）。
 
+## 手机 + 平板双真机调试工具链（仅 Debug 变体）
+
+- **稳定 UI 锚点**：根层已开启 `testTagsAsResourceId = true`，核心交互节点统一标注 `UiTestTags`（对齐 Apple `accessibilityIdentifier`），供 `adb uiautomator` / `Maestro` / `mobile-mcp` 确定性点击。
+- **物理隔离调试能力**：全部位于 `app/src/debug/`（`app/src/release/` 为空实现，Release APK 零调试类、零广播声明、零明文放行），支持：
+  - 应用内「设置 → 开发者调试（仅 Debug）」面板：热切环境（本机 / 模拟器 / 局域网 IP / 线上）、一键注入模拟审批卡/提问卡/SSE 错误气泡/高水位上下文/过期 Token、脱敏网络 RingBuffer（自动跳过 SSE）、清缓存、复制脱敏诊断 JSON、开关顶部双栏/dp HUD。
+  - 命令总线：`adb shell am broadcast -a top.xlaw.fachuan.DEBUG -p top.xlaw.fachuan --es cmd ...` 与 `fachuan-debug://...`。
+- **双真机宿主机脚本**（自动识别 `phone` / `tablet` / `all`）：
+
+```bash
+./native/android/scripts/dev-device.sh list                 # 查看手机/平板角色、dp、WebView 版本
+./native/android/scripts/dev-device.sh deploy               # 单次编译并双机并行安装 + adb reverse + 启动
+./native/android/scripts/dev-device.sh mirror               # 启动双窗 scrcpy（需 brew install scrcpy）
+./native/android/scripts/dev-device.sh cmd all hud true     # 双机开启顶部实时双栏/dp HUD
+./native/android/scripts/dev-device.sh cmd all mock approval # 双机注入模拟审批卡（clear 清理）
+./native/android/scripts/dev-device.sh rotate tablet land   # 平板切横屏/竖屏（port|land|auto）
+./native/android/scripts/dev-device.sh dump all             # 双机输出脱敏 STATE_DUMP JSON
+./native/android/scripts/dev-device.sh shot all check       # 双机同步截屏 + uiautomator XML
+./native/android/scripts/dev-device.sh maestro all          # 运行 native/android/maestro/ 回归流（需 Maestro CLI）
+```
+
 
 ## 配置
 

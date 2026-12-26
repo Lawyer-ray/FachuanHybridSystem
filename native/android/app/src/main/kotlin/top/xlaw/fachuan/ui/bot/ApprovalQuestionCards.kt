@@ -28,12 +28,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionSpec
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 
 /**
@@ -84,7 +86,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
     val blocked = approval.waiterDead
     val semantic = LocalFachuanColors.current
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag(UiTestTags.approvalCard(approval.approvalId)),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
         border = BorderStroke(1.dp, semantic.border),
@@ -135,6 +137,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                 OutlinedButton(
                     onClick = { onDecide(false) },
                     enabled = !blocked,
+                    modifier = Modifier.testTag(UiTestTags.APPROVAL_REJECT),
                 ) {
                     Text("拒绝")
                 }
@@ -147,6 +150,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                         }
                     },
                     enabled = !blocked,
+                    modifier = Modifier.testTag(UiTestTags.APPROVAL_APPROVE),
                 ) {
                     Text("同意")
                 }
@@ -164,6 +168,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
                         showSecondConfirmation = false
                         onDecide(true)
                     },
+                    modifier = Modifier.testTag(UiTestTags.APPROVAL_CONFIRM_SECOND),
                 ) {
                     Text("确认同意")
                 }
@@ -217,7 +222,7 @@ private fun QuestionCardContent(
     val semantic = LocalFachuanColors.current
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag(UiTestTags.questionCard(question.questionId)),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
         border = BorderStroke(1.dp, semantic.border),
@@ -244,7 +249,10 @@ private fun QuestionCardContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(onClick = onSkip) {
+                OutlinedButton(
+                    onClick = onSkip,
+                    modifier = Modifier.testTag(UiTestTags.QUESTION_SKIP),
+                ) {
                     Text("跳过")
                 }
                 Button(
@@ -254,6 +262,7 @@ private fun QuestionCardContent(
                         val items = buildAnswerItems(question.questions, selections, freeText, comments)
                         onAnswer(items, items.isEmpty())
                     },
+                    modifier = Modifier.testTag(UiTestTags.QUESTION_SUBMIT),
                 ) {
                     Text("提交")
                 }

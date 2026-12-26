@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +69,7 @@ import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.share.ShareIntake
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
 import top.xlaw.fachuan.ui.pdf.PdfPreviewDialog
 import top.xlaw.fachuan.ui.theme.FachuanBrandMedallion
@@ -115,11 +119,13 @@ fun BotChatScreen(
     scopeOptions: List<ScopeOption> = emptyList(),
     onSelectScope: (SessionScope) -> Unit = {},
     onQuickPrompt: (String) -> Unit = {},
+    loadingHistory: Boolean = false,
     hasMoreHistory: Boolean = false,
     loadingMoreHistory: Boolean = false,
     onLoadMoreHistory: () -> Unit = {},
     onRateMessage: (Int, String) -> Unit = { _, _ -> },
     onRefreshPending: () -> Unit = {},
+    scopePickerRequestNonce: Int = 0,
 ) {
     val semantic = LocalFachuanColors.current
     val context = LocalContext.current
@@ -128,6 +134,10 @@ fun BotChatScreen(
     var showConfigSheet by remember { mutableStateOf(false) }
     var showScopePicker by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
+
+    LaunchedEffect(scopePickerRequestNonce) {
+        if (scopePickerRequestNonce > 0) showScopePicker = true
+    }
 
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val modelDisplay = selectedModel
@@ -230,7 +240,10 @@ fun BotChatScreen(
         // 错误提示条
         errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag(UiTestTags.BOT_ERROR_BANNER),
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -243,8 +256,30 @@ fun BotChatScreen(
             }
         }
 
-        // 消息流或品牌空态
-        if (messages.isEmpty()) {
+        // 消息流或品牌空态：切会话拉历史期间显示加载态（对齐 Apple `isLoadingHistory`），
+        // 不能直接画「新对话」空态，否则抽屉收起时主画布会闪一下松鼠页。
+        if (messages.isEmpty() && loadingHistory) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "正在加载历史…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else if (messages.isEmpty()) {
             ChatEmptyState(
                 onQuickPrompt = onQuickPrompt,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -353,7 +388,8 @@ fun BotChatScreen(
                     state = inputState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                        .padding(horizontal = 2.dp, vertical = 4.dp)
+                        .testTag(UiTestTags.BOT_COMPOSER_INPUT),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
@@ -381,7 +417,7 @@ fun BotChatScreen(
                 ) {
                     IconButton(
                         onClick = { pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES) },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(34.dp).testTag(UiTestTags.BOT_COMPOSER_ATTACH),
                     ) {
                         Icon(
                             imageVector = FachuanIcons.Attach,
@@ -395,6 +431,7 @@ fun BotChatScreen(
                     ComposerPillButton(
                         label = modelPillLabel,
                         onClick = { showConfigSheet = true },
+                        modifier = Modifier.testTag(UiTestTags.BOT_MODEL_PILL),
                     )
 
                     // 归属选择（仅新建草稿且有可选项时）
@@ -406,6 +443,7 @@ fun BotChatScreen(
                                 else -> "#${sessionScope.refId ?: 0}"
                             },
                             onClick = { showScopePicker = true },
+                            modifier = Modifier.testTag(UiTestTags.BOT_SCOPE_PILL),
                         )
                     }
 
@@ -418,7 +456,7 @@ fun BotChatScreen(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(36.dp).testTag(UiTestTags.BOT_COMPOSER_STOP),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -444,7 +482,7 @@ fun BotChatScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                             },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(36.dp).testTag(UiTestTags.BOT_COMPOSER_SEND),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -639,10 +677,11 @@ private fun ChatEmptyState(onQuickPrompt: (String) -> Unit, modifier: Modifier =
 }
 
 @Composable
-private fun ComposerPillButton(label: String, onClick: () -> Unit) {
+private fun ComposerPillButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val semantic = LocalFachuanColors.current
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, semantic.border),

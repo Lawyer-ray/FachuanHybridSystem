@@ -3,7 +3,6 @@ package top.xlaw.fachuan.ui.theme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -306,7 +305,7 @@ fun FachuanBrandMark(size: Dp = 56.dp, modifier: Modifier = Modifier) {
  */
 @Composable
 fun FachuanBrandMedallion(size: Dp = 64.dp, modifier: Modifier = Modifier) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalFachuanIsDark.current
     val semantic = LocalFachuanColors.current
     val fillBrush = Brush.radialGradient(
         colors = if (isDark) {

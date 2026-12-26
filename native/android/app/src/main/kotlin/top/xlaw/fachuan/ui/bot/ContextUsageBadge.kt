@@ -22,8 +22,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import top.xlaw.fachuan.core.model.ContextUsage
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 import kotlin.math.max
 import kotlin.math.min
@@ -74,9 +76,11 @@ fun ContextUsageBadge(
     val percentText = current.percentLabel ?: "${current.percent}%"
 
     Row(
-        modifier = modifier.clickable(enabled = onCompact != null) {
-            showCompactDialog = true
-        },
+        modifier = modifier
+            .testTag(UiTestTags.BOT_CONTEXT_BADGE)
+            .clickable(enabled = onCompact != null) {
+                showCompactDialog = true
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -125,6 +129,7 @@ fun ContextUsageBadge(
                         onCompact?.invoke()
                     },
                     enabled = onCompact != null,
+                    modifier = Modifier.testTag(UiTestTags.BOT_CONTEXT_COMPACT_CONFIRM),
                 ) {
                     Text("压缩上下文")
                 }

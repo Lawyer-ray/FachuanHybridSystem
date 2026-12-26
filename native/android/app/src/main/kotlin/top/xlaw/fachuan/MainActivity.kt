@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import top.xlaw.fachuan.core.security.DeepLink
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.deeplink.DeepLinkHandler
 import top.xlaw.fachuan.notify.NotificationChannels
 import top.xlaw.fachuan.notify.PendingNotifier
@@ -31,15 +32,24 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         NotificationChannels.ensureChannels(this)
         // 仅首次启动消费 Intent，避免深浅色切换等配置重建时重复触发深链/分享
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null && !appDebugBridge.handleDebugIntent(intent)) {
             incomingState.value = parseIncoming(intent)
         }
-        setContent { FachuanRoot(incoming = incomingState) }
+        setContent {
+            FachuanRoot(
+                incoming = incomingState,
+                onInjectIncoming = { injected ->
+                    val parsed = parseIncoming(injected)
+                    if (parsed != null) incomingState.value = parsed
+                },
+            )
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (appDebugBridge.handleDebugIntent(intent)) return
         val parsed = parseIncoming(intent)
         if (parsed != null) incomingState.value = parsed
     }

@@ -17,6 +17,7 @@ import top.xlaw.fachuan.data.crypto.KeystoreCryptoProvider
 import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
 import top.xlaw.fachuan.store.AppSessionStore
@@ -33,7 +34,7 @@ val appModule =
     module {
         includes(dataModule)
 
-        single { AppConfig.fromBuildConfig() }
+        single { appDebugBridge.resolveConfig(androidContext()) }
         single<CryptoProvider> { KeystoreCryptoProvider(androidContext()) }
         single { FachuanDatabase.build(androidContext()) }
         single<RecentSessionDao> { get<FachuanDatabase>().recentSessionDao() }
@@ -43,8 +44,30 @@ val appModule =
             PendingNotifier(ctx, ctx.getSystemService(NotificationManager::class.java))
         }
 
-        single { AuthManager(store = get<TokenStore>(), baseUrl = get<AppConfig>().apiBaseUrl) }
-        single { ApiClient(baseUrl = get<AppConfig>().apiBaseUrl, auth = get<AuthManager>()) }
+        single {
+            val interceptors = appDebugBridge.networkInterceptors()
+            if (interceptors.isEmpty()) {
+                ApiClient.defaultClient()
+            } else {
+                ApiClient.defaultClient().newBuilder().apply {
+                    interceptors.forEach { addInterceptor(it) }
+                }.build()
+            }
+        }
+        single {
+            AuthManager(
+                store = get<TokenStore>(),
+                baseUrl = get<AppConfig>().apiBaseUrl,
+                client = get(),
+            )
+        }
+        single {
+            ApiClient(
+                baseUrl = get<AppConfig>().apiBaseUrl,
+                auth = get<AuthManager>(),
+                client = get(),
+            )
+        }
 
         single {
             val ctx = androidContext()

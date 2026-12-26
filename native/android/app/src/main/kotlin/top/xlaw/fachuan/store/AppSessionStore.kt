@@ -65,6 +65,9 @@ data class BotUiState(
     val sessionsLoaded: Boolean = false,
     val currentSessionId: String? = null,
     val messages: List<CopilotMessage> = emptyList(),
+
+    /** 正在切换会话并拉历史（对齐 Apple `isLoadingHistory`）：期间不渲染空态，避免闪一下「新对话」松鼠页。 */
+    val loadingHistory: Boolean = false,
     val hasMoreHistory: Boolean = false,
     val loadingMoreHistory: Boolean = false,
     val approvals: List<PendingApproval> = emptyList(),
@@ -303,6 +306,7 @@ class AppSessionStore(
                     currentSessionId = sessionId,
                     scope = scope,
                     messages = emptyList(),
+                    loadingHistory = true,
                     hasMoreHistory = false,
                     approvals = emptyList(),
                     questions = emptyList(),
@@ -322,7 +326,14 @@ class AppSessionStore(
                     runCatching { sessionCache.loadHistory(sessionId) }.getOrNull()
                 }
                 if (!cachedRows.isNullOrEmpty() && _state.value.currentSessionId == sessionId) {
-                    _state.update { it.copy(messages = Transcript.historyToMessages(cachedRows)) }
+                    // 有缓存先秒开（仍保持 loadingHistory，避免空态闪现），同时后台拉权威页。
+                    _state.update {
+                        if (it.currentSessionId == sessionId) {
+                            it.copy(messages = Transcript.historyToMessages(cachedRows))
+                        } else {
+                            it
+                        }
+                    }
                 }
             }
             try {
@@ -331,19 +342,36 @@ class AppSessionStore(
                 if (_state.value.currentSessionId == sessionId) {
                     val messages = Transcript.historyToMessages(rows)
                     _state.update {
-                        it.copy(
-                            messages = messages,
-                            hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
-                            offline = false,
-                        )
+                        if (it.currentSessionId != sessionId) {
+                            it
+                        } else {
+                            it.copy(
+                                messages = messages,
+                                loadingHistory = false,
+                                hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
+                                offline = false,
+                            )
+                        }
                     }
                     refreshPending()
                     refreshStats()
                 }
             } catch (_: ApiError.Unauthorized) {
-                _state.update { it.copy(errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
+                _state.update {
+                    it.copy(
+                        loadingHistory = false,
+                        errorMessage = "登录已失效，请重新登录",
+                        loggedOutByAuth = true,
+                    )
+                }
             } catch (_: Exception) {
-                _state.update { it.copy(offline = true) }
+                _state.update {
+                    if (it.currentSessionId != sessionId) {
+                        it
+                    } else {
+                        it.copy(loadingHistory = false, offline = true)
+                    }
+                }
             }
         }
     }
@@ -386,6 +414,7 @@ class AppSessionStore(
                 currentSessionId = null,
                 scope = scope,
                 messages = emptyList(),
+                loadingHistory = false,
                 hasMoreHistory = false,
                 approvals = emptyList(),
                 questions = emptyList(),
@@ -1067,6 +1096,33 @@ class AppSessionStore(
         }
     }
 
+    /** 仅限同模块 `src/debug/` 调试工具与单测使用：注入/清理本地界面状态。 */
+    internal fun debugUpdateState(transform: (BotUiState) -> BotUiState) {
+        _state.update(transform)
+    }
+
+    /** 仅限同模块 `src/debug/` 调试工具使用：按需清理 Room 缓存与当前账号草稿。 */
+    internal suspend fun debugClearCaches(clearRoom: Boolean, clearDrafts: Boolean) {
+        if (clearRoom) {
+            runCatching { withContext(Dispatchers.IO) { sessionCache?.clearAll() } }
+        }
+        if (clearDrafts) {
+            val account = bookAccount()
+            runCatching { withContext(Dispatchers.IO) { draftStorage.wipe(account) } }
+        }
+    }
+
+    /**
+     * 仅限同模块 `src/debug/` 调试工具使用：把当前 access token 替换为已过期占位 JWT
+     * （保留真实 refresh token），使下一次 API / Web 刷新真实走通单飞刷新链路。
+     */
+    internal suspend fun debugExpireAccessToken(): Boolean {
+        val current = auth.currentTokens() ?: return false
+        auth.save(TokenPair(access = DEBUG_EXPIRED_JWT, refresh = current.refresh))
+        _state.update { it.copy(tokenVersion = it.tokenVersion + 1) }
+        return true
+    }
+
     private fun BotUiState.selectedAgents(): List<AgentSpec> {
         val kind = selectedBackend ?: return emptyList()
         return listOf(
@@ -1087,5 +1143,8 @@ class AppSessionStore(
     companion object {
         private const val HISTORY_PAGE_SIZE = 200
         private const val MAX_TOKEN_LEN = 8192
+
+        // 仅用于 Debug 触发 JwtExpiry.isExpired()：header={"alg":"HS256"}, payload={"exp":1}；占位串非真实凭证
+        private const val DEBUG_EXPIRED_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9.debug" // pragma: allowlist secret
     }
 }

@@ -25,7 +25,6 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.BuildConfig
 import top.xlaw.fachuan.store.WebRefreshResult
+import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -130,7 +130,8 @@ fun FachuanWebTab(
     webController: WebTabController? = null,
 ) {
     val context = LocalContext.current
-    val darkTheme = isSystemInDarkTheme()
+    // 与原生壳同源：已计入设置里的外观覆盖（跟随系统/浅色/深色），不再直接读系统深色。
+    val darkTheme = LocalFachuanIsDark.current
     val currentDarkTheme by rememberUpdatedState(darkTheme)
     val bridgeSupported = remember {
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)

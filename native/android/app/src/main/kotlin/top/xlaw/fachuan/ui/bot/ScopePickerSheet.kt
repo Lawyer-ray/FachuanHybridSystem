@@ -23,12 +23,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.state.ScopeOptionFilter
+import top.xlaw.fachuan.ui.UiTestTags
 
 /**
  * 新建会话归属选择弹窗（对齐 macOS `ScopePickerSheet`）：
@@ -73,7 +75,8 @@ fun ScopePickerSheet(
                 lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp)
+                    .testTag(UiTestTags.SCOPE_SEARCH),
             )
             LazyColumn(
                 modifier = Modifier
@@ -87,6 +90,7 @@ fun ScopePickerSheet(
                         title = "通用对话",
                         selected = selected.isChat,
                         onClick = { onPick(SessionScope.chat) },
+                        modifier = Modifier.testTag(UiTestTags.SCOPE_ITEM_CHAT),
                     )
                 }
                 if (noMatches) {
@@ -113,6 +117,7 @@ fun ScopePickerSheet(
                             onClick = {
                                 onPick(SessionScope(SessionScope.Kind.Contract, refId, option.name))
                             },
+                            modifier = Modifier.testTag(UiTestTags.scopeItem("contract", refId)),
                         )
                     }
                 }
@@ -128,6 +133,7 @@ fun ScopePickerSheet(
                             onClick = {
                                 onPick(SessionScope(SessionScope.Kind.Case, refId, option.name))
                             },
+                            modifier = Modifier.testTag(UiTestTags.scopeItem("case", refId)),
                         )
                     }
                 }
@@ -159,10 +165,10 @@ private fun ScopeSectionHeader(title: String, count: Int) {
 }
 
 @Composable
-private fun ScopePickerRow(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun ScopePickerRow(title: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 2.dp),
         shape = RoundedCornerShape(10.dp),

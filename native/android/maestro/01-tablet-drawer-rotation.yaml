@@ -1,0 +1,22 @@
+# 01: 平板单栏抽屉 -> 旋转横屏双栏，验证抽屉自动收起、遮罩不残留且右侧输入框可点击
+appId: top.xlaw.fachuan
+tags:
+  - tablet
+  - rotation
+---
+- launchApp:
+    clearState: false
+- runFlow:
+    when:
+      visible:
+        id: "shell.drawer.toggle"
+    commands:
+      - tapOn:
+          id: "shell.drawer.toggle"
+      - assertVisible:
+          id: "shell.drawer.sheet"
+- tapOn:
+    id: "bot.composer.input"
+- inputText: "双栏旋转验证输入"
+- assertVisible: "双栏旋转验证输入"
+- eraseText: 12

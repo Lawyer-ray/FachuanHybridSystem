@@ -50,12 +50,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -64,12 +67,16 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -81,7 +88,11 @@ import org.koin.compose.koinInject
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.data.AppConfig
+import top.xlaw.fachuan.debug.DebugShellHooks
+import top.xlaw.fachuan.debug.DebugShellSnapshot
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.bot.AdaptiveBotShell
 import top.xlaw.fachuan.ui.bot.BotChatScreen
 import top.xlaw.fachuan.ui.bot.isTwoPane
@@ -125,7 +136,12 @@ fun SplashScreen() {
  * - Bot 与 Web 在同一 `Box` 内保活，160ms 透明度交叉过渡，切 Tab 不销毁 WebView。
  */
 @Composable
-fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath: String? = null) {
+fun ShellScreen(
+    store: AppSessionStore,
+    onLoggedOut: () -> Unit,
+    initialWebPath: String? = null,
+    onInjectIncoming: (Intent) -> Unit = {},
+) {
     val shellViewModel: ShellViewModel = koinViewModel()
     val config: AppConfig = koinInject()
     val state by store.state.collectAsState()
@@ -136,15 +152,68 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
     var deleteTarget by remember { mutableStateOf<AgentSession?>(null) }
     var savingEnvelope by remember { mutableStateOf<DownloadEnvelope?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var scopePickerRequestNonce by remember { mutableIntStateOf(0) }
     val webController = remember { WebTabController() }
 
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val twoPane = isTwoPane(adaptiveInfo.windowSizeClass, adaptiveInfo.windowSizeClass)
+    val density = LocalDensity.current
+    val containerSize = LocalWindowInfo.current.containerSize
+    val widthDp = with(density) { containerSize.width.toDp().value.toInt() }
+    val heightDp = with(density) { containerSize.height.toDp().value.toInt() }
     val context = LocalContext.current
+    val webViewVersion = remember(context) {
+        runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull().orEmpty()
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semantic = LocalFachuanColors.current
+
+    val liveSnapshot = DebugShellSnapshot(
+        selectedTab = if (selectedTab == ShellTab.Web) "web" else "bot",
+        twoPane = twoPane,
+        drawerOpen = drawerState.isOpen,
+        widthDp = widthDp,
+        heightDp = heightDp,
+        isLandscape = widthDp > heightDp,
+        webViewVersion = webViewVersion,
+    )
+    val latestSnapshot by rememberUpdatedState(liveSnapshot)
+    val latestTwoPane by rememberUpdatedState(twoPane)
+    LaunchedEffect(liveSnapshot) {
+        appDebugBridge.updateLiveSnapshot(liveSnapshot)
+    }
+    DisposableEffect(store, onInjectIncoming) {
+        val hooks = DebugShellHooks(
+            snapshot = { latestSnapshot },
+            selectTab = { tab ->
+                if (tab == "web") {
+                    webVisited = true
+                    selectedTab = ShellTab.Web
+                } else {
+                    selectedTab = ShellTab.Bot
+                }
+            },
+            setDrawerOpen = { open ->
+                scope.launch {
+                    if (open && !latestTwoPane) {
+                        drawerState.open()
+                    } else {
+                        drawerState.close()
+                    }
+                }
+            },
+            openSettings = { showSettings = true },
+            openScopePicker = {
+                selectedTab = ShellTab.Bot
+                scopePickerRequestNonce += 1
+            },
+            injectIncomingIntent = onInjectIncoming,
+        )
+        appDebugBridge.registerShellHooks(hooks)
+        onDispose { appDebugBridge.unregisterShellHooks(hooks) }
+    }
 
     // 竖屏打开抽屉后旋转到横屏双栏：ModalNavigationDrawer 的 drawerState 仍是 Open，
     // 会画出全屏 scrim 盖住右侧主画布，而双栏下 gesturesEnabled=false 导致 scrim 点不灭
@@ -229,7 +298,10 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
 
             "bot" -> {
                 selectedTab = ShellTab.Bot
-                runCatching { drawerState.close() }
+                // 抽屉的关闭只由抽屉自己的回调负责（onSelect / onNewChat / ...）。
+                // 这里不能再调一次 close()：selectSession/newLocalDraft 都会写 pendingTab，
+                // 本 effect 与抽屉回调几乎同时各起一次 anchoredDrag，互相取消掉收起动画，
+                // 真机表现为抽屉「瞬间闪现消失」而不是顺滑滑出。
             }
 
             else -> Unit
@@ -314,22 +386,28 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
                 currentSessionId = state.currentSessionId,
                 onSelect = { id ->
                     shellViewModel.clearDraftState(store)
-                    store.selectSession(id)
-                    scope.launch { drawerState.close() }
+                    // 先等抽屉收起动画播完，再切会话状态：切换要拆旧消息列表 + 画新内容
+                    // （真机实搭 50–75ms 长帧），跟收起动画抢 UI 线程会让抽屉「抖一下直接瞬移」。
+                    scope.launch {
+                        if (drawerState.isOpen) runCatching { drawerState.close() }
+                        store.selectSession(id)
+                    }
                 },
                 onNewChat = {
                     shellViewModel.clearDraftState(store)
-                    store.newLocalDraft(SessionScope.chat)
-                    scope.launch { drawerState.close() }
+                    scope.launch {
+                        if (drawerState.isOpen) runCatching { drawerState.close() }
+                        store.newLocalDraft(SessionScope.chat)
+                    }
                 },
                 onRename = { session -> renameTarget = session },
                 onDelete = { session -> deleteTarget = session },
                 onOpenSettings = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { runCatching { drawerState.close() } }
                     showSettings = true
                 },
                 onLogout = {
-                    scope.launch { drawerState.close() }
+                    scope.launch { runCatching { drawerState.close() } }
                     performLogout()
                 },
             )
@@ -380,6 +458,7 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
                             onDelete = { deleteTarget = it },
                             onLogout = performLogout,
                             onOpenSettings = { showSettings = true },
+                            scopePickerRequestNonce = scopePickerRequestNonce,
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
                         )
@@ -425,7 +504,10 @@ private fun UnifiedTopBar(
         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             when (selectedTab) {
                 ShellTab.Bot -> if (showMenuButton) {
-                    IconButton(onClick = onOpenDrawer) {
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
+                    ) {
                         Icon(
                             imageVector = FachuanIcons.Menu,
                             contentDescription = "打开会话列表",
@@ -435,7 +517,11 @@ private fun UnifiedTopBar(
                     }
                 }
 
-                ShellTab.Web -> IconButton(onClick = onWebGoBack, enabled = canWebGoBack) {
+                ShellTab.Web -> IconButton(
+                    onClick = onWebGoBack,
+                    enabled = canWebGoBack,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_WEB_BACK),
+                ) {
                     Icon(
                         imageVector = FachuanIcons.ArrowBack,
                         contentDescription = "网页后退",
@@ -458,7 +544,10 @@ private fun UnifiedTopBar(
         // 右侧操作位（固定 44dp 宽度）
         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             when (selectedTab) {
-                ShellTab.Bot -> IconButton(onClick = onNewChat) {
+                ShellTab.Bot -> IconButton(
+                    onClick = onNewChat,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_NEW_CHAT),
+                ) {
                     Icon(
                         imageVector = FachuanIcons.NewChat,
                         contentDescription = "新对话",
@@ -467,7 +556,10 @@ private fun UnifiedTopBar(
                     )
                 }
 
-                ShellTab.Web -> IconButton(onClick = onWebReload) {
+                ShellTab.Web -> IconButton(
+                    onClick = onWebReload,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_WEB_RELOAD),
+                ) {
                     Icon(
                         imageVector = FachuanIcons.Refresh,
                         contentDescription = "刷新网页",
@@ -498,23 +590,25 @@ private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> 
                 label = "Bot",
                 selected = selectedTab == ShellTab.Bot,
                 onClick = { onSelectTab(ShellTab.Bot) },
+                modifier = Modifier.testTag(UiTestTags.SHELL_TAB_BOT),
             )
             SegmentButton(
                 label = "Web",
                 selected = selectedTab == ShellTab.Web,
                 onClick = { onSelectTab(ShellTab.Web) },
+                modifier = Modifier.testTag(UiTestTags.SHELL_TAB_WEB),
             )
         }
     }
 }
 
 @Composable
-private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(7.dp),
         color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
         shadowElevation = if (selected) 1.dp else 0.dp,
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(7.dp))
             .clickable(onClick = onClick),
     ) {
@@ -545,6 +639,7 @@ private fun BotTabContent(
     onDelete: (AgentSession) -> Unit,
     onLogout: () -> Unit,
     onOpenSettings: () -> Unit,
+    scopePickerRequestNonce: Int,
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
 ) {
@@ -636,11 +731,13 @@ private fun BotTabContent(
                 onQuickPrompt = { prompt ->
                     store.editDraft { it.copy(text = prompt) }
                 },
+                loadingHistory = state.loadingHistory,
                 hasMoreHistory = state.hasMoreHistory,
                 loadingMoreHistory = state.loadingMoreHistory,
                 onLoadMoreHistory = { store.loadMoreHistory() },
                 onRateMessage = { mid, rating -> store.rateMessage(mid, rating) },
                 onRefreshPending = { store.refreshPending() },
+                scopePickerRequestNonce = scopePickerRequestNonce,
                 modifier = Modifier.fillMaxSize(),
             )
         },
@@ -670,7 +767,8 @@ private fun WebTabContent(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .alpha(alpha),
+            .alpha(alpha)
+            .testTag(UiTestTags.WEB_CONTAINER),
     ) {
         FachuanWebTab(
             webUrl = initialUrl,
@@ -706,6 +804,7 @@ private fun SessionDrawerSheet(
     val semantic = LocalFachuanColors.current
     ModalDrawerSheet(
         drawerContainerColor = semantic.sidebar,
+        modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_SHEET),
     ) {
         SessionDrawerContent(
             modifier = Modifier.fillMaxSize(),
@@ -756,7 +855,10 @@ private fun SessionDrawerContent(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            IconButton(onClick = onNewChat, modifier = Modifier.size(36.dp)) {
+            IconButton(
+                onClick = onNewChat,
+                modifier = Modifier.size(36.dp).testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
+            ) {
                 Icon(
                     imageVector = FachuanIcons.NewChat,
                     contentDescription = "新对话",
@@ -797,14 +899,20 @@ private fun SessionDrawerContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onOpenSettings) {
+            TextButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag(UiTestTags.SHELL_SETTINGS),
+            ) {
                 Text(
                     text = "设置",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onLogout) {
+            TextButton(
+                onClick = onLogout,
+                modifier = Modifier.testTag(UiTestTags.SHELL_LOGOUT),
+            ) {
                 Icon(
                     imageVector = FachuanIcons.Logout,
                     contentDescription = null,
@@ -838,6 +946,7 @@ private fun SessionRowItem(
         color = if (selected) semantic.sidebarActive else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(UiTestTags.sessionRow(session.sessionId))
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onSelect),
     ) {

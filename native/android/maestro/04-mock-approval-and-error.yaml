@@ -1,0 +1,28 @@
+# 04: 零后端等待注入模拟审批卡、提问卡与 SSE 错误帧，验证渲染与清理
+appId: top.xlaw.fachuan
+tags:
+  - mock
+  - cards
+---
+- launchApp:
+    clearState: false
+- openLink: "fachuan-debug://mock/approval"
+- assertVisible:
+    id: "approval.card.debug-mock-approval-1"
+- assertVisible:
+    id: "approval.approve"
+- assertVisible:
+    id: "approval.reject"
+- openLink: "fachuan-debug://mock/question"
+- assertVisible:
+    id: "question.card.debug-mock-question-1"
+- assertVisible:
+    id: "question.submit"
+- openLink: "fachuan-debug://mock/stream_error"
+- assertVisible:
+    id: "bot.error.banner"
+- openLink: "fachuan-debug://mock/clear"
+- assertNotVisible:
+    id: "approval.card.debug-mock-approval-1"
+- assertNotVisible:
+    id: "question.card.debug-mock-question-1"

@@ -7,18 +7,22 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,15 +34,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.BuildConfig
+import top.xlaw.fachuan.core.model.AppearanceMode
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.AppSettings
 import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 
 /**
@@ -66,7 +74,7 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = modifier,
+        modifier = modifier.testTag(UiTestTags.SETTINGS_SHEET),
     ) {
         Column(
             modifier = Modifier
@@ -81,6 +89,16 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             )
 
+            SectionLabel(text = "外观")
+            AppearancePicker(
+                current = AppearanceMode.from(settings.appearance),
+                onPick = { mode ->
+                    scope.launch { settingsStore.update { it.copy(appearance = mode.wire) } }
+                },
+            )
+
+            HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
             SectionLabel(text = "通知")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -93,6 +111,7 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                 )
                 Switch(
                     checked = settings.notificationsEnabled,
+                    modifier = Modifier.testTag(UiTestTags.SETTINGS_NOTIFICATION_SWITCH),
                     onCheckedChange = { enabled ->
                         scope.launch {
                             settingsStore.update { it.copy(notificationsEnabled = enabled) }
@@ -158,6 +177,55 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            appDebugBridge.SettingsDebugSection(onCloseSettings = onDismiss)
+        }
+    }
+}
+
+/** 外观三选一：跟随系统 / 浅色 / 深色（对齐 Apple `SettingsStore.appearance`）。 */
+@Composable
+private fun AppearancePicker(current: AppearanceMode, onPick: (AppearanceMode) -> Unit) {
+    val options = listOf(
+        AppearanceMode.System to "跟随系统",
+        AppearanceMode.Light to "浅色",
+        AppearanceMode.Dark to "深色",
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (mode, label) ->
+            val selected = mode == current
+            Surface(
+                onClick = { onPick(mode) },
+                modifier = Modifier.weight(1f).testTag(UiTestTags.settingsAppearance(mode.wire)),
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) MaterialTheme.colorScheme.secondary else LocalFachuanColors.current.border,
+                ),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
             }
         }
     }

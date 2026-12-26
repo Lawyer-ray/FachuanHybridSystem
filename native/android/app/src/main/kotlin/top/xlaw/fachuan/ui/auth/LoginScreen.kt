@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
@@ -120,7 +122,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                     ) {
                         OutlinedTextField(
                             state = viewModel.username,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_USERNAME),
                             label = { Text("账号") },
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = fieldShape,
@@ -133,7 +135,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
 
                         OutlinedSecureTextField(
                             state = viewModel.password,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_PASSWORD),
                             label = { Text("密码") },
                             shape = fieldShape,
                             colors = fieldColors,
@@ -199,7 +201,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
 
                         uiState.error?.let { message ->
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_ERROR),
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.errorContainer,
                             ) {
@@ -215,7 +217,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                         Spacer(modifier = Modifier.height(2.dp))
 
                         Button(
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag(UiTestTags.AUTH_SUBMIT),
                             enabled = !uiState.loading,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -244,7 +246,10 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                     }
                 }
 
-                TextButton(onClick = { viewModel.toggleMode() }) {
+                TextButton(
+                    onClick = { viewModel.toggleMode() },
+                    modifier = Modifier.testTag(UiTestTags.AUTH_TOGGLE_MODE),
+                ) {
                     Text(
                         text = if (uiState.registerMode) "已有账号？返回登录" else "还没有账号？申请注册",
                         style = MaterialTheme.typography.bodyMedium,
