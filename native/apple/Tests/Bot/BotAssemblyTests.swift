@@ -556,6 +556,123 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(sink.withdrawn.last?.isEmpty, false, "退登撤回本次登录投递的通知")
     }
 
+    /// MAC-R1-002 端到端：写草稿→flush→落盘→文件 mtime/字节确实变化→退登重登（模拟重启，
+    /// AppModel 重新构造 ProtectedDraftStorage + CopilotStore 读回档案）→ 草稿仍在且一致。
+    /// 旧缺陷下 `DraftBook.storage == nil`，全程不落盘、`draftsInMemoryOnly == true`。
+    func testMacR1002DraftPersistsAcrossStorageReopen() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        XCTAssertFalse(store.draftsInMemoryOnly, "密钥可用且无旧档时 storage 必须就位，不能一上来就 memoryOnly")
+        store.setDraftText("MAC-R1-002 持久化验证草稿", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertFalse(store.draftsInMemoryOnly)
+
+        let account = AccountNamespace(apiURL: URL(string: "https://h1.test/api/v1")!, userID: 1)
+        let file = directory.appending(path: account.identifier)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "flush 后必须落盘加密档案")
+        let beforeBytes = try Data(contentsOf: file)
+        XCTAssertNil(beforeBytes.range(of: Data("MAC-R1-002".utf8)), "档案不得含明文草稿")
+        let beforeMtime = try XCTUnwrap(file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        try await Task.sleep(for: .milliseconds(30))
+
+        // 再改一次并 flush：文件 mtime/内容必须变化（旧缺陷下全程不变）。
+        store.setDraftText("MAC-R1-002 持久化验证草稿 第二版", for: store.draftOwner)
+        store.flushDrafts()
+        let afterBytes = try Data(contentsOf: file)
+        XCTAssertNotEqual(afterBytes, beforeBytes, "flush 必须重写加密档案")
+        let afterMtime = try XCTUnwrap(file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        XCTAssertGreaterThan(afterMtime, beforeMtime, "flush 必须更新档案 mtime")
+
+        // 模拟重启：退登（封存）→ 重新登录（AppModel 新构造 ProtectedDraftStorage + CopilotStore 读回）。
+        await app.logout()
+        await app.login(username: "1", password: "")
+        let reopenedStore = try await ready(app, session: "A")
+        XCTAssertFalse(reopenedStore.draftsInMemoryOnly, "重启后必须能从密文档案恢复（memoryOnly == false）")
+        XCTAssertEqual(reopenedStore.draft.text, "MAC-R1-002 持久化验证草稿 第二版")
+        await app.logout()
+    }
+
+    /// MAC-R1-002 孤儿旧档：档案在、密钥永久丢失（历史上迁移删旧项双区误删留下的真实状态）。
+    /// `ProtectedDraftStorage.read` 必须保留原件为 `.orphan-<ts>` 备份并返回 nil，
+    /// 让 DraftBook 用新密钥重建可写档案（`draftsInMemoryOnly == false`），不静默丢且不永久降级。
+    func testMacR1002OrphanedArchiveQuarantinedAndNewDraftWrites() async throws {
+        let account = AccountNamespace(apiURL: URL(string: "https://h1.test/api/v1")!, userID: 1)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: account.identifier)
+
+        // 用「旧密钥」写一份旧档；真实事故状态下旧 keychain 项已没，
+        // keychainKey(create: false) 抛 errSecItemNotFound（不会白送一把新钥匙）。
+        let oldKey = SymmetricKey(size: .bits256)
+        let oldPlain = Data("旧密钥时代无法再解开的密文".utf8)
+        let sealed = try XCTUnwrap(try AES.GCM.seal(oldPlain, using: oldKey, authenticating: Data(account.identifier.utf8)).combined)
+        try sealed.write(to: file)
+
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1", "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureTransport.self]
+        let draftDirectory = directory
+        let newKey = key
+        var keyLost = true
+        let app = AppModel(
+            settings: settings,
+            session: URLSession(configuration: config),
+            auth: auth,
+            draftStorage: {
+                ProtectedDraftStorage(directory: draftDirectory) { _, create in
+                    if keyLost && !create { throw KeychainStoreError.unexpectedStatus(errSecItemNotFound) }
+                    return newKey
+                }
+            },
+            cacheStore: EncryptedSQLiteCacheStore(
+                directory: draftDirectory.appending(path: "cache", directoryHint: .isDirectory),
+                keyProvider: { [newKey] _, _ in newKey }
+            )
+        )
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        XCTAssertFalse(store.draftsInMemoryOnly, "孤儿旧档隔离后应以新密钥重建可写档案")
+        let orphans = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasPrefix(account.identifier + ".orphan-") }
+        XCTAssertEqual(orphans.count, 1, "旧密文必须保留为 orphan 备份，不能静默丢弃")
+        XCTAssertEqual(try Data(contentsOf: directory.appending(path: orphans[0])), sealed, "orphan 备份必须与旧密文逐字节一致")
+
+        // 新密钥重建的档案可写可恢复（write 走 create: true，keyProvider 给新钥匙）。
+        store.setDraftText("新密钥重建后的草稿", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertFalse(store.draftsInMemoryOnly)
+        await app.logout()
+        keyLost = false
+        await app.login(username: "1", password: "")
+        let reopened = try await ready(app, session: "A")
+        XCTAssertFalse(reopened.draftsInMemoryOnly)
+        XCTAssertEqual(reopened.draft.text, "新密钥重建后的草稿")
+        await app.logout()
+    }
+
+    /// 「草稿仅本次可用」数据链路：`CopilotStore.draftsInMemoryOnly` → `BotComposerInput(store:)` → `memoryOnlyNotice`。
+    /// 持久化可用时为 nil（不显示）；storage == nil（副窗口 / 未验证身份）时为 README:75 文案。
+    func testMacR1002ComposerInputCarriesMemoryOnlyNotice() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let persistent = try await ready(app, session: "A")
+        XCTAssertFalse(persistent.draftsInMemoryOnly)
+        let persistentInput = BotComposerInput(store: persistent)
+        XCTAssertFalse(persistentInput.memoryOnly)
+        XCTAssertNil(persistentInput.memoryOnlyNotice, "正常落盘时输入区不显示降级提示")
+
+        // 副窗口（AppModel.makeSecondaryWindowStore 传 storage: nil）→ memoryOnly → 必须提示。
+        let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
+        XCTAssertTrue(secondary.draftsInMemoryOnly)
+        let secondaryInput = BotComposerInput(store: secondary)
+        XCTAssertTrue(secondaryInput.memoryOnly)
+        XCTAssertEqual(secondaryInput.memoryOnlyNotice, "身份或存储保护不可用，草稿仅本次可用")
+        await app.logout()
+    }
+
     func testR02ProtectedArchiveRequiresOriginalKeyAndAccountEvenAfterFileCopy() async throws {
         let base = URL(string: "https://h1.test/api/v1")!
         let first = AccountNamespace(apiURL: base, userID: 1)

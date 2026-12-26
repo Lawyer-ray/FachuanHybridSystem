@@ -67,6 +67,8 @@ public struct ComposerView: View {
     let recoverableSendMenus: [ComposerDraftMenuItem]
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    /// App 根按 `store.draftsInMemoryOnly` 注入：为真时输入区顶部提示「草稿仅本次可用」。
+    @Environment(\.draftStorageMemoryOnly) var draftStorageMemoryOnly
 
     /// 当前识别到的 `@` / `/` token（来自原生编辑器的实际选区/光标）
     @State var menuToken: MentionToken?
@@ -316,6 +318,9 @@ public struct ComposerView: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if draftStorageMemoryOnly {
+                memoryOnlyNoticeBar
+            }
             if let dictationError = dictation.errorMessage, !dictationError.isEmpty {
                 dictationErrorBar(dictationError)
             }
@@ -326,6 +331,30 @@ public struct ComposerView: View {
             cornerRadius: FachuanRadius.panel,
             isFocused: isEditorFocused
         )
+    }
+
+    /// 草稿仅内存提示：与语音提示条同一套语义色；`memoryOnly == false` 时整个视图不存在。
+    private var memoryOnlyNoticeBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(FachuanColor.statusYellowFg)
+                .accessibilityHidden(true)
+            Text(BotComposerInput.memoryOnlyNoticeText)
+                .fachuanFont(.micro)
+                .foregroundStyle(FachuanColor.statusYellowFg)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(FachuanColor.statusYellowBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(FachuanColor.borderLight).frame(height: 0.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("bot.composer.memoryOnlyNotice")
+        .accessibilityLabel(BotComposerInput.memoryOnlyNoticeText)
     }
 
     // MARK: - 宽裕无框输入区与流式提示
