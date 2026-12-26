@@ -35,7 +35,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import socket  # 测试通过 fetch_url.socket.getaddrinfo 注入 DNS 桩（与 outbound_guard 共享同一模块对象）
 import threading
 import time
 import urllib.robotparser
