@@ -20,6 +20,11 @@ def _module() -> Any:
     return importlib.import_module("mcp_server.tools.web_search.fetch_url")
 
 
+def _guard_module() -> Any:
+    """取共享出站守卫模块——DNS 解析发生在它里面，测试通过它的 ``socket`` 注入 DNS 桩。"""
+    return importlib.import_module("apps.core.utils.outbound_guard")
+
+
 def _response(status: int = 200, text: str = "", url: str = "https://example.com/") -> httpx.Response:
     return httpx.Response(status_code=status, content=text.encode("utf-8"), request=httpx.Request("GET", url))
 
@@ -51,7 +56,7 @@ def _public_dns() -> Any:
         ip = "127.0.0.1" if host in ("localhost",) else "93.184.216.34"
         return [(None, None, None, "", (ip, 0))]
 
-    with mock.patch.object(_module().socket, "getaddrinfo", side_effect=_fake_getaddrinfo):
+    with mock.patch.object(_guard_module().socket, "getaddrinfo", side_effect=_fake_getaddrinfo):
         yield
 
 
@@ -903,7 +908,7 @@ class TestSSRFProtection:
     def test_intranet_hostname_blocked(self) -> None:
         """域名解析出内网 IP 同样拦截（按解析结果而非字面判断）。"""
         mod = _module()
-        with mock.patch.object(mod.socket, "getaddrinfo", return_value=[(None, None, None, "", ("10.2.3.4", 0))]):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("10.2.3.4", 0))]):
             result = mod.fetch_url("http://intranet.lawfirm.internal/x")
         assert result["ok"] is False
         assert result["reason"] == "blocked_target"
@@ -911,7 +916,7 @@ class TestSSRFProtection:
     def test_dns_failure_fails_closed(self) -> None:
         """域名解析失败按内部处理——DNS 异常不应成为绕过口。"""
         mod = _module()
-        with mock.patch.object(mod.socket, "getaddrinfo", side_effect=OSError("dns down")):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", side_effect=OSError("dns down")):
             result = mod.fetch_url("http://nonexistent.invalid/x")
         assert result["ok"] is False
         assert result["reason"] == "blocked_target"
@@ -919,7 +924,7 @@ class TestSSRFProtection:
     def test_public_hostname_allowed_to_proceed(self, fake_http: Any) -> None:
         """公网域名放行到 HTTP 层（不被 SSRF 检查拦）。"""
         mod = _module()
-        with mock.patch.object(mod.socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
             _set_response(fake_http, _response(200, "<html><body>" + "正文" * 200 + "</body></html>"))
             result = mod.fetch_url("https://example.com/article")
         assert result.get("reason") != "blocked_target"
@@ -927,7 +932,7 @@ class TestSSRFProtection:
     def test_redirect_to_internal_blocked_mid_hop(self, fake_http: Any) -> None:
         """公网 302 → 内网:第二跳必须被拦,而不是自动跟随。"""
         mod = _module()
-        with mock.patch.object(mod.socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
             redirect = httpx.Response(
                 302,
                 headers={"location": "http://127.0.0.1:8002/admin/"},
@@ -995,7 +1000,7 @@ class TestDnsRebindingPinning:
             ip = answers[min(len(calls) - 1, len(answers) - 1)]
             return [(None, None, None, "", (ip, 0))]
 
-        with mock.patch.object(mod.socket, "getaddrinfo", side_effect=_rebinding):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", side_effect=_rebinding):
             _set_response(fake_http, _response(200, self._HTML))
             result = mod.fetch_url("https://rebind.example.com/a")
 
@@ -1012,7 +1017,7 @@ class TestDnsRebindingPinning:
             (None, None, None, "", ("93.184.216.34", 0)),
             (None, None, None, "", ("127.0.0.1", 0)),
         ]
-        with mock.patch.object(mod.socket, "getaddrinfo", return_value=mixed):
+        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=mixed):
             result = mod.fetch_url("https://mixed.example.com/a")
 
         assert result["ok"] is False
