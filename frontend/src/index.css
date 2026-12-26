@@ -302,8 +302,13 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
+/* fill-mode 用 backwards 而不是 both：both 会把动画终态的 transform
+   （translateY(0) 仍是 computed matrix）永久留在元素上，而任何 transform 都会把
+   页面内非 portal 的 position:fixed 后代重新绑定成它的包含块——消息抽屉曾因此
+   变成相对 7000px 长页面定位、视口里只剩空白。终态本来就和无动画一致，动画结束
+   后让 transform 恢复 none 不改变观感，也避免后续再踩同一坑。 */
 .app-page-enter {
-  animation: app-page-enter 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: app-page-enter 0.22s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 @media (prefers-reduced-motion: reduce) {
   .app-page-enter { animation: none; }

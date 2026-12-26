@@ -301,7 +301,7 @@ function ViewToggle({
           aria-pressed={viewMode === m.key}
           title={m.label}
           className={cn(
-            'flex items-center gap-1 rounded-ctl px-2 py-1 text-small font-medium transition-colors',
+            'flex items-center gap-1 rounded-ctl px-2 py-1 text-small font-medium whitespace-nowrap transition-colors',
             viewMode === m.key
               ? 'bg-secondary text-foreground'
               : 'text-muted-foreground hover:text-foreground',

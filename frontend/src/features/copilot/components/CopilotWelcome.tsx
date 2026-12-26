@@ -56,7 +56,8 @@ export function CopilotWelcome() {
             : '案件、合同、期限、财务的材料与初稿归我；对外发送和报价不归我。文件也能直接拖进来。'}
         </p>
       </div>
-      <div className="grid w-full max-w-sm grid-cols-2 gap-1.5">
+      {/* 320px 手机上两列每张卡只剩 123px，五个字的「今日待跟进」已被截断；<360 改单列 */}
+      <div className="grid w-full max-w-sm grid-cols-1 gap-1.5 min-[360px]:grid-cols-2">
         {suggestions.map((s) => (
           <button
             key={s.label}

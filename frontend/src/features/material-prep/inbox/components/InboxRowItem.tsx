@@ -136,7 +136,10 @@ export const InboxRowItem = memo(function InboxRowItem({
       </span>
 
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
+        {/* 允许换行：手机窄屏（320px 时中栏只剩 ~120px）里「待选案件（5 个候选）」
+            这类徽标本身就有 111px，和主题挤在同一行会把主题压成 0 宽。折到下一行后
+            主题独占整行，徽标仍完整可见。 */}
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span
             className={cn(
               // 窄屏给主题两行：一行只够十来个字，收件箱里最先要看的就是主题

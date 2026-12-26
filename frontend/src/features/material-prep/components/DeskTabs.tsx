@@ -56,8 +56,8 @@ export function DeskTabs({
   rightSlot?: ReactNode
 }) {
   return (
-    <div className="mb-4 flex flex-wrap items-end gap-4">
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="mb-4 flex flex-wrap items-end gap-4 max-[680px]:gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {/* 一级：收件箱 / 材料包。材料包某状态下的计数是三个状态之和——
             一级页签回答"这一支里有多少东西"，细分数看右边的二级页签。 */}
         <div className="flex items-center gap-0.5 rounded-card bg-secondary p-[3px]">
@@ -121,7 +121,9 @@ export function DeskTabs({
         <span className="mx-2 hidden h-[18px] w-px bg-zinc-300 sm:block" />
         <span className="hidden text-meta text-muted-foreground sm:inline">全部材料都靠手划，机器不猜</span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      {/* 窄屏把动作组放到下一行并允许折行：三个动作（回传件待核对 / 客户链接 /
+          新建材料包）总宽超过 320px 屏幕的净宽，不换行会把「新建材料包」顶出视口。 */}
+      <div className="ml-auto flex flex-wrap items-center gap-2 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:gap-1.5">
         {rightSlot}
         <Button onClick={onOpenShareLinks} size="sm" variant="outline">
           <Link2 className="h-4 w-4" />

@@ -1,4 +1,5 @@
 import { useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { X } from 'lucide-react'
 
@@ -72,7 +73,12 @@ export function MessageDrawer({
     [navigate, onClose],
   )
 
-  return (
+  // 必须 portal 到 body：AppShell 的 main 带 app-page-enter 入场动画，动画结束后
+  // computed transform 仍是单位矩阵（animation-fill-mode: both），它会被当成
+  // fixed 后代的包含块——消息抽屉变成了相对整张 7000px 长的列表定位（实测
+  // top=54/bottom=7014，视口里只剩空白，看不到头部与关闭钮）。DetailDrawer 已因
+  // 同一坑 portal 到 body（见其文件头注释），这里同口径修补。
+  return createPortal(
     <>
       {/* 遮罩：点击关闭（抽屉内部点击不冒泡到遮罩，因为抽屉单独叠在上层）。
           退场期间 `pointer-events-none`：220ms 里它还在淡出，但不能挡住用户对
@@ -134,6 +140,7 @@ export function MessageDrawer({
           <MessageContent row={row} onConverted={onConverted} onOpenPack={openPack} returnedFiling={returnedFiling} />
         </div>
       </aside>
-    </>
+    </>,
+    document.body,
   )
 }
