@@ -146,6 +146,13 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semantic = LocalFachuanColors.current
 
+    // 竖屏打开抽屉后旋转到横屏双栏：ModalNavigationDrawer 的 drawerState 仍是 Open，
+    // 会画出全屏 scrim 盖住右侧主画布，而双栏下 gesturesEnabled=false 导致 scrim 点不灭
+    // （真机复现：抽屉打开时旋转，右侧全部点不动）。进入双栏时强制收起抽屉。
+    LaunchedEffect(twoPane) {
+        if (twoPane && drawerState.isOpen) drawerState.snapTo(DrawerValue.Closed)
+    }
+
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
