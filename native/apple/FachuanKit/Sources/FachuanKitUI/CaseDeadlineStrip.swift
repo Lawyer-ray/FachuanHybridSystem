@@ -49,7 +49,7 @@ public struct CaseDeadlineStrip: View {
                 }
                 if deadlines.count > 3 {
                     Text("另有 \(deadlines.count - 3) 条，去 Web 查看")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
             }
@@ -75,16 +75,16 @@ public struct CaseDeadlineStrip: View {
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .accessibilityHidden(true)
             Text("本案期限")
-                .font(FachuanType.small.weight(.medium))
+                .fachuanFont(.small, weight: .medium)
                 .foregroundStyle(FachuanColor.foreground)
             Text(summaryText)
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .lineLimit(1)
             Spacer(minLength: FachuanSpacing.sm)
             if let onOpenWeb {
                 Button("去 Web 核对", action: onOpenWeb)
-                    .font(FachuanType.meta)
+                    .fachuanFont(.meta)
                     .buttonStyle(.plain)
                     .foregroundStyle(FachuanColor.statusBlueFg)
                     .accessibilityIdentifier("bot.deadline.openWeb")
@@ -97,22 +97,22 @@ public struct CaseDeadlineStrip: View {
     private var emptyState: some View {
         if isLoading {
             Text("正在加载期限…")
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .accessibilityIdentifier("bot.deadline.loading")
         } else if let errorMessage, !errorMessage.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.xs) {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.statusYellowFg)
                 Text("期限加载失败：\(errorMessage)")
-                    .font(FachuanType.meta)
+                    .fachuanFont(.meta)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(2)
                 Spacer(minLength: 0)
                 if let onRetry {
                     Button("重试", action: onRetry)
-                        .font(FachuanType.meta)
+                        .fachuanFont(.meta)
                         .buttonStyle(.plain)
                         .foregroundStyle(FachuanColor.statusBlueFg)
                         .accessibilityIdentifier("bot.deadline.retry")
@@ -120,7 +120,7 @@ public struct CaseDeadlineStrip: View {
             }
         } else {
             Text("暂无案件直挂期限")
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .accessibilityIdentifier("bot.deadline.empty")
         }
@@ -130,25 +130,25 @@ public struct CaseDeadlineStrip: View {
         let tone = colors(for: item.tone)
         return HStack(spacing: FachuanSpacing.xs) {
             Text(item.typeLabel)
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(tone.fg)
                 .lineLimit(1)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(tone.bg, in: Capsule())
             Text(item.content)
-                .font(FachuanType.small)
+                .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.foreground)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(1)
             Spacer(minLength: FachuanSpacing.xs)
             Text(Self.monthDayLabel(item.dueAt))
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .monospacedDigit()
             Text(item.countdownText)
-                .font(FachuanType.micro.weight(.medium))
+                .fachuanFont(.micro, weight: .medium)
                 .monospacedDigit()
                 .foregroundStyle(tone.fg)
                 .lineLimit(1)
@@ -163,7 +163,7 @@ public struct CaseDeadlineStrip: View {
 
     private var sourceNote: some View {
         Text("仅含案件直挂提醒；日志级 / 合同期限请去 Web 核对")
-            .font(FachuanType.micro)
+            .fachuanFont(.micro)
             .foregroundStyle(FachuanColor.mutedForeground)
             .lineLimit(1)
     }

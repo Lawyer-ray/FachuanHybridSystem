@@ -14,26 +14,49 @@ import UIKit
 /// 把一段连续的非卡片 Markdown 块（标题/段落/列表/引用/公式/分割线）合并为单一 `NSAttributedString`，
 /// 保留 `[Kn]` 行内引用链接与强调样式，使原生文本视图可跨段落拖选。
 enum UnifiedMarkdownDocumentBuilder {
+    /// 文档字号基准（1.0 时与既有视觉完全一致）：标题 18/14/13、正文 13、数学 12.5、分割线 11、块间距 6。
+    /// `textScale` 来自环境 `\.fachuanTextScale`（0.9–1.6）；经 `FachuanType.scaledSize` 对非 1.0 倍率取整。
     static func build(
         blocks: [MarkdownBlock],
-        knownCitations: Set<Int>
+        knownCitations: Set<Int>,
+        textScale: CGFloat = FachuanTextScale.defaultValue
     ) -> NSAttributedString {
+        let scale = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        func scaled(_ base: CGFloat) -> CGFloat {
+            FachuanType.scaledSize(baseSize: base, textScale: scale)
+        }
+        let bodySize = scaled(13)
+        let codeInlineMinSize = scaled(11)
         let output = NSMutableAttributedString()
         for (idx, block) in blocks.enumerated() {
             if idx > 0 {
                 output.append(NSAttributedString(string: "\n", attributes: [
-                    .font: platformFont(size: 6, weight: .regular)
+                    .font: platformFont(size: scaled(6), weight: .regular)
                 ]))
             }
             switch block {
             case .heading(let level, let content):
-                let size: CGFloat = level == 1 ? 18 : (level == 2 ? 14 : 13)
-                let attr = inlineNSAttributed(content, fontSize: size, weight: .semibold, color: foregroundPlatformColor, known: knownCitations)
+                let size: CGFloat = level == 1 ? scaled(18) : (level == 2 ? scaled(14) : bodySize)
+                let attr = inlineNSAttributed(
+                    content,
+                    fontSize: size,
+                    weight: .semibold,
+                    color: foregroundPlatformColor,
+                    known: knownCitations,
+                    codeInlineMinSize: codeInlineMinSize
+                )
                 applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6)
                 output.append(attr)
 
             case .paragraph(let content):
-                let attr = inlineNSAttributed(content, fontSize: 13, weight: .regular, color: foregroundPlatformColor, known: knownCitations)
+                let attr = inlineNSAttributed(
+                    content,
+                    fontSize: bodySize,
+                    weight: .regular,
+                    color: foregroundPlatformColor,
+                    known: knownCitations,
+                    codeInlineMinSize: codeInlineMinSize
+                )
                 applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6)
                 output.append(attr)
 
@@ -47,10 +70,17 @@ enum UnifiedMarkdownDocumentBuilder {
                         bullet = parsed.indentLevel == 0 ? "• " : "◦ "
                     }
                     let line = NSMutableAttributedString(string: bullet, attributes: [
-                        .font: platformFont(size: 13, weight: .regular),
+                        .font: platformFont(size: bodySize, weight: .regular),
                         .foregroundColor: mutedPlatformColor
                     ])
-                    line.append(inlineNSAttributed(parsed.text, fontSize: 13, weight: .regular, color: foregroundPlatformColor, known: knownCitations))
+                    line.append(inlineNSAttributed(
+                        parsed.text,
+                        fontSize: bodySize,
+                        weight: .regular,
+                        color: foregroundPlatformColor,
+                        known: knownCitations,
+                        codeInlineMinSize: codeInlineMinSize
+                    ))
                     if itemIdx < items.count - 1 {
                         line.append(NSAttributedString(string: "\n"))
                     }
@@ -62,10 +92,17 @@ enum UnifiedMarkdownDocumentBuilder {
             case .numbered(let items):
                 for (itemIdx, item) in items.enumerated() {
                     let prefix = NSMutableAttributedString(string: "\(itemIdx + 1). ", attributes: [
-                        .font: platformFont(size: 13, weight: .regular),
+                        .font: platformFont(size: bodySize, weight: .regular),
                         .foregroundColor: mutedPlatformColor
                     ])
-                    prefix.append(inlineNSAttributed(item, fontSize: 13, weight: .regular, color: foregroundPlatformColor, known: knownCitations))
+                    prefix.append(inlineNSAttributed(
+                        item,
+                        fontSize: bodySize,
+                        weight: .regular,
+                        color: foregroundPlatformColor,
+                        known: knownCitations,
+                        codeInlineMinSize: codeInlineMinSize
+                    ))
                     if itemIdx < items.count - 1 {
                         prefix.append(NSAttributedString(string: "\n"))
                     }
@@ -74,13 +111,20 @@ enum UnifiedMarkdownDocumentBuilder {
                 }
 
             case .quote(let content):
-                let attr = inlineNSAttributed(content, fontSize: 13, weight: .regular, color: mutedPlatformColor, known: knownCitations)
+                let attr = inlineNSAttributed(
+                    content,
+                    fontSize: bodySize,
+                    weight: .regular,
+                    color: mutedPlatformColor,
+                    known: knownCitations,
+                    codeInlineMinSize: codeInlineMinSize
+                )
                 applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6, headIndent: 12, firstLineHeadIndent: 12)
                 output.append(attr)
 
             case .math(let formula):
                 let attr = NSMutableAttributedString(string: formula, attributes: [
-                    .font: monospacedPlatformFont(size: 12.5),
+                    .font: monospacedPlatformFont(size: scaled(12.5)),
                     .foregroundColor: foregroundPlatformColor
                 ])
                 applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6, headIndent: 10, firstLineHeadIndent: 10)
@@ -88,7 +132,7 @@ enum UnifiedMarkdownDocumentBuilder {
 
             case .divider:
                 let attr = NSMutableAttributedString(string: "──────────", attributes: [
-                    .font: platformFont(size: 11, weight: .regular),
+                    .font: platformFont(size: scaled(11), weight: .regular),
                     .foregroundColor: mutedPlatformColor
                 ])
                 output.append(attr)
@@ -110,7 +154,8 @@ enum UnifiedMarkdownDocumentBuilder {
         fontSize: CGFloat,
         weight: PlatformFontWeight,
         color: PlatformColor,
-        known: Set<Int>
+        known: Set<Int>,
+        codeInlineMinSize: CGFloat = 11
     ) -> NSMutableAttributedString {
         let parsed = MarkdownInline.parse(source)
         let linked = MarkdownCitationLinker.linkCitations(in: parsed, known: known)
@@ -124,7 +169,8 @@ enum UnifiedMarkdownDocumentBuilder {
             ]
             if let intent {
                 if intent.contains(.code) {
-                    attrs[.font] = monospacedPlatformFont(size: max(11, fontSize - 1))
+                    // 行内代码字号：基准 fontSize-1，但不低于随倍率缩放的 11pt 下限（1.0 时 12pt ≥ 11pt，与既有行为一致）。
+                    attrs[.font] = monospacedPlatformFont(size: max(codeInlineMinSize, fontSize - 1))
                 } else if intent.contains(.stronglyEmphasized) {
                     attrs[.font] = platformFont(size: fontSize, weight: .semibold)
                 } else if intent.contains(.emphasized) {

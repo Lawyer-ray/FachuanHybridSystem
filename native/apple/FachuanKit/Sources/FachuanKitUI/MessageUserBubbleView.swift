@@ -20,7 +20,7 @@ struct MessageUserBubbleView: View {
                 let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     Text(message.content)
-                        .font(FachuanType.body)
+                        .fachuanFont(.body)
                         .foregroundStyle(FachuanColor.foreground)
                         .textSelection(.enabled)
                         .multilineTextAlignment(.leading)
@@ -34,7 +34,7 @@ struct MessageUserBubbleView: View {
                 }
                 if let createdAt = message.createdAt {
                     Text(fachuanClock(createdAt))
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
                         #if os(macOS)
@@ -67,11 +67,11 @@ struct MessageUserBubbleView: View {
             if let quote = message.quote, !quote.text.isEmpty {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: "quote.opening")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                     Text(quote.text)
-                        .font(FachuanType.meta)
+                        .fachuanFont(.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .lineLimit(2)
                 }
@@ -96,16 +96,16 @@ struct MessageUserBubbleView: View {
     private func chip(icon: String, text: String, trailing: String?) -> some View {
         HStack(spacing: FachuanSpacing.xs) {
             Image(systemName: icon)
-                .font(FachuanType.micro)
+                .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.foreground)
                 .accessibilityHidden(true)
             Text(text)
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .lineLimit(1)
             if let trailing {
                 Text(trailing)
-                    .font(FachuanType.meta)
+                    .fachuanFont(.meta)
                     .foregroundStyle(FachuanColor.foreground)
                     .monospacedDigit()
             }

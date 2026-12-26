@@ -184,6 +184,13 @@ final class ComposerNSScrollView: NSScrollView {
 struct ComposerNativeEditor: NSViewRepresentable {
     static let minHeight: CGFloat = 36
     static let maxHeight: CGFloat = 156
+    /// 输入框正文基准字号（与 `FachuanType.body` 13pt 同值）；实际字号 = `fontPointSize(textScale:)`。
+    nonisolated static let baseFontSize: CGFloat = FachuanTypeStyle.body.baseSize
+
+    /// 纯函数：界面字号倍率 → 输入框字号。1.0 时精确 13pt（视觉不变）；0.9–1.6 按 `FachuanType.scaledSize` 取整。
+    nonisolated static func fontPointSize(textScale: CGFloat) -> CGFloat {
+        FachuanType.scaledSize(baseSize: baseFontSize, textScale: textScale)
+    }
 
     @Binding var text: String
     let isEnabled: Bool
@@ -196,6 +203,8 @@ struct ComposerNativeEditor: NSViewRepresentable {
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
     var onPasteFileURLs: (([URL]) -> Void)? = nil
     var focusRequest: UUID? = nil
+    /// 由 `ComposerView` 从环境 `\.fachuanTextScale` 传入；默认 1.0 保持旧调用兼容。
+    var textScale: CGFloat = FachuanTextScale.defaultValue
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -213,7 +222,7 @@ struct ComposerNativeEditor: NSViewRepresentable {
         tv.isEditable = isEnabled
         tv.isSelectable = true
         tv.drawsBackground = false
-        tv.font = .systemFont(ofSize: 13)
+        tv.font = .systemFont(ofSize: Self.fontPointSize(textScale: textScale))
         tv.textColor = NSColor(FachuanColor.foreground)
         tv.textContainerInset = NSSize(width: 0, height: 2)
         tv.textContainer?.lineFragmentPadding = 0
@@ -255,6 +264,19 @@ struct ComposerNativeEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? ComposerNSTextView else { return }
         tv.isEditable = isEnabled
         tv.isSelectable = isEnabled
+        // 字号倍率变化：同步 tv.font + 已录入正文的字号，并重算输入框高度（单行 min/max 不变）。
+        let scale = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        if abs(context.coordinator.appliedTextScale - scale) > 0.0001 {
+            context.coordinator.appliedTextScale = scale
+            let font = NSFont.systemFont(ofSize: Self.fontPointSize(textScale: scale))
+            tv.font = font
+            tv.typingAttributes = [.font: font, .foregroundColor: NSColor(FachuanColor.foreground)]
+            if let storage = tv.textStorage, storage.length > 0 {
+                storage.addAttribute(.font, value: font, range: NSRange(location: 0, length: storage.length))
+            }
+            tv.needsLayout = true
+            context.coordinator.reportHeightSoon()
+        }
         let length = (text as NSString).length
         if tv.string != text {
             // PIT-006：中文/日文输入法组词态不得从外部覆盖 tv.string，防止打断未上屏候选。
@@ -283,13 +305,18 @@ struct ComposerNativeEditor: NSViewRepresentable {
         var parent: ComposerNativeEditor
         weak var textView: ComposerNSTextView?
         var isApplyingExternal = false
+        /// 最近一次同步到 NSTextView 的界面字号倍率（避免每轮 updateNSView 重复重设字体/重排）。
+        var appliedTextScale: CGFloat = FachuanTextScale.defaultValue
         private var lastHeight: CGFloat = 0
         private var focusGate = ComposerFocusGate()
         private var focusTask: Task<Void, Never>?
         private var focusTaskToken: UUID?
         private var needsFocusRecheck = false
 
-        init(_ parent: ComposerNativeEditor) { self.parent = parent }
+        init(_ parent: ComposerNativeEditor) {
+            self.parent = parent
+            self.appliedTextScale = parent.textScale.isFinite ? parent.textScale : FachuanTextScale.defaultValue
+        }
 
         /// 显式 focus token → 异步拉焦点：等首帧入窗/窗口变 key/SwiftUI 提交完成，不 onAppear 硬抢。
         func requestFocusIfNeeded() {

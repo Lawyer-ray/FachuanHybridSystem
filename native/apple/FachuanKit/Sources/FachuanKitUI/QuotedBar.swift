@@ -29,14 +29,14 @@ public struct QuotedBar: View {
                 )
             VStack(alignment: .leading, spacing: 2) {
                 Text(quote.text)
-                    .font(FachuanType.small)
+                    .fachuanFont(.small)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(quote.subpath.isEmpty || quote.subpath == quote.name
                     ? "已引用 · \(quote.name)"
                     : "已引用 · \(quote.name) · \(quote.subpath)")
-                    .font(FachuanType.micro)
+                    .fachuanFont(.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(1)
             }
@@ -106,7 +106,7 @@ public struct MentionChips: View {
                             expanded = true
                         } label: {
                             Text("另有 \(fold.hiddenCount) 份")
-                                .font(FachuanType.meta)
+                                .fachuanFont(.meta)
                                 .foregroundStyle(FachuanColor.foreground)
                                 .padding(.horizontal, FachuanSpacing.sm)
                                 .padding(.vertical, 4)
@@ -116,7 +116,7 @@ public struct MentionChips: View {
                         .accessibilityLabel("展开另外 \(fold.hiddenCount) 份引用")
                     } else if expanded && mentions.count > foldLimit {
                         Button("收起") { expanded = false }
-                            .font(FachuanType.meta)
+                            .fachuanFont(.meta)
                             .buttonStyle(.plain)
                             .foregroundStyle(FachuanColor.mutedForeground)
                     }
@@ -143,16 +143,16 @@ public struct MentionChips: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: FachuanSpacing.xs) {
                     Text(mention.kind == "folder" ? "\(mention.label)/" : mention.label)
-                        .font(FachuanType.meta)
+                        .fachuanFont(.meta)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineLimit(1)
                     Text(MentionMenuModel.kindTitle(mention.kind))
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 if let issue {
                     Text("失效：\(issue)")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.statusYellowFg)
                         .lineLimit(1)
                 }

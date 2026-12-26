@@ -67,6 +67,8 @@ public struct ComposerView: View {
     let recoverableSendMenus: [ComposerDraftMenuItem]
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    /// 界面字号倍率（App 根注入）：驱动输入框正文/占位/工具栏文字字号；与 `FachuanNativeEditor` 共用。
+    @Environment(\.fachuanTextScale) var textScale
     /// App 根按 `store.draftsInMemoryOnly` 注入：为真时输入区顶部提示「草稿仅本次可用」。
     @Environment(\.draftStorageMemoryOnly) var draftStorageMemoryOnly
 
@@ -379,7 +381,7 @@ public struct ComposerView: View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty && !hasMarkedInput && !editorSelection.isMarked {
                 Text(placeholder)
-                    .font(FachuanType.body)
+                    .fachuanFont(.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .padding(.vertical, 2)
                     .allowsHitTesting(false)
@@ -412,7 +414,8 @@ public struct ComposerView: View {
                     for item in attachments { onPasteAttachment(item) }
                 },
                 onPasteFileURLs: onPasteFileURLs,
-                focusRequest: activeFocusRequest
+                focusRequest: activeFocusRequest,
+                textScale: textScale
             )
             .frame(height: editorHeight)
             .accessibilityIdentifier("bot.composer.text")

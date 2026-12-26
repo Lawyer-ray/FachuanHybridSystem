@@ -111,6 +111,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
     private struct CodeHighlightKey: Hashable {
         let code: String
         let language: String
+        let textScale: Int
     }
 
     private struct CodeHighlightEntry {
@@ -403,15 +404,18 @@ final class MarkdownRenderCache: @unchecked Sendable {
     }
 
     /// 整段可拖选文档（`UnifiedMarkdownDocumentBuilder.build`）的结果缓存：
-    /// 非流式正文按 `stableID + 内容版本 + citation 集合 + 片段序号` 命中，`body` 不再逐块重跑行内解析。
+    /// 非流式正文按 `stableID + 内容版本 + citation 集合 + 片段序号 + 字号倍率` 命中，`body` 不再逐块重跑行内解析。
+    /// `textScale` 拼接进缓存键：界面字号 1.0→1.6 切换必须重建 NSAttributedString，不能复用旧字号文档。
     func document(
         for stableID: String,
         version: UInt64,
         knownCitations: Set<Int>,
         sliceIndex: Int,
+        textScale: CGFloat = FachuanTextScale.defaultValue,
         build: () -> NSAttributedString
     ) -> NSAttributedString {
-        let key = "\(stableID)#\(sliceIndex)"
+        let scaleBucket = Int((FachuanTextScale.clamped(textScale) * 1000).rounded())
+        let key = "\(stableID)#\(sliceIndex)#s\(scaleBucket)"
         lock.lock()
         if let entry = documentEntries[key],
            entry.version == version,
@@ -470,8 +474,14 @@ final class MarkdownRenderCache: @unchecked Sendable {
     }
 
     /// 代码块语法高亮缓存：流式/滚动重算 `body` 时同一代码块不再重复 tokenize。
-    func highlightedCode(_ code: String, language: String) -> AttributedString {
-        let key = CodeHighlightKey(code: code, language: language)
+    /// `textScale` 纳入缓存键：字号切换后高亮结果的 `.font` 属性也必须是新字号。
+    func highlightedCode(
+        _ code: String,
+        language: String,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) -> AttributedString {
+        let scaleBucket = Int((FachuanTextScale.clamped(textScale) * 1000).rounded())
+        let key = CodeHighlightKey(code: code, language: language, textScale: scaleBucket)
         lock.lock()
         if var entry = codeHighlightEntries[key] {
             tick &+= 1
@@ -483,7 +493,10 @@ final class MarkdownRenderCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        let highlighted = MarkdownSyntaxHighlighter.highlight(code, language: language)
+        let highlighted = Self.scaledHighlight(
+            MarkdownSyntaxHighlighter.highlight(code, language: language),
+            textScale: textScale
+        )
 
         lock.lock()
         tick &+= 1
@@ -492,6 +505,27 @@ final class MarkdownRenderCache: @unchecked Sendable {
         evictCodeHighlightEntriesIfNeeded()
         lock.unlock()
         return highlighted
+    }
+
+    /// 高亮结果的代码字号基准为 12pt（与 `FachuanType.small` 同值）；非 1.0 倍率时按 token 权重同步缩放。
+    /// 高亮器本体不动，1.0 时原样返回（保住既有逐属性视觉）。
+    static func scaledHighlight(_ highlighted: AttributedString, textScale: CGFloat) -> AttributedString {
+        let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        guard abs(applied - FachuanTextScale.defaultValue) >= 0.0001 else { return highlighted }
+        let baseSize = FachuanType.scaledSize(baseSize: 12, textScale: applied)
+        var result = AttributedString()
+        for run in highlighted.runs {
+            var piece = AttributedString(String(highlighted[run.range].characters))
+            piece.mergeAttributes(run.attributes)
+            let isKeyword = run.foregroundColor == FachuanColor.statusPurpleFg
+            piece.font = .system(
+                size: baseSize,
+                weight: isKeyword ? .semibold : .regular,
+                design: .monospaced
+            )
+            result += piece
+        }
+        return result
     }
 
     /// 可复用块数：行号 < stableLimit 的行不会再被追加改写；位于 stableLimit 的末行
