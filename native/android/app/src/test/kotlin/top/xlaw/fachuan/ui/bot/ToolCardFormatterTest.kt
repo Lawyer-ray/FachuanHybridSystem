@@ -1,0 +1,157 @@
+package top.xlaw.fachuan.ui.bot
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * [formatToolCard] 的 JVM 单测（真机深测 F-03）：
+ * 时间 JSON 合并为单行、技能注入返回体只显标题不铺全文、toolArgs 关键参数进摘要、
+ * 未知工具回退原名、超长纯文本截断并保留 detail。
+ */
+class ToolCardFormatterTest {
+    private fun args(vararg pairs: Pair<String, String>): JsonObject = buildJsonObject {
+        pairs.forEach { (k, v) -> put(k, v) }
+    }
+
+    @Test
+    fun serverTimeJsonIsSummarizedIntoOneReadableLine() {
+        val content = """
+            {"iso": "2026-12-26T22:47:56.063346+08:00", "date": "2026-12-26", "time": "22:47:56",
+             "weekday": "周六", "timezone": "Asia/Shanghai", "timestamp": 1798296476}
+        """.trimIndent()
+        val card = formatToolCard("get_server_time", null, content)
+        assertEquals("查询服务器时间", card.action)
+        assertEquals("2026-12-26 周六 22:47:56 Asia/Shanghai", card.summary)
+        assertTrue(card.hasDetail)
+        assertTrue(card.detail.contains("timestamp"))
+    }
+
+    @Test
+    fun skillPayloadShowsTitleOnlyNotFullContent() {
+        val longPrompt = "> 本技能随系统发布…\n\n# 联网检索：搜索摘要 ≠ 原文\n" + "内容".repeat(600)
+        val content = buildJsonObject {
+            put("key", "builtin:web-research")
+            put("title", "web-research")
+            put("content", longPrompt)
+        }.toString()
+        val card = formatToolCard("get_agent_skill", args("name" to "web-research"), content)
+        assertEquals("加载技能", card.action)
+        assertTrue(card.summary.startsWith("已加载技能：web-research"))
+        assertTrue(card.summary.contains("字已折叠"))
+        assertTrue(card.summary.length <= 120)
+        assertFalse(card.summary.contains("# 联网检索"))
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun skillPayloadDetectedByShapeEvenWithoutKnownToolName() {
+        val content = buildJsonObject {
+            put("title", "deadline-queries")
+            put("content", "指引正文".repeat(200))
+        }.toString()
+        val card = formatToolCard("custom_skill_loader", args("skill" to "deadline-queries"), content)
+        assertTrue(card.summary.contains("已加载技能：deadline-queries"))
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun toolArgsHintIsIncludedForGenericTools() {
+        val content = buildJsonObject {
+            put("count", 12)
+            put("total", 40)
+        }.toString()
+        val card = formatToolCard("search_cases", args("query" to "建设工程施工合同 违约金"), content)
+        assertEquals("检索案例", card.action)
+        assertTrue(card.summary.startsWith("建设工程施工合同 违约金 — "))
+        assertTrue(card.summary.contains("count=12"))
+        assertTrue(card.summary.contains("total=40"))
+        assertTrue(card.hasDetail)
+    }
+
+    @Test
+    fun argsOnlyToolWithoutResultShowsHintAsSummary() {
+        val card = formatToolCard("read_file", args("path" to "/mnt/cases/2026-001/起诉状.docx"), "")
+        assertEquals("读取文件", card.action)
+        assertEquals("/mnt/cases/2026-001/起诉状.docx", card.summary)
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun unknownToolFallsBackToSpacedName() {
+        val card = formatToolCard("some_new_tool", null, "plain text result")
+        assertEquals("some new tool", card.action)
+        assertEquals("plain text result", card.summary)
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun blankToolNameFallsBackToGenericLabel() {
+        assertEquals("工具调用", actionLabel(null))
+        assertEquals("工具调用", actionLabel("   "))
+    }
+
+    @Test
+    fun whitespaceInPlainTextIsCollapsedAndLongContentTruncated() {
+        val content = "第一行\n\n   第二行\t\t第三行" + "很长".repeat(200)
+        val card = formatToolCard("fetch_url", args("url" to "https://example.com/a"), content)
+        assertTrue(card.summary.startsWith("https://example.com/a — 第一行 第二行 第三行"))
+        assertTrue(card.summary.length <= 120)
+        assertTrue(card.summary.endsWith("…"))
+        assertTrue(card.hasDetail)
+        assertTrue(card.detail.contains("第一行"))
+    }
+
+    @Test
+    fun arrayResultReportsCountAndFirstItems() {
+        val content = """[{"name":"甲"},{"name":"乙"},{"name":"丙"},{"name":"丁"}]"""
+        val card = formatToolCard("list_cases", null, content)
+        assertTrue(card.summary.contains("name=甲"))
+        assertTrue(card.summary.contains("共 4 项"))
+        assertTrue(card.hasDetail)
+    }
+
+    @Test
+    fun emptyResultAndNoArgsProducesBlankSummaryAndNoDetail() {
+        val card = formatToolCard("get_current_user", null, "  ")
+        assertEquals("获取当前用户", card.action)
+        assertEquals("", card.summary)
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun toolArgsAsNonObjectPrimitiveIsStillUsedAsHint() {
+        val card = formatToolCard(
+            toolName = "web_search",
+            toolArgs = JsonPrimitive("合同解除 司法解释"),
+            content = "[]",
+        )
+        assertEquals("联网搜索", card.action)
+        assertTrue(card.summary.startsWith("合同解除 司法解释 — []"))
+    }
+
+    @Test
+    fun malformedJsonFallsBackToPlainText() {
+        val content = "{not json at all"
+        val card = formatToolCard("get_server_time", null, content)
+        assertEquals(content, card.summary)
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun objectWithNestedSummaryCountsFields() {
+        val element = Json.parseToJsonElement(
+            """{"items":[1,2],"meta":{"page":1},"name":"张三"}""",
+        )
+        val card = formatToolCard("search_companies", null, element.toString())
+        assertTrue(card.summary.contains("items=[2 项]"))
+        assertTrue(card.summary.contains("meta={1 字段}"))
+        assertTrue(card.summary.contains("name=张三"))
+    }
+}

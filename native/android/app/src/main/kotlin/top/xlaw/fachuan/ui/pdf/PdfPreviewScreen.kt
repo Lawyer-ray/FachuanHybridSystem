@@ -7,12 +7,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,29 +22,35 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.xlaw.fachuan.ui.UiTestTags
 import java.io.File
 import java.io.IOException
 
-/** 无界宽度（如横向滚动容器）下的兜底目标宽度（px）；正常全屏预览始终取容器 `maxWidth`。 */
-private const val DEFAULT_TARGET_WIDTH_PX = 1080
-
 private const val PREVIEW_TEMP_PREFIX = "fachuan-pdf-preview-"
 private const val PREVIEW_TEMP_SUFFIX = ".pdf"
+
+/** 可见页位图 LRU 容量：只保最近渲染的 4 页，配合 1440px 宽度上限把峰值内存压到几十 MB 内。 */
+internal const val PDF_PAGE_CACHE_CAPACITY: Int = 4
+
+/** 未渲染完成占位块的高宽比（近 A4），避免可见页从加载态切到图片时列表跳动。 */
+private const val PLACEHOLDER_ASPECT_RATIO: Float = 0.7071f
 
 /**
  * PDF 预览输入（对齐 lanes/backend-contract.md §11：预览直接下载原件本地渲染，不消费 mcp_server
@@ -57,37 +64,68 @@ sealed interface PdfDocumentHandle {
     data class Bytes(val bytes: ByteArray) : PdfDocumentHandle
 }
 
-/** 分页渲染 UI 状态（仅供 [PdfPreviewScreen] / [rememberPdfPages] 使用，不含业务语义）。 */
-internal sealed interface PdfPagesState {
-    data object Loading : PdfPagesState
+/** 文档打开状态（只持有渲染器与页数，不预渲染任何页）。 */
+internal sealed interface PdfDocumentState {
+    data object Loading : PdfDocumentState
 
-    data object Failed : PdfPagesState
+    data object Failed : PdfDocumentState
 
-    data class Ready(val pages: List<ImageBitmap>) : PdfPagesState
+    data class Ready(val renderer: PdfPageRenderer, val pageCount: Int) : PdfDocumentState
 }
+
+/** 单页按需渲染状态。 */
+internal sealed interface PdfPageState {
+    data object Loading : PdfPageState
+
+    data object Failed : PdfPageState
+
+    data class Ready(val bitmap: ImageBitmap) : PdfPageState
+}
+
+/** 页缓存 key：同一页在不同目标宽度视为不同条目（旋转/分屏后只重渲当前可见页）。 */
+internal data class PdfPageKey(val index: Int, val targetWidthPx: Int)
 
 /**
  * PDF 分页预览页（无业务 state；对齐 REVIEW §2.3「PDF：MVP 用框架 PdfRenderer + 自写 Compose 分页预览」、
  * §8 Phase 2「`PdfRenderer` 预览」与 lanes/backend-contract.md §11）。
  *
- * - 用 [BoxWithConstraints] 的 `constraints.maxWidth`（px）作为目标渲染宽度：超宽大页（>2000px 级别）
- *   按屏宽降采样，避免在手机/平板上按原始尺寸生成超大 Bitmap。
- * - [LazyColumn] 渲染各页 `Image`，顶部显示当前可见页「第 X / N 页」与关闭按钮（回调 [onClose]）；
- *   加载中显示 [CircularProgressIndicator]，失败显示「无法打开该 PDF」。
- * - [PdfDocumentHandle.Bytes] 由 [rememberPdfPages] 落到 `cacheDir` 临时文件，[DisposableEffect] 负责删除。
+ * - 文档只在进入时打开一次（`produceState` + `Dispatchers.IO`），**不再**一次性把所有页渲染成
+ *   `ImageBitmap` 列表（20 页平板文档按 2560px 全量预渲染约 700 MB，必 OOM）；
+ * - [LazyColumn] 只为当前可见/预取页按需渲染（每页 `produceState` 调 [PdfPageRenderer.renderPage]），
+ *   结果进容量 [PDF_PAGE_CACHE_CAPACITY] 的 LRU；
+ * - 目标渲染宽度由 [resolvePdfTargetWidthPx] 夹到 ≤1440px 并按 32px 量化，旋转/分屏拖动只重渲
+ *   可见页且同一档宽度复用缓存；
+ * - [DisposableEffect] 在离开时非阻塞关闭 [PdfPageRenderer]（不再 `runBlocking`）并删除临时文件、
+ *   清空位图缓存引用；
+ * - [PdfDocumentHandle.Bytes] 由 [PdfPreviewDocumentHolder] 落到 `cacheDir` 临时文件，释放时删除。
  */
 @Composable
 fun PdfPreviewScreen(report: PdfDocumentHandle, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val holder = remember(report) { PdfPreviewDocumentHolder(context.cacheDir, report) }
+    DisposableEffect(holder) {
+        onDispose { holder.close() }
+    }
+    val documentState by produceState<PdfDocumentState>(
+        initialValue = PdfDocumentState.Loading,
+        key1 = holder,
+    ) {
+        value = withContext(Dispatchers.IO) { holder.open() }
+    }
+    val pageCache = remember(holder) { PdfPageLru<PdfPageKey, ImageBitmap>(PDF_PAGE_CACHE_CAPACITY) }
+    DisposableEffect(pageCache) {
+        onDispose { pageCache.clear() }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // constraints 是 @FrequentlyChangingValue：用 derivedStateOf 读，避免组合期直接读值触发 lint
         val targetWidthPx by remember {
             derivedStateOf {
-                if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else DEFAULT_TARGET_WIDTH_PX
+                resolvePdfTargetWidthPx(if (constraints.hasBoundedWidth) constraints.maxWidth else null)
             }
         }
-        val state by rememberPdfPages(handle = report, targetWidthPx = targetWidthPx)
         val listState = rememberLazyListState()
-        val pageCount = (state as? PdfPagesState.Ready)?.pages?.size ?: 0
+        val pageCount = (documentState as? PdfDocumentState.Ready)?.pageCount ?: 0
         // firstVisibleItemIndex 标了 @FrequentlyChangingValue，用 derivedStateOf 读避免组合期直接读
         val currentPage by remember(pageCount) {
             derivedStateOf {
@@ -103,16 +141,24 @@ fun PdfPreviewScreen(report: PdfDocumentHandle, onClose: () -> Unit, modifier: M
                     Text(
                         text = if (pageCount > 0) "第 $currentPage / $pageCount 页" else "PDF 预览",
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag(UiTestTags.PDF_PAGE_INDICATOR),
                     )
                     TextButton(onClick = onClose) {
                         Text("关闭")
                     }
                 }
-                when (val currentState = state) {
-                    PdfPagesState.Loading -> PdfLoading()
-                    PdfPagesState.Failed -> PdfFailure()
-                    is PdfPagesState.Ready -> PdfPagesList(pages = currentState.pages, listState = listState)
+                when (val currentDoc = documentState) {
+                    PdfDocumentState.Loading -> PdfLoading()
+
+                    PdfDocumentState.Failed -> PdfFailure()
+
+                    is PdfDocumentState.Ready -> PdfPagesList(
+                        renderer = currentDoc.renderer,
+                        pageCount = currentDoc.pageCount,
+                        targetWidthPx = targetWidthPx,
+                        pageCache = pageCache,
+                        listState = listState,
+                    )
                 }
             }
         }
@@ -139,77 +185,78 @@ fun PdfPreviewDialog(handle: PdfDocumentHandle?, onClose: () -> Unit) {
 }
 
 /**
- * 异步打开并渲染整份 PDF 的页面列表（`produceState` + `Dispatchers.IO`）；[handle] 或
- * [targetWidthPx] 变化时自动重算，协程被取消时不吞 `CancellationException`。
- *
- * 返回 [State] 由调用方在自身组合作用域读取（保证渲染结果变化时调用方重组）。
- * [PdfDocumentHandle.Bytes] 的临时文件在 `remember(handle)` 中创建、在 [DisposableEffect] 中删除；
- * 实际写入字节与 `PdfPageRenderer.open` 都在 IO 线程执行（`PdfRenderer` 构造要求 WorkerThread）。
+ * 持有一次预览会话的临时文件与已打开渲染器，并把关闭做成非阻塞：
+ * - [open] 在 IO 线程把 [PdfDocumentHandle.Bytes] 写入临时文件并打开 [PdfPageRenderer]（只做一次）；
+ * - [close] 只置关闭标记并关闭渲染器/删除临时文件；与在途 [open] 的竞态由关闭标记兜底
+ *   （open 完成后发现已关闭会自行释放并返回 Failed）。
  */
-@Composable
-internal fun rememberPdfPages(handle: PdfDocumentHandle, targetWidthPx: Int): State<PdfPagesState> {
-    val context = LocalContext.current
-    val tempFile = remember(handle) {
-        if (handle is PdfDocumentHandle.Bytes) {
-            createPreviewTempFile(context.cacheDir)
-        } else {
+internal class PdfPreviewDocumentHolder(private val cacheDir: File, private val handle: PdfDocumentHandle) {
+    @Volatile
+    private var closed = false
+
+    @Volatile
+    private var tempFile: File? = null
+
+    @Volatile
+    private var renderer: PdfPageRenderer? = null
+
+    fun open(): PdfDocumentState {
+        if (closed) return PdfDocumentState.Failed
+        val file = when (handle) {
+            is PdfDocumentHandle.LocalFile -> handle.file
+            is PdfDocumentHandle.Bytes -> writeTempFile() ?: return PdfDocumentState.Failed
+        }
+        val opened = try {
+            PdfPageRenderer.open(file)
+        } catch (_: IOException) {
+            return PdfDocumentState.Failed
+        } catch (_: SecurityException) {
+            return PdfDocumentState.Failed
+        } catch (_: IllegalArgumentException) {
+            return PdfDocumentState.Failed
+        } catch (_: IllegalStateException) {
+            return PdfDocumentState.Failed
+        }
+        if (closed) {
+            opened.close()
+            return PdfDocumentState.Failed
+        }
+        renderer = opened
+        val pageCount = opened.pageCount
+        return if (pageCount > 0) PdfDocumentState.Ready(opened, pageCount) else PdfDocumentState.Failed
+    }
+
+    private fun writeTempFile(): File? {
+        val file = try {
+            File.createTempFile(PREVIEW_TEMP_PREFIX, PREVIEW_TEMP_SUFFIX, cacheDir)
+        } catch (_: IOException) {
+            return null
+        }
+        tempFile = file
+        if (closed) {
+            file.delete()
+            return null
+        }
+        return try {
+            file.writeBytes((handle as PdfDocumentHandle.Bytes).bytes)
+            file
+        } catch (_: IOException) {
+            file.delete()
             null
         }
     }
-    DisposableEffect(tempFile) {
-        onDispose {
-            tempFile?.delete()
-        }
-    }
-    return produceState<PdfPagesState>(
-        initialValue = PdfPagesState.Loading,
-        key1 = handle,
-        key2 = targetWidthPx,
-    ) {
-        value = withContext(Dispatchers.IO) {
-            loadPdfPages(handle, tempFile, targetWidthPx)
-        }
-    }
-}
 
-private fun createPreviewTempFile(cacheDir: File): File? = try {
-    File.createTempFile(PREVIEW_TEMP_PREFIX, PREVIEW_TEMP_SUFFIX, cacheDir)
-} catch (_: IOException) {
-    null
-}
-
-private suspend fun loadPdfPages(handle: PdfDocumentHandle, tempFile: File?, targetWidthPx: Int): PdfPagesState {
-    val file = when (handle) {
-        is PdfDocumentHandle.LocalFile -> handle.file
-        is PdfDocumentHandle.Bytes -> tempFile ?: return PdfPagesState.Failed
+    fun close() {
+        if (closed) return
+        closed = true
+        val currentRenderer = renderer
+        renderer = null
+        // 非阻塞：有在途渲染时由 renderPage 的 finally 完成 PFD/renderer 释放
+        currentRenderer?.close()
+        val currentFile = tempFile
+        tempFile = null
+        currentFile?.delete()
     }
-    return try {
-        if (handle is PdfDocumentHandle.Bytes) {
-            file.writeBytes(handle.bytes)
-        }
-        PdfPageRenderer.open(file).use { renderer ->
-            renderPdfPages(renderer, targetWidthPx)
-        }
-    } catch (_: IOException) {
-        PdfPagesState.Failed
-    } catch (_: SecurityException) {
-        PdfPagesState.Failed
-    } catch (_: IllegalArgumentException) {
-        PdfPagesState.Failed
-    } catch (_: IllegalStateException) {
-        PdfPagesState.Failed
-    }
-}
-
-private suspend fun renderPdfPages(renderer: PdfPageRenderer, targetWidthPx: Int): PdfPagesState {
-    val pageCount = renderer.pageCount
-    if (pageCount <= 0) return PdfPagesState.Failed
-    val pages = ArrayList<ImageBitmap>(pageCount)
-    for (index in 0 until pageCount) {
-        val page = renderer.renderPage(index, targetWidthPx) ?: return PdfPagesState.Failed
-        pages += page
-    }
-    return PdfPagesState.Ready(pages)
 }
 
 @Composable
@@ -231,19 +278,90 @@ private fun PdfFailure() {
 }
 
 @Composable
-private fun PdfPagesList(pages: List<ImageBitmap>, listState: LazyListState) {
+private fun PdfPagesList(
+    renderer: PdfPageRenderer,
+    pageCount: Int,
+    targetWidthPx: Int,
+    pageCache: PdfPageLru<PdfPageKey, ImageBitmap>,
+    listState: LazyListState,
+) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(pages) { index, page ->
-            Image(
-                bitmap = page,
-                contentDescription = "第 ${index + 1} 页",
-                modifier = Modifier.fillMaxWidth(),
-                contentScale = ContentScale.FillWidth,
+        items(
+            count = pageCount,
+            key = { index -> index },
+            contentType = { "pdf-page" },
+        ) { index ->
+            PdfPageItem(
+                renderer = renderer,
+                pageIndex = index,
+                targetWidthPx = targetWidthPx,
+                pageCache = pageCache,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PdfPageItem(
+    renderer: PdfPageRenderer,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    pageCache: PdfPageLru<PdfPageKey, ImageBitmap>,
+) {
+    val key = remember(pageIndex, targetWidthPx) { PdfPageKey(pageIndex, targetWidthPx) }
+    val pageState by produceState<PdfPageState>(
+        initialValue = pageCache.get(key)?.let { PdfPageState.Ready(it) } ?: PdfPageState.Loading,
+        key1 = key,
+        key2 = renderer,
+    ) {
+        val cached = pageCache.get(key)
+        if (cached != null) {
+            value = PdfPageState.Ready(cached)
+            return@produceState
+        }
+        val bitmap = renderer.renderPage(pageIndex, targetWidthPx)
+        if (bitmap == null) {
+            value = PdfPageState.Failed
+        } else {
+            pageCache.put(key, bitmap)
+            value = PdfPageState.Ready(bitmap)
+        }
+    }
+    when (val current = pageState) {
+        PdfPageState.Loading -> PdfPagePlaceholder(pageIndex, loading = true)
+
+        PdfPageState.Failed -> PdfPagePlaceholder(pageIndex, loading = false)
+
+        is PdfPageState.Ready -> Image(
+            bitmap = current.bitmap,
+            contentDescription = "第 ${pageIndex + 1} 页",
+            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.pdfPage(pageIndex)),
+            contentScale = ContentScale.FillWidth,
+        )
+    }
+}
+
+@Composable
+private fun PdfPagePlaceholder(pageIndex: Int, loading: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(PLACEHOLDER_ASPECT_RATIO)
+            .testTag(UiTestTags.pdfPage(pageIndex)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.padding(8.dp), strokeWidth = 2.dp)
+        } else {
+            Text(
+                text = "第 ${pageIndex + 1} 页渲染失败",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

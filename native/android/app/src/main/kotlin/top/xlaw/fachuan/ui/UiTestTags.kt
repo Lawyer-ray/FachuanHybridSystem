@@ -26,23 +26,66 @@ object UiTestTags {
     const val SHELL_WEB_RELOAD = "shell.web.reload"
     const val SHELL_SETTINGS = "shell.settings"
     const val SHELL_LOGOUT = "shell.logout"
+    const val SHELL_SESSION_SEARCH = "shell.session.search"
+    const val SHELL_SESSION_LIST = "shell.session.list"
+    const val SHELL_SESSION_EMPTY = "shell.session.empty"
 
     fun sessionRow(sessionId: String): String = "shell.session.$sessionId"
+
+    const val SHELL_SESSION_MENU = "shell.session.menu"
+    const val SHELL_SESSION_RENAME = "shell.session.rename"
+    const val SHELL_SESSION_DELETE = "shell.session.delete"
+    const val SHELL_RENAME_INPUT = "shell.rename.input"
+    const val SHELL_RENAME_SAVE = "shell.rename.save"
+    const val SHELL_RENAME_CANCEL = "shell.rename.cancel"
+    const val SHELL_DELETE_CONFIRM = "shell.delete.confirm"
+    const val SHELL_DELETE_CANCEL = "shell.delete.cancel"
 
     // Bot 对话页（BotChatScreen）
     const val BOT_COMPOSER_INPUT = "bot.composer.input"
     const val BOT_COMPOSER_SEND = "bot.composer.send"
     const val BOT_COMPOSER_STOP = "bot.composer.stop"
     const val BOT_COMPOSER_ATTACH = "bot.composer.attach"
+    const val BOT_COMPOSER_MIC = "bot.composer.mic"
+    const val BOT_COMPOSER_STATUS = "bot.composer.status"
     const val BOT_MODEL_PILL = "bot.composer.model"
     const val BOT_SCOPE_PILL = "bot.composer.scope"
+    const val BOT_ATTACHMENT_CHIP = "bot.attachment.chip"
+    const val BOT_ATTACHMENT_REMOVE = "bot.attachment.remove"
+    const val BOT_ATTACHMENT_RESELECT = "bot.attachment.reselect"
+    const val BOT_CONFIG_SHEET = "bot.config.sheet"
+    const val BOT_CONFIG_SYNC_PENDING = "bot.config.syncPending"
     const val BOT_CONTEXT_BADGE = "bot.context.badge"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
+    const val BOT_CONTEXT_COMPACT_CANCEL = "bot.context.compactCancel"
     const val BOT_ERROR_BANNER = "bot.error.banner"
+    const val BOT_MESSAGE_LIST = "bot.message.list"
+    const val BOT_MESSAGE_SCROLL_TO_BOTTOM = "bot.message.scrollToBottom"
+    const val BOT_TYPING_STATUS = "bot.typing.status"
+
+    fun messageRow(messageId: String): String = "bot.message.$messageId"
+
+    fun messageRatingUp(messageId: String): String = "bot.message.$messageId.rateUp"
+
+    fun messageRatingDown(messageId: String): String = "bot.message.$messageId.rateDown"
+
+    fun messageThinking(messageId: String): String = "bot.message.$messageId.thinking"
+
+    fun messageTool(messageId: String): String = "bot.message.$messageId.tool"
+
+    fun messageToolToggle(messageId: String): String = "bot.message.$messageId.toolToggle"
+
+    // 模型 / 思考强度胶囊
+    fun botBackendPill(kind: String): String = "bot.config.backend.$kind"
+
+    fun botModelPill(model: String): String = "bot.config.model.$model"
+
+    fun botThinkingPill(level: String): String = "bot.config.thinking.$level"
 
     // 归属选择弹窗（ScopePickerSheet）
     const val SCOPE_SEARCH = "scope.search"
     const val SCOPE_ITEM_CHAT = "scope.item.chat"
+    const val SCOPE_EMPTY = "scope.empty"
 
     fun scopeItem(kind: String, refId: Int): String = "scope.item.$kind.$refId"
 
@@ -51,10 +94,19 @@ object UiTestTags {
     const val APPROVAL_APPROVE = "approval.approve"
     const val APPROVAL_REJECT = "approval.reject"
     const val APPROVAL_CONFIRM_SECOND = "approval.confirmSecond"
+    const val APPROVAL_TOOL_ARGS_TOGGLE = "approval.toolArgs.toggle"
 
     fun questionCard(questionId: String): String = "question.card.$questionId"
     const val QUESTION_SUBMIT = "question.submit"
     const val QUESTION_SKIP = "question.skip"
+    const val QUESTION_COUNTDOWN = "question.countdown"
+
+    fun questionOption(specId: String, label: String): String = "question.option.$specId.$label"
+
+    // PDF 预览（PdfPreviewScreen）
+    const val PDF_PAGE_INDICATOR = "pdf.page.indicator"
+
+    fun pdfPage(index: Int): String = "pdf.page.$index"
 
     // 设置面板（SettingsSheet）
     const val SETTINGS_SHEET = "settings.sheet"

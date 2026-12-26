@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,7 +187,8 @@ fun FachuanWebTab(
         WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     }
     val fileCallbackSlot = remember { FileCallbackSlot() }
-    val lastUrl = remember { mutableStateOf(webUrl) }
+    // 配置重建（深浅色/fontScale 切换）后恢复最后的站内 URL，至少回到用户所在 SPA 路由
+    var lastUrl by rememberSaveable { mutableStateOf(webUrl) }
     val coroutineScope = rememberCoroutineScope()
     var generation by remember { mutableIntStateOf(0) }
 
@@ -274,7 +276,7 @@ fun FachuanWebTab(
         AndroidView(
             factory = { viewContext ->
                 WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
-                val initialUrl = lastUrl.value
+                val initialUrl = lastUrl
                 val webView = WebView(viewContext)
                 webView.setBackgroundColor(if (darkTheme) 0xFF17171B.toInt() else 0xFFFCFCFD.toInt())
                 tabHolder.webView = webView
@@ -292,7 +294,7 @@ fun FachuanWebTab(
                     onAccessVerificationRequired = { currentOnAccessVerificationRequired() },
                     onRenderProcessGone = { generation += 1 },
                     onUrlChanged = {
-                        lastUrl.value = it
+                        lastUrl = it
                     },
                     documentStartSupported = documentStartSupported,
                     bootstrapScript = {
@@ -346,7 +348,7 @@ fun FachuanWebTab(
                 webView.visibility = if (visible) View.VISIBLE else View.GONE
                 if (tabHolder.requestedUrl != webUrl) {
                     tabHolder.requestedUrl = webUrl
-                    lastUrl.value = webUrl
+                    lastUrl = webUrl
                     webView.loadUrl(webUrl)
                 }
             },

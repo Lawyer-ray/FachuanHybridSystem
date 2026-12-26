@@ -182,9 +182,9 @@ class SpeechDictationController internal constructor(private val context: Contex
             val message = when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "请在系统设置中允许法穿使用麦克风权限。"
 
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                -> null
+                SpeechRecognizer.ERROR_NO_MATCH -> "未识别到语音，请靠近麦克风重试"
+
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有听到语音，请重试"
 
                 SpeechRecognizer.ERROR_AUDIO -> "录音失败，请检查麦克风"
 

@@ -32,7 +32,7 @@ import top.xlaw.fachuan.R
  */
 object FachuanIcons {
     val Menu: ImageVector by lazy {
-        strokeIcon("Menu") {
+        strokeIcon("Menu", autoMirrored = true) {
             moveTo(4f, 6.5f)
             lineTo(20f, 6.5f)
             moveTo(4f, 12f)
@@ -75,7 +75,7 @@ object FachuanIcons {
     }
 
     val SendArrow: ImageVector by lazy {
-        strokeIcon("SendArrow", strokeWidth = 2.2f) {
+        strokeIcon("SendArrow", strokeWidth = 2.2f, autoMirrored = true) {
             moveTo(12f, 18.5f)
             lineTo(12f, 5.5f)
             moveTo(6.5f, 11f)
@@ -162,7 +162,7 @@ object FachuanIcons {
     }
 
     val Logout: ImageVector by lazy {
-        strokeIcon("Logout") {
+        strokeIcon("Logout", autoMirrored = true) {
             moveTo(10f, 4.5f)
             horizontalLineTo(6f)
             curveTo(4.9f, 4.5f, 4f, 5.4f, 4f, 6.5f)
@@ -256,6 +256,7 @@ object FachuanIcons {
     private fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.85f,
+        autoMirrored: Boolean = false,
         block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit,
     ): ImageVector = ImageVector.Builder(
         name = name,
@@ -263,6 +264,7 @@ object FachuanIcons {
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f,
+        autoMirror = autoMirrored,
     ).apply {
         path(
             stroke = SolidColor(Color.Black),

@@ -19,12 +19,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +46,9 @@ import top.xlaw.fachuan.ui.UiTestTags
 /**
  * 新建会话归属选择弹窗（对齐 macOS `ScopePickerSheet`）：
  * 固定「通用对话」入口 + 可搜索的全量项目（合同）/ 子项目（案件）分组列表。
+ *
+ * 性能：搜索框文本用 `derivedStateOf` 只在查询真正变化时重算过滤/分组结果（不再每次重组都扫
+ * 200–400 条选项）；两个分组 `items` 带稳定 `key` 与 `contentType`。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -49,10 +60,16 @@ fun ScopePickerSheet(
     modifier: Modifier = Modifier,
 ) {
     val searchState = rememberTextFieldState()
-    val query = searchState.text.toString()
-    val filtered = ScopeOptionFilter.filter(scopeOptions, query)
-    val projects = ScopeOptionFilter.projects(filtered)
-    val cases = ScopeOptionFilter.cases(filtered)
+    val query by remember(searchState) {
+        derivedStateOf { searchState.text.toString().trim() }
+    }
+    val grouped by remember(scopeOptions) {
+        derivedStateOf {
+            val filtered = ScopeOptionFilter.filter(scopeOptions, query)
+            ScopeOptionFilter.projects(filtered) to ScopeOptionFilter.cases(filtered)
+        }
+    }
+    val (projects, cases) = grouped
     val noMatches = query.isNotBlank() && projects.isEmpty() && cases.isEmpty()
 
     ModalBottomSheet(
@@ -88,7 +105,7 @@ fun ScopePickerSheet(
                     .padding(top = 8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
             ) {
-                item {
+                item(key = "scope-chat", contentType = "scope-chat") {
                     ScopePickerRow(
                         title = "通用对话",
                         selected = selected.isChat,
@@ -97,22 +114,27 @@ fun ScopePickerSheet(
                     )
                 }
                 if (noMatches) {
-                    item {
+                    item(key = "scope-empty", contentType = "scope-empty") {
                         Text(
                             text = "没有匹配的项目或案件",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                                .padding(horizontal = 20.dp, vertical = 16.dp)
+                                .testTag(UiTestTags.SCOPE_EMPTY),
                         )
                     }
                 }
                 if (projects.isNotEmpty()) {
-                    item {
+                    item(key = "scope-header-contract", contentType = "scope-header") {
                         ScopeSectionHeader(title = "项目（合同）", count = projects.size)
                     }
-                    items(projects) { option ->
+                    items(
+                        items = projects,
+                        key = { option -> "contract:${option.id}" },
+                        contentType = { "scope-contract" },
+                    ) { option ->
                         val refId = option.id.substringAfter(':').toIntOrNull() ?: return@items
                         ScopePickerRow(
                             title = option.name,
@@ -125,10 +147,14 @@ fun ScopePickerSheet(
                     }
                 }
                 if (cases.isNotEmpty()) {
-                    item {
+                    item(key = "scope-header-case", contentType = "scope-header") {
                         ScopeSectionHeader(title = "子项目（案件）", count = cases.size)
                     }
-                    items(cases) { option ->
+                    items(
+                        items = cases,
+                        key = { option -> "case:${option.id}" },
+                        contentType = { "scope-case" },
+                    ) { option ->
                         val refId = option.id.substringAfter(':').toIntOrNull() ?: return@items
                         ScopePickerRow(
                             title = option.name,
@@ -173,7 +199,13 @@ private fun ScopePickerRow(title: String, selected: Boolean, onClick: () -> Unit
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .minimumInteractiveComponentSize()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = title
+                this.selected = selected
+                role = Role.Button
+            },
         shape = RoundedCornerShape(10.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.secondaryContainer

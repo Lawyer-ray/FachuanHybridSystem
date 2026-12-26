@@ -11,6 +11,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
@@ -33,9 +37,39 @@ import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 import kotlin.math.max
 import kotlin.math.min
 
+/** 上下文水位百分比文案：`percentLabel` 优先；`percent==null`（冷启 stats 未回 / total<=0）显示「—」而非「null%」。 */
+internal fun contextPercentText(usage: ContextUsage): String =
+    usage.percentLabel ?: usage.percent?.let { "$it%" } ?: "—"
+
+/** 圆环进度（0..1）：百分比按小数绘制，>0 时至少给 4% 可见弧，避免「<1%」看起来像空环。 */
+internal fun contextProgress(usage: ContextUsage): Float {
+    val percent = usage.percent ?: return 0f
+    if (percent <= 0) {
+        val used = usage.used ?: 0
+        val total = usage.total ?: 0
+        return if (used > 0 && total > 0) MIN_RING_ARC_FRACTION else 0f
+    }
+    return min(1f, max(MIN_RING_ARC_FRACTION, percent / 100f))
+}
+
+/** 数值水位等级：决定圆环颜色（≥90 红、≥70 黄、其余中性）。未知/null 视为 0。 */
+internal fun contextUsageLevel(percent: Int?): ContextUsageLevel = when {
+    percent == null -> ContextUsageLevel.Normal
+    percent >= 90 -> ContextUsageLevel.Critical
+    percent >= 70 -> ContextUsageLevel.Warning
+    else -> ContextUsageLevel.Normal
+}
+
+internal enum class ContextUsageLevel { Normal, Warning, Critical }
+
+private const val MIN_RING_ARC_FRACTION = 0.04f
+
 /**
  * 上下文窗口水位徽标（对齐 macOS `ContextUsageRing`）：
- * 17dp 进度环 + 百分比文案，点击确认后手动压缩；压缩中显示转圈与「压缩中」。
+ * 17dp 进度环 + 百分比文案（未知时「—」），点击确认后手动压缩；压缩中显示转圈与「压缩中」。
+ *
+ * 无障碍：整行用 [minimumInteractiveComponentSize] 补足 48dp 触控目标（视觉大小不变），
+ * 并给出 `contentDescription`（水位文案 + 点击可压缩提示）。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -50,7 +84,7 @@ fun ContextUsageBadge(
 
     if (isCompacting) {
         Row(
-            modifier = modifier,
+            modifier = modifier.minimumInteractiveComponentSize(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -69,19 +103,29 @@ fun ContextUsageBadge(
     }
 
     val current = usage ?: return
-    val percent = current.percent ?: 0
-    val progress = if (percent > 0) min(1f, max(0.04f, percent / 100f)) else 0f
-    val ringColor = when {
-        percent >= 90 -> MaterialTheme.colorScheme.error
-        percent >= 70 -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val percent = current.percent
+    val progress = contextProgress(current)
+    val ringColor = when (contextUsageLevel(percent)) {
+        ContextUsageLevel.Critical -> MaterialTheme.colorScheme.error
+        ContextUsageLevel.Warning -> MaterialTheme.colorScheme.tertiary
+        ContextUsageLevel.Normal -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val trackColor = LocalFachuanColors.current.border
-    val percentText = current.percentLabel ?: "${current.percent}%"
+    val percentText = contextPercentText(current)
+    val badgeDescription = if (current.percent == null) {
+        "上下文占用未知"
+    } else {
+        "上下文占用 $percentText"
+    } + if (onCompact != null) "，点击可压缩" else ""
 
     Row(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .testTag(UiTestTags.BOT_CONTEXT_BADGE)
+            .semantics {
+                contentDescription = badgeDescription
+                role = Role.Button
+            }
             .clickable(enabled = onCompact != null) {
                 showCompactDialog = true
             },
@@ -122,9 +166,15 @@ fun ContextUsageBadge(
             title = { Text("上下文窗口占用") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(current.tokenDetailText ?: "${current.used}/${current.total} tokens")
+                    Text(current.tokenDetailText ?: "token 统计暂未返回")
                     Text("当前占用 $percentText")
-                    Text("压缩后将保留摘要与关键锚点")
+                    Text(
+                        when (contextUsageLevel(percent)) {
+                            ContextUsageLevel.Critical -> "占用已超过 90%，建议尽快压缩上下文"
+                            ContextUsageLevel.Warning -> "占用已达 70% 以上，压缩后将保留摘要与关键锚点"
+                            ContextUsageLevel.Normal -> "压缩后将保留摘要与关键锚点"
+                        },
+                    )
                 }
             },
             confirmButton = {
@@ -140,7 +190,10 @@ fun ContextUsageBadge(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCompactDialog = false }) {
+                TextButton(
+                    onClick = { showCompactDialog = false },
+                    modifier = Modifier.testTag(UiTestTags.BOT_CONTEXT_COMPACT_CANCEL),
+                ) {
                     Text("取消")
                 }
             },
