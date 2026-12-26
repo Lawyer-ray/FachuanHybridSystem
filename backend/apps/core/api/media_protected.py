@@ -57,18 +57,12 @@ from pathlib import Path
 from urllib.parse import quote
 
 from django.conf import settings
-from django.http import (
-    HttpRequest,
-    HttpResponse,
-    HttpResponseBase,
-    HttpResponseForbidden,
-    HttpResponseNotFound,
-)
+from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden, HttpResponseNotFound
 from django.views.decorators.http import require_http_methods
 
 from apps.core.exceptions import PermissionDenied, ValidationException
 from apps.core.http.download import content_disposition
-from apps.core.http.streaming import _DANGEROUS_CONTENT_TYPES, build_range_file_response
+from apps.core.http.streaming import _DANGEROUS_EXTENSIONS, _is_dangerous_content_type, build_range_file_response
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.core.services.storage_service import _get_media_root, to_media_abs
 
@@ -77,8 +71,9 @@ logger = logging.getLogger("apps.core.media")
 _auth = JWTOrSessionAuth()
 
 # 危险扩展名：命中即强制附件下载（与其 guess 出的 Content-Type 一并兜底，
-# 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）
-_DANGEROUS_MEDIA_EXTENSIONS = frozenset({".html", ".htm", ".svg", ".xhtml", ".xml", ".js", ".mjs", ".xsl", ".xslt"})
+# 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）。与 folder-file / streaming
+# 共用同一张表（B-INJ-04 补齐 .xht/.svgz/.shtml/.mht/.mhtml/.hta）。
+_DANGEROUS_MEDIA_EXTENSIONS = _DANGEROUS_EXTENSIONS
 
 #: 受保护媒体一律私有禁缓存：敏感文件不允许落在浏览器磁盘缓存或中间代理上。
 #: X-Accel 模式下 nginx 沿用后端响应头，这个头同样会下发给客户端。
@@ -86,8 +81,8 @@ _PRIVATE_CACHE_CONTROL = "private, no-store"
 
 
 def _is_dangerous_media(abs_path: Path, content_type: str) -> bool:
-    """html/svg/xml/js 等类型经 /media/ 直链 inline 返回会在同源执行脚本。"""
-    return abs_path.suffix.lower() in _DANGEROUS_MEDIA_EXTENSIONS or content_type in _DANGEROUS_CONTENT_TYPES
+    """html/svg/xml/js/xht/svgz 等类型经 /media/ 直链 inline 返回会在同源执行脚本。"""
+    return abs_path.suffix.lower() in _DANGEROUS_MEDIA_EXTENSIONS or _is_dangerous_content_type(content_type)
 
 
 def _attachment_disposition(filename: str) -> str:
@@ -138,6 +133,7 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
         response = HttpResponse()
         response["X-Accel-Redirect"] = accel_prefix.rstrip("/") + "/" + quote(rel_path)
         response["Content-Type"] = content_type
+        response["X-Content-Type-Options"] = "nosniff"
         if force_download:
             # nginx 沿用后端返回的 Content-Type / Content-Disposition 头
             response["Content-Disposition"] = _attachment_disposition(abs_path.name)
