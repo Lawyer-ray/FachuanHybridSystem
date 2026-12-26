@@ -100,6 +100,11 @@ def _contract(*, name="测试项目", fixed="10000", paid="0", status="active") 
     return contract
 
 
+def _assign(contract: Contract, lawyer: Lawyer, *, is_primary: bool = True) -> ContractAssignment:
+    """把律师挂到合同上（目标合同 ACL 要求发起人对目标合同有访问权）。"""
+    return ContractAssignment.objects.create(contract=contract, lawyer=lawyer, is_primary=is_primary)
+
+
 @pytest.mark.django_db
 class TestVisibility:
     def test_recipient_sees_own_mail_intake(self, lawyer, message):
@@ -144,6 +149,7 @@ class TestVisibility:
 class TestConfirm:
     def test_confirm_creates_payment(self, lawyer, message):
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
 
@@ -157,13 +163,52 @@ class TestConfirm:
         assert "到账认领" in payment.note
 
     def test_confirm_can_switch_contract(self, lawyer, message):
-        """允许改判：确认到与建议不同的项目。"""
+        """允许改判：确认到与建议不同、且本人有访问权的项目。"""
         suggested = _contract(name="建议项目")  # privacy-allow
+        _assign(suggested, lawyer)
         chosen = _contract(name="实际项目")  # privacy-allow
+        _assign(chosen, lawyer)
         intake = _intake(message, suggested_contract=suggested)
         confirm_intake(intake_id=intake.pk, contract_id=chosen.pk, user=lawyer)
         intake.refresh_from_db()
         assert intake.confirmed_contract_id == chosen.pk
+
+    def test_confirm_foreign_contract_denied_even_for_suggested_primary(self, lawyer, other_lawyer, message):
+        """A-01：能确认到账（建议项目主办/收件人）不等于能往任意合同写款。
+
+        目标合同若由他人主办、当前用户无访问权，必须 403，且不得创建收款/写日志/改状态。
+        """
+        from apps.core.exceptions import PermissionDenied
+
+        suggested = _contract(name="建议项目")  # privacy-allow
+        _assign(suggested, lawyer)
+        foreign = _contract(name="他人主办项目")  # privacy-allow
+        _assign(foreign, other_lawyer)
+        intake = _intake(message, suggested_contract=suggested)
+
+        with pytest.raises(PermissionDenied):
+            confirm_intake(intake_id=intake.pk, contract_id=foreign.pk, user=lawyer)
+
+        intake.refresh_from_db()
+        assert intake.status == IntakeStatus.PENDING
+        assert intake.payment_id is None
+        assert intake.confirmed_contract_id is None
+        assert not ContractPayment.objects.filter(contract=foreign).exists()
+
+    def test_confirm_chosen_contract_with_access_succeeds(self, lawyer, other_lawyer, message):
+        """有目标合同访问权时，人工改判仍正常写入收款（不因新增 ACL 误伤正常确认）。"""
+        suggested = _contract(name="建议项目")  # privacy-allow
+        _assign(suggested, other_lawyer)
+        chosen = _contract(name="本人协办项目")  # privacy-allow
+        _assign(chosen, lawyer, is_primary=False)
+        intake = _intake(message, suggested_contract=suggested)
+
+        confirm_intake(intake_id=intake.pk, contract_id=chosen.pk, user=lawyer)
+
+        intake.refresh_from_db()
+        assert intake.confirmed_contract_id == chosen.pk
+        assert intake.payment is not None
+        assert intake.payment.contract_id == chosen.pk
 
     def test_confirm_without_any_contract_rejected(self, lawyer, message):
         from apps.core.exceptions import ValidationException
@@ -176,6 +221,7 @@ class TestConfirm:
         from apps.core.exceptions import ValidationException
 
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
         with pytest.raises(ValidationException):
@@ -193,6 +239,7 @@ class TestConfirm:
         from apps.contracts.models import ContractFinanceLog
 
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
         assert ContractFinanceLog.objects.filter(contract=contract, action="payment_intake_confirmed").exists()
@@ -202,6 +249,7 @@ class TestConfirm:
         from apps.contracts.models import ContractFinanceLog, LogLevel
 
         contract = _contract(fixed="2000", paid="2000")  # 已收满
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=contract.pk, user=lawyer)
         assert ContractFinanceLog.objects.filter(
@@ -213,6 +261,7 @@ class TestConfirm:
 class TestReopenAndClose:
     def test_reopen_deletes_payment(self, lawyer, message):
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
         payment_id = PaymentIntake.objects.get(pk=intake.pk).payment_id
@@ -236,6 +285,7 @@ class TestReopenAndClose:
         from apps.core.exceptions import ValidationException
 
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
         payment_id = PaymentIntake.objects.get(pk=intake.pk).payment_id
@@ -258,6 +308,7 @@ class TestReopenAndClose:
         from apps.contracts.models import ContractFinanceLog
 
         contract = _contract()
+        _assign(contract, lawyer)
         intake = _intake(message, suggested_contract=contract)
         confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
         reopen_intake(intake_id=intake.pk, user=lawyer)

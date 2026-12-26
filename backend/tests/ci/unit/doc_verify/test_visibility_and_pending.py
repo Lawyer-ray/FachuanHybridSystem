@@ -110,6 +110,31 @@ class TestPendingVisibility:
             == 403
         )
 
+    def test_staff_without_case_grant_is_not_unrestricted(self, client: TestClient) -> None:
+        """A-03：is_staff 账号不能被当成不受限管理员读/裁决他人案件的核对结果。"""
+        case = CaseFactory()
+        CaseAssignment.objects.create(case=case, lawyer=LawyerFactory())
+        run = _pending_run(_artifact(case))
+        staff = LawyerFactory(is_staff=True)
+
+        assert client.get("/doc-verify/pending", auth=staff).json() == []
+        assert client.get(f"/doc-verify/unverified?case_id={case.pk}", auth=staff).status_code == 403
+        assert client.get(f"/doc-verify/runs/{run.pk}", auth=staff).status_code == 403
+        assert (
+            client.post(f"/doc-verify/runs/{run.pk}/decision", json={"action": "accept"}, auth=staff).status_code == 403
+        )
+
+    def test_staff_assigned_to_case_can_still_access(self, client: TestClient) -> None:
+        """staff 按普通账号的指派规则走：被指派到该案（或获得授权）时照常可见。"""
+        case = CaseFactory()
+        staff = LawyerFactory(is_staff=True)
+        CaseAssignment.objects.create(case=case, lawyer=staff)
+        run = _pending_run(_artifact(case))
+
+        body = client.get("/doc-verify/pending", auth=staff).json()
+        assert [item["id"] for item in body] == [run.pk]
+        assert client.get(f"/doc-verify/runs/{run.pk}", auth=staff).status_code == 200
+
 
 def test_pending_route_is_mounted() -> None:
     """挂载点被真装配过：路径变了这里先红，而不是等前端 404。

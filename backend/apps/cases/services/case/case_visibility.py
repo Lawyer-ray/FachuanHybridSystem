@@ -15,10 +15,15 @@
 （律师建完案立刻归档材料就会 403）。`CaseAccessPolicy._admin_firm_case_access`
 已经是这个口径（「无任何指派的无主案件」视为可见），这里保持一致，不给第二套说法。
 
-## 为什么 superuser / staff 不受限
+## 为什么只认 is_admin / is_superuser 不受限
 
-它们是运维与律所管理员，`CaseAccessPolicy` 同样对管理员放开；把限制加在这里只会
-让「管理员看不见自己刚处理过的案子」，属于把安全做成了麻烦。
+它们才是平台管理员与律所管理员（与 `apps.core.security.admin_access.is_admin_user`
+统一口径），`CaseAccessPolicy` 同样对管理员放开；把限制加在这里只会让「管理员看不见
+自己刚处理过的案子」，属于把安全做成了麻烦。
+
+`is_staff` **只是 Django admin 准入标志**（2026Q4 审计收紧，见 `admin_access.py`），
+不等于系统管理员；staff 账号若没有任何案件指派/授权，只能按普通账号规则看到无主案件，
+不能跨案件读取或裁决回传件核对。
 """
 
 from __future__ import annotations
@@ -26,13 +31,12 @@ from __future__ import annotations
 from typing import Any
 
 from apps.cases.models import CaseAccessGrant, CaseAssignment
+from apps.core.security.admin_access import is_admin_user
 
 
 def _is_unrestricted(user: Any) -> bool:
-    """平台管理员 / 律所管理员：不加案件级限制。"""
-    if user is None:
-        return False
-    return bool(getattr(user, "is_superuser", False) or getattr(user, "is_staff", False))
+    """平台管理员 / 律所管理员（仅 is_admin / is_superuser）：不加案件级限制。"""
+    return is_admin_user(user)
 
 
 def accessible_case_ids(user: Any) -> set[int] | None:
