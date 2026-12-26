@@ -32,7 +32,7 @@ export function LawyerSelect({ choices, label, value, onChange, exclude = [] }: 
       )}
       <select
         aria-label={label}
-        className="h-9 w-full rounded-ctl border border-border-default bg-surface px-2 text-small"
+        className="h-9 w-full rounded-ctl border border-border-default bg-surface px-2 text-small pointer-coarse:min-h-11"
         value={value ?? ''}
         onChange={(e) => { if (e.target.value) onChange(Number(e.target.value)) }}
       >

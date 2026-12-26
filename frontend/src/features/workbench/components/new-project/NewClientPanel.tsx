@@ -174,7 +174,7 @@ export function NewClientPanel({
     <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[340px] max-w-[80vw] rounded-card border border-border bg-popover p-2.5 text-left shadow-md">
       <div className="flex items-center justify-between gap-2">
         <span className="text-meta font-[620] text-foreground">给「{partyName}」建档</span>
-        <button type="button" className="text-micro text-muted-foreground hover:text-foreground" onClick={onClose}>
+        <button type="button" className="text-micro text-muted-foreground hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={onClose}>
           关闭
         </button>
       </div>
@@ -193,7 +193,7 @@ export function NewClientPanel({
               setKindTouched(true)
             }}
             className={cn(
-              'rounded-tag border px-1.5 py-[1px] text-micro',
+              'rounded-tag border px-1.5 py-[1px] text-micro pointer-coarse:min-h-11 pointer-coarse:px-2.5',
               kind === tab.value
                 ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
                 : 'border-border text-muted-foreground hover:border-foreground/25',
@@ -318,7 +318,7 @@ export function NewClientPanel({
       {error && <p className="mt-1 text-micro leading-[1.5] text-status-yellow-fg">{error}</p>}
 
       <div className="mt-1.5 flex justify-end">
-        <Button type="button" size="sm" className="h-7 text-meta" disabled={!canCreate} onClick={() => void create()}>
+        <Button type="button" size="sm" className="h-7 text-meta pointer-coarse:h-11" disabled={!canCreate} onClick={() => void create()}>
           {busy ? <Loader2 className="size-3 animate-spin" /> : null}
           建档
         </Button>

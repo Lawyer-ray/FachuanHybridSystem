@@ -238,7 +238,7 @@ export function PartyCreateDialog({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 flex-none gap-1 px-2 text-small"
+              className="h-7 flex-none gap-1 px-2 text-small pointer-coarse:h-11"
               disabled={submitting || form.name.trim() === ''}
               title={form.name.trim() === '' ? '先填名称' : '查企业工商档案'}
               onClick={() => setLookupOpen(true)}

@@ -155,3 +155,48 @@ describe('拖拽反馈：被拖的那行变淡、悬停的那行画插入线', (
     expect(onDrop).not.toHaveBeenCalled()
   })
 })
+
+describe('触屏排序替代入口（上移 / 下移）', () => {
+  it('pointer-coarse 下渲染上/下移按钮，两端分别禁用（第一行不能上移，最后一行不能下移）', () => {
+    const onMove = vi.fn()
+    render(
+      <ArchiveDndProvider onDrop={vi.fn()}>
+        <ul>
+          {[MAT(11, '甲.pdf'), MAT(12, '乙.pdf')].map((m, i) => (
+            <ArchiveMaterialRow
+              key={m.id}
+              material={m}
+              code="lt_4"
+              index={i}
+              busy={null}
+              onPreview={vi.fn()}
+              onRequestDelete={vi.fn()}
+              onMoveUp={() => onMove(m, -1)}
+              onMoveDown={() => onMove(m, 1)}
+              canMoveUp={i > 0}
+              canMoveDown={i < 2 - 1}
+            />
+          ))}
+        </ul>
+      </ArchiveDndProvider>,
+    )
+    const upFirst = screen.getByRole('button', { name: '上移 甲.pdf' }) as HTMLButtonElement
+    const downFirst = screen.getByRole('button', { name: '下移 甲.pdf' }) as HTMLButtonElement
+    const upLast = screen.getByRole('button', { name: '上移 乙.pdf' }) as HTMLButtonElement
+    const downLast = screen.getByRole('button', { name: '下移 乙.pdf' }) as HTMLButtonElement
+    expect(upFirst.disabled).toBe(true)
+    expect(downLast.disabled).toBe(true)
+    expect(downFirst.disabled).toBe(false)
+    expect(upLast.disabled).toBe(false)
+    fireEvent.click(downFirst)
+    expect(onMove).toHaveBeenCalledWith(expect.objectContaining({ id: 11 }), 1)
+    fireEvent.click(upLast)
+    expect(onMove).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }), -1)
+  })
+
+  it('不给 onMoveUp/onMoveDown（旧调用方）→ 不渲染上/下移按钮', () => {
+    renderRows()
+    expect(screen.queryByRole('button', { name: /^上移/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^下移/ })).toBeNull()
+  })
+})

@@ -212,6 +212,9 @@ function PhaseRows({
             <span className="ml-2.5 shrink-0 text-meta whitespace-nowrap text-muted-foreground/62 tabular-nums max-[900px]:hidden">
               {phaseMetaText(p.folders.length, fileCount)}
             </span>
+            {/* 窄屏（<900px，含手机/平板竖屏）：整列「版本」已隐藏，起草入口不能跟着没——
+                原来写 max-[900px]:hidden，手机上根本没有起草入口（只能靠抬头「从 0 起草」先建空阶段）。
+                现在窄屏常显、去掉延迟 hover 语义（触屏没有 hover）；宽屏保持原 hover/doing 行为。 */}
             <button
               type="button"
               onClick={(e) => {
@@ -219,12 +222,12 @@ function PhaseRows({
                 onDraft()
               }}
               className={cn(
-                'ml-2.5 shrink-0 cursor-pointer text-meta text-muted-foreground transition-opacity hover:text-foreground max-[900px]:hidden',
+                'ml-2.5 shrink-0 cursor-pointer whitespace-nowrap text-meta text-muted-foreground transition-opacity hover:text-foreground',
                 // 壳层用 group/phase 做 hover 可见：非当前阶段收着，悬停或键盘聚焦时显形；
-                // 触屏无 hover（pointer-coarse:）常显，否则手机上非当前阶段无法起草
+                // 触屏无 hover（pointer-coarse:）与窄屏（<900px）常显
                 p.state === 'doing'
                   ? 'opacity-100'
-                  : 'opacity-0 group-hover/phase:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100',
+                  : 'opacity-0 group-hover/phase:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 max-[900px]:opacity-100',
               )}
             >
               ＋ 起草

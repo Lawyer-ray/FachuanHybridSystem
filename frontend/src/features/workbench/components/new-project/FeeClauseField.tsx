@@ -145,7 +145,7 @@ export function FeeClauseField({
               aria-pressed={active}
               onClick={() => onChange({ ...value, mode: option.value })}
               className={cn(
-                'rounded-ctl border px-2 py-[3px] text-small transition-colors',
+                'rounded-ctl border px-2 py-[3px] text-small transition-colors pointer-coarse:min-h-11 pointer-coarse:px-3',
                 active
                   ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
                   : 'border-border text-secondary-foreground hover:border-foreground/25',
@@ -194,7 +194,7 @@ export function FeeClauseField({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 text-meta"
+                className="h-7 text-meta pointer-coarse:h-11"
                 disabled={drafting}
                 onClick={() => requestDraft()}
               >
