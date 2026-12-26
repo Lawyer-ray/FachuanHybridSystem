@@ -129,6 +129,14 @@ _MINOR_ORDER_EXEMPT: dict[str, str] = {
 #:
 #: 下面 8 格是规则生效前的存量坑（v26 与 v27 早期），逐格列出而不是给一个「起点号」：
 #: 这样每一格的现状都 grep 得到，且新目录（任何未列出的 (主, 次)）一律受守。
+#:
+#: **2026-12-27 新增 `("27", "70")`（并行取号遗留，非规则生效前存量）**：缺 `.3`、`.6`——
+#: 2026-12-27 并行 worker 用 `make changelog-new` 占号（如
+#: `refs/changelog-alloc/workbench/v27.70.3`）但从未有提交落地（`git log --all` 无对应文件）；
+#: 随后落地的 `v27.70.4.md` / `v27.70.7.md` 正文里「基线最大 v27.70.3 / v27.70.6」正是被占位号
+#: 顶出来的痕迹。属并行取号遗留：登记豁免，不追溯改历史号，也不回填伪造文件。
+#: **不豁免 `("27", "72")`**：那里的 `.2` / `.7` / `.8` / `.9` 属尚未合并的 PR，合并后会补齐，
+#: 是临时缺口而非永久缺口——临时缺口不登记豁免，等 PR 合并后自然由守卫恢复真守。
 _PATCH_HOLE_EXEMPT = {
     ("26", "7"),  # 缺 .1
     ("26", "8"),  # 缺 .3、.4
@@ -138,6 +146,10 @@ _PATCH_HOLE_EXEMPT = {
     ("27", "0"),  # 缺 .0（该线从 .1 起）
     ("27", "5"),  # 缺 .6
     ("27", "7"),  # 缺 .19
+    # 缺 .3、.6——2026-12-27 并行 worker 用 changelog-new 占号
+    # （refs/changelog-alloc/workbench/v27.70.3 等）但从未有提交落地，属并行取号遗留；
+    # 登记豁免，不追溯改历史号。
+    ("27", "70"),
 }
 
 
@@ -590,6 +602,16 @@ def test_guards_catch_the_two_documented_pitfalls() -> None:
     assert over and "应写成 v27.22.0" in over[0], over
     # 存量豁免：v27.7 到 .25 是上限生效前就有的号，不追溯
     assert _patch_ceiling_problems([(27, 7, 25)]) == []
+
+
+def test_patch_hole_exempt_parallel_alloc_legacy_is_registered() -> None:
+    """v27.70 的 `.3` / `.6` 是并行取号占号未落地的遗留（已豁免）；临时缺口不得豁免。"""
+    assert ("27", "70") in _PATCH_HOLE_EXEMPT
+    # 默认豁免表放行 v27.70 现有形态（缺 .3 / .6）
+    assert _patch_contiguity_problems([(27, 70, p) for p in (0, 1, 2, 4, 5, 7, 8)]) == []
+    # 临时缺口（v27.72 形态）不靠豁免装作绿：默认豁免表下仍必须报缺号
+    temp_gap = _patch_contiguity_problems([(27, 72, 0), (27, 72, 1), (27, 72, 3)])
+    assert temp_gap and "v27.72.2" in temp_gap[0], temp_gap
 
 
 def test_guards_catch_contiguity_and_dangling_references(tmp_path: Path) -> None:
