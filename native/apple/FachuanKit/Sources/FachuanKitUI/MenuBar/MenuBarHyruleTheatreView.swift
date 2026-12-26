@@ -185,9 +185,11 @@ public struct MenuBarHyruleTheatreView: View {
         let scale = 1.06 + 0.03 * wave
         let offsetX = (wave - 0.5) * 14
         let offsetY = sin(2 * .pi * phase) * 5
+        // 624KB 1280×960 JPG 在 30fps Ken Burns 下每帧重采样：`.low` 避免 `.high` 的高成本插值，
+        // 视觉上仍是 1.06–1.09× 轻微缩放背景（`linkLayer` 静止小图保留 `.high`）。
         return Image(theme.skyAssetName(for: colorScheme), bundle: .module)
             .resizable()
-            .interpolation(.high)
+            .interpolation(.low)
             .scaledToFill()
             .frame(width: MenuBarTheatreLayout.contentWidth, height: MenuBarTheatreLayout.contentHeight)
             .scaleEffect(scale)

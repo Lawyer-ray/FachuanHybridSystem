@@ -133,8 +133,11 @@ extension MenuBarWorkbenchStore {
         }
     }
 
-    private func startCollectPolling(jobId: String, epoch: UInt64, generation gen: UInt64) {
+    func startCollectPolling(jobId: String, epoch: UInt64, generation gen: UInt64) {
         collectTask?.cancel()
+        collectTask = nil
+        // 面板隐藏时不启动轮询：状态保留 `.running` + jobId，重新展开由 `resumeAfterVisible()` 续跑。
+        guard isPanelVisible else { return }
         collectTask = Task { [weak self] in
             await self?.pollCollect(jobId: jobId, epoch: epoch, generation: gen)
         }
@@ -304,8 +307,11 @@ extension MenuBarWorkbenchStore {
         detailTask = nil
     }
 
-    private func startDetailPolling(smsId: Int, epoch: UInt64, generation gen: UInt64) {
+    func startDetailPolling(smsId: Int, epoch: UInt64, generation gen: UInt64) {
         detailTask?.cancel()
+        detailTask = nil
+        // 同上：隐藏期间只保留 `.processing` + smsId，不发起 2s 详情轮询。
+        guard isPanelVisible else { return }
         detailTask = Task { [weak self] in
             await self?.pollDetail(smsId: smsId, epoch: epoch, generation: gen)
         }

@@ -4,6 +4,24 @@ import FachuanKit
 import AppKit
 #endif
 
+/// 面板主层选择（纯值状态机，可单测）：剧场打开时不再渲染 `workLayer`（不靠 `.opacity(0)` 隐藏），
+/// 预览打开时优先预览（保留 `workLayer` 只为关闭预览后不丢页签内 `@State`）。
+enum MenuBarPanelLayer: Equatable {
+    case work
+    case preview
+    case theatre
+}
+
+struct MenuBarLayerState: Equatable {
+    var showTheatre: Bool = false
+    var hasPreview: Bool = false
+
+    var layer: MenuBarPanelLayer {
+        if showTheatre, !hasPreview { return .theatre }
+        return hasPreview ? .preview : .work
+    }
+}
+
 /// macOS 菜单栏工作台根视图：688×528 双栏弹窗、52pt 顶栏、三页签、空闲休憩剧场。
 /// `FachuanKitUI` 不依赖 AppModel/SettingsStore：状态由 `MenuBarWorkbenchStore` 提供，
 /// 偏好、主窗/设置/Web 跳转与退出动作都由 App 壳以闭包注入。
@@ -23,9 +41,14 @@ public struct MenuBarRootView: View {
     @State private var showTheatre = false
     @State private var isSyncing = false
     @State private var previewItem: MenuBarPreviewItem?
-    @State private var lastActivity = Date()
-    @State private var idleTask: Task<Void, Never>?
+    /// 最近交互时间 + 单次空闲计时全放在非观察引用盒里：鼠标/按键/滚轮只写盒内时间，
+    /// 不触发 `MenuBarRootView` 整树重算，也不再每秒轮询（见 `MenuBarIdleController`）。
+    @State private var idleController = MenuBarIdleController()
     @State private var activityMonitor: Any?
+    /// 面板窗口是否真的在屏可见：`MenuBarExtra(.window)` 关闭时不一定触发 `onDisappear`，
+    /// 由 `MenuBarPanelVisibilityObserver` 监听窗口 occlusion/close 兜底暂停与恢复轮询。
+    @State private var isPanelPresented = true
+    @State private var hasStartedSession = false
 
     public init(
         preferences: Binding<MenuBarPreferences>,
@@ -55,31 +78,35 @@ public struct MenuBarRootView: View {
             } else if !isLoggedIn || store == nil {
                 loggedOutLayer
             } else if let store {
-                ZStack {
-                    workLayer(store: store)
-                        .opacity(showTheatre || previewItem != nil ? 0 : 1)
-                        .scaleEffect(showTheatre ? 0.975 : 1)
-                        .allowsHitTesting(!showTheatre && previewItem == nil)
-                        .accessibilityHidden(showTheatre || previewItem != nil)
-                    if !showTheatre, previewItem == nil {
-                        linkLayer(selectedTab: store.selectedTab)
-                    }
-                    if showTheatre, previewItem == nil {
-                        MenuBarHyruleTheatreView(
-                            theme: theme,
-                            preferences: $preferences,
-                            isActive: showTheatre && !isPrivacyShielded,
-                            pendingCount: store.counts.total,
-                            onExit: { showTheatre = false }
-                        )
-                        .transition(.opacity)
-                    }
-                    // 预览层：占满 688×528 面板全幅（不用 .sheet —— 弹窗比弹窗面板还大会溢出成浮窗）。
-                    if let item = previewItem {
-                        MenuBarFilePreviewSheet(file: item.file) {
-                            previewItem = nil
+                if MenuBarLayerState(showTheatre: showTheatre, hasPreview: previewItem != nil).layer == .theatre {
+                    // 剧场独占分支：`workLayer` 直接不在视图树里，30fps 时间线不会带动整张工作台重算；
+                    // `TimelineView` 也只在剧场打开期间存在。
+                    MenuBarHyruleTheatreView(
+                        theme: theme,
+                        preferences: $preferences,
+                        isActive: showTheatre && !isPrivacyShielded,
+                        pendingCount: store.counts.total,
+                        onExit: { exitTheatre() }
+                    )
+                    .transition(.opacity)
+                } else {
+                    ZStack {
+                        // 预览打开时继续保留 `workLayer`（只隐藏不求值外的副作用）：关闭预览不丢页签内 @State；
+                        // 剧场打开时该分支不在树里，不再以 `.opacity(0)` 参与每帧 body 求值。
+                        workLayer(store: store)
+                            .opacity(previewItem != nil ? 0 : 1)
+                            .allowsHitTesting(previewItem == nil)
+                            .accessibilityHidden(previewItem != nil)
+                        if previewItem == nil {
+                            linkLayer(selectedTab: store.selectedTab)
                         }
-                        .transition(.opacity)
+                        // 预览层：占满 688×528 面板全幅（不用 .sheet —— 弹窗比弹窗面板还大会溢出成浮窗）。
+                        if let item = previewItem {
+                            MenuBarFilePreviewSheet(file: item.file) {
+                                previewItem = nil
+                            }
+                            .transition(.opacity)
+                        }
                     }
                 }
             }
@@ -88,8 +115,22 @@ public struct MenuBarRootView: View {
         .clipShape(RoundedRectangle(cornerRadius: panelRadius, style: .continuous))
         .overlay(frameOverlay)
         .background(FachuanColor.background)
+        #if os(macOS)
+        .background(
+            MenuBarPanelVisibilityObserver { presented in
+                isPanelPresented = presented
+            }
+        )
+        #endif
         .onAppear { startSession() }
         .onDisappear { endSession() }
+        .onChange(of: isPanelPresented) { _, presented in
+            if presented {
+                startSession()
+            } else {
+                endSession()
+            }
+        }
         .task(id: store?.lastInfo) {
             guard let info = store?.lastInfo, !info.isEmpty else { return }
             try? await Task.sleep(for: .seconds(2.4))
@@ -101,8 +142,10 @@ public struct MenuBarRootView: View {
                 showTheatre = false
                 stopIdleTask()
             } else {
+                installActivityMonitor()
                 startIdleTask()
                 if let store {
+                    if isPanelPresented { store.resumeAfterVisible() }
                     Task { await store.loadInitial() }
                 }
             }
@@ -112,11 +155,23 @@ public struct MenuBarRootView: View {
                 showTheatre = false
                 stopIdleTask()
             } else {
+                installActivityMonitor()
                 startIdleTask()
                 if let store {
+                    if isPanelPresented { store.resumeAfterVisible() }
                     Task { await store.loadInitial() }
                 }
             }
+        }
+        .onChange(of: preferences.idleTheatreEnabled) { _, enabled in
+            if enabled {
+                startIdleTask()
+            } else {
+                stopIdleTask()
+            }
+        }
+        .onChange(of: preferences.idleTimeoutSeconds) { _, _ in
+            startIdleTask()
         }
     }
 
@@ -437,8 +492,15 @@ public struct MenuBarRootView: View {
     }
 
     private func enterTheatre() {
-        showTheatre = true
         recordActivity()
+        stopIdleTask()
+        showTheatre = true
+    }
+
+    private func exitTheatre() {
+        showTheatre = false
+        recordActivity()
+        startIdleTask()
     }
 
     private func quitApp() {
@@ -450,30 +512,39 @@ public struct MenuBarRootView: View {
     // MARK: - Session / idle
 
     private func startSession() {
-        guard isLoggedIn, !isPrivacyShielded, let store else { return }
+        guard isLoggedIn, !isPrivacyShielded, let store, !hasStartedSession else { return }
+        hasStartedSession = true
         recordActivity()
+        store.resumeAfterVisible()
         Task { await store.loadInitial() }
         installActivityMonitor()
         startIdleTask()
     }
 
     private func endSession() {
+        hasStartedSession = false
         stopIdleTask()
         removeActivityMonitor()
         showTheatre = false
+        // 面板收起后停掉 store 内的 1.5s/2s 轮询（此前关闭菜单栏后仍最多继续打 6–10 分钟接口）。
+        store?.pauseForHidden()
     }
 
+    /// 只写非观察引用盒：不触发任何 SwiftUI 更新。
     private func recordActivity() {
-        lastActivity = Date()
+        idleController.recordActivity()
     }
 
     private func installActivityMonitor() {
         #if os(macOS)
         guard activityMonitor == nil else { return }
-        activityMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .keyDown, .scrollWheel, .rightMouseDown]) { event in
-            Task { @MainActor in
-                lastActivity = Date()
-            }
+        // 只监听真实操作（点击/按键/滚轮），不监听 `.mouseMoved`（hover 不算活跃，也避免 60Hz 事件风暴）。
+        // 监听回调同步写锁保护的盒内时间，不再为每个事件创建 `Task { @MainActor }`。
+        let controller = idleController
+        activityMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+        ) { event in
+            controller.recordActivity()
             return event
         }
         #endif
@@ -488,36 +559,42 @@ public struct MenuBarRootView: View {
         #endif
     }
 
+    /// 单次计时（`MenuBarIdleController`）：睡到「最近活动 + 超时」才检查一次，不再 1 秒无限轮询。
+    /// 输入框仍有焦点时仅 1 秒后复查；条件不满足（关闭/登出/遮罩/已在剧场）立刻停表。
     private func startIdleTask() {
-        guard idleTask == nil else { return }
-        idleTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, isLoggedIn, !isPrivacyShielded, !showTheatre else { continue }
-                let idle = Date().timeIntervalSince(lastActivity)
-                let hasTextFocus: Bool
-                #if os(macOS)
-                hasTextFocus = NSApp.keyWindow?.firstResponder is NSTextView
-                #else
-                hasTextFocus = false
-                #endif
-                if MenuBarIdlePolicy.shouldEnterTheatre(
-                    enabled: preferences.idleTheatreEnabled,
-                    isTheatreVisible: showTheatre,
-                    isLoggedIn: isLoggedIn,
-                    hasTextInputFocus: hasTextFocus,
-                    idleSeconds: idle,
-                    timeoutSeconds: preferences.idleTimeoutSeconds
-                ) {
-                    showTheatre = true
-                }
+        guard isLoggedIn, !isPrivacyShielded, !showTheatre, preferences.idleTheatreEnabled else {
+            stopIdleTask()
+            return
+        }
+        let controller = idleController
+        controller.arm(timeoutSeconds: preferences.idleTimeoutSeconds) { [weak controller] in
+            let hasTextFocus: Bool
+            #if os(macOS)
+            hasTextFocus = NSApp.keyWindow?.firstResponder is NSTextView
+            #else
+            hasTextFocus = false
+            #endif
+            let idle = Date().timeIntervalSince(controller?.lastActivity ?? Date())
+            if MenuBarIdlePolicy.shouldEnterTheatre(
+                enabled: preferences.idleTheatreEnabled,
+                isTheatreVisible: showTheatre,
+                isLoggedIn: isLoggedIn,
+                hasTextInputFocus: hasTextFocus,
+                idleSeconds: idle,
+                timeoutSeconds: preferences.idleTimeoutSeconds
+            ) {
+                showTheatre = true
+                return false
             }
+            guard preferences.idleTheatreEnabled, isLoggedIn, !isPrivacyShielded, !showTheatre else {
+                return false
+            }
+            return hasTextFocus
         }
     }
 
     private func stopIdleTask() {
-        idleTask?.cancel()
-        idleTask = nil
+        idleController.stop()
     }
 }
 
@@ -550,3 +627,118 @@ private struct MenuBarHeaderIconButton: View {
         .accessibilityLabel(label)
     }
 }
+
+#if os(macOS)
+/// 监听承载菜单栏工作台内容的 `NSWindow` 是否在屏可见：
+/// `MenuBarExtra(.window)` 关闭时窗口多为 `orderOut`（内容视图可能不触发 `onDisappear`），
+/// 这里用 occlusion / key / close 通知兜底，首次真正显示前不报 false。
+@MainActor
+struct MenuBarPanelVisibilityObserver: NSViewRepresentable {
+    let onChange: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> MenuBarPanelVisibilityView {
+        let view = MenuBarPanelVisibilityView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: MenuBarPanelVisibilityView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    static func dismantleNSView(_ nsView: MenuBarPanelVisibilityView, coordinator: ()) {
+        nsView.detach()
+    }
+
+    @MainActor
+    final class MenuBarPanelVisibilityView: NSView {
+        var onChange: (@MainActor (Bool) -> Void)?
+        private var hasSeenPresented = false
+        private var lastReported: Bool?
+        private var isObserving = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
+            guard let window else { return }
+            let center = NotificationCenter.default
+            center.addObserver(
+                self,
+                selector: #selector(handleWindowChange(_:)),
+                name: NSWindow.didChangeOcclusionStateNotification,
+                object: window
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleWindowChange(_:)),
+                name: NSWindow.didBecomeKeyNotification,
+                object: window
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleWindowChange(_:)),
+                name: NSWindow.didResignKeyNotification,
+                object: window
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleWindowChange(_:)),
+                name: NSWindow.willCloseNotification,
+                object: window
+            )
+            isObserving = true
+            // 内容视图上到已显示的菜单栏窗口时，记下「见过显示态」并上报一次；
+            // 首次显示前窗口可能还没 orderFront，短延迟后补核一次避免漏报。
+            Task { @MainActor [weak self] in
+                self?.primeVisibility()
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                self?.primeVisibility()
+            }
+        }
+
+        private func primeVisibility() {
+            guard let window, window.isVisible, window.occlusionState.contains(.visible) else { return }
+            hasSeenPresented = true
+            report()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { detach() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func detach() {
+            if isObserving {
+                NotificationCenter.default.removeObserver(self)
+                isObserving = false
+            }
+            lastReported = nil
+        }
+
+        @objc private func handleWindowChange(_ note: Notification) {
+            report()
+            // `didResignKey` 后 MenuBarExtra 可能稍后才 orderOut；延迟再核一次窗口可见性。
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled else { return }
+                self?.report()
+            }
+        }
+
+        private func report() {
+            guard let window else { return }
+            let presented = window.isVisible && window.occlusionState.contains(.visible)
+            if presented {
+                hasSeenPresented = true
+            } else if !hasSeenPresented {
+                // 视图刚挂到尚未 orderFront 的窗口：不要把「首次打开前」误判为隐藏。
+                return
+            }
+            guard lastReported != presented else { return }
+            lastReported = presented
+            onChange?(presented)
+        }
+    }
+}
+#endif
