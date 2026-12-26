@@ -107,3 +107,36 @@ class TestIcsUrlProviderValidateUrl:
 
     def test_rejects_0_0_0_0(self) -> None:
         assert "内网" in self.provider._validate_url("https://0.0.0.0/ics")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            # 2026-12-26 安全专项 B-INJ-06 同族缺口：fetch_url 补口时一并覆盖 ICS provider。
+            # 这些地址在 Python ipaddress 里 is_private/is_reserved 为 False 或旧口径漏拦，
+            # LibreChat GHSA-j9fg-f7w5-xf6r 同款 IPv4-translated 与 NAT64 均须拒。
+            "https://[::ffff:0:a00:1]/ics",
+            "https://[::ffff:0:7f00:1]/ics",
+            "https://[::ffff:10.0.0.1]/ics",
+            "https://[64:ff9b::7f00:1]/ics",
+            "https://[64:ff9b:1::7f00:1]/ics",
+            "https://224.0.0.1/ics",
+            "https://198.18.0.134/ics",
+            "https://240.0.0.1/ics",
+            "https://100.64.0.1/ics",
+            "https://192.0.0.1/ics",
+            "https://[ff02::1]/ics",
+        ],
+    )
+    def test_rejects_non_public_alias_ranges(self, url: str) -> None:
+        assert "内网" in self.provider._validate_url(url)
+
+    def test_rejects_hostname_resolving_to_non_public_alias_ranges(self) -> None:
+        import socket as _socket
+
+        for bad in ("::ffff:0:a00:1", "64:ff9b::7f00:1", "224.0.0.1", "198.18.0.134"):
+            infos = [(_socket.AF_INET6, _socket.SOCK_STREAM, _socket.IPPROTO_TCP, "", (bad, 0, 0, 0))]
+            with patch(
+                "apps.reminders.services.calendar_providers.ics_url_provider.socket.getaddrinfo",
+                return_value=infos,
+            ):
+                assert "内网" in self.provider._validate_url("https://alias.example.com/ics"), bad

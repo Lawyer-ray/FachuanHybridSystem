@@ -32,11 +32,10 @@
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 import os
 import re
-import socket
+import socket  # 测试通过 fetch_url.socket.getaddrinfo 注入 DNS 桩（与 outbound_guard 共享同一模块对象）
 import threading
 import time
 import urllib.robotparser
@@ -47,64 +46,57 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup, NavigableString
 
+from apps.core.utils.outbound_guard import BLOCKED_NETS, resolve_validated_ip
+
 logger = logging.getLogger(__name__)
 
-#: SSRF 拦截（2026-10-25 审计）：工具跑在后端同机进程里,模型可以让它抓
-#: 127.0.0.1:8002（自家 Django/mcp）、律所内网网关、云元数据端点——这是
-#: 标准 SSRF 面。抓取前按「域名解析出的全部 IP」判定,命中内网段直接拒绝;
+#: SSRF 拦截（2026-10-25 审计 + 2026-12-26 安全专项 B-INJ-06）：工具跑在后端同机
+#: 进程里,模型可以让它抓 127.0.0.1:8002（自家 Django/mcp）、律所内网网关、云元数据端点
+#: ——这是标准 SSRF 面。抓取前按「域名解析出的全部 IP」判定,命中非公网段直接拒绝;
 #: 搜狗跳转解析出的真实地址同样过检。
 #:
-#: 末三个网段是 IPv6 里「嵌着 IPv4」的过渡格式（2026-10-25 实测补口）:
-#: ``::ffff:127.0.0.1`` 这类 IPv4-mapped 地址会被 ipaddress 解析成 IPv6,
-#: 与 IPv4 网段的 ``in`` 判定恒为 False——当年 httpx 经它真实连上了本机
-#: :8002（MCP spec 安全最佳实践点名警告的编码绕过）。6to4（2002::/16）
-#: 与 Teredo（2001::/32）同理,内嵌 IPv4 同样应按内网对待;整段拉黑是
-#: fail-closed:公网站点不会以这些字面形态被正常访问。
-_BLOCKED_NETS = tuple(
-    ipaddress.ip_network(net)
-    for net in (
-        "127.0.0.0/8",  # loopback
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "100.64.0.0/10",  # CGNAT 共享地址段
-        "169.254.0.0/16",  # 链路本地/云元数据
-        "0.0.0.0/8",
-        "::/128",  # IPv6 未指定地址（连接等价本机）
-        "::1/128",
-        "fe80::/10",
-        "fc00::/7",
-        "::/96",  # IPv4-compatible IPv6（::7f00:1 = 127.0.0.1）
-        "::ffff:0:0/96",  # IPv4-mapped IPv6（内嵌 IPv4 直连）
-        "2002::/16",  # 6to4（内嵌 IPv4）
-        "2001::/32",  # Teredo（内嵌 IPv4）
-    )
-)
+#: 网段表见 ``apps.core.utils.outbound_guard.BLOCKED_NETS``：除私有/环回/链路本地/
+#: 保留/组播外,还显式覆盖 IPv4-mapped（::ffff:0:0/96）、IPv4-translated
+#: （::ffff:0:0:0/96,::ffff:0:a00:1 = 10.0.0.1,LibreChat GHSA-j9fg-f7w5-xf6r 同款）、
+#: NAT64（64:ff9b::/96 与 64:ff9b:1::/48）、6to4/Teredo、198.18.0.0/15 等；
+#: 并以 ``is_global`` + 逐项布尔兜底,非公网一律拒（fail-closed）。
+_BLOCKED_NETS = BLOCKED_NETS
 
 
 def _host_is_internal(host: str) -> bool:
     """host（IP 或域名）是否落在内网/本机段。域名按解析出的全部地址判定。"""
+    return resolve_validated_ip(host) is None
+
+
+def _validated_hop(url: str) -> tuple[httpx.URL, str] | None:
+    """解析 URL 主机并返回 ``(httpx.URL, 已校验 IP)``；非公网/解析失败/非法 URL 返回 None。"""
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL:
+        return None
+    host = parsed.host
     if not host:
-        return True
-    try:
-        addr = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        addr = None
-    if addr is not None:
-        return any(addr in net for net in _BLOCKED_NETS)
-    # 域名：解析失败按内部处理（fail-closed,防 DNS 异常绕过）
-    try:
-        infos = socket.getaddrinfo(host.strip("[]"), None)
-    except OSError:
-        return True
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if any(ip in net for net in _BLOCKED_NETS):
-            return True
-    return False
+        return None
+    pinned_ip = resolve_validated_ip(host)
+    if pinned_ip is None:
+        return None
+    return parsed, pinned_ip
+
+
+def _pinned_request_parts(url: str, pinned_ip: str) -> tuple[httpx.URL, dict[str, str], dict[str, Any]]:
+    """把请求钉在已校验 IP 上：URL 主机换成 IP，Host 头与 TLS SNI 仍用原主机名。
+
+    校验与连接之间不再二次解析 DNS（消除 DNS rebinding TOCTOU）：
+    httpx 直接连 ``pinned_ip``，证书校验与 HTTP Host 语义仍按原域名。
+    """
+    parsed = httpx.URL(url)
+    pinned = parsed.copy_with(host=pinned_ip)
+    extra_headers = {"Host": parsed.netloc.decode("ascii")}
+    extensions: dict[str, Any] = {}
+    raw_host = parsed.raw_host.decode("ascii")
+    if raw_host:
+        extensions["sni_hostname"] = raw_host
+    return pinned, extra_headers, extensions
 
 
 #: 伪装成普通浏览器；不少站点对默认 UA 直接 403
@@ -731,8 +723,19 @@ def _robots_allows(url: str, http: httpx.Client) -> bool:
             return True if hit[1] is None else hit[1].can_fetch("*", url)
     expires = now + _ROBOTS_CACHE_TTL
     parser: urllib.robotparser.RobotFileParser | None = None
+    robots_url = f"{origin}/robots.txt"
+    pinned_ip = resolve_validated_ip(parsed.hostname or "")
     try:
-        resp = http.get(f"{origin}/robots.txt", headers=_HEADERS, timeout=8.0)
+        if pinned_ip is None:
+            # 与主请求同一 SSRF 口径：解析失败/非公网不发 robots 请求（fail-open 当无规则）
+            raise httpx.ConnectError("robots target not public")
+        pinned_url, extra_headers, extensions = _pinned_request_parts(robots_url, pinned_ip)
+        resp = http.get(
+            pinned_url,
+            headers={**_HEADERS, **extra_headers},
+            timeout=8.0,
+            extensions=extensions,
+        )
         if 200 <= resp.status_code < 300 and len(resp.text) < 1024 * 1024:
             parser = urllib.robotparser.RobotFileParser()
             parser.parse(resp.text.splitlines())
@@ -748,15 +751,21 @@ def _robots_allows(url: str, http: httpx.Client) -> bool:
     return True if parser is None else parser.can_fetch("*", url)
 
 
-def _request_capped(http: httpx.Client, url: str) -> tuple[int, httpx.Headers, bytes, str | None] | dict[str, Any]:
+def _request_capped(
+    http: httpx.Client, url: str, *, pinned_ip: str
+) -> tuple[int, httpx.Headers, bytes, str | None] | dict[str, Any]:
     """流式 GET 并施加响应体大小上限(见 ``_MAX_BODY_BYTES``)。
+
+    请求 URL 换成已校验的 ``pinned_ip``（Host 头/SNI 保留原域名），避免校验与连接
+    之间二次解析 DNS 的 rebinding 窗口。
 
     返回 ``(status_code, headers, body, 头声明的 charset)``;超限返回
     ``payload_too_large`` 错误 dict。重定向响应不读 body(headers 立即
     可用),正常响应逐块累积、累计越线即刻中止——下载到第 11MB 才发现
     超限与下载完 2GB 再发现,内存峰值差两个量级。
     """
-    with http.stream("GET", url, headers=_HEADERS) as response:
+    pinned_url, extra_headers, extensions = _pinned_request_parts(url, pinned_ip)
+    with http.stream("GET", pinned_url, headers={**_HEADERS, **extra_headers}, extensions=extensions) as response:
         if response.status_code in (301, 302, 303, 307, 308):
             return (response.status_code, response.headers, b"", response.charset_encoding)
         declared = response.headers.get("content-length", "")
@@ -813,13 +822,15 @@ def _fetch_document(http: httpx.Client, target: str) -> _FetchedDocument | dict[
     current = target
     resolved_real_target = False
     for _hop in range(5):
-        if _host_is_internal(urlparse(current).hostname or ""):
+        hop = _validated_hop(current)
+        if hop is None:
             return {
                 "ok": False,
                 "url": current,
                 "reason": "blocked_target",
                 "message": "目标地址属于内网/本机段,为防 SSRF 已拒绝抓取",
             }
+        _, pinned_ip = hop
         if not _robots_allows(current, http):
             return {
                 "ok": False,
@@ -827,7 +838,7 @@ def _fetch_document(http: httpx.Client, target: str) -> _FetchedDocument | dict[
                 "reason": "robots_disallowed",
                 "message": "目标站 robots.txt 声明不允许自动抓取该路径，请换其他来源，或建议用户直接访问",
             }
-        outcome = _request_capped(http, current)
+        outcome = _request_capped(http, current, pinned_ip=pinned_ip)
         if isinstance(outcome, dict):
             return outcome
         status, headers, data, charset = outcome
@@ -853,13 +864,15 @@ def _fetch_document(http: httpx.Client, target: str) -> _FetchedDocument | dict[
     real_url = _resolve_sogou_redirect(html, page_url=current)
     if real_url and real_url != current:
         resolved_real_target = True
-        if _host_is_internal(urlparse(real_url).hostname or ""):
+        real_hop = _validated_hop(real_url)
+        if real_hop is None:
             return {
                 "ok": False,
                 "url": real_url,
                 "reason": "blocked_target",
                 "message": "跳转目标属于内网/本机段,为防 SSRF 已拒绝抓取",
             }
+        _, real_pinned_ip = real_hop
         if not _robots_allows(real_url, http):
             return {
                 "ok": False,
@@ -868,7 +881,7 @@ def _fetch_document(http: httpx.Client, target: str) -> _FetchedDocument | dict[
                 "message": "跳转目标站 robots.txt 声明不允许自动抓取该路径，请换其他来源，或建议用户直接访问",
             }
         try:
-            outcome = _request_capped(http, real_url)
+            outcome = _request_capped(http, real_url, pinned_ip=real_pinned_ip)
             if not isinstance(outcome, dict):
                 status, headers, data, charset = outcome
                 html = _decode_body(data, charset)

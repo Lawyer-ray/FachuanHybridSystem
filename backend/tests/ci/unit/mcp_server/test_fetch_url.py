@@ -853,6 +853,25 @@ class TestSSRFProtection:
             # 6to4 / Teredo 过渡格式内嵌的私有 IPv4
             "http://[2002:0a01:0203::]/",
             "http://[2001:0:c0a8:101::]/",
+            # 2026-12-26 安全专项 B-INJ-06 / D-BENCHMARK §2.7：旧黑名单漏掉的内网等价形态
+            # IPv4-translated：::ffff:0:a00:1 == 10.0.0.1（LibreChat GHSA-j9fg-f7w5-xf6r 同款）
+            "http://[::ffff:0:a00:1]/",
+            "http://[::ffff:0:7f00:1]/",
+            # NAT64 well-known / local-use prefix
+            "http://[64:ff9b::7f00:1]/",
+            "http://[64:ff9b:1::7f00:1]/",
+            # 组播 / 保留 / 基准测试网段（is_private 均为 False，旧黑名单漏拦）
+            "http://224.0.0.1/",
+            "http://239.1.2.3/",
+            "http://240.0.0.1/",
+            "http://198.18.0.134/",
+            "http://192.0.0.1/",
+            "http://192.88.99.1/",
+            "http://192.0.2.1/",
+            "http://100.64.0.1/",
+            "http://[ff02::1]/",
+            "http://[fec0::1]/",
+            "http://[2001:db8::1]/",
         ],
     )
     def test_internal_targets_blocked(self, url: str) -> None:
@@ -867,6 +886,19 @@ class TestSSRFProtection:
         _set_response(fake_http, _response(200, "<html><body>" + "正文" * 200 + "</body></html>"))
         result = mod.fetch_url("http://[2606:4700::1111]/")
         assert result.get("reason") != "blocked_target"
+
+    def test_ipv6_literal_is_pinned_with_bracketed_host(self, fake_http: Any) -> None:
+        """公网 IPv6 字面量钉 IP 时 Host 头仍带方括号、SNI 用裸地址。"""
+        mod = _module()
+        _set_response(fake_http, _response(200, "<html><body>" + "正文" * 200 + "</body></html>"))
+        result = mod.fetch_url("http://[2606:4700::1111]/x")
+        assert result.get("reason") != "blocked_target"
+        call = fake_http.return_value.__enter__.return_value.stream.call_args
+        assert call is not None
+        pinned_url = call.args[1]
+        assert pinned_url.host == "2606:4700::1111"
+        assert call.kwargs["headers"]["Host"] == "[2606:4700::1111]"
+        assert call.kwargs["extensions"]["sni_hostname"] == "2606:4700::1111"
 
     def test_intranet_hostname_blocked(self) -> None:
         """域名解析出内网 IP 同样拦截（按解析结果而非字面判断）。"""
@@ -905,6 +937,107 @@ class TestSSRFProtection:
             result = mod.fetch_url("https://evil.com/link")
         assert result["ok"] is False
         assert result["reason"] == "blocked_target"
+
+
+class TestDnsRebindingPinning:
+    """B-INJ-06 / D-BENCHMARK §2.7：校验与连接之间不能再做第二次 DNS 解析。
+
+    旧实现先 ``_host_is_internal`` 解析一次，再由 ``httpx.Client`` 按原 URL 解析一次
+    ——攻击者可控短 TTL DNS（首查公网、连接查 127.0.0.1）即可绕过。现在每跳只解析
+    一次并校验，随后直接把请求钉在已校验 IP 上（Host/SNI 仍用原域名）。
+    """
+
+    _HTML = "<html><body><article>" + "钉 IP 正文。" * 100 + "</article></body></html>"
+
+    @staticmethod
+    def _pinned_call(fake_http: Any) -> tuple[httpx.URL, dict[str, Any], dict[str, Any]]:
+        instance = fake_http.return_value.__enter__.return_value
+        call = instance.stream.call_args
+        assert call is not None, "应当发出一次流式 GET"
+        args, kwargs = call
+        return args[1], kwargs["headers"], kwargs["extensions"]
+
+    def test_request_url_pinned_and_host_sni_preserved(self, fake_http: Any) -> None:
+        mod = _module()
+        _set_response(fake_http, _response(200, self._HTML))
+
+        result = mod.fetch_url("https://example.com/a")
+
+        assert result["ok"] is True
+        pinned_url, headers, extensions = self._pinned_call(fake_http)
+        assert pinned_url.host == "93.184.216.34"
+        assert pinned_url.path == "/a"
+        assert headers["Host"] == "example.com"
+        assert extensions["sni_hostname"] == "example.com"
+
+    def test_custom_port_kept_in_pinned_url_and_host_header(self, fake_http: Any) -> None:
+        mod = _module()
+        _set_response(fake_http, _response(200, self._HTML))
+
+        result = mod.fetch_url("https://example.com:8443/a")
+
+        assert result["ok"] is True
+        pinned_url, headers, extensions = self._pinned_call(fake_http)
+        assert pinned_url.host == "93.184.216.34"
+        assert pinned_url.port == 8443
+        assert headers["Host"] == "example.com:8443"
+        assert extensions["sni_hostname"] == "example.com"
+
+    def test_dns_rebinding_second_answer_internal_is_never_used(self, fake_http: Any) -> None:
+        """同域名第一次解析公网、第二次解析 127.0.0.1 → 钉 IP 后仍只连已校验公网 IP，
+        且整个抓取过程只发生一次 DNS 解析（没有给 rebinding 留第二次机会）。"""
+        mod = _module()
+        answers = ["93.184.216.34", "127.0.0.1", "127.0.0.1"]
+        calls: list[str] = []
+
+        def _rebinding(host: str, *args: Any, **kwargs: Any) -> list[tuple]:
+            calls.append(host)
+            ip = answers[min(len(calls) - 1, len(answers) - 1)]
+            return [(None, None, None, "", (ip, 0))]
+
+        with mock.patch.object(mod.socket, "getaddrinfo", side_effect=_rebinding):
+            _set_response(fake_http, _response(200, self._HTML))
+            result = mod.fetch_url("https://rebind.example.com/a")
+
+        assert result["ok"] is True
+        assert calls == ["rebind.example.com"], "每跳只能解析一次 DNS"
+        pinned_url, headers, _ = self._pinned_call(fake_http)
+        assert pinned_url.host == "93.184.216.34"
+        assert headers["Host"] == "rebind.example.com"
+
+    def test_second_answer_private_on_first_lookup_is_blocked(self, fake_http: Any) -> None:
+        """DNS 轮询里夹带内网地址（首个公网、后续 127.0.0.1）→ 全部答案都要过检 → 拒绝。"""
+        mod = _module()
+        mixed = [
+            (None, None, None, "", ("93.184.216.34", 0)),
+            (None, None, None, "", ("127.0.0.1", 0)),
+        ]
+        with mock.patch.object(mod.socket, "getaddrinfo", return_value=mixed):
+            result = mod.fetch_url("https://mixed.example.com/a")
+
+        assert result["ok"] is False
+        assert result["reason"] == "blocked_target"
+        fake_http.return_value.__enter__.return_value.stream.assert_not_called()
+
+    def test_redirect_hop_is_revalidated_and_repinned(self, fake_http: Any) -> None:
+        """重定向每一跳都重新解析 + 校验 + 钉 IP；第二跳 Host 头跟新域名。"""
+        mod = _module()
+        first = httpx.Response(
+            302,
+            headers={"location": "https://other.example.com/final"},
+            request=httpx.Request("GET", "https://example.com/start"),
+        )
+        instance = fake_http.return_value.__enter__.return_value
+        instance.stream.side_effect = [_StreamCM(first), _StreamCM(_response(200, self._HTML))]
+
+        result = mod.fetch_url("https://example.com/start")
+
+        assert result["ok"] is True
+        assert [str(call.args[1].path) for call in instance.stream.call_args_list] == ["/start", "/final"]
+        for call in instance.stream.call_args_list:
+            assert call.args[1].host == "93.184.216.34"
+        second_headers = instance.stream.call_args_list[1].kwargs["headers"]
+        assert second_headers["Host"] == "other.example.com"
 
 
 class TestBodySizeCap:
