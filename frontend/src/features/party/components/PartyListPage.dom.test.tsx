@@ -430,3 +430,32 @@ describe('PartyListPage · 行速览抽屉', () => {
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
   })
 })
+
+describe('PartyListPage · 手机卡片排序下拉', () => {
+  it('窄屏（matchMedia 命中）渲染卡片 + 排序下拉；选「姓名 A→Z」写 sort=name_asc（与表头排序同源）', async () => {
+    const prev = window.matchMedia
+    window.matchMedia = vi.fn((q: string) => ({
+      matches: q.includes('679.98px'),
+      media: q,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    try {
+      listPartiesMock.mockResolvedValue(makePage([makeParty(1, { name: '张三' })]))
+      renderListPage('/clients')
+      await screen.findByRole('link', { name: '张三' })
+      expect(document.querySelector('[data-party-card]')).toBeTruthy()
+      expect(document.querySelector('table')).toBeNull()
+      const sel = screen.getByRole('combobox', { name: '排序方式' }) as HTMLSelectElement
+      expect(sel.value).toBe('updated_desc')
+      fireEvent.change(sel, { target: { value: 'name_asc' } })
+      await waitFor(() => expect(currentQuery().get('sort')).toBe('name_asc'))
+    } finally {
+      window.matchMedia = prev
+    }
+  })
+})
