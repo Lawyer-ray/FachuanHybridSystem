@@ -257,9 +257,15 @@ public struct ContextUsage: Equatable, Sendable {
         self.total = total
     }
 
+    /// 整数百分比（MAC-R1-004）：非零真实用量不足 1% 时至少显示 1%，不再把 0.2% 四舍五入成 0%（圆环会画成空环）。
+    /// `used == 0` 仍为 0；`used < 0` 夹到 0；≥1% 维持既有四舍五入（如 1/3 → 33）；
+    /// 超过 100% 保持真实值（不夹顶，交由 UI 绘制时 clamp）。`total <= 0` 或任一未知仍为 nil。
     public var percent: Int? {
         guard let used, let total, total > 0 else { return nil }
-        return Int((Double(used) / Double(total) * 100).rounded())
+        guard used > 0 else { return 0 }
+        let raw = Double(used) / Double(total) * 100
+        if raw < 1 { return 1 }
+        return Int(raw.rounded())
     }
 
     /// 仅 used/total 均已知时给出真实用量；未知返回 nil，绝不补 0。

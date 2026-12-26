@@ -44,6 +44,49 @@ final class LoginCredentials: RequestCredentials {
     }
 }
 
+/// 系统通知 observer 的可移除句柄仓（MAC-R1-009 / QUALITY §2.3）：
+/// AppModel 构造时注册的 9 个 `DistributedNotificationCenter` + `NSWorkspace.notificationCenter`
+/// observer 全部由它持有；`removeAll()` 在 `AppModel.deinit` 里统一 `removeObserver`，
+/// 防止测试进程每构造一次 model 就多留 9 个闭包（生产上 AppModel 是根级长寿命单例）。
+/// `@unchecked Sendable`：内部 `NSLock` 保护 `removals`；`removeObserver` 闭包只捕获
+/// NotificationCenter 与 token，均在主线程/对象销毁时同步执行。
+final class AppSystemObserverBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var removals: [() -> Void] = []
+
+    private static let liveLock = NSLock()
+    nonisolated(unsafe) private static var liveObservations = 0
+
+    /// 当前进程仍登记在所有 bag 上的系统通知观察数（仅供单测断言不泄漏）。
+    static var liveCount: Int { liveLock.withLock { liveObservations } }
+    var count: Int { lock.withLock { removals.count } }
+
+    func observe(_ center: NotificationCenter,
+                 name: Notification.Name,
+                 object: Any? = nil,
+                 queue: OperationQueue? = .main,
+                 handler: @escaping @Sendable (Notification) -> Void) {
+        let token = center.addObserver(forName: name, object: object, queue: queue, using: handler)
+        lock.withLock {
+            removals.append { [center] in center.removeObserver(token) }
+        }
+        Self.liveLock.withLock { Self.liveObservations += 1 }
+    }
+
+    func removeAll() {
+        let actions = lock.withLock { () -> [() -> Void] in
+            let current = removals
+            removals.removeAll()
+            return current
+        }
+        guard !actions.isEmpty else { return }
+        for remove in actions { remove() }
+        Self.liveLock.withLock { Self.liveObservations = max(0, Self.liveObservations - actions.count) }
+    }
+
+    deinit { removeAll() }
+}
+
 /// 应用级模型：Bot 和 Web 共用 AuthManager。每次身份交接都先收回旧代次的读写权。
 @MainActor
 @Observable
@@ -119,6 +162,10 @@ final class AppModel {
     var requestedTab: (id: UUID, isBot: Bool)?
     var requestedWebPath: (id: UUID, path: String)?
     var requestedOpenTaskCenter: UUID?
+    /// MAC-R1-002：`⌘,` 在无主窗口时由 `performOpenSettings` 写入，主窗口 `AppRootView` 出现后消费一次。
+    /// 通知（`NotificationCenter.default.post(.fachuanOpenSettings)`）在 `openWindow(id: "main")`
+    /// 同一 runloop 发出时新窗口尚未建好会丢；持久请求标记跨窗口可靠。
+    var pendingOpenSettings: UUID?
     /// macOS 系统级遮罩状态：锁屏 / 显示器睡眠 / 整机睡眠 / 快速用户切换任一成立
     /// （替代失焦即遮罩，避免双屏对照被误挡）。
     var isMacScreenLocked: Bool {
@@ -132,11 +179,20 @@ final class AppModel {
     var isScreenLocked = false
     private var isDisplayAsleep = false
     private var isSessionResigned = false
-    private var screenLockObservers: [NSObjectProtocol] = []
-    private var workspaceObservers: [NSObjectProtocol] = []
-    /// 系统辅助显示开关（增强对比度 / 降低透明度）变化时重新应用外观覆盖。
-    private var displayAccessibilityObservers: [NSObjectProtocol] = []
+    /// 9 个系统通知 observer（2 锁屏 + 6 睡眠/会话 + 1 辅助显示）全部经 `AppSystemObserverBag` 持有，
+    /// `deinit` 里统一 `removeObserver`（`@ObservationIgnored`：纯内部生命周期资源，不参与 SwiftUI 观察）。
+    @ObservationIgnored private let systemObservers = AppSystemObserverBag()
     #endif
+    /// 仅供单测：当前仍登记的系统通知观察数（macOS = 9）。
+    var systemObserverCount: Int {
+        #if os(macOS)
+        return systemObservers.count
+        #else
+        return 0
+        #endif
+    }
+    /// 仅首次 attach 尝试按 `notificationsEnabled` 请求一次本地通知授权；`detach` 复位。
+    @ObservationIgnored var attemptedInitialNotificationAuthorization = false
     var currentAccount: AccountNamespace?
     var isLoggingIn = false
     var loginError: String?
@@ -188,41 +244,7 @@ final class AppModel {
         }
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
         #if os(macOS)
-        let center = DistributedNotificationCenter.default()
-        screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.applyMacScreenLockState(true) }
-        })
-        screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.applyMacScreenLockState(false) }
-        })
-        // 显示睡眠 / 整机睡眠 / 快速用户切换也算系统级遮罩：与锁屏共用 isMacScreenLocked，
-        // 只遮画面，不额外触发生物识别重锁（醒来即撤，不要求重新认证）。
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isDisplayAsleep = true }
-        })
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isDisplayAsleep = true }
-        })
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isDisplayAsleep = false }
-        })
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isDisplayAsleep = false }
-        })
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isSessionResigned = true }
-        })
-        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isSessionResigned = false }
-        })
-        displayAccessibilityObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.applyAppearance() }
-        })
+        observeSystemNotifications()
         #endif
         PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
             self?.taskMonitor?.requestRefresh()
@@ -231,6 +253,60 @@ final class AppModel {
             self?.handleNotificationTap(userInfo: info)
         }
         AppGroupHandoff.purgeExpired()
+    }
+
+    #if os(macOS)
+    /// 注册 9 个系统通知 observer；每个句柄同时登记到 `systemObservers`，`deinit` 统一移除。
+    private func observeSystemNotifications() {
+        let center = DistributedNotificationCenter.default()
+        observeSystemNotification(center, name: Notification.Name("com.apple.screenIsLocked")) { [weak self] _ in
+            Task { @MainActor in self?.applyMacScreenLockState(true) }
+        }
+        observeSystemNotification(center, name: Notification.Name("com.apple.screenIsUnlocked")) { [weak self] _ in
+            Task { @MainActor in self?.applyMacScreenLockState(false) }
+        }
+        // 显示睡眠 / 整机睡眠 / 快速用户切换也算系统级遮罩：与锁屏共用 isMacScreenLocked，
+        // 只遮画面，不额外触发生物识别重锁（醒来即撤，不要求重新认证）。
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.screensDidSleepNotification) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = true }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.willSleepNotification) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = true }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.screensDidWakeNotification) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = false }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.didWakeNotification) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = false }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.sessionDidResignActiveNotification) { [weak self] _ in
+            Task { @MainActor in self?.isSessionResigned = true }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] _ in
+            Task { @MainActor in self?.isSessionResigned = false }
+        }
+        observeSystemNotification(workspaceCenter, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { [weak self] _ in
+            Task { @MainActor in self?.applyAppearance() }
+        }
+    }
+
+    private func observeSystemNotification(_ center: NotificationCenter,
+                                           name: Notification.Name,
+                                           queue: OperationQueue? = .main,
+                                           handler: @escaping @Sendable (Notification) -> Void) {
+        systemObservers.observe(center, name: name, queue: queue, handler: handler)
+    }
+    #endif
+
+    deinit {
+        #if os(macOS)
+        systemObservers.removeAll()
+        #endif
+        // `NetworkMonitor.stop()` 是 @MainActor 方法，deinit 是 nonisolated：切回主线程停止。
+        // 若已无人持有 monitor，`NWPathMonitor` 自身也有 deinit cancel 兜底。
+        let monitor = networkMonitor
+        Task { @MainActor in monitor.stop() }
     }
 
     // MARK: - Core session assembly & teardown
@@ -295,6 +371,7 @@ final class AppModel {
         tokens = nil
         isLoggingIn = false
         isRestoring = false
+        attemptedInitialNotificationAuthorization = false
         notificationSink.withdraw(notificationIDs)
         notificationIDs = []
         biometricLock.bindAccount(nil, enabled: false)
@@ -347,6 +424,7 @@ final class AppModel {
         PushNotificationManager.shared.bind(registrar: LivePushDeviceRegistrar(client: pushClient))
         if settings.notificationsEnabled {
             PushNotificationManager.shared.registerForRemoteNotifications()
+            requestInitialNotificationAuthorizationIfNeeded()
         }
         memoryNoteAPI = LiveMemoryNoteAPI(baseURL: apiURL, tokenStore: source, session: session)
         reminderAPI = LiveReminderAPI(baseURL: apiURL, tokenStore: source, session: session)
@@ -369,11 +447,13 @@ final class AppModel {
         let preferred = created.lastDraftKey
         monitor.start()
         bootstrap = Task {
-            await created.loadBackends()
-            guard !Task.isCancelled else { return }
-            await created.loadSessions()
-            guard !Task.isCancelled else { return }
-            await created.loadScopeOptions()
+            // QUALITY §0 #4（P1-1）：三者互不依赖（backends→模型选择器 / sessions→侧栏 /
+            // scopeOptions→归属选择器），并行发起把冷启 3 个串行 RTT 压成 1 个；任一失败
+            // 不阻塞其它（loadBackends 自带错误写 errorMessage，其余静默降级，语义不变）。
+            async let backends: Void = created.loadBackends()
+            async let sessions: Void = created.loadSessions()
+            async let scopes: Void = created.loadScopeOptions()
+            _ = await (backends, sessions, scopes)
             guard !Task.isCancelled, created.draftOwner == initial, created.draft.revision == 0 else { return }
             if let preferred, preferred.sessionID == nil,
                created.otherLocalDrafts.contains(where: { $0.key == preferred }) {

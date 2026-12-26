@@ -174,7 +174,7 @@ struct CopilotScreen: View {
             messages: store.messages,
             isStreaming: store.isStreaming,
             isLoadingHistory: store.isLoadingHistory,
-            hasOlder: !store.noMoreHistory && store.messages.first(where: { $0.serverId != nil }) != nil,
+            hasOlder: store.hasOlderHistory,
             isLoadingOlder: store.isLoadingOlder,
             approvals: model.taskMonitor?.approvals(forSession: store.currentSessionId) ?? store.approvals,
             questions: model.taskMonitor?.questions(forSession: store.currentSessionId) ?? store.questions,

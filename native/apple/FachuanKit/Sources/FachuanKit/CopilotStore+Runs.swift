@@ -154,6 +154,9 @@ extension CopilotStore {
                         throw SendIssue("不能安全绑定新会话。")
                     }
                     self.runs.bind(session, to: real)
+                    // MAC-R1-005：新会话首次绑定即知没有任何更早历史；首轮 done 后助手气泡带
+                    // serverId 时 `hasOlderHistory` 才不会误真（旧逻辑 noMoreHistory 默认 false）。
+                    session.noMoreHistory = true
                 }
                 let stream = try await self.openStream(run, in: session)
                 for try await frame in stream {

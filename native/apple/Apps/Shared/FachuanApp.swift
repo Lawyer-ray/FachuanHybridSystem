@@ -29,15 +29,19 @@ struct FachuanApp: App {
     @SceneBuilder
     var body: some Scene {
         #if os(macOS)
+        // MAC-R1-003：`.commands` 只能挂一次。SwiftUI 会合并所有 Scene 的命令集，
+        // 在 `mainWindow` 与 `secondary-bot` 各挂一份相同的 `FachuanCommands`
+        // 会让编辑/显示菜单项成对重复。命令集挂在 `mainWindow`（Scene 声明随 App 常驻，
+        // 主窗关闭时菜单仍存在）；独立办案窗口共用同一套 App 菜单，窗口级命令仍经
+        // focusedSceneValue(fachuanWindowCommands / fachuanOpenSettings) 按 key window 路由。
         mainWindow
-            .commands { FachuanCommands(settings: settings) }
+            .commands { FachuanCommands(settings: settings, model: model) }
 
         WindowGroup("独立办案窗口", id: "secondary-bot") {
             AppRootView(settings: settings, model: model, isSecondaryWindow: true)
                 .frame(minWidth: 900, minHeight: 600)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
-        .commands { FachuanCommands(settings: settings) }
 
         MenuBarExtra {
             FachuanMenuBarContainer(model: model, settings: settings)
@@ -181,6 +185,8 @@ private struct AppRootView: View {
             model.ingestEcosystemAttachments(attachments)
         }
         #if os(macOS)
+        .onAppear { consumePendingOpenSettings() }
+        .onChange(of: model.pendingOpenSettings) { _, _ in consumePendingOpenSettings() }
         .onChange(of: settings.globalHotKeyEnabled) { _, enabled in
             guard !isSecondaryWindow else { return }
             GlobalHotKeyManager.shared.configure(enabled: enabled) { [model] in
@@ -239,6 +245,16 @@ private struct AppRootView: View {
             #endif
         }
     }
+
+    #if os(macOS)
+    /// MAC-R1-002：消费 `⌘,` / 菜单栏工作台写入的持久打开设置请求（一次即清）。
+    /// 只由主窗口消费；独立办案窗口不抢设置路由。
+    private func consumePendingOpenSettings() {
+        guard !isSecondaryWindow, model.consumeOpenSettingsRequest() else { return }
+        settingsCategory = .general
+        showingSettings = true
+    }
+    #endif
 
     private static func preferredScheme(_ raw: String) -> ColorScheme? {
         switch raw {
@@ -556,7 +572,7 @@ private struct FachuanMenuBarContainer: View {
             openMainWindow: { showMainWindow() },
             openSettings: {
                 showMainWindow()
-                NotificationCenter.default.post(name: .fachuanOpenSettings, object: nil)
+                model.requestOpenSettings()
             },
             openWebPath: { path in
                 model.openInWeb(path: path)

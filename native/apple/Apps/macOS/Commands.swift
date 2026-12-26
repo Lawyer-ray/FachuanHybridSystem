@@ -31,28 +31,33 @@ extension FocusedValues {
 /// 菜单启用性与标题从当前前台窗口的处理器状态推导（HIG Menus：“Show people when a
 /// menu item is unavailable.”；HIG The menu bar：“Ensure that each show/hide item title
 /// reflects the current state of the corresponding view.”）：
-/// - 只在「拿到处理器且处理器明确报告不可用」时 `.disabled`（如未流式时的「停止生成」）；
-///   `@FocusedValue` 为 nil 时 fail-open 保持可用，让 `postFallback` 兜底可达（焦点在
-///   WKWebView / NSTextView 等非 SwiftUI 视图时会取不到处理器）。标签级禁用必须由显式
-///   标签键负责，不能用 `windowCommands == nil` 推断——它同时代表「Web 标签」与「焦点
-///   不在 SwiftUI」，一刀切会把兜底路径变成死代码；
+/// - 「停止生成」只在拿到处理器且处理器报告 `isStreaming` 时可点；`@FocusedValue` 为 nil 时
+///   按 key window 是否挂了 Bot 窗口令牌判定（MAC-R1-010：无令牌时 `postFallback` 会静默
+///   return，不应显示为可点却无行为）；
+/// - 「查找 / 成果区」只在能确认处理器可用时启用（fail-open 属于旧行为，本轮不动）；
 /// - 「显示 / 隐藏成果区」标题随 `inspectorOpen` 翻转，键位用 HIG 标准 `⌥⌘I`
 ///   （Option-Command-I — Display an inspector window.）。
 struct FachuanCommands: Commands {
     let settings: SettingsStore
+    let model: AppModel
     @FocusedValue(\.fachuanWindowCommands) private var windowCommands
     @FocusedValue(\.fachuanSwitchTab) private var switchTab
     @FocusedValue(\.fachuanOpenSettings) private var openInWindowSettings
     @Environment(\.openWindow) private var openWindow
 
     /// 显式 init 必须写：结构体含 `private` 的 `@FocusedValue` 属性，合成的 memberwise init 会降为 private。
-    init(settings: SettingsStore) {
+    init(settings: SettingsStore, model: AppModel) {
         self.settings = settings
+        self.model = model
     }
 
     private var inspectorOpen: Bool { windowCommands?.inspectorOpen ?? false }
-    /// 处理器缺失（焦点在非 SwiftUI 视图）时 fail-open：保持可用，交给 `postFallback` 定向兜底。
-    private var canStopStreaming: Bool { windowCommands.map { $0.isStreaming } ?? true }
+    /// 处理器缺失（焦点在非 SwiftUI 视图）时：只有 key window 挂着 Bot 窗口令牌才保持可用
+    /// （MAC-R1-010 P3：无令牌时 `postFallback` 会静默 return，不应显示为可点却无行为）。
+    private var canStopStreaming: Bool {
+        if let windowCommands { return windowCommands.isStreaming }
+        return NSApp?.keyWindow?.fachuanWindowToken != nil
+    }
     private var canFindInSession: Bool { windowCommands.map { $0.findInSession != nil } ?? true }
     private var canToggleInspector: Bool { windowCommands.map { $0.toggleInspector != nil } ?? true }
 
@@ -243,7 +248,9 @@ struct FachuanCommands: Commands {
             openWindow(id: "main")
             NSApp.activate()
         }
-        NotificationCenter.default.post(name: .fachuanOpenSettings, object: nil)
+        // MAC-R1-002：`openWindow(id: "main")` 与通知同一 runloop 时新窗口还没建好，
+        // 同步 NotificationCenter.post 会丢；改为持久请求标记，由主窗口 `.onAppear` / `.onChange` 消费一次。
+        model.requestOpenSettings()
     }
 
     /// FocusedValue 不可用（如焦点在非 SwiftUI 视图）时的兜底：只发给当前 key window 的 Bot 令牌。
