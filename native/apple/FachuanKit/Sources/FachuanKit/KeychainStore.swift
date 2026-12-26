@@ -32,16 +32,17 @@ public struct KeychainStore: Sendable {
         self.useDataProtectionKeychain = useDataProtectionKeychain
     }
 
-    private func queryDictionary(dataProtection: Bool, account: String) -> [String: Any] {
+    /// 显式限定查询区域（`@testable` 可单测）：macOS 上必须写 `true` / `false`。
+    /// 缺省（不写该键）时 `SecItemDelete` 会同时命中 DP 区与旧 login 区，
+    /// 旧 login 项迁到 DP 后立刻删旧项会把刚写入 DP 的 token 一起删掉。
+    func queryDictionary(dataProtection: Bool, account: String) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         #if os(macOS)
-        if dataProtection {
-            q[kSecUseDataProtectionKeychain as String] = true
-        }
+        q[kSecUseDataProtectionKeychain as String] = dataProtection
         #endif
         return q
     }
@@ -94,7 +95,7 @@ public struct KeychainStore: Sendable {
     }
 
     #if os(macOS)
-    /// 同一 account 的旧 login 条目迁到 DP：写 DP 成功才删旧区，失败保留旧项下次再试。
+    /// 同一 account 的旧 login 条目迁到 DP：写 DP 成功才删旧区（仅旧区，显式 scoped），失败保留旧项下次再试。
     private func migrateZone(_ tokens: TokenPair) {
         guard let data = try? JSONEncoder().encode(tokens) else { return }
         do {
@@ -102,6 +103,7 @@ public struct KeychainStore: Sendable {
             delete(account: account, dataProtection: false)
         } catch {
             // DP 仍不可用（无 entitlement）或写失败：保留旧项，行为与之前一致。
+            FachuanLog.record(.keychain_legacy_migration_failed, level: .warning)
         }
     }
     #endif

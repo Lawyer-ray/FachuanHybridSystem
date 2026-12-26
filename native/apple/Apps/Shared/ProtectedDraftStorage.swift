@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 import FachuanKit
 
@@ -26,12 +27,21 @@ final class ProtectedDraftStorage: DraftStorage {
         keys.removeAll()
     }
 
+    private static let log = Logger(subsystem: FachuanLog.subsystem, category: FachuanLogCategory.store.rawValue)
+
     /// 彻底销毁某账号的本机草稿与密钥（账号注销 / 清除本机数据）：
     /// 先删密文文件（不可恢复），再删 Keychain 项，最后擦内存密钥；幂等。
+    /// 孤儿备份（`<id>.orphan-*`）也一并删除，避免注销后残留旧密文。
     func wipe(for account: AccountNamespace) throws {
         let url = try file(for: account)
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            try fm.removeItem(at: url)
+        }
+        if let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for entry in entries where entry.lastPathComponent.hasPrefix(account.identifier + ".orphan-") {
+                try? fm.removeItem(at: entry)
+            }
         }
         if usesKeychainKeys {
             LocalKeychainKeyStore.delete(service: LocalKeychainKeyStore.draftsService, account: account.identifier)
@@ -44,9 +54,34 @@ final class ProtectedDraftStorage: DraftStorage {
         let sealed: Data
         do { sealed = try Data(contentsOf: url) }
         catch CocoaError.fileReadNoSuchFile { return nil }
-        let key = try key(for: account, create: false)
+        let key: SymmetricKey
+        do {
+            key = try self.key(for: account, create: false)
+        } catch KeychainStoreError.unexpectedStatus(errSecItemNotFound) {
+            // 密文档案在而密钥已永久丢失（历史上「迁移后删旧项」缺显式区标记会双杀 DP+旧区，
+            // 或用户手动删了钥匙串项）。旧档案已不可解密：保留原件备份（绝不静默丢弃），
+            // 按「无旧档」启动，让本轮用新密钥重建可写档案，UI 不陷入永久仅内存。
+            let backup = try quarantineOrphanArchive(at: url)
+            Self.log.warning("draft_archive_orphaned_key_missing backup=\(backup.lastPathComponent, privacy: .private)")
+            return nil
+        }
         return try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key,
                                 authenticating: Data(account.identifier.utf8))
+    }
+
+    /// 把无法解密的旧档案改名保留（0600）。改名失败则抛错：宁可按保护不可用降级，也不覆盖原档。
+    private func quarantineOrphanArchive(at url: URL) throws -> URL {
+        let fm = FileManager.default
+        let stamp = Int(Date().timeIntervalSince1970)
+        var backup = url.appendingPathExtension("orphan-\(stamp)")
+        var suffix = 1
+        while fm.fileExists(atPath: backup.path) {
+            backup = url.appendingPathExtension("orphan-\(stamp)-\(suffix)")
+            suffix += 1
+        }
+        try fm.moveItem(at: url, to: backup)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
+        return backup
     }
 
     func write(_ data: Data, for account: AccountNamespace) throws {

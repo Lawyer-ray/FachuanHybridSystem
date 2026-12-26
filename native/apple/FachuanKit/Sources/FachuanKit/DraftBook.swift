@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 /// 由应用提供设备私有存储；Kit 不读偏好，也不接触密钥。读失败和「尚无记录」不同。
 @MainActor
@@ -26,6 +27,7 @@ final class DraftBook {
     @ObservationIgnored private var storage: (any DraftStorage)?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var dirty = false
+    private static let log = Logger(subsystem: FachuanLog.subsystem, category: FachuanLogCategory.store.rawValue)
 
     init(account: AccountNamespace, storage: (any DraftStorage)?) {
         self.account = account
@@ -47,6 +49,8 @@ final class DraftBook {
             } catch {
                 // 钥匙串锁定、文件损坏等情形绝不能用空档案覆盖原件。
                 self.storage = nil
+                // 只记失败类别（不记路径/正文），供 os_log/诊断排障：memoryOnly 降级不再静默。
+                Self.log.warning("draft_archive_open_failed kind=\(Self.failureKind(error), privacy: .private)")
             }
         }
         archive.drafts[key] = ComposerDraft(key: key)
@@ -215,7 +219,20 @@ final class DraftBook {
             memoryOnly = false
         } catch {
             memoryOnly = true
+            Self.log.warning("draft_archive_write_failed kind=\(Self.failureKind(error), privacy: .private)")
         }
+    }
+
+    /// 脱敏错误分类：只输出稳定枚举名，不拿 `localizedDescription`（可能带路径）。
+    private static func failureKind(_ error: Error) -> String {
+        if let keychain = error as? KeychainStoreError {
+            switch keychain {
+            case .unexpectedStatus(let status): return "keychain_\(status)"
+            case .encodingFailed: return "encoding"
+            }
+        }
+        if error is CocoaError { return "cocoa_\(((error as NSError).code))" }
+        return "other"
     }
 
     func invalidate() {

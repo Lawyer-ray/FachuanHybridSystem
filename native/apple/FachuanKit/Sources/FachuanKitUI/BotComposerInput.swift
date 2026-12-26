@@ -80,6 +80,14 @@ public enum QuickPromptAction: Equatable, Sendable {
 }
 
 extension BotComposerInput {
+    /// README:75 承诺的降级文案：身份或存储保护不可用（或副窗口内存隔离）时，草稿仅本次可用。
+    public static let memoryOnlyNoticeText = "身份或存储保护不可用，草稿仅本次可用"
+
+    /// `memoryOnly == false` 时为 nil（不显示提示）。
+    public var memoryOnlyNotice: String? {
+        memoryOnly ? Self.memoryOnlyNoticeText : nil
+    }
+
     public static func quickPromptAction(hasExistingContent: Bool, background: Bool) -> QuickPromptAction {
         hasExistingContent || background ? .prefill : .submit
     }
@@ -95,6 +103,19 @@ extension BotComposerInput {
 
     public var quickPromptHint: String? {
         quickPromptAction == .prefill ? "已有草稿：点击只插入建议，不会清空或自动发送" : nil
+    }
+}
+
+private struct DraftStorageMemoryOnlyKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+public extension EnvironmentValues {
+    /// 草稿存储降级为仅内存（身份或存储保护不可用 / 副窗口隔离）。
+    /// App 根（`BotTabView`）按 `store.draftsInMemoryOnly` 注入；`ComposerView` 读取后展示提示。
+    var draftStorageMemoryOnly: Bool {
+        get { self[DraftStorageMemoryOnlyKey.self] }
+        set { self[DraftStorageMemoryOnlyKey.self] = newValue }
     }
 }
 

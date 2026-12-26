@@ -16,7 +16,10 @@ public enum LocalKeychainKeyStore {
     public static let cacheService = "top.xlaw.fachuan.cache.v1"
     public static let draftsService = "top.xlaw.fachuan.drafts.v1"
 
-    private static func baseQuery(service: String, account: String, dataProtection: Bool) -> [String: Any] {
+    /// 显式限定查询区域（`@testable` 可单测）：macOS 上必须写 `true` / `false`，
+    /// 不能只在 DP 时写 `true`——缺省的 `SecItemDelete` 会同时命中 DP 区与旧 login 区，
+    /// 迁移后删旧项会把刚写入 DP 的密钥一起删掉（草稿档案此后永久解不开 → memoryOnly）。
+    static func scopedQuery(service: String, account: String, dataProtection: Bool) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -24,9 +27,13 @@ public enum LocalKeychainKeyStore {
             kSecAttrSynchronizable as String: false,
         ]
         #if os(macOS)
-        if dataProtection { q[kSecUseDataProtectionKeychain as String] = true }
+        q[kSecUseDataProtectionKeychain as String] = dataProtection
         #endif
         return q
+    }
+
+    private static func baseQuery(service: String, account: String, dataProtection: Bool) -> [String: Any] {
+        scopedQuery(service: service, account: account, dataProtection: dataProtection)
     }
 
     /// 读取 32 字节对称密钥；`create == true` 且不存在时生成新密钥写入 Keychain。
@@ -38,11 +45,14 @@ public enum LocalKeychainKeyStore {
         if let bytes = try loadBytes(service: service, account: account, dataProtection: true) {
             return SymmetricKey(data: bytes)
         }
-        // 2) 旧 login 区回退：命中就尽力迁到 DP（写 DP 成功才删旧项）。
+        // 2) 旧 login 区回退：命中就尽力迁到 DP（写 DP 成功才删旧项，且只删旧区）。
         if let bytes = try loadBytes(service: service, account: account, dataProtection: false) {
             let key = SymmetricKey(data: bytes)
             if save(key, service: service, account: account, dataProtection: true) {
                 delete(service: service, account: account, dataProtection: false)
+            } else {
+                // DP 不可用（无 entitlement / 屏锁 / 写失败）：保留旧项下次重试，并记脱敏诊断。
+                FachuanLog.record(.keychain_legacy_migration_failed, level: .warning)
             }
             return key
         }
@@ -127,7 +137,8 @@ public enum LocalKeychainKeyStore {
     }
 
     /// 销毁某账号密钥；不存在视为成功（幂等），便于 `clear` / `wipe` 重入。
-    /// macOS 必须同时删 DP 区与旧 login 区：迁移过/未迁移的旧项都可能残留。
+    /// macOS 必须同时删 DP 区与旧 login 区：迁移过/未迁移的旧项都可能残留；
+    /// 两区各用显式区域查询删除，互不误伤。
     @discardableResult
     public static func delete(service: String, account: String) -> OSStatus {
         #if os(macOS)

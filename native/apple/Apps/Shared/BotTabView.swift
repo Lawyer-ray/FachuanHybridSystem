@@ -28,6 +28,8 @@ struct BotTabView: View {
                 CopilotScreen(model: model, store: activeStore, isActive: isActive,
                               isSecondaryWindow: isSecondaryWindow, onOpenSettings: onOpenSettings)
                     .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
+                    // README:75：草稿仅内存（身份/存储保护不可用或副窗口）时输入区顶部提示「草稿仅本次可用」。
+                    .environment(\.draftStorageMemoryOnly, activeStore.draftsInMemoryOnly)
             } else {
                 ProgressView("正在准备会话…")
                     .onAppear { ensureSecondaryStoreIfNeeded() }
