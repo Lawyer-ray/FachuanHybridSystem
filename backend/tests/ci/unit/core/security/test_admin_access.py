@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.test import RequestFactory
 
@@ -46,8 +48,54 @@ class TestIsAdminUserReExport:
         assert is_admin_user(SimpleNamespace(is_superuser=True)) is True
 
 
+@pytest.mark.parametrize(
+    "user",
+    [
+        None,
+        AnonymousUser(),
+        SimpleNamespace(is_authenticated=False, is_active=True),
+        User(is_active=False, is_staff=True, is_admin=True),
+        SimpleNamespace(is_authenticated=True),
+    ],
+    ids=["missing", "anonymous", "unauthenticated", "disabled-admin", "unknown-status"],
+)
+@pytest.mark.parametrize("open_access", [False, True])
+class TestAdminSessionRequired:
+    """开放行级权限也以有效的后台会话为前提。"""
+
+    def test_list_stops_before_policy(self, user: Any, open_access: bool) -> None:
+        policy = Mock(spec=CaseAccessPolicy)
+        request = _request(user, perm_open_access=open_access)
+
+        visible = admin_accessible_queryset(request, Case, policy)
+
+        policy.filter_queryset.assert_not_called()
+        assert not visible.exists()
+
+    def test_detail_stops_before_policy(self, user: Any, open_access: bool) -> None:
+        policy = Mock(spec=CaseAccessPolicy)
+        request = _request(user, perm_open_access=open_access)
+
+        with pytest.raises(DjangoPermissionDenied, match="无权限访问此案件"):
+            ensure_admin_object_access(request, policy, object_id=5, message="无权限访问此案件", id_kwarg="case_id")
+        policy.ensure_access_ctx.assert_not_called()
+
+
 class TestAdminAccessibleQueryset:
     """admin_accessible_queryset：管理员全量 / 普通用户行级 / perm_open_access 全量。"""
+
+    def test_active_staff_keeps_open_access_policy(self) -> None:
+        request = _request(User(is_staff=True, is_active=True), perm_open_access=True)
+        policy = Mock(spec=CaseAccessPolicy)
+
+        visible = admin_accessible_queryset(request, Case, policy)
+        ensure_admin_object_access(request, policy, object_id=5, message="无权限访问此案件", id_kwarg="case_id")
+
+        assert visible is policy.filter_queryset.return_value
+        assert policy.filter_queryset.call_args.args[1:] == (request.user, None, True)
+        ctx = policy.ensure_access_ctx.call_args.kwargs["ctx"]
+        assert ctx.user is request.user
+        assert ctx.perm_open_access is True
 
     @pytest.mark.django_db
     def test_admin_sees_all(self) -> None:
@@ -144,7 +192,7 @@ class TestEnsureAdminObjectAccess:
 
     def test_passes_id_ctx_and_obj_to_policy(self) -> None:
         policy = _RecordingPolicy()
-        user = SimpleNamespace(id=1, is_authenticated=True, is_admin=False)
+        user = SimpleNamespace(id=1, is_authenticated=True, is_active=True, is_admin=False)
         request = _request(user)
         case = SimpleNamespace(pk=5)
 
@@ -170,7 +218,7 @@ class TestEnsureAdminObjectAccess:
         policy = _RecordingPolicy()
 
         ensure_admin_object_access(
-            _request(SimpleNamespace(id=2, is_authenticated=True)),
+            _request(SimpleNamespace(id=2, is_authenticated=True, is_active=True)),
             policy,
             object_id=7,
             message="无权限访问该合同",
@@ -186,7 +234,7 @@ class TestEnsureAdminObjectAccess:
 
         with pytest.raises(DjangoPermissionDenied) as excinfo:
             ensure_admin_object_access(
-                _request(SimpleNamespace(id=3, is_authenticated=True)),
+                _request(SimpleNamespace(id=3, is_authenticated=True, is_active=True)),
                 policy,
                 object_id=9,
                 message="无权限访问此案件",

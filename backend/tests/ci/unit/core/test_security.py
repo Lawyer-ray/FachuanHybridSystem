@@ -345,7 +345,7 @@ class TestAdminAccess:
     def test_apply_admin_access_filter(self) -> None:
         from apps.core.security.admin_access import apply_admin_access_filter
 
-        user = SimpleNamespace(is_authenticated=True)
+        user = SimpleNamespace(is_authenticated=True, is_active=True)
         request = SimpleNamespace(user=user, org_access={"a": 1}, perm_open_access=False)
         qs = MagicMock()
         policy = MagicMock()
