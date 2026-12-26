@@ -37,6 +37,7 @@ from asgiref.sync import sync_to_async
 
 from apps.core.exceptions import ConflictError
 
+from ...backends.toolface import TOOL_APPROVAL_HEADER, TOOL_ORIGIN_HEADER
 from .policy import MULTI_LANE_WRITE_REFUSAL, is_multi_lane_session
 
 logger = logging.getLogger(__name__)
@@ -56,11 +57,42 @@ def request_session_id(request: Any) -> str:
     **只认字符串**：测试里常拿 ``MagicMock`` 当 request，``headers.get`` 会返回
     一个真值 Mock；若把它当会话 id 去查缓存，全仓库测试就会变成随机拒写。
     """
+    return _str_header(request, SESSION_HEADER)
+
+
+def _str_header(request: Any, name: str) -> str:
     headers = getattr(request, "headers", None)
     if headers is None:
         return ""
-    raw = headers.get(SESSION_HEADER)
+    raw = headers.get(name)
     return raw.strip() if isinstance(raw, str) else ""
+
+
+def is_mcp_tool_request(request: Any) -> bool:
+    """请求是否来自共享 MCP 的 ``tools/call``（``x-fachuan-mcp-tool: 1``）。
+
+    只作**收紧**用：MCP 来源的记忆/项目笔记写入在未经人工审批时落 ``pending``，
+    不进后续会话的 system prompt（B-INJ-10）。模型无法通过工具参数伪造 HTTP 头。
+    """
+    return _str_header(request, TOOL_ORIGIN_HEADER) == "1"
+
+
+def is_tool_approved(request: Any) -> bool:
+    """本次 MCP 工具调用是否已经过人工审批（审批闸门批准后置位）。"""
+    return _str_header(request, TOOL_APPROVAL_HEADER) == "1"
+
+
+def persistent_memory_write_status(request: Any) -> str | None:
+    """持久化记忆/笔记写入的默认状态（B-INJ-10）。
+
+    - **MCP 工具来源且未经人工审批** → ``"pending"``（待律师确认，不进 system prompt）；
+    - **MCP 工具来源且审批卡已获批** → ``"active"``（审批通过即视为确认）；
+    - **非 MCP 来源**（律师在页面手动保存，无来源头也无会话头）→ ``None``
+      （保持各入口原有默认：``create_memory`` / ``create_note`` 默认 active）。
+    """
+    if not is_mcp_tool_request(request) and not request_session_id(request):
+        return None
+    return "active" if is_tool_approved(request) else "pending"
 
 
 def multi_lane_session_of(session_ids: Iterable[str | None]) -> str | None:
