@@ -19,14 +19,14 @@
 
 import { ArrowUp, Square } from 'lucide-react'
 
-/** 流式中的「插话 / 追问」：次要动作，描边胶囊；窄容器高 32px、宽容器 28px */
+/** 流式中的「插话 / 跟进」：次要动作，描边胶囊；窄容器高 32px、宽容器 28px；触屏 44px */
 const QUEUE_ACTION_BUTTON_CLASS =
-  'flex h-8 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-meta font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40 @min-[480px]:h-7'
-/** 停止生成：主色实底，与发送钮同一个位置 */
+  'flex h-8 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-meta font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40 @min-[480px]:h-7 pointer-coarse:h-11 pointer-coarse:px-3'
+/** 停止生成：主色实底，与发送钮同一个位置；触屏 44px */
 const STOP_BUTTON_CLASS =
-  'flex h-8 w-8 flex-none items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85 @min-[480px]:h-7 @min-[480px]:w-7'
+  'flex h-8 w-8 flex-none items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85 @min-[480px]:h-7 @min-[480px]:w-7 pointer-coarse:h-11 pointer-coarse:w-11'
 const SEND_BUTTON_CLASS =
-  'copilot-send flex h-8 w-8 flex-none items-center justify-center rounded-full disabled:opacity-30 disabled:shadow-none @min-[480px]:h-7 @min-[480px]:w-7'
+  'copilot-send flex h-8 w-8 flex-none items-center justify-center rounded-full disabled:opacity-30 disabled:shadow-none @min-[480px]:h-7 @min-[480px]:w-7 pointer-coarse:h-11 pointer-coarse:w-11'
 
 export function ComposerActions({
   streaming,

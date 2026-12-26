@@ -128,7 +128,7 @@ function ArchiveSettingsButton({ onClick }: { onClick?: () => void }) {
       onClick={() => onClick?.()}
       aria-label="邮件自动归档设置"
       title="邮件自动归档设置"
-      className="flex h-[28px] w-[28px] flex-none items-center justify-center rounded-ctl border border-input bg-background text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex h-[28px] w-[28px] flex-none items-center justify-center rounded-ctl border border-input bg-background text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
     >
       <FolderCog className="h-3.5 w-3.5" aria-hidden />
     </button>
@@ -169,7 +169,7 @@ function SourceMenu({
         aria-label={`收件箱来源：${current}`}
         title="切换收件箱来源"
         className={cn(
-          'flex h-[28px] flex-none items-center gap-1.5 rounded-ctl border border-input bg-background px-2.5 text-small font-medium text-secondary-foreground transition-colors',
+          'flex h-[28px] flex-none items-center gap-1.5 rounded-ctl border border-input bg-background px-2.5 text-small font-medium text-secondary-foreground transition-colors pointer-coarse:h-11 pointer-coarse:px-3',
           'hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary',
         )}
       >
@@ -228,7 +228,7 @@ function UnreadToggle({
       onClick={() => onUnreadOnlyChange?.(!unreadOnly)}
       aria-pressed={Boolean(unreadOnly)}
       className={cn(
-        'flex items-center gap-1 rounded-ctl px-2.5 py-1 text-small font-medium transition-colors',
+        'flex items-center gap-1 rounded-ctl px-2.5 py-1 text-small font-medium transition-colors pointer-coarse:min-h-11',
         unreadOnly
           ? 'bg-foreground text-background'
           : 'text-secondary-foreground hover:bg-secondary hover:text-foreground',
@@ -260,7 +260,7 @@ function SearchBox({
   searching?: boolean
 }) {
   return (
-    <label className="flex h-[28px] w-[200px] items-center gap-1.5 rounded-ctl border border-input bg-background px-2 transition-colors focus-within:border-ring/40 max-[680px]:w-auto max-[680px]:min-w-0 max-[680px]:flex-1">
+    <label className="flex h-[28px] w-[200px] items-center gap-1.5 rounded-ctl border border-input bg-background px-2 transition-colors focus-within:border-ring/40 max-[680px]:w-auto max-[680px]:min-w-0 max-[680px]:flex-1 pointer-coarse:h-11">
       <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
       <input
         value={search}
@@ -301,7 +301,7 @@ function ViewToggle({
           aria-pressed={viewMode === m.key}
           title={m.label}
           className={cn(
-            'flex items-center gap-1 rounded-ctl px-2 py-1 text-small font-medium whitespace-nowrap transition-colors',
+            'flex items-center gap-1 rounded-ctl px-2 py-1 text-small font-medium whitespace-nowrap transition-colors pointer-coarse:min-h-11',
             viewMode === m.key
               ? 'bg-secondary text-foreground'
               : 'text-muted-foreground hover:text-foreground',

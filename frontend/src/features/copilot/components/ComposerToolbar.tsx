@@ -24,7 +24,7 @@ import { AnswerAgentMenu } from './AnswerAgentMenu'
  * Composer 上 `@container` 的净宽，见 Composer 文件头的「布局」。
  */
 const iconButtonClass =
-  'flex h-8 w-8 flex-none items-center justify-center rounded-card transition-colors disabled:opacity-40 @min-[480px]:h-7 @min-[480px]:w-7'
+  'flex h-8 w-8 flex-none items-center justify-center rounded-card transition-colors disabled:opacity-40 @min-[480px]:h-7 @min-[480px]:w-7 pointer-coarse:h-11 pointer-coarse:w-11'
 
 export function ComposerToolbar({
   bgMode,

@@ -50,7 +50,8 @@ import { SessionGroupBlock } from './session/SessionGroupBlock'
 import { UsageFooter } from './session/UsageFooter'
 
 /** overlay 形态右上角的收起钮（已有 aria-label，样式抽出来只为压行宽） */
-const CLOSE_BUTTON_CLASS = 'ml-auto flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground'
+const CLOSE_BUTTON_CLASS =
+  'ml-auto flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11'
 
 interface SessionSidebarProps {
   variant: 'rail' | 'overlay'
@@ -129,7 +130,8 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
     onClose?.()
   }
   /** 底部「Bot 记忆 / 技能」入口：与用量摘要同区，属「关于这个助手」的一组 */
-  const entryClass = 'flex w-full items-center gap-1.5 rounded-ctl px-2 py-1.5 text-left text-small text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground'
+  const entryClass =
+    'flex w-full items-center gap-1.5 rounded-ctl px-2 py-1.5 text-left text-small text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground pointer-coarse:min-h-11'
 
   return (
     <div
@@ -167,7 +169,7 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
       </header>
 
       <div className="flex-none p-2">
-        <Button variant="outline" size="sm" onClick={handleNewSession} className="h-8 w-full justify-start gap-1.5 text-small">
+        <Button variant="outline" size="sm" onClick={handleNewSession} className="h-8 w-full justify-start gap-1.5 text-small pointer-coarse:h-11">
           <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
           新对话
         </Button>

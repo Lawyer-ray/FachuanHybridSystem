@@ -204,7 +204,7 @@ export function CaseSection({
             to={caseDetail(c.id, projectId)}
             title="打开本案独立页（日志 / 卷宗 / 证据 / 回传核对占整列）"
             aria-label={`打开案件「${c.name}」的独立页`}
-            className="grid size-[27px] flex-none place-items-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="tap-expand grid size-[27px] flex-none place-items-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <ArrowUpRight className="size-3.5" aria-hidden />
           </Link>
@@ -243,7 +243,7 @@ export function CaseSection({
             type="button"
             onClick={() => setLogOpen((v) => !v)}
             title="记一条项目日志（写清日期会一并生成期限）"
-            className="cursor-pointer rounded-tag px-2 py-[3px] text-meta whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="cursor-pointer rounded-tag px-2 py-[3px] text-meta whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-3"
           >
             ＋ 记日志
           </button>

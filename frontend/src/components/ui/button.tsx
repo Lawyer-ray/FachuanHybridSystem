@@ -6,7 +6,10 @@ import { Slot } from "@radix-ui/react-slot"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-2 rounded-card text-body font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  // pointer-coarse:min-h-11：触屏上所有 Button 至少 44px 高（WCAG 2.5.5 触控目标）。
+  // min-height 优先于显式 h-*，所以 h-7 / h-8 / h-9 的钮在触屏上也会长到 44px；
+  // 鼠标端（pointer: fine）完全不变。
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-card text-body font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 pointer-coarse:min-h-11",
   {
     variants: {
       variant: {
@@ -26,9 +29,9 @@ const buttonVariants = cva(
         xs: "h-6 gap-1 rounded-card px-2 text-small has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-8 gap-1.5 rounded-card px-3 has-[>svg]:px-2.5",
         lg: "h-10 rounded-card px-6 has-[>svg]:px-4",
-        icon: "size-9",
-        "icon-xs": "size-6 rounded-card [&_svg:not([class*='size-'])]:size-3",
-        "icon-sm": "size-8",
+        icon: "size-9 pointer-coarse:min-w-11",
+        "icon-xs": "size-6 rounded-card [&_svg:not([class*='size-'])]:size-3 pointer-coarse:min-w-11",
+        "icon-sm": "size-8 pointer-coarse:min-w-11",
         "icon-lg": "size-10",
       },
     },

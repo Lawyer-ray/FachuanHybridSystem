@@ -17,7 +17,7 @@ export function ProfessionalBots({ recipient }: { recipient: RecipientHost }) {
   if (session && !selected) return null
   return (
     <div className="flex-none space-y-1 px-3 pt-1 text-small">
-      <button type="button" aria-expanded={expanded} className="flex max-w-full items-center gap-1 text-muted-foreground hover:text-foreground"
+      <button type="button" aria-expanded={expanded} className="flex max-w-full items-center gap-1 py-1 text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
         onClick={() => setExpanded(!expanded)}>
         <span className="truncate">{bot ? `专业 Bot · ${bot.name}` : '选择专业 Bot'}</span>
         <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
@@ -29,7 +29,7 @@ export function ProfessionalBots({ recipient }: { recipient: RecipientHost }) {
       {expanded && (
         <div className="flex flex-wrap items-center gap-2">
           {query.isError ? <button type="button" onClick={() => void query.refetch()}>清单加载失败，重试</button> :
-            <select aria-label="专业 Bot" className="h-7 min-w-0 flex-1 rounded-ctl border border-border bg-card px-2"
+            <select aria-label="专业 Bot" className="h-7 min-w-0 flex-1 rounded-ctl border border-border bg-card px-2 pointer-coarse:h-11"
               disabled={query.isPending} value={selected ?? ''} onChange={(event) => {
                 recipient.onSelectBot(event.target.value || null)
                 setExpanded(false)

@@ -293,6 +293,38 @@
   }
 }
 
+/* 触摸屏输入控件字号保底 16px：iOS Safari 聚焦 font-size < 16px 的输入框会自动放大
+   整页（用户点一下输入框、画面就跳一下，键盘关掉后才缩回去）。
+   只对触摸输入设备生效，桌面鼠标端保持 DESIGN.md 的 8 档字号不变。
+   **放在 @layer 之外**：Tailwind 工具类（text-body/text-small…）在 utilities 层，
+   同层会赢过 base 层；未分层规则优先于所有分层规则，才能压住它们。
+   390 宽粗指针实测：首页高 +27px、编辑页 +2px，其余页同高，均无横向溢出。 */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='hidden']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* 触屏点击区放大（视觉尺寸不变）：仅粗指针生效，鼠标端零变化。
+   用于 24–32px 的图标按钮（项目列表 👁 / 当事人 👁 等）——
+   ::after 向外扩到至少 44×44（WCAG 2.5.5），不挤占同行文字宽度。 */
+@media (pointer: coarse) {
+  .tap-expand {
+    position: relative;
+  }
+  .tap-expand::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* 页面切换入场过渡（components/shared/PageFade.tsx 使用）。
    用 animation 而非 transition：同一渲染周期内连续改状态时 transition 可能被
    浏览器跳过，animation 由 key 重挂载触发，稳定可靠。

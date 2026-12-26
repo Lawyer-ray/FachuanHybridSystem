@@ -78,12 +78,22 @@ const INTRO_EJECTA = Array.from({ length: 12 }, (_, i) => {
 /** 逐字母点亮的命名短语（空格由布局 gap 提供） */
 const INTRO_PHRASE = ['SUPER', 'INTELLIGENCE']
 
-/** 是否跳过开场：已播放过（localStorage 记忆）或「减少动态效果」偏好，任一命中即跳 */
+/**
+ * 是否跳过开场：已播放过（localStorage 记忆）、「减少动态效果」偏好，或**手机视口**，
+ * 任一命中即跳。
+ *
+ * 为什么手机直接跳过：开场片长 7.9s，整块盖住登录表单（覆盖层 z-20，不可点）；
+ * 320 宽屏上逐字母短语还会被裁只剩「S」。大量用户从通知/分享链接冷启直接落到
+ * `/login`，7.9s 的空白等待对手机是纯伤害。桌面（≥760px）保留品牌开场。
+ */
 function introSkipped(): boolean {
   if (typeof window === 'undefined') return true
   if (hasPlayedIntro()) return true
   try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    return (
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      window.matchMedia('(max-width: 759.98px)').matches
+    )
   } catch {
     return true
   }

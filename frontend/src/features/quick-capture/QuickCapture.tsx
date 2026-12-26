@@ -215,7 +215,7 @@ export function QuickCapture({
           type="button"
           title="上传文书识别"
           aria-label="上传文书识别"
-          className="flex h-[30px] w-[30px] flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-[30px] w-[30px] flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
           onClick={() => fileRef.current?.click()}
         >
           <Paperclip className="h-3.5 w-3.5" />
