@@ -165,9 +165,9 @@ export function PasskeySection() {
           {rows.map((row, index) => (
             <div
               key={row.id}
-              className={`flex items-center gap-3 px-5 py-[14px] ${index > 0 ? 'border-t border-border' : ''}`}
+              className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-5 py-[14px] ${index > 0 ? 'border-t border-border' : ''}`}
             >
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 max-[359px]:basis-full">
                 {renamingId === row.id ? (
                   <Input
                     autoFocus
@@ -208,20 +208,24 @@ export function PasskeySection() {
                     .join(' · ')}
                 </div>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setRenamingId(row.id)
-                  setDraftName(row.name)
-                }}
-              >
-                重命名
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => setDeleteTarget(row)}>
-                删除
-              </Button>
+              {/* 320 宽下：信息行吃掉剩余宽（109px），两枚按钮折到第二行右对齐，
+                  而不是把 rp_id/注册时间挤成 2–3 个字的竖列。 */}
+              <span className="ml-auto flex flex-none items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setRenamingId(row.id)
+                    setDraftName(row.name)
+                  }}
+                >
+                  重命名
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setDeleteTarget(row)}>
+                  删除
+                </Button>
+              </span>
             </div>
           ))}
         </div>

@@ -238,7 +238,7 @@ export function MetaPanel({
                   disabled={redetectBusy}
                   title="重新识别当事人：按材料正文 + 客户库重算，覆盖机器填的值（手填的不动）"
                   aria-label="重新识别当事人"
-                  className="grid h-5 w-5 place-items-center rounded text-zinc-400 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+                  className="tap-expand grid h-5 w-5 place-items-center rounded text-zinc-400 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
                 >
                   {redetectBusy ? (
                     <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
@@ -278,7 +278,7 @@ export function MetaPanel({
                 }}
                 onBlur={() => setArmDel(null)}
                 className={cn(
-                  'grid h-5 w-5 place-items-center rounded text-zinc-300 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+                  'tap-expand grid h-5 w-5 place-items-center rounded text-zinc-300 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
                   armed && 'bg-destructive/10 text-destructive opacity-100',
                 )}
               >

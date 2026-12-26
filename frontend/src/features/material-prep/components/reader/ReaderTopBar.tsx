@@ -42,7 +42,7 @@ export function ReaderTopBar({
       <button
         type="button"
         onClick={onBack}
-        className="flex h-8 flex-none items-center gap-1.5 rounded-panel px-2 text-body font-medium text-secondary-foreground hover:bg-secondary"
+        className="flex h-8 flex-none items-center gap-1.5 rounded-panel px-2 text-body font-medium text-secondary-foreground hover:bg-secondary pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center"
         title="返回列表 (Esc)"
         aria-label="返回材料预处理列表"
       >
@@ -55,7 +55,7 @@ export function ReaderTopBar({
           <button
             type="button"
             onClick={onRename}
-            className="grid h-[18px] w-[18px] flex-none place-items-center rounded text-secondary-foreground opacity-70 transition-colors hover:bg-secondary hover:opacity-100"
+            className="tap-expand grid h-[18px] w-[18px] flex-none place-items-center rounded text-secondary-foreground opacity-70 transition-colors hover:bg-secondary hover:opacity-100"
             title="重命名材料包"
             aria-label="重命名材料包"
           >
@@ -78,7 +78,7 @@ export function ReaderTopBar({
         <button
           type="button"
           onClick={onReject}
-          className="flex h-8 flex-none items-center gap-1.5 rounded-panel border border-transparent bg-transparent px-2 text-body font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-secondary"
+          className="flex h-8 flex-none items-center gap-1.5 rounded-panel border border-transparent bg-transparent px-2 text-body font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-secondary pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center"
           title="不接：已归档留痕，未建案"
         >
           不接
@@ -88,7 +88,7 @@ export function ReaderTopBar({
           onClick={onAssign}
           title="归案：绑定案件后进入办案流程"
           className={cn(
-            'flex h-8 flex-none items-center gap-1.5 rounded-panel bg-foreground px-2 text-body font-medium text-background transition-colors hover:bg-zinc-700',
+            'flex h-8 flex-none items-center gap-1.5 rounded-panel bg-foreground px-2 text-body font-medium text-background transition-colors hover:bg-zinc-700 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center',
           )}
         >
           归案

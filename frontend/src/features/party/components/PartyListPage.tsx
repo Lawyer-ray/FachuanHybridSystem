@@ -29,12 +29,14 @@ import { toast } from 'sonner'
 import { clientDetail, ROUTES } from '@/app/paths'
 import { useUiPageState, useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
+import { useMediaQuery } from '@/hooks/use-media'
 
 import { EMPTY_FILTER } from '../domain'
 import { usePartyList } from '../hooks/use-party-list'
 import { usePartySelection } from '../hooks/use-party-selection'
 import type { PartyListSort } from '../types'
 import { PARTY_UI_ACTION_EVENT, partyActionFromRequest, type PartyUiActionDetail } from '../ui-actions'
+import { PartyCard } from './PartyCard'
 import { PartyCreateDialog } from './PartyCreateDialog'
 import { PartyFilterBar } from './PartyFilterBar'
 import { PartyPagination } from './party-list/PartyPagination'
@@ -46,6 +48,10 @@ export function PartyListPage() {
   const { filter, setFilter, setPage, clearFilters, items, total, totalPages, facets, isLoading, isFetching, error, refetch } =
     usePartyList()
   const selection = usePartySelection()
+  // 手机（<680px）：8 列横滚表格只能看到姓名+阵营 → 卡片行；桌面仍表格。
+  // 用 useMediaQuery 而不是 CSS 显隐：两套 DOM 并存会让同名链接出现两份（读屏重复、
+  // getByRole 撞车）；jsdom 无 matchMedia → 默认 false → 表格路径（既有单测不受影响）。
+  const isNarrow = useMediaQuery('(max-width: 679.98px)')
   const navigate = useNavigate()
   const location = useLocation()
   /** BOT 动作「打开新建当事人」用：本页刻意没有常驻按钮，弹窗只由顶部菜单或 BOT 打开 */
@@ -200,14 +206,29 @@ export function PartyListPage() {
           // 直接裁掉「案件 / 证件 / 更新」三列；改为横向可滚动容器（min-w 保留表格宽度），
           // 外框把圆角裁切与滚动分开：section 不再 overflow-clip，否则滚动条和末列都被裁掉。
           <section className="overflow-hidden rounded-panel border border-border bg-card shadow-sm">
+            {/* 手机（<680px）：8 列横滚表格只能看到姓名+阵营，改卡片行（PartyCard）一次给全信息；
+                桌面仍是原表格（表头 / 排序 / sticky 不变）。两者共用同一批回调与语义。 */}
+            {isNarrow ? (
+            <ul className="flex flex-col" aria-label="当事人列表">
+              {items.map((party) => (
+                <PartyCard
+                  key={party.id}
+                  party={party}
+                  selected={selection.isSelected(party.id)}
+                  onToggle={selection.toggle}
+                  onPreview={openPreview}
+                />
+              ))}
+            </ul>
+            ) : (
             <div
-              className="max-[680px]:overflow-x-auto max-[680px]:overscroll-x-contain"
+              className="overflow-x-auto overscroll-x-contain"
               tabIndex={0}
               role="region"
               aria-label="当事人列表"
             >
-            <table className="w-full table-fixed border-collapse max-[680px]:min-w-[760px]">
-              <thead className="sticky top-(--app-navbar-h) z-10 bg-card max-[680px]:static">
+            <table className="w-full table-fixed border-collapse">
+              <thead className="sticky top-(--app-navbar-h) z-10 bg-card">
                 <tr className="border-b border-border bg-secondary/30 text-meta text-muted-foreground">
                   <th className="w-10 py-2 pr-1 pl-4 text-left font-normal">
                     <input
@@ -241,6 +262,7 @@ export function PartyListPage() {
               </tbody>
             </table>
             </div>
+            )}
           </section>
         )}
 

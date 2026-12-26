@@ -11,7 +11,9 @@ import { createReminder, parseReminder } from '../api'
  * 悄悄写进某个没人看的地方（这是与案件日志域唯一的语义分歧，见 CaptureStrategy）。
  */
 export const reminderCapture: CaptureStrategy = {
-  placeholder: '快速记一笔：2026-09-28 09:30 开庭 张某诉李某 借贷纠纷，可粘贴截图或点 📎 传文书',
+  // 320 宽输入框只有 129px（≈8 个汉字），原 placeholder 会截成「快速记一笔：2026-09-28 09」；
+  // 收成 5 个字不截断，写法示例留在 emptyHint 的 toast 里（空提交时给出完整示例）。
+  placeholder: '快速记一笔',
   submitLabel: '记一笔',
   emptyHint: '先写一句，比如「2026-09-28 09:30 开庭 张某诉李某 借贷纠纷」；也可以粘贴截图或点 📎 上传文书',
   parse: async (text) => rowsFromParsed(await parseReminder(text)),
