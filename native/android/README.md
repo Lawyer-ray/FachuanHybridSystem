@@ -7,7 +7,7 @@
 契约细节（端点表、SSE、Core 不变量、自适应、桥协议、推送、版本矩阵）见 [`CONTRACT.md`](./CONTRACT.md)；
 唯一权威口径是 `docs/analysis/android-research-2026-12-24/REVIEW.md`（下称 REVIEW）。
 
-**状态（2026-12-25）**：Phase 0/1 完成，Phase 2/3 客户端核心完成（见下表）；`:core:test` / `:app:testDebugUnitTest` / `:app:assembleDebug` / `:app:lintDebug` / `spotlessCheck` 本机实测绿（138 单测、lint 0）；**未连真后端联调**。
+**状态（2026-12-26）**：Phase 0/1 完成，Phase 2/3 客户端核心完成（见下表）；`:core:test` / `:app:testDebugUnitTest` / `:app:recordRoborazziDebug` / `:app:assembleDebug` / `:app:lintDebug` / `:app:assembleRelease` / `:app:lintRelease` / `spotlessCheck` 本机实测绿（`:core:test` 194 用例、`:app:testDebugUnitTest` 219 用例含 14 条 Compose UI/Roborazzi 用例；lintDebug 21 warning / lintRelease 15 warning，0 error，abortOnError 只拦 error）；**未连真后端联调**。
 
 ## 环境要求
 
@@ -68,11 +68,22 @@ native/android/
 export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
 cd native/android
 
-# 必跑门禁（CI 同款，纯 JVM，无模拟器；Phase 2 起追加 :app:verifyRoborazziDebug）
-./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug spotlessCheck
+# 必跑门禁（CI 同款，纯 JVM，无模拟器/无真机；与 .github/workflows/android-ci.yml 一致）
+./gradlew :core:test :app:testDebugUnitTest :app:recordRoborazziDebug \
+  :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease spotlessCheck
+
+# 仅跑测试断言（不落 Roborazzi 截图）
+./gradlew :core:test :app:testDebugUnitTest
+
+# 录制截图到 app/build/outputs/roborazzi/（Roborazzi Gradle 插件注入的任务；CI 作为 artifact 上传，不入库基线图）
+./gradlew :app:recordRoborazziDebug
 
 # 自动格式化（Spotless 8.12.0 + ktlint 1.8.0）
 ./gradlew spotlessApply
+
+# Baseline Profile / Macrobenchmark（需真机/模拟器 API 28+，CI 无设备不跑；见「测试」节）
+./gradlew :baselineprofile:generateBaselineProfile        # 生成 app/src/release/generated/baselineProfiles/
+./gradlew :macrobenchmark:connectedBenchmarkAndroidTest   # 冷启/首屏帧耗时基准，结果在 macrobenchmark/build/outputs/benchmarkData/
 
 # 安装 debug APK 到已连接设备 / 模拟器
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -86,6 +97,39 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 ```
 
 > 模拟器/设备联调本地栈：`adb reverse tcp:8002 tcp:8002`、`adb reverse tcp:5090 tcp:5090` 后，设备上直接用 `127.0.0.1`（首选；lanes/webview.md §5）。
+
+## 测试与门禁
+
+### 分层
+
+| 层 | 位置 | 运行方式 | 说明 |
+|---|---|---|---|
+| `:core` 纯 JVM 单测 | `core/src/test/kotlin/**` | `./gradlew :core:test` | 194 用例（含 2 个环境变量门控的 `LiveBackendSmokeTest` 跳过），秒级，无 Android/无 Koin |
+| `:app` 纯 JVM 单测 | `app/src/test/kotlin/**` 现有 28 个文件（含 1 个 Compose/Roborazzi 测试文件） | `./gradlew :app:testDebugUnitTest` | 205 个纯 JVM 用例 + 14 个 Compose UI/Roborazzi 用例 = 219 用例；`WebBridgeCodec`、`MarkdownStreaming`、`DebugToolkit`、`AnswerItems`、`ShareRules`、`PendingNotifierLogic`、`PdfScale`、`Adaptive`、`IncomingRouter`、`PushPayloadParser`、`ShellTab`、`WebViewCookieJar`、`CourtSmsRepository`、`FachuanMigration3To4`（真实 SQLite）等 |
+| Compose UI + Roborazzi 截图 | `app/src/test/kotlin/top/xlaw/fachuan/ui/bot/BotComposeScreenshotTest.kt` | `./gradlew :app:testDebugUnitTest`（断言）/ `:app:recordRoborazziDebug`（截图） | 14 用例：`MessageList` 空态/用户+思考+工具卡（深/浅色）、`ApprovalCard` 普通/高风险（深/浅色）+ 二次确认防抖、`QuestionCard`、`ContextUsageBadge` 正常/警告/告警/未知四态（深/浅色）+ 压缩确认、思考折叠展开/收起 |
+| Maestro 回归流 | `maestro/01-*.yaml` … `06-bot-chat-smoke.yaml` | `scripts/dev-device.sh maestro all`（需真机/模拟器 + Maestro CLI） | 真机 UI 流程；`06` 为主链路冒烟（登录→发送→SSE 流→完成，需测试账号环境变量 `MAESTRO_USERNAME`/`MAESTRO_PASSWORD`），**待真机验证** |
+| Baseline Profile | `baselineprofile/src/main/kotlin/**/BaselineProfileGenerator.kt` | `./gradlew :baselineprofile:generateBaselineProfile` | 冷启登录首屏；**需真机/模拟器生成**，结果回写 `app/src/release/generated/baselineProfiles/`（当前仓库未生成，release 内 `assets/dexopt/baseline.prof` 仅来自库自带 profile） |
+| Macrobenchmark | `macrobenchmark/src/main/kotlin/**/StartupBenchmark.kt` | `./gradlew :macrobenchmark:connectedBenchmarkAndroidTest` | `StartupTimingMetric`（`StartupMode.COLD`，`CompilationMode.Partial` / `None` 对照）+ `FrameTimingMetric`；**需真机/模拟器** |
+
+### CI 门禁（`.github/workflows/android-ci.yml`）
+
+单 job 一次 Gradle 调用跑完：
+
+```
+./gradlew :core:test :app:testDebugUnitTest :app:recordRoborazziDebug \
+  :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease spotlessCheck --stacktrace
+```
+
+- 产物作为 artifact 上传：debug APK、未签名 release APK、Roborazzi 截图（`app/build/outputs/roborazzi/`）、测试与 lint 报告（含 Roborazzi HTML 报告）；
+- 截图基线图**不入库**（记录模式上传 artifact，后续如需 diff 门禁可提交基线并改用 `:app:verifyRoborazziDebug`）；
+- `:baselineprofile` / `:macrobenchmark` **不进** CI（需设备），属发版前/性能专项手工运行。
+
+### 已知限制（JDK 17 下的 Robolectric 边界）
+
+1. **Robolectric SDK 上限**：Robolectric 4.18.1 在 JDK 17 下最高支持 SDK 35（SDK 36 要求 Java 21，见 `DefaultSdkProvider#verifySupportedSdk`）；CI 固定 JDK 17，因此所有 Robolectric 测试统一 `@Config(sdk = [35])`。
+2. **Markdown 正文不可在 Robolectric 单测里渲染**：`multiplatform-markdown-renderer-m3:0.46.0` 为 Java 21 字节码（class file 65），Robolectric 沙箱在 JDK 17 下无法加载 `com.mikepenz.markdown.m3.MarkdownColorsKt` → 带正文的 `AssistantMessageRow`（`MarkdownBody` 路径）抛出 `UnsupportedClassVersionError`。因此 `BotComposeScreenshotTest` 的助手消息夹具只带 `thinking` 不带 `content`（思考折叠卡/引用胶囊/工具卡/用户气泡/审批卡/提问卡/徽章均正常覆盖）；Markdown 渲染回归由真机 Maestro 流与后续 JDK 21 迁移覆盖。
+3. **`:baselineprofile` / `:macrobenchmark` 未在无设备环境生成/运行**：模块骨架与生成规则已就位（AGP 9.4.1 + baselineprofile 插件 1.5.0 兼容，`:baselineprofile:assembleBenchmarkRelease`、`:macrobenchmark:assembleBenchmark` 均编译通过），需连设备后执行上表命令；Bot 空态/切会话/流式滚动等登录后场景待测试账号注入机制后再补（当前只覆盖无需登录的冷启首屏）。
+4. Clang/`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` strip 提示属既有构建日志噪声，不影响产物。
 
 ## 手机 + 平板双真机调试工具链（仅 Debug 变体）
 
@@ -163,4 +207,4 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 | Phase 1 Core + Auth | **已完成（骨架版）** | 宽容 DTO、SseParser、17 类事件、StreamAccumulator、DraftBook、OutgoingBuilder、Transcript、AuthManager 单飞、ApiClient、TokenStoreKeystore、EncryptedDraftStorage、Room v2 字段级加密缓存、SettingsStore、AppSessionStore、BotChatScreen/ApprovalQuestionCards/MarkdownBody、SessionDrawer/Shell、Keystore 凭证；未连真后端联调（需后端运行） |
 | Phase 2 自适应 + 系统集成 + 推送 | **客户端完成（缺后端）** | AdaptiveBotShell 双栏、deeplink（DeepLinkHandler + IncomingRouter）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、PDF 预览（PdfRenderer/PdfPreviewScreen）、Room3 字段级加密缓存、**远程推送客户端**（UnifiedPush connector 3.3.6 + FachuanPushService + PushPayload + PushRegistry）；缺后端设备表/推送 API 与挂点（需另开、涉及 migrate）、ListDetailSceneStrategy |
 | Phase 3 Web Tab | **核心已完成** | 双通道桥（WebBridgeCodec/WebBridgeController/FachuanWebTab：主帧守卫、token 注入、fetch 单飞、原生下载单帧信封、onCreateWindow/CustomTabs、onShowFileChooser、onRenderProcessGone 重建、WebViewFeature fail-closed、安全设置）+ **前端 saveBlob 收口到 window.nativeDownload**（AttachmentDownload/export/preservation-renewal 统一，普通浏览器保持原行为）；缺 CF Access 独立 Activity |
-| Phase 4 追平 Apple | 未开始 | 多栏 ≤5 + 3 并发槽、steer/follow-up/queue、regenerate、任务中心、技能/用量/Bot 切换、搜索、生物识别锁、Baseline Profiles |
+| Phase 4 追平 Apple | 进行中 | 多栏 ≤5 + 3 并发槽、steer/follow-up/queue、regenerate、任务中心、技能/用量/Bot 切换、搜索、生物识别锁；**测试基建已落地**：Roborazzi 截图 + Compose UI 测试 + CI `assembleRelease`/`lintRelease` 门禁 + `:baselineprofile`/`:macrobenchmark` 模块骨架（生成需设备）

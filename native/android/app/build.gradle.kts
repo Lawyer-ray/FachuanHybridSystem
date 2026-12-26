@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.androidx.room3)
+    alias(libs.plugins.roborazzi)
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 android {
@@ -97,6 +99,18 @@ android {
     }
 }
 
+// Baseline Profile（J2 / QUALITY §5）：消费 :baselineprofile 生成的 profile，合并进 release
+// `assets/dexopt/baseline.prof`。生成需真机/模拟器（`:baselineprofile:generateBaselineProfile`），
+// CI 无设备，故仅骨架不自动生成；`saveInSrc=false` 时生成结果落 build 目录不污染源码树。
+baselineProfile {
+    // 插件要求 saveInSrc 与 automaticGenerationDuringBuild 至少一个为 true：这里开 saveInSrc
+    // （生成后回写 app/src/release/generated/baselineProfiles，未生成时目录不存在也不会影响构建），
+    // automaticGenerationDuringBuild=false 保证普通 release 构建不依赖设备跑生成。
+    saveInSrc = true
+    automaticGenerationDuringBuild = false
+    mergeIntoMain = true
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -109,6 +123,7 @@ room3 {
 
 dependencies {
     implementation(projects.core)
+    baselineProfile(projects.baselineprofile)
 
     val composeBom = platform(libs.androidx.compose.bom)
     implementation(composeBom)
@@ -124,10 +139,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
     implementation(libs.androidx.compose.adaptive)
-    implementation(libs.androidx.compose.adaptive.layout)
-    implementation(libs.androidx.compose.adaptive.navigation3)
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.window.core)
@@ -135,7 +147,6 @@ dependencies {
     implementation(platform(libs.koin.bom))
     implementation(libs.koin.android)
     implementation(libs.koin.androidx.compose)
-    implementation(libs.koin.compose.navigation3)
 
     implementation(libs.androidx.room3.runtime)
     ksp(libs.androidx.room3.compiler)
@@ -148,9 +159,7 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.unifiedpush.connector)
     implementation(libs.androidx.browser)
-    implementation(libs.androidx.biometric)
     implementation(libs.androidx.work.runtime.ktx)
-    implementation(libs.coil.compose)
     implementation(libs.markdown.m3)
     implementation(libs.markdown.code)
 
