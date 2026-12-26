@@ -28,9 +28,13 @@ with mock.patch.dict(
 from mcp_server.identity import (
     USER_ID_CLAIM,
     RequestAuthMiddleware,
+    current_run_id,
+    current_session_id,
     current_user_id,
     passthrough_authorization,
     request_authorization,
+    request_run_id,
+    request_session_id,
     request_user_id,
 )
 
@@ -56,10 +60,14 @@ def _capture_send(collected: list[dict[str, Any]]) -> Any:
 
 @pytest.fixture(autouse=True)
 def _reset_request_authorization() -> Any:
-    """ContextVar 是进程级状态，测试间必须清干净，否则会串到 client 测试里。"""
+    """每项测试均从空请求上下文开始。"""
     token = request_authorization.set("")
     id_token = request_user_id.set(None)
+    session_token = request_session_id.set("")
+    run_token = request_run_id.set("")
     yield
+    request_run_id.reset(run_token)
+    request_session_id.reset(session_token)
     request_user_id.reset(id_token)
     request_authorization.reset(token)
 
@@ -145,16 +153,16 @@ class TestBearerVerificationRequired:
         monkeypatch.delenv("FACHUAN_MCP_REQUIRE_AUTH", raising=False)
 
     @staticmethod
-    async def _call(auth: str | None) -> tuple[bool, list[dict[str, Any]]]:
-        """跑一次中间件，返回“下游是否放行”与响应消息。"""
-        reached: list[bool] = []
+    async def _call(auth: str | None) -> tuple[list[tuple[int | None, str]], list[dict[str, Any]]]:
+        """记录下游执行期间的身份和响应消息。"""
+        reached: list[tuple[int | None, str]] = []
 
         async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
-            reached.append(True)
+            reached.append((current_user_id(), passthrough_authorization()))
 
         messages: list[dict[str, Any]] = []
         await RequestAuthMiddleware(app)(_auth_scope(auth), None, _capture_send(messages))
-        return bool(reached), messages
+        return reached, messages
 
     @pytest.mark.asyncio
     async def test_valid_token_passes_and_carries_identity(self) -> None:
@@ -163,8 +171,57 @@ class TestBearerVerificationRequired:
 
         assert reached, f"合法 token 被拒: {messages}"
         assert messages == []
-        assert current_user_id() == 42, "身份必须来自验签结果"
-        assert passthrough_authorization() == f"Bearer {token}"
+        assert reached == [(42, f"Bearer {token}")]
+        assert current_user_id() is None
+        assert request_authorization.get() == ""
+
+    @pytest.mark.asyncio
+    async def test_missing_metadata_is_empty_in_request_and_outer_context_is_restored(self) -> None:
+        request_session_id.set("outer-session")
+        request_run_id.set("outer-run")
+        request_authorization.set("outer-auth")
+        request_user_id.set(81)
+        auth = f"Bearer {_mint_access_token(user_id=82)}"
+        seen: list[tuple[int | None, str, str, str]] = []
+
+        async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            seen.append((current_user_id(), passthrough_authorization(), current_session_id(), current_run_id()))
+
+        await RequestAuthMiddleware(app)(_auth_scope(auth), None, None)
+
+        assert seen == [(82, auth, "", "")]
+        assert (current_session_id(), current_run_id()) == ("outer-session", "outer-run")
+        assert (current_user_id(), request_authorization.get()) == (81, "outer-auth")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+    async def test_context_restored_on_downstream_exit(self, error: type[BaseException]) -> None:
+        scope = _auth_scope(f"Bearer {_mint_access_token(user_id=31)}")
+        scope["headers"].extend([(b"x-fachuan-session", b"unit-session"), (b"x-fachuan-run-id", b"unit-run")])
+
+        async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            assert (current_user_id(), current_session_id(), current_run_id()) == (31, "unit-session", "unit-run")
+            raise error()
+
+        with pytest.raises(error):
+            await RequestAuthMiddleware(app)(scope, None, None)
+
+        assert (current_user_id(), request_authorization.get()) == (None, "")
+        assert (current_session_id(), current_run_id()) == ("", "")
+
+    @pytest.mark.asyncio
+    async def test_metadata_does_not_grant_identity_and_is_reset_after_401(self) -> None:
+        scope = _auth_scope(None)
+        scope["headers"].extend([(b"x-fachuan-session", b"unit-session"), (b"x-fachuan-run-id", b"unit-run")])
+        downstream = mock.AsyncMock()
+        messages: list[dict[str, Any]] = []
+
+        await RequestAuthMiddleware(downstream)(scope, None, _capture_send(messages))
+
+        downstream.assert_not_awaited()
+        assert messages[0]["status"] == 401
+        assert (current_session_id(), current_run_id()) == ("", "")
+        assert (current_user_id(), request_authorization.get()) == (None, "")
 
     @pytest.mark.asyncio
     async def test_tampered_signature_401(self) -> None:
@@ -225,7 +282,7 @@ class TestBearerVerificationRequired:
         reached, messages = await self._call("Bearer not-a-jwt")
 
         assert reached, f"关闭强制鉴权后不应 401: {messages}"
-        assert current_user_id() is None, "验签不过就不能给出身份"
+        assert reached[0][0] is None, "验签不过就不能给出身份"
 
     @pytest.mark.asyncio
     async def test_identity_derived_even_when_auth_not_required(self) -> None:

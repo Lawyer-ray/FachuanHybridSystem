@@ -47,22 +47,20 @@ class TestRequestAuthMiddlewareIsolation:
         """两个并发 ASGI 请求任务各持不同 Bearer,下游读到的一直是自己那一份。"""
         observed: list[tuple[str, str]] = []
 
-        async def downstream(expected: str, tag: str) -> None:
+        async def downstream(scope: dict[str, object], receive: object, send: object) -> None:
+            tag = str(scope["tag"])
             for _ in range(50):
                 # 中间件 set 后本任务全程可见;与另一任务交错也不串
                 observed.append((tag, passthrough_authorization()))
                 await asyncio.sleep(0)
 
         async def run() -> None:
-            async def noop_app(scope: object, receive: object, send: object) -> None:
-                return
-
-            mw = RequestAuthMiddleware(noop_app)
+            mw = RequestAuthMiddleware(downstream)
 
             async def call(expected: str, tag: str) -> None:
                 # 每个请求用独立任务模拟 ASGI server 的任务模型
-                await mw(self._scope(expected), None, None)  # type: ignore[arg-type]
-                await downstream(expected, tag)
+                await mw({**self._scope(expected), "tag": tag}, None, None)
+                assert request_authorization.get() == ""
 
             await asyncio.gather(
                 call("Bearer lawyer-a", "a"),
@@ -78,10 +76,10 @@ class TestRequestAuthMiddlewareIsolation:
         """无 Authorization 头/非 Bearer 值 → ContextVar 保持默认空串(回退服务账号)。"""
 
         async def run() -> None:
-            async def noop_app(scope: object, receive: object, send: object) -> None:
-                return
+            async def check_empty(scope: object, receive: object, send: object) -> None:
+                assert passthrough_authorization() == ""
 
-            mw = RequestAuthMiddleware(noop_app)
+            mw = RequestAuthMiddleware(check_empty)
             await mw(self._scope(None), None, None)
             assert request_authorization.get() == ""
             await mw(self._scope("Basic dXNlcjpwYXNz"), None, None)  # type: ignore[arg-type]
