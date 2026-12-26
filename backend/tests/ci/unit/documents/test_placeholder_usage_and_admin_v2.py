@@ -8,11 +8,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 USAGE_SVC = "apps.documents.services.placeholders.placeholder_usage_service"
+
+#: 安全审计 A-06：服务层写操作（fail-closed）要求管理员上下文
+_ADMIN = SimpleNamespace(is_authenticated=True, is_admin=True, is_superuser=False)
 
 
 # ── PlaceholderUsageService ─────────────────────────────────────────
@@ -119,13 +123,13 @@ class TestPlaceholderServiceRegister:
         from apps.core.exceptions import ValidationException
 
         with pytest.raises(ValidationException):
-            self._svc().register_placeholder("", "显示名")
+            self._svc().register_placeholder("", "显示名", user=_ADMIN)
 
     def test_register_blank_display_name_raises(self):
         from apps.core.exceptions import ValidationException
 
         with pytest.raises(ValidationException):
-            self._svc().register_placeholder("键", "")
+            self._svc().register_placeholder("键", "", user=_ADMIN)
 
 
 @pytest.mark.django_db
@@ -162,7 +166,7 @@ class TestPlaceholderServiceQueries:
 
     def test_delete_placeholder_soft_deactivates(self):
         placeholder = self._create("键C")
-        assert self._svc().delete_placeholder(placeholder.id) is True  # type: ignore[attr-defined]
+        assert self._svc().delete_placeholder(placeholder.id, user=_ADMIN) is True  # type: ignore[attr-defined]
         placeholder.refresh_from_db()  # type: ignore[attr-defined]
         assert placeholder.is_active is False  # type: ignore[attr-defined]
 
@@ -170,7 +174,7 @@ class TestPlaceholderServiceQueries:
         from apps.core.exceptions import NotFoundError
 
         with pytest.raises(NotFoundError):
-            self._svc().delete_placeholder(99999)
+            self._svc().delete_placeholder(99999, user=_ADMIN)
 
 
 # ── PlaceholderAdminService ─────────────────────────────────────────

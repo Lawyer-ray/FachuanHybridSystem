@@ -8,7 +8,8 @@ from typing import Any
 
 from django.db import transaction
 
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
+from apps.core.security.admin_access import is_admin_user
 from apps.documents.models import FolderTemplate
 
 from .repo import FolderTemplateRepo
@@ -16,6 +17,16 @@ from .structure_rules import FolderTemplateStructureRules
 from .validation_service import FolderTemplateValidationService
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_admin_user(user: Any) -> None:
+    """服务层二次管理员校验（defense in depth，安全审计 A-06，fail-closed）.
+
+    所有全局文件夹模板写入口都必须在 API 层校验管理员后显式传入 ``user``；
+    ``user`` 缺失或非管理员一律拒绝，防止未来新入口忘记传参时绕过门禁。
+    """
+    if not is_admin_user(user):
+        raise PermissionDenied(message="仅管理员可管理文件夹模板", code="PERMISSION_DENIED")
 
 
 @dataclass(frozen=True)
@@ -34,8 +45,10 @@ class FolderTemplateCommandService:
         structure: dict[str, Any],
         is_default: bool = False,
         is_active: bool = True,
+        user: Any = None,
         **kwargs: Any,
     ) -> FolderTemplate:
+        _ensure_admin_user(user)
         is_valid, error_msg = self.validation_service.validate_structure(structure)
         if not is_valid:
             raise ValidationException(
@@ -67,7 +80,8 @@ class FolderTemplateCommandService:
         )
 
     @transaction.atomic
-    def update_structure(self, *, template_id: int, structure: dict[str, Any]) -> FolderTemplate:
+    def update_structure(self, *, template_id: int, structure: dict[str, Any], user: Any = None) -> FolderTemplate:
+        _ensure_admin_user(user)
         try:
             template = self.repo.get_by_id(template_id)
         except FolderTemplate.DoesNotExist:
@@ -136,7 +150,8 @@ class FolderTemplateCommandService:
         bump_cache_version(CacheKeys.documents_matching_version_folder_templates(), timeout=CacheTimeout.get_day())
 
     @transaction.atomic
-    def delete_template(self, *, template_id: int) -> bool:
+    def delete_template(self, *, template_id: int, user: Any = None) -> bool:
+        _ensure_admin_user(user)
         try:
             template = self.repo.get_by_id(template_id)
         except FolderTemplate.DoesNotExist:
@@ -151,7 +166,8 @@ class FolderTemplateCommandService:
         self._clear_folder_template_cache()
         return True
 
-    def create_template_from_dict(self, *, data: dict[str, Any]) -> FolderTemplate:
+    def create_template_from_dict(self, *, data: dict[str, Any], user: Any = None) -> FolderTemplate:
+        _ensure_admin_user(user)
         name = data.get("name", "")
         case_type = data.get("case_type", "")
         case_stage = data.get("case_stage", "")
@@ -171,16 +187,18 @@ class FolderTemplateCommandService:
             structure=structure,
             is_default=is_default,
             is_active=is_active,
+            user=user,
             **extra,
         )
 
     @transaction.atomic
-    def update_template_from_dict(self, *, template_id: int, data: dict[str, Any]) -> FolderTemplate:
+    def update_template_from_dict(self, *, template_id: int, data: dict[str, Any], user: Any = None) -> FolderTemplate:
+        _ensure_admin_user(user)
         template = self.get_template_or_404(template_id)
 
         new_structure = data.get("structure")
         if new_structure is not None:
-            template = self.update_structure(template_id=template_id, structure=new_structure)
+            template = self.update_structure(template_id=template_id, structure=new_structure, user=user)
         else:
             template = template
 

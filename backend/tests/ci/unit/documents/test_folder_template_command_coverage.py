@@ -6,12 +6,16 @@ Covers: FolderTemplateCommandService create/update/delete/get_template_or_404.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from apps.core.exceptions import NotFoundError, ValidationException
+
+#: 安全审计 A-06：服务层写操作（fail-closed）要求管理员上下文
+_ADMIN = SimpleNamespace(is_authenticated=True, is_admin=True, is_superuser=False)
 
 
 class TestFolderTemplateCommandServiceCreateTemplate:
@@ -35,6 +39,7 @@ class TestFolderTemplateCommandServiceCreateTemplate:
             case_type="civil",
             case_stage="trial",
             structure={"nodes": []},
+            user=_ADMIN,
         )
         assert result is not None
 
@@ -57,6 +62,7 @@ class TestFolderTemplateCommandServiceCreateTemplate:
                 case_type="civil",
                 case_stage="trial",
                 structure={"nodes": []},
+                user=_ADMIN,
             )
         assert "结构无效" in str(exc_info.value.message)
 
@@ -80,6 +86,7 @@ class TestFolderTemplateCommandServiceCreateTemplate:
                 case_type="civil",
                 case_stage="trial",
                 structure={"nodes": []},
+                user=_ADMIN,
             )
 
 
@@ -101,7 +108,7 @@ class TestFolderTemplateCommandServiceUpdateStructure:
             structure_rules=mock_rules,
         )
         with patch.object(FolderTemplateCommandService, "_clear_folder_template_cache"):
-            result = svc.update_structure(template_id=1, structure={"nodes": []})
+            result = svc.update_structure(template_id=1, structure={"nodes": []}, user=_ADMIN)
             assert result is mock_template
 
     @pytest.mark.django_db
@@ -119,7 +126,7 @@ class TestFolderTemplateCommandServiceUpdateStructure:
             structure_rules=mock_rules,
         )
         with pytest.raises(NotFoundError):
-            svc.update_structure(template_id=999, structure={"nodes": []})
+            svc.update_structure(template_id=999, structure={"nodes": []}, user=_ADMIN)
 
     @pytest.mark.django_db
     def test_update_validation_fails(self):
@@ -137,7 +144,7 @@ class TestFolderTemplateCommandServiceUpdateStructure:
             structure_rules=mock_rules,
         )
         with pytest.raises(ValidationException):
-            svc.update_structure(template_id=1, structure={"nodes": []})
+            svc.update_structure(template_id=1, structure={"nodes": []}, user=_ADMIN)
 
     @pytest.mark.django_db
     def test_update_structure_ids_fails(self):
@@ -156,7 +163,7 @@ class TestFolderTemplateCommandServiceUpdateStructure:
             structure_rules=mock_rules,
         )
         with pytest.raises(ValidationException):
-            svc.update_structure(template_id=1, structure={"nodes": []})
+            svc.update_structure(template_id=1, structure={"nodes": []}, user=_ADMIN)
 
 
 class TestFolderTemplateCommandServiceDeleteTemplate:
@@ -176,7 +183,7 @@ class TestFolderTemplateCommandServiceDeleteTemplate:
             structure_rules=mock_rules,
         )
         with patch.object(FolderTemplateCommandService, "_clear_folder_template_cache"):
-            result = svc.delete_template(template_id=1)
+            result = svc.delete_template(template_id=1, user=_ADMIN)
             assert result is True
             assert mock_template.is_active is False
 
@@ -195,7 +202,7 @@ class TestFolderTemplateCommandServiceDeleteTemplate:
             structure_rules=mock_rules,
         )
         with pytest.raises(NotFoundError):
-            svc.delete_template(template_id=999)
+            svc.delete_template(template_id=999, user=_ADMIN)
 
 
 class TestFolderTemplateCommandServiceCreateFromDict:
@@ -222,7 +229,8 @@ class TestFolderTemplateCommandServiceCreateFromDict:
                 "structure": {"nodes": []},
                 "is_default": True,
                 "is_active": True,
-            }
+            },
+            user=_ADMIN,
         )
         assert result is not None
 
@@ -251,7 +259,8 @@ class TestFolderTemplateCommandServiceCreateFromDict:
                 "case_types": ["criminal"],
                 "case_stages": ["investigation"],
                 "contract_types": ["labor"],
-            }
+            },
+            user=_ADMIN,
         )
         assert result is not None
 
@@ -277,6 +286,7 @@ class TestFolderTemplateCommandServiceUpdateFromDict:
             result = svc.update_template_from_dict(
                 template_id=1,
                 data={"structure": {"nodes": []}, "name": "updated"},
+                user=_ADMIN,
             )
             assert result is not None
 
@@ -297,6 +307,7 @@ class TestFolderTemplateCommandServiceUpdateFromDict:
         result = svc.update_template_from_dict(
             template_id=1,
             data={"name": "updated_name"},
+            user=_ADMIN,
         )
         assert result is not None
 
@@ -315,7 +326,7 @@ class TestFolderTemplateCommandServiceUpdateFromDict:
             structure_rules=mock_rules,
         )
         with pytest.raises(NotFoundError):
-            svc.update_template_from_dict(template_id=999, data={"name": "x"})
+            svc.update_template_from_dict(template_id=999, data={"name": "x"}, user=_ADMIN)
 
 
 class TestFolderTemplateCommandServiceGetTemplateOr404:
@@ -394,6 +405,7 @@ class TestUpdateStructureSyncsBindings:
             svc.update_structure(
                 template_id=template.id,
                 structure={"children": [{"id": "folder_a", "name": "2-庭审材料", "children": []}]},
+                user=_ADMIN,
             )
 
         binding.refresh_from_db()
@@ -434,6 +446,7 @@ class TestUpdateStructureSyncsBindings:
             svc.update_structure(
                 template_id=template.id,
                 structure={"children": [{"id": "folder_a", "name": "1-立案材料", "children": []}]},
+                user=_ADMIN,
             )
 
         binding_a.refresh_from_db()

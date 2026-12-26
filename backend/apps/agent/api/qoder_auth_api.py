@@ -65,7 +65,8 @@ def _to_login_out(payload: dict[str, Any]) -> QoderLoginOut:
 
 @router.get("/qoder/auth", response=QoderAuthOut)
 def qoder_auth(request: Any) -> QoderAuthOut:
-    """当前 qoder 登录态（只读本地凭据文件，不起进程、不联网）。"""
+    """当前 qoder 登录态（只读本地凭据文件，不起进程、不联网；部署级配置仅管理员可见）。"""
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     authenticated = qoder_login.is_authenticated()
     accounts = [
         QoderAccountOut(
@@ -87,7 +88,7 @@ def qoder_auth(request: Any) -> QoderAuthOut:
 
 @router.post("/qoder/login", response=QoderLoginOut)
 async def qoder_login_start(request: Any, payload: QoderLoginIn | None = None) -> QoderLoginOut:
-    """发起一次浏览器授权，返回授权链接。
+    """发起一次浏览器授权，返回授权链接（部署级共享账号授权，仅管理员，安全审计 A-12）。
 
     Raises:
         HttpError 503: CLI 找不到 / 启动失败 / 30 秒内没给出链接（``BackendError``
@@ -97,6 +98,7 @@ async def qoder_login_start(request: Any, payload: QoderLoginIn | None = None) -
 
     from ..backends.base import BackendError
 
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     try:
         out = await qoder_login.start_login((payload.account_id if payload else "") or None)
     except BackendError as exc:
@@ -108,7 +110,8 @@ async def qoder_login_start(request: Any, payload: QoderLoginIn | None = None) -
 
 @router.get("/qoder/login/{login_id}", response=QoderLoginOut)
 def qoder_login_status(request: Any, login_id: str) -> QoderLoginOut:
-    """轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404）。"""
+    """轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404；仅管理员，安全审计 A-12）。"""
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     return _to_login_out(qoder_login.login_status(login_id))
 
 

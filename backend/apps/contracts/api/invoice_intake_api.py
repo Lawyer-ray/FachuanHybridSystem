@@ -19,6 +19,13 @@ router = Router()
 MAX_PENDING = 50
 
 
+def _require_admin(request: HttpRequest) -> None:
+    """补扫全站邮件（含 PDF 回填与全局配对）仅限管理员（安全审计 A-08）。"""
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="需要管理员权限", code="PERMISSION_DENIED")
+
+
 # ── Schemas ───────────────────────────────────────────────
 
 
@@ -419,9 +426,10 @@ def list_selectable_contracts(request: HttpRequest, search: str = "", limit: int
 
 @router.post("/rescan", response=ScanOut)
 def rescan(request: HttpRequest, days: int = 60) -> Any:  # pragma: no cover
-    """手动补扫近 N 天邮件（幂等）。"""
+    """手动补扫近 N 天邮件（幂等，仅管理员，安全审计 A-08）。"""
     from apps.contracts.services.payment.invoice_intake_scanner import scan_since
 
+    _require_admin(request)
     return scan_since(days=max(1, min(days, 180)))
 
 

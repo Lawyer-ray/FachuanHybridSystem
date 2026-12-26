@@ -12,10 +12,21 @@ from typing import Any
 
 from django.db import IntegrityError, transaction
 
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
+from apps.core.security.admin_access import is_admin_user
 from apps.documents.models import Placeholder
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_admin_user(user: Any) -> None:
+    """服务层二次管理员校验（defense in depth，安全审计 A-06，fail-closed）.
+
+    所有全局替换词写入口都必须在 API 层校验管理员后显式传入 ``user``；
+    ``user`` 缺失或非管理员一律拒绝，防止未来新入口忘记传参时绕过门禁。
+    """
+    if not is_admin_user(user):
+        raise PermissionDenied(message="仅管理员可管理替换词", code="PERMISSION_DENIED")
 
 
 class PlaceholderService:
@@ -32,6 +43,8 @@ class PlaceholderService:
         example_value: str = "",
         description: str = "",
         is_active: bool = True,
+        *,
+        user: Any = None,
     ) -> Placeholder:  # pragma: no cover
         """
         创建新的占位符
@@ -51,6 +64,7 @@ class PlaceholderService:
 
         Requirements: 3.1, 3.4
         """
+        _ensure_admin_user(user)
         # 验证必填参数
         if not key or not display_name:
             raise ValidationException(
@@ -82,6 +96,8 @@ class PlaceholderService:
         display_name: str,
         example_value: str = "",
         description: str = "",
+        *,
+        user: Any = None,
     ) -> Placeholder:
         """
         注册新的占位符(兼容旧接口)
@@ -105,6 +121,7 @@ class PlaceholderService:
             display_name=display_name,
             example_value=example_value,
             description=description,
+            user=user,
         )
 
     def get_placeholder_by_id(self, placeholder_id: int) -> Placeholder:
@@ -159,6 +176,8 @@ class PlaceholderService:
         example_value: str | None = None,
         description: str | None = None,
         is_active: bool | None = None,
+        *,
+        user: Any = None,
     ) -> Placeholder:  # pragma: no cover
         """
         更新占位符
@@ -178,6 +197,7 @@ class PlaceholderService:
             NotFoundError: 占位符不存在
             ValidationException: 验证失败
         """
+        _ensure_admin_user(user)
         try:
             placeholder = Placeholder.objects.get(id=placeholder_id)
         except Placeholder.DoesNotExist:
@@ -209,7 +229,7 @@ class PlaceholderService:
                 errors={"key": f"占位符键可能已存在: {e!s}"},
             ) from e
 
-    def delete_placeholder(self, placeholder_id: int) -> bool:
+    def delete_placeholder(self, placeholder_id: int, *, user: Any = None) -> bool:
         """
         删除占位符(软删除)
 
@@ -222,6 +242,7 @@ class PlaceholderService:
         Raises:
             NotFoundError: 占位符不存在
         """
+        _ensure_admin_user(user)
         try:
             placeholder = Placeholder.objects.get(id=placeholder_id)
         except Placeholder.DoesNotExist:
@@ -268,7 +289,7 @@ class PlaceholderService:
         return {p.key: p for p in placeholders}
 
     @transaction.atomic
-    def bulk_update_placeholders(self, updates: list[dict[str, Any]]) -> int:  # pragma: no cover
+    def bulk_update_placeholders(self, updates: list[dict[str, Any]], *, user: Any = None) -> int:  # pragma: no cover
         """
         批量更新占位符
 
@@ -280,6 +301,7 @@ class PlaceholderService:
 
         Requirements: 3.4
         """
+        _ensure_admin_user(user)
         keys = [u["key"] for u in updates if u.get("key")]
         if not keys:
             return 0
