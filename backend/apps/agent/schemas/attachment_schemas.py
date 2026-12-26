@@ -11,16 +11,21 @@ class AttachmentOut(Schema):
     """附件上传回执：消息里以 [已上传附件：name (attachment_id=…)] 引用。
 
     引用型（拖拽绑定文件夹文件）带 ``ref_owner_kind`` / ``ref_contract_id``（归属 id，合同或案件）/ ``ref_subpath``，
-    上传型两者为空——前端据此渲染不同 chip。
+    上传型三者均为 ``null``——前端/原生端只在三者全部非空时按引用型处理。
+
+    注意：三个引用字段的默认值必须都是 ``None``，不能给 ``ref_owner_kind`` 默认 ``"contract"`` 或
+    ``ref_subpath`` 默认 ``""``：Ninja 按响应模型序列化时会把默认值补进每个上传回执，
+    普通上传（未传引用字段）就会变成 ``ref_owner_kind="contract"`` + ``ref_contract_id=null`` + ``ref_subpath=""``
+    的「半引用型」，客户端据此判定引用型会直接失败。
     """
 
     attachment_id: str
     filename: str
     size: int
     mime: str = ""
-    ref_owner_kind: str = "contract"
+    ref_owner_kind: str | None = None
     ref_contract_id: int | None = None
-    ref_subpath: str = ""
+    ref_subpath: str | None = None
 
 
 class FolderRefIn(Schema):

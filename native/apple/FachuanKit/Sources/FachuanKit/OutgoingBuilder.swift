@@ -127,11 +127,13 @@ enum OutgoingBuilder {
               receipt.attachmentId.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
             throw SendIssue("未收到有效的附件回执，草稿已保留。")
         }
-        if receipt.refOwnerKind != nil || receipt.refSubpath != nil || receipt.refContractId != nil {
-            guard let kind = receipt.refOwnerKind, let owner = receipt.refContractId else {
-                throw SendIssue("无法确认附件归属，草稿已保留。")
-            }
-            let ref = MentionCandidate(kind: "document", label: receipt.filename, subpath: receipt.refSubpath,
+        // 引用型必须三项全部非空（对齐 Android `AttachmentReceipt.isFolderRef` 与 Web outgoing.ts）：
+        // 后端上传回执可能带 ref_owner_kind="contract" / ref_contract_id=null / ref_subpath=""
+        // 这类默认值残迹（旧后端或缓存），不能据此判成引用型，否则普通上传永远发不出去。
+        if let kind = receipt.refOwnerKind, !kind.isEmpty,
+           let owner = receipt.refContractId,
+           let subpath = receipt.refSubpath, !subpath.isEmpty {
+            let ref = MentionCandidate(kind: "document", label: receipt.filename, subpath: subpath,
                                        ownerKind: kind, ownerId: owner)
             try validate(ref, scope: scope)
             return Mention.refBlock(ref, attachmentId: receipt.attachmentId)
