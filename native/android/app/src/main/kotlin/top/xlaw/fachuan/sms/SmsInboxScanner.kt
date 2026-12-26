@@ -43,7 +43,7 @@ data class RomPermissionGuide(val brandLabel: String, val needsNotificationSmsNo
                 m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") -> RomPermissionGuide(
                     brandLabel = "小米 / HyperOS",
                     needsNotificationSmsNote = true,
-                    steps = "1) 应用信息 → 权限管理 → 短信 → 同时开启「读取短信」与「通知类短信（始终允许）」；" +
+                    steps = "1) 权限管理 → 短信 → 同时开启「读取短信」与「通知类短信（始终允许）」（若开关置灰提示受限，先在应用信息右上角 ⋮ 点「允许受限设置」）；" +
                         "2) 开启「自启动」；3) 省电策略选「无限制」。",
                 )
 

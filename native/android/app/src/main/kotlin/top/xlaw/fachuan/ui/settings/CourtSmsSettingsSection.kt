@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +44,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +102,18 @@ fun CourtSmsSettingsSection(settings: AppSettings, settingsStore: SettingsStore)
 
     LaunchedEffect(Unit) {
         report = withContext(Dispatchers.IO) { SmsInboxScanner.diagnoseVisibility(context) }
+    }
+
+    // 从系统权限页返回时自动重检权限与 12368 可见性，无需手动再点「重新检测权限」
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshDiagnosis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
@@ -519,6 +535,18 @@ private fun requestBatteryOptimizationExemption(context: Context) {
 }
 
 private fun openAppDetailsSettings(context: Context) {
+    // 小米 / HyperOS 优先直达 MIUI 权限管理页（含「读取通知类短信」开关），失败再退回系统应用详情页
+    val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR")
+        .putExtra("extra_pkgname", context.packageName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(miuiIntent)
+        return
+    } catch (_: ActivityNotFoundException) {
+        // 非小米机型走下方通用入口
+    } catch (_: SecurityException) {
+        // 权限限制时退回通用入口
+    }
     try {
         context.startActivity(
             Intent(
