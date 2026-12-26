@@ -79,6 +79,7 @@ import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.store.AppSessionStore
@@ -157,10 +158,13 @@ fun BotChatScreen(
 
         BotErrorBanner(store = store)
 
+        BotRecoverableBar(store = store)
+
         BotMessagesSection(
             store = store,
             actions = actions,
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            onPreviewPdf = { bytes -> previewPdf = PdfDocumentHandle.Bytes(bytes) },
         )
 
         BotPendingSection(store = store, actions = actions)
@@ -290,13 +294,74 @@ private fun BotErrorBanner(store: AppSessionStore) {
     }
 }
 
+/**
+ * 未确认发送条（D-09 / N5）：当前会话有 `recoverableSends` 时显示「有 N 条未确认发送」，
+ * 带「重试（原幂等键）/ 取回编辑」按钮（与失败气泡里的动作等价，避免气泡滚出屏幕后没有入口）。
+ */
 @Composable
-private fun BotMessagesSection(store: AppSessionStore, actions: BotChatActions, modifier: Modifier = Modifier) {
+private fun BotRecoverableBar(store: AppSessionStore) {
+    val recoverable by store.stateSlice { it.recoverableSends }
+    val streaming by store.stateSlice { it.streaming }
+    if (recoverable.isEmpty()) return
+    val snapshot = recoverable.last()
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .testTag(UiTestTags.BOT_RECOVERABLE_BAR)
+            .semantics(mergeDescendants = true) { contentDescription = "有 ${recoverable.size} 条未确认发送" },
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "有 ${recoverable.size} 条未确认发送",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = { store.retryFailedSend(snapshot.id) },
+                enabled = !streaming,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.BOT_RECOVERABLE_RETRY),
+            ) {
+                Text("重试", style = MaterialTheme.typography.labelMedium)
+            }
+            TextButton(
+                onClick = { store.recoverFailedSend(snapshot.id) },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.BOT_RECOVERABLE_RECOVER),
+            ) {
+                Text("取回", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotMessagesSection(
+    store: AppSessionStore,
+    actions: BotChatActions,
+    modifier: Modifier = Modifier,
+    onPreviewPdf: (ByteArray) -> Unit = {},
+) {
     val messages by store.stateSlice { it.messages }
     val loadingHistory by store.stateSlice { it.loadingHistory }
     val hasMoreHistory by store.stateSlice { it.hasMoreHistory }
     val loadingMoreHistory by store.stateSlice { it.loadingMoreHistory }
+    val streaming by store.stateSlice { it.streaming }
+    val recoverableSends by store.stateSlice { it.recoverableSends }
+    val scope by store.stateSlice { it.scope }
+    val draftAttachments by store.stateSlice { it.draft?.attachments.orEmpty() }
     val listState = rememberLazyListState()
+    val recoverableSnapshotIds = remember(recoverableSends) { recoverableSends.map { it.id }.toSet() }
 
     // 切会话拉历史期间显示加载态（对齐 Apple `isLoadingHistory`），
     // 不能直接画「新对话」空态，否则抽屉收起时主画布会闪一下松鼠页。
@@ -335,6 +400,36 @@ private fun BotMessagesSection(store: AppSessionStore, actions: BotChatActions, 
             loadingMoreHistory = loadingMoreHistory,
             onLoadMoreHistory = actions.onLoadMoreHistory,
             onRateMessage = actions.onRateMessage,
+            onRegenerate = { fromMessageId, mode -> store.regenerate(fromMessageId, mode) },
+            onQuoteMessage = { message ->
+                val outcome = MessageActions.quoteFromMessage(message, scope, streaming)
+                val quote = outcome.quote
+                if (quote == null) {
+                    store.showNotice(outcome.reason ?: "当前无法引用这条消息")
+                } else {
+                    store.editDraft { it.copy(quote = quote) }
+                    store.showNotice("已引用到输入框")
+                }
+            },
+            onCopyToNewSession = { message ->
+                val seed = MessageActions.newSessionSeedText(message)
+                if (seed == null) {
+                    store.showNotice("这条消息没有可复制到新会话的正文")
+                } else {
+                    store.newLocalDraft()
+                    store.editDraft { it.copy(text = seed) }
+                    store.showNotice(MessageActions.NEW_SESSION_NOTICE)
+                }
+            },
+            onCancelTool = { toolCallId -> store.cancelTool(toolCallId) },
+            onRetryFailedSend = { snapshotId -> store.retryFailedSend(snapshotId) },
+            onRecoverFailedSend = { snapshotId -> store.recoverFailedSend(snapshotId) },
+            recoverableSnapshotIds = recoverableSnapshotIds,
+            draftAttachments = draftAttachments,
+            onOpenDraftAttachment = { attachment ->
+                attachment.data?.let(onPreviewPdf)
+            },
+            streaming = streaming,
         )
     }
 }
@@ -389,6 +484,7 @@ private fun BotComposerSection(
     val dictationAvailable = remember(dictation) { dictation.isAvailable() }
 
     val attachments by store.stateSlice { it.draft?.attachments.orEmpty() }
+    val quote by store.stateSlice { it.draft?.quote }
     val streaming by store.stateSlice { it.streaming }
     val backends by store.stateSlice { it.backends }
     val selectedBackend by store.stateSlice { it.selectedBackend }
@@ -487,6 +583,45 @@ private fun BotComposerSection(
                                 pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES)
                             },
                         )
+                    }
+                }
+            }
+
+            // 引用到输入框的选段条（N1）：展示已引用选段，可一键移除（出站仍走 OutgoingBuilder 既有引用块）
+            quote?.takeIf { it.text.isNotBlank() }?.let { activeQuote ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, semantic.border),
+                    modifier = Modifier.fillMaxWidth().testTag(UiTestTags.BOT_COMPOSER_QUOTE),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "引用：${activeQuote.text}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { store.editDraft { it.copy(quote = null) } },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(24.dp)
+                                .testTag(UiTestTags.BOT_COMPOSER_QUOTE_REMOVE),
+                        ) {
+                            Icon(
+                                imageVector = FachuanIcons.Close,
+                                contentDescription = "移除引用选段",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

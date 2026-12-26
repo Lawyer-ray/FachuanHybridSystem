@@ -62,8 +62,34 @@ object UiTestTags {
     const val BOT_MESSAGE_LIST = "bot.message.list"
     const val BOT_MESSAGE_SCROLL_TO_BOTTOM = "bot.message.scrollToBottom"
     const val BOT_TYPING_STATUS = "bot.typing.status"
+    const val BOT_CITATION_SHEET = "bot.citation.sheet"
+    const val BOT_CITATION_OPEN_ATTACHMENT = "bot.citation.openAttachment"
+    const val BOT_COMPOSER_QUOTE = "bot.composer.quote"
+    const val BOT_COMPOSER_QUOTE_REMOVE = "bot.composer.quote.remove"
+    const val BOT_RECOVERABLE_BAR = "bot.recoverable.bar"
+    const val BOT_RECOVERABLE_RETRY = "bot.recoverable.retry"
+    const val BOT_RECOVERABLE_RECOVER = "bot.recoverable.recover"
 
     fun messageRow(messageId: String): String = "bot.message.$messageId"
+
+    /** 消息操作栏（N1）：整栏锚点 + 按动作的动态锚点（`copyMarkdown` / `quote` / `regenerate` / `more`…）。 */
+    fun messageActions(messageId: String): String = "bot.message.$messageId.actions"
+
+    fun messageAction(messageId: String, action: String): String = "bot.message.$messageId.action.$action"
+
+    /** 失败气泡动作（N5）：`retry` / `recover`。 */
+    fun messageFailedAction(messageId: String, action: String): String = "bot.message.$messageId.failed.$action"
+
+    /** 助手消息过程提示（`activityLog` / `compactionNotices` / `usage` 的一行小字）。 */
+    fun messageProcess(messageId: String): String = "bot.message.$messageId.process"
+
+    /** 引用胶囊（A5）：`[Kn]` 可点击，弹出出处详情。 */
+    fun messageCitation(messageId: String, citeNo: Int): String = "bot.message.$messageId.citation.$citeNo"
+
+    /** 工具卡取消按钮（N4，仅 Running/Paused/Preparing 显示）与 `ok=false` 就地原因。 */
+    fun messageToolCancel(messageId: String): String = "bot.message.$messageId.tool.cancel"
+
+    fun messageToolCancelReason(messageId: String): String = "bot.message.$messageId.tool.cancelReason"
 
     fun messageRatingUp(messageId: String): String = "bot.message.$messageId.rateUp"
 

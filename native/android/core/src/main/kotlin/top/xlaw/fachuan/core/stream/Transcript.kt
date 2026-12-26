@@ -285,6 +285,7 @@ object Transcript {
         val rating = validRating(row.rating) ?: validRating(metadata?.str("rating"))
         val finishReason = metadata?.str("finish_reason")?.takeIf { it.isNotEmpty() }
         val failed = role == ChatRole.Assistant && finishReason == "error"
+        val superseded = role == ChatRole.Assistant && metadata?.bool("superseded") == true
         val agentKind = if (role == ChatRole.User) null else row.agentKind?.takeIf { it.isNotEmpty() }
         val toolState = if (role == ChatRole.Tool) {
             if (metadata?.bool("is_error") == true) ToolState.Error else ToolState.Ok
@@ -300,6 +301,7 @@ object Transcript {
             createdAt = row.createdAt.takeIf { it.isNotEmpty() },
             streaming = false,
             failed = failed,
+            superseded = superseded,
             truncated = truncated,
             agentKind = agentKind,
             toolName = toolName.takeIf { it.isNotEmpty() },

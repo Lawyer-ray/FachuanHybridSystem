@@ -29,10 +29,12 @@ import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
 import top.xlaw.fachuan.core.model.RatingReceipt
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.sms.CourtSmsSubmitResponse
 
 /**
@@ -228,6 +230,19 @@ class ApiClient(
         )
     }
 
+    /**
+     * 单点取消一个运行中的工具调用（`POST /agent/sessions/{id}/tools/{tool_call_id}/cancel`）。
+     * `ok=false` 不是 HTTP 错误：这一轮没在跑/缓存不可用时如实返回一句 `reason`，由调用方就地展示。
+     */
+    fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt = authorized { token ->
+        postJson(
+            "agent/sessions/${encodeSegment(sessionId)}/tools/${encodeSegment(toolCallId)}/cancel",
+            "{}",
+            token,
+            ToolCancelReceipt.serializer(),
+        )
+    }
+
     fun replayEvents(sessionId: String, lastEventId: Long): List<AgentStreamEvent> {
         val text = authorized { token ->
             rawGet("agent/sessions/${encodeSegment(sessionId)}/events/replay?last_event_id=$lastEventId", token)
@@ -255,7 +270,7 @@ class ApiClient(
             )
         }
 
-    // ── SSE: send message ─────────────────────────────────────────────
+    // ── SSE: send message / regenerate ─────────────────────────────────
 
     /**
      * 发消息并读 SSE。401 会 refresh 后重放一次（重放前旧连接已随 `use` 关闭）；
@@ -270,11 +285,39 @@ class ApiClient(
         onCall: ((okhttp3.Call) -> Unit)? = null,
     ) {
         val body = buildMessageBody(message, agents, idempotencyKey)
+        postSse("agent/sessions/${encodeSegment(sessionId)}/messages", body, onFrame, onCall)
+    }
+
+    /**
+     * 重生成 / 续写（`POST /agent/sessions/{id}/regenerate`，SSE，与 [sendMessage] 同构）。
+     * `fromMessageId` 可以是这一轮里的任意一条（提问 / 回答 / 工具行），服务端按「同一轮」定位；
+     * 不新建会话、不落新用户消息、不自增轮次，旧回答由服务端标 `metadata.superseded`。
+     */
+    fun regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agents: List<String>? = null,
+        onFrame: (SSEFrame) -> Unit,
+        onCall: ((okhttp3.Call) -> Unit)? = null,
+    ) {
+        val lanes = agents?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val lanesJson = if (lanes.isEmpty()) {
+            ""
+        } else {
+            ",\"agents\":[" + lanes.joinToString(",") { "\"${escape(it)}\"" } + "]"
+        }
+        val body = "{\"from_message_id\":$fromMessageId,\"mode\":\"${escape(mode.wire)}\"$lanesJson}"
+        postSse("agent/sessions/${encodeSegment(sessionId)}/regenerate", body, onFrame, onCall)
+    }
+
+    /** 所有 SSE POST 的共用实现：单次 401 refresh 重放、Cloudflare 拦截、错误体截断、取消判定。 */
+    private fun postSse(path: String, body: String, onFrame: (SSEFrame) -> Unit, onCall: ((okhttp3.Call) -> Unit)?) {
         var retried = false
         while (true) {
             val token = requireToken()
             val request = Request.Builder()
-                .url("$apiBase/agent/sessions/${encodeSegment(sessionId)}/messages")
+                .url("$apiBase/$path")
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "text/event-stream")
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))

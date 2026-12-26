@@ -37,12 +37,14 @@ import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
 import top.xlaw.fachuan.core.model.QuestionSpec
 import top.xlaw.fachuan.core.model.RatingReceipt
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
+import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.net.ApiError
 import top.xlaw.fachuan.core.security.AesGcmCryptoProvider
 import top.xlaw.fachuan.core.state.InMemoryDraftStorage
@@ -109,6 +111,35 @@ private class FakeApi : SessionApi {
 
     @Volatile
     var failSend: Throwable? = null
+
+    @Volatile
+    var regenerateImpl: (
+        (
+            String,
+            Int,
+            RegenerateMode,
+            List<String>?,
+            (SSEFrame) -> Unit,
+            ((Call) -> Unit)?,
+        ) -> Unit
+    )? = null
+
+    @Volatile
+    var failRegenerate: Throwable? = null
+
+    val regenerated = CopyOnWriteArrayList<RegeneratedCall>()
+
+    @Volatile
+    var cancelToolImpl: ((String, String) -> ToolCancelReceipt)? = null
+
+    val cancelToolCalls = CopyOnWriteArrayList<Pair<String, String>>()
+
+    data class RegeneratedCall(
+        val sessionId: String,
+        val fromMessageId: Int,
+        val mode: RegenerateMode,
+        val agents: List<String>?,
+    )
 
     val sentMessages = CopyOnWriteArrayList<SentMessage>()
     val deletedSessions = CopyOnWriteArrayList<String>()
@@ -204,6 +235,26 @@ private class FakeApi : SessionApi {
         failSend?.let { throw it }
         val impl = sendImpl ?: return
         impl(sessionId, message, agents, idempotencyKey, onFrame, onCall)
+    }
+
+    override fun regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agents: List<String>?,
+        onFrame: (SSEFrame) -> Unit,
+        onCall: ((Call) -> Unit)?,
+    ) {
+        regenerated.add(RegeneratedCall(sessionId, fromMessageId, mode, agents))
+        failRegenerate?.let { throw it }
+        val impl = regenerateImpl ?: return
+        impl(sessionId, fromMessageId, mode, agents, onFrame, onCall)
+    }
+
+    override fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt {
+        cancelToolCalls.add(sessionId to toolCallId)
+        return cancelToolImpl?.invoke(sessionId, toolCallId)
+            ?: ToolCancelReceipt(ok = true, reason = "已请求取消", toolCallId = toolCallId)
     }
 }
 
@@ -1591,7 +1642,7 @@ class StateAppSessionStoreTest {
         assertEquals("第一段尾巴", assistant.content)
         assertEquals("思考", assistant.thinking)
         assertTrue("error 帧后的 done 不能确认", assistant.failed)
-        assertEquals("上游超时", store.state.value.errorMessage)
+        assertEquals("上游模型响应超时，请稍后重试", store.state.value.errorMessage)
         assertEquals(1, store.state.value.recoverableSends.size)
     }
 
@@ -1842,5 +1893,513 @@ class StateAppSessionStoreTest {
             kotlinx.coroutines.runBlocking { cache.loadSessions(LEGACY_CACHE_ACCOUNT_ID) }.map { it.sessionId },
         )
         assertTrue(dao.sessions.isNotEmpty())
+    }
+
+    // ── N1：重生成 / 续写 ───────────────────────────────────────────────
+
+    private fun seedHistory(sessionId: String, vararg rows: AgentHistoryMessage) {
+        api.history[sessionId] = rows.toList()
+    }
+
+    @Test
+    fun regenerateReplacesOldAnswerInPlaceAndPersistsSupersededOnRefresh() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 9, role = "user", content = "问题"),
+            AgentHistoryMessage(messageId = 10, role = "assistant", content = "旧答案", agentKind = "pi"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "历史加载") { store.state.value.messages.any { it.serverId == 10 } }
+        pump()
+
+        api.regenerateImpl = { sid, fromId, mode, agents, onFrame, _ ->
+            assertEquals(10, fromId)
+            assertEquals(RegenerateMode.Regenerate, mode)
+            assertEquals(listOf("pi"), agents)
+            onFrame(sseFrame(1, AgentStreamEvent(type = "meta", sessionId = sid, runId = "rg-1")))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, content = "新答案")))
+            onFrame(sseFrame(2, doneEvent(12, sessionId = sid)))
+        }
+        assertTrue(store.regenerate(10))
+        pump()
+        awaitUntil(message = "重生成完成") {
+            val s = store.state.value
+            !s.streaming && s.messages.any { it.serverId == 12 }
+        }
+        pump()
+        val state = store.state.value
+        val assistantContents = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+            .map { it.serverId to it.content }
+        assertEquals("旧答案必须被新答案替换在同一位置: $assistantContents", listOf(12 to "新答案"), assistantContents)
+        assertEquals("重生成不得产生新用户气泡", 1, state.messages.count { it.role == top.xlaw.fachuan.core.model.ChatRole.User })
+        assertTrue("重生成不占 outbox", state.recoverableSends.isEmpty())
+        assertEquals(1, api.regenerated.size)
+
+        // 刷新历史时服务端旧行已标 superseded / 仍返回旧行，也不得复活
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 9, role = "user", content = "问题"),
+            AgentHistoryMessage(messageId = 10, role = "assistant", content = "旧答案", agentKind = "pi"),
+            AgentHistoryMessage(messageId = 12, role = "assistant", content = "新答案", agentKind = "pi"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "历史刷新") { !store.state.value.loadingHistory }
+        pump()
+        val refreshed = store.state.value.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals(listOf(12 to "新答案"), refreshed.map { it.serverId to it.content })
+    }
+
+    @Test
+    fun regenerateHidesOldBubbleWhileStreamingAndRestoresOnFailure() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 9, role = "user", content = "问题"),
+            AgentHistoryMessage(messageId = 10, role = "assistant", content = "旧答案", agentKind = "pi"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil { store.state.value.messages.any { it.serverId == 10 } }
+
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.regenerateImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(1, AgentStreamEvent(type = "delta", sessionId = sid, content = "半截新答")))
+            started.countDown()
+            release.await()
+            onFrame(
+                sseFrame(
+                    2,
+                    AgentStreamEvent(type = "error", sessionId = sid, code = "output_retries_exceeded", message = "x"),
+                ),
+            )
+        }
+        assertTrue(store.regenerate(10))
+        pump()
+        awaitUntil(message = "重生成流式开始") { started.count == 0L && store.state.value.streaming }
+        // 流式中：旧回答本地被标 superseded（UI 隐藏），新占位在流
+        val mid = store.state.value.messages
+        val oldMid = mid.firstOrNull { it.serverId == 10 }
+        assertTrue("流式中旧回答必须标 superseded", oldMid?.superseded == true)
+        assertTrue(mid.any { it.streaming && it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant })
+        // 流式中再点重生成应被拒绝
+        assertFalse(store.regenerate(10))
+
+        release.countDown()
+        pump()
+        awaitUntil(message = "重生成失败结算") {
+            val s = store.state.value
+            !s.streaming && s.errorMessage?.contains("模型") == true
+        }
+        pump()
+        val after = store.state.value
+        val oldAfter = after.messages.first { it.serverId == 10 }
+        assertFalse("失败必须恢复旧回答可见", oldAfter.superseded)
+        assertEquals("旧答案", oldAfter.content)
+        assertFalse("空占位必须移除", after.messages.any { it.streaming })
+        assertTrue(
+            "失败文案必须是中文兜底: ${after.errorMessage}",
+            after.errorMessage!!.contains("模型多次尝试仍未产出有效回答"),
+        )
+        assertTrue(after.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun regenerateContinueRequiresBodyAndPersistedAnswer() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 9, role = "user", content = "问题"),
+            AgentHistoryMessage(messageId = 10, role = "assistant", content = "写到一半", agentKind = "pi"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil { store.state.value.messages.any { it.serverId == 10 } }
+        api.regenerateImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, content = "接着写")))
+            onFrame(sseFrame(2, doneEvent(13, sessionId = sid)))
+        }
+        assertTrue(store.regenerate(10, RegenerateMode.Continue))
+        pump()
+        awaitUntil { !store.state.value.streaming && store.state.value.messages.any { it.serverId == 13 } }
+        assertEquals(RegenerateMode.Continue, api.regenerated.last().mode)
+        assertEquals("接着写", store.state.value.messages.first { it.serverId == 13 }.content)
+        // 对用户提问行发 continue 必须被本地拒绝
+        assertFalse(store.regenerate(9, RegenerateMode.Continue))
+        assertTrue(store.state.value.errorMessage!!.contains("已有正文"))
+    }
+
+    @Test
+    fun regenerateRejectedWhenStreamingOrNoSessionOrUnknownMessage() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        assertFalse("列表为空时目标不存在", store.regenerate(999))
+        assertTrue(store.state.value.errorMessage!!.contains("还没落库"))
+        api.history["sA"] =
+            listOf(AgentHistoryMessage(messageId = 10, role = "assistant", content = "答", agentKind = "pi"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil { store.state.value.messages.any { it.serverId == 10 } }
+
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, content = "x")))
+            started.countDown()
+            gate.await()
+            onFrame(sseFrame(1, doneEvent(50, sessionId = sid)))
+        }
+        store.editDraft { it.copy(text = "并发问题") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil { started.count == 0L && store.state.value.streaming }
+        assertFalse("流式中不得重生成", store.regenerate(10))
+        assertTrue(store.state.value.errorMessage!!.contains("生成中"))
+        gate.countDown()
+        pump()
+        awaitUntil { !store.state.value.streaming && store.state.value.recoverableSends.isEmpty() }
+
+        // 无会话（新草稿）
+        store.newLocalDraft()
+        pump()
+        assertFalse(store.regenerate(10))
+        assertTrue(store.state.value.errorMessage!!.contains("请先选择会话"))
+    }
+
+    @Test
+    fun regeneratePropagatesUnauthorizedToLogout() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        api.history["sA"] =
+            listOf(AgentHistoryMessage(messageId = 10, role = "assistant", content = "答", agentKind = "pi"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil { store.state.value.messages.any { it.serverId == 10 } }
+        api.failRegenerate = ApiError.Unauthorized
+        assertTrue(store.regenerate(10))
+        pump()
+        awaitUntil(message = "登出") { store.state.value.loggedOutByAuth }
+        assertTrue(store.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun regenerateStoppedRestoresOldAnswerAndClearsPlaceholder() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 9, role = "user", content = "问题"),
+            AgentHistoryMessage(messageId = 10, role = "assistant", content = "旧答案", agentKind = "pi"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil { store.state.value.messages.any { it.serverId == 10 } }
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.regenerateImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, content = "新")))
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(2, doneEvent(14, sessionId = sid)))
+        }
+        api.abortImpl = { AbortReceipt(success = true, disposition = "aborted") }
+        assertTrue(store.regenerate(10))
+        pump()
+        awaitUntil { started.count == 0L && store.state.value.streaming }
+        store.stop()
+        pump()
+        awaitUntil(message = "停止结算") {
+            !store.state.value.streaming && store.state.value.messages.none { it.streaming }
+        }
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        val state = store.state.value
+        val old = state.messages.first { it.serverId == 10 }
+        assertFalse("用户停止后旧回答应保持可见（未确认替换）", old.superseded)
+        assertEquals("旧答案", old.content)
+        assertEquals("重生成不占 outbox，停止也不留 recoverable", 0, state.recoverableSends.size)
+    }
+
+    // ── N4：工具单点取消 ─────────────────────────────────────────────────
+
+    @Test
+    fun cancelToolOkMarksCardStoppedAndEmitsNotice() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    null,
+                    AgentStreamEvent(
+                        type = "tool_call",
+                        sessionId = sid,
+                        toolCallId = "call-7",
+                        name = "web_search",
+                        status = "running",
+                    ),
+                ),
+            )
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(3, doneEvent(31, sessionId = sid)))
+        }
+        api.cancelToolImpl = { sid, callId ->
+            assertEquals("sA", sid)
+            assertEquals("call-7", callId)
+            ToolCancelReceipt(ok = true, reason = "已请求取消，工具将在下一个检查点停下", toolCallId = callId)
+        }
+        assertTrue(sendText("查一下"))
+        pump()
+        awaitUntil(message = "工具开始") {
+            store.state.value.streaming &&
+                store.state.value.messages.any { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+        }
+        assertTrue(store.cancelTool("call-7"))
+        pump()
+        awaitUntil(message = "工具已停止") {
+            store.state.value.messages.firstOrNull { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+                ?.toolState == top.xlaw.fachuan.core.model.ToolState.Stopped
+        }
+        val tool = store.state.value.messages.first { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+        assertFalse(tool.streaming)
+        assertNotNull("停止时间必须补齐（耗时展示）", tool.toolEndedAt)
+        assertNull(tool.toolCancelReason)
+        assertEquals(listOf("sA" to "call-7"), api.cancelToolCalls.toList())
+        assertTrue(store.state.value.statusNotice!!.contains("已请求取消"))
+        release.countDown()
+        pump()
+        awaitUntil { !store.state.value.streaming }
+    }
+
+    @Test
+    fun cancelToolOkFalseShowsInlineReasonNotGlobalError() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    null,
+                    AgentStreamEvent(
+                        type = "tool_call",
+                        sessionId = sid,
+                        toolCallId = "call-9",
+                        name = "read_file",
+                        status = "running",
+                    ),
+                ),
+            )
+            started.countDown()
+            release.await()
+        }
+        api.cancelToolImpl = { _, callId ->
+            ToolCancelReceipt(ok = false, reason = "该会话当前没有正在运行的一轮，没有可取消的工具", toolCallId = callId)
+        }
+        assertTrue(sendText("查文件"))
+        pump()
+        awaitUntil {
+            store.state.value.streaming &&
+                store.state.value.messages.any { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+        }
+        assertTrue(store.cancelTool("call-9"))
+        pump()
+        awaitUntil { store.state.value.messages.firstOrNull { it.toolCallId == "call-9" }?.toolCancelReason != null }
+        val tool = store.state.value.messages.first { it.toolCallId == "call-9" }
+        assertTrue(tool.toolCancelReason!!.contains("没有正在运行的一轮"))
+        assertEquals("ok=false 不得弹全局错误", null, store.state.value.errorMessage)
+        assertEquals("ok=false 不得改工具卡状态", top.xlaw.fachuan.core.model.ToolState.Running, tool.toolState)
+        assertTrue(store.state.value.statusNotice!!.contains("没有正在运行的一轮"))
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun cancelToolRejectsMissingSessionAndDeduplicatesConcurrentClicks() {
+        assertNull(loginBlocking("alice"))
+        assertFalse(store.cancelTool("call-1"))
+        assertTrue(store.state.value.errorMessage!!.contains("当前没有可取消"))
+
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        api.cancelToolImpl = { _, callId ->
+            started.countDown()
+            gate.await()
+            ToolCancelReceipt(ok = true, reason = "已请求取消", toolCallId = callId)
+        }
+        assertTrue(store.cancelTool("call-x"))
+        assertFalse("同一 toolCallId 并发点击只发一次", store.cancelTool("call-x"))
+        pump()
+        awaitUntil { started.count == 0L }
+        gate.countDown()
+        Thread.sleep(30)
+        pump()
+        assertEquals(1, api.cancelToolCalls.count { it.second == "call-x" })
+        // 完成后可再次取消（非永久锁）
+        api.cancelToolImpl = { _, callId -> ToolCancelReceipt(ok = false, reason = "r", toolCallId = callId) }
+        pump()
+        assertTrue(store.cancelTool("call-x"))
+        pump()
+        awaitUntil { api.cancelToolCalls.count { it.second == "call-x" } == 2 }
+    }
+
+    @Test
+    fun cancelToolHttpErrorSurfacesReadableError() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.cancelToolImpl = { _, _ -> throw ApiError.Http(500, "boom") }
+        store.cancelTool("call-err")
+        pump()
+        awaitUntil { store.state.value.errorMessage == "请求失败（500）" }
+    }
+
+    // ── N5 / F-01：失败发送闭环与真实失败文案 ────────────────────────────
+
+    @Test
+    fun failedBubbleCarriesSnapshotIdMatchingRecoverableSend() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(sendText("断网了"))
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 && !store.state.value.streaming }
+        pump()
+        val state = store.state.value
+        val snapshot = state.recoverableSends.single()
+        val failedAssistant = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertTrue(failedAssistant.failed)
+        assertEquals(
+            "失败气泡必须携带发送快照 id，供 UI 对应 recoverableSends 显示重试/取回",
+            snapshot.id,
+            failedAssistant.sendSnapshotId,
+        )
+        val user = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.User }
+        assertEquals(snapshot.id, user.sendSnapshotId)
+    }
+
+    @Test
+    fun realBackendErrorFrameWithoutDoneNeverLeavesZombieThinkingBubble() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    null,
+                    AgentStreamEvent(
+                        type = "thinking",
+                        sessionId = sid,
+                        agent = "pi",
+                        content = "先想一下",
+                    ),
+                ),
+            )
+            onFrame(
+                sseFrame(
+                    8,
+                    AgentStreamEvent(
+                        type = "error",
+                        sessionId = sid,
+                        code = "unknown",
+                        message = "Exceeded maximum output retries (1)",
+                    ),
+                ),
+            )
+            // 没有 done（后端 OutputRetriesExceeded 的真实路径，EOF 直接结束）
+        }
+        assertTrue(sendText("长任务"))
+        pump()
+        awaitUntil(message = "失败结算") {
+            val s = store.state.value
+            !s.streaming &&
+                s.messages.any {
+                    it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.failed && !it.streaming
+                }
+        }
+        pump()
+        val state = store.state.value
+        val assistant = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertFalse("不得停在流式（「正在思考…」僵尸气泡）", assistant.streaming)
+        assertTrue(assistant.failed)
+        assertTrue("thinking 必须已结束，否则渲染「正在思考…」", assistant.thinkingDone)
+        assertFalse(
+            "不得原样透传英文 unknown / 重试原文: ${state.errorMessage}",
+            state.errorMessage!!.contains("Exceeded") || state.errorMessage!!.contains("unknown"),
+        )
+        assertTrue(state.errorMessage!!.contains("请求失败"))
+        assertEquals("失败必须留下可重试/取回的快照", 1, state.recoverableSends.size)
+    }
+
+    @Test
+    fun outputRetriesExceededStableCodeHasChineseCopyInStorePath() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    9,
+                    AgentStreamEvent(
+                        type = "error",
+                        sessionId = sid,
+                        code = "output_retries_exceeded",
+                        message = "Exceeded maximum output retries (1)",
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText("长任务"))
+        pump()
+        awaitUntil { !store.state.value.streaming && store.state.value.errorMessage != null }
+        assertEquals(
+            "模型多次尝试仍未产出有效回答，请稍后重试或换个问法",
+            store.state.value.errorMessage,
+        )
+    }
+
+    @Test
+    fun errorFrameThenDoneStillMarksFailedAndThinkingDone() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "thinking", sessionId = sid, content = "想")))
+            onFrame(
+                sseFrame(
+                    3,
+                    AgentStreamEvent(type = "error", sessionId = sid, code = "tool_error", message = "tool_error"),
+                ),
+            )
+            onFrame(sseFrame(4, doneEvent(77, sessionId = sid, reason = "error")))
+        }
+        assertTrue(sendText("工具挂了"))
+        pump()
+        awaitUntil { !store.state.value.streaming && store.state.value.messages.any { it.failed && it.serverId == 77 } }
+        pump()
+        val assistant = store.state.value.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertTrue(assistant.failed)
+        assertTrue(assistant.thinkingDone)
+        assertEquals("工具调用失败，请稍后重试", store.state.value.errorMessage)
     }
 }

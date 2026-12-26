@@ -1,5 +1,8 @@
 package top.xlaw.fachuan.ui.bot
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,11 +21,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +49,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -56,8 +63,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.xlaw.fachuan.core.model.ChatRole
+import top.xlaw.fachuan.core.model.Citation
 import top.xlaw.fachuan.core.model.CopilotMessage
+import top.xlaw.fachuan.core.model.DraftAttachment
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.state.CitationView
+import top.xlaw.fachuan.core.state.MessageActions
+import top.xlaw.fachuan.core.state.MessageProcessSummary
+import top.xlaw.fachuan.core.state.ToolTimeline
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
@@ -65,11 +79,17 @@ import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 /** 流式尾部去抖窗口：多个 delta 在窗口内合并成一次贴底滚动。 */
 internal const val CHAT_STREAM_FOLLOW_DEBOUNCE_MS: Long = 80L
 
+/** 复制成功反馈的停留时长（对齐 Apple `MessageRow` 的 1.5s）。 */
+internal const val COPY_FEEDBACK_MS: Long = 1500L
+
 /**
  * 聊天消息列（对齐 macOS `MessageRow.swift` 与现代安卓 AI 对话排版）：
  * - 用户消息：右侧克制浅冷灰圆角气泡（`userBubble`）；
  * - 助手回复：无框通栏阅读流 + 可折叠思考过程 + 引用胶囊 + 反馈赞/踩；
- * - 工具调用：低调圆角状态条（中文动作 + 参数/结果的单行可读摘要，点击展开原始结果）；
+ * - 消息操作栏（N1）：复制 Markdown/纯文本、引用到输入框、复制到新会话、重新生成、继续写；
+ * - 引用出处（A5）：`[Kn] 名称` 胶囊可点击弹出详情（名称/种类/定位/原文/关键词）；
+ * - 工具调用（N4）：低调圆角状态条（中文动作 + 参数/结果的可读摘要 + 耗时 + 运行中可取消）；
+ * - 失败闭环（N5）：失败气泡在 `recoverableSends` 可对应时给出「重试 / 取回编辑」；
  * - 顶部支持分页加载更早历史消息。
  *
  * 滚动策略（[ChatScrollFollowPolicy]）：
@@ -78,6 +98,8 @@ internal const val CHAT_STREAM_FOLLOW_DEBOUNCE_MS: Long = 80L
  *   且一律用非动画 `scrollToItem`（不再每个 delta 取消/重启 `animateScrollToItem`）；
  * - 用户上翻即解锁跟随（`collectIsDraggedAsState` + 反向滚动），离开底部时右下角浮出「回到底部」；
  * - 历史 prepend 不拽底（由 `LazyColumn` key 锚点保持阅读位置）。
+ *
+ * 新增回调全部带默认值：ShellScreen 不传也能工作（BotChatScreen 内部从 store 取能力）。
  */
 @Composable
 fun MessageList(
@@ -88,19 +110,33 @@ fun MessageList(
     loadingMoreHistory: Boolean = false,
     onLoadMoreHistory: (() -> Unit)? = null,
     onRateMessage: ((Int, String) -> Unit)? = null,
+    onRegenerate: ((Int, RegenerateMode) -> Unit)? = null,
+    onQuoteMessage: ((CopilotMessage) -> Unit)? = null,
+    onCopyToNewSession: ((CopilotMessage) -> Unit)? = null,
+    onCancelTool: ((String) -> Unit)? = null,
+    onRetryFailedSend: ((String) -> Unit)? = null,
+    onRecoverFailedSend: ((String) -> Unit)? = null,
+    recoverableSnapshotIds: Set<String> = emptySet(),
+    draftAttachments: List<DraftAttachment> = emptyList(),
+    onOpenDraftAttachment: ((DraftAttachment) -> Unit)? = null,
+    streaming: Boolean = false,
 ) {
     val policy = remember { ChatScrollFollowPolicy() }
     var followingBottom by remember { mutableStateOf(true) }
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     val scope = rememberCoroutineScope()
+    // 被重生成取代的旧回答不再展示（服务端历史已过滤；本地残留占位也不显示）。
+    val visibleMessages = remember(messages) {
+        messages.filterNot { it.role == ChatRole.Assistant && it.superseded }
+    }
     val headerOffset = if (hasMoreHistory && onLoadMoreHistory != null) 1 else 0
-    val latestMessages by rememberUpdatedState(messages)
+    val latestMessages by rememberUpdatedState(visibleMessages)
     val latestHeaderOffset by rememberUpdatedState(headerOffset)
     val latestLoadingMore by rememberUpdatedState(loadingMoreHistory)
 
     fun jumpToBottom() {
-        if (messages.isEmpty()) return
-        scope.launch { listState.scrollToItem(messages.lastIndex + headerOffset) }
+        if (visibleMessages.isEmpty()) return
+        scope.launch { listState.scrollToItem(visibleMessages.lastIndex + headerOffset) }
     }
 
     // 滚动观测：用户拖动或以反向滚动（滚轮/按键/惯性）离开底部即解锁；回到底部重新锁定
@@ -142,6 +178,9 @@ fun MessageList(
         }
     }
 
+    val lastAssistantIndex = visibleMessages.indexOfLast { it.role == ChatRole.Assistant }
+    val assistantCount = visibleMessages.count { it.role == ChatRole.Assistant }
+
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag(UiTestTags.BOT_MESSAGE_LIST),
@@ -166,19 +205,46 @@ fun MessageList(
                     }
                 }
             }
-            items(
-                items = messages,
-                key = { it.id },
-                contentType = { it.role },
-            ) { message ->
+            itemsIndexed(
+                items = visibleMessages,
+                key = { _, message -> message.id },
+                contentType = { _, message -> message.role },
+            ) { index, message ->
+                val position = when {
+                    assistantCount <= 1 -> MessageActions.Position.Only
+                    index == lastAssistantIndex -> MessageActions.Position.Last
+                    else -> MessageActions.Position.Middle
+                }
                 when (message.role) {
-                    ChatRole.User -> UserMessageRow(message)
-                    ChatRole.Assistant -> AssistantMessageRow(message, onRateMessage = onRateMessage)
-                    ChatRole.Tool -> ToolMessageRow(message)
+                    ChatRole.User -> UserMessageRow(
+                        message = message,
+                        position = position,
+                        streaming = streaming,
+                        onRegenerate = onRegenerate,
+                        onQuoteMessage = onQuoteMessage,
+                        onCopyToNewSession = onCopyToNewSession,
+                    )
+
+                    ChatRole.Assistant -> AssistantMessageRow(
+                        message = message,
+                        position = position,
+                        streaming = streaming,
+                        onRateMessage = onRateMessage,
+                        onRegenerate = onRegenerate,
+                        onQuoteMessage = onQuoteMessage,
+                        onCopyToNewSession = onCopyToNewSession,
+                        onRetryFailedSend = onRetryFailedSend,
+                        onRecoverFailedSend = onRecoverFailedSend,
+                        recoverable = message.sendSnapshotId?.let { it in recoverableSnapshotIds } == true,
+                        citationsDraftAttachments = draftAttachments,
+                        onOpenDraftAttachment = onOpenDraftAttachment,
+                    )
+
+                    ChatRole.Tool -> ToolMessageRow(message = message, onCancelTool = onCancelTool)
                 }
             }
         }
-        if (!followingBottom && messages.isNotEmpty()) {
+        if (!followingBottom && visibleMessages.isNotEmpty()) {
             FilledTonalIconButton(
                 onClick = {
                     policy.lockToBottom()
@@ -200,9 +266,168 @@ fun MessageList(
     }
 }
 
+/**
+ * 消息操作栏（N1 / A6）：底部主按钮行（复制 / 引用 / 重生成）+ 「更多」下拉菜单
+ * （复制纯文本、复制到新会话、继续写与其余动作）。可用性由 `MessageActions.items` 纯函数决定。
+ */
+@Composable
+private fun MessageActionBar(
+    message: CopilotMessage,
+    position: MessageActions.Position,
+    streaming: Boolean,
+    onRegenerate: ((Int, RegenerateMode) -> Unit)?,
+    onQuoteMessage: ((CopilotMessage) -> Unit)?,
+    onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+) {
+    val context = LocalContext.current
+    val items = remember(message, position, streaming, onRegenerate, onQuoteMessage, onCopyToNewSession) {
+        MessageActions.visibleItems(
+            message = message,
+            streaming = streaming,
+            position = position,
+            hasRegenerate = onRegenerate != null && message.serverId != null,
+            hasQuote = onQuoteMessage != null,
+            hasCopyToNewSession = onCopyToNewSession != null && message.role == ChatRole.Assistant,
+        )
+    }
+    if (items.isEmpty()) return
+    var copied by remember(message.id) { mutableStateOf(false) }
+    var menuOpen by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(COPY_FEEDBACK_MS)
+            copied = false
+        }
+    }
+
+    fun perform(item: MessageActions.Item): Boolean {
+        if (!item.isEnabled) return false
+        when (item.action) {
+            MessageActions.Action.CopyMarkdown -> {
+                copyToClipboard(context, MessageActions.copyText(message, markdown = true))
+                copied = true
+            }
+
+            MessageActions.Action.CopyPlainText -> {
+                copyToClipboard(context, MessageActions.copyText(message, markdown = false))
+                copied = true
+            }
+
+            MessageActions.Action.Quote -> onQuoteMessage?.invoke(message)
+
+            MessageActions.Action.CopyToNewSession -> onCopyToNewSession?.invoke(message)
+
+            MessageActions.Action.Regenerate -> message.serverId?.let {
+                onRegenerate?.invoke(it, RegenerateMode.Regenerate)
+            }
+
+            MessageActions.Action.Continue -> message.serverId?.let {
+                onRegenerate?.invoke(it, RegenerateMode.Continue)
+            }
+        }
+        return true
+    }
+
+    fun itemOf(action: MessageActions.Action): MessageActions.Item? = items.firstOrNull { it.action == action }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.messageActions(message.id)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        itemOf(MessageActions.Action.CopyMarkdown)?.let { item ->
+            TextButton(
+                onClick = { perform(item) },
+                enabled = item.isEnabled,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.messageAction(message.id, MessageActions.Action.CopyMarkdown.wire)),
+            ) {
+                Text(
+                    text = if (copied) "已复制" else "复制",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+        }
+        itemOf(MessageActions.Action.Quote)?.let { item ->
+            TextButton(
+                onClick = { perform(item) },
+                enabled = item.isEnabled,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.messageAction(message.id, MessageActions.Action.Quote.wire)),
+            ) {
+                Text("引用", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+        itemOf(MessageActions.Action.Regenerate)?.let { item ->
+            TextButton(
+                onClick = { perform(item) },
+                enabled = item.isEnabled,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.messageAction(message.id, MessageActions.Action.Regenerate.wire)),
+            ) {
+                Text("重生成", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+        if (items.size > 1) {
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(32.dp)
+                        .testTag(UiTestTags.messageAction(message.id, "more")),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.MoreVert,
+                        contentDescription = "更多消息操作",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    items.forEach { item ->
+                        DropdownMenuItem(
+                            text = { Text(actionMenuLabel(item)) },
+                            enabled = item.isEnabled,
+                            onClick = {
+                                menuOpen = false
+                                perform(item)
+                            },
+                            modifier = Modifier.testTag(
+                                UiTestTags.messageAction(message.id, item.action.wire),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun actionMenuLabel(item: MessageActions.Item): String =
+    if (item.isEnabled) item.action.title else "${item.action.title}（${item.reason.orEmpty()}）"
+
+private fun copyToClipboard(context: Context, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    manager.setPrimaryClip(ClipData.newPlainText("法穿", text))
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UserMessageRow(message: CopilotMessage) {
+private fun UserMessageRow(
+    message: CopilotMessage,
+    position: MessageActions.Position,
+    streaming: Boolean,
+    onRegenerate: ((Int, RegenerateMode) -> Unit)?,
+    onQuoteMessage: ((CopilotMessage) -> Unit)?,
+    onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+) {
     val semantic = LocalFachuanColors.current
     Column(
         modifier = Modifier.fillMaxWidth().testTag(UiTestTags.messageRow(message.id)),
@@ -247,14 +472,45 @@ private fun UserMessageRow(message: CopilotMessage) {
                 )
             }
         }
+        MessageActionBar(
+            message = message,
+            position = position,
+            streaming = streaming,
+            onRegenerate = onRegenerate,
+            onQuoteMessage = onQuoteMessage,
+            onCopyToNewSession = onCopyToNewSession,
+        )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AssistantMessageRow(message: CopilotMessage, onRateMessage: ((Int, String) -> Unit)?) {
+private fun AssistantMessageRow(
+    message: CopilotMessage,
+    position: MessageActions.Position,
+    streaming: Boolean,
+    onRateMessage: ((Int, String) -> Unit)?,
+    onRegenerate: ((Int, RegenerateMode) -> Unit)?,
+    onQuoteMessage: ((CopilotMessage) -> Unit)?,
+    onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+    onRetryFailedSend: ((String) -> Unit)?,
+    onRecoverFailedSend: ((String) -> Unit)?,
+    recoverable: Boolean,
+    citationsDraftAttachments: List<DraftAttachment>,
+    onOpenDraftAttachment: ((DraftAttachment) -> Unit)?,
+) {
     val semantic = LocalFachuanColors.current
     var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
+    var activeCitation by remember(message.id) { mutableStateOf<Citation?>(null) }
+
+    activeCitation?.let { citation ->
+        CitationDetailDialog(
+            citation = citation,
+            attachments = citationsDraftAttachments,
+            onOpenAttachment = onOpenDraftAttachment,
+            onDismiss = { activeCitation = null },
+        )
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(end = 8.dp).testTag(UiTestTags.messageRow(message.id)),
@@ -328,12 +584,50 @@ private fun AssistantMessageRow(message: CopilotMessage, onRateMessage: ((Int, S
             }
         }
 
+        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）
+        MessageProcessSummary.line(message)?.let { line ->
+            Text(
+                text = line,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag(UiTestTags.messageProcess(message.id)),
+            )
+        }
+
         if (message.failed) {
             Text(
                 text = "本轮未完成，请核对或重试",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
             )
+            val snapshotId = message.sendSnapshotId
+            if (snapshotId != null && recoverable) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (onRetryFailedSend != null) {
+                        TextButton(
+                            onClick = { onRetryFailedSend(snapshotId) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag(UiTestTags.messageFailedAction(message.id, "retry")),
+                        ) {
+                            Text("重试", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (onRecoverFailedSend != null) {
+                        TextButton(
+                            onClick = { onRecoverFailedSend(snapshotId) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag(UiTestTags.messageFailedAction(message.id, "recover")),
+                        ) {
+                            Text("取回编辑", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
         }
 
         if (message.citations.isNotEmpty()) {
@@ -343,12 +637,19 @@ private fun AssistantMessageRow(message: CopilotMessage, onRateMessage: ((Int, S
             ) {
                 message.citations.forEach { cite ->
                     Surface(
+                        onClick = { activeCitation = cite },
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, semantic.border),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag(UiTestTags.messageCitation(message.id, cite.citeNo))
+                            .semantics {
+                                contentDescription = "来源 ${cite.citeNo}：${cite.name}"
+                            },
                     ) {
                         Text(
-                            text = "[K${cite.citeNo}] ${cite.name}",
+                            text = CitationView.chipLabel(cite),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -359,6 +660,15 @@ private fun AssistantMessageRow(message: CopilotMessage, onRateMessage: ((Int, S
                 }
             }
         }
+
+        MessageActionBar(
+            message = message,
+            position = position,
+            streaming = streaming,
+            onRegenerate = onRegenerate,
+            onQuoteMessage = onQuoteMessage,
+            onCopyToNewSession = onCopyToNewSession,
+        )
 
         val serverId = message.serverId
         if (!message.streaming && serverId != null && onRateMessage != null) {
@@ -417,10 +727,114 @@ private fun AssistantMessageRow(message: CopilotMessage, onRateMessage: ((Int, S
     }
 }
 
+/** 引用出处详情（A5）：名称/种类/定位/原文片段/关键词；附件类可定位到本地草稿附件时给「打开附件」。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolMessageRow(message: CopilotMessage) {
+private fun CitationDetailDialog(
+    citation: Citation,
+    attachments: List<DraftAttachment>,
+    onOpenAttachment: ((DraftAttachment) -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val attachment = remember(citation, attachments) { CitationView.matchingDraftAttachment(citation, attachments) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag(UiTestTags.BOT_CITATION_SHEET),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = citation.name.ifBlank { "未命名来源" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = CitationView.kindLabel(citation.kind),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = CitationView.detailLine(citation),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                citation.refId?.takeIf { it > 0 }?.let { refId ->
+                    Text(
+                        text = "编号 #$refId",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (citation.text.isNotBlank()) {
+                    Text(
+                        text = citation.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Text(
+                        text = "原文未随本轮保存",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                val keywords = citation.keywords?.filter { it.isNotBlank() }.orEmpty()
+                if (keywords.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        keywords.forEach { keyword ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Text(
+                                    text = keyword,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (attachment != null && onOpenAttachment != null) {
+                TextButton(
+                    onClick = {
+                        onOpenAttachment(attachment)
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag(UiTestTags.BOT_CITATION_OPEN_ATTACHMENT),
+                ) {
+                    Text("打开附件")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ToolMessageRow(message: CopilotMessage, onCancelTool: ((String) -> Unit)?) {
     val semantic = LocalFachuanColors.current
     val stateLabel = toolStateLabel(message.toolState)
+    val duration = ToolTimeline.durationLabel(message.toolStartedAt, message.toolEndedAt)
     val dotColor = when (message.toolState) {
         ToolState.Ok -> semantic.statusGreen
         ToolState.Error -> semantic.statusRed
@@ -433,6 +847,8 @@ private fun ToolMessageRow(message: CopilotMessage) {
     }
     val clickable = card.hasDetail
     val toggleLabel = if (expanded) "收起原始结果" else "查看原始结果"
+    val canCancel = ToolTimeline.canCancel(message) && onCancelTool != null
+    val cancelReason = message.toolCancelReason?.takeIf { it.isNotBlank() }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -446,6 +862,7 @@ private fun ToolMessageRow(message: CopilotMessage) {
                     append(card.action)
                     if (card.summary.isNotBlank()) append("：").append(card.summary)
                     if (stateLabel.isNotEmpty()) append("（").append(stateLabel).append("）")
+                    if (duration != null) append("，").append(duration)
                 }
                 if (clickable) stateDescription = if (expanded) "已展开" else "已收起"
             }
@@ -468,6 +885,14 @@ private fun ToolMessageRow(message: CopilotMessage) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (duration != null) {
+                    Text(
+                        text = duration,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
                 if (stateLabel.isNotEmpty()) {
                     Text(
                         text = stateLabel,
@@ -479,6 +904,17 @@ private fun ToolMessageRow(message: CopilotMessage) {
                         },
                     )
                 }
+                if (canCancel) {
+                    TextButton(
+                        onClick = { message.toolCallId?.let(onCancelTool) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag(UiTestTags.messageToolCancel(message.id)),
+                    ) {
+                        Text("取消", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
             if (card.summary.isNotEmpty()) {
                 Text(
@@ -487,6 +923,14 @@ private fun ToolMessageRow(message: CopilotMessage) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = if (expanded) 4 else 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (cancelReason != null) {
+                Text(
+                    text = cancelReason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag(UiTestTags.messageToolCancelReason(message.id)),
                 )
             }
             if (expanded && card.hasDetail) {

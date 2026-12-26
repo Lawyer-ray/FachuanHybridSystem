@@ -2,6 +2,7 @@ package top.xlaw.fachuan.core.state
 
 import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.DraftKey
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.SendSnapshot
 
@@ -70,6 +71,22 @@ class SessionRun(val id: String, val agents: List<AgentSpec>, val multi: Boolean
     /** 最近一条 error 帧的可读文案（保留具体原因，finalize 时优先展示而不是通用文案）。 */
     var lastErrorText: String? = null
 
+    /**
+     * 重生成 / 续写来源（`null` = 普通发送）：来源消息的落库主键与模式。
+     * 重生成不占 outbox、不发新用户消息、不新建会话；旧回答由服务端 `metadata.superseded` 取代，
+     * 本地在确认后把新回答替换到旧气泡位置（保留原阅读锚点）。
+     */
+    var regenerateFromId: Int? = null
+    var regenerateMode: RegenerateMode? = null
+
+    /** 重生成时被本地弱化（`superseded=true`）的旧助手气泡 id（确认后从转录移除/失败恢复）。 */
+    var regenerateOldBubbleId: String? = null
+
+    /** 重生成目标没有显式 agentKind 时，服务端按会话默认后端运行，SSE 的 `agent` 不强匹配。 */
+    var acceptAnyAgentLane: Boolean = false
+
+    val isRegenerate: Boolean get() = regenerateFromId != null
+
     fun accept(event: top.xlaw.fachuan.core.model.AgentStreamEvent, cursor: Long?, replay: Boolean): Boolean {
         if (replay && !REPLAY_ACCEPTED.contains(event.type)) return false
         val incomingSession = event.sessionId
@@ -80,7 +97,9 @@ class SessionRun(val id: String, val agents: List<AgentSpec>, val multi: Boolean
             if (!MULTI_ANON_ACCEPTED.contains(event.type)) return false
         } else {
             if (bubbles[lane] == null || closed.contains(lane)) return false
-            if (!multi && agent.isNotEmpty() && agents.firstOrNull()?.kind != agent) return false
+            if (!multi && !acceptAnyAgentLane && agent.isNotEmpty() && agents.firstOrNull()?.kind != agent) {
+                return false
+            }
         }
         if (cursor != null && cursor <= lastEventId) return false
         val server = event.runId

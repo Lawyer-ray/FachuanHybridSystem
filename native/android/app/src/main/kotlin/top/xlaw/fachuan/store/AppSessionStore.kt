@@ -38,6 +38,7 @@ import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.RegisterResponse
 import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.ScopeOption
@@ -46,6 +47,7 @@ import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
+import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.model.ToolState
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
@@ -55,6 +57,7 @@ import top.xlaw.fachuan.core.state.BootstrapSelection
 import top.xlaw.fachuan.core.state.DeltaBuffer
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
+import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.PendingIndex
 import top.xlaw.fachuan.core.state.RunPhase
 import top.xlaw.fachuan.core.state.RunRegistry
@@ -131,6 +134,20 @@ internal interface SessionApi {
         onFrame: (SSEFrame) -> Unit,
         onCall: ((Call) -> Unit)? = null,
     )
+
+    /** 重生成 / 续写（SSE）；假实现可不覆写，调用方会按「不可用」暴露错误而不是崩溃。 */
+    fun regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agents: List<String>?,
+        onFrame: (SSEFrame) -> Unit,
+        onCall: ((Call) -> Unit)? = null,
+    ): Unit = throw UnsupportedOperationException("regenerate not implemented")
+
+    /** 单点取消运行中的工具调用；`ok=false` 不是错误，只是就地提示。 */
+    fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
+        ToolCancelReceipt(ok = false, reason = "当前版本不支持取消工具调用")
 }
 
 internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
@@ -196,6 +213,20 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
     ) {
         api.sendMessage(sessionId, message, agents, idempotencyKey, onFrame, onCall)
     }
+
+    override fun regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agents: List<String>?,
+        onFrame: (SSEFrame) -> Unit,
+        onCall: ((Call) -> Unit)?,
+    ) {
+        api.regenerate(sessionId, fromMessageId, mode, agents, onFrame, onCall)
+    }
+
+    override fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
+        api.cancelTool(sessionId, toolCallId)
 }
 
 /** 界面状态（单一不可变快照）。 */
@@ -258,6 +289,8 @@ private data class SessionRuntimeView(
     var offline: Boolean = false,
     var compacting: Boolean = false,
     var lastEventId: Long = 0L,
+    /** 本视图本地已知被重生成取代的服务端消息主键（历史合并双向剔除，缓存回放不复活旧回答）。 */
+    val supersededIds: MutableSet<Int> = HashSet(),
 )
 
 /**
@@ -357,6 +390,8 @@ class AppSessionStore internal constructor(
     @Volatile
     private var activeSseCall: Call? = null
     private var activeSendJob: Job? = null
+    private val cancellingToolCallIds: MutableSet<String> =
+        Collections.synchronizedSet(HashSet<String>())
     private var historyJob: Job? = null
     private val reconcileJobs = HashMap<String, Job>()
     private var cleanupJob: Job? = null
@@ -821,7 +856,8 @@ class AppSessionStore internal constructor(
                             if (epoch != accountEpoch) return@launch
                             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
                             // D-07/D-20：缓存路径同样走 Reconciler 合并（过滤 superseded、保留本地气泡）。
-                            view.messages = TranscriptReconciler.merge(view.messages, cachedRows)
+                            view.messages =
+                                TranscriptReconciler.merge(view.messages, cachedRows, superseded = view.supersededIds)
                             if (viewKey == currentViewKey) projectLocked(epoch, preserveMocks = true)
                         }
                     }
@@ -837,7 +873,7 @@ class AppSessionStore internal constructor(
                 synchronized(viewLock) {
                     if (epoch != accountEpoch) return@launch
                     val view = views.getOrPut(viewKey) { SessionRuntimeView() }
-                    view.messages = TranscriptReconciler.merge(view.messages, rows)
+                    view.messages = TranscriptReconciler.merge(view.messages, rows, superseded = view.supersededIds)
                     view.loadingHistory = false
                     view.hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE
                     // 只清与历史加载相关的离线标记，不吞掉并行操作（审批/发送）产生的错误提示。
@@ -911,7 +947,13 @@ class AppSessionStore internal constructor(
                 synchronized(viewLock) {
                     if (epoch != accountEpoch) return@launch
                     val view = views.getOrPut(viewKey) { SessionRuntimeView() }
-                    view.messages = TranscriptReconciler.merge(view.messages, olderRows, older = true)
+                    view.messages =
+                        TranscriptReconciler.merge(
+                            view.messages,
+                            olderRows,
+                            superseded = view.supersededIds,
+                            older = true,
+                        )
                     view.hasMoreHistory = olderRows.size >= HISTORY_PAGE_SIZE
                     view.loadingMoreHistory = false
                     if (viewKey == currentViewKey) projectLocked(epoch)
@@ -1144,13 +1186,17 @@ class AppSessionStore internal constructor(
         run.snapshot = snapshot
         val lane = if (run.multi) run.agents.first().kind else ""
         run.bubbles[lane] = bubbleId
-        val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(localTurn = run.id)
+        val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(
+            localTurn = run.id,
+            sendSnapshotId = snapshot.id,
+        )
         val assistantBubble = CopilotMessage(
             id = bubbleId,
             role = ChatRole.Assistant,
             streaming = true,
             agentKind = agents.firstOrNull()?.kind ?: state.selectedBackend ?: "pi",
             localTurn = run.id,
+            sendSnapshotId = snapshot.id,
         )
 
         book.stage(snapshot)
@@ -1175,6 +1221,345 @@ class AppSessionStore internal constructor(
         activeSendJob = job
         job.start()
         return true
+    }
+
+    // ── 重生成 / 续写（N1，`POST /agent/sessions/{id}/regenerate`） ─────────
+
+    /**
+     * 重生成 / 续写一条已落库的消息（N1）：
+     * - 不发新用户消息、不新建会话、不占 outbox（`DraftBook` 不参与）；
+     * - 旧助手气泡本地先标 `superseded=true` 弱化/隐藏，确认成功后从转录移除并记入
+     *   `view.supersededIds`（历史合并双向剔除，刷新不复活）；
+     * - 失败/未确认 → 恢复旧回答可见（服务端已回滚 superseded），移除空占位，错误走同一错误提示；
+     * - 流式中/其他会话运行中/目标未落库 → 明确提示并返回 false。
+     */
+    fun regenerate(fromMessageId: Int, mode: RegenerateMode = RegenerateMode.Regenerate): Boolean {
+        val book = draftBook ?: return false
+        val state = _state.value
+        val epoch = accountEpoch
+        val sessionId = state.currentSessionId ?: run {
+            setViewError(currentViewKey, epoch, "请先选择会话再重新生成")
+            return false
+        }
+        if (state.streaming || synchronized(runLock) { activeRuns.isNotEmpty() || currentRun != null }) {
+            setViewError(currentViewKey, epoch, "回答生成中，请稍后重试")
+            return false
+        }
+        if (fromMessageId <= 0) {
+            setViewError(currentViewKey, epoch, "这条消息还没落库，暂时不能重生成")
+            return false
+        }
+        val viewKey = currentViewKey
+        val target: CopilotMessage
+        val oldBubble: CopilotMessage
+        synchronized(viewLock) {
+            if (epoch != accountEpoch) return false
+            val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            val messages = view.messages
+            val index = messages.indexOfLast { it.serverId == fromMessageId }
+            if (index < 0) {
+                setViewError(viewKey, epoch, "这条消息还没落库，暂时不能重生成")
+                return false
+            }
+            target = messages[index]
+            if (target.role != ChatRole.Assistant && target.role != ChatRole.User) {
+                setViewError(viewKey, epoch, "只能对提问或回答重新生成")
+                return false
+            }
+            if (target.streaming) {
+                setViewError(viewKey, epoch, "回答生成中，请稍后重试")
+                return false
+            }
+            if (target.role == ChatRole.Assistant && target.superseded) {
+                setViewError(viewKey, epoch, "这条回答已被重新生成取代")
+                return false
+            }
+            if (mode == RegenerateMode.Continue) {
+                if (target.role != ChatRole.Assistant || target.content.isBlank()) {
+                    setViewError(viewKey, epoch, "续写需要一条已有正文的回答")
+                    return false
+                }
+                if (target.serverId == null) {
+                    setViewError(viewKey, epoch, "这条回答还没落库，暂时不能继续写")
+                    return false
+                }
+            }
+            val old = if (target.role == ChatRole.Assistant) {
+                target
+            } else {
+                // 提问行：同一轮的助手回答 = 紧随其后的第一条已落库助手气泡
+                messages.drop(index + 1).firstOrNull { it.role == ChatRole.Assistant && it.serverId != null }
+                    ?: run {
+                        setViewError(viewKey, epoch, "找不到这条提问对应的回答，无法重新生成")
+                        return false
+                    }
+            }
+            oldBubble = old
+        }
+        val lane = oldBubble.agentKind?.takeIf { it.isNotEmpty() }
+            ?: target.agentKind?.takeIf { it.isNotEmpty() }
+        val runAgentKind = lane ?: state.selectedBackend?.takeIf { it.isNotEmpty() } ?: "pi"
+        val agents = listOf(AgentSpec(kind = runAgentKind))
+        val bubbleId = UUID.randomUUID().toString()
+        val run = SessionRun(
+            id = UUID.randomUUID().toString(),
+            agents = agents,
+            multi = false,
+        ).apply {
+            phase = RunPhase.Submitting
+            this.sessionId = sessionId
+            submitted = true
+            regenerateFromId = fromMessageId
+            regenerateMode = mode
+            regenerateOldBubbleId = oldBubble.id
+            acceptAnyAgentLane = lane == null
+            bubbles[""] = bubbleId
+        }
+        synchronized(runLock) {
+            registerRunLocked(run, viewKey, book, epoch)
+            activeRuns.add(run)
+            currentRun = run
+        }
+        synchronized(viewLock) {
+            if (epoch != accountEpoch) return false
+            val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            val oldId = oldBubble.id
+            view.messages = view.messages.map { msg ->
+                if (msg.id == oldId) msg.copy(superseded = true) else msg
+            } + CopilotMessage(
+                id = bubbleId,
+                role = ChatRole.Assistant,
+                streaming = true,
+                agentKind = runAgentKind,
+                localTurn = run.id,
+                superseded = false,
+            )
+            view.errorMessage = null
+            projectLocked(epoch)
+        }
+        val job = storeScope.launch(start = CoroutineStart.LAZY) {
+            launchRegenerate(run, bubbleId, sessionId, viewKey, epoch, fromMessageId, mode, lane)
+        }
+        activeSendJob = job
+        job.start()
+        return true
+    }
+
+    private suspend fun launchRegenerate(
+        run: SessionRun,
+        bubbleId: String,
+        sessionId: String,
+        viewKey: String,
+        epoch: Long,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        lane: String?,
+    ) {
+        if (epoch != accountEpoch) return
+        val selfJob = currentCoroutineContext()[Job]
+        var myCall: Call? = null
+        try {
+            synchronized(runLock) {
+                if (epoch != accountEpoch) return
+                run.phase = RunPhase.Streaming
+                runRegistry.begin(sessionId, run)
+            }
+            appDebugBridge.onSseStart(runId = bubbleId, sessionId = sessionId)
+            var sseStatus = "eof"
+            try {
+                withContext(ioDispatcher) {
+                    api.regenerate(
+                        sessionId = sessionId,
+                        fromMessageId = fromMessageId,
+                        mode = mode,
+                        agents = lane?.let { listOf(it) },
+                        onFrame = { frame ->
+                            if (runStopped(run)) return@regenerate
+                            if (!frame.event.sessionId.isNullOrEmpty() && frame.event.sessionId != sessionId) {
+                                return@regenerate
+                            }
+                            onSseFrame(sessionId, run, bubbleId, frame)
+                        },
+                        onCall = { call ->
+                            myCall = call
+                            if (epoch == accountEpoch) {
+                                activeSseCall = call
+                            } else {
+                                call.cancel()
+                            }
+                        },
+                    )
+                }
+                sseStatus = synchronized(runLock) { run.phase.name.lowercase() }
+            } catch (e: ApiError.Cancelled) {
+                sseStatus = "cancelled"
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                sseStatus = "unauthorized"
+                throw e
+            } catch (e: ApiError) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "api_error"
+                throw e
+            } catch (e: CancellationException) {
+                sseStatus = "cancelled"
+                throw e
+            } catch (e: Exception) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "error"
+                throw e
+            } finally {
+                appDebugBridge.onSseEnd(runId = bubbleId, status = sseStatus)
+            }
+            if (runStopped(run)) return
+            finalizeRegenerate(run, sessionId, viewKey, epoch)
+        } catch (e: ApiError.Cancelled) {
+            if (epoch != accountEpoch) return
+            if (!run.stopRequested) {
+                handleRegenerateFailure(run, sessionId, viewKey, epoch, friendlyError(e))
+            }
+        } catch (e: CancellationException) {
+            if (epoch != accountEpoch) return
+            if (!run.stopRequested) throw e
+        } catch (e: ApiError.Unauthorized) {
+            if (epoch != accountEpoch) return
+            handleAuthExpired(epoch, selfJob)
+        } catch (e: ApiError.AccessVerificationRequired) {
+            if (epoch != accountEpoch) return
+            _state.update { it.copy(needsAccessVerification = true) }
+            handleRegenerateFailure(run, sessionId, viewKey, epoch, ErrorCopy.ACCESS_VERIFICATION_REQUIRED)
+        } catch (e: ApiError) {
+            if (epoch != accountEpoch) return
+            handleRegenerateFailure(run, sessionId, viewKey, epoch, friendlyError(e))
+        } catch (e: Exception) {
+            if (epoch != accountEpoch) return
+            handleRegenerateFailure(run, sessionId, viewKey, epoch, e.message ?: "重新生成失败")
+        } finally {
+            if (myCall != null && activeSseCall === myCall) activeSseCall = null
+            if (activeSendJob === selfJob) activeSendJob = null
+        }
+    }
+
+    /** 重生成失败/未确认：恢复旧回答、移除空占位、落错误文案并只读对账。 */
+    private fun handleRegenerateFailure(
+        run: SessionRun,
+        sessionId: String,
+        viewKey: String,
+        epoch: Long,
+        message: String,
+    ) {
+        if (epoch != accountEpoch) return
+        val failed = synchronized(runLock) {
+            if (run.phase != RunPhase.Failed) run.phase = RunPhase.Failed
+            activeRuns.remove(run)
+            if (currentRun === run) currentRun = null
+            runRegistry.release(sessionId, run)
+            run.failed.isNotEmpty()
+        }
+        val shown = message.ifBlank { "新回答未确认，已保留原答" }
+        synchronized(viewLock) {
+            if (epoch != accountEpoch) return
+            val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            settleRegenerateLocked(view, run, RegenerateOutcome.Restored)
+            settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
+            view.errorMessage = shown
+            if (viewKey == currentViewKey) projectLocked(epoch)
+        }
+        reconcile(sessionId, run.lastEventId, run)
+    }
+
+    private fun finalizeRegenerate(run: SessionRun, sessionId: String, viewKey: String, epoch: Long) {
+        if (epoch != accountEpoch) {
+            unregisterRun(run, epoch)
+            return
+        }
+        val confirmed: Boolean
+        val failed: Boolean
+        synchronized(runLock) {
+            confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
+            failed = run.failed.isNotEmpty()
+            if (confirmed) {
+                run.phase = if (run.degraded) RunPhase.Degraded else RunPhase.Completed
+            } else {
+                if (run.phase != RunPhase.Failed) run.phase = RunPhase.Failed
+            }
+        }
+        if (confirmed) {
+            synchronized(viewLock) {
+                if (epoch != accountEpoch) return
+                val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                settleRegenerateLocked(view, run, RegenerateOutcome.Replaced)
+                settleRunBubblesLocked(view, run, streaming = false)
+                view.errorMessage = null
+                if (viewKey == currentViewKey) projectLocked(epoch)
+            }
+            unregisterRun(run, epoch)
+            refreshSessions()
+            return
+        }
+        val message = if (failed) {
+            run.lastErrorText?.takeIf { it.isNotBlank() } ?: "新回答未确认，已保留原答"
+        } else {
+            "新回答未确认，已保留原答"
+        }
+        synchronized(viewLock) {
+            if (epoch != accountEpoch) return
+            val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            settleRegenerateLocked(view, run, RegenerateOutcome.Restored)
+            settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
+            view.errorMessage = message
+            if (viewKey == currentViewKey) projectLocked(epoch)
+        }
+        synchronized(runLock) { activeRuns.remove(run) }
+        reconcile(sessionId, run.lastEventId, run)
+        refreshSessions()
+    }
+
+    private enum class RegenerateOutcome { Replaced, Restored, Stopped }
+
+    /**
+     * 重生成结束后的转录结算（幂等）：
+     * - [RegenerateOutcome.Replaced]（已确认）：旧回答从转录移除并记入 `supersededIds`，新回答留在原处；
+     * - [RegenerateOutcome.Restored]（失败/未确认）：恢复旧回答可见，移除本轮空占位；
+     * - [RegenerateOutcome.Stopped]（用户停止）：旧回答保持隐藏（服务端已标 superseded），清空占位。
+     */
+    private fun settleRegenerateLocked(view: SessionRuntimeView, run: SessionRun, outcome: RegenerateOutcome) {
+        val fromId = run.regenerateFromId ?: return
+        val oldBubbleId = run.regenerateOldBubbleId
+        val bubbleIds = synchronized(runLock) { runBubbleIdsLocked(run) }
+        when (outcome) {
+            RegenerateOutcome.Replaced -> {
+                view.supersededIds.add(fromId)
+                view.messages = view.messages.filterNot { msg ->
+                    msg.role == ChatRole.Assistant &&
+                        (msg.id == oldBubbleId || msg.serverId == fromId)
+                }
+            }
+
+            RegenerateOutcome.Restored -> {
+                view.supersededIds.remove(fromId)
+                view.messages = view.messages
+                    .map { msg ->
+                        if (msg.role == ChatRole.Assistant && (msg.id == oldBubbleId || msg.serverId == fromId) &&
+                            msg.superseded
+                        ) {
+                            msg.copy(superseded = false)
+                        } else {
+                            msg
+                        }
+                    }
+                    .filterNot { msg ->
+                        msg.role == ChatRole.Assistant && msg.id in bubbleIds && msg.serverId == null &&
+                            msg.content.isEmpty() && msg.thinking.isEmpty()
+                    }
+            }
+
+            RegenerateOutcome.Stopped -> {
+                view.supersededIds.add(fromId)
+                view.messages = view.messages.filterNot { msg ->
+                    msg.role == ChatRole.Assistant && msg.id in bubbleIds && msg.serverId == null &&
+                        msg.content.isEmpty() && msg.thinking.isEmpty()
+                }
+            }
+        }
     }
 
     private suspend fun executeSend(
@@ -1843,6 +2228,10 @@ class AppSessionStore internal constructor(
                 if (finishReason != null && msg.role == ChatRole.Assistant) {
                     next = next.copy(finishReason = msg.finishReason ?: finishReason)
                 }
+                // 真机 F-01：流结束（失败/停止/完成）后思考块不得停在「正在思考…」。
+                if (!streaming && msg.role == ChatRole.Assistant) {
+                    next = next.copy(thinkingDone = true)
+                }
                 next
             }
         }
@@ -1951,6 +2340,8 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch != accountEpoch) return
             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            // 重生成被用户停止：立即恢复旧回答可见并清掉空占位（用户没确认替换，不藏原答）。
+            if (run.isRegenerate) settleRegenerateLocked(view, run, RegenerateOutcome.Restored)
             settleRunBubblesLocked(view, run, streaming = false)
             if (book != null && draftBook === book) syncDraftStateLocked(epoch, book)
             if (viewKey == currentViewKey) projectLocked(epoch)
@@ -2183,6 +2574,9 @@ class AppSessionStore internal constructor(
             synchronized(viewLock) {
                 if (epoch == accountEpoch) {
                     val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                    if (run.isRegenerate) {
+                        settleRegenerateLocked(view, run, RegenerateOutcome.Replaced)
+                    }
                     settleRunBubblesLocked(view, run, streaming = false)
                     view.errorMessage = null
                     if (book != null && draftBook === book) syncDraftStateLocked(epoch, book)
@@ -2209,10 +2603,13 @@ class AppSessionStore internal constructor(
 
             RunPhase.Cancelled -> null
 
-            RunPhase.Failed -> run.lastErrorText?.takeIf { it.isNotBlank() } ?: "本轮未完成，请重试或核对结果"
+            RunPhase.Failed -> run.lastErrorText?.takeIf { it.isNotBlank() }
+                ?: if (run.isRegenerate) "新回答未确认，已保留原答" else "本轮未完成，请重试或核对结果"
 
             RunPhase.NeedsSync -> if (duplicate) {
                 "该提问已提交。请核对已有结果，不要重复发送。"
+            } else if (run.isRegenerate) {
+                "新回答未确认，已保留原答"
             } else {
                 "本轮未确认完成，已核对历史，原稿已保留"
             }
@@ -2224,6 +2621,11 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch == accountEpoch) {
                 val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                if (run.isRegenerate) {
+                    // 用户停止/未确认都恢复旧回答可见（「新回答未确认，已保留原答」），
+                    // 免得一次误点把原回答永久藏掉。
+                    settleRegenerateLocked(view, run, RegenerateOutcome.Restored)
+                }
                 settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
                 if (nextPhase == RunPhase.Cancelled) {
                     view.errorMessage = null
@@ -2381,6 +2783,71 @@ class AppSessionStore internal constructor(
             } catch (_: Exception) {
             }
         }
+    }
+
+    /**
+     * 单点取消一个运行中的工具调用（N4，`POST /agent/sessions/{id}/tools/{tool_call_id}/cancel`）：
+     * - `ok=true` → 对应工具卡就地置 `Stopped`（`toolEndedAt` 补齐），`reason` 进一次性提示；
+     * - `ok=false` → 不弹全局错误，只在该工具卡写 `toolCancelReason` 并把 `reason` 进一次性提示；
+     * - 同一 toolCallId 并发点击只发一次请求；其它异常走常规错误文案。
+     */
+    fun cancelTool(toolCallId: String): Boolean {
+        val current = _state.value
+        val sessionId = current.currentSessionId
+        val epoch = accountEpoch
+        val viewKey = currentViewKey
+        if (sessionId == null) {
+            setViewError(viewKey, epoch, "当前没有可取消的工具调用")
+            return false
+        }
+        val trimmed = toolCallId.trim()
+        if (trimmed.isEmpty()) return false
+        if (!cancellingToolCallIds.add(trimmed)) return false
+        storeScope.launch {
+            try {
+                val receipt = withContext(ioDispatcher) { api.cancelTool(sessionId, trimmed) }
+                if (epoch != accountEpoch) return@launch
+                val notice = receipt.reason.trim().ifBlank {
+                    if (receipt.ok) "已请求取消该工具调用" else "该工具调用当前无法取消"
+                }
+                synchronized(viewLock) {
+                    if (epoch != accountEpoch) return@launch
+                    val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                    val now = System.currentTimeMillis()
+                    view.messages = view.messages.map { msg ->
+                        if (msg.role == ChatRole.Tool && msg.toolCallId == trimmed) {
+                            if (receipt.ok) {
+                                val settled = msg.toolState == ToolState.Ok || msg.toolState == ToolState.Error
+                                msg.copy(
+                                    streaming = false,
+                                    toolState = if (settled) msg.toolState else ToolState.Stopped,
+                                    toolEndedAt = msg.toolEndedAt ?: now,
+                                    toolCancelReason = null,
+                                )
+                            } else {
+                                msg.copy(toolCancelReason = notice)
+                            }
+                        } else {
+                            msg
+                        }
+                    }
+                    if (viewKey == currentViewKey) projectLocked(epoch)
+                }
+                if (epoch == accountEpoch) {
+                    _notices.tryEmit(notice)
+                    _state.update { it.copy(statusNotice = notice) }
+                }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == accountEpoch) setViewError(viewKey, epoch, friendlyError(e))
+            } finally {
+                cancellingToolCallIds.remove(trimmed)
+            }
+        }
+        return true
     }
 
     fun refreshPending() {
@@ -2642,13 +3109,17 @@ class AppSessionStore internal constructor(
         val userBubbleId = UUID.randomUUID().toString()
         val lane = if (run.multi) run.agents.first().kind else ""
         run.bubbles[lane] = bubbleId
-        val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(localTurn = run.id)
+        val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(
+            localTurn = run.id,
+            sendSnapshotId = snapshot.id,
+        )
         val assistantBubble = CopilotMessage(
             id = bubbleId,
             role = ChatRole.Assistant,
             streaming = true,
             agentKind = snapshot.agents.firstOrNull()?.kind,
             localTurn = run.id,
+            sendSnapshotId = snapshot.id,
         )
         synchronized(runLock) {
             registerRunLocked(run, viewKey, book, epoch)
@@ -2905,16 +3376,8 @@ class AppSessionStore internal constructor(
      * 回传时给固定中文兜底，避免气泡停「正在思考…」且无任何提示（真机 F-01）。
      */
     private fun errorText(event: AgentStreamEvent): String? {
-        val raw = runCatching { ErrorCopy.streamErrorText(event) }.getOrNull()?.trim().orEmpty()
-        val code = event.code?.trim()?.lowercase().orEmpty()
-        val message = event.message?.trim().orEmpty()
-        if (raw.isEmpty() || raw.lowercase() == "unknown" ||
-            (code.isNotEmpty() && raw == message && code == raw.lowercase())
-        ) {
-            return "请求失败，请稍后重试（${code.ifEmpty { "unknown" }}）"
-        }
-        if (code == "unknown" && raw == message) return "请求失败，请稍后重试"
-        return raw
+        val text = runCatching { ErrorCopy.streamErrorText(event) }.getOrNull()?.trim().orEmpty()
+        return text.ifEmpty { ErrorCopy.STREAM_FAILED }
     }
 
     private fun friendlyError(e: Throwable): String = ErrorCopy.forSession(e)

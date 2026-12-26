@@ -333,6 +333,8 @@ object TranscriptReconciler {
             metaSessionId = old.metaSessionId ?: fresh.metaSessionId,
             metaAgents = if (old.metaAgents.isNotEmpty()) old.metaAgents else fresh.metaAgents,
             uiActionLog = if (old.uiActionLog.isNotEmpty()) old.uiActionLog else fresh.uiActionLog,
+            superseded = old.superseded || fresh.superseded,
+            sendSnapshotId = old.sendSnapshotId ?: fresh.sendSnapshotId,
         )
     }
 }
