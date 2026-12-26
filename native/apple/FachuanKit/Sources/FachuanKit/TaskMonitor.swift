@@ -121,10 +121,14 @@ public final class TaskMonitor {
     }
 
     public func registerSessionIDs(_ ids: [String]) {
+        var newlyVerified = Set<String>()
         for id in ids {
             let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { verifiedSessions.insert(trimmed) }
+            if !trimmed.isEmpty, verifiedSessions.insert(trimmed).inserted { newlyVerified.insert(trimmed) }
         }
+        // 归属确认后，此前已按 SSE 到达但标为 .unverifiedSession 的同会话待办应立即转为
+        // 可行动，而不是等下一轮待办快照重新 upsert ownership（首轮新建会话的审批/提问就靠这条兜底）。
+        pending.claimVerifiedSessions(newlyVerified)
     }
 
     public func clearActionMessage() {
@@ -147,17 +151,27 @@ public final class TaskMonitor {
         }
     }
 
-    public func observePending(approvals: [PendingApproval], questions: [PendingQuestion]) {
-        let started = pending.beginSnapshot()
-        if !approvals.isEmpty {
-            pending.mergeApprovalsSnapshot(approvals, verifiedSessionIDs: verifiedSessions,
-                                           startedAt: started, complete: false, now: clock.now())
-        }
-        if !questions.isEmpty {
-            pending.mergeQuestionsSnapshot(questions, verifiedSessionIDs: verifiedSessions,
-                                           startedAt: started, complete: false)
+    /// 应用级待办观察快照：`CopilotStore+Recovery.refreshPending` 只在 `/approvals/pending`
+    /// 与 `/questions/pending` 都成功拉到时才调用（失败路径不调用，避免把失败当空结果误删）。
+    /// `complete: true`（默认）按完整快照移除本次缺席、且此前已被服务端快照确认过的条目；
+    /// 返回满额（审批 100 / 提问 20）视为可能被截断，不做缺席删除。
+    /// 这里的删除不计入 `peerHandledNoticeCount`（恢复观察可能只是过期/超时，不能断言是“其他端已处理”）。
+    public func observePending(approvals: [PendingApproval], questions: [PendingQuestion], complete: Bool = true) {
+        let now = clock.now()
+        if complete {
+            pending.mergeObservedApprovalsSnapshot(approvals, verifiedSessionIDs: verifiedSessions,
+                                                   complete: approvals.count < Self.approvalSnapshotLimit, now: now)
+            pending.mergeObservedQuestionsSnapshot(questions, verifiedSessionIDs: verifiedSessions,
+                                                   complete: questions.count < Self.questionSnapshotLimit)
+        } else {
+            pending.observeApprovals(approvals, verifiedSessionIDs: verifiedSessions, now: now)
+            pending.observeQuestions(questions, verifiedSessionIDs: verifiedSessions)
         }
     }
+
+    /// 后端 `/approvals/pending`（`list_pending_for_user` `[:100]`）与 `/questions/pending`（`[:20]`）的返回上限。
+    static let approvalSnapshotLimit = 100
+    static let questionSnapshotLimit = 20
 
     public func markHandled(kind: PendingKind, itemID: String, sessionID: String?) {
         let key = PendingKey(accountID: accountID, sessionID: sessionID, kind: kind, itemID: itemID)
@@ -175,7 +189,9 @@ public final class TaskMonitor {
             scope: verifiedScope(for: receipt.sessionId),
             verification: .verifiedTask
         )
-        verifiedSessions.insert(receipt.sessionId)
+        if verifiedSessions.insert(receipt.sessionId).inserted {
+            pending.claimVerifiedSessions([receipt.sessionId])
+        }
         if !receipt.taskId.isEmpty { knownTaskIDs[receipt.sessionId] = receipt.taskId }
         upsertTask(item)
         handleTransition(for: item)

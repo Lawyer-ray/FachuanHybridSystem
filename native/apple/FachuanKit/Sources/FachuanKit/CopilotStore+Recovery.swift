@@ -211,7 +211,11 @@ extension CopilotStore {
         for item in questions ?? [] where item.sessionId == id && !session.answered.contains(item.questionId) {
             if !session.questions.contains(where: { $0.questionId == item.questionId }) { session.questions.append(item) }
         }
-        // 恢复/检查状态时顺带拉到的待办同步进全局索引（只合并不做缺席删除）。
-        onPendingSnapshot?(approvals ?? [], questions ?? [])
+        // 这两个端点是当前用户的全量待办（审批 [:100]、提问 [:20]）：只有两次拉取都成功才交给
+        // 全局索引 `observePending` 按完整快照收敛（移除已处理/过期的缺席条目）；任一失败就跳过，
+        // 避免把失败当空结果误删（留待下一轮 TaskMonitor 轮询纠正）。
+        if let approvals, let questions {
+            onPendingSnapshot?(approvals, questions)
+        }
     }
 }
