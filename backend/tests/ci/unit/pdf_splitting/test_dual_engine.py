@@ -487,3 +487,32 @@ class TestPresentationOnlyDiffIsLow:
         assert result[0].kind == KIND_CHAR
         assert result[0].severity == SEVERITY_HIGH
         assert result[0].anchor_hit is True
+
+
+class TestShortCircuitEquivalence:
+    def test_whole_block_with_low_line_ratio_still_classifies_real_vs_presentation(self) -> None:
+        """1 行 vs 多行（line_ratio < 0.5）跳过 whole_similarity 后，实质差异仍 high、纯切行仍 low。"""
+        lines = ["第一条借款人按期还本", "第二条保证人承担连带责任", "第三条争议由法院管辖", "第四条合同自签字生效"]
+        mineru_one_line = " ".join(lines)
+        vl_same = _render(lines)
+        vl_changed = _render([lines[0].replace("还本", "还息"), *lines[1:]])
+
+        same_res = compare_pages({ENGINE_MINERU: {1: mineru_one_line}, ENGINE_PADDLEOCR_VL: {1: vl_same}})
+        assert len(same_res) == 1
+        assert same_res[0].kind == KIND_LINE
+        assert same_res[0].severity == SEVERITY_LOW
+        assert same_res[0].similarity == 0.0
+
+        changed_res = compare_pages({ENGINE_MINERU: {1: mineru_one_line}, ENGINE_PADDLEOCR_VL: {1: vl_changed}})
+        assert len(changed_res) == 1
+        assert changed_res[0].kind == KIND_LINE
+        assert changed_res[0].severity == SEVERITY_HIGH
+        assert changed_res[0].similarity == 0.0
+
+    def test_one_char_diff_preserves_difflib_semantics_on_repeated_chars(self) -> None:
+        """快拒不得改变重复字符短串上 `difflib` 原有判定（防退化为简单逐位比较）。"""
+        from apps.pdf_splitting.services.split.dual_engine import _one_char_diff
+
+        assert _one_char_diff("张三丰", "张三半") is True
+        assert _one_char_diff("cc", "ac") is False
+        assert _one_char_diff("aab", "abb") is False
