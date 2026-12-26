@@ -10,9 +10,9 @@ class BootstrapSelectionTest {
     private val chatLocal = DraftKey.local(account, SessionScope.chat, "l1")
 
     @Test
-    fun withoutLastKeyPicksFirstSession() {
+    fun withoutLastKeyStaysOnInitialPage() {
         val choice = BootstrapSelection.choose(null, emptySet(), listOf("s-1", "s-2"))
-        assertEquals(BootstrapSelection.Choice.Session("s-1"), choice)
+        assertEquals(BootstrapSelection.Choice.None, choice)
     }
 
     @Test
@@ -27,24 +27,24 @@ class BootstrapSelectionTest {
     }
 
     @Test
-    fun lastLocalDraftThatIsGoneFallsBackToFirstSession() {
+    fun lastLocalDraftThatIsGoneStaysOnInitialPage() {
         val gone = DraftKey.local(account, SessionScope.chat, "stale")
         val choice = BootstrapSelection.choose(gone, setOf(chatLocal), listOf("s-1"))
-        assertEquals(BootstrapSelection.Choice.Session("s-1"), choice)
+        assertEquals(BootstrapSelection.Choice.None, choice)
     }
 
     @Test
-    fun lastSessionThatStillExistsIsRestored() {
+    fun lastSessionDoesNotAutoJumpAwayFromInitialPage() {
         val key = DraftKey.session(account, "s-2", SessionScope.chat)
         val choice = BootstrapSelection.choose(key, emptySet(), listOf("s-1", "s-2"))
-        assertEquals(BootstrapSelection.Choice.Session("s-2"), choice)
+        assertEquals(BootstrapSelection.Choice.None, choice)
     }
 
     @Test
-    fun lastSessionThatIsGoneFallsBackToFirstSession() {
+    fun staleLastSessionStaysOnInitialPage() {
         val key = DraftKey.session(account, "gone", SessionScope.chat)
         val choice = BootstrapSelection.choose(key, emptySet(), listOf("s-1"))
-        assertEquals(BootstrapSelection.Choice.Session("s-1"), choice)
+        assertEquals(BootstrapSelection.Choice.None, choice)
     }
 
     @Test
