@@ -72,14 +72,14 @@ export function TermBar({
   const totalItems = t.ticks.reduce((sum, x) => sum + x.count, 0)
 
   return (
-    <div className="rounded-panel border border-border bg-card px-5 pb-4 pt-3.5 shadow-sm">
-      <div className="mb-2.5 flex items-baseline gap-2.5">
+    <div className="rounded-panel border border-border bg-card px-5 pb-4 pt-3.5 shadow-sm max-[680px]:px-3.5">
+      <div className="mb-2.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <b className="text-body font-[680] min-[1900px]:text-lead">{title}</b>
-        <span className="text-small tabular-nums text-muted-foreground">
+        <span className="text-small whitespace-nowrap tabular-nums text-muted-foreground">
           {t.start} → {t.end}
         </span>
-        <span className="text-meta text-muted-foreground/70">共 {t.totalDays} 天</span>
-        <span className={'ml-auto text-small font-[650] tabular-nums ' + headCls}>
+        <span className="text-meta whitespace-nowrap text-muted-foreground/70">共 {t.totalDays} 天</span>
+        <span className={'ml-auto text-small font-[650] whitespace-nowrap tabular-nums ' + headCls}>
           {termHeadline(t.daysLeft)}
         </span>
       </div>
@@ -146,7 +146,7 @@ export function TermBar({
         )}
       </div>
 
-      <div className="relative mt-1.5 flex justify-between text-meta tabular-nums text-muted-foreground/70 min-[1900px]:text-meta">
+      <div className="relative mt-1.5 flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-meta tabular-nums text-muted-foreground/70 min-[1900px]:text-meta">
         <span>{t.start}</span>
         {legend ? (
           <span className="text-muted-foreground">{legend}</span>

@@ -189,7 +189,7 @@ export function RailFees({
       onDragLeave={() => setDragDepth((d) => Math.max(0, d - 1))}
       onDrop={onDrop}
       className={
-        'relative border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px] transition-colors ' +
+        'relative border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px] transition-colors max-[680px]:px-3.5 ' +
         (dragging ? 'rounded-card border border-dashed border-foreground/60 bg-secondary/70' : '')
       }
     >
@@ -245,7 +245,7 @@ export function RailFees({
         <>
           {deal.payments.map((p) => (
             <div key={'pay' + p.id} className="border-b border-border-light py-[6px] last:border-b-0">
-              <div className="flex items-baseline gap-2 text-body">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-body">
                 <b className="font-[680] tabular-nums">{fmtMoney(p.amount) ?? '¥0'}</b>
                 <InvoiceStatusBadge status={p.invoice_status} label={p.invoice_status_label} />
                 <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground tabular-nums">
@@ -257,7 +257,7 @@ export function RailFees({
           ))}
           {deal.payRecords.map((p, i) => (
             <div key={'rec' + (p.id ?? i)} className="border-b border-border-light py-[6px] last:border-b-0">
-              <div className="flex items-baseline gap-2 text-body">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-body">
                 <b className="font-[680] tabular-nums">{fmtMoney(p.amount) ?? '¥0'}</b>
                 <span className="rounded-tag bg-secondary px-1.5 py-px text-micro font-[620] text-muted-foreground">客户付款记录</span>
                 <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground tabular-nums">

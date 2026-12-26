@@ -136,7 +136,7 @@ export function CaseDetailRail({
         <RailSection title="法院联系人">
           {contactRows.map((r) => (
             <div key={(r.id ?? 0) + r.name} className="py-1">
-              <div className="flex items-baseline gap-2 text-small">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-small">
                 <span className="font-semibold">{r.name}</span>
                 {r.role_display && <span className="text-meta text-muted-foreground">{r.role_display}</span>}
                 {r.phone && (
@@ -160,10 +160,10 @@ export function CaseDetailRail({
       {lawyers.length > 0 && (
         <RailSection title="办案律师">
           {lawyers.map((l) => (
-            <div key={l.id} className="flex items-baseline gap-2 py-1 text-body">
+            <div key={l.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1 text-body">
               <b className="font-[640]">{l.name}</b>
               {l.phone && (
-                <span className="ml-auto flex items-baseline gap-1 text-meta text-muted-foreground tabular-nums">
+                <span className="ml-auto flex items-baseline gap-1 whitespace-nowrap text-meta text-muted-foreground tabular-nums">
                   {l.phone}
                   <CopyText text={l.phone} onCopy={copy} />
                 </span>

@@ -26,7 +26,7 @@ export function MoneySection({ deal }: { deal: WorkbenchDeal }) {
   const hasMoney = deal.amount || deal.totalReceived || deal.totalInvoiced || deal.unpaid
   if (!hasMoney) return null
   return (
-    <div className="grid grid-cols-4 gap-1.5 px-6 pt-4">
+    <div className="grid grid-cols-4 gap-1.5 px-6 pt-4 max-[640px]:px-4 max-[520px]:grid-cols-2">
       <MoneyCell label="律师费" value={deal.amount ?? '—'} />
       <MoneyCell label="已收款" value={deal.totalReceived ?? '—'} />
       <MoneyCell label="已开票" value={deal.totalInvoiced ?? '—'} />
@@ -44,7 +44,7 @@ export function PartiesSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>当事人 · {sorted.length}</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {sorted.map((p, i) => (
           // 域模型无 id，用「姓名+角色」组合做 key：优于下标（排序后下标即身份会掩盖重排）
           <div key={`${p.name}|${p.role}`} className={'border-b border-border-light py-[7px] last:border-b-0 ' + (i === firstOther && hasSplit ? 'mt-3.5' : '')}>
@@ -61,10 +61,22 @@ export function PartiesSection({ deal }: { deal: WorkbenchDeal }) {
             </div>
             {(p.legalRep || p.idno || p.phone || p.address) && (
               <div className="mt-px text-meta leading-[1.55] break-all text-muted-foreground">
-                {p.legalRep && <span className="mr-3 whitespace-nowrap">法定代表人 {p.legalRep}</span>}
-                {p.idno && <span className="mr-3 whitespace-nowrap tabular-nums">{p.idno}</span>}
-                {p.phone && <span className="mr-3 whitespace-nowrap tabular-nums">{p.phone}</span>}
-                {p.address && <span>{p.address}</span>}
+                {p.legalRep && (
+                  <span className="mr-3 whitespace-nowrap max-[640px]:block max-[640px]:whitespace-normal">
+                    法定代表人 {p.legalRep}
+                  </span>
+                )}
+                {p.idno && (
+                  <span className="mr-3 whitespace-nowrap tabular-nums max-[640px]:block max-[640px]:whitespace-normal">
+                    {p.idno}
+                  </span>
+                )}
+                {p.phone && (
+                  <span className="mr-3 whitespace-nowrap tabular-nums max-[640px]:block max-[640px]:whitespace-normal">
+                    {p.phone}
+                  </span>
+                )}
+                {p.address && <span className="max-[640px]:block">{p.address}</span>}
               </div>
             )}
           </div>
@@ -79,13 +91,13 @@ export function TeamSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>主办律师</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {deal.team.map((t) => {
           const tel = t.phone || (t.primary ? deal.primaryPhone : '')
           const firm = t.firm || (t.primary ? deal.lawFirm : '')
           return (
             <div key={`${t.name}|${t.license || t.phone}`} className="border-b border-border-light py-[9px] last:border-b-0">
-              <div className="flex items-baseline gap-[9px]">
+              <div className="flex flex-wrap items-baseline gap-x-[9px] gap-y-1">
                 <b className="text-body font-[620]">{t.name}</b>
                 {t.primary && (
                   <span className="flex-none rounded-tag border border-border px-[5px] text-micro text-muted-foreground">
@@ -117,7 +129,7 @@ export function FactsSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>合同要素</SectionTitle>
-      <div className="grid grid-cols-2 gap-x-[26px] px-6">
+      <div className="grid grid-cols-2 gap-x-[26px] px-6 max-[640px]:px-4 max-[520px]:grid-cols-1">
         {facts.map(([k, v]) => (
           <MetaRow key={k} k={k} v={v} />
         ))}
@@ -138,12 +150,12 @@ export function PaymentsSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>收款记录</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {payRows.map((p) => (
-          <div key={`${p.when}|${p.money}|${p.note}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-small last:border-b-0">
+          <div key={`${p.when}|${p.money}|${p.note}`} className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 border-b border-border-light py-1.5 text-small last:border-b-0">
             <span className="tabular-nums">{p.when}</span>
             <span className="font-[560] tabular-nums">{p.money}</span>
-            <span className="ml-auto flex-none text-meta text-muted-foreground">{p.note}</span>
+            <span className="ml-auto min-w-0 break-words text-meta text-muted-foreground">{p.note}</span>
           </div>
         ))}
       </div>
@@ -156,10 +168,10 @@ export function RemindersSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>提醒事项 · {deal.work.length}</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {deal.work.map((w) => (
-          <div key={`${w.t}|${w.dueFull}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-small last:border-b-0">
-            <span>{w.t}</span>
+          <div key={`${w.t}|${w.dueFull}`} className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 border-b border-border-light py-1.5 text-small last:border-b-0">
+            <span className="min-w-0 flex-1 break-words">{w.t}</span>
             <span className="ml-auto flex-none text-meta text-muted-foreground tabular-nums">
               {w.type ? w.type + ' · ' : ''}
               {w.dueFull}
@@ -176,7 +188,7 @@ export function SupplementsSection({ deal }: { deal: WorkbenchDeal }) {
   return (
     <>
       <SectionTitle>补充协议 · {deal.supps.length}</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {deal.supps.map((s) => (
           <div key={s.id} className="border-b border-border-light py-2.5 last:border-b-0">
             <div className="text-small font-[560] text-secondary-foreground">{s.name}</div>
@@ -211,7 +223,7 @@ export function CasesSection({
   return (
     <>
       <SectionTitle>案件 · {isLoading ? '…' : (deal.caseCount || cases.length)}</SectionTitle>
-      <div className="px-6">
+      <div className="px-6 max-[640px]:px-4">
         {error ? (
           /* 失败要明说：空案件节会被律师读成「这份合同没有案件」 */
           <div className="py-2 text-small text-destructive">

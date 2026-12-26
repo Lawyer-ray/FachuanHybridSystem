@@ -202,7 +202,7 @@ export function ConflictCard({ caseId }: { caseId: number }) {
                   <span className="font-[600] text-secondary-foreground">{h.party_name}</span>
                   <span className="text-meta text-muted-foreground">{h.legal_status}</span>
                   {h.matched_case_name && (
-                    <span className="ml-auto text-meta text-muted-foreground">
+                    <span className="ml-auto min-w-0 break-words text-meta text-muted-foreground max-[680px]:ml-0">
                       命中案件：{h.matched_case_name}
                     </span>
                   )}

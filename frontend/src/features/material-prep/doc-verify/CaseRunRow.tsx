@@ -32,8 +32,8 @@ export function CaseRunRow({ run }: { run: VerifyRunOut }) {
   const hidden = run.findings.length - shown.length
   return (
     <div className="mt-2 @container rounded-card border border-border-light bg-background p-2.5">
-      <div className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 truncate text-body font-[550]" title={run.doc_type}>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="min-w-[100px] flex-1 truncate text-body font-[550]" title={run.doc_type}>
           {run.doc_type}
         </span>
         <span className="flex-none text-meta text-muted-foreground">{run.state_label}</span>

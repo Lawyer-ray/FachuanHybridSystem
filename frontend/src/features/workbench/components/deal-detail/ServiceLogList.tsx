@@ -23,16 +23,21 @@ export function ServiceLogList({
   if (logs.length === 0) return null
   return (
     <Card>
-      <div className="flex items-center gap-2.5 px-5 pt-3.5 pb-2">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-5 pt-3.5 pb-2 max-[680px]:px-3.5">
         <b className="text-body font-[680]">手记</b>
         <span className="text-meta text-muted-foreground/70">电话答复、口头意见这类没有素材的往来</span>
         <span className="ml-auto text-meta text-muted-foreground tabular-nums">{logs.length}</span>
       </div>
       <ul className="pb-1.5">
         {logs.map((l) => (
-          <li key={l.id} className="group flex items-start gap-2 px-5 py-1.5 text-small leading-[1.6]">
-            <span className="w-[84px] shrink-0 text-muted-foreground tabular-nums">{l.event_date}</span>
-            <span className="min-w-0 flex-1">
+          <li
+            key={l.id}
+            className="group flex items-start gap-2 px-5 py-1.5 text-small leading-[1.6] max-[680px]:flex-wrap max-[680px]:px-3.5"
+          >
+            <span className="w-[84px] shrink-0 text-muted-foreground tabular-nums max-[680px]:w-auto max-[680px]:text-meta">
+              {l.event_date}
+            </span>
+            <span className="min-w-0 flex-1 max-[680px]:order-3 max-[680px]:basis-full">
               <span className="font-[600]">{l.title}</span>
               {l.content && <span className="ml-2 text-muted-foreground">{l.content}</span>}
               {l.source_subfolder && (
@@ -41,7 +46,7 @@ export function ServiceLogList({
                 </span>
               )}
             </span>
-            <span className="flex shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+            <span className="flex shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100 max-[680px]:ml-auto max-[680px]:opacity-80 [@media(hover:none)]:opacity-80">
               <button
                 type="button"
                 title="改"

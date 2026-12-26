@@ -73,7 +73,7 @@ export function AdvisorTermCard({
 
       {/* ① 服务期进度 */}
       <div className="mt-3">
-        <div className="mb-1 flex items-baseline gap-2 text-meta">
+        <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-meta">
           <CalendarClock className="size-3 flex-none text-muted-foreground" />
           <span className="font-medium">年度服务期</span>
           {term ? (
@@ -83,7 +83,7 @@ export function AdvisorTermCard({
           ) : (
             <span className="text-muted-foreground">合同未填起止日，无法计算进度</span>
           )}
-          <span className="ml-auto flex items-baseline gap-1 tabular-nums text-muted-foreground">
+          <span className="ml-auto flex flex-wrap items-baseline gap-1 tabular-nums text-muted-foreground max-[680px]:ml-0">
             {from || '—'} → {to || '—'}
             {inferredEnd ? (
               <span

@@ -23,7 +23,7 @@ export function SectionHead({
   action?: ReactNode
 }) {
   return (
-    <div className="flex items-baseline gap-2">
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       <h3 className="text-body font-[620]">{title}</h3>
       {hint ? <span className="text-meta text-muted-foreground">{hint}</span> : null}
       {action ? <div className="ml-auto flex items-center gap-1.5">{action}</div> : null}
@@ -43,7 +43,16 @@ export function SectionHead({
  * 分隔改用一条竖线（`divide-x divide-border`）——线的分量远小于一个面。
  */
 export function StatStrip({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn('grid divide-x divide-border', className)}>{children}</div>
+  return (
+    <div
+      className={cn(
+        'grid divide-x divide-border max-sm:divide-x-0 max-sm:gap-x-3 max-sm:gap-y-2.5',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  )
 }
 
 /**
@@ -63,7 +72,7 @@ export function StatCell({ label, value, tone }: { label: string; value: ReactNo
     blue: 'text-status-blue',
   } as const
   return (
-    <div className="min-w-0 px-3 first:pl-0 last:pr-0">
+    <div className="min-w-0 px-3 first:pl-0 last:pr-0 max-sm:px-0">
       <div className="truncate text-micro leading-[1.5] text-muted-foreground">{label}</div>
       <div className={cn('mt-[3px] text-lead leading-[1.25] font-[650] tabular-nums', tone ? map[tone] : 'text-foreground')}>
         {value}

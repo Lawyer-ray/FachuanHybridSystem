@@ -44,9 +44,11 @@ export function CaseLogTimeline({
           {i < entries.length - 1 && (
             <span className="absolute top-3.5 -bottom-1 left-[87px] w-px bg-border max-[680px]:left-[72px]" />
           )}
-          <span className="pt-px text-right text-small whitespace-nowrap text-muted-foreground tabular-nums">{e.date}</span>
+          <span className="pt-px text-right text-small whitespace-nowrap text-muted-foreground tabular-nums max-[680px]:text-meta">
+            {e.date}
+          </span>
           <span className="relative">
-            <span className="absolute top-[6px] left-[5px] size-[6px] rounded-full bg-muted-foreground/55" />
+            <span className="absolute top-[6px] left-[5px] size-[6px] rounded-full bg-muted-foreground/55 max-[680px]:left-[4px]" />
           </span>
           <span className="min-w-0 pl-1.5">
             {/* 日志正文可能含法院短信里的长 URL：切分段渲染，URL 显示为

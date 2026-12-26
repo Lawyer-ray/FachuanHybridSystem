@@ -60,7 +60,7 @@ export function ContractFolderSection({
   const binding = bindingQ.data ?? null
 
   return (
-    <div className={standalone ? 'px-[18px] pt-[15px] pb-[15px]' : 'border-t border-border-light px-[18px] pt-3.5 pb-[15px]'}>
+    <div className={standalone ? 'px-[18px] pt-[15px] pb-[15px] max-[680px]:px-3.5' : 'border-t border-border-light px-[18px] pt-3.5 pb-[15px] max-[680px]:px-3.5'}>
       {bindingQ.isPending ? (
         <>
           <SectionHeader />

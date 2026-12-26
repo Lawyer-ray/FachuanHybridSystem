@@ -328,7 +328,8 @@ export function DealDetailPage() {
                     <div
                       key={c.id}
                       className={
-                        'grid grid-cols-[40px_minmax(0,1fr)] ' + (i > 0 ? 'border-t border-border ' : '')
+                        'grid grid-cols-[40px_minmax(0,1fr)] max-[680px]:grid-cols-[24px_minmax(0,1fr)] ' +
+                        (i > 0 ? 'border-t border-border ' : '')
                       }
                     >
                       {/* 时间轴：点 + 上下连接线（首段不画上线、末段不画下线）。

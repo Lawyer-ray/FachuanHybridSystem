@@ -20,7 +20,9 @@ interface DealRowProps {
  * 只放结构类：`group`（交互状态标记）、`cursor-pointer` / `hover:bg-secondary` /
  * `transition-colors`（交互）留在 DealRow 自己身上，骨架不需要它们。
  */
-export const DEAL_ROW_SHELL = 'flex items-center gap-[18px] border-b border-border px-4 py-3 last:border-b-0'
+export const DEAL_ROW_SHELL =
+  'grid grid-cols-[7px_minmax(0,1fr)_auto_auto] items-center gap-x-[18px] border-b border-border px-4 py-3 last:border-b-0 ' +
+  'max-[640px]:grid-cols-[7px_minmax(0,1fr)_auto] max-[640px]:items-start max-[640px]:gap-x-2.5 max-[640px]:gap-y-1.5 max-[640px]:px-3 max-[640px]:py-2.5'
 
 /**
  * 列表行：名称主视觉 + 类型标签 / 我方 vs 对方副行 + 金额/到期右对齐。
@@ -60,7 +62,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
       }}
     >
       {/* 状态点：今日到期红点脉冲，其余灰点 */}
-      <span className="relative flex size-[7px] flex-none items-center justify-center">
+      <span className="relative flex size-[7px] flex-none items-center justify-center max-[640px]:mt-[7px]">
         {today ? (
           <>
             <span className="absolute size-[7px] animate-ping rounded-full bg-status-red/40" />
@@ -71,7 +73,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
         )}
       </span>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0">
         <div
           title={deal.client}
           className={
@@ -105,7 +107,14 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
         </div>
       </div>
 
-      <div className="flex flex-none flex-col items-end gap-0.5 text-right">
+      {/* 金额 / 到期：桌面端占第 3 列右对齐竖排；手机窄屏落到第 2 行横向排布，
+          把首行横向宽度全部让给项目名与当事人，空内容时不占行高 */}
+      <div
+        className={
+          'flex flex-none flex-col items-end gap-0.5 text-right max-[640px]:col-span-2 max-[640px]:col-start-2 max-[640px]:row-start-2 max-[640px]:flex-row max-[640px]:flex-wrap max-[640px]:items-center max-[640px]:gap-x-3 max-[640px]:gap-y-0.5 max-[640px]:text-left ' +
+          (!deal.amount && deal.daysLeft == null ? 'max-[640px]:hidden' : '')
+        }
+      >
         {deal.amount && <div className="text-body font-[620] tracking-[-0.01em] tabular-nums">{deal.amount}</div>}
         {deal.daysLeft != null && (
           <div className={'text-meta tabular-nums ' + (today ? 'font-[650] text-status-red-fg' : 'text-muted-foreground')}>
@@ -114,13 +123,14 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
         )}
       </div>
 
-      <div className="flex flex-none gap-[5px]">
+      {/* 操作区：手机端整行点击即进详情，隐藏冗余的 → 按钮，仅保留 👁 快速预览（触屏无右键） */}
+      <div className="flex flex-none gap-[5px] max-[640px]:col-start-3 max-[640px]:row-start-1">
         <button
           type="button"
           data-prev
           title="快速预览（右键行同效）"
           aria-label="快速预览"
-          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:opacity-75"
           onClick={(e) => {
             e.stopPropagation()
             onOpenSheet(deal)
@@ -132,7 +142,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           type="button"
           title="打开详情"
           aria-label="打开详情"
-          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:hidden"
           onClick={(e) => {
             e.stopPropagation()
             onOpenDetail(deal)

@@ -134,10 +134,11 @@ export function DealDocLayout({
     <div
       className={cn(
         'flex flex-col',
-        'h-[calc(var(--app-vh)*100-100px)] min-h-[520px]',
-        // ③ 吸顶：内容沉到文档下面，滚动时文档仍在眼前
+        'h-[calc(var(--app-vh)*100-100px)] min-h-[520px] max-[680px]:h-[calc(var(--app-vh)*72)] max-[680px]:min-h-[380px]',
+        // ③ 吸顶：内容沉到文档下面，滚动时文档仍在眼前；
+        // 手机窄屏不吸顶：窄屏一屏高本就紧凑，吸顶会把下方案件与档案死死遮住
         // ④ 不吸顶：沉浸态文档就占一屏，再吸顶会把「想看一眼案件链」变成不可达
-        docImmersive ? '' : 'sticky top-[70px]',
+        docImmersive ? '' : 'sticky top-[70px] max-[680px]:static',
       )}
     >
       <FilePreviewCard

@@ -44,15 +44,15 @@ export function CaseNumbersCard({ raw, caseId, onChanged }: { raw: CaseListItem;
       ) : (
         <ul className="space-y-1">
           {numbers.map((n) => (
-            <li key={n.id ?? n.number} className="flex items-center gap-2 text-small">
-              <span className="min-w-0 flex-1 font-[600] text-secondary-foreground tabular-nums">{n.number}</span>
+            <li key={n.id ?? n.number} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small">
+              <span className="min-w-0 flex-1 break-all font-[600] text-secondary-foreground tabular-nums">{n.number}</span>
               {n.remarks && <span className="text-meta text-muted-foreground">{n.remarks}</span>}
               {n.id != null && (
                 <button
                   type="button"
                   disabled={del.isPending}
                   onClick={() => del.mutate(n.id as number)}
-                  className="text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                  className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
                 >
                   删除
                 </button>
@@ -74,9 +74,9 @@ export function CaseNumbersCard({ raw, caseId, onChanged }: { raw: CaseListItem;
           placeholder={CASE_NO_PLACEHOLDER}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          className="h-8 max-w-[320px]"
+          className="h-8 min-w-0 flex-1 max-w-[320px]"
         />
-        <Button type="submit" size="sm" variant="outline" disabled={!caseNumberValid(value) || add.isPending}>
+        <Button type="submit" size="sm" variant="outline" className="flex-none" disabled={!caseNumberValid(value) || add.isPending}>
           {add.isPending ? <Loader2 className="size-3.5 animate-spin" /> : '添加案号'}
         </Button>
       </form>

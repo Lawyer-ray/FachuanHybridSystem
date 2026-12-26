@@ -36,8 +36,8 @@ export function DealRowSkeleton({ count }: { count: number }) {
         {Array.from({ length: count }, (_, i) => (
           <div key={i} data-skeleton-row="deal" className={DEAL_ROW_SHELL}>
             {/* 状态点位：真行是 7px 圆点 */}
-            <Skeleton className="size-[7px] flex-none rounded-full" />
-            <div className="min-w-0 flex-1">
+            <Skeleton className="size-[7px] flex-none rounded-full max-[640px]:mt-[7px]" />
+            <div className="min-w-0">
               {/* 标题行：14.5px × 1.45 = 21.025px */}
               <Skeleton className="h-[1.45em] w-[58%] text-lead" />
               <div className="mt-[3px] flex items-center gap-2">
@@ -47,15 +47,15 @@ export function DealRowSkeleton({ count }: { count: number }) {
                 <Skeleton className="h-[1.5em] w-[42%] text-meta" />
               </div>
             </div>
-            {/* 金额 / 到期：右对齐两行，间距 gap-0.5（2px）+ 21 + 16.5 = 39.5px */}
-            <div className="flex flex-none flex-col items-end gap-0.5">
+            {/* 金额 / 到期：桌面右对齐两行；手机同步落第 2 行横排 */}
+            <div className="flex flex-none flex-col items-end gap-0.5 max-[640px]:col-span-2 max-[640px]:col-start-2 max-[640px]:row-start-2 max-[640px]:flex-row max-[640px]:items-center max-[640px]:gap-3">
               <Skeleton className="h-[1.5em] w-[68px] text-body" />
               <Skeleton className="h-[1.5em] w-10 text-meta" />
             </div>
-            {/* 预览 / 详情双按钮位：真行 27px 见方 */}
-            <div className="flex flex-none gap-[5px]">
+            {/* 预览 / 详情双按钮位：真行 27px 见方（手机端同步隐藏第二个按钮位） */}
+            <div className="flex flex-none gap-[5px] max-[640px]:col-start-3 max-[640px]:row-start-1">
               <Skeleton className="size-[27px] rounded-card" />
-              <Skeleton className="size-[27px] rounded-card" />
+              <Skeleton className="size-[27px] rounded-card max-[640px]:hidden" />
             </div>
           </div>
         ))}

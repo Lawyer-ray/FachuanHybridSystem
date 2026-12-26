@@ -107,7 +107,7 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
               <ul className="space-y-1">
                 {cat.templates.map((t) => (
                   <li key={`${cat.category}-${t.template_id}-${t.binding_id ?? 'auto'}`} className="flex flex-wrap items-center gap-2 text-small">
-                    <span className="min-w-0 flex-1 truncate font-[550] text-secondary-foreground" title={t.description}>
+                    <span className="min-w-[120px] flex-1 truncate font-[550] text-secondary-foreground" title={t.description}>
                       {t.name}
                     </span>
                     <StatusBadge tone="neutral" size="xs">
@@ -164,8 +164,8 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
           ) : (
             <ul className="space-y-1">
               {available.map((t) => (
-                <li key={t.template_id} className="flex items-center gap-2 text-small">
-                  <span className="min-w-0 flex-1 truncate">{t.name}</span>
+                <li key={t.template_id} className="flex flex-wrap items-center gap-2 text-small">
+                  <span className="min-w-[120px] flex-1 truncate">{t.name}</span>
                   {t.case_sub_type_display && (
                     <span className="text-meta text-muted-foreground">{t.case_sub_type_display}</span>
                   )}
@@ -173,6 +173,7 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
                     type="button"
                     size="xs"
                     variant="outline"
+                    className="flex-none"
                     disabled={bind.isPending}
                     onClick={() => bind.mutate(t.template_id)}
                   >

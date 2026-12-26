@@ -112,7 +112,7 @@ export function CaseLogsPanel({
   return (
     <div>
       {/* 时间线（上） */}
-      <div className="px-4 pt-3">
+      <div className="px-4 pt-3 max-[680px]:px-3">
         <CaseLogsTimeline raw={raw} selectedId={selectedId} onSelect={setSelectedId} />
         {undatedCount > 0 && (
           <div className="mt-1 flex items-center gap-2 text-meta text-muted-foreground/80">
@@ -121,10 +121,17 @@ export function CaseLogsPanel({
         )}
       </div>
 
-      {/* 事实表（下，五列：日期 / 事项 / 主要内容 / 备注 / 状态） */}
-      <div className="mt-3 overflow-x-auto border-t border-border-light">
-        <table className="w-full min-w-[760px] border-collapse text-body">
-          <thead>
+      {/* 事实表（下，五列：日期 / 序号 / 主要内容 / 备注 / 状态）。
+          窄屏转为纵向卡片排布（日期 + 序号 + 状态操作置顶行，正文与备注各自占满整宽），
+          避免 760px 宽表在手机上需要左右来回拖动才能读正文 */}
+      <div
+        className="mt-3 overflow-x-auto border-t border-border-light"
+        tabIndex={0}
+        role="region"
+        aria-label="案件日志事实表"
+      >
+        <table className="w-full min-w-[760px] border-collapse text-body max-[680px]:block max-[680px]:min-w-0">
+          <thead className="max-[680px]:hidden">
             <tr className="text-left text-small text-muted-foreground">
               <th className="w-[128px] border-b border-border-light px-4 py-2 font-[500]">日期</th>
               <th className="w-[54px] border-b border-border-light px-2 py-2 font-[500]">序号</th>
@@ -133,7 +140,7 @@ export function CaseLogsPanel({
               <th className="w-[56px] border-b border-border-light px-2 py-2 font-[500]">状态</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="max-[680px]:block">
             {rows.map((r, idx) => {
               const selected = r.id === selectedId
               const editing = r.id === editingId
@@ -144,17 +151,17 @@ export function CaseLogsPanel({
                   id={`log-row-${r.id}`}
                   onClick={() => setSelectedId(r.id)}
                   className={
-                    'cursor-pointer align-top transition-colors ' +
+                    'cursor-pointer align-top transition-colors max-[680px]:flex max-[680px]:flex-wrap max-[680px]:items-center max-[680px]:gap-x-2 max-[680px]:gap-y-1.5 max-[680px]:border-b max-[680px]:border-border-light max-[680px]:px-3.5 max-[680px]:py-3 ' +
                     (selected ? 'bg-secondary/70' : 'hover:bg-secondary/40')
                   }
                 >
-                  <td className="border-b border-border-light px-4 py-3 text-small whitespace-nowrap text-secondary-foreground tabular-nums">
+                  <td className="border-b border-border-light px-4 py-3 text-small whitespace-nowrap text-secondary-foreground tabular-nums max-[680px]:border-b-0 max-[680px]:p-0 max-[680px]:text-meta">
                     {fmtDate(r.date)}
                   </td>
-                  <td className="border-b border-border-light px-2 py-3 text-small text-muted-foreground tabular-nums">
+                  <td className="border-b border-border-light px-2 py-3 text-small text-muted-foreground tabular-nums max-[680px]:border-b-0 max-[680px]:p-0 max-[680px]:text-meta">
                     {seq}
                   </td>
-                  <td className="border-b border-border-light px-2 py-3">
+                  <td className="border-b border-border-light px-2 py-3 max-[680px]:order-4 max-[680px]:w-full max-[680px]:basis-full max-[680px]:border-b-0 max-[680px]:p-0">
                     {editing ? (
                       <div onClick={(e) => e.stopPropagation()}>
                         <Textarea
@@ -189,7 +196,7 @@ export function CaseLogsPanel({
                       <div className="font-serif text-body leading-[1.75] break-words text-foreground">{r.text}</div>
                     )}
                   </td>
-                  <td className="border-b border-border-light px-2 py-3">
+                  <td className="border-b border-border-light px-2 py-3 max-[680px]:order-5 max-[680px]:w-full max-[680px]:basis-full max-[680px]:border-b-0 max-[680px]:p-0">
                     <div className="flex flex-col gap-1 text-small text-secondary-foreground">
                       {r.who && <span>{r.who}</span>}
                       {r.reminders.map((m) => (
@@ -218,7 +225,10 @@ export function CaseLogsPanel({
                       )}
                     </div>
                   </td>
-                  <td className="border-b border-border-light px-2 py-3" onClick={(e) => e.stopPropagation()}>
+                  <td
+                    className="border-b border-border-light px-2 py-3 max-[680px]:ml-auto max-[680px]:border-b-0 max-[680px]:p-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <div className="flex items-center gap-1">
                       <span
                         aria-label="已确认"

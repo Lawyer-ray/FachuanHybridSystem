@@ -161,7 +161,14 @@ function FilterBtn({
  * 某一档（`filterKey !== 'all'`），即使该档为空也保持卡片可见——那时「这一档没有」
  * 才是有意义的答案。
  */
-export function CaseVerifyCard({ caseId }: { caseId: number }) {
+export function CaseVerifyCard({
+  caseId,
+  standalone = false,
+}: {
+  caseId: number
+  /** 独立页签渲染时传 true：去掉嵌入项目页案件卡时补的外边距（mt-2.5 mr-5 mb-5），与上下卡片左右齐边 */
+  standalone?: boolean
+}) {
   const [filterKey, setFilterKey] = useState<RunFilter['key']>('all')
   const filter = RUN_FILTERS[filterKey]
 
@@ -212,7 +219,10 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
          自己的内容上（`pr-5`）。所以本卡的右边框、下边框会直接贴住外层案件卡的边框：
          - `mr-5`：补右侧留白（左边有 40px 时间轴列挡着，不会贴边）；
          - `mb-5`：本卡是那一段的**最后一个子节点**，不补就贴底边（手机档同口径）。 */
-      className="mt-2.5 mr-5 mb-5 rounded-panel border border-border bg-card px-5 py-3 shadow-sm max-[680px]:mr-3.5 max-[680px]:mb-3.5 max-[680px]:px-3.5"
+      className={
+        'rounded-panel border border-border bg-card px-5 py-3 shadow-sm max-[680px]:px-3.5 ' +
+        (standalone ? '' : 'mt-2.5 mr-5 mb-5 max-[680px]:mr-3 max-[680px]:mb-3.5')
+      }
     >
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-body font-[680]">回传件核对</b>

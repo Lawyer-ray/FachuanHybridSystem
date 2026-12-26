@@ -151,7 +151,7 @@ export function CaseActionsSheet({
 
   return (
     <Sheet open={open} onOpenChange={(v) => !v && onClose()}>
-      <SheetContent className="w-[520px] max-w-[94vw]">
+      <SheetContent className="w-[520px] max-w-[94vw] max-[640px]:w-auto max-[640px]:max-w-none">
         <SheetHeader>
           <SheetTitle>办理</SheetTitle>
           <SheetDescription className="mt-1 text-small leading-[1.6] break-all">
@@ -161,7 +161,7 @@ export function CaseActionsSheet({
           </SheetDescription>
         </SheetHeader>
 
-        <SheetBody className="px-6 pt-3">
+        <SheetBody className="px-6 pt-3 max-[640px]:px-4">
           {hasCase ? (
             <>
               {/* 本案级：卡片上没有的那几件（担保 / 所函 / 用印）+ 立案的诊断位 */}

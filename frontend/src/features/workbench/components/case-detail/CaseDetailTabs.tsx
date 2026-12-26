@@ -53,19 +53,26 @@ export function CaseDetailTabs({
   const capture = caseLogCapture(caseId)
   return (
     <div className="space-y-3">
-      {/* 页签：胶囊按钮一排，无外框（V8 的 .tabs/.tab 语法）；选中 = 浅底 + 加粗，不换高度
-          （ADR 0005「交互位置不跳动」：选中态不加边框、不加字号，避免整行换高） */}
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="案件页签">
-        <div className="flex flex-wrap items-center gap-[2px]">
+      {/* 页签：单行胶囊按钮，窄屏横向滚动不换行（换行会打乱 tab 顺序与选中态视觉锚点）；
+          role="tablist" 仅包裹 tab 按钮，「＋ 记日志」放在同排右侧或窄屏次行 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div
+          className="flex max-w-full min-w-0 flex-nowrap items-center gap-[2px] overflow-x-auto pb-0.5 [scroll-snap-type:inline_proximity]"
+          role="tablist"
+          aria-label="案件页签"
+        >
           {TABS.map((t) => (
             <button
               key={t.key}
               type="button"
               role="tab"
               aria-selected={tab === t.key}
-              onClick={() => onTab(t.key)}
+              onClick={(e) => {
+                onTab(t.key)
+                e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+              }}
               className={
-                'rounded-card px-3 py-[5px] text-body whitespace-nowrap transition-colors ' +
+                'flex-none snap-start rounded-card px-3 py-[5px] text-body whitespace-nowrap transition-colors max-[680px]:px-2.5 max-[680px]:py-1.5 ' +
                 (tab === t.key
                   ? 'bg-secondary font-[600] text-foreground'
                   : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground')
@@ -80,7 +87,7 @@ export function CaseDetailTabs({
             type="button"
             onClick={onToggleLog}
             title="记一条本案项目日志（写清日期会一并生成期限）"
-            className="ml-auto cursor-pointer rounded-card px-2.5 py-[5px] text-body whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
+            className="ml-auto flex-none cursor-pointer rounded-card px-2.5 py-[5px] text-body whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
           >
             ＋ 记日志
           </button>
@@ -117,11 +124,11 @@ export function CaseDetailTabs({
         />
       )}
       {tab === 'evidence' && (
-        <section className="rounded-panel border border-border bg-card px-4 py-4">
+        <section className="rounded-panel border border-border bg-card px-4 py-4 max-[680px]:px-3 max-[680px]:py-3">
           <EvidenceCasePanel caseId={caseId} />
         </section>
       )}
-      {tab === 'verify' && <CaseVerifyCard caseId={caseId} />}
+      {tab === 'verify' && <CaseVerifyCard caseId={caseId} standalone />}
       {tab === 'templates' && <CaseTemplatesCard caseId={caseId} raw={raw} />}
     </div>
   )

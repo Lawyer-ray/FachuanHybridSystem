@@ -57,8 +57,9 @@ export function EvidenceTable({
   const ordered = [...items].sort((a, b) => a.order - b.order)
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full table-fixed border-collapse text-small">
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="证据明细表">
+      {/* 最小宽 680px：固定列宽总计 >360px，不设 min-w 时窄屏下 table-fixed 会把「证明目的」列压成 0px */}
+      <table className="w-full min-w-[680px] table-fixed border-collapse text-small">
         <colgroup>
           <col className="w-[42px]" />
           <col className="w-[22%]" />

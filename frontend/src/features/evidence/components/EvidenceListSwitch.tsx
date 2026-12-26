@@ -41,13 +41,13 @@ export function EvidenceListSwitch({
             aria-selected={active}
             onClick={() => onSelect(list.id)}
             className={
-              'flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1 text-meta transition-colors ' +
+              'flex max-w-full flex-none items-center gap-1.5 rounded-full px-2.5 py-1 text-meta transition-colors ' +
               (active
                 ? 'bg-secondary font-[620] text-secondary-foreground'
                 : 'text-muted-foreground hover:text-foreground')
             }
           >
-            <span>{list.title}</span>
+            <span className="min-w-0 truncate">{list.title}</span>
             <span className="tabular-nums">共 {list.item_count} 条</span>
             {list.total_pages > 0 ? (
               <span className="tabular-nums">
