@@ -6,7 +6,10 @@ import top.xlaw.fachuan.core.model.Citation
 import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.StreamActivityRecord
+import top.xlaw.fachuan.core.model.StreamUsage
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.model.UiActionRecord
 import top.xlaw.fachuan.core.model.jsonElementString
 
 /**
@@ -175,17 +178,104 @@ object StreamAccumulator {
                 if (index != null) {
                     val current = msgs[index]
                     val messageId = event.messageId?.takeIf { it > 0 } ?: current.serverId
+                    val reason = event.finishReason ?: "ok"
                     msgs[index] = current.copy(
                         streaming = false,
                         serverId = messageId,
-                        finishReason = event.finishReason ?: "ok",
+                        finishReason = reason,
+                        // `finish_reason=error` 即使没有独立 error 帧，也必须在气泡上标失败（D-06）。
+                        failed = current.failed || reason == "error",
+                        truncated = current.truncated || reason == "cancelled",
                         contextUsedTokens = event.contextUsedTokens ?: current.contextUsedTokens,
                         contextTotalTokens = event.contextTotalTokens ?: current.contextTotalTokens,
                     )
                 }
             }
 
-            else -> Unit // meta / activity / compaction / ui_action / ui_snapshot_request / unknown / usage：不入转录
+            "meta" -> {
+                val index = assistantIndex(msgs)
+                if (index != null) {
+                    val current = msgs[index]
+                    val agents = event.agents.orEmpty().filter { it.isNotEmpty() }
+                    msgs[index] = current.copy(
+                        metaSessionId = event.sessionId ?: current.metaSessionId,
+                        metaAgents = if (agents.isNotEmpty()) agents else current.metaAgents,
+                    )
+                }
+            }
+
+            "activity" -> {
+                val index = assistantIndex(msgs)
+                if (index != null) {
+                    val current = msgs[index]
+                    msgs[index] = current.copy(
+                        activityLog = current.activityLog + StreamActivityRecord(
+                            status = event.status.orEmpty(),
+                            reason = event.reason.orEmpty(),
+                            agent = event.agent?.takeIf { it.isNotEmpty() },
+                            position = event.position,
+                            work = event.work,
+                        ),
+                    )
+                }
+            }
+
+            "compaction" -> {
+                val index = assistantIndex(msgs)
+                val phase = event.phase.orEmpty()
+                if (index != null && phase.isNotEmpty()) {
+                    val current = msgs[index]
+                    msgs[index] = current.copy(compactionNotices = current.compactionNotices + phase)
+                }
+            }
+
+            "usage" -> {
+                val delta = usageFrom(event)
+                val index = assistantIndex(msgs)
+                if (index != null && delta != null) {
+                    val current = msgs[index]
+                    msgs[index] = current.copy(usage = (current.usage ?: StreamUsage()) + delta.toUsage())
+                }
+            }
+
+            "ui_action" -> {
+                val index = assistantIndex(msgs)
+                val callId = event.callId.orEmpty()
+                if (index != null && callId.isNotEmpty()) {
+                    val current = msgs[index]
+                    if (current.uiActionLog.none { it.type == "ui_action" && it.id == callId }) {
+                        msgs[index] = current.copy(
+                            uiActionLog = current.uiActionLog + UiActionRecord(
+                                type = "ui_action",
+                                id = callId,
+                                action = event.action.orEmpty(),
+                                route = event.route,
+                                batchId = event.batchId,
+                                sequence = event.sequence,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            "ui_snapshot_request" -> {
+                val index = assistantIndex(msgs)
+                val requestId = event.requestId.orEmpty()
+                if (index != null && requestId.isNotEmpty()) {
+                    val current = msgs[index]
+                    if (current.uiActionLog.none { it.type == "ui_snapshot_request" && it.id == requestId }) {
+                        msgs[index] = current.copy(
+                            uiActionLog = current.uiActionLog + UiActionRecord(
+                                type = "ui_snapshot_request",
+                                id = requestId,
+                                page = event.page,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            else -> Unit // unknown / tool_*（已单独分支）：不直接入转录，原样字段由事件模型/调用方保留
         }
         return ApplyResult(msgs, apps, qs)
     }
@@ -305,7 +395,14 @@ object StreamAccumulator {
         )
     }
 
-    data class UsageDelta(val output: Int, val input: Int, val cacheRead: Int, val cacheWrite: Int)
+    data class UsageDelta(val output: Int, val input: Int, val cacheRead: Int, val cacheWrite: Int) {
+        fun toUsage(): StreamUsage = StreamUsage(
+            inputTokens = input,
+            outputTokens = output,
+            cacheReadTokens = cacheRead,
+            cacheWriteTokens = cacheWrite,
+        )
+    }
 
     /** 从 error 事件的 detail 里读退避秒数（`retry_after_seconds` / `retry_after`）。 */
     fun retryAfterSeconds(event: AgentStreamEvent): Int? {
