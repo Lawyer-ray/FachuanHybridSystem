@@ -71702,7 +71702,7 @@
         "type": "object"
       },
       "AttachmentOut": {
-        "description": "附件上传回执：消息里以 [已上传附件：name (attachment_id=…)] 引用。\n\n引用型（拖拽绑定文件夹文件）带 ``ref_owner_kind`` / ``ref_contract_id``（归属 id，合同或案件）/ ``ref_subpath``，\n上传型两者为空——前端据此渲染不同 chip。",
+        "description": "附件上传回执：消息里以 [已上传附件：name (attachment_id=…)] 引用。\n\n引用型（拖拽绑定文件夹文件）带 ``ref_owner_kind`` / ``ref_contract_id``（归属 id，合同或案件）/ ``ref_subpath``，\n上传型三者均为 ``null``——前端/原生端只在三者全部非空时按引用型处理。\n\n注意：三个引用字段的默认值必须都是 ``None``，不能给 ``ref_owner_kind`` 默认 ``\"contract\"`` 或\n``ref_subpath`` 默认 ``\"\"``：Ninja 按响应模型序列化时会把默认值补进每个上传回执，\n普通上传（未传引用字段）就会变成 ``ref_owner_kind=\"contract\"`` + ``ref_contract_id=null`` + ``ref_subpath=\"\"``\n的「半引用型」，客户端据此判定引用型会直接失败。",
         "properties": {
           "attachment_id": {
             "title": "Attachment Id",
@@ -71722,9 +71722,15 @@
             "type": "string"
           },
           "ref_owner_kind": {
-            "default": "contract",
-            "title": "Ref Owner Kind",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Owner Kind"
           },
           "ref_contract_id": {
             "anyOf": [
@@ -71738,9 +71744,15 @@
             "title": "Ref Contract Id"
           },
           "ref_subpath": {
-            "default": "",
-            "title": "Ref Subpath",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Subpath"
           }
         },
         "required": [

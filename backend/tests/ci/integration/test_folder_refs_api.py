@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from django.test import Client
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client, override_settings
 
 from apps.agent.models import AgentAttachment, AgentSession
 from apps.contracts.models import Contract, ContractFolderBinding
@@ -56,11 +57,34 @@ class TestCreateFolderRefApi:
         status, body = _post_ref(client, session, contract.id, "0-律师资料/委托合同.txt")
         assert status == 200
         assert body["filename"] == "委托合同.txt"
+        assert body["ref_owner_kind"] == "contract"
         assert body["ref_contract_id"] == contract.id
         assert body["ref_subpath"] == "0-律师资料/委托合同.txt"
         # 引用型不复制字节：storage_path 留空
         record = AgentAttachment.objects.get(attachment_id=body["attachment_id"])
         assert record.storage_path == ""
+
+    def test_upload_receipt_does_not_carry_folder_ref_defaults(
+        self, setup: tuple[Lawyer, Client, Contract, Path, AgentSession]
+    ) -> None:
+        """普通上传回执不能带「半引用型」默认值（审计 mac-bot-audit-2026-12-26 §2 P0-1）。
+
+        旧 ``AttachmentOut`` 把 ``ref_owner_kind`` 默认成 ``"contract"``、``ref_subpath`` 默认成
+        ``""``，Ninja 按响应模型补默认值 → 每个上传回执都像引用型但缺归属 id
+        （``ref_owner_kind="contract", ref_contract_id=null, ref_subpath=""``），
+        Apple 原生端据此判引用型必抛「无法确认附件归属」。
+        """
+        _, client, _, root, session = setup
+        uploaded = SimpleUploadedFile("笔记.txt", "附件正文".encode(), content_type="text/plain")
+        with override_settings(MEDIA_ROOT=str(root.parent / "media")):
+            resp = client.post(f"/api/v1/agent/sessions/{session.session_id}/attachments", {"file": uploaded})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["filename"] == "笔记.txt"
+        # 上传型回执：三个引用字段必须全为 null（或缺失），不能伪装成半引用型
+        assert body.get("ref_owner_kind") is None
+        assert body.get("ref_contract_id") is None
+        assert body.get("ref_subpath") is None
 
     def test_missing_file_is_404(self, setup: tuple[Lawyer, Client, Contract, Path, AgentSession]) -> None:
         _, client, contract, _, session = setup
