@@ -22,12 +22,22 @@ public final class CopilotStore {
         isStreaming && runtime.turn?.submitted == true && runtime.turn?.supportsSteering == true
     }
     public var isCreatingSession: Bool { creating.contains(selection.key) || runtime.turn?.phase == .creating }
+    /// 整表替换转录（显式清空/替换）：会丢弃当前会话所有活跃流式叶子缓冲，
+    /// 改写单条消息请用 `mutateMessage(where:_:)`，不要通过 `messages[index] = ...` 触发整表写回。
     public var messages: [CopilotMessage] {
         get { runtime.resolvedMessages() }
         set {
             runtime.liveBuffers.removeAll()
             runtime.messages = newValue
         }
+    }
+    /// 定向修改底层转录中的一条消息，不触碰 `liveBuffers`（流式叶子缓冲实例保持不变）。
+    /// 仅用于工具状态、评分等单字段回写；整表替换/历史合并仍走 `runtime.messages` 或 `messages` setter。
+    @discardableResult
+    func mutateMessage(where predicate: (CopilotMessage) -> Bool, _ change: (inout CopilotMessage) -> Void) -> Bool {
+        guard let index = runtime.messages.lastIndex(where: predicate) else { return false }
+        change(&runtime.messages[index])
+        return true
     }
     /// 当前活跃流式气泡的叶子文本缓冲：仅由正在生成的 `MessageRow` 订阅，外层视图树不因此重绘。
     public func liveStreamBuffer(for messageID: String) -> StreamingMessageBuffer? {
