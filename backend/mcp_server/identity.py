@@ -121,24 +121,32 @@ class RequestAuthMiddleware:
             await self._app(scope, receive, send)
             return
 
-        raw_auth = ""
+        raw_auth = session_id = run_id = ""
         for name, value in scope.get("headers") or []:
             if name == b"authorization":
                 raw_auth = value.decode("latin-1")
             elif name == SESSION_HEADER.encode():
-                request_session_id.set(value.decode("latin-1"))
+                session_id = value.decode("latin-1")
             elif name == RUN_ID_HEADER.encode():
-                request_run_id.set(value.decode("latin-1"))
+                run_id = value.decode("latin-1")
 
-        request_authorization.set(raw_auth)
         user_id = _verified_user_id(_bearer_token(raw_auth))
-        request_user_id.set(user_id)
+        # 四个值只在本次 HTTP 请求内生效。缺失的标识也要覆盖外层上下文。
+        auth_token = request_authorization.set(raw_auth)
+        user_token = request_user_id.set(user_id)
+        session_token = request_session_id.set(session_id)
+        run_token = request_run_id.set(run_id)
+        try:
+            if require_request_auth() and user_id is None:
+                await _send_401(send)
+                return
 
-        if require_request_auth() and user_id is None:
-            await _send_401(send)
-            return
-
-        await self._app(scope, receive, send)
+            await self._app(scope, receive, send)
+        finally:
+            request_run_id.reset(run_token)
+            request_session_id.reset(session_token)
+            request_user_id.reset(user_token)
+            request_authorization.reset(auth_token)
 
 
 def _bearer_token(value: str) -> str:
