@@ -144,18 +144,25 @@ def _parse_memory_uuid(memory_id: str) -> uuid.UUID | None:
         return None
 
 
-def _editable_note(lawyer: Lawyer, memory_id: str) -> AgentMemory:
+def _editable_note(lawyer: Lawyer, memory_id: str, *, include_pending: bool = False) -> AgentMemory:
     """取一条「我能动」的项目笔记。
 
     能动 = 挂了锚点 + 作者在**同一律师团队**里（与注入侧同一个可见性口径：
     项目就是权限泡，团队成员等价）。团队外的人拿到 id 也改不了。
+
+    ``include_pending=True`` 仅用于 ``confirm_note``（人工确认）：MCP 工具未经
+    审批写入的 pending 笔记必须能被律师在项目面板/记忆抽屉里确认成 active+事实
+    （B-INJ-10）；其余改动（supersede 目标）仍只认 active。
     """
     parsed_id = _parse_memory_uuid(memory_id)
     if parsed_id is None:
         raise ValueError("笔记不存在或无权访问")
+    statuses = (
+        (AgentMemory.Status.PENDING, AgentMemory.Status.ACTIVE) if include_pending else (AgentMemory.Status.ACTIVE,)
+    )
     note = (
         AgentMemory.objects.filter(
-            pk=parsed_id, status=AgentMemory.Status.ACTIVE, lawyer_id__in=list(scopes.team_member_ids(lawyer))
+            pk=parsed_id, status__in=statuses, lawyer_id__in=list(scopes.team_member_ids(lawyer))
         )
         .exclude(contract_id__isnull=True, case_id__isnull=True)
         .first()
@@ -174,6 +181,7 @@ def create_note(
     kind: str = AgentMemory.Kind.FACT,
     source_session: AgentSession | None = None,
     supersede_id: str | None = None,
+    status: str | None = None,
 ) -> AgentMemory:
     """写一条**项目笔记**（附在项目/案件上的判断）。
 
@@ -188,8 +196,11 @@ def create_note(
 
     1. **谁都能写**：被指派到该项目的律师都能写（律师团队即可见集），
        不设审核闸——只靠 author/时间/被谁推翻 可追溯；
-    2. **立刻生效**：写入即 ``status=active``（不跟自动抽取的 pending 混）。
-       不生效的话「存进项目笔记」按了等于没按；
+    2. **默认立刻生效，MCP 工具未经审批先 pending（B-INJ-10）**：人工页面保存
+       走 ``status=active``（按了等于生效）；共享 MCP 工具写入在未经人工审批时
+       由 API 层传 ``status=pending``——项目笔记同团队可见且会进同项目所有会话
+       的 system prompt，不能被提示注入的会话静默生效；pending 不进快照，律师
+       确认（``confirm_note`` / ``confirm_memories``）后才生效；
     3. **不静默覆盖**：同一句内容重复写只会提升置信度；要推翻旧结论就传
        ``supersede_id``——旧条留在库里（不删除），只是不再注入。
     """
@@ -204,6 +215,12 @@ def create_note(
         raise ValueError(f"笔记过长（上限 {NOTE_MAX_CHARS} 字），请拆成几条")
     if kind not in AgentMemory.Kind.values:
         raise ValueError(f"未知的记忆类型: {kind}")
+    if status is not None and status not in (
+        AgentMemory.Status.PENDING,
+        AgentMemory.Status.ACTIVE,
+    ):
+        raise ValueError(f"未知的记忆状态: {status}")
+    target_status = status or AgentMemory.Status.ACTIVE
     normalized = " ".join(raw.split())
 
     with transaction.atomic():
@@ -215,7 +232,7 @@ def create_note(
             defaults={
                 "kind": kind,
                 "content": normalized,
-                "status": AgentMemory.Status.ACTIVE,
+                "status": target_status,
                 "confidence": 1.0,
                 "source_session": source_session,
                 "created_by": lawyer,
@@ -232,10 +249,12 @@ def create_note(
             ) or (note.case_id is not None and case_id is not None and note.case_id != case_id)
             if anchor_conflict:
                 raise ValueError("相同内容的笔记已挂在其他项目/案件上，请改写措辞后再保存")
-            # 同一内容重复写入：提升置信度、按「写入即生效」升级 PENDING；旧行缺锚点时补上锚点
+            # 同一内容重复写入：提升置信度；只有本次写入是 active（人工/已审批）时
+            # 才把既有 pending 行升级为 active（未经审批的 MCP 重写不得把待确认项
+            # 静默升级生效，B-INJ-10）；旧行缺锚点时补上锚点。
             updates = ["confidence", "updated_at"]
             note.confidence = max(note.confidence, 1.0)
-            if note.status == AgentMemory.Status.PENDING:
+            if target_status == AgentMemory.Status.ACTIVE and note.status == AgentMemory.Status.PENDING:
                 note.status = AgentMemory.Status.ACTIVE
                 updates.append("status")
             if note.contract_id is None and contract_id is not None:
@@ -293,9 +312,13 @@ def confirm_note(lawyer: Lawyer, memory_id: str, *, content: str | None = None) 
     错误会被不断放大。所以升级动作只能由人发出，且可带一次改写（律师说得
     更准），改写时同步重算指纹。
     """
-    note = _editable_note(lawyer, memory_id)
+    note = _editable_note(lawyer, memory_id, include_pending=True)
 
     updates: list[str] = ["confirmed_at", "confirmed_by", "updated_at"]
+    if note.status == AgentMemory.Status.PENDING:
+        # MCP 工具未经审批写入的 pending 笔记：律师确认即同时升为 active（B-INJ-10）。
+        note.status = AgentMemory.Status.ACTIVE
+        updates.append("status")
     if content is not None:
         raw = content.strip()
         if not raw:
@@ -405,8 +428,12 @@ def _active_duplicate_exists(memory: AgentMemory) -> bool:
     )
 
 
-def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
+def restore_memory(lawyer: Lawyer, memory_id: str, *, status: str | None = None) -> AgentMemory:
     """恢复已删除的记忆。
+
+    ``status``：默认 ``active``（人工页面恢复）。共享 MCP 工具未经人工审批的
+    恢复由 API 层传 ``pending``——恢复的记忆不能绕开审批直接进 system prompt
+    （B-INJ-10），律师确认后才生效。
 
     ``ConflictError``: 同归属下已有相同内容的 pending/active 记忆（409）——
     不先判这一步就恢复会撞部分唯一约束。
@@ -421,7 +448,12 @@ def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
         raise ValueError("只有管理员可以恢复团队/律所记忆")
     if _active_duplicate_exists(memory):
         raise ConflictError("相同内容的记忆已处于待确认或生效状态，无法恢复这条已删除的记忆")
-    memory.status = AgentMemory.Status.ACTIVE
+    if status is not None and status not in (
+        AgentMemory.Status.PENDING,
+        AgentMemory.Status.ACTIVE,
+    ):
+        raise ValueError(f"未知的记忆状态: {status}")
+    memory.status = status or AgentMemory.Status.ACTIVE
     memory.save(update_fields=["status", "updated_at"])
     if memory.scope == AgentMemory.Scope.LAWYER:
         snapshot.invalidate_snapshot(lawyer)

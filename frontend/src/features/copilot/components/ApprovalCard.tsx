@@ -19,7 +19,8 @@ import { agentLabel, approvalWindowSec, shortToolName } from '../domain'
 import { useImeEnterGuard } from '../hooks/use-ime-enter-guard'
 import { useCopilot } from '../store'
 import type { PendingApproval } from '../types'
-import { ApprovalToolDetail, SAVE_USER_SKILL_TOOL } from './ApprovalToolDetail'
+import { requiresFullReadAck } from '../domain'
+import { ApprovalToolDetail } from './ApprovalToolDetail'
 
 /** 二次确认的回退时间：解锁后 8 秒不点就收回去（防误触解锁后长期停留） */
 const SECOND_CONFIRM_RESET_MS = 8000
@@ -71,8 +72,8 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
 
   const expired = remain <= 0 && !approval.decided
   const toolName = shortToolName(approval.toolName)
-  // 正文没读完就不给批：这是「审批」而不是「点掉一张卡」
-  const approveLocked = toolName === SAVE_USER_SKILL_TOOL && !acknowledged
+  // 正文没读完就不给批：这是「审批」而不是「点掉一张卡」（技能 / 记忆 / 项目笔记写工具）
+  const approveLocked = requiresFullReadAck(toolName) && !acknowledged
 
   const cardCls = isCritical
     ? 'rounded-card border border-destructive/70 bg-destructive/10 px-3 py-2.5'

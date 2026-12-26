@@ -93,3 +93,29 @@ export function taskBadge(state: string | undefined): { label: string; tone: Ton
       return null
   }
 }
+
+
+/* ── 审批卡特化渲染的工具短名与「已阅读全文」解锁口径（与后端 HIGH 分级同口径）──
+ *
+ * 为什么放在 domain 而不是 ApprovalToolDetail.tsx：该组件产物只应导出组件
+ * （eslint react-refresh/only-export-components），常量与纯函数放这里两侧共用，
+ * 避免「卡片锁不锁」与「详情渲染哪个」各写一份字面量后漂移。
+ */
+
+/** 技能写工具短名（`save_user_skill` 正文动辄几 KB，必须全文展示 + 已读勾选）。 */
+export const SAVE_USER_SKILL_TOOL = 'save_user_skill'
+
+/**
+ * 持久化记忆 / 项目笔记写工具（B-INJ-10）：它们落库的内容会进后续会话的
+ * system prompt（项目笔记还同团队可见），审批卡必须把全文展示给律师，不能只给
+ * 160 字预览。涨到 8000 字的 `playbook` 时预览等于没看。
+ */
+export const MEMORY_WRITE_TOOLS = ['remember', 'restore_memory', 'save_project_note', 'save_case_note'] as const
+
+/** 需要「已阅读全文」勾选才能同意的记忆写工具（restore 无正文可读，不锁）。 */
+const MEMORY_CONTENT_TOOLS = ['remember', 'save_project_note', 'save_case_note'] as const
+
+/** 审批卡上需要律师勾「已阅读全文」才能同意的高危写工具（与后端 HIGH 分级同口径）。 */
+export function requiresFullReadAck(shortTool: string): boolean {
+  return shortTool === SAVE_USER_SKILL_TOOL || (MEMORY_CONTENT_TOOLS as readonly string[]).includes(shortTool)
+}

@@ -23,6 +23,8 @@ from unittest import mock
 import pytest
 from mcp.types import ImageContent, TextContent
 
+from mcp_server.untrusted_content import unwrap_field_value
+
 _ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 _PDF = "合同.pdf"
 _PDF_MIME = "application/pdf"
@@ -128,7 +130,10 @@ class TestTextStrategy:
         assert meta["chars"] == 5
         assert meta["truncated"] is False
         assert meta["attachment_id"] == _ATTACHMENT_ID
-        assert _texts(blocks)[1] == "你好，附件"
+        # B-INJ-11：正文块带本次随机 nonce 包裹（unwrap 后与原文逐字一致）
+        assert _texts(blocks)[1].startswith(f"〔EXTERNAL-CONTENT:{meta['external_content_nonce']}〕")
+        assert unwrap_field_value(_texts(blocks)[1]) == "你好，附件"
+        assert meta["tamper"] is False
         # 文本类不走解析端点，也不取页图
         fake_client.upload.assert_not_called()
         assert [c.args[0] for c in fake_client.get.call_args_list] == [f"/agent/attachments/{_ATTACHMENT_ID}/content"]
@@ -162,7 +167,7 @@ class TestTextStrategy:
         meta = _meta(blocks)
         assert meta["truncated"] is True
         assert meta["chars"] == 20001
-        assert len(_texts(blocks)[1]) == 20000
+        assert len(unwrap_field_value(_texts(blocks)[1])) == 20000
 
     def test_exact_length_not_truncated(self, fake_client: Any) -> None:
         from mcp_server.tools.core.agent_attachments import read_agent_attachment
@@ -172,7 +177,7 @@ class TestTextStrategy:
 
         blocks = read_agent_attachment(_ATTACHMENT_ID)
         assert _meta(blocks)["truncated"] is False
-        assert _texts(blocks)[1].startswith("全文就这些")
+        assert unwrap_field_value(_texts(blocks)[1]).startswith("全文就这些")
 
     def test_segmented_read_passes_start(self, fake_client: Any) -> None:
         from mcp_server.tools.core.agent_attachments import read_agent_attachment
@@ -183,10 +188,10 @@ class TestTextStrategy:
         first = read_agent_attachment(_ATTACHMENT_ID, max_length=1000)
         _assert_file_policy(_meta(first))
         assert _meta(first)["truncated"] is True
-        assert _texts(first)[1] == "x" * 1000
+        assert unwrap_field_value(_texts(first)[1]) == "x" * 1000
         second = read_agent_attachment(_ATTACHMENT_ID, max_length=1000, start=1000)
         _assert_file_policy(_meta(second))
-        assert _texts(second)[1] == "x" * 1000
+        assert unwrap_field_value(_texts(second)[1]) == "x" * 1000
         assert _meta(second)["truncated"] is True
 
     def test_max_length_clamped_both_directions(self, fake_client: Any) -> None:

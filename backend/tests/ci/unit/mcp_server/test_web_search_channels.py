@@ -599,7 +599,12 @@ class TestChannelFallback:
         client = fake_http["client"]
         second = module._do_search("合同", 5)
 
-        assert first == second
+        # B-INJ-11：缓存命中也换当次随机 nonce（包裹头尾不同，正文/结果等价）
+        assert first != second
+        first_nonce = module._nonce_of(first)
+        second_nonce = module._nonce_of(second)
+        assert first_nonce and second_nonce and first_nonce != second_nonce
+        assert first.replace(first_nonce, "N") == second.replace(second_nonce, "N")
         assert len(client.get_calls) == 1  # 第二次没再打网络
         assert "桌面结果甲" in first
 
@@ -697,7 +702,9 @@ class TestFirmFallback:
         assert fake_http["client"].post_calls[0][1]["headers"]["x-litellm-api-key"] == "Bearer k"
 
     def test_rpc_error_reported(self, fake_http: dict[str, Any]) -> None:
-        fake_http["responses"] = [_response('event: message\ndata: {"jsonrpc":"2.0","id":1,"error":{"message":"boom"}}\n\n')]
+        fake_http["responses"] = [
+            _response('event: message\ndata: {"jsonrpc":"2.0","id":1,"error":{"message":"boom"}}\n\n')
+        ]
 
         out = _firm_module().search("合同", 5, self._config())
 
@@ -722,7 +729,12 @@ class TestFirmFallback:
         fake_http["responses"] = [
             self._sse(
                 [
-                    {"title": "自媒体", "url": "https://baijiahao.baidu.com/s?id=1", "hostname": "百度", "snippet": "x"},
+                    {
+                        "title": "自媒体",
+                        "url": "https://baijiahao.baidu.com/s?id=1",
+                        "hostname": "百度",
+                        "snippet": "x",
+                    },
                     {
                         "title": "官方",
                         "url": "https://www.mohrss.gov.cn/a",
@@ -752,7 +764,9 @@ class TestFirmFallback:
 
     def test_long_snippet_truncated(self, fake_http: dict[str, Any]) -> None:
         fake_http["responses"] = [
-            self._sse([{"title": "长文", "url": "https://www.sohu.com/a/2", "hostname": "搜狐", "snippet": "法" * 5000}])
+            self._sse(
+                [{"title": "长文", "url": "https://www.sohu.com/a/2", "hostname": "搜狐", "snippet": "法" * 5000}]
+            )
         ]
 
         out = _module()._firm_search_outcome("合同", 5, 1)
@@ -897,12 +911,31 @@ class TestConfigResolution:
         assert cfg is not None
         fake_http["responses"] = [
             httpx.Response(401, content=b"", request=httpx.Request("POST", cfg.url)),
-            _response("event: message\ndata: " + json.dumps({
-                "jsonrpc": "2.0", "id": 1,
-                "result": {"content": [{"type": "text", "text": json.dumps(
-                    {"status": 0, "pages": [{"title": "T", "url": "https://a.gov.cn/x", "snippet": "s"}]},
-                    ensure_ascii=False)}]},
-            }, ensure_ascii=False) + "\n\n"),
+            _response(
+                "event: message\ndata: "
+                + json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": json.dumps(
+                                        {
+                                            "status": 0,
+                                            "pages": [{"title": "T", "url": "https://a.gov.cn/x", "snippet": "s"}],
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            ]
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n\n"
+            ),
         ]
 
         out = module.search("合同", 5, cfg)

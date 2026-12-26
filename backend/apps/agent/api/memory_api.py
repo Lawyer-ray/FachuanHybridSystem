@@ -44,6 +44,7 @@ from ..schemas import (
     SnapshotOut,
 )
 from ..services import memory_service
+from ..services.approval.write_guard import persistent_memory_write_status
 from ..services.memory import scopes as memory_scopes
 
 logger = logging.getLogger(__name__)
@@ -92,9 +93,16 @@ async def create_memory(request: Any, payload: MemoryCreateIn) -> MemoryOut:  # 
     """手动新增一条个人记忆（律师主动说「记住…」时的落库端点）。"""
     lawyer = _current_user(request)
 
+    # B-INJ-10：MCP 工具写入未获人工审批 → 先落 pending（不进后续会话 system prompt）；
+    # 审批卡获批（审批闸门置位 x-fachuan-tool-approved）→ active（审批通过即视为确认）；
+    # 律师在页面手动保存（非 MCP 来源）→ None，保持原有默认 active。
+    write_status = persistent_memory_write_status(request)
+
     def _run() -> MemoryOut:
         try:
-            memory = memory_service.create_memory(lawyer, content=payload.content, kind=payload.kind)
+            memory = memory_service.create_memory(
+                lawyer, content=payload.content, kind=payload.kind, status=write_status
+            )
         except ValueError as exc:
             raise ValidationException(str(exc)) from exc
         return MemoryOut(**memory_service.memory_to_dict(memory))
@@ -187,6 +195,10 @@ async def create_project_note(request: Any, payload: ProjectNoteIn) -> MemoryOut
     if contract_id is None and case_id is None:
         contract_id, case_id = await _session_anchors(session_id=payload.session_id, user_id=lawyer.pk)
 
+    # B-INJ-10：同 create_memory——MCP 工具未经审批的写入先 pending（项目笔记同团队
+    # 可见且会进同项目所有会话的 system prompt，不能由被注入的会话静默生效）。
+    write_status = persistent_memory_write_status(request)
+
     def _run() -> MemoryOut:
         try:
             memory = memory_service.create_note(
@@ -196,6 +208,7 @@ async def create_project_note(request: Any, payload: ProjectNoteIn) -> MemoryOut
                 case_id=case_id,
                 kind=payload.kind,
                 supersede_id=payload.supersede_id,
+                status=write_status,
             )
         except ValueError as exc:
             raise ValidationException(str(exc)) from exc
@@ -304,12 +317,13 @@ async def forget_memory(request: Any, memory_id: str) -> dict[str, Any]:  # prag
 
 @router.post("/{memory_id}/restore", response=MemoryOut)
 async def restore_memory(request: Any, memory_id: str) -> MemoryOut:  # pragma: no cover
-    """恢复已删除的记忆。"""
+    """恢复已删除的记忆（MCP 工具未经人工审批的恢复落 pending，确认后才生效）。"""
     lawyer = _current_user(request)
+    write_status = persistent_memory_write_status(request)
 
     def _run() -> MemoryOut:
         try:
-            memory = memory_service.restore_memory(lawyer, memory_id)
+            memory = memory_service.restore_memory(lawyer, memory_id, status=write_status)
         except ValueError as exc:
             raise NotFoundError(str(exc)) from exc
         return MemoryOut(**memory_service.memory_to_dict(memory))

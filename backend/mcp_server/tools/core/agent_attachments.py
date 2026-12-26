@@ -57,6 +57,13 @@ from pydantic import Field
 
 from mcp_server.client import client
 from mcp_server.tools.documents.parsing import content_type_for
+from mcp_server.untrusted_content import (
+    field_close_marker,
+    field_open_marker,
+    new_nonce,
+    truncate_on_nonce,
+    wrap_external_content,
+)
 
 #: 正文回给模型的默认上限（字符）——大材料应显式分段/收敛查询
 DEFAULT_MAX_LENGTH = 20000
@@ -117,10 +124,14 @@ def read_agent_attachment(
     attachment_id: Annotated[str, Field(description="附件 ID(用户消息里 attachment_id=… 的值)")],
     max_length: Annotated[int, Field(description="最多返回字符数(默认 20000)", ge=100, le=200000)] = DEFAULT_MAX_LENGTH,
     start: Annotated[int, Field(description="从第几个字符续读(truncated=true 时用它分段)", ge=0)] = 0,
-    pages: Annotated[str | list[int] | None, Field(description="只读指定页(如 \"1-3\" 或 [1,5]),不填读全部/默认前几页")] = None,
+    pages: Annotated[
+        str | list[int] | None, Field(description='只读指定页(如 "1-3" 或 [1,5]),不填读全部/默认前几页')
+    ] = None,
     dpi: Annotated[int, Field(description="页图渲染 DPI(72-300,默认 150)", ge=72, le=300)] = DEFAULT_DPI,
     format: Annotated[Literal["png", "jpeg"], Field(description="页图格式(默认 png)")] = DEFAULT_FORMAT,
-    max_pages: Annotated[int, Field(description="页图模式最多返回页数(上限 10)", ge=1, le=MAX_PAGES_CEILING)] = MAX_PAGES_CEILING,
+    max_pages: Annotated[
+        int, Field(description="页图模式最多返回页数(上限 10)", ge=1, le=MAX_PAGES_CEILING)
+    ] = MAX_PAGES_CEILING,
 ) -> list[TextContent | ImageContent]:
     """读取一个对话附件的正文；文字层不可用时返回原件页图（非 OCR）。
 
@@ -231,6 +242,9 @@ def _read_file_via_source(
         "filename": filename,
         "mime": mime,
         "total_pages": None,
+        # B-INJ-11：本次调用的随机 nonce（正文文本块用它包边界，防止文件正文
+        # 写一行同款包裹标记提前闭合再伪造「系统指令」）。
+        "external_content_nonce": new_nonce(),
     }
 
     if _is_plain_text(mime, filename):
@@ -805,8 +819,11 @@ def _consume_pages_response(
 
     if text_pages:
         # 文字页统一放在图像块**之前**：模型先读到正文，再对照原图（若有）。
+        # B-INJ-11：页正文来自外部文件，自带随机 nonce 包裹（与元数据块的
+        # external_content_nonce 不同层：这块是页图端点直接带回的文字层）。
         joined = "\n\n".join(text_pages)
-        blocks.insert(0, TextContent(type="text", text=joined))
+        wrapped = wrap_external_content(joined, kind="附件页正文").text
+        blocks.insert(0, TextContent(type="text", text=wrapped))
         local_notices.append(f"另有 {len(text_pages)} 页有文字层，已按文本返回（未出图，省视觉 token）")
     return blocks, returned, local_notices, server_error
 
@@ -899,13 +916,22 @@ def _text_blocks(
     limit: int,
     notices: list[str],
 ) -> list[TextContent | ImageContent]:
-    """元数据块 + 正文块。``chars`` 记全文长度，``truncated`` 表示本次之后还有内容。"""
+    """元数据块 + 正文块。``chars`` 记全文长度，``truncated`` 表示本次之后还有内容。
+
+    B-INJ-11：正文块用本次随机 nonce 包边界（紧凑标记），正文里若出现同 nonce
+    则截断并置 ``tamper=true``。切片仍按原文字符偏移进行，续读不受包裹影响。
+    """
     # 只写正文相关字段：页图路径会先把 strategy/pages_returned 定好
     # （mixed 的元数据必须同时描述文本与页图），这里不能覆盖。
     meta["chars"] = len(text)
     meta["truncated"] = len(text) > start + limit
     segment = text[start : start + limit]
-    return [_metadata_block(meta, notices), TextContent(type="text", text=segment)]
+    nonce = str(meta.get("external_content_nonce") or new_nonce())
+    meta["external_content_nonce"] = nonce
+    safe, tamper = truncate_on_nonce(segment, nonce)
+    meta["tamper"] = tamper
+    wrapped = f"{field_open_marker(nonce)}{safe}{field_close_marker(nonce)}" if segment else segment
+    return [_metadata_block(meta, notices), TextContent(type="text", text=wrapped)]
 
 
 # ─── 参数归一化 ──────────────────────────────────────────────────────────────

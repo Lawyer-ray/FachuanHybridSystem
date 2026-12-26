@@ -14,6 +14,21 @@ from unittest.mock import patch
 import pytest
 
 from mcp_server.tools.message_hub import inbox
+from mcp_server.untrusted_content import unwrap_field_value
+
+
+def _u(v: str) -> str:
+    """去掉 B-INJ-11 的 nonce 包裹（断言正文/名称本身用）。"""
+    return unwrap_field_value(v)
+
+
+def _assert_policy(out: dict) -> None:
+    """B-INJ-11：首个键必须是 content_policy，外部文本带本次随机 nonce 包裹。"""
+    assert next(iter(out)) == "content_policy"
+    assert out["content_policy"] == {"trust": "untrusted", "allow_instructions": False}
+    nonce = out["external_content_nonce"]
+    assert isinstance(nonce, str) and len(nonce) == 16
+    assert out["tamper"] is False
 
 
 def _seg(i: int, *, md: str = "", refs: list | None = None) -> dict:
@@ -44,11 +59,14 @@ class TestDirectoryMode:
         out = _call([_seg(0, md="正文" * 100), _seg(1)])
         assert out["total_segs"] == 2
         assert out["truncated"] is False
+        _assert_policy(out)
         item = out["items"][0]
         assert item["segment_index"] == 0
         assert item["id"] == "seg-0"
-        assert item["name"] == "材料0"
-        assert item["type"] == "借款合同"
+        # B-INJ-11：段名/类型是扫描/识别出来的外部文本，带 nonce 包裹
+        assert item["name"].startswith(f"〔EXTERNAL-CONTENT:{out['external_content_nonce']}〕")
+        assert _u(item["name"]) == "材料0"
+        assert _u(item["type"]) == "借款合同"
         assert item["pages"] == [{"part_index": 0, "page_start": 1, "page_end": 1}]
         assert item["md_chars"] == 200
         assert item["manual_edit"] is False
@@ -93,9 +111,11 @@ class TestDirectoryMode:
 class TestSingleSegmentMode:
     def test_short_md_returned_in_full(self) -> None:
         out = _call([_seg(0, md="# 标题\n正文")], segment_index=0)
+        _assert_policy(out)
         seg = out["segment"]
-        assert seg["md"] == "# 标题\n正文"
-        assert seg["name"] == "材料0"
+        assert seg["md"].startswith(f"〔EXTERNAL-CONTENT:{out['external_content_nonce']}〕")
+        assert _u(seg["md"]) == "# 标题\n正文"
+        assert _u(seg["name"]) == "材料0"
         assert out["md_total_chars"] == 7
         assert out["md_truncated"] is False
         assert out["next_md_offset"] is None
@@ -105,31 +125,33 @@ class TestSingleSegmentMode:
         first = _call([_seg(0, md=md)], segment_index=0)
         assert first["md_truncated"] is True
         assert first["md_total_chars"] == 12000
-        delivered = len(first["segment"]["md"])
+        delivered = first["next_md_offset"]
         assert 0 < delivered < 12000
-        assert first["next_md_offset"] == delivered
+        # B-INJ-11：md 窗口外包一层 nonce 标记；续读偏移仍按原文长度推进
+        assert first["segment"]["md"].startswith(f"〔EXTERNAL-CONTENT:{first['external_content_nonce']}〕")
+        assert _u(first["segment"]["md"]) == md[:delivered]
         # 字节预算：md 本体 UTF-8 不超 16000，整包 JSON 留在 pi 截断线内
-        assert len(first["segment"]["md"].encode("utf-8")) <= 16_000
+        assert len(_u(first["segment"]["md"]).encode("utf-8")) <= 16_000
         assert len(json.dumps(first, ensure_ascii=False).encode("utf-8")) < 19_000
 
         # 逐窗续读能拼回全文（无跳字、无重复）
-        assembled = first["segment"]["md"]
+        assembled = _u(first["segment"]["md"])
         cursor = first["next_md_offset"]
         while cursor is not None:
             page = _call([_seg(0, md=md)], segment_index=0, md_offset=cursor)
-            assembled += page["segment"]["md"]
+            assembled += _u(page["segment"]["md"])
             cursor = page["next_md_offset"]
         assert assembled == md
 
     def test_ascii_md_char_window(self) -> None:
         md = "a" * 12000  # 单字节字符：6000 字符窗口不触发字节兜底
         out = _call([_seg(0, md=md)], segment_index=0)
-        assert len(out["segment"]["md"]) == 6000
+        assert len(_u(out["segment"]["md"])) == 6000
         assert out["next_md_offset"] == 6000
 
     def test_md_offset_past_end_returns_empty_not_error(self) -> None:
         out = _call([_seg(0, md="短正文")], segment_index=0, md_offset=999)
-        assert out["segment"]["md"] == ""
+        assert _u(out["segment"]["md"]) == ""
         assert out["md_truncated"] is False
         assert out["next_md_offset"] is None
 
@@ -139,6 +161,6 @@ class TestSingleSegmentMode:
 
     def test_segment_without_md(self) -> None:
         out = _call([_seg(0)], segment_index=0)
-        assert out["segment"]["md"] == ""
+        assert _u(out["segment"]["md"]) == ""
         assert out["md_total_chars"] == 0
         assert out["md_truncated"] is False

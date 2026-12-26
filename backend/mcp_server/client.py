@@ -14,6 +14,7 @@ import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import config
+from .approval_context import TOOL_APPROVAL_HEADER, TOOL_ORIGIN_HEADER, current_tool_approved, in_tool_call
 from .cancellation import ToolCancelled, should_abort
 from .config import http_transport_enabled
 from .identity import SESSION_HEADER, current_session_id, passthrough_authorization
@@ -77,10 +78,22 @@ def _with_session_header(headers: dict[str, str]) -> dict[str, str]:
 
     来源是 MCP 入站的 ``X-Fachuan-Session``（见 ``identity.current_session_id``）。
     没有会话（stdio / 脚本 / 后台任务）就不带头：REST 侧按「律师手动操作」放行。
+
+    B-INJ-10：工具调用经过人工审批时再附带 ``x-fachuan-tool-approved: 1``，
+    REST 的持久化记忆/笔记写入口据此决定「审批通过即确认（active）」还是
+    「未确认先 pending（不进 system prompt）」。该头只由本进程在审批闸门批准后
+    置位，模型无法通过工具参数伪造。
     """
     session_id = current_session_id()
     if session_id:
         headers[SESSION_HEADER] = session_id
+        if current_tool_approved():
+            headers[TOOL_APPROVAL_HEADER] = "1"
+    # B-INJ-10：MCP tools/call 来源标记。即使没有会话头（stdio / 后台任务），
+    # REST 也要能区分「agent 工具写入」与「律师页面手动保存」——前者未经
+    # 人工审批必须落 pending，不能静默进后续会话的 system prompt。
+    if in_tool_call():
+        headers[TOOL_ORIGIN_HEADER] = "1"
     return headers
 
 
