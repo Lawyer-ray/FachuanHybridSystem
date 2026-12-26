@@ -170,7 +170,12 @@ object StreamAccumulator {
 
             "error" -> {
                 val index = assistantIndex(msgs)
-                if (index != null) msgs[index] = msgs[index].copy(failed = true)
+                if (index != null) {
+                    // `error` 帧不终止流（CONTRACT §2.2）；终态（streaming=false/failed=true/thinkingDone=true）
+                    // 由 AppSessionStore 在 EOF/对账时结算（真机 F-01 不得留「正在思考…」僵尸气泡）。
+                    val current = msgs[index]
+                    msgs[index] = current.copy(failed = true, thinkingDone = true)
+                }
             }
 
             "done" -> {

@@ -254,6 +254,20 @@ data class AbortReceipt(val success: Boolean = false, val disposition: String = 
 @Serializable
 data class RatingReceipt(@SerialName("message_id") val messageId: Int = 0, val rating: String = "")
 
+/** `POST /agent/sessions/{id}/tools/{tool_call_id}/cancel` 的回执（`ok=false` 不是错误，只是就地提示）。 */
+@Serializable
+data class ToolCancelReceipt(
+    val ok: Boolean = false,
+    val reason: String = "",
+    @SerialName("tool_call_id") val toolCallId: String = "",
+)
+
+/** 重生成 / 续写模式（后端 `RegenerateIn.mode`）。 */
+enum class RegenerateMode(val wire: String) {
+    Regenerate("regenerate"),
+    Continue("continue"),
+}
+
 @Serializable
 data class ApprovalDecideResult(val success: Boolean = false, val approved: Boolean = false, val error: String? = null)
 
@@ -424,6 +438,12 @@ data class CopilotMessage(
     val metaSessionId: String? = null,
     val metaAgents: List<String> = emptyList(),
     val uiActionLog: List<UiActionRecord> = emptyList(),
+    /** 旧回答被重生成取代（后端 `metadata.superseded=true`）；UI 弱化/隐藏，历史合并双向剔除。 */
+    val superseded: Boolean = false,
+    /** 本轮发送快照 id（= `SendSnapshot.id`）；失败气泡据此对应 `state.recoverableSends` 的重试/取回。 */
+    val sendSnapshotId: String? = null,
+    /** 工具取消回执 `ok=false` 的就地提示（不弹全局错误）。 */
+    val toolCancelReason: String? = null,
 )
 
 // ── SSE events ──────────────────────────────────────────────────────────

@@ -60,6 +60,15 @@ object OutgoingBuilder {
         }
     }
 
+    /**
+     * 引用到输入框的单条校验（消息操作栏用）：归属必须匹配当前会话、subpath 合法、选段非空。
+     * 不完整草稿校验，只回答「这条引用能不能写进 ComposerDraft.quote」。
+     */
+    fun validateQuote(kind: String, ownerId: Int, scope: SessionScope) {
+        checkOwner(kind, ownerId, scope)
+        if (scope.isChat) throw ValidationException("当前是通用对话，选段没有可归属的案件/合同")
+    }
+
     private fun validateMention(candidate: MentionCandidate, scope: SessionScope) {
         checkOwner(candidate.ownerKind, candidate.ownerId, scope)
         val root = candidate.kind == "case" || candidate.kind == "contract"

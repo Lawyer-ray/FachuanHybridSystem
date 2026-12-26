@@ -10,6 +10,7 @@ import org.junit.Test
 import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.CopilotMessage
+import top.xlaw.fachuan.core.model.ToolState
 
 class StreamAccumulatorFramesTest {
     private fun assistant() = CopilotMessage(id = "a1", role = ChatRole.Assistant, streaming = true, agentKind = "pi")
@@ -163,5 +164,79 @@ class StreamAccumulatorFramesTest {
         assertTrue(msg.truncated)
         assertFalse(msg.failed)
         assertNull(msg.serverId)
+    }
+
+    @Test
+    fun errorFrameMarksThinkingDoneSoNoZombieThinkingLabel() {
+        // F-01：thinking 后收到 error，不得停在 thinkingDone=false（「正在思考…」）
+        val thinking = CopilotMessage(
+            id = "a1",
+            role = ChatRole.Assistant,
+            streaming = true,
+            thinking = "想",
+            thinkingDone = false,
+            agentKind = "pi",
+        )
+        val messages = StreamAccumulator.applyBound(
+            AgentStreamEvent(type = "error", code = "unknown", message = "unknown"),
+            "a1",
+            listOf(thinking),
+            emptyList(),
+            emptyList(),
+        ).messages
+        val msg = messages.single()
+        assertTrue(msg.failed)
+        assertTrue("error 帧后思考块必须结束", msg.thinkingDone)
+        assertTrue(msg.streaming) // error 不终止流；终态由 store 在 EOF 结算
+    }
+
+    @Test
+    fun toolCancelledFrameStopsRunningToolAndFreezesEndTime() {
+        var now = 1_000L
+        var messages = listOf(assistant())
+        messages = StreamAccumulator.apply(
+            AgentStreamEvent(type = "tool_call", toolCallId = "c1", name = "web_search", status = "running"),
+            messages,
+            emptyList(),
+            emptyList(),
+            nowMillis = { now },
+        ).messages
+        val running = messages.last()
+        assertEquals(ToolState.Running, running.toolState)
+        assertEquals(1_000L, running.toolStartedAt)
+
+        now = 2_400L
+        val stopped = StreamAccumulator.apply(
+            AgentStreamEvent(type = "tool_cancelled", toolCallId = "c1", name = "web_search"),
+            messages,
+            emptyList(),
+            emptyList(),
+            nowMillis = { now },
+        ).messages.last()
+        assertEquals(ToolState.Stopped, stopped.toolState)
+        assertFalse(stopped.streaming)
+        assertEquals(2_400L, stopped.toolEndedAt)
+    }
+
+    @Test
+    fun toolCallForChangedArgsUpdatesExistingRunningRow() {
+        var messages = listOf(assistant())
+        messages = StreamAccumulator.apply(
+            AgentStreamEvent(
+                type = "tool_call",
+                toolCallId = "c1",
+                name = "read_file",
+                status = "paused",
+                arguments = kotlinx.serialization.json.buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive("a.pdf"))
+                },
+            ),
+            messages,
+            emptyList(),
+            emptyList(),
+        ).messages
+        val paused = messages.last()
+        assertEquals(ToolState.Paused, paused.toolState)
+        assertEquals("read_file", paused.toolName)
     }
 }
