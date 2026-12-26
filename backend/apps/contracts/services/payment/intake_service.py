@@ -30,14 +30,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Q, QuerySet, Sum
 from django.utils import timezone
 
-from apps.contracts.models import (
-    ContractFinanceLog,
-    ContractPayment,
-    IntakeStatus,
-    Invoice,
-    LogLevel,
-    PaymentIntake,
-)
+from apps.contracts.models import ContractFinanceLog, ContractPayment, IntakeStatus, Invoice, LogLevel, PaymentIntake
 from apps.contracts.services.payment.intake_eligibility import (
     EXCLUDED_ARCHIVED,
     EXCLUDED_CASE_CLOSED,
@@ -118,11 +111,27 @@ def open_count(user: Any) -> int:
 
 
 @transaction.atomic
-def confirm_intake(*, intake_id: int, contract_id: int | None, user: Any, note: str = "") -> PaymentIntake:
+def confirm_intake(
+    *,
+    intake_id: int,
+    contract_id: int | None,
+    user: Any,
+    note: str = "",
+    org_access: dict[str, Any] | None = None,
+    perm_open_access: bool = False,
+) -> PaymentIntake:
     """确认归属并**创建收款记录**。
 
     Args:
         contract_id: 省略 = 采纳系统建议；显式传入 = 人工改判到该项目。
+        org_access: 当前请求的组织访问上下文（团队授权/额外案件授权），
+            用于目标合同的行级 ACL（与 `selectable_contracts` 同源）。
+        perm_open_access: 开放访问开关（与 `ContractAccessPolicy` 同口径）。
+
+    安全边界（A-01）：请求体里的 ``contract_id`` **不可信**。无论采纳建议还是
+    人工改判，目标合同都必须过 ``ContractAccessPolicy`` 的对象级 ACL，且必须在
+    ``eligible_contract_qs`` 的合格项目池内；否则 403 / 400。下拉接口的 ACL
+    只是前端候选收敛，不能替代这里对直接构造请求的校验。
     """
     from apps.core.exceptions import NotFoundError, ValidationException
 
@@ -140,18 +149,33 @@ def confirm_intake(*, intake_id: int, contract_id: int | None, user: Any, note: 
         raise ValidationException("请选择要归属的项目")
 
     from apps.contracts.models import Contract
+    from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
 
     contract = Contract.objects.select_for_update().filter(pk=target_id).first()
     if contract is None:
         raise NotFoundError(f"项目 {target_id} 不存在")
 
+    # 目标合同对象级 ACL（A-01）：与合同详情/收款列表/下拉同一份 ContractAccessPolicy。
+    # 无权返回 403（PermissionDenied），不泄露该合同是否属于可认领池。
+    ContractAccessPolicy().ensure_access(
+        contract_id=target_id,
+        user=user,
+        org_access=org_access,
+        perm_open_access=perm_open_access,
+        contract=contract,
+        message="无权限操作该合同",
+    )
+
     # 已收合计：用行锁后的实时值判断是否超付
     paid_total = contract.payments.aggregate(total=Sum("amount")).get("total") or Decimal("0")
-    # 目标合同资格校验：归档/未签约/案件已结案不能承接这笔到账；
-    # 已收满（超付）仍放行——只告警不阻断（财务上多收了钱不该被系统拒绝记录）
-    ineligible = ineligible_reason(contract, paid_total=paid_total)
-    if ineligible in (EXCLUDED_ARCHIVED, EXCLUDED_UNSIGNED, EXCLUDED_CASE_CLOSED):
-        raise ValidationException(f"{EXCLUDED_LABELS[ineligible]}，不能承接这笔到账")
+    # 目标合同资格校验：必须仍在可认领的合格项目池内（与自动匹配/下拉同源 eligible_contract_qs）。
+    # 已收满（超付）仍放行——只告警不阻断（财务上多收了钱不该被系统拒绝记录，见设计 §7.2），
+    # 因此这里 exclude_fully_paid=False，只拦归档/未签约/案件全结案。
+    if not eligible_contract_qs(include_expired=True, exclude_fully_paid=False).filter(pk=contract.pk).exists():
+        ineligible = ineligible_reason(contract, paid_total=paid_total)
+        if ineligible in (EXCLUDED_ARCHIVED, EXCLUDED_UNSIGNED, EXCLUDED_CASE_CLOSED):
+            raise ValidationException(f"{EXCLUDED_LABELS[ineligible]}，不能承接这笔到账")
+        raise ValidationException("项目不符合到账认领资格，不能承接这笔到账")
     over_paid = contract.fixed_amount is not None and paid_total >= contract.fixed_amount
 
     payment = ContractPayment.objects.create(

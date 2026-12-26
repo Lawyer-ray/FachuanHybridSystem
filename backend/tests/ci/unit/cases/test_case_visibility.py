@@ -52,10 +52,11 @@ class TestCanAccessCase:
 
         assert can_access_case(outsider, case.pk) is True
 
-    def test_staff_and_superuser_are_unrestricted(self) -> None:
+    def test_admin_and_superuser_are_unrestricted(self) -> None:
+        """仅 is_admin / is_superuser 不受案件限制（与 admin_access.is_admin_user 同口径）。"""
         case = CaseFactory()
         CaseAssignment.objects.create(case=case, lawyer=LawyerFactory())
-        admin = LawyerFactory(is_staff=True)
+        admin = LawyerFactory(is_admin=True)
         superuser = LawyerFactory(is_superuser=True)
 
         assert can_access_case(admin, case.pk) is True
@@ -63,12 +64,49 @@ class TestCanAccessCase:
         assert accessible_case_ids(admin) is None
         assert accessible_case_ids(superuser) is None
 
+    def test_staff_alone_is_not_unrestricted(self) -> None:
+        """A-03：is_staff 只是 Django admin 准入标志，不等于律所管理员。
+
+        staff 账号对他人已指派的案件不能读取/裁决；无主案件仍按既有规则开放。
+        """
+        case = CaseFactory()
+        CaseAssignment.objects.create(case=case, lawyer=LawyerFactory())
+        staff = LawyerFactory(is_staff=True)
+        unowned = CaseFactory()
+
+        assert can_access_case(staff, case.pk) is False
+        assert accessible_case_ids(staff) == set()
+        # 无主案件（无指派无授权）对所有普通账号（含 staff）仍开放
+        assert can_access_case(staff, unowned.pk) is True
+
     def test_anonymous_has_nothing(self) -> None:
         case = CaseFactory()
         CaseAssignment.objects.create(case=case, lawyer=LawyerFactory())
 
         assert can_access_case(None, case.pk) is False
         assert accessible_case_ids(None) == set()
+
+
+class TestUnrestrictedPredicate:
+    """非 DB 单测：不受限判定只认 is_admin / is_superuser，is_staff 不再放开。
+
+    用无主键的轻量对象走 `accessible_case_ids` 的早退分支，不触库；
+    `pk=None` 的 staff 若被旧口径当成不受限会返回 `None`，修复后返回空集合 `set()`。
+    """
+
+    def test_staff_alone_is_not_unrestricted(self) -> None:
+        from types import SimpleNamespace
+
+        staff = SimpleNamespace(pk=None, is_staff=True, is_admin=False, is_superuser=False)
+        assert accessible_case_ids(staff) == set()
+
+    def test_admin_and_superuser_are_unrestricted(self) -> None:
+        from types import SimpleNamespace
+
+        admin = SimpleNamespace(pk=None, is_staff=False, is_admin=True, is_superuser=False)
+        superuser = SimpleNamespace(pk=None, is_staff=False, is_admin=False, is_superuser=True)
+        assert accessible_case_ids(admin) is None
+        assert accessible_case_ids(superuser) is None
 
 
 @pytest.mark.django_db

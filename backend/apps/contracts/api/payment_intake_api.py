@@ -292,10 +292,21 @@ def confirm_intake_endpoint(request: HttpRequest, intake_id: int, payload: Confi
     """确认归属并写入收款记录。
 
     ``contract_id`` 省略即采纳系统建议；传入即人工改判。
+    目标合同的对象级 ACL 在服务层按当前请求的 ``AccessContext`` 统一校验
+    （A-01：请求体里的 ``contract_id`` 不可信）。
     """
     from apps.contracts.services.payment.intake_service import confirm_intake
+    from apps.core.security import get_request_access_context
 
-    intake = confirm_intake(intake_id=intake_id, contract_id=payload.contract_id, user=request.user, note=payload.note)
+    ctx = get_request_access_context(request)
+    intake = confirm_intake(
+        intake_id=intake_id,
+        contract_id=payload.contract_id,
+        user=ctx.user,
+        note=payload.note,
+        org_access=ctx.org_access,
+        perm_open_access=ctx.perm_open_access,
+    )
     return {
         "success": True,
         "message": "已确认并写入收款记录",
