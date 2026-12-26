@@ -146,6 +146,12 @@ export function ArchiveChecklistPanel({
     reorderWithin(itemCode, next)
   }
 
+  /** 触屏跨项移动入口：把材料移到另一个清单项（与拖到另一项同一条 a.move 路径） */
+  const handleMoveToItem = (itemCode: string, material: ArchiveMaterial, targetCode: string) => {
+    if (targetCode === itemCode) return
+    void a.move(material.id, targetCode)
+  }
+
   /** 一次拖拽的结算：同项内 → 排序；跨项 → 移动 */
   const handleDrop = (d: ArchiveDragging, t: ArchiveDropTarget) => {
     if (t.code === d.fromCode) {
@@ -301,6 +307,8 @@ export function ArchiveChecklistPanel({
                     onPreviewMaterial={(m) => void openSigned(archiveMaterialUrl(contractId, m.id))}
                     onRequestDeleteMaterial={setPendingDelete}
                     onMoveMaterial={(m, dir) => handleMoveMaterial(item.code, m, dir)}
+                    onMoveMaterialToItem={(m, targetCode) => handleMoveToItem(item.code, m, targetCode)}
+                    moveTargets={visibleItems.filter((it) => it.code !== item.code).map((it) => ({ code: it.code, name: it.name }))}
                     onOpenItem={(code, preview) => void openSigned(archiveItemUrl(contractId, code, preview))}
                     onPreviewTemplate={(it) => {
                       if (!it.template) return

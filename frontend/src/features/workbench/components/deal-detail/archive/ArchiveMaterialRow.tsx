@@ -1,6 +1,13 @@
-import { ArrowDown, ArrowUp, Eye, FileText, GripVertical, Loader2, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, FileText, GripVertical, Loader2, MoveRight, Trash2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 
 import type { ArchiveA4Miss, ArchiveMaterial } from '../../../api'
 import { dragPropsFor, useArchiveDnd } from './archive-dnd'
@@ -34,6 +41,8 @@ export function ArchiveMaterialRow({
   onMoveDown,
   canMoveUp = false,
   canMoveDown = false,
+  onMoveToItem,
+  moveTargets,
   a4,
 }: {
   material: ArchiveMaterial
@@ -50,6 +59,10 @@ export function ArchiveMaterialRow({
   onMoveDown?: () => void
   canMoveUp?: boolean
   canMoveDown?: boolean
+  /** 触屏无拖拽：跨项「移动到…」菜单（仅 pointer-coarse 显示；传给外层调 a.move） */
+  onMoveToItem?: (targetCode: string) => void
+  /** 可移动到的其他清单项（当前项已排除） */
+  moveTargets?: ReadonlyArray<{ code: string; name: string }>
   /**
    * 这份材料「不是 A4」（A4 体检结果，只读）。挂一枚小签让人**在生成之前**就看见——
    * 生成卷宗时会自动缩进 A4 画布，但那是事后；这里管的是事前。
@@ -124,6 +137,38 @@ export function ArchiveMaterialRow({
           >
             <ArrowDown className="size-[13px]" aria-hidden />
           </button>
+        </span>
+      )}
+      {/* 跨项移动：拖拽到另一项在触屏不可用；「移动到…」子菜单列其他清单项。
+          只给 pointer-coarse 显示（桌面端用拖拽），且无候选项时不渲染。 */}
+      {onMoveToItem && moveTargets && moveTargets.length > 0 && (
+        <span className="hidden flex-none items-center pointer-coarse:flex">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`移动到其他清单项 ${material.original_filename}`}
+                title="移动到其他清单项"
+                className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <MoveRight className="size-[13px]" aria-hidden />
+              </button>
+            </DropdownMenuTrigger>
+            {/* z-[140]：菜单 portal 默认 z-[120] 低于弹窗基线 z-[130]，在归档工作台
+                （Dialog）里会被 dialog-overlay 拦住点不到；抬到弹窗之上、toast 之下。 */}
+            <DropdownMenuContent align="end" className="z-[140] max-h-[calc(var(--app-vh)*55)] w-[220px] overflow-y-auto">
+              <DropdownMenuLabel className="text-meta text-muted-foreground">移动到…</DropdownMenuLabel>
+              {moveTargets.map((t) => (
+                <DropdownMenuItem
+                  key={t.code}
+                  aria-label={`移动到「${t.name}」`}
+                  onClick={() => onMoveToItem(t.code)}
+                >
+                  <span className="min-w-0 truncate">{t.name}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </span>
       )}
       <span className="flex w-[52px] flex-none justify-end">

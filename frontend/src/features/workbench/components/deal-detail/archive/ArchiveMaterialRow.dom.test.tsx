@@ -200,3 +200,36 @@ describe('触屏排序替代入口（上移 / 下移）', () => {
     expect(screen.queryByRole('button', { name: /^下移/ })).toBeNull()
   })
 })
+
+describe('触屏跨项移动（「移动到…」菜单）', () => {
+  it('pointer-coarse 下渲染移动到按钮；传 moveTargets 时点开菜单可选项', async () => {
+    const onMoveTo = vi.fn()
+    render(
+      <ArchiveDndProvider onDrop={vi.fn()}>
+        <ul>
+          <ArchiveMaterialRow
+            material={MAT(11, '甲.pdf')}
+            code="lt_1"
+            index={0}
+            busy={null}
+            onPreview={vi.fn()}
+            onRequestDelete={vi.fn()}
+            onMoveToItem={onMoveTo}
+            moveTargets={[{ code: 'lt_2', name: '办案质量监督卡' }, { code: 'lt_3', name: '证据目录' }]}
+          />
+        </ul>
+      </ArchiveDndProvider>,
+    )
+    const trigger = screen.getByRole('button', { name: '移动到其他清单项 甲.pdf' })
+    expect(trigger).toBeTruthy()
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    const item = await screen.findByRole('menuitem', { name: '移动到「办案质量监督卡」' })
+    fireEvent.click(item)
+    expect(onMoveTo).toHaveBeenCalledWith('lt_2')
+  })
+
+  it('不传 moveTargets / 空候选 → 不渲染移动到按钮', () => {
+    renderRows()
+    expect(screen.queryByRole('button', { name: /^移动到其他清单项/ })).toBeNull()
+  })
+})
