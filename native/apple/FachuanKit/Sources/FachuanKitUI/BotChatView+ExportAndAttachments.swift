@@ -5,6 +5,14 @@ import UniformTypeIdentifiers
 import FachuanKit
 
 extension BotChatView {
+    /// 导出前停在选择条上的请求参数（当前会话还有更早历史未加载时出现）。
+    struct SessionExportPrompt: Equatable {
+        var format: SessionExportFormat
+        var includeThinking: Bool
+        var includeTools: Bool
+        var jsonMode: SessionJSONExportMode
+    }
+
     var pendingSensitiveCopyBinding: Binding<Bool> {
         Binding(
             get: { pendingSensitiveCopy != nil },
@@ -35,24 +43,214 @@ extension BotChatView {
         exportNotice = "已复制整段答复：\(payload.preflight.loadedCount) 条消息，\(scope)\(sensitive)；已附范围与脱敏说明"
     }
 
+    /// 导出入口：
+    /// - 先清理上次崩溃/强杀残留的超时导出临时文件（`SessionExportTemporaryFiles.cleanup`）；
+    /// - `hasOlder == true`（还有更早历史没加载）时先停在选择条，让律师选「先加载全部历史再导出」或「仍然导出部分记录」；
+    /// - `hasOlder == false`（已确认无更早历史）直接导出并标注 `.complete`，不再无条件 partial。
     func exportSession(
         format: SessionExportFormat,
         includeThinking: Bool = false,
         includeTools: Bool = false,
         jsonMode: SessionJSONExportMode = .full
     ) {
-        let options = SessionExportOptions(includeThinking: includeThinking, includeTools: includeTools)
+        _ = SessionExportTemporaryFiles.cleanup()
+        let prompt = SessionExportPrompt(
+            format: format,
+            includeThinking: includeThinking,
+            includeTools: includeTools,
+            jsonMode: jsonMode
+        )
+        if hasOlder {
+            // 上一轮全量导出残留先清掉，避免旧状态机继续驱动翻页。
+            fullExportWatchdog?.cancel()
+            fullExportWatchdog = nil
+            fullExport = nil
+            fullExportRequest = nil
+            exportPrompt = prompt
+            exportNotice = "当前仅已加载 \(messages.count) 条消息，更早历史未加载；请选择「先加载全部历史再导出」或「仍然导出部分记录」。"
+            return
+        }
+        exportPrompt = nil
+        performExport(prompt, completeness: .complete, rangeNotice: nil)
+    }
+
+    /// 选择条：有待加载更早历史时给出全量导出/部分导出两条路；全量翻页中显示进度与停止。
+    @ViewBuilder
+    var exportAssistantBar: some View {
+        if let running = fullExport, let request = fullExportRequest {
+            HStack(spacing: FachuanSpacing.xs) {
+                if isLoadingOlder {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(FachuanType.micro)
+                        .accessibilityHidden(true)
+                }
+                Text("正在加载更早历史并准备导出 \(request.format == .markdown ? "Markdown" : (request.format == .plainText ? "纯文本" : "JSON"))：已加载 \(messages.count) 条，已请求 \(running.pagesRequested) 页…")
+                    .font(FachuanType.meta)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button("停止全量导出") { cancelFullExport() }
+                    .font(FachuanType.meta)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bot.export.full.cancel")
+            }
+            .foregroundStyle(FachuanColor.statusBlueFg)
+            .padding(.horizontal, FachuanSpacing.lg)
+            .padding(.vertical, 4)
+            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+            .accessibilityIdentifier("bot.export.fullProgress")
+        } else if let prompt = exportPrompt {
+            VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                Text("当前会话还有更早历史未加载：当前仅 \(messages.count) 条已加载，直接导出会标注为部分记录（partial）。")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.statusYellowFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: FachuanSpacing.sm) {
+                    Button("先加载全部历史再导出") {
+                        startFullExport(prompt)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(FachuanColor.primary)
+                    .controlSize(.small)
+                    .disabled(onLoadOlder == nil || isLoadingOlder || isLoadingHistory || isStreaming)
+                    .accessibilityIdentifier("bot.export.full.loadAll")
+
+                    Button("仍然导出部分记录") {
+                        exportPrompt = nil
+                        performExport(prompt, completeness: .partial, rangeNotice: nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bot.export.partialNow")
+
+                    Button("取消") {
+                        exportPrompt = nil
+                        exportNotice = nil
+                    }
+                    .buttonStyle(.plain)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bot.export.prompt.cancel")
+
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, FachuanSpacing.lg)
+            .padding(.vertical, FachuanSpacing.xs)
+            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("bot.export.prompt")
+        }
+    }
+
+    /// 启动「导出全部会话（加载全部历史）」：初始化翻页状态机并立即请求第一页更早历史。
+    func startFullExport(_ prompt: SessionExportPrompt) {
+        guard onLoadOlder != nil else {
+            exportNotice = "当前界面未提供加载更早历史回调，无法全量导出；可仍然导出部分记录。"
+            return
+        }
+        fullExportWatchdog?.cancel()
+        fullExportWatchdog = nil
+        exportPrompt = prompt
+        fullExportRequest = prompt
+        fullExport = SessionFullExportState(loadedMessages: messages)
+        advanceFullExportIfNeeded()
+    }
+
+    /// 壳层在 messages / hasOlder / isLoadingOlder 变化时推进全量导出状态机。
+    func advanceFullExportIfNeeded() {
+        guard var state = fullExport, let request = fullExportRequest else { return }
+        let action = state.observe(
+            messages: messages,
+            hasOlder: hasOlder,
+            isLoadingOlder: isLoadingOlder
+        )
+        fullExport = state
+        switch action {
+        case .requestOlder:
+            exportNotice = "正在加载更早历史…（已加载 \(messages.count) 条）"
+            onLoadOlder?()
+            scheduleFullExportWatchdog()
+        case .waiting:
+            break
+        case .ready:
+            fullExportWatchdog?.cancel()
+            fullExportWatchdog = nil
+            let range = state.range
+            fullExport = nil
+            fullExportRequest = nil
+            exportPrompt = nil
+            performExport(request, completeness: range.completeness, rangeNotice: range.scopeNotice)
+        case .failed(let reason):
+            fullExportWatchdog?.cancel()
+            fullExportWatchdog = nil
+            fullExport = nil
+            fullExportRequest = nil
+            // 保留 exportPrompt，律师仍可手动选择「仍然导出部分记录」。
+            exportNotice = "全量导出未完成：\(reason)当前仅已加载 \(messages.count) 条，未写出文件。"
+        }
+    }
+
+    /// 单次请求看门狗：防 store 拒绝翻页（如流式中）或网络挂起让状态机永远停在 loading。
+    private func scheduleFullExportWatchdog() {
+        fullExportWatchdog?.cancel()
+        fullExportWatchdog = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, var state = fullExport else { return }
+            let action = state.timeout()
+            fullExport = state
+            guard case .failed(let reason) = action else { return }
+            fullExport = nil
+            fullExportRequest = nil
+            exportNotice = "全量导出未完成：\(reason)当前仅已加载 \(messages.count) 条，未写出文件。"
+        }
+    }
+
+    func cancelFullExport() {
+        fullExportWatchdog?.cancel()
+        fullExportWatchdog = nil
+        fullExport = nil
+        fullExportRequest = nil
+        exportNotice = "已停止全量导出，未写出文件；可重新选择导出方式。"
+    }
+
+    /// 会话/草稿归属切换时清掉导出选择条与翻页状态。
+    func resetFullExportState(notice: String?) {
+        fullExportWatchdog?.cancel()
+        fullExportWatchdog = nil
+        fullExport = nil
+        fullExportRequest = nil
+        exportPrompt = nil
+        if let notice { exportNotice = notice }
+    }
+
+    /// 真正写出导出文件（保持既有 macOS NSSavePanel / iOS 分享路径与回调删临时文件逻辑）。
+    /// - `completeness`: 已确认无更早历史或全量翻页收口后为 `.complete`，其余为 `.partial`；
+    /// - `rangeNotice`: 全量导出时复用 `ExportRangeModel.scopeNotice`。
+    func performExport(
+        _ request: SessionExportPrompt,
+        completeness: ExportCompleteness,
+        rangeNotice: String?
+    ) {
+        let options = SessionExportOptions(
+            includeThinking: request.includeThinking,
+            includeTools: request.includeTools,
+            completeness: completeness,
+            rangeNotice: rangeNotice
+        )
         let preflight = SessionExporter.preflight(messages, options: options)
         exportNotice = [preflight.rangeNotice, preflight.sensitivityNotice].compactMap { $0 }.joined(separator: " ")
         let text: String
-        switch format {
+        switch request.format {
         case .markdown: text = SessionExporter.toMarkdown(messages, options: options)
         case .plainText: text = SessionExporter.toPlainText(messages, options: options)
-        case .json: text = SessionExporter.toJSON(messages, mode: jsonMode, options: options)
+        case .json: text = SessionExporter.toJSON(messages, mode: request.jsonMode, options: options)
         }
         #if os(macOS)
+        // macOS 直接写律师选定的路径，不产生临时文件；不清理用户文件。
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = SessionExporter.filename(messages, format: format)
+        panel.nameFieldStringValue = SessionExporter.filename(messages, format: request.format)
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
@@ -65,8 +263,12 @@ extension BotChatView {
         }
         #else
         // iOS：写到临时目录并调起系统分享；分享结束后删除本应用生成的临时文件。
-        let url = SessionExportTemporaryFiles.temporaryURL(filename: SessionExporter.filename(messages, format: format))
+        var url = SessionExportTemporaryFiles.temporaryURL(filename: SessionExporter.filename(messages, format: request.format))
         if (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            // 含案件正文的明文临时文件不进 iCloud/iTunes 备份。
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
             let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             activity.completionWithItemsHandler = { (_: UIActivity.ActivityType?, _: Bool, _: [Any]?, _: Error?) in
                 _ = SessionExportTemporaryFiles.removeTemporaryFile(at: url)

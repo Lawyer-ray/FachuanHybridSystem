@@ -44,6 +44,13 @@ public struct BotChatView: View {
     @State var findIndex = 0
     @State var pendingJumpMessageID: String?
     @State var exportNotice: String?
+    /// 更早历史未加载时，点导出先停在「导出部分 / 先加载全部再导出」的选择条，不静默写 partial 文件。
+    @State var exportPrompt: SessionExportPrompt?
+    /// 全量导出状态机（驱动 loadOlderHistory 翻页到 hasOlder == false 并以权威条数收口为 complete）。
+    @State var fullExport: SessionFullExportState?
+    /// 全量导出的原导出参数（翻页完成后按同一格式/敏感选项写出）。
+    @State var fullExportRequest: SessionExportPrompt?
+    @State var fullExportWatchdog: Task<Void, Never>?
     /// 「复制整段答复」命中敏感内容（思考/工具）时的待确认载荷。
     @State var pendingSensitiveCopy: SessionExporter.SessionClipboardPayload?
     @State var measuredWidth: CGFloat = 0
@@ -77,6 +84,12 @@ public struct BotChatView: View {
     @State var composerFocusRequest: UUID?
     /// 点击悬浮审批条「详情」（或高风险/对象不明点「同意」）时打开完整 ApprovalSheet。
     @State var detailApprovalID: String?
+    /// 多条待审批时的当前选中项（按 id 记忆，处理/消失后由队列模型回退到第一条）。
+    @State var approvalQueue = PendingQueueSelection()
+    /// 多条待答提问时的当前选中项（QuestionSheet 队列导航）。
+    @State var questionQueue = PendingQueueSelection()
+    /// 从任务中心「审批 / 回答」入口而来时，等待目标会话待办列表就绪后选中该条。
+    @State var pendingQueueRequest: PendingQueueRequest?
 
     /// 推荐入口：使用领域聚合配置 `BotChatConfiguration`。
     public init(config: BotChatConfiguration) {
@@ -401,18 +414,29 @@ public struct BotChatView: View {
             } else {
                 messageArea
                 composerPreDockAccessories
+                exportAssistantBar
                 if let status = input.status {
                     let titles = Dictionary(sessions.map { ($0.sessionId, $0.title) }, uniquingKeysWith: { first, _ in first })
                     RunStatusView(status: status, input: input, sessionTitles: titles, select: onSelectSession)
                         .id(status.id)
                 }
-                if let pendingApproval = approvals.first {
+                if let pendingApproval = selectedApproval {
+                    let queue = orderedApprovals
                     InlineApprovalBar(
                         approval: pendingApproval,
                         entry: approvalEntries[pendingApproval.approvalId],
                         isActionable: approvalEntries[pendingApproval.approvalId]?.isActionable,
                         ownershipNote: approvalOwnershipNote(pendingApproval),
-                        queuedCount: approvals.count,
+                        queuedCount: queue.count,
+                        queueIndex: approvalQueue.index(in: queue.map(\.approvalId)) ?? 0,
+                        onSelectPrevious: {
+                            let ids = orderedApprovals.map(\.approvalId)
+                            approvalQueue.step(-1, in: ids)
+                        },
+                        onSelectNext: {
+                            let ids = orderedApprovals.map(\.approvalId)
+                            approvalQueue.step(1, in: ids)
+                        },
                         onOpenDetail: { detailApprovalID = pendingApproval.approvalId },
                         onDecide: { approved, reason in
                             onApprove(pendingApproval.approvalId, approved, reason)
@@ -449,7 +473,12 @@ public struct BotChatView: View {
         } message: { payload in
             Text(payload.preflight.sensitivityNotice ?? "包含思考过程或工具调用记录，请确认后再粘贴到外部文档。")
         }
-        .sheet(item: approvalDetailBinding) { approval in
+        .sheet(item: approvalDetailBinding) { presented in
+            // `sheet(item:)` 的闭包参数是首次弹出时的快照；队列切换时从动态绑定取当前项，避免详情停留在旧审批。
+            let approval = approvalDetailBinding.wrappedValue ?? presented
+            let queue = orderedApprovals
+            let ids = queue.map(\.approvalId)
+            let index = ids.firstIndex(of: approval.approvalId) ?? 0
             ApprovalSheet(
                 approval: approval,
                 isActionable: approvalEntries[approval.approvalId]?.isActionable,
@@ -459,6 +488,48 @@ public struct BotChatView: View {
                     onApprove(approval.approvalId, approved, reason)
                 }
             )
+            .id(approval.approvalId)
+            .overlay(alignment: .topTrailing) {
+                if queue.count > 1 {
+                    HStack(spacing: FachuanSpacing.xs) {
+                        Button {
+                            approvalQueue.step(-1, in: ids)
+                            detailApprovalID = approvalQueue.selectedID(in: ids)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .accessibilityLabel("上一条审批详情")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(index <= 0)
+                        .accessibilityIdentifier("approval.sheet.previous")
+
+                        Text("第 \(index + 1)/\(queue.count) 条")
+                            .font(FachuanType.meta.weight(.medium))
+                            .foregroundStyle(FachuanColor.accentPillFg)
+                            .monospacedDigit()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(FachuanColor.accentPillBg, in: Capsule())
+                            .accessibilityLabel("第 \(index + 1) 条，共 \(queue.count) 条待审批")
+
+                        Button {
+                            approvalQueue.step(1, in: ids)
+                            detailApprovalID = approvalQueue.selectedID(in: ids)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .accessibilityLabel("下一条审批详情")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(index >= queue.count - 1)
+                        .accessibilityIdentifier("approval.sheet.next")
+                    }
+                    .padding(.horizontal, FachuanSpacing.sm)
+                    .padding(.vertical, 6)
+                    .background(FachuanColor.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(FachuanColor.border, lineWidth: 1))
+                    .padding(FachuanSpacing.sm)
+                }
+            }
         }
     }
 }

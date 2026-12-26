@@ -507,6 +507,29 @@ public enum MessageActions {
             failureMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
+        /// 历史已到底（`noMoreHistory == true`）：以当前已加载条数作为权威总数收口。
+        /// 只对 `requestedFull` 的模型生效；取消/失败状态不会被覆盖成完整。
+        public mutating func finish(authoritativeTotal: Int) {
+            guard requestedFull, phase == .loading || phase == .finished else { return }
+            let total = max(authoritativeTotal, 0)
+            if let existing = self.authoritativeTotal {
+                self.authoritativeTotal = max(existing, total)
+            } else {
+                self.authoritativeTotal = total
+            }
+            phase = .finished
+        }
+
+        /// 并入壳层已合并好的消息（只去重计数与记录最早 serverId，不由页大小/重复推断到底）。
+        /// 翻页结束由 `finish(authoritativeTotal:)` 或 `cancel()` / `fail(_:)` 显式收口。
+        public mutating func absorb(_ rows: [CopilotMessage]) {
+            guard requestedFull else { return }
+            for row in rows { seenKeys.insert(Self.key(for: row)) }
+            if let oldest = rows.compactMap(\.serverId).min() {
+                nextBeforeID = nextBeforeID.map { min($0, oldest) } ?? oldest
+            }
+        }
+
         public var scopeNotice: String {
             switch phase {
             case .cancelled:
