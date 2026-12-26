@@ -50,7 +50,7 @@ from mcp_server.cancellation import (
     pending_cancel,
     unbind_token,
 )
-from mcp_server.identity import current_session_id
+from mcp_server.identity import verified_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +142,12 @@ class ToolCancelGateMiddleware:
         ctx: ServerRequestContext[Any, Any],
         call_next: CallNext,
     ) -> HandlerResult:
-        session_id = current_session_id()
-        if not session_id or ctx.method != "tools/call":
+        if ctx.method != "tools/call":
+            return await call_next(ctx)
+        # 会话头未验签（C-07）：先校验它属于当前验签用户，否则误在他人会话的取消旗标上装 watcher；
+        # 越权 / 无身份一律按无会话透传（fail-closed 不加机制）。
+        session_id = await verified_session_id()
+        if not session_id:
             return await call_next(ctx)
         token = CancelToken()
         handle = bind_token(token)

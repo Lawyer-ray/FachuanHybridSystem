@@ -166,6 +166,8 @@ async def request_snapshot(
     page: str | None,
     session_id: str | None,
     timeout_s: float = DEFAULT_TIMEOUT_SECONDS,
+    *,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """请求页面回一份结构化状态；返回 ``status`` 四态之一（超时不抛异常）。
     ``ok`` / ``no_page_state`` 带 ``route`` / ``available_actions`` / ``blocked_actions``（页面没报
@@ -174,9 +176,20 @@ async def request_snapshot(
 
     **返回体绝不带 ``private_state``**（这是整条改动存在的理由），且保证方式是结构性的：两个
     返回分支都过 :func:`_model_facing`，按 :data:`MODEL_FACING_KEYS` 挑键。
+
+    ``user_id``（C-07）：给了就要求 ``session_id`` 属于该用户（fail-closed 视为无通道），
+    否则向他人会话发快照请求等于让别人的页面把结构化状态送给攻击者（信息泄露）。
     """
     if not session_id:
         return {"status": "no_channel"}
+    if user_id is not None:
+        from ..session_service import owned_session_id
+
+        owned = await owned_session_id(session_id, user_id)
+        if not owned:
+            logger.warning("ui_page_state 的 session_id 不属于当前用户（或不存在），按无通道处理: user=%s", user_id)
+            return {"status": "no_channel"}
+        session_id = owned
     # 延迟 import：本模块要能在没有 Django settings 的进程里被 import。
     from ..event_bus import get_bus
 

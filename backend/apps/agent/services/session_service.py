@@ -243,6 +243,27 @@ async def get_session(*, session_id: str, user_id: int | None) -> AgentSession |
     return await _scoped(user_id).filter(session_id=normalized).afirst()
 
 
+async def owned_session_id(session_id: str | None, user_id: int | None) -> str | None:
+    """统一会话归属校验：返回规范化的 session_id 当且仅当会话存在且属于 ``user_id``。
+
+    口令与 :mod:`apps.agent.services.question` 的 ``session.user_id != user_id`` 同源：
+    ``X-Fachuan-Session`` 只是调用方自报的 claim，**不是身份**；身份只来自验签后的
+    ``user_id``。任何消费会话头的入口（MCP 工具 / 审批闸门 / UI 动作 / 快照 / 取消闸门）
+    都必须先过这道校验。
+
+    Fail-closed：缺身份（``user_id is None``）、空串、非法 UUID、会话不存在、属于他人，
+    一律返回 ``None``——调用方按「无会话」处理，不得回退拿会话的所有者当操作者。
+    存在性与归属不向外区分（不泄露他人 session_id 是否真实存在）。
+    """
+    if not session_id or user_id is None:
+        return None
+    normalized = _as_uuid(session_id)
+    if normalized is None:
+        return None
+    owned = await AgentSession.objects.filter(session_id=normalized, user_id=user_id).aexists()
+    return str(normalized) if owned else None
+
+
 async def list_messages(
     *,
     session_id: str,

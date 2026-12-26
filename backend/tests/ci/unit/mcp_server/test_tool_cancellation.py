@@ -293,6 +293,15 @@ class TestGateBehaviour:
 
         return asyncio.run(ToolCancelGateMiddleware()(_Ctx(), inner))
 
+    @staticmethod
+    def _session(value: str) -> Any:
+        """把闸门的会话归属校验（C-07）替身成固定返回值：无身份 / 越权 → 空串。"""
+
+        async def _owned() -> str:
+            return value
+
+        return _owned
+
     def test_passes_through_without_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from mcp_server import tool_cancel_gate
 
@@ -302,9 +311,23 @@ class TestGateBehaviour:
             seen.append(should_abort())
             return {"ok": True}
 
-        monkeypatch.setattr(tool_cancel_gate, "current_session_id", lambda: "")
+        monkeypatch.setattr(tool_cancel_gate, "verified_session_id", self._session(""))
         assert self._run_gate(_inner) == {"ok": True}
         assert seen == [False], "无会话时不该装 token（也起不了 watcher）"
+
+    def test_foreign_session_passes_through_without_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """会话头不属于当前用户（C-07）→ 按无会话透传，不在他人旗标上装 watcher。"""
+        from mcp_server import tool_cancel_gate
+
+        seen: list[bool] = []
+
+        async def _inner(_ctx: Any) -> dict[str, Any]:
+            seen.append(should_abort())
+            return {"ok": True}
+
+        monkeypatch.setattr(tool_cancel_gate, "verified_session_id", self._session(""))
+        assert self._run_gate(_inner) == {"ok": True}
+        assert seen == [False]
 
     def test_non_tool_method_passes_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from mcp_server import tool_cancel_gate
@@ -312,7 +335,7 @@ class TestGateBehaviour:
         async def _inner(_ctx: Any) -> dict[str, Any]:
             return {"tools": []}
 
-        monkeypatch.setattr(tool_cancel_gate, "current_session_id", lambda: "sess-1")
+        monkeypatch.setattr(tool_cancel_gate, "verified_session_id", self._session("sess-1"))
         result = asyncio.run(tool_cancel_gate.ToolCancelGateMiddleware()(_Ctx("tools/list"), _inner))
         assert result == {"tools": []}
 
@@ -322,7 +345,7 @@ class TestGateBehaviour:
 
         from mcp_server import tool_cancel_gate
 
-        monkeypatch.setattr(tool_cancel_gate, "current_session_id", lambda: "sess-1")
+        monkeypatch.setattr(tool_cancel_gate, "verified_session_id", self._session("sess-1"))
         monkeypatch.setattr(tool_cancel_gate, "pending_cancel", lambda _session_id: None)
 
         async def _inner(_ctx: Any) -> dict[str, Any]:
@@ -337,7 +360,7 @@ class TestGateBehaviour:
         from mcp_server import tool_cancel_gate
 
         cleared: list[str] = []
-        monkeypatch.setattr(tool_cancel_gate, "current_session_id", lambda: "sess-1")
+        monkeypatch.setattr(tool_cancel_gate, "verified_session_id", self._session("sess-1"))
         monkeypatch.setattr(tool_cancel_gate, "POLL_INTERVAL_SECONDS", 0.01)
         monkeypatch.setattr(
             tool_cancel_gate,

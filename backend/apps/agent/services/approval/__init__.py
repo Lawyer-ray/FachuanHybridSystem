@@ -52,6 +52,7 @@ from .flow import (
     _approval_message,
     _sse_channel,
     allow_offline_approval,
+    approval_dedupe_key,
     decide_approval,
     request_approval,
 )
@@ -140,6 +141,7 @@ __all__ = [
     "allow_offline_approval",
     "request_approval",
     "decide_approval",
+    "approval_dedupe_key",
     "_sse_channel",
     "_approval_message",
     # queries

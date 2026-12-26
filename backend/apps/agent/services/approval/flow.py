@@ -19,6 +19,7 @@ from django.utils import timezone
 
 from ...models import AgentApproval, AgentSession
 from ..event_bus import redis_cache_enabled
+from ..session_service import get_session
 from .policy import lookup_approval_policy, multi_lane_write_refusal
 from .risk import (
     OFFLINE_TIMEOUT,
@@ -95,23 +96,33 @@ async def _has_remote_subscribers(bus: Any, session_id: str) -> bool:
     return False
 
 
-def approval_dedupe_key(*, session_id: str | None, tool_name: str, tool_args: dict[str, Any] | None) -> str:
-    """同一调用的去重键：``sha256(session|短工具名|稳定参数)``。
+def approval_dedupe_key(
+    *,
+    session_id: str | None,
+    tool_name: str,
+    tool_args: dict[str, Any] | None,
+    user_id: int | None = None,
+) -> str:
+    """同一调用的去重键：``sha256(user|session|短工具名|稳定参数)``。
 
-    三个入口（pi 扩展���MCP 服务端闸门、写端点兑底）共用同一张审批卡，
-    必须以「会话 + 工具 + 参数」为键；只用工具名会把「删 A 案」与
+    三个入口（pi 扩展 / MCP 服务端闸门 / 写端点兜底）共用同一张审批卡，
+    必须以「操作者 + 会话 + 工具 + 参数」为键；只用工具名会把「删 A 案」与
     「删 B 案」合成一张卡。
+
+    ``user_id`` 进入键（D-BENCHMARK §2.8）：DB 审批台账 ``_consume_db_grant`` 只按
+    ``dedupe_key`` 找已批准未消费的行；若键里没有操作者，拿到他人 ``session_id`` 的
+    调用方可凭「同会话 + 同工具 + 同参数」兑付别人的批准。
+    ``user_id is None``（stdio / 无身份环境）时**不写 ``u`` 字段**，与旧键逐字一致，
+    保持既有兼容语义。
     """
-    payload = json.dumps(
-        {
-            "s": session_id or "",
-            "t": short_tool_name(tool_name),
-            "a": tool_args or {},
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-        default=str,
-    )
+    fields: dict[str, Any] = {
+        "s": session_id or "",
+        "t": short_tool_name(tool_name),
+        "a": tool_args or {},
+    }
+    if user_id is not None:
+        fields["u"] = int(user_id)
+    payload = json.dumps(fields, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
@@ -196,6 +207,15 @@ async def request_approval(
     分级判定取代原来的布尔判定：中级（常规写）静默放行但记审计标记，
     紧急级（批量清空）要求前端二次确认并给更长的等待时间。
 
+    ## 会话归属（C-07 / D-BENCHMARK §2.8）
+
+    ``session_id`` 来自未验签的 ``X-Fachuan-Session``；``user_id`` 才是验签身份。
+    ``user_id`` 给了就必须与 ``AgentSession.user_id`` 一致，否则一律按「无会话」
+    fail-closed（不落会话关联、不向该 SSE 通道 publish、不拿它当去重键）——
+    与 :mod:`apps.agent.services.question` 的 ``session.user_id != user_id`` 同口径。
+    ``user_id is None``（stdio / 无身份环境）时保留兼容路径：按 ``session_id`` 查会话，
+    但若该会话已有属主则同样按无会话 fail-closed；会话无属主时行为与改造前一致。
+
     Args:
         timeout: 显式指定等待上限；``None`` 时按风险等级取（紧急级更长）。
         offline_timeout: 无人在线时挂起等离线决定的上限。
@@ -204,6 +224,33 @@ async def request_approval(
         ``(approved, approval_id)``。``approved`` 为 ``True`` 才放行。
     """
     approval_id = uuid.uuid4().hex
+
+    # ── 会话归属校验：必须在多栏拒写 / 去重 / 落库 / publish 之前 ──
+    # session_id 来自未验签请求头：有身份（user_id）时要求它真属于该用户；缺身份
+    # （user_id=None，stdio / 调试模式）时只接受无主会话（或查不到 UUID 的纯缓存键），
+    # 有属主的会话一律拒绝——绝不回退拿 session.user_id 当操作者。
+    session: AgentSession | None = None
+    raw_session_id = (session_id or "").strip() or None
+    if raw_session_id:
+        if user_id is not None:
+            session = await get_session(session_id=raw_session_id, user_id=user_id)
+            if session is None:
+                logger.warning("审批请求的 session_id 不属于当前用户（或不存在），拒绝发起: user=%s", user_id)
+                return False, "", "审批请求的会话不属于当前用户（或不存在），已拒绝"
+            session_id = str(session.session_id)
+        else:
+            try:
+                session = await AgentSession.objects.filter(session_id=raw_session_id).afirst()
+            except Exception:
+                # 审批记录将丢失会话关联(审计断链),不是可无感降级的失败。
+                logger.warning("按 session_id 查会话失败(审批记录将缺会话关联): %s", raw_session_id, exc_info=True)
+            if session is not None and session.user_id is not None:
+                # 无验签身份却带着有属主的会话：会话头只能是未信自报的，不能把审批卡
+                # 投进别人页面 / 挂到别人的会话名下（fail-closed 直接拒）。
+                logger.warning("审批请求无验签用户身份但会话有属主，已拒绝: session=%s", raw_session_id)
+                return False, "", "审批请求没有可信的用户身份，已拒绝"
+    else:
+        session_id = None
 
     # 多栏并答时写类工具**直接拒绝**，不弹审批卡：三栏同时改同一份文件是结构性
     # 冲突，让人去批准它没有意义（批准了也必然互相覆盖）。放在分级与用户策略
@@ -243,9 +290,14 @@ async def request_approval(
     effective_timeout = timeout if timeout is not None else approval_timeout(level)
 
     # ── 三入口去重 ──
-    # 同一 (会话, 工具, 参数) 已在等待时，第二个入口直接返回「正在等待」：
+    # 同一 (用户, 会话, 工具, 参数) 已在等待时，第二个入口直接返回「正在等待」：
     # 不新建记录、也不弹第二张卡——否则一次删除会弹两张、等两次。
-    dedupe_key = approval_dedupe_key(session_id=session_id, tool_name=tool_name, tool_args=tool_args)
+    dedupe_key = approval_dedupe_key(
+        session_id=session_id,
+        tool_name=tool_name,
+        tool_args=tool_args,
+        user_id=user_id,
+    )
     pending = (
         await AgentApproval.objects.filter(dedupe_key=dedupe_key, status=AgentApproval.Status.PENDING)
         .exclude(approval_id=uuid.UUID(approval_id))
@@ -263,14 +315,6 @@ async def request_approval(
             pending.approval_id.hex,
             "同一调用已在等待审批，不要重复发起：等律师确认后原样重试一次即可",
         )
-
-    session = None
-    if session_id:
-        try:
-            session = await AgentSession.objects.filter(session_id=session_id).afirst()
-        except Exception:
-            # 审批记录将丢失会话关联(审计断链),不是可无感降级的失败。
-            logger.warning("按 session_id 查会话失败(审批记录将缺会话关联): %s", session_id, exc_info=True)
 
     record = await AgentApproval.objects.acreate(
         approval_id=uuid.UUID(approval_id),

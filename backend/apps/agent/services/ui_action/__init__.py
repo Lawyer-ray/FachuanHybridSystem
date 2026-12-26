@@ -163,6 +163,25 @@ def _log_dispatch(session_id: str | None, action: UiAction, delivered: bool) -> 
     )
 
 
+async def _owned_session_or_none(session_id: str | None, user_id: int | None) -> str | None:
+    """会话归属校验（C-07）：``user_id`` 给了就只接受属于它的会话，否则归一成无会话。
+
+    ``user_id is None`` 是既有直接调用 / stdio / 无身份环境的兼容路径（不查库）：
+    MCP 工具入口已先经 ``identity.verified_session_id()`` fail-closed，这里不重复
+    查库；但任何带身份的直接调用（或新入口传了 ``user_id``）都再过一道归属。
+    """
+    if not session_id:
+        return None
+    if user_id is None:
+        return session_id
+    from ..session_service import owned_session_id
+
+    owned = await owned_session_id(session_id, user_id)
+    if not owned:
+        logger.warning("ui_action 的 session_id 不属于当前用户（或不存在），按无会话处理: user=%s", user_id)
+    return owned or None
+
+
 async def publish_ui_action(
     *,
     action: UiAction,
@@ -171,6 +190,7 @@ async def publish_ui_action(
     batch_id: str | None = None,
     batch_index: int = 0,
     wait_seconds: float | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """把动作推到会话的 SSE 通道，并等最多 ``ACK_WAIT`` 秒把执行结果带回来。
 
@@ -192,6 +212,8 @@ async def publish_ui_action(
         动作声明了 ``verify`` 且回执是 ``ok`` 时，``observed=true`` 那一形态还会多出
         ``verified`` / ``verify_note``（见 :func:`_attach_verification`）。
     """
+    session_id = await _owned_session_or_none(session_id, user_id)
+
     mode = ui_action_mode()
     if mode == MODE_OFF:
         _log_dispatch(session_id, action, False)
@@ -342,7 +364,7 @@ async def publish_ui_action(
     return result
 
 
-async def collect_ui_action_results(session_id: str | None) -> dict[str, Any]:
+async def collect_ui_action_results(session_id: str | None, *, user_id: int | None = None) -> dict[str, Any]:
     """取走本会话积压的 UI 动作结果（``ui_action_results`` 工具的实现）。
 
     为什么要有这个工具：``publish_ui_action`` 只等 ``ACK_WAIT`` 秒，超时后结果进积压；
@@ -353,6 +375,7 @@ async def collect_ui_action_results(session_id: str | None) -> dict[str, Any]:
         ``{"status": "ok"|"no_session", "count": int, "results": [...], "note": str}``。
         ``results[].outcome`` 为 ``unknown`` 表示页面始终没有回执——**不等于成功**。
     """
+    session_id = await _owned_session_or_none(session_id, user_id)
     if not session_id:
         return {
             "status": "no_session",

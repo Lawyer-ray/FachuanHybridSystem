@@ -43,8 +43,13 @@ TTL 600s，**单次消费**（删掉才算命中）。原因：pi 的 MCP client
   为 ``None``：审批单照建，但没有 SSE 通道可问，``request_approval`` 立即按
   拒绝返回。即「拦得住，但要等客户端补上会话头才能真批」——这是刻意的
   fail-closed，不能因为「批不了」就放行。
-- 拿不到本地 ``user_id``（MCP 侧只有 Authorization 原文）：用户审批策略层不
-  生效，按系统分级判定，严格性等同「该用户没有任何 allow 策略」。
+- ``X-Fachuan-Session`` 是未验签的普通请求头：经 :func:`identity.verified_session_id`
+  校验它属于当前验签用户（C-07）。无身份 / 越权 / 不存在一律按无会话
+  fail-closed，不往他人 SSE 通道投审批卡，也不把审批挂到他人会话名下。
+- ``user_id`` 取 :func:`identity.current_user_id`（本地验签结果，已按请求隔离）：
+  用户审批策略层（high→allow / deny）与去重键、DB 台账标识均以它为操作者。
+  无验签身份（stdio / 调试模式）时保持 ``None``：用户策略不生效（严格性等同
+  「该用户没有任何 allow 策略」），去重键与旧行为逐字一致。
 """
 
 from __future__ import annotations
@@ -76,7 +81,7 @@ from apps.agent.services.approval.risk import short_tool_name
 # 审批被拒也要留台账（``AgentUiAction``）：之前这条路库里零记录，「他明确拒绝过什么」
 # 事后无法回答。audit 模块顶层只有 stdlib，导入它不会把 Django 拖进本文件。
 from apps.agent.services.ui_action.audit import record_denial
-from mcp_server.identity import current_session_id, request_authorization
+from mcp_server.identity import current_user_id, request_authorization, verified_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +352,13 @@ async def _consume_db_grant(dedupe_key: str, *, approval_id: str = "") -> bool:
             await _recycle_db_connections()
 
 
-async def _await_approval(tool_name: str, tool_args: dict[str, Any]) -> tuple[bool, str, str]:
+async def _await_approval(
+    tool_name: str,
+    tool_args: dict[str, Any],
+    *,
+    session_id: str | None,
+    user_id: int | None,
+) -> tuple[bool, str, str]:
     """发起并等待人工审批，返回 ``(approved, approval_id, reason)``。"""
     await _recycle_db_connections()
     try:
@@ -355,10 +366,11 @@ async def _await_approval(tool_name: str, tool_args: dict[str, Any]) -> tuple[bo
         return await request_approval(
             tool_name=tool_name,
             tool_args=tool_args,
-            # MCP 侧只有 Authorization 原文，解不出本地 user_id → 用户策略层不生效
-            # （严格性等同「该用户没有任何 allow 策略」），不因此放行。
-            user_id=None,
-            session_id=current_session_id() or None,
+            # 身份来自 Authorization 本地验签（C-20）：之前传 None 让用户级 deny/allow 策略
+            # 在 MCP 路径（dsh / openai-agents）全不生效。无验签身份时为 None，策略层不生效。
+            user_id=user_id,
+            # 已经过归属校验的 session_id（C-07）；越权 / 无身份时为 None。
+            session_id=session_id,
             timeout=cap,
             # **离线等待也必须压到同一个上限**：没人开着 SSE 时
             # ``request_approval`` 会走离线挂起（默认 7200s），而客户端工具超时
@@ -429,11 +441,18 @@ class ToolApprovalGateMiddleware:
         if mode == MODE_DRY:
             logger.warning("[dry] 审批闸门只记录不拦截: tool=%s level=%s", short_name, level.value)
             return None
+        # 会话归属校验（C-07）：未验签的 X-Fachuan-Session 必须属于当前验签用户，
+        # 否则按无会话 fail-closed（不向他人 SSE 通道投审批卡 / 不挂他人会话）。
+        user_id = current_user_id()
+        session_id = await verified_session_id() or None
         # 第一优先：数据库台账（入口 A 批准的卡在这里兑付，两个入口共用一张）。
+        # dedupe 含 user_id（D-BENCHMARK §2.8）：不含操作者时，拿到他人 session_id 可
+        # 凭同会话同工具同参数兑付别人已批准未消费的台账。
         dedupe = approval_dedupe_key(
-            session_id=current_session_id() or None,
+            session_id=session_id,
             tool_name=tool_name,
             tool_args=tool_args,
+            user_id=user_id,
         )
         if await _consume_db_grant(dedupe):
             logger.info("审批台账（DB）命中，直接放行: tool=%s", short_name)
@@ -443,7 +462,12 @@ class ToolApprovalGateMiddleware:
         if _consume_grant(key):
             logger.info("审批台账（本轮重试）命中，直接放行: tool=%s", short_name)
             return None
-        approved, approval_id, reason = await _await_approval(tool_name, tool_args)
+        approved, approval_id, reason = await _await_approval(
+            tool_name,
+            tool_args,
+            session_id=session_id,
+            user_id=user_id,
+        )
         if not approved:
             logger.info(
                 "审批未通过，拒绝执行: tool=%s level=%s approval=%s reason=%s",
@@ -461,7 +485,7 @@ class ToolApprovalGateMiddleware:
             await record_denial(
                 tool_name=tool_name,
                 tool_args=tool_args,
-                session_id=current_session_id() or None,
+                session_id=session_id,
                 approval_id=approval_id,
                 reason=reason,
             )

@@ -35,7 +35,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from apps.agent.services.ui_action.batch import BATCH_TOOL_NAME, publish_batch
-from mcp_server.identity import current_session_id
+from mcp_server.identity import current_user_id, verified_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,12 @@ def _ui_action_batch_tool() -> Callable[..., Any]:
         在 ``earlier_results``，最后一步稍后用 ``ui_action_results`` 取。拿到回执前不要断言
         页面已经变成什么样。
         """
-        return await publish_batch(steps=steps, session_id=current_session_id() or None, note=note)
+        return await publish_batch(
+            steps=steps,
+            session_id=await verified_session_id() or None,
+            note=note,
+            user_id=current_user_id(),
+        )
 
     tool: Any = _call
     # 工具真名 = ``__name__``：审批按 ``mcp__fachuan__<name>`` 全名匹配（同 ``register.py``）。

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp_server.identity import current_run_id, current_session_id
+from mcp_server.identity import current_run_id, current_user_id, verified_session_id
 
 #: 默认等待上限（秒）。与 subtask.SUBTASK_WAIT_TIMEOUT 保持一致。
 MAX_WAIT_SECONDS = 300
@@ -62,18 +62,27 @@ async def dispatch_research(prompt: str, wait_seconds: int = MAX_WAIT_SECONDS) -
         `failed` / `timeout` 含糊成「没有找到相关判例」——后者会被误读成
         「检索过了，确实没有」，那是完全不同的事实。
     """
-    from apps.agent.models import AgentSession
     from apps.agent.services import subtask as subtask_service
+    from apps.agent.services.session_service import get_session
 
-    session_id = current_session_id()
+    # 会话头未验签：身份只取 Authorization 验签结果，且会话必须属于该用户（A-04）。
+    # 无验签身份 / 会话属于他人一律 fail-closed，**绝不**回退用 parent.user_id 当操作者。
+    user_id = current_user_id()
+    session_id = await verified_session_id()
+    if user_id is None:
+        return {
+            "status": "failed",
+            "error": "当前请求没有可信的用户身份，无法派子任务",
+            "hint": "请直接自己查询（不要编造结论）。",
+        }
     if not session_id:
         return {
             "status": "failed",
-            "error": "当前没有会话上下文，无法派子任务",
+            "error": "当前没有会话上下文（或该会话不属于当前用户），无法派子任务",
             "hint": "请直接自己查询（不要编造结论）。",
         }
 
-    parent = await AgentSession.objects.filter(session_id=session_id).afirst()
+    parent = await get_session(session_id=session_id, user_id=user_id)
     if parent is None:
         return {
             "status": "failed",
@@ -85,7 +94,8 @@ async def dispatch_research(prompt: str, wait_seconds: int = MAX_WAIT_SECONDS) -
         record = await subtask_service.dispatch(
             parent_session=parent,
             prompt=prompt,
-            user_id=parent.user_id,
+            # 操作者只能来自验签身份，不能来自父会话归属（两者不相等时上面已拒绝）
+            user_id=user_id,
             # 父运行标识：子 agent 的工具/正文帧靠它流回**父会话**的那一栏
             # （子会话自己的 SSE 通道没人看）。头缺失时为空串，子帧不转发。
             parent_run_id=current_run_id(),
