@@ -98,11 +98,25 @@ def _images(blocks: list[TextContent | ImageContent]) -> list[ImageContent]:
     return [block for block in blocks if isinstance(block, ImageContent)]
 
 
+def _assert_file_policy(meta: dict[str, Any]) -> None:
+    assert meta["content_policy"]["trust"] == "untrusted"
+    assert meta["content_policy"]["allow_instructions"] is False
+
+
 def _pdf_with_text(text: str) -> dict[str, Any]:
     return {"success": True, "text": text, "metadata": {"page_count": 1}}
 
 
 class TestTextStrategy:
+    def test_file_policy_is_set_by_the_tool(self) -> None:
+        from mcp_server.tools.core.agent_attachments import _metadata_block
+
+        source = {"filename": "材料.txt", "content_policy": {"trust": "unspecified"}}
+        first = _metadata_block(source, [])
+        assert first.text.isascii()
+        _assert_file_policy(json.loads(first.text))
+        assert source["content_policy"] == {"trust": "unspecified"}
+
     def test_text_attachment_returns_plain_text_block(self, fake_client: Any) -> None:
         from mcp_server.tools.core.agent_attachments import read_agent_attachment
 
@@ -167,9 +181,11 @@ class TestTextStrategy:
         fake_client.get.return_value = _content_entry("笔记.txt", "text/plain", text.encode())
 
         first = read_agent_attachment(_ATTACHMENT_ID, max_length=1000)
+        _assert_file_policy(_meta(first))
         assert _meta(first)["truncated"] is True
         assert _texts(first)[1] == "x" * 1000
         second = read_agent_attachment(_ATTACHMENT_ID, max_length=1000, start=1000)
+        _assert_file_policy(_meta(second))
         assert _texts(second)[1] == "x" * 1000
         assert _meta(second)["truncated"] is True
 
@@ -201,6 +217,7 @@ class TestImageStrategy:
         blocks = read_agent_attachment(_ATTACHMENT_ID)
         meta = _meta(blocks)
         assert meta["strategy"] == "image"
+        _assert_file_policy(meta)
         assert meta["chars"] == 0
         assert [entry["page"] for entry in meta["pages_returned"]] == [1, 2, 3]
         # 每页：一条「原图，非 OCR」说明 + 一个 image block
@@ -303,6 +320,7 @@ class TestMixedStrategy:
         blocks = read_agent_attachment(_ATTACHMENT_ID)
         meta = _meta(blocks)
         assert meta["strategy"] == "mixed"
+        _assert_file_policy(meta)
         assert meta["chars"] == len(marked)
         assert meta["total_pages"] == 3
         assert [entry["page"] for entry in meta["pages_returned"]] == [2]
