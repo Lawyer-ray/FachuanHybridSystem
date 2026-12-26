@@ -252,12 +252,32 @@ class TestGenericDelay:
 # ── generic_http_request ──
 
 
+class _AsyncBody:
+    """模拟 aiohttp StreamReader.content：iter_chunked 返回异步迭代器（B-INJ-09 流式上限读取）。"""
+
+    def __init__(self, chunks: list[bytes]):
+        self._chunks = chunks
+
+    def iter_chunked(self, _size: int):
+        async def _gen():
+            for chunk in self._chunks:
+                yield chunk
+
+        return _gen()
+
+
+def _fake_http_response(body: bytes, *, status: int = 200, headers: dict[str, str] | None = None):
+    resp = AsyncMock()
+    resp.status = status
+    resp.headers = headers or {"Content-Type": "application/json; charset=utf-8"}
+    resp.content = _AsyncBody([body])
+    return resp
+
+
 class TestGenericHttpRequest:
     @pytest.mark.asyncio
     async def test_http_request_json_response(self):
-        mock_resp = AsyncMock()
-        mock_resp.text = AsyncMock(return_value='{"ok": true}')
-        mock_resp.status = 200
+        mock_resp = _fake_http_response(b'{"ok": true}')
 
         class _FakeCM:
             def __init__(self, val):
@@ -280,9 +300,14 @@ class TestGenericHttpRequest:
                 pass
 
         mock_aiohttp = MagicMock()
+        mock_aiohttp.ClientTimeout.return_value = object()
         mock_aiohttp.ClientSession.return_value = _FakeSession()
+        public_dns = [(None, None, None, "", ("93.184.216.34", 0))]
 
-        with patch.dict("sys.modules", {"aiohttp": mock_aiohttp}):
+        with (
+            patch.dict("sys.modules", {"aiohttp": mock_aiohttp}),
+            patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=public_dns),
+        ):
             from apps.workflow.temporal.activities import generic_http_request
 
             fn = generic_http_request.fn if hasattr(generic_http_request, "fn") else generic_http_request
@@ -292,9 +317,7 @@ class TestGenericHttpRequest:
 
     @pytest.mark.asyncio
     async def test_http_with_headers_and_body(self):
-        mock_resp = AsyncMock()
-        mock_resp.text = AsyncMock(return_value="text response")
-        mock_resp.status = 200
+        mock_resp = _fake_http_response(b"text response", headers={"Content-Type": "text/plain; charset=utf-8"})
 
         class _FakeCM:
             def __init__(self, val):
@@ -317,9 +340,14 @@ class TestGenericHttpRequest:
                 pass
 
         mock_aiohttp = MagicMock()
+        mock_aiohttp.ClientTimeout.return_value = object()
         mock_aiohttp.ClientSession.return_value = _FakeSession()
+        public_dns = [(None, None, None, "", ("93.184.216.34", 0))]
 
-        with patch.dict("sys.modules", {"aiohttp": mock_aiohttp}):
+        with (
+            patch.dict("sys.modules", {"aiohttp": mock_aiohttp}),
+            patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=public_dns),
+        ):
             from apps.workflow.temporal.activities import generic_http_request
 
             fn = generic_http_request.fn if hasattr(generic_http_request, "fn") else generic_http_request

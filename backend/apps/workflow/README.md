@@ -10,6 +10,7 @@
 - **人工审批 gate**：WorkflowRun 置 waiting_human，经审批信号恢复（gate 步骤配置 `signal_key` 时用对应命名信号，缺省通用 `gate_approved`，均按 data.step_id 路由）；wait 步骤复用同一信号机制并可超时
 - 内部 Activity 覆盖证据分析链路：收集事实 → 列材料 → 单证据分析 → 汇总 → 建议排列 → 应用排列（写 CaseMaterialGroupOrder）→ 构建诉讼上下文 → 生成/审查起诉状 → 下载文书
 - `generic_code_exec`：受限 Python 执行（AST 黑名单校验、禁 import/f-string/危险属性、最小 builtins、子线程 + 30s 超时）——⚠️ 黑名单可经 `__traceback__.tb_frame.f_builtins` 逃逸，故 `code` 步骤已禁止经 HTTP API 模板创建，仅限本地 stdio MCP 通道
+- `generic_http_request`（B-INJ-09 安全强化）：每跳 URL 经 `apps.core.utils.outbound_guard.validate_outbound_url`（仅 http/https、80/443 端口、禁 userinfo、DNS 全量公网校验）并钉已校验 IP 请求（Host/SSL SNI 保留原域名）；`allow_redirects=False` 手动逐跳校验重定向（最多 3 跳）；响应体流式读取上限 1MB；单次超时 30s；`http` 步骤 `url` 禁止使用 `{{previous_step.*}}` 模板变量（模板写入端 + `_build_step_args` 运行时双防线）
 - 事件分发：`events/dispatcher.on_court_reply` 将法院回复转为 gate_approved 信号恢复 waiting_event 的 run
 - 提供 MCP 工具集（mcp/workflow_tools.py，被 backend/mcp_server 注册）：运行 start/list/detail/approve/cancel/delete、模板 CRUD、以及**从步骤列表一步建模板并启动**（`start_workflow_from_steps`）
 

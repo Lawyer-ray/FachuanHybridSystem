@@ -148,3 +148,93 @@ class TestResolveValidatedIp:
 
     def test_empty_host_rejected(self) -> None:
         assert resolve_validated_ip("") is None
+
+
+class TestValidatePort:
+    @pytest.mark.parametrize("port", [0, -1, 65536, True, "443"])
+    def test_rejects_invalid_ports(self, port: object) -> None:
+        from apps.core.utils.outbound_guard import OutboundTargetError, validate_port
+
+        with pytest.raises(OutboundTargetError):
+            validate_port(port)  # type: ignore[arg-type]
+
+    def test_port_whitelist_enforced(self) -> None:
+        from apps.core.utils.outbound_guard import ALLOWED_HTTPS_PORTS, OutboundTargetError, validate_port
+
+        assert validate_port(443, allowed_ports=ALLOWED_HTTPS_PORTS) == 443
+        with pytest.raises(OutboundTargetError, match="不允许的端口"):
+            validate_port(8443, allowed_ports=ALLOWED_HTTPS_PORTS)
+
+
+class TestValidateOutboundHost:
+    def test_public_host_returns_pinned_ip(self) -> None:
+        from apps.core.utils.outbound_guard import validate_outbound_host
+
+        infos = [(None, None, None, "", ("93.184.216.34", 0))]
+        with mock.patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=infos):
+            assert validate_outbound_host("example.com", port=443, allowed_ports=frozenset({443})) == "93.184.216.34"
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "example.com/bad", "a@b"])
+    def test_rejects_bad_hosts(self, host: str) -> None:
+        from apps.core.utils.outbound_guard import OutboundTargetError, validate_outbound_host
+
+        infos = [(None, None, None, "", ("93.184.216.34", 0))]
+        with mock.patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=infos):
+            with pytest.raises(OutboundTargetError):
+                validate_outbound_host(host)
+
+
+class TestValidateOutboundUrl:
+    def test_public_https_pinned_parts(self) -> None:
+        from apps.core.utils.outbound_guard import ALLOWED_HTTPS_PORTS, validate_outbound_url
+
+        infos = [(None, None, None, "", ("93.184.216.34", 0))]
+        with mock.patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=infos):
+            target = validate_outbound_url(
+                "https://api.example.com:443/v1/x?a=1", schemes=("https",), allowed_ports=ALLOWED_HTTPS_PORTS
+            )
+        assert target.host == "api.example.com"
+        assert target.port == 443
+        assert target.pinned_ip == "93.184.216.34"
+        assert target.pinned_url == "https://93.184.216.34:443/v1/x?a=1"
+        assert target.host_header == "api.example.com"
+        assert target.sni_hostname == "api.example.com"
+
+    def test_non_default_explicit_port_kept_in_host_header(self) -> None:
+        from apps.core.utils.outbound_guard import validate_outbound_url
+
+        infos = [(None, None, None, "", ("93.184.216.34", 0))]
+        with mock.patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=infos):
+            target = validate_outbound_url("https://api.example.com:8443/v1", schemes=("https",))
+        assert target.host_header == "api.example.com:8443"
+        assert target.pinned_url == "https://93.184.216.34:8443/v1"
+
+    def test_ipv6_public_pinned_url_bracketed(self) -> None:
+        from apps.core.utils.outbound_guard import validate_outbound_url
+
+        target = validate_outbound_url("https://[2606:4700::1111]/x", schemes=("https",))
+        assert target.pinned_ip == "2606:4700::1111"
+        assert target.pinned_url == "https://[2606:4700::1111]:443/x"
+        assert target.host_header == "[2606:4700::1111]"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "",
+            "ftp://example.com/x",
+            "https://user:pass@example.com/x",  # pragma: allowlist secret
+            "https://127.0.0.1/x",
+            "https://[::1]/x",
+            "https://example.com:8443/x",
+            "https://example.com/ bad",
+            "https:///nohost",
+            "https://example.com:99999/x",
+        ],
+    )
+    def test_rejects_unsafe_urls(self, url: str) -> None:
+        from apps.core.utils.outbound_guard import ALLOWED_HTTPS_PORTS, OutboundTargetError, validate_outbound_url
+
+        infos = [(None, None, None, "", ("93.184.216.34", 0))]
+        with mock.patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=infos):
+            with pytest.raises(OutboundTargetError):
+                validate_outbound_url(url, schemes=("https",), allowed_ports=ALLOWED_HTTPS_PORTS)

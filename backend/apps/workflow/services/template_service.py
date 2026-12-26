@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from django.db import IntegrityError, transaction
@@ -24,12 +25,21 @@ logger = logging.getLogger(__name__)
 _FORBIDDEN_STEP_TYPES = {"code"}
 _SUPERUSER_ONLY_STEP_TYPES = {"http", "mcp_tool"}
 
+#: B-INJ-09：http 步骤 URL 禁止引用前序步骤输出（LLM/工具输出里的外部文本可注入 URL）。
+_HTTP_PREVIOUS_STEP_REF_RE = re.compile(r"\{\{\s*previous_step\b[^}]*\}\}")
+
 
 def _step_field(step: Any, field: str) -> str:
     """兼容 pydantic 模型与裸 dict 的步骤字段读取。"""
     if isinstance(step, dict):
         return str(step.get(field, "") or "")
     return str(getattr(step, field, "") or "")
+
+
+def _step_config(step: Any) -> dict[str, Any]:
+    """兼容 pydantic 模型与裸 dict 的步骤 config 读取。"""
+    cfg = step.get("config") if isinstance(step, dict) else getattr(step, "config", None)
+    return cfg if isinstance(cfg, dict) else {}
 
 
 def _template_summary(t: WorkflowTemplate) -> dict[str, Any]:
@@ -93,6 +103,14 @@ class WorkflowTemplateService:
                     code="STEP_TYPE_REQUIRES_SUPERUSER",
                     errors={"type": step_type or "mcp_tool"},
                 )
+            if step_type == "http":
+                url = str(_step_config(step).get("url", "") or "")
+                if _HTTP_PREVIOUS_STEP_REF_RE.search(url):
+                    raise ValidationException(
+                        message="http 步骤 url 不允许使用 {{previous_step.*}} 模板变量",
+                        code="HTTP_URL_TEMPLATE_FORBIDDEN",
+                        errors={"url": url[:200]},
+                    )
 
     def _unique_slug(self, base_slug: str, *, copy_mode: bool = False, exclude_pk: int | None = None) -> str:
         """slug 唯一化：普通模式 base[-N]；copy 模式 base-copy[-N]。
