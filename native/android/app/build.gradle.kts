@@ -166,4 +166,5 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.mockwebserver3.junit4)
     testImplementation(libs.androidx.room3.testing)
+    testImplementation(libs.sqlite.jdbc)
 }
