@@ -63,6 +63,7 @@ import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
 import top.xlaw.fachuan.core.stream.TranscriptReconciler
+import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
@@ -510,11 +511,17 @@ class AppSessionStore internal constructor(
             tokenVersion = currentState.tokenVersion + 1,
         )
         _state.value = next
-        if (oldAccount != null && oldAccount != accountId) {
-            // 换号：旧账号缓存（Room 表无 account 列）必须清掉，旧草稿档案按账号 namespace 保留但不共享。
-            storeScope.launch {
-                withContext(ioDispatcher) {
-                    runCatching { sessionCache?.clearAll() }.let { _ -> }
+        // 账号级缓存清理（C-01）：Room 缓存表已按 account_id 命名空间隔离（PR #801）。
+        // - 换号：只清旧账号自己的命名空间（不用 clearAll，多账号同机时不动新账号/其它账号的缓存）；
+        // - 无论首次绑定还是换号：顺手清掉保留命名空间 __legacy__（v3→v4 迁移旧行，任何真实账号都读不到，
+        //   但留在磁盘上没有意义）。
+        // 同账号幂等路径已在函数开头提前返回，同账号 refresh / Web tokenUpdate 不会走到这里，不会误清缓存。
+        val victimAccount = oldAccount?.takeIf { it != accountId }
+        storeScope.launch {
+            withContext(ioDispatcher) {
+                runCatching { sessionCache?.clearAccount(LEGACY_CACHE_ACCOUNT_ID) }.let { _ -> }
+                if (!victimAccount.isNullOrBlank()) {
+                    runCatching { sessionCache?.clearAccount(victimAccount) }.let { _ -> }
                 }
             }
         }
@@ -626,9 +633,13 @@ class AppSessionStore internal constructor(
         storeScope.launch {
             if (epoch != accountEpoch) return@launch
             _state.update { if (epoch != accountEpoch) it else it.copy(loading = true) }
-            // 冷启动先读加密缓存秒开（仅在当前列表为空时）
-            if (_state.value.sessions.isEmpty() && sessionCache != null) {
-                val cached = withContext(ioDispatcher) { runCatching { sessionCache.loadSessions() }.getOrNull() }
+            // 冷启动先读加密缓存秒开（仅在当前列表为空时）；必须带当前 accountId 命名空间，
+            // 未绑定账号（accountId 为空）时不读也不写缓存，绝不跨账号（C-01）。
+            val cacheAccount = _state.value.accountId?.takeIf { it.isNotBlank() }
+            if (_state.value.sessions.isEmpty() && sessionCache != null && cacheAccount != null) {
+                val cached = withContext(ioDispatcher) {
+                    runCatching { sessionCache.loadSessions(cacheAccount) }.getOrNull()
+                }
                 if (epoch != accountEpoch) return@launch
                 if (!cached.isNullOrEmpty()) {
                     _state.update { s -> if (s.sessions.isEmpty()) s.copy(sessions = cached) else s }
@@ -637,7 +648,9 @@ class AppSessionStore internal constructor(
             try {
                 val sessions = withContext(ioDispatcher) { api.listSessions() }
                 if (epoch != accountEpoch) return@launch
-                withContext(ioDispatcher) { runCatching { sessionCache?.saveSessions(sessions) } }
+                if (cacheAccount != null) {
+                    withContext(ioDispatcher) { runCatching { sessionCache?.saveSessions(cacheAccount, sessions) } }
+                }
                 if (epoch != accountEpoch) return@launch
                 synchronized(viewLock) {
                     if (epoch != accountEpoch) return@launch
@@ -796,11 +809,12 @@ class AppSessionStore internal constructor(
 
     private fun startLoadHistory(sessionId: String, viewKey: String, epoch: Long) {
         historyJob?.cancel()
+        val cacheAccount = _state.value.accountId?.takeIf { it.isNotBlank() }
         val job = storeScope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (sessionCache != null) {
+                if (sessionCache != null && cacheAccount != null) {
                     val cachedRows = withContext(ioDispatcher) {
-                        runCatching { sessionCache.loadHistory(sessionId) }.getOrNull()
+                        runCatching { sessionCache.loadHistory(cacheAccount, sessionId) }.getOrNull()
                     }
                     if (epoch == accountEpoch && !cachedRows.isNullOrEmpty()) {
                         synchronized(viewLock) {
@@ -814,7 +828,11 @@ class AppSessionStore internal constructor(
                 }
                 val rows = withContext(ioDispatcher) { api.fetchHistory(sessionId, HISTORY_PAGE_SIZE) }
                 if (epoch != accountEpoch) return@launch
-                withContext(ioDispatcher) { runCatching { sessionCache?.saveHistory(sessionId, rows) } }
+                if (cacheAccount != null) {
+                    withContext(ioDispatcher) {
+                        runCatching { sessionCache?.saveHistory(cacheAccount, sessionId, rows) }
+                    }
+                }
                 if (epoch != accountEpoch) return@launch
                 synchronized(viewLock) {
                     if (epoch != accountEpoch) return@launch
@@ -872,6 +890,7 @@ class AppSessionStore internal constructor(
         if (!current.hasMoreHistory || current.loadingMoreHistory) return
         val oldestServerId = current.messages.firstOrNull { it.serverId != null }?.serverId ?: return
         val epoch = accountEpoch
+        val cacheAccount = current.accountId?.takeIf { it.isNotBlank() }
         storeScope.launch {
             synchronized(viewLock) {
                 if (epoch != accountEpoch || currentViewKey != viewKey) return@launch
@@ -883,7 +902,11 @@ class AppSessionStore internal constructor(
                     api.fetchHistory(sessionId, HISTORY_PAGE_SIZE, oldestServerId)
                 }
                 if (epoch != accountEpoch) return@launch
-                withContext(ioDispatcher) { runCatching { sessionCache?.saveHistory(sessionId, olderRows) } }
+                if (cacheAccount != null) {
+                    withContext(ioDispatcher) {
+                        runCatching { sessionCache?.saveHistory(cacheAccount, sessionId, olderRows) }
+                    }
+                }
                 if (epoch != accountEpoch) return@launch
                 synchronized(viewLock) {
                     if (epoch != accountEpoch) return@launch
@@ -985,8 +1008,11 @@ class AppSessionStore internal constructor(
                 if (epoch != accountEpoch) return@launch
                 historyJob?.cancel()
                 historyJob = null
-                withContext(ioDispatcher) {
-                    runCatching { sessionCache?.deleteSession(sessionId) }.let { _ -> }
+                val cacheAccount = _state.value.accountId?.takeIf { it.isNotBlank() }
+                if (cacheAccount != null) {
+                    withContext(ioDispatcher) {
+                        runCatching { sessionCache?.deleteSession(cacheAccount, sessionId) }.let { _ -> }
+                    }
                 }
                 val book = draftBook
                 synchronized(viewLock) {
@@ -1976,6 +2002,7 @@ class AppSessionStore internal constructor(
      */
     fun reconcile(sessionId: String, lastEventId: Long? = null, run: SessionRun? = null) {
         val epoch = accountEpoch
+        val cacheAccount = _state.value.accountId?.takeIf { it.isNotBlank() }
         val viewKey = synchronized(runLock) { run?.let { runViews[it] } } ?: viewKeyForSession(sessionId)
         reconcileJobs.remove(sessionId)?.cancel()
         val seq = synchronized(viewLock) {
@@ -2014,7 +2041,11 @@ class AppSessionStore internal constructor(
                 }
                 if (epoch != accountEpoch) return@launch
                 if (rows != null) {
-                    withContext(ioDispatcher) { runCatching { sessionCache?.saveHistory(sessionId, rows) } }
+                    if (cacheAccount != null) {
+                        withContext(ioDispatcher) {
+                            runCatching { sessionCache?.saveHistory(cacheAccount, sessionId, rows) }
+                        }
+                    }
                     if (epoch != accountEpoch) return@launch
                     synchronized(viewLock) {
                         if (epoch != accountEpoch) return@launch
