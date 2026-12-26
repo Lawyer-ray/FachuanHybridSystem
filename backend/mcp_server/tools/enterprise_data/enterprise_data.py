@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import ENTERPRISE_ID_PATTERN, require_matching
 
 
 def list_enterprise_providers(include_tools: bool = False) -> dict[str, Any]:
@@ -41,6 +42,7 @@ def search_companies(keyword: str, provider: str | None = None) -> dict[str, Any
 
 def get_company_profile(company_id: str, provider: str | None = None) -> dict[str, Any]:
     """获取企业基本信息（注册资本、法人、地址等）。company_id 来自 search_companies 结果。"""
+    company_id = require_matching(company_id, "company_id", ENTERPRISE_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     params: dict[str, Any] = {}
     if provider:
         params["provider"] = provider
@@ -53,6 +55,7 @@ def get_company_risks(
     provider: str | None = None,
 ) -> dict[str, Any]:
     """查询企业风险信息。risk_type 可选：自身风险、周边风险、预警提醒、历史风险。"""
+    company_id = require_matching(company_id, "company_id", ENTERPRISE_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     params: dict[str, Any] = {"risk_type": risk_type}
     if provider:
         params["provider"] = provider
@@ -61,6 +64,7 @@ def get_company_risks(
 
 def get_company_shareholders(company_id: str, provider: str | None = None) -> dict[str, Any]:
     """查询企业股东信息（持股比例、认缴额）。"""
+    company_id = require_matching(company_id, "company_id", ENTERPRISE_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     params: dict[str, Any] = {}
     if provider:
         params["provider"] = provider
@@ -69,6 +73,7 @@ def get_company_shareholders(company_id: str, provider: str | None = None) -> di
 
 def get_company_personnel(company_id: str, provider: str | None = None) -> dict[str, Any]:
     """查询企业主要人员（高管、法定代表人等）。"""
+    company_id = require_matching(company_id, "company_id", ENTERPRISE_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     params: dict[str, Any] = {}
     if provider:
         params["provider"] = provider
@@ -77,6 +82,7 @@ def get_company_personnel(company_id: str, provider: str | None = None) -> dict[
 
 def get_person_profile(hcgid: str, provider: str | None = None) -> dict[str, Any]:
     """查询自然人信息。hcgid 为人员唯一标识，来自 get_company_personnel 结果。"""
+    hcgid = require_matching(hcgid, "hcgid", ENTERPRISE_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     params: dict[str, Any] = {}
     if provider:
         params["provider"] = provider

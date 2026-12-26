@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_uuid
 
 
 def upload_contract_for_review(
@@ -31,6 +32,7 @@ def upload_contract_for_review(
 
 def get_review_status(task_id: str) -> dict[str, Any]:
     """查询合同审查任务状态。status: uploaded/parties_identified/confirmed/processing/completed/failed/extraction_failed。"""
+    task_id = require_uuid(task_id, "task_id")
     return client.get(f"/contract-review/{task_id}/status")  # type: ignore[no-any-return]
 
 
@@ -73,11 +75,13 @@ def confirm_party(
     for key, value in (("party_a", party_a), ("party_b", party_b), ("party_c", party_c), ("party_d", party_d)):
         if value:
             payload[key] = value
+    task_id = require_uuid(task_id, "task_id")
     return client.post(f"/contract-review/{task_id}/confirm-party", json=payload)  # type: ignore[no-any-return]
 
 
 def download_review_result(task_id: str) -> dict[str, Any]:
     """下载合同审查结果文件。返回 {filename, content_type, data_base64}。"""
+    task_id = require_uuid(task_id, "task_id")
     content, filename, content_type = client.download(f"/contract-review/{task_id}/download")
     return {
         "filename": filename,
@@ -88,6 +92,7 @@ def download_review_result(task_id: str) -> dict[str, Any]:
 
 def download_review_original(task_id: str) -> dict[str, Any]:
     """下载合同审查的原始文件。返回 {filename, content_type, data_base64}。"""
+    task_id = require_uuid(task_id, "task_id")
     content, filename, content_type = client.download(f"/contract-review/{task_id}/download-original")
     return {
         "filename": filename,
@@ -117,6 +122,7 @@ def normalize_contract_format(task_id: str, reference_file: str | None = None) -
 
 def download_normalized_result(task_id: str) -> dict[str, Any]:
     """下载标准化后的合同文件。返回 {filename, content_type, data_base64}。"""
+    task_id = require_uuid(task_id, "task_id")
     content, filename, content_type = client.download(f"/contract-review/format/{task_id}/download-normalized")
     return {
         "filename": filename,

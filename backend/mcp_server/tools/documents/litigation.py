@@ -8,6 +8,10 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_choice
+
+#: 诉讼文书类型（后端预览/下载端点仅支持 complaint / defense）。
+_LITIGATION_TYPES = ("complaint", "defense")
 
 
 def generate_complaint(
@@ -76,6 +80,7 @@ def generate_defense(
 
 def preview_litigation_context(case_id: int, litigation_type: str) -> dict[str, Any]:
     """预览诉讼文书替换词上下文。litigation_type: complaint / defense。"""
+    litigation_type = require_choice(litigation_type, "litigation_type", _LITIGATION_TYPES)
     return client.get(f"/documents/cases/{case_id}/litigation/{litigation_type}/preview")  # type: ignore[no-any-return]
 
 
@@ -89,6 +94,7 @@ def download_litigation_document(
         litigation_type: 诉讼类型——complaint(起诉状)/ defense(答辩状)。
         extra: 可选,透传给后端的附加字段(原样并入请求体)。
     """
+    litigation_type = require_choice(litigation_type, "litigation_type", _LITIGATION_TYPES)
     content, filename, content_type = client.download(
         f"/documents/cases/{case_id}/litigation/{litigation_type}/download",
         method="POST",

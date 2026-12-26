@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import NUMERIC_ID_PATTERN, Q_TASK_ID_PATTERN, require_matching
 from mcp_server.tool_shaping import list_result
 
 
@@ -35,14 +36,17 @@ def list_scheduled_tasks() -> dict[str, Any]:
 
 def delete_task(task_id: str) -> None:
     """删除任务记录——管理员;只删记录,已产生的业务效果不回滚。"""
+    task_id = require_matching(task_id, "task_id", Q_TASK_ID_PATTERN, "应为 32 位十六进制 Django-Q 任务 ID")
     client.delete(f"/task-queue/tasks/{task_id}")
 
 
 def delete_schedule(schedule_id: str) -> None:
     """删除定时任务调度——管理员;该周期任务从此不再执行。"""
+    schedule_id = require_matching(schedule_id, "schedule_id", NUMERIC_ID_PATTERN, "应为数字调度 ID")
     client.delete(f"/task-queue/schedules/{schedule_id}")
 
 
 def resubmit_task(task_id: str) -> dict[str, Any]:
     """把失败任务重新入队执行——管理员;注意确认失败原因已修复,盲目重试会重复失败。"""
+    task_id = require_matching(task_id, "task_id", Q_TASK_ID_PATTERN, "应为 32 位十六进制 Django-Q 任务 ID")
     return client.post(f"/task-queue/tasks/{task_id}/resubmit", json={})  # type: ignore[no-any-return]

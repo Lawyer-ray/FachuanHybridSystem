@@ -29,6 +29,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_uuid
 
 
 def remember(content: str, kind: str = "fact") -> dict[str, Any]:
@@ -107,12 +108,14 @@ def forget_memory(memory_id: str) -> dict[str, Any]:
     律师说「忘了刚才那条」「这条不对，删掉」时使用。删除个人记忆不需要审批；
     删除团队/律所记忆需要管理员权限。
     """
+    memory_id = require_uuid(memory_id, "memory_id")
     result: dict[str, Any] = client.delete(f"/agent/memory/{memory_id}")
     return result
 
 
 def restore_memory(memory_id: str) -> dict[str, Any]:
     """恢复一条被删除的记忆。"""
+    memory_id = require_uuid(memory_id, "memory_id")
     result: dict[str, Any] = client.post(f"/agent/memory/{memory_id}/restore", json={})
     return result
 
@@ -239,5 +242,6 @@ def confirm_project_fact(memory_id: str, content: str | None = None) -> dict[str
     payload: dict[str, Any] = {}
     if content is not None:
         payload["content"] = content
+    memory_id = require_uuid(memory_id, "memory_id")
     result: dict[str, Any] = client.post(f"/agent/memory/{memory_id}/confirm", json=payload)
     return result
