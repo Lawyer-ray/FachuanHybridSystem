@@ -88,6 +88,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.webkit.WebViewCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -168,6 +169,7 @@ fun ShellScreen(
     onLoggedOut: () -> Unit,
     initialWebPath: String? = null,
     onInjectIncoming: (Intent) -> Unit = {},
+    onOpenTaskCenter: () -> Unit = {},
 ) {
     val shellViewModel: ShellViewModel = koinViewModel()
     val config: AppConfig = koinInject()
@@ -188,6 +190,9 @@ fun ShellScreen(
     val accountId by store.stateSlice { it.accountId }
     val approvals by store.stateSlice { it.approvals }
     val questions by store.stateSlice { it.questions }
+    val globalApprovals by store.stateSlice { it.globalApprovals }
+    val globalQuestions by store.stateSlice { it.globalQuestions }
+    val taskItems by store.stateSlice { it.taskItems }
     val currentSessionId by store.stateSlice { it.currentSessionId }
     val pendingWebPath by store.stateSlice { it.pendingWebPath }
     val pendingTab by store.stateSlice { it.pendingTab }
@@ -294,6 +299,8 @@ fun ShellScreen(
             store.loadBackends()
             store.loadScopeOptions()
             store.refreshPending()
+            store.refreshGlobalPending()
+            store.refreshTaskCenter()
             webController.reload()
         } else {
             store.dismissAccessVerificationPrompt()
@@ -320,6 +327,24 @@ fun ShellScreen(
         store.loadBackends()
         store.loadScopeOptions()
         store.refreshPending()
+        store.refreshGlobalPending()
+        store.refreshTaskCenter()
+    }
+    // X2 补全：全局待办 / 任务状态周期轮询（30s）——只在 RESUMED 时跑，退后台/切走即停，不耗电；
+    // LifecycleEventEffect ON_RESUME 立即补拉一次（切回前台不用等下一个 30s）。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        store.refreshGlobalPending()
+        store.refreshTaskCenter()
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, accountId) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(30_000L)
+                store.refreshGlobalPending()
+                store.refreshTaskCenter()
+            }
+        }
     }
     DraftSyncEffect(store = store, shellViewModel = shellViewModel)
     ModelDefaultsSyncEffect(store = store)
@@ -398,6 +423,68 @@ fun ShellScreen(
         questions.forEach { question ->
             pendingNotifier.notifyQuestion(question, account)
             notifiedQuestions += question.questionId
+        }
+    }
+    // 全局待办通知（X2 补全 / 审计 D-22）：不依赖当前会话与是否选中会话，
+    // 后台任务/其他会话的审批与提问也能弹脱敏通知；全局快照中消失（已处理）→ 撤回。
+    val notifiedGlobalApprovals = remember { mutableSetOf<String>() }
+    val notifiedGlobalQuestions = remember { mutableSetOf<String>() }
+    var globalNotifiedAccount by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountId, globalApprovals, globalQuestions) {
+        val account = accountId
+        if (account.isNullOrBlank()) {
+            notifiedGlobalApprovals.clear()
+            notifiedGlobalQuestions.clear()
+            globalNotifiedAccount = null
+            return@LaunchedEffect
+        }
+        if (globalNotifiedAccount != account) {
+            notifiedGlobalApprovals.clear()
+            notifiedGlobalQuestions.clear()
+            globalNotifiedAccount = account
+        }
+        val approvalIds = globalApprovals.map { it.approvalId }.toSet()
+        val questionIds = globalQuestions.map { it.questionId }.toSet()
+        (notifiedGlobalApprovals - approvalIds).forEach { pendingNotifier.cancelApproval(it) }
+        (notifiedGlobalQuestions - questionIds).forEach { pendingNotifier.cancelQuestion(it) }
+        notifiedGlobalApprovals.retainAll(approvalIds)
+        notifiedGlobalQuestions.retainAll(questionIds)
+        globalApprovals.forEach { approval ->
+            pendingNotifier.notifyApproval(approval, account)
+            notifiedGlobalApprovals += approval.approvalId
+        }
+        globalQuestions.forEach { question ->
+            pendingNotifier.notifyQuestion(question, account)
+            notifiedGlobalQuestions += question.questionId
+        }
+    }
+    // 任务终态通知（X1 / X2）：观察任务中心条目，活动（queued/running）→ 终态（succeeded/failed）时发脱敏通知；
+    // 首次观察只建基线不补发（避免冷启把历史任务全部弹一遍）。
+    val seenTaskStates = remember { mutableMapOf<String, top.xlaw.fachuan.core.model.TaskItem.TaskState>() }
+    var taskNotifiedAccount by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountId, taskItems) {
+        val account = accountId
+        if (account.isNullOrBlank()) {
+            seenTaskStates.clear()
+            taskNotifiedAccount = null
+            return@LaunchedEffect
+        }
+        if (taskNotifiedAccount != account) {
+            seenTaskStates.clear()
+            taskNotifiedAccount = account
+        }
+        val currentIds = taskItems.map { it.sessionId }.toSet()
+        seenTaskStates.keys.retainAll(currentIds)
+        taskItems.forEach { item ->
+            val previous = seenTaskStates[item.sessionId]
+            if (previous != null && previous.isActive && !item.state.isActive && item.state.isTerminal) {
+                pendingNotifier.notifyTaskDone(
+                    sessionId = item.sessionId,
+                    finished = item.state == top.xlaw.fachuan.core.model.TaskItem.TaskState.Succeeded,
+                    accountId = account,
+                )
+            }
+            seenTaskStates[item.sessionId] = item.state
         }
     }
     LaunchedEffect(pendingWebPath) {
@@ -498,6 +585,12 @@ fun ShellScreen(
     val onRenameRequest: (AgentSession) -> Unit = remember { { renameTarget = it } }
     val onDeleteRequest: (AgentSession) -> Unit = remember { { deleteTarget = it } }
     val onOpenSettings: () -> Unit = remember { { showSettings = true } }
+    val onDrawerOpenTaskCenter: () -> Unit = remember(scope, drawerState, onOpenTaskCenter) {
+        {
+            scope.launch { runCatching { drawerState.close() } }
+            onOpenTaskCenter()
+        }
+    }
     val onDrawerOpenSettings: () -> Unit = remember(scope, drawerState) {
         {
             scope.launch { runCatching { drawerState.close() } }
@@ -570,6 +663,7 @@ fun ShellScreen(
                 onRename = onRenameRequest,
                 onDelete = onDeleteRequest,
                 onOpenSettings = onDrawerOpenSettings,
+                onOpenTaskCenter = onDrawerOpenTaskCenter,
                 onLogout = onDrawerLogout,
             )
         },
@@ -618,6 +712,7 @@ fun ShellScreen(
                             onDelete = onDeleteRequest,
                             onLogout = performLogout,
                             onOpenSettings = onOpenSettings,
+                            onOpenTaskCenter = onOpenTaskCenter,
                             scopePickerRequestNonce = scopePickerRequestNonce,
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
@@ -803,6 +898,7 @@ private fun BotTabContent(
     onDelete: (AgentSession) -> Unit,
     onLogout: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTaskCenter: () -> Unit,
     scopePickerRequestNonce: Int,
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
@@ -827,6 +923,7 @@ private fun BotTabContent(
                     onRename = onRename,
                     onDelete = onDelete,
                     onOpenSettings = onOpenSettings,
+                    onOpenTaskCenter = onOpenTaskCenter,
                     onLogout = onLogout,
                 )
                 Box(
@@ -918,6 +1015,7 @@ private fun ShellDrawerSheet(
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTaskCenter: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
@@ -933,6 +1031,7 @@ private fun ShellDrawerSheet(
             onRename = onRename,
             onDelete = onDelete,
             onOpenSettings = onOpenSettings,
+            onOpenTaskCenter = onOpenTaskCenter,
             onLogout = onLogout,
         )
     }
@@ -956,6 +1055,7 @@ private fun ShellDrawerContent(
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTaskCenter: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
@@ -1082,6 +1182,16 @@ private fun ShellDrawerContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(
+                onClick = onOpenTaskCenter,
+                modifier = Modifier.testTag(SHELL_TASK_CENTER_TAG),
+            ) {
+                Text(
+                    text = "任务",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             TextButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.testTag(UiTestTags.SHELL_SETTINGS),
@@ -1331,5 +1441,8 @@ private fun ModelDefaultsSyncEffect(store: AppSessionStore) {
         }
     }
 }
+
+/** 任务中心入口 anchor（`UiTestTags.kt` 归另线所有，本线先用本地常量）。 */
+internal const val SHELL_TASK_CENTER_TAG = "shell.taskCenter"
 
 enum class ShellTab { Bot, Web }

@@ -1,0 +1,486 @@
+package top.xlaw.fachuan.ui.tasks
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import top.xlaw.fachuan.core.model.TaskCenterModel
+import top.xlaw.fachuan.core.model.TaskItem
+import top.xlaw.fachuan.core.model.UsageSummary
+import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.ui.stateSlice
+import top.xlaw.fachuan.ui.theme.FachuanIcons
+import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import java.util.Locale
+
+/**
+ * 任务中心页（X1 / BENCHMARK E4 / 审计 D-22）。
+ *
+ * 数据面：`origin=task` 会话列表 + 活动任务逐个 `GET /agent/tasks/{session_id}` 补状态（[AppSessionStore.refreshTaskCenter]），
+ * 不依赖当前会话；取消走 `DELETE /agent/tasks/{session_id}`（仅排队中可出队，运行中由后端如实拒绝）；
+ * 点击任务行 `store.selectSession(sessionId)` 返回 Bot 页查看详情。
+ *
+ * 同时展示近 30 天用量汇总（X5，`/agent/usage*`）：入口只落在这里，避免触碰设置页/上下文弹窗（另线所有权）。
+ * 文案全部来自 [TaskItem]/[UsageSummary] 的只读字段，不拼任何后端原始报错堆栈。
+ */
+object TaskCenterTags {
+    const val SCREEN = "task.center.screen"
+    const val BACK = "task.center.back"
+    const val REFRESH = "task.center.refresh"
+    const val LIST = "task.center.list"
+    const val EMPTY = "task.center.empty"
+    const val ERROR = "task.center.error"
+    const val USAGE = "task.center.usage"
+    const val LOADING = "task.center.loading"
+
+    fun row(sessionId: String): String = "task.center.row.$sessionId"
+
+    fun cancel(sessionId: String): String = "task.center.cancel.$sessionId"
+
+    fun status(sessionId: String): String = "task.center.status.$sessionId"
+}
+
+/** 更新时间文案（纯函数）：ISO-8601 → `MM-DD HH:mm`（本地字符串截取，不依赖时区库）；空/不可解析原样返回。 */
+fun taskTimeLabel(raw: String): String {
+    val text = raw.trim()
+    if (text.isEmpty()) return ""
+    val t = text.indexOf('T')
+    if (t <= 0) return text
+    val date = text.substring(0, t)
+    val rest = text.substring(t + 1)
+    if (rest.length < 5) return date
+    val time = rest.substring(0, 5)
+    return if (date.length >= 10) "${date.substring(5, 10)} $time" else "$date $time"
+}
+
+/** 用量 token 可读文案（纯函数）：`12,345` / `1.2万` 等，避免长数字撑爆行宽。 */
+fun usageTokenLabel(tokens: Long): String = when {
+    tokens <= 0L -> "0"
+    tokens >= 100_000_000L -> String.format(Locale.US, "%.2f亿", tokens / 100_000_000.0)
+    tokens >= 10_000L -> String.format(Locale.US, "%.1f万", tokens / 10_000.0)
+    else -> String.format(Locale.US, "%,d", tokens)
+}
+
+/** 任务状态点的语义色（纯函数；色彩 token 来自主题，不硬编码）。 */
+@Composable
+private fun taskStatusColor(state: TaskItem.TaskState): Color {
+    val semantic = LocalFachuanColors.current
+    return when (state) {
+        TaskItem.TaskState.Running -> MaterialTheme.colorScheme.primary
+        TaskItem.TaskState.Queued -> semantic.statusYellow
+        TaskItem.TaskState.Succeeded -> semantic.statusGreen
+        TaskItem.TaskState.Failed -> semantic.statusRed
+        TaskItem.TaskState.Cancelled, TaskItem.TaskState.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+@Composable
+fun TaskCenterScreen(store: AppSessionStore, onBack: () -> Unit, onOpenSession: (String) -> Unit) {
+    val items by store.stateSlice { it.taskItems }
+    val loading by store.stateSlice { it.taskLoading }
+    val error by store.stateSlice { it.taskError }
+    val cancelling by store.stateSlice { it.cancellingTaskIds }
+    val usage by store.stateSlice { it.usageSummary }
+    val usageByModel by store.stateSlice { it.usageByModel }
+    val usageLoading by store.stateSlice { it.usageLoading }
+    val semantic = LocalFachuanColors.current
+
+    LaunchedEffect(Unit) {
+        store.refreshTaskCenter()
+        store.loadUsageSummary(days = 30)
+    }
+    BackHandler(onBack = onBack)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag(TaskCenterTags.SCREEN),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(TaskCenterTags.BACK),
+            ) {
+                Icon(
+                    imageVector = TaskCenterIcons.Back,
+                    contentDescription = "返回",
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = "任务中心",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = {
+                    store.refreshTaskCenter()
+                    store.loadUsageSummary(days = 30)
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag(TaskCenterTags.REFRESH),
+            ) {
+                Icon(
+                    imageVector = FachuanIcons.Refresh,
+                    contentDescription = "刷新任务",
+                    modifier = Modifier.size(19.dp),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+        error?.takeIf { it.isNotBlank() }?.let { message ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag(TaskCenterTags.ERROR)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { store.refreshTaskCenter() }) {
+                        Text("重试", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        if (loading && items.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 32.dp)
+                    .testTag(TaskCenterTags.LOADING),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag(TaskCenterTags.LIST),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 10.dp,
+                bottom = 20.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "usage-card", contentType = "usage") {
+                UsageSummaryCard(
+                    summary = usage,
+                    byModel = usageByModel,
+                    loading = usageLoading,
+                )
+            }
+            if (items.isEmpty()) {
+                if (!loading) {
+                    item(key = "empty", contentType = "empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 28.dp)
+                                .testTag(TaskCenterTags.EMPTY),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "暂无后台任务",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "在输入框里把长任务交给后台执行后，进度与结果会出现在这里。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(items = items, key = { it.sessionId }, contentType = { "task-row" }) { item ->
+                    TaskRow(
+                        item = item,
+                        cancelling = item.sessionId in cancelling,
+                        onOpen = { onOpenSession(item.sessionId) },
+                        onCancel = { store.cancelTask(item.sessionId) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskRow(item: TaskItem, cancelling: Boolean, onOpen: () -> Unit, onCancel: () -> Unit) {
+    val semantic = LocalFachuanColors.current
+    val dotColor = taskStatusColor(item.state)
+    val timeText = taskTimeLabel(item.updatedAt)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, semantic.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(TaskCenterTags.row(item.sessionId))
+            .clickable(onClick = onOpen)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "${item.title.ifBlank { "未命名任务" }}，${item.state.label}"
+            },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(dotColor, CircleShape)
+                        .testTag(TaskCenterTags.status(item.sessionId)),
+                )
+                Text(
+                    text = item.title.ifBlank { "未命名任务" },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = item.state.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = dotColor,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val meta = buildList {
+                    item.scopeName.takeIf { it.isNotBlank() }?.let(::add)
+                    if (timeText.isNotBlank()) add(timeText)
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (item.supportsCancel) {
+                    TextButton(
+                        onClick = onCancel,
+                        enabled = !cancelling,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag(TaskCenterTags.cancel(item.sessionId)),
+                    ) {
+                        Text(
+                            text = if (cancelling) "取消中…" else "取消任务",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
+            item.failureText?.let { failure ->
+                Text(
+                    text = failure,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageSummaryCard(
+    summary: UsageSummary?,
+    byModel: List<top.xlaw.fachuan.core.model.UsageByModelRow>,
+    loading: Boolean,
+) {
+    val semantic = LocalFachuanColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.75.dp, semantic.border),
+        modifier = Modifier.fillMaxWidth().testTag(TaskCenterTags.USAGE),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "近 30 天用量",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when {
+                summary == null && loading -> Text(
+                    text = "正在加载…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                summary == null -> Text(
+                    text = "暂无用量数据",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                else -> {
+                    Text(
+                        text = usageHeadline(summary),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (byModel.isNotEmpty()) {
+                        Text(
+                            text = byModel.take(3).joinToString(" · ") { row ->
+                                "${row.model.ifBlank {
+                                    "未记录模型"
+                                }} ${usageTokenLabel(row.inputTokens + row.outputTokens)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (summary.budgetWarn) {
+                        Text(
+                            text = "已接近月度用量预算",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semantic.statusRed,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 用量首行文案（纯函数）：总 tokens / 轮次 / 缓存命中率 / 出错率。 */
+fun usageHeadline(summary: UsageSummary): String {
+    val parts = buildList {
+        add("${usageTokenLabel(summary.totalTokens)} tokens")
+        add("${summary.runs} 轮")
+        if (summary.errorRuns > 0) add("失败 ${summary.errorRuns}")
+        if (summary.cacheHitRate > 0.0) add("缓存命中 ${(summary.cacheHitRate * 100).toInt()}%")
+    }
+    return parts.joinToString(" · ")
+}
+
+/** 任务中心自用图标（不触碰共享的 `FachuanIcons.kt`，避免并行 lane 冲突）。 */
+internal object TaskCenterIcons {
+    val Back: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TaskCenterBack",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(15f, 5f)
+                lineTo(8f, 12f)
+                lineTo(15f, 19f)
+            }
+        }.build()
+    }
+}

@@ -607,3 +607,258 @@ data class SendSnapshot(
     val text: String
         get() = draft.text.trim()
 }
+
+// ── Tasks / background (X1 / E4) ────────────────────────────────────────
+
+/** `POST /agent/tasks` 的受理回执（后端 `TaskOut`）。 */
+@Serializable
+data class TaskReceipt(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("task_state") val taskState: String = "",
+    val title: String = "",
+)
+
+/** `GET /agent/tasks/{session_id}` 的状态回执（后端 `TaskOut`，与提交回执同形）。 */
+@Serializable
+data class TaskStatus(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("task_state") val taskState: String = "",
+    val title: String = "",
+)
+
+/** `DELETE /agent/tasks/{session_id}` 的回执：`success=false` 不是传输错误（如运行中不支持中途终止）。 */
+@Serializable
+data class TaskCancelReceipt(
+    val success: Boolean = false,
+    @SerialName("task_state") val taskState: String = "",
+    val message: String = "",
+)
+
+/** `GET /agent/sessions/{session_id}/subtasks` 的一行（主 agent 派出的子任务）。 */
+@Serializable
+data class Subtask(
+    @SerialName("subtask_id") val subtaskId: String = "",
+    val kind: String = "",
+    val status: String = "",
+    val label: String = "",
+    @SerialName("result_excerpt") val resultExcerpt: String = "",
+    val tokens: Long = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("finished_at") val finishedAt: String = "",
+)
+
+/** `BackgroundOut.items[]`：一条「后台还在跑」的工作（turn / subtask / task）。 */
+@Serializable
+data class BackgroundItem(
+    val kind: String = "",
+    val id: String = "",
+    val label: String = "",
+    val status: String = "",
+    val agent: String = "",
+    @SerialName("started_at") val startedAt: String = "",
+)
+
+/** `GET /agent/sessions/{session_id}/background` 的只读视图。 */
+@Serializable
+data class BackgroundInfo(
+    @SerialName("session_id") val sessionId: String = "",
+    val items: List<BackgroundItem> = emptyList(),
+    val running: Int = 0,
+)
+
+/** 任务中心一行（`task_state` 归一化后的展示模型，不依赖当前会话）。 */
+data class TaskItem(
+    val sessionId: String,
+    val taskId: String = "",
+    val title: String = "",
+    val state: TaskState = TaskState.Unknown,
+    val taskError: String = "",
+    val taskFinishedAt: String = "",
+    val updatedAt: String = "",
+    val scopeName: String = "",
+) {
+    enum class TaskState(val wire: String, val label: String) {
+        Queued("queued", "排队中"),
+        Running("running", "运行中"),
+        Succeeded("succeeded", "已完成"),
+        Failed("failed", "失败"),
+        Cancelled("cancelled", "已取消"),
+        Unknown("", "未知状态"),
+        ;
+
+        val isActive: Boolean get() = this == Queued || this == Running
+        val isTerminal: Boolean get() = this == Succeeded || this == Failed || this == Cancelled
+
+        companion object {
+            /** 宽容解析：未知/空串一律回落 [Unknown]，不当异常。 */
+            fun parse(raw: String?): TaskState {
+                val cleaned = raw?.trim()?.lowercase().orEmpty()
+                return entries.firstOrNull { it.wire.isNotEmpty() && it.wire == cleaned } ?: Unknown
+            }
+        }
+    }
+
+    /** 只有排队中的**任务会话**才支持取消（运行中后端诚实拒绝中途终止，见 task_runner.cancel_agent_task）。 */
+    val supportsCancel: Boolean get() = state == TaskState.Queued
+
+    /** 失败时展示的原因（人话，不含堆栈）。 */
+    val failureText: String? get() = taskError.trim().takeIf { it.isNotEmpty() && state == TaskState.Failed }
+}
+
+/** 任务中心纯逻辑：从会话列表筛出任务、派生条目、排序与取消回执文案。 */
+object TaskCenterModel {
+    /** 从任意来源的会话列表中只取 `origin=task` 的会话（列表接口可能含全部会话）。 */
+    fun fromSessions(sessions: List<AgentSession>): List<TaskItem> = sessions
+        .filter { it.origin == "task" }
+        .map { fromSession(it) }
+        .sortedWith(compareBy<TaskItem> { sortRank(it) }.thenByDescending { it.updatedAt })
+
+    fun fromSession(session: AgentSession): TaskItem = TaskItem(
+        sessionId = session.sessionId,
+        taskId = session.taskId.orEmpty(),
+        title = session.title,
+        state = TaskItem.TaskState.parse(session.taskState),
+        taskError = session.taskError.orEmpty(),
+        taskFinishedAt = session.taskFinishedAt.orEmpty(),
+        updatedAt = session.updatedAt,
+        scopeName = session.scopeName.orEmpty(),
+    )
+
+    /** 用 `GET /agent/tasks/{id}` 的最新状态覆盖本地条目（先读本地列表，回包为准）。 */
+    fun merge(list: List<TaskItem>, fresh: TaskItem): List<TaskItem> {
+        val idx = list.indexOfFirst { it.sessionId == fresh.sessionId }
+        if (idx <
+            0
+        ) {
+            return (list + fresh).sortedWith(compareBy<TaskItem> { sortRank(it) }.thenByDescending { it.updatedAt })
+        }
+        val merged = list.toMutableList()
+        merged[idx] = list[idx].copy(
+            taskId = fresh.taskId.ifBlank { list[idx].taskId },
+            title = list[idx].title.ifBlank { fresh.title },
+            state = fresh.state,
+        )
+        return merged
+    }
+
+    /** 活动中的排前面（排队 → 运行 → 失败 → 已完成 → 已取消），同档按更新时间倒序。 */
+    fun sortRank(item: TaskItem): Int = when (item.state) {
+        TaskItem.TaskState.Running -> 0
+        TaskItem.TaskState.Queued -> 1
+        TaskItem.TaskState.Failed -> 2
+        TaskItem.TaskState.Succeeded -> 3
+        TaskItem.TaskState.Cancelled -> 4
+        TaskItem.TaskState.Unknown -> 5
+    }
+
+    /** 取消回执 → 用户可读提示（`success=false` 也如实展示后端说明）。 */
+    fun cancelFeedback(receipt: TaskCancelReceipt): String {
+        val message = receipt.message.trim()
+        if (message.isNotEmpty()) return message
+        return if (receipt.success) "已取消排队中的任务" else "该任务当前无法取消"
+    }
+}
+
+// ── Usage (X5) ──────────────────────────────────────────────────────────
+
+/** `GET /agent/usage` 汇总（`UsageOut`；字段缺失/为 null 一律宽容回落 0）。 */
+@Serializable
+data class UsageSummary(
+    val runs: Int = 0,
+    @SerialName("ok_runs") val okRuns: Int = 0,
+    @SerialName("error_runs") val errorRuns: Int = 0,
+    @SerialName("cancelled_runs") val cancelledRuns: Int = 0,
+    @SerialName("input_tokens") val inputTokens: Long = 0,
+    @SerialName("output_tokens") val outputTokens: Long = 0,
+    @SerialName("total_tokens") val totalTokens: Long = 0,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0,
+    @SerialName("cache_hit_rate") val cacheHitRate: Double = 0.0,
+    @SerialName("tool_calls") val toolCalls: Int = 0,
+    @SerialName("avg_duration_ms") val avgDurationMs: Long = 0,
+    @SerialName("error_rate") val errorRate: Double = 0.0,
+    @SerialName("month_tokens") val monthTokens: Long = 0,
+    @SerialName("budget_tokens") val budgetTokens: Long = 0,
+    @SerialName("budget_warn") val budgetWarn: Boolean = false,
+)
+
+/** `GET /agent/usage/daily` 一行（后端为 `list[dict]`，宽松解析）。 */
+@Serializable
+data class UsageDailyRow(
+    val day: String = "",
+    val runs: Int = 0,
+    @SerialName("input_tokens") val inputTokens: Long = 0,
+    @SerialName("output_tokens") val outputTokens: Long = 0,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0,
+    val errors: Int = 0,
+)
+
+/** `GET /agent/usage/by-model` 一行（后端为 `list[dict]`，宽松解析）。 */
+@Serializable
+data class UsageByModelRow(
+    val model: String = "",
+    val runs: Int = 0,
+    @SerialName("input_tokens") val inputTokens: Long = 0,
+    @SerialName("output_tokens") val outputTokens: Long = 0,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Long = 0,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Long = 0,
+    @SerialName("cache_hit_rate") val cacheHitRate: Double = 0.0,
+)
+
+// ── @ 引用候选 / / 技能数据面 (X3) ──────────────────────────────────────
+
+/** 文件夹或文书条目（案件 / 合同 `folder-entries` 的 folders[] / files[] 合一口径）。 */
+@Serializable
+data class FolderEntryItem(
+    val name: String = "",
+    val subpath: String = "",
+    val size: Long = 0,
+    @SerialName("modified_at") val modifiedAt: String = "",
+    @SerialName("file_count") val fileCount: Int = 0,
+)
+
+/** `GET /cases/{id}/folder-entries` 与 `GET /contracts/{id}/folder-entries` 的响应（同形）。 */
+@Serializable
+data class FolderEntriesPage(
+    val browsable: Boolean = false,
+    val message: String? = null,
+    @SerialName("path_display") val pathDisplay: String = "",
+    val subpath: String = "",
+    @SerialName("parent_subpath") val parentSubpath: String = "",
+    val folders: List<FolderEntryItem> = emptyList(),
+    val files: List<FolderEntryItem> = emptyList(),
+) {
+    /** 展平为 @ 引用候选列表：文件夹（kind=folder）在前、文书（kind=document）在后。 */
+    fun candidates(): List<FolderEntryCandidate> =
+        folders.map { FolderEntryCandidate(name = it.name, subpath = it.subpath, kind = "folder") } +
+            files.map { FolderEntryCandidate(name = it.name, subpath = it.subpath, kind = "document") }
+}
+
+/** @ 引用候选（kind = `folder` | `document`；subpath 为绑定根下相对路径）。 */
+@Serializable
+data class FolderEntryCandidate(val name: String, val subpath: String, val kind: String)
+
+/** `GET /agent/skills` 清单项的宽松投影（`SkillOut` 只取 `/` 菜单需要的字段）。 */
+@Serializable
+data class SkillSummary(
+    val key: String = "",
+    val name: String = "",
+    val title: String = "",
+    val description: String = "",
+    val scope: String = "",
+    val source: String = "",
+    val enabled: Boolean = true,
+    val effective: Boolean = true,
+) {
+    /** `/` 菜单里可用的技能：已启用且未被更高层遮蔽。 */
+    val selectable: Boolean
+        get() = enabled && effective && (key.isNotBlank() || name.isNotBlank())
+}
+
+/** `GET /agent/skills` 信封 `{skills: [...]}`。 */
+@Serializable
+data class SkillListDto(val skills: List<SkillSummary> = emptyList())

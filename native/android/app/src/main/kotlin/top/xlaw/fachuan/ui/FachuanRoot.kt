@@ -49,6 +49,7 @@ import top.xlaw.fachuan.store.IncomingRouter
 import top.xlaw.fachuan.store.SessionScopeAction
 import top.xlaw.fachuan.ui.auth.LoginScreen
 import top.xlaw.fachuan.ui.shell.ShellScreen
+import top.xlaw.fachuan.ui.tasks.TaskCenterScreen
 import top.xlaw.fachuan.ui.theme.FachuanTheme
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -151,6 +152,7 @@ fun FachuanRoot(
                     if (first && !state.offline) return
                     store.refreshSessions()
                     store.refreshPending()
+                    store.refreshGlobalPending()
                     if (state.currentSessionId != null) store.refreshStats()
                 }
             }
@@ -203,11 +205,25 @@ fun FachuanRoot(
                 when (val action = routed.scope) {
                     is SessionScopeAction.NewChat -> store.newLocalDraft()
 
-                    is SessionScopeAction.TaskCenter -> store.refreshSessions()
+                    // X1：`fachuan://task-center` 真落地到任务中心页（不再只 refreshSessions）。
+                    is SessionScopeAction.TaskCenter -> {
+                        store.refreshTaskCenter()
+                        if (backStack.lastOrNull() != TaskCenterRoute) {
+                            if (backStack.lastOrNull() != ShellRoute) {
+                                backStack.clear()
+                                backStack.add(ShellRoute)
+                            }
+                            backStack.add(TaskCenterRoute)
+                        }
+                    }
 
                     is SessionScopeAction.Web -> store.openWebPath(action.path)
 
-                    is SessionScopeAction.Session -> store.selectSession(action.sessionId)
+                    // 通知点击（X2 补全）：归属校验通过后打开会话，并请求把待办卡滚入视野（若有）。
+                    is SessionScopeAction.Session -> {
+                        store.selectSession(action.sessionId)
+                        if (event.notificationSessionId != null) store.requestPendingFocus()
+                    }
 
                     is SessionScopeAction.Case -> store.newLocalDraft(
                         SessionScope(SessionScope.Kind.Case, action.caseId),
@@ -256,6 +272,22 @@ fun FachuanRoot(
                                 backStack.add(LoginRoute)
                             },
                             onInjectIncoming = onInjectIncoming,
+                            onOpenTaskCenter = {
+                                if (backStack.lastOrNull() != TaskCenterRoute) backStack.add(TaskCenterRoute)
+                            },
+                        )
+                    }
+                    entry<TaskCenterRoute> {
+                        TaskCenterScreen(
+                            store = store,
+                            onBack = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else backStack.clear()
+                            },
+                            onOpenSession = { sessionId ->
+                                store.selectSession(sessionId)
+                                // 回到壳（Bot Tab）：先弹出任务中心，保证返回键不回跳到任务中心。
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) else backStack.clear()
+                            },
                         )
                     }
                 },
