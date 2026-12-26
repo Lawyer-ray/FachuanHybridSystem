@@ -28,10 +28,13 @@
 
 from __future__ import annotations
 
+import logging
 from contextvars import ContextVar
 from typing import Any
 
 from .config import require_request_auth
+
+logger = logging.getLogger(__name__)
 
 #: 当前 HTTP 请求的 Authorization 头原文（无则空串）
 request_authorization: ContextVar[str] = ContextVar("fachuan_request_authorization", default="")
@@ -74,8 +77,56 @@ def current_user_id() -> int | None:
 
 
 def current_session_id() -> str:
-    """当前会话标识（无则空串）。"""
+    """当前会话标识（无则空串；**未经归属校验**的原始请求头值）。
+
+    会话头不是身份：它只说明调用方「声称」在哪个会话里，不证明这个会话属于当前
+    用户。需要把会话头交给下游（发 SSE / 落审计 / 当幂等键）的入口一律不得直接用它，
+    应使用 :func:`verified_session_id`（异步、查库校验归属），或在服务层传 ``user_id``
+    做同款校验。
+    """
     return request_session_id.get().strip()
+
+
+async def verified_session_id() -> str:
+    """当前会话标识（**已校验归属**）；缺身份 / 越权 / 不存在一律返回空串。
+
+    共享 MCP 一份进程服务全所，``X-Fachuan-Session`` 又是调用方自报的普通请求头
+    （无签名、无归属绑定）。若直接信任它，任意持有效律师 JWT 的调用方可把它改成
+    他人会话 UUID，向他人 SSE 通道注入 ui_action / 审批卡，或把审批挂到他人会话上。
+
+    因此：身份只取 Authorization 本地验签的 ``current_user_id()``，会话头必须能与
+    ``AgentSession.user_id`` 对上才算数（同 :mod:`apps.agent.services.question` 的
+    ``session.user_id != user_id`` 口径）。**无验签身份同样 fail-closed**（返回空串），
+    绝不回退用会话自己的 ``user_id`` 当操作者。
+
+    **校验通过后会把当前请求的会话 ContextVar 就地改写为规范化值（失败则写成空串）**：
+    同一请求内后续的 ``client._headers`` 透传给 REST、``propose_write_patch`` 的
+    ``session_id``、``ask_user`` 等消费者读到的都只会是已验过的值（或空），不需要
+    各自再查一次库。一个 tools/call 里取消闸门 / 审批闸门 / 工具本体会多次调用本
+    函数，侧写后再次进入只会对已验过的规范 UUID 再确认一次（单条 EXISTS，代价可忽略）。
+
+    注意：本函数会查一次 DB（按 UUID + user_id 的存在性查询），只应在真正要消费
+    会话头的入口调用（审批闸门 / 取消闸门 / 派子任务 / UI 动作），不要放进每个 HTTP
+    请求都要跑的 ASGI 中间件。
+    """
+    raw = current_session_id()
+    if not raw:
+        return ""
+    user_id = current_user_id()
+    if user_id is None:
+        logger.warning("收到 X-Fachuan-Session 但请求没有验签用户身份，按无会话处理")
+        request_session_id.set("")
+        return ""
+    from apps.agent.services.session_service import owned_session_id
+
+    owned = await owned_session_id(raw, user_id)
+    if not owned:
+        logger.warning("X-Fachuan-Session 不属于当前用户（或不存在），按无会话处理: user=%s", user_id)
+        request_session_id.set("")
+        return ""
+    # 就地归一：同一请求后面的会话头消费者只能读到已校验的规范 UUID。
+    request_session_id.set(owned)
+    return owned
 
 
 def current_run_id() -> str:

@@ -29,7 +29,7 @@ from pydantic import BaseModel
 
 from apps.agent.services.approval import RiskLevel, classify_risk
 from mcp_server import tool_approval_gate as gate_module
-from mcp_server.identity import request_authorization, request_session_id
+from mcp_server.identity import request_authorization, request_session_id, request_user_id
 from mcp_server.tool_approval_gate import (
     GATE_ENV,
     MODE_DRY,
@@ -129,11 +129,13 @@ def _clean_gate_env(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.delenv(WAIT_ENV, raising=False)
     token_session = request_session_id.set("")
     token_auth = request_authorization.set("")
+    token_user = request_user_id.set(None)
     cache.clear()
     yield
     cache.clear()
     request_session_id.reset(token_session)
     request_authorization.reset(token_auth)
+    request_user_id.reset(token_user)
 
 
 class TestRiskPremises:
@@ -246,6 +248,12 @@ class TestBlocking:
 
     def test_session_id_is_forwarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         request_session_id.set("sess-abc")
+
+        async def _owned() -> str:
+            return "sess-abc"
+
+        monkeypatch.setattr(gate_module, "verified_session_id", _owned)
+        monkeypatch.setattr(gate_module, "current_user_id", lambda: 7)
         recorder = _ApprovalRecorder(approved=False, approval_id="0" * 32)
         monkeypatch.setattr(gate_module, "request_approval", recorder)
         called: list[dict[str, Any]] = []
@@ -253,6 +261,42 @@ class TestBlocking:
         _run_chain("tools/call", HIGH_TOOL, {"case_id": 7}, called=called)
 
         assert recorder.calls[0]["session_id"] == "sess-abc", "审批卡要推到对的会话通道"
+        assert recorder.calls[0]["user_id"] == 7, "用户审批策略必须拿到验签身份（C-20）"
+
+    def test_foreign_session_is_dropped_before_approval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """越权会话头（不属于当前验签用户）按无会话 fail-closed，不推给他人 SSE（C-07）。"""
+        request_session_id.set("victim-session")
+
+        async def _foreign() -> str:
+            return ""
+
+        monkeypatch.setattr(gate_module, "verified_session_id", _foreign)
+        monkeypatch.setattr(gate_module, "current_user_id", lambda: 7)
+        recorder = _ApprovalRecorder(approved=False, approval_id="0" * 32)
+        monkeypatch.setattr(gate_module, "request_approval", recorder)
+        called: list[dict[str, Any]] = []
+
+        _run_chain("tools/call", HIGH_TOOL, {"case_id": 7}, called=called)
+
+        assert called == [], "越权会话头不是放行理由"
+        assert recorder.calls[0]["session_id"] is None, "不得把审批卡发给不属于当前用户的会话"
+
+    def test_user_id_is_forwarded_for_policy(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """MCP 闸门必须把 current_user_id() 传给审批内核，用户级 deny/allow 才生效（C-20）。"""
+
+        async def _no_session() -> str:
+            return ""
+
+        monkeypatch.setattr(gate_module, "verified_session_id", _no_session)
+        monkeypatch.setattr(gate_module, "current_user_id", lambda: 42)
+        recorder = _ApprovalRecorder(approved=False, approval_id="0" * 32)
+        monkeypatch.setattr(gate_module, "request_approval", recorder)
+        called: list[dict[str, Any]] = []
+
+        _run_chain("tools/call", HIGH_TOOL, {"case_id": 7}, called=called)
+
+        assert recorder.calls[0]["user_id"] == 42
+        assert recorder.calls[0]["session_id"] is None
 
     def test_wait_timeout_is_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """等待上限 ``min(env, 150)``：再大也会比客户端 200s 超时先返回。"""

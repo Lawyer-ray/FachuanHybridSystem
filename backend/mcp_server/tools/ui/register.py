@@ -74,7 +74,7 @@ from pydantic import Field
 
 from apps.agent.services.ui_action import collect_ui_action_results, policy, publish_ui_action
 from apps.agent.services.ui_action.manifest import UI_ACTIONS, UiAction
-from mcp_server.identity import current_session_id
+from mcp_server.identity import current_user_id, verified_session_id
 from mcp_server.tools.ui.batch_tool import BATCH_TOOL_NAME, _register_ui_batch_tool
 from mcp_server.tools.ui.state_tool import TOOL_NAME as STATE_TOOL_NAME
 from mcp_server.tools.ui.state_tool import _register_ui_state_tool
@@ -147,10 +147,13 @@ def _tool_for(action: UiAction) -> Callable[..., Any]:
         # 在 ``args_schema`` 里是「类型不对」而不是「没传」——不过滤就会让
         # 「不带参数的普通打开」永远被判成 invalid_args，工具看似存在却从不生效。
         arguments = {key: value for key, value in kwargs.items() if value is not None}
+        # 会话头未验签（只是自报 claim）：必须先校验它属于当前验签用户，否则向他人
+        # 会话下发 ui_action 等于往别人页面注入操作（C-07）。越权/无身份 → 无会话。
         return await publish_ui_action(
             action=action,
             arguments=arguments,
-            session_id=current_session_id() or None,
+            session_id=await verified_session_id() or None,
+            user_id=current_user_id(),
         )
 
     # 走 Any 视图再赋值：``__signature__`` 是解释器认的约定属性，Callable 类型上没声明；
@@ -202,7 +205,7 @@ def _ui_action_results_tool() -> Callable[..., Any]:
         ``code`` / ``detail`` / ``location``。``outcome=unknown`` 表示页面始终没有回执
         ——**不要**当成成功，也不要重复下发同一个动作。
         """
-        return await collect_ui_action_results(current_session_id() or None)
+        return await collect_ui_action_results(await verified_session_id() or None, user_id=current_user_id())
 
     tool: Any = _call
     # 工具真名 = ``__name__``：审批按 ``mcp__fachuan__<name>`` 全名匹配（同 ``_tool_for``）。

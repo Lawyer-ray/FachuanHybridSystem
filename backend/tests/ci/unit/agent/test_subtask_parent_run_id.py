@@ -69,14 +69,16 @@ class _FakeBus:
 
 @pytest.fixture(autouse=True)
 def _reset_identity_contextvars() -> Any:
-    """两个 ContextVar 都是进程级状态，用例之间必须清干净。"""
+    """所有请求上下文 ContextVar 都是进程级状态，用例之间必须清干净。"""
     run_token = identity.request_run_id.set("")
     session_token = identity.request_session_id.set("")
+    user_token = identity.request_user_id.set(None)
     try:
         yield
     finally:
         identity.request_run_id.reset(run_token)
         identity.request_session_id.reset(session_token)
+        identity.request_user_id.reset(user_token)
 
 
 def _make_subtask(*, parent_run_id: str, child_agent_kind: str = "") -> tuple[AgentSession, AgentSubtask]:
@@ -145,8 +147,11 @@ async def test_dispatch_defaults_parent_run_id_to_empty() -> None:
 @pytest.mark.django_db
 @pytest.mark.asyncio
 async def test_dispatch_research_forwards_current_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``dispatch_research`` 是 MCP 侧唯一的派发入口：必须把请求头里的 run id 传下去。"""
-    parent = await AgentSession.objects.acreate(title="父会话")
+    """``dispatch_research`` 是 MCP 侧唯一的派发入口：必须把请求头里的 run id 传下去"""
+    from django.contrib.auth import get_user_model
+
+    owner = await get_user_model().objects.acreate(username="subtask-run-owner")
+    parent = await AgentSession.objects.acreate(title="父会话", user=owner)
     captured: dict[str, Any] = {}
 
     async def fake_dispatch(**kwargs: Any) -> Any:
@@ -158,13 +163,61 @@ async def test_dispatch_research_forwards_current_run_id(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(subtask_service, "dispatch", fake_dispatch)
     monkeypatch.setattr(subtask_service, "wait_for_result", fake_wait)
+    identity.request_user_id.set(owner.pk)
     identity.request_session_id.set(str(parent.session_id))
     identity.request_run_id.set(f"{parent.session_id}:pi:2")
 
     result = await dispatch_research("查类案")
 
     assert captured["parent_run_id"] == f"{parent.session_id}:pi:2"
+    assert captured["user_id"] == owner.pk, "操作者必须来自验签身份（A-04）"
     assert result["status"] == "succeeded"
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_dispatch_research_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A-04：攻击者 A 拿自己的验签身份 + 受害者 B 的 session_id 头 → 拒绝，不建子任务。"""
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    attacker = await user_model.objects.acreate(username="subtask-attacker")
+    victim = await user_model.objects.acreate(username="subtask-victim")
+    victim_session = await AgentSession.objects.acreate(title="受害会话", user=victim)
+
+    async def _boom(**kwargs: Any) -> Any:  # pragma: no cover - 走到就失败
+        raise AssertionError("越权会话不得进入 subtask.dispatch")
+
+    monkeypatch.setattr(subtask_service, "dispatch", _boom)
+    identity.request_user_id.set(attacker.pk)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    result = await dispatch_research("读一下受害者的案子")
+
+    assert result["status"] == "failed"
+    assert "不属于当前用户" in result["error"]
+    assert await AgentSubtask.objects.filter(parent_session=victim_session).acount() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_dispatch_research_rejects_without_verified_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A-04：只有会话头、没有验签身份（stdio / REQUIRE_AUTH=0）→ 拒绝，不回退 parent.user_id。"""
+    from django.contrib.auth import get_user_model
+
+    victim = await get_user_model().objects.acreate(username="subtask-noid-user")
+    victim_session = await AgentSession.objects.acreate(title="有主会话", user=victim)
+
+    async def _boom(**kwargs: Any) -> Any:  # pragma: no cover - 走到就失败
+        raise AssertionError("无验签身份不得进入 subtask.dispatch")
+
+    monkeypatch.setattr(subtask_service, "dispatch", _boom)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    result = await dispatch_research("读一下")
+
+    assert result["status"] == "failed"
+    assert "可信的用户身份" in result["error"]
 
 
 @pytest.mark.asyncio

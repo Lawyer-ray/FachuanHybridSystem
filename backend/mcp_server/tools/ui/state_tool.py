@@ -23,7 +23,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from apps.agent.services.ui_action import snapshot
-from mcp_server.identity import current_session_id
+from mcp_server.identity import current_user_id, verified_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,13 @@ def _ui_page_state_tool() -> Callable[..., Any]:
         Args:
             page: 要读哪一页（如 ``"material-prep"``）；省略 = 取最近注册且已挂载的页面。
         """
-        result = await snapshot.request_snapshot(page, current_session_id() or None)
+        # 会话头未验签：先校验属于当前验签用户，否则向他人会话发快照请求等于
+        # 让别人的页面把结构化状态送给攻击者（C-07）。越权/无身份 → 无通道。
+        result = await snapshot.request_snapshot(
+            page,
+            await verified_session_id() or None,
+            user_id=current_user_id(),
+        )
         hint = _HINTS.get(str(result.get("status")))
         if hint:
             result["hint"] = hint

@@ -103,7 +103,9 @@ def validate_batch(steps: Any) -> list[UiAction]:
     return actions
 
 
-async def publish_batch(*, steps: Any, session_id: str | None, note: str = "") -> dict[str, Any]:
+async def publish_batch(
+    *, steps: Any, session_id: str | None, note: str = "", user_id: int | None = None
+) -> dict[str, Any]:
     """校验并按序下发整批，返回交给模型的整批结果。
 
     Returns:
@@ -125,6 +127,7 @@ async def publish_batch(*, steps: Any, session_id: str | None, note: str = "") -
             batch_id=batch_id,
             batch_index=index,
             wait_seconds=None if index == 0 else 0,  # 只有第一步等回执（见模块 docstring）
+            user_id=user_id,
         )
         status = str(step_result.get("status") or "")
         first = step_result if index == 0 else first
