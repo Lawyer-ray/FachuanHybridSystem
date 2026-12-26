@@ -11,6 +11,7 @@ final class EvidenceActionBarTests: XCTestCase {
         text: "第十二条 示例条款"
     )
 
+    @MainActor
     func testActionTitlesSharedWithEvidenceView() {
         XCTAssertEqual(EvidenceView.quoteActionTitle, "引用此段")
         XCTAssertEqual(EvidenceView.insertExcerptActionTitle, "作为文字摘录插入")
