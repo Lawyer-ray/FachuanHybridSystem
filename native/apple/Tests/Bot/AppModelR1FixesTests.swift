@@ -220,7 +220,7 @@ final class AppModelR1FixesTests: XCTestCase {
         var app: AppModel? = makeModel(notificationsEnabled: false)
         XCTAssertEqual(app?.systemObserverCount, 9, "macOS AppModel 构造应登记 9 个系统通知 observer")
         XCTAssertEqual(AppSystemObserverBag.liveCount, baseline + 9)
-        weak let weakModel = app
+        weak var weakModel = app
         app = nil
         // deinit 同步执行 systemObservers.removeAll()；等待弱引用归零。
         try await waitFor { weakModel == nil }
