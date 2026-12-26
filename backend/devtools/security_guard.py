@@ -809,6 +809,32 @@ def _check_llm_privacy(files: list[str], mode: str, base: str | None, head: str)
     return errors, notices
 
 
+def _resolve_pre_commit_range() -> tuple[str, str] | None:
+    """把 pre-commit 钩子里的 ``--mode staged`` 解析成真实比较区间。
+
+    为什么需要：pre-commit 的 hook 配置写死 ``--mode staged``，它对应的是
+    「git 直接 commit 时 diff --cached 里有本次暂存改动」的场景。但 CI 的
+    backend-lint、scripts/ci-local.sh 与 backend/Makefile 都是用
+    ``pre-commit run --files`` 对**已经提交的区间**跑：此时 index 相对 HEAD
+    是空的，``git diff --cached`` 一条新增行也看不到 → detect-secrets 之外的
+    差分级护栏（sensitive / todo / broad-except / print / binary-ext）
+    全部空扫放行（hook 从 Skipped 变 Passed 但仍然没看任何改动）。
+
+    因此三处调用都显式传 ``FACHUAN_PRE_COMMIT_RANGE_BASE``（和可选的
+    ``..._HEAD``，缺省 HEAD）；也兼容 pre-commit 在 ``--from-ref/--to-ref``
+    时设置的 ``PRE_COMMIT_FROM_REF`` / ``PRE_COMMIT_TO_REF``。
+    """
+    base = os.environ.get("FACHUAN_PRE_COMMIT_RANGE_BASE", "").strip()
+    if not base:
+        base = os.environ.get("PRE_COMMIT_FROM_REF", "").strip() or os.environ.get("PRE_COMMIT_ORIGIN", "").strip()
+    head = os.environ.get("FACHUAN_PRE_COMMIT_RANGE_HEAD", "").strip()
+    if not head:
+        head = os.environ.get("PRE_COMMIT_TO_REF", "").strip() or os.environ.get("PRE_COMMIT_SOURCE", "").strip()
+    if base and head:
+        return base, head
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -830,29 +856,36 @@ def main() -> None:
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
 
-    if args.mode == "range" and not args.base:
+    mode, base, head = args.mode, args.base, args.head
+    if mode == "staged":
+        pre_commit_range = _resolve_pre_commit_range()
+        if pre_commit_range is not None:
+            (base, head) = pre_commit_range
+            mode = "range"
+
+    if mode == "range" and not base:
         print("--mode range 必须提供 --base", file=sys.stderr)
         sys.exit(2)
 
     all_errors: list[str] = []
     if args.check == "binary-ext":
-        all_errors.extend(_check_binary_ext(args.files, args.mode, args.base, args.head))
+        all_errors.extend(_check_binary_ext(args.files, mode, base, head))
     elif args.check == "private-path":
-        all_errors.extend(_check_private_paths(args.files, args.mode, args.base, args.head))
+        all_errors.extend(_check_private_paths(args.files, mode, base, head))
     elif args.check == "sensitive":
-        all_errors.extend(_check_sensitive(args.files, args.mode, args.base, args.head))
+        all_errors.extend(_check_sensitive(args.files, mode, base, head))
     elif args.check == "llm-privacy":
-        errors, notices = _check_llm_privacy(args.files, args.mode, args.base, args.head)
+        errors, notices = _check_llm_privacy(args.files, mode, base, head)
         sys.stdout.write("".join(f"{notice}\n" for notice in notices))
         all_errors.extend(errors)
     else:
         for filepath in args.files:
             if args.check == "broad-except":
-                all_errors.extend(_check_broad_except(filepath, args.mode, args.base, args.head))
+                all_errors.extend(_check_broad_except(filepath, mode, base, head))
             elif args.check == "todo":
-                all_errors.extend(_check_todo(filepath, args.mode, args.base, args.head))
+                all_errors.extend(_check_todo(filepath, mode, base, head))
             else:
-                all_errors.extend(_check_print(filepath, args.mode, args.base, args.head))
+                all_errors.extend(_check_print(filepath, mode, base, head))
 
     if all_errors:
         for err in all_errors:

@@ -359,24 +359,35 @@ if [ "$RUN_BACKEND" = true ]; then
     fail "migrations-single-leaf（同一 app 多个 leaf，跑 makemigrations --merge）"
   fi
 
-  # [4] Pre-commit（对齐 backend job 的 Pre-commit step）
+  # [4] Pre-commit（对齐 backend-lint 的 Pre-commit step）
   #
-  # cwd 必须是仓库根：`.pre-commit-config.yaml` 里的 entry 是**仓库根相对**路径
-  # （`backend/devtools/security_guard.py`、`scripts/detect_secrets_readonly.py`），
-  # 而本脚本在第 1 步已经 `cd "$BACKEND_DIR"` 了。在 backend/ 下跑就会被解析成
-  # `<repo>/backend/backend/devtools/...` → 那批 hook 全部「No such file」，pre-push
-  # 因此恒红（make pr-ready 与手工在根目录跑都是绿的，排查时极易被当成偶发）。
-  # 用子 shell 包住，避免把 cwd 改动泄漏给后面仍以 backend/ 为基准的步骤。
+  # 仓库根 `.pre-commit-config.yaml` 已入库（唯一配置）；entry / files 正则 / ruff config
+  # 全是**仓库根相对**，所以这一段在 `$ROOT_DIR` 下用根相对路径 `backend/...` 跑，
+  # 且**不能** sed 掉 `backend/` 前缀（那是 cwd=backend 时的写法；在根目录跑时被 sed
+  # 成 `apps/...` 会让 pre-commit 找不到文件、全部 Skipped）。
+  # 本脚本第 1 步已 `cd "$BACKEND_DIR"`，用子 shell 包住避免 cwd 泄漏给后续步骤。
+  # 又：hook 的 entry 写死 `--mode staged`，这里跑的是已提交区间（没有暂存内容），
+  # 用 FACHUAN_PRE_COMMIT_RANGE_BASE 覆盖成 range，否则 diff 型护栏会空扫放行。
   header "4/22" "Pre-commit hooks (changed files)"
   if [ ! -f "$ROOT_DIR/.pre-commit-config.yaml" ]; then
     skip "pre-commit（无 .pre-commit-config.yaml）"
   elif [ -n "$BASE_MERGE" ]; then
-    pre_files=$(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD | grep -E '^backend/' | sed 's|^backend/||' || true)
-    if [ -z "$pre_files" ]; then
+    pre_files=()
+    while IFS= read -r _file; do
+      [ -n "$_file" ] && pre_files+=("$_file")
+    done < <(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD | grep -E '^backend/' || true)
+    if [ ${#pre_files[@]} -eq 0 ]; then
       skip "pre-commit（无变更文件）"
     else
-      # shellcheck disable=SC2086
-      if ( cd "$ROOT_DIR" && $BACKEND_PYTHON -m pre_commit run --files $pre_files ) 2>&1; then
+      _pre_missing=()
+      for _f in "${pre_files[@]}"; do
+        [ -e "$ROOT_DIR/$_f" ] || _pre_missing+=("$_f")
+      done
+      if [ ${#_pre_missing[@]} -gt 0 ]; then
+        echo "  pre-commit 入参在仓根下不存在：${_pre_missing[*]}"
+        fail "pre-commit"
+      elif ( cd "$ROOT_DIR" && FACHUAN_PRE_COMMIT_RANGE_BASE="$BASE_MERGE" FACHUAN_PRE_COMMIT_RANGE_HEAD=HEAD \
+        $BACKEND_PYTHON -m pre_commit run --config .pre-commit-config.yaml --files "${pre_files[@]}" ) 2>&1; then
         pass "pre-commit"
       else
         fail "pre-commit"

@@ -11,7 +11,7 @@
  * （该目录不入库，本地存在时才扫），必须在至少一条「必经链」上被引用：
  *   - .github/workflows/*.yml        （CI）
  *   - Makefile                        （本地一键）
- *   - backend/.pre-commit-config.yaml （提交前）
+ *   - .pre-commit-config.yaml        （提交前，仓库根唯一配置）
  *   - scripts/ci-local.sh             （本地 CI）
  *   - package.json 的 scripts         （前端/根）
  *
@@ -41,7 +41,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const CHAIN_SOURCES = {
   "GitHub Actions": ".github/workflows",
   Makefile: "Makefile",
-  "pre-commit": "backend/.pre-commit-config.yaml",
+  "pre-commit": ".pre-commit-config.yaml",
   "本地 CI": "scripts/ci-local.sh",
   "package.json": ["package.json", "frontend/package.json"],
 };
