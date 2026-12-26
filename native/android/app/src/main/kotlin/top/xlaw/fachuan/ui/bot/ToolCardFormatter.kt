@@ -168,16 +168,27 @@ fun actionLabel(toolName: String?): String {
 private fun argHint(toolArgs: JsonElement?): String {
     val obj = toolArgs as? JsonObject
     if (obj == null) {
-        val text = primitiveText(toolArgs) ?: return ""
-        return if (text.isBlank()) "" else limit(text, ARG_HINT_MAX_CHARS)
+        val text = meaningfulHintText(primitiveText(toolArgs)) ?: return ""
+        return limit(text, ARG_HINT_MAX_CHARS)
     }
     for (key in ARG_HINT_KEYS) {
-        val text = primitiveText(obj[key]) ?: continue
-        if (text.isNotBlank()) return limit(text, ARG_HINT_MAX_CHARS)
+        val text = meaningfulHintText(primitiveText(obj[key])) ?: continue
+        return limit(text, ARG_HINT_MAX_CHARS)
     }
     val firstScalar = obj.values.firstOrNull { it is JsonPrimitive && it !is JsonNull } ?: return ""
-    val text = primitiveText(firstScalar) ?: return ""
-    return if (text.isBlank()) "" else limit(text, ARG_HINT_MAX_CHARS)
+    val text = meaningfulHintText(primitiveText(firstScalar)) ?: return ""
+    return limit(text, ARG_HINT_MAX_CHARS)
+}
+
+/**
+ * 过滤无信息量的参数提示（真机 R2 N-01）：pydantic-ai 序列化的 toolArgs 可能是字符串 `"{}"` / `"[]"`
+ * 或空白，不能当摘要前缀拼成 `{} — 结果`。去空白后为空容器字面量返回 null。
+ */
+private fun meaningfulHintText(text: String?): String? {
+    if (text.isNullOrBlank()) return null
+    val compact = text.filterNot { it.isWhitespace() }
+    if (compact == "{}" || compact == "[]") return null
+    return text
 }
 
 private fun primitiveText(element: JsonElement?): String? {
