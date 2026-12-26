@@ -70,6 +70,8 @@ public final class MenuBarWorkbenchStore {
 
     /// 登录代次 / 失效令牌：`invalidate` 后旧请求与旧轮询的迟到回执一律丢弃。
     @ObservationIgnored var generation: UInt64 = 0
+    /// 面板是否处于前台可见：`false` 时 `pauseForHidden` 停掉后台轮询，重新展开由 UI 恢复。
+    @ObservationIgnored var isPanelVisible = true
     @ObservationIgnored var collectEpoch: UInt64 = 0
     @ObservationIgnored var detailEpoch: UInt64 = 0
     @ObservationIgnored var collectTask: Task<Void, Never>?
@@ -317,6 +319,49 @@ public final class MenuBarWorkbenchStore {
         if let inbox { inboxCounts = inbox }
         if let payment { paymentPendingCount = max(0, payment) }
         if let invoice { invoicePendingCount = max(0, invoice) }
+    }
+
+    // MARK: 面板可见性（关窗暂停后台轮询）
+
+    /// 菜单栏面板隐藏/关闭：只停后台轮询任务，保留已加载数据与阶段；重新展开走 `resumeAfterVisible()`。
+    public func pauseForHidden() {
+        isPanelVisible = false
+        // 只推进确实在跑的轮询代次：提交/启动请求仍在飞行途中时保留其代次，
+        // 让回包能落到 `.running`/`.processing` 且不被取消分支误判为「用户主动取消/已失效」。
+        if collectTask != nil {
+            collectEpoch &+= 1
+            collectTask?.cancel()
+            collectTask = nil
+        }
+        if detailTask != nil {
+            detailEpoch &+= 1
+            detailTask?.cancel()
+            detailTask = nil
+        }
+    }
+
+    /// 面板重新展开：若此前因隐藏暂停，恢复法院短信轮询；隐藏期间 `loadInitial()` 的等待补在这里。
+    /// - 代收中（phase == .running 且 jobId 非空）：按原 jobId 续跑 `pollCollect`；
+    /// - 处理中（courtSmsFlow.phase == .processing 且 smsId 非空）：按原 smsId 续跑 `pollDetail`；
+    /// - 未在代收/处理：仅把 `isPanelVisible` 置回 true，由 UI 的 `loadInitial` 刷新列表与详情。
+    public func resumeAfterVisible() {
+        isPanelVisible = true
+        guard isCourtSmsCollecting || courtSmsFlow.phase == .processing else { return }
+        let gen = generation
+        if courtSmsCollect.phase == .running,
+           let jobId = courtSmsCollect.jobId, !jobId.isEmpty,
+           collectTask == nil {
+            collectEpoch &+= 1
+            let epoch = collectEpoch
+            startCollectPolling(jobId: jobId, epoch: epoch, generation: gen)
+        }
+        if courtSmsFlow.phase == .processing,
+           let smsId = courtSmsFlow.smsId,
+           detailTask == nil {
+            detailEpoch &+= 1
+            let epoch = detailEpoch
+            startDetailPolling(smsId: smsId, epoch: epoch, generation: gen)
+        }
     }
 
     // MARK: 屏锁 / 隐私遮罩

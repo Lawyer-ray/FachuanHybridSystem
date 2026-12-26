@@ -4,6 +4,42 @@ import FachuanKit
 // 菜单栏工作台视觉令牌：三种点缀色风味、古金边框、左纳乌角饰与无障碍兜底。
 // 颜色不取代 `FachuanColor` 语义色，只在空岛/夜境主题层内使用；正文仍走既有可读性令牌。
 
+/// 菜单栏工作台 hex 唯一真源：`MenuBarTheme` 渲染与 `MenuBarContrastTests` 对比度门禁共用。
+enum MenuBarPalette {
+    static let fgLight: UInt32 = 0x182330
+    static let fgDark: UInt32 = 0xEEF4F2
+    static let fgMutedLight: UInt32 = 0x495B6C
+    static let fgMutedDark: UInt32 = 0xA2B6C0
+    /// 原亮色 #708394 对白 3.92 / 对 surfaceFill 3.43、原暗色 #728894 对 surfaceFill 3.85 / surfaceActive 2.74 均低于 AA；
+    /// 现亮色 #596876（对白 5.73、最差表面 surfaceHover 4.68），暗色 #9EB2BC（最差表面 surfaceActive 4.61）。
+    static let fgSubtleLight: UInt32 = 0x596876
+    static let fgSubtleDark: UInt32 = 0x9EB2BC
+
+    // 表面基色（半透明填充前的 hex；对比度测试用不透明基色作保守下界）。
+    static let cardFillLight: UInt32 = 0xFFFFFF
+    static let cardFillDark: UInt32 = 0x0F1821
+    static let cardFillStrongLight: UInt32 = 0xFFFFFF
+    static let cardFillStrongDark: UInt32 = 0x131E29
+    static let surfaceFillLight: UInt32 = 0xE8F1FA
+    static let surfaceFillDark: UInt32 = 0x1E2C38
+    static let surfaceHoverLight: UInt32 = 0xDCEAF8
+    static let surfaceHoverDark: UInt32 = 0x283A4A
+    static let surfaceActiveLight: UInt32 = 0xFFFFFF
+    static let surfaceActiveDark: UInt32 = 0x2E4454
+    static let inputFillLight: UInt32 = 0xFFFFFF
+    static let inputFillDark: UInt32 = 0x0B1219
+    static let headFillLight: UInt32 = 0xFCFEFF
+    static let headFillDark: UInt32 = 0x0F1720
+
+    static func accentTextHex(for flavor: MenuBarFlavor, dark: Bool) -> UInt32 {
+        switch flavor {
+        case .hyrule: return dark ? 0x85C5FF : 0x1A54A6
+        case .jade: return dark ? 0x62EEC0 : 0x1D6454
+        case .ruins: return dark ? 0xEAD093 : 0x7A5A24
+        }
+    }
+}
+
 public struct MenuBarTheme: Equatable, Sendable {
     public var flavor: MenuBarFlavor
 
@@ -47,46 +83,49 @@ public struct MenuBarTheme: Equatable, Sendable {
         scheme == .dark ? Color(hex: 0xCDAE72).opacity(0.75) : Color(hex: 0xBA985C).opacity(0.82)
     }
 
-    // 以下令牌数值与 docs/analysis/apple-menubar-redesign-2026-12-24/assets/prototype-v10.html 的 CSS 变量一一对应。
+    // 以下令牌数值与 docs/analysis/apple-menubar-redesign-2026-12-24/assets/prototype-v10.html 的 CSS 变量一一对应；
+    // hex 值集中在 `MenuBarPalette`，`MenuBarContrastTests` 与渲染读同一份，避免测试与视觉漂移。
 
     public func cardFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x0F1821).opacity(0.68) : Color.white.opacity(0.68)
+        scheme == .dark ? Color(hex: MenuBarPalette.cardFillDark).opacity(0.68) : Color(hex: MenuBarPalette.cardFillLight).opacity(0.68)
     }
 
     public func cardFillStrong(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x131E29).opacity(0.86) : Color.white.opacity(0.88)
+        scheme == .dark ? Color(hex: MenuBarPalette.cardFillStrongDark).opacity(0.86) : Color(hex: MenuBarPalette.cardFillStrongLight).opacity(0.88)
     }
 
     public func surfaceFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x1E2C38).opacity(0.70) : Color(hex: 0xE8F1FA).opacity(0.72)
+        scheme == .dark ? Color(hex: MenuBarPalette.surfaceFillDark).opacity(0.70) : Color(hex: MenuBarPalette.surfaceFillLight).opacity(0.72)
     }
 
     public func surfaceHover(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x283A4A).opacity(0.82) : Color(hex: 0xDCEAF8).opacity(0.86)
+        scheme == .dark ? Color(hex: MenuBarPalette.surfaceHoverDark).opacity(0.82) : Color(hex: MenuBarPalette.surfaceHoverLight).opacity(0.86)
     }
 
     public func surfaceActive(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x2E4454).opacity(0.88) : Color.white.opacity(0.94)
+        scheme == .dark ? Color(hex: MenuBarPalette.surfaceActiveDark).opacity(0.88) : Color(hex: MenuBarPalette.surfaceActiveLight).opacity(0.94)
     }
 
     public func inputFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x0B1219).opacity(0.64) : Color.white.opacity(0.70)
+        scheme == .dark ? Color(hex: MenuBarPalette.inputFillDark).opacity(0.64) : Color(hex: MenuBarPalette.inputFillLight).opacity(0.70)
     }
 
     public func headFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x0F1720).opacity(0.82) : Color(hex: 0xFCFEFF).opacity(0.82)
+        scheme == .dark ? Color(hex: MenuBarPalette.headFillDark).opacity(0.82) : Color(hex: MenuBarPalette.headFillLight).opacity(0.82)
     }
 
     public func fg(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0xEEF4F2) : Color(hex: 0x182330)
+        Color(hex: scheme == .dark ? MenuBarPalette.fgDark : MenuBarPalette.fgLight)
     }
 
     public func fgMuted(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0xA2B6C0) : Color(hex: 0x495B6C)
+        Color(hex: scheme == .dark ? MenuBarPalette.fgMutedDark : MenuBarPalette.fgMutedLight)
     }
 
+    /// 10–11pt 辅助小字令牌：亮/暗两态对 `cardFill`/`headFill`/`surfaceFill`/`surfaceHover`/`surfaceActive`
+    /// 的 WCAG 2.1 对比度均 ≥ 4.5（`MenuBarContrastTests` 门禁）。
     public func fgSubtle(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x728894) : Color(hex: 0x708394)
+        Color(hex: scheme == .dark ? MenuBarPalette.fgSubtleDark : MenuBarPalette.fgSubtleLight)
     }
 
     public func hairline(for scheme: ColorScheme) -> Color {
@@ -112,20 +151,28 @@ public struct MenuBarTheme: Equatable, Sendable {
     }
 
     public func accentText(for scheme: ColorScheme) -> Color {
-        let dark = scheme == .dark
-        switch flavor {
-        case .hyrule: return dark ? Color(hex: 0x85C5FF) : Color(hex: 0x1A54A6)
-        case .jade: return dark ? Color(hex: 0x62EEC0) : Color(hex: 0x1D6454)
-        case .ruins: return dark ? Color(hex: 0xEAD093) : Color(hex: 0x7A5A24)
-        }
+        Color(hex: MenuBarPalette.accentTextHex(for: flavor, dark: scheme == .dark))
     }
 
     public func accentSoft(for scheme: ColorScheme) -> Color {
+        Color(hex: accentSoftHex(for: scheme), opacity: accentSoftOpacity(for: scheme))
+    }
+
+    func accentSoftHex(for scheme: ColorScheme) -> UInt32 {
         let dark = scheme == .dark
         switch flavor {
-        case .hyrule: return dark ? Color(hex: 0x60B0FF).opacity(0.18) : Color(hex: 0x2266C4).opacity(0.12)
-        case .jade: return dark ? Color(hex: 0x4EE4B3).opacity(0.18) : Color(hex: 0x2A7F6B).opacity(0.13)
-        case .ruins: return dark ? Color(hex: 0xCDAE72).opacity(0.18) : Color(hex: 0x9C793E).opacity(0.15)
+        case .hyrule: return dark ? 0x60B0FF : 0x2266C4
+        case .jade: return dark ? 0x4EE4B3 : 0x2A7F6B
+        case .ruins: return dark ? 0xCDAE72 : 0x9C793E
+        }
+    }
+
+    func accentSoftOpacity(for scheme: ColorScheme) -> Double {
+        let dark = scheme == .dark
+        switch flavor {
+        case .hyrule: return dark ? 0.18 : 0.12
+        case .jade: return dark ? 0.18 : 0.13
+        case .ruins: return dark ? 0.18 : 0.15
         }
     }
 
@@ -550,7 +597,7 @@ public struct MenuBarSectionHeader<Trailing: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     private var themeSubtle: Color {
-        colorScheme == .dark ? Color(hex: 0x728894) : Color(hex: 0x708394)
+        MenuBarTheme().fgSubtle(for: colorScheme)
     }
 }
 

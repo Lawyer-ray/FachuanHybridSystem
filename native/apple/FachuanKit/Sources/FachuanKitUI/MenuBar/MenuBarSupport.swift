@@ -272,7 +272,7 @@ public struct MenuBarSearchField: View {
     }
 
     private var subtle: Color {
-        colorScheme == .dark ? Color(hex: 0x728894) : Color(hex: 0x708394)
+        MenuBarTheme().fgSubtle(for: colorScheme)
     }
 
     public var body: some View {
@@ -284,7 +284,7 @@ public struct MenuBarSearchField: View {
             TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(subtle))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-                .foregroundStyle(colorScheme == .dark ? Color(hex: 0xEEF4F2) : Color(hex: 0x182330))
+                .foregroundStyle(MenuBarTheme().fg(for: colorScheme))
             if !text.isEmpty {
                 Button {
                     text = ""

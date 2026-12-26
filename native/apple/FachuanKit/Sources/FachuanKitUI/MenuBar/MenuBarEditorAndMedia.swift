@@ -161,10 +161,16 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
     }
 
     private func colorSchemePlaceholder(_ context: Context) -> NSColor {
-        let dark = context.environment.colorScheme == .dark
-        return dark
-            ? NSColor(srgbRed: 0x72 / 255, green: 0x88 / 255, blue: 0x94 / 255, alpha: 1)
-            : NSColor(srgbRed: 0x70 / 255, green: 0x83 / 255, blue: 0x94 / 255, alpha: 1)
+        // 与 `MenuBarTheme.fgSubtle` 同源（MenuBarPalette 亮/暗 hex），避免占位符用旧 #708394 脱离 AA 门禁。
+        let hex = context.environment.colorScheme == .dark
+            ? MenuBarPalette.fgSubtleDark
+            : MenuBarPalette.fgSubtleLight
+        return NSColor(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
+        )
     }
 
     @MainActor
@@ -200,6 +206,8 @@ public struct MenuBarPlainTextEditor: View {
     public var bottomInset: CGFloat = 0
     public var onFocusChange: ((Bool) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
     public init(
         text: Binding<String>,
         placeholder: String,
@@ -223,7 +231,7 @@ public struct MenuBarPlainTextEditor: View {
             if text.isEmpty {
                 Text(placeholder)
                     .font(.system(size: fontSize))
-                    .foregroundStyle(Color(hex: 0x708394))
+                    .foregroundStyle(MenuBarTheme().fgSubtle(for: colorScheme))
                     .padding(.top, verticalInset)
                     .allowsHitTesting(false)
             }
