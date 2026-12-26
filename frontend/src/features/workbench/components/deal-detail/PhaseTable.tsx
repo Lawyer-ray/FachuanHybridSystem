@@ -220,8 +220,11 @@ function PhaseRows({
               }}
               className={cn(
                 'ml-2.5 shrink-0 cursor-pointer text-meta text-muted-foreground transition-opacity hover:text-foreground max-[900px]:hidden',
-                // 壳层用 group/phase 做 hover 可见：非当前阶段收着，悬停或键盘聚焦时显形
-                p.state === 'doing' ? 'opacity-100' : 'opacity-0 group-hover/phase:opacity-100 focus-visible:opacity-100',
+                // 壳层用 group/phase 做 hover 可见：非当前阶段收着，悬停或键盘聚焦时显形；
+                // 触屏无 hover（pointer-coarse:）常显，否则手机上非当前阶段无法起草
+                p.state === 'doing'
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover/phase:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100',
               )}
             >
               ＋ 起草

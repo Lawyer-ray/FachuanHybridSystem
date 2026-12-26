@@ -72,8 +72,9 @@ export function SaveNoteButton({ content }: { content: string }) {
 
   return (
     <>
-      {/* 与复制按钮同一套显隐：常显会让每条回答下面挂一排图标，长转录里噪音盖过正文 */}
-      <span className="inline-flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+      {/* 与复制按钮同一套显隐：常显会让每条回答下面挂一排图标，长转录里噪音盖过正文；
+          触屏无 hover（pointer-coarse:）常显，否则手机上永远存不了笔记 */}
+      <span className="inline-flex items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
         <button
           type="button"
           aria-label="存进项目笔记"

@@ -129,8 +129,9 @@ export function MessageActions({
       {rateButton('up')}
       {rateButton('down')}
       {/* 复制动作 hover/focus 才浮现：常显会让每条回答下面都挂一排灰图标，
-          长转录里视觉噪音盖过正文。opacity 而非 display，不产生布局跳动。 */}
-      <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          长转录里视觉噪音盖过正文。opacity 而非 display，不产生布局跳动。
+          触屏没有 hover（pointer-coarse:）必须常显——否则手机上永远点不到复制。 */}
+      <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
         <button
           type="button"
           aria-label="复制回答"
