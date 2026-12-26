@@ -125,10 +125,8 @@ def _media_acl_allowed(*, request: HttpRequest, user: Any, rel_path: str, abs_pa
         abs_path=abs_path,
     )
     if not decision.allowed:
-        logger.info(
-            "media_acl_denied",
-            extra={"path_prefix": rel_path.split("/", 1)[0], "reason": decision.reason},
-        )
+        # 只记内部原因代号（media_acl 常量），不记用户可控路径（防 py/log-injection）
+        logger.info("media_acl_denied", extra={"reason": decision.reason})
     return bool(decision.allowed)
 
 

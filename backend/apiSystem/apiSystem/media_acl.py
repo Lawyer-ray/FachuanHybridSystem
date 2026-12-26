@@ -98,8 +98,8 @@ def authorize_media_access(
     try:
         return _dispatch(ctx)
     except (ObjectDoesNotExist, DatabaseError, ValueError, TypeError, IndexError, KeyError):
-        # 解析失败一律 fail-closed；同时只记异常类型，避免把敏感路径/内容落日志
-        logger.warning("media_acl_resolution_error", exc_info=True, extra={"path_prefix": parts[0]})
+        # 解析失败一律 fail-closed；日志只记固定文案（不记用户可控路径，防 py/log-injection）
+        logger.warning("media_acl_resolution_error", exc_info=True)
         return _deny("resolution_error")
 
 
