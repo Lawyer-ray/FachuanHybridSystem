@@ -64,19 +64,24 @@ class FolderTemplateService:
         structure: dict[str, Any],
         is_default: bool = False,
         is_active: bool = True,
+        *,
+        user: Any = None,
         **kwargs: Any,
     ) -> FolderTemplate:
-        return self.usecases.create_template(
-            name=name,
-            case_type=case_type,
-            case_stage=case_stage,
-            structure=structure,
-            is_default=is_default,
-            is_active=is_active,
+        delegate_kwargs: dict[str, Any] = {
+            "name": name,
+            "case_type": case_type,
+            "case_stage": case_stage,
+            "structure": structure,
+            "is_default": is_default,
+            "is_active": is_active,
             **kwargs,
-        )
+        }
+        if user is not None:
+            delegate_kwargs["user"] = user
+        return self.usecases.create_template(**delegate_kwargs)
 
-    def update_structure(self, template_id: int, structure: dict[str, Any]) -> FolderTemplate:
+    def update_structure(self, template_id: int, structure: dict[str, Any], *, user: Any = None) -> FolderTemplate:
         """
         更新文件夹结构
 
@@ -91,7 +96,10 @@ class FolderTemplateService:
             NotFoundError: 模板不存在
             ValidationException: 结构验证失败
         """
-        return self.usecases.update_structure(template_id=template_id, structure=structure)
+        delegate_kwargs: dict[str, Any] = {"template_id": template_id, "structure": structure}
+        if user is not None:
+            delegate_kwargs["user"] = user
+        return self.usecases.update_structure(**delegate_kwargs)
 
     def get_template_for_case(self, case_type: str, case_stage: str) -> FolderTemplate | None:
         """
@@ -227,7 +235,7 @@ class FolderTemplateService:
             is_active=is_active,
         )
 
-    def delete_template(self, template_id: int) -> bool:
+    def delete_template(self, template_id: int, *, user: Any = None) -> bool:
         """
         删除模板(软删除)
 
@@ -240,9 +248,11 @@ class FolderTemplateService:
         Raises:
             NotFoundError: 模板不存在
         """
-        return self.usecases.delete_template(template_id=template_id)
+        if user is None:
+            return self.usecases.delete_template(template_id=template_id)
+        return self.usecases.delete_template(template_id=template_id, user=user)
 
-    def create_template_from_dict(self, data: dict[str, Any]) -> FolderTemplate:
+    def create_template_from_dict(self, data: dict[str, Any], *, user: Any = None) -> FolderTemplate:
         """
         从字典数据创建文件夹模板
 
@@ -259,9 +269,11 @@ class FolderTemplateService:
 
         Requirements: 1.1
         """
-        return self.usecases.create_template_from_dict(data=data)
+        if user is None:
+            return self.usecases.create_template_from_dict(data=data)
+        return self.usecases.create_template_from_dict(data=data, user=user)
 
-    def update_template_from_dict(self, template_id: int, data: dict[str, Any]) -> FolderTemplate:
+    def update_template_from_dict(self, template_id: int, data: dict[str, Any], *, user: Any = None) -> FolderTemplate:
         """
         从字典数据更新文件夹模板
 
@@ -280,4 +292,6 @@ class FolderTemplateService:
 
         Requirements: 1.1
         """
-        return self.usecases.update_template_from_dict(template_id=template_id, data=data)
+        if user is None:
+            return self.usecases.update_template_from_dict(template_id=template_id, data=data)
+        return self.usecases.update_template_from_dict(template_id=template_id, data=data, user=user)

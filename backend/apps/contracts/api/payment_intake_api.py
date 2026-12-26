@@ -242,9 +242,12 @@ def sync_pending(request: HttpRequest, days: int = 1) -> Any:  # pragma: no cove
     先补扫已入库邮件（同步、快），再提交 IMAP 异步同步拉新邮件。
     两步均幂等，重复点不会产生重复记录。详见
     ``apps.contracts.services.payment.pending_sync_service``。
+
+    安全审计 A-08：两类扫描均为全局范围并会提交外部 IMAP 同步任务，仅管理员可触发。
     """
     from apps.contracts.services.payment.pending_sync_service import sync_pending_intakes
 
+    _require_admin(request)
     return sync_pending_intakes(days=days, user=request.user)
 
 

@@ -14,6 +14,7 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from ninja import Router, Schema
 
+from apps.core.security.admin_access import ensure_admin_request, get_request_user
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.documents.schemas import PlaceholderIn, PlaceholderOut, PlaceholderPreviewOut, PlaceholderUpdate
 from apps.documents.services.placeholders import EnhancedContextBuilder
@@ -176,7 +177,9 @@ async def get_placeholder_by_key(request: Any, key: str) -> Any:  # pragma: no c
 
 @router.post("/placeholders", response=PlaceholderOut)
 async def create_placeholder(request: Any, payload: PlaceholderIn) -> Any:  # pragma: no cover
-    """创建替换词"""
+    """创建替换词（全局配置，仅管理员，安全审计 A-06）"""
+    ensure_admin_request(request, message="仅管理员可管理替换词", code="PERMISSION_DENIED")
+    user = get_request_user(request)
     service = _get_placeholder_service()
 
     def _do() -> Any:
@@ -186,6 +189,7 @@ async def create_placeholder(request: Any, payload: PlaceholderIn) -> Any:  # pr
             example_value=payload.example_value,
             description=payload.description,
             is_active=payload.is_active,
+            user=user,
         )
 
     return await sync_to_async(_do)()
@@ -193,7 +197,9 @@ async def create_placeholder(request: Any, payload: PlaceholderIn) -> Any:  # pr
 
 @router.put("/placeholders/{placeholder_id}", response=PlaceholderOut)
 async def update_placeholder(request: Any, placeholder_id: int, payload: PlaceholderUpdate) -> Any:  # pragma: no cover
-    """更新替换词"""
+    """更新替换词（全局配置，仅管理员，安全审计 A-06）"""
+    ensure_admin_request(request, message="仅管理员可管理替换词", code="PERMISSION_DENIED")
+    user = get_request_user(request)
     service = _get_placeholder_service()
 
     def _do() -> Any:
@@ -204,6 +210,7 @@ async def update_placeholder(request: Any, placeholder_id: int, payload: Placeho
             example_value=payload.example_value,
             description=payload.description,
             is_active=payload.is_active,
+            user=user,
         )
 
     return await sync_to_async(_do)()
@@ -211,9 +218,11 @@ async def update_placeholder(request: Any, placeholder_id: int, payload: Placeho
 
 @router.delete("/placeholders/{placeholder_id}", response=dict[str, Any])
 async def delete_placeholder(request: Any, placeholder_id: int) -> Any:  # pragma: no cover
-    """删除替换词(软删除)"""
+    """删除替换词(软删除，全局配置，仅管理员，安全审计 A-06)"""
+    ensure_admin_request(request, message="仅管理员可管理替换词", code="PERMISSION_DENIED")
+    user = get_request_user(request)
     service = _get_placeholder_service()
-    await sync_to_async(service.delete_placeholder)(placeholder_id)
+    await sync_to_async(service.delete_placeholder)(placeholder_id, user=user)
     return {"success": True, "message": "替换词已删除"}
 
 

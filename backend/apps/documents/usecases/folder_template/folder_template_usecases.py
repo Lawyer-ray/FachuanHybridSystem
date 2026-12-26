@@ -55,6 +55,7 @@ class FolderTemplateUsecases:
         structure: dict[str, Any],
         is_default: bool = False,
         is_active: bool = True,
+        user: Any = None,
         **kwargs: Any,
     ) -> FolderTemplate:
         return self.command_service.create_template(
@@ -64,20 +65,21 @@ class FolderTemplateUsecases:
             structure=structure,
             is_default=is_default,
             is_active=is_active,
+            user=user,
             **kwargs,
         )
 
-    def update_structure(self, *, template_id: int, structure: dict[str, Any]) -> FolderTemplate:
-        return self.command_service.update_structure(template_id=template_id, structure=structure)
+    def update_structure(self, *, template_id: int, structure: dict[str, Any], user: Any = None) -> FolderTemplate:
+        return self.command_service.update_structure(template_id=template_id, structure=structure, user=user)
 
-    def delete_template(self, *, template_id: int) -> bool:
-        return self.command_service.delete_template(template_id=template_id)
+    def delete_template(self, *, template_id: int, user: Any = None) -> bool:
+        return self.command_service.delete_template(template_id=template_id, user=user)
 
-    def create_template_from_dict(self, *, data: dict[str, Any]) -> FolderTemplate:
-        return self.command_service.create_template_from_dict(data=data)
+    def create_template_from_dict(self, *, data: dict[str, Any], user: Any = None) -> FolderTemplate:
+        return self.command_service.create_template_from_dict(data=data, user=user)
 
-    def update_template_from_dict(self, *, template_id: int, data: dict[str, Any]) -> FolderTemplate:
-        return self.command_service.update_template_from_dict(template_id=template_id, data=data)
+    def update_template_from_dict(self, *, template_id: int, data: dict[str, Any], user: Any = None) -> FolderTemplate:
+        return self.command_service.update_template_from_dict(template_id=template_id, data=data, user=user)
 
     def validate_structure(self, *, structure: dict[str, Any]) -> tuple[bool, str]:
         return self.validation_service.validate_structure(structure)

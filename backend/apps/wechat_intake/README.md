@@ -39,13 +39,16 @@
 
 ## API 端点
 
-前缀 `/api/v1/wechat-intake`（`JWTOrSessionAuth`）：
+前缀 `/api/v1/wechat-intake`（`JWTOrSessionAuth`，三个端点均为**管理员专用**，安全审计 A-05）：
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/config` | 当前开关、消息文件路径及是否存在 |
+| GET | `/config` | 当前开关、消息文件是否存在（**不回传本机路径与内部审查用户名**） |
 | POST | `/scan` | 触发扫描，body `{limit?: 500, dry_run?: false}`；`dry_run` 只做匹配预演不写库/不写盘/不建任务 |
 | GET | `/records?limit=50&status=` | 来件处理台账（按 `-created_at` 倒序，`total` 为过滤后总数） |
+
+> 台账按全所口径展示：`WeChatIntakeRecord` 目前没有 owner 字段（定时任务无用户上下文），
+> 按用户隔离需要另加字段与迁移回填，列为后续项；当前以管理员门禁收口。
 
 ## 环境变量
 
