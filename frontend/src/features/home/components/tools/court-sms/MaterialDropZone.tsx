@@ -83,7 +83,7 @@ export function MaterialDropZone({
           accept(Array.from(e.dataTransfer?.files ?? []))
         }}
         className={cn(
-          'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-card border border-dashed px-2 py-[14px] text-center transition-colors',
+          'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-card border border-dashed px-2 py-[14px] text-center transition-colors @max-[280px]:gap-0 @max-[280px]:px-1 @max-[280px]:py-2',
           dragOver ? 'border-status-blue bg-status-blue-bg' : 'border-input bg-secondary/30 hover:border-ring/40 hover:bg-card',
           disabled && 'pointer-events-none opacity-60',
         )}
@@ -91,7 +91,7 @@ export function MaterialDropZone({
         <span className="text-meta font-medium text-secondary-foreground">
           {dragOver ? '松开即可添加' : '拖入案件材料，或点击选择'}
         </span>
-        <span className="text-micro text-muted-foreground">支持 PDF / Word / 图片，可多选，单个 ≤ 50MB</span>
+        <span className="text-micro text-muted-foreground @max-[280px]:line-clamp-2">支持 PDF / Word / 图片，可多选，单个 ≤ 50MB</span>
       </div>
       <input
         ref={inputRef}

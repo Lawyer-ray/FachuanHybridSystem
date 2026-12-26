@@ -88,8 +88,8 @@ export function RenewalCard() {
 
       {/* 关联案件可留空：留空只是「法院联系人得手工核对」，不影响识别与生成。
           默认收起——多数场景手上就一个案子，不必先选一遍 */}
-      <div className="mt-2 flex items-baseline gap-1.5 text-meta text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate">
+      <div className="mt-2 flex items-baseline gap-1.5 text-meta text-muted-foreground @max-[280px]:mt-1.5 @max-[280px]:flex-wrap @max-[280px]:gap-x-1 @max-[280px]:gap-y-0.5">
+        <span className="min-w-0 flex-1 line-clamp-2">
           {linkedCase ? `关联案件：${linkedCase.label}` : '未关联案件（法院联系人需手工核对）'}
         </span>
         {linkedCase ? (
@@ -138,8 +138,8 @@ export function RenewalCard() {
 
       {/* 没有草稿时按钮禁用：它是「核对已识别出来的东西」，不是第二个上传入口
           （之前它兜底去开文件选择框，点了会莫名其妙弹出文件夹选项） */}
-      <div className="mt-auto flex items-center gap-2.5 pt-3">
-        <Button size="sm" disabled={busy || !draft} onClick={() => setPreviewOpen(true)}>
+      <div className="mt-auto flex items-center gap-2.5 pt-3 @max-[280px]:gap-1 @max-[280px]:pt-2">
+        <Button size="sm" className="@max-[280px]:px-2" disabled={busy || !draft} onClick={() => setPreviewOpen(true)}>
           {busy ? (
             <>
               <Spinner /> 识别中…
@@ -148,7 +148,7 @@ export function RenewalCard() {
             '核对要素'
           )}
         </Button>
-        <span className="ml-auto text-micro text-muted-foreground">
+        <span className="ml-auto shrink-0 text-micro text-muted-foreground @max-[280px]:hidden">
           {draft ? '已识别，可改后生成' : '多份一起识别'}
         </span>
       </div>

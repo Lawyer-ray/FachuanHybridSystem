@@ -22,11 +22,12 @@ export function HistoryButton({ title, onClick }: { title: string; onClick: () =
     <button
       type="button"
       title={title}
-      className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-micro font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-micro font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground @max-[180px]:h-6 @max-[180px]:w-6 @max-[180px]:justify-center @max-[180px]:gap-0 @max-[180px]:px-0"
       onClick={onClick}
     >
-      <History className="h-3 w-3" />
-      历史
+      <History className="h-3 w-3 flex-none" />
+      {/* 极窄卡（四列并排 ~160px）只留图标；文字用 sr-only 保留可访问名（按钮名仍是「历史」） */}
+      <span className="@max-[180px]:sr-only">历史</span>
     </button>
   )
 }
