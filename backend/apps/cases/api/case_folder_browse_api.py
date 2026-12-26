@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import logging
-import mimetypes
 from pathlib import Path
 from typing import Any
 
@@ -26,14 +25,17 @@ from apps.cases.schemas import (
     CaseFolderPathIn,
 )
 from apps.core.http.download import content_disposition
+from apps.core.http.streaming import resolve_inline_content_type
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security import get_request_access_context
 
 logger = logging.getLogger("apps.cases.api")
 router = Router()
 
-# 与 media 保护视图同源的安全口径：html/svg/js 等经直链 inline 返回会在同源执行脚本
-_DANGEROUS_EXTENSIONS = frozenset({".html", ".htm", ".svg", ".xhtml", ".xml", ".js", ".mjs", ".xsl", ".xslt"})
+# 单文件预览的安全口径（B-INJ-04）：只有 PDF / 位图等安全类型 inline，其余一律
+# application/octet-stream + attachment；判定统一收敛在 core.http.streaming
+# （含 .xht/.svgz/.shtml/.mht/.mhtml/.hta 等扩展名与危险 Content-Type）。响应带
+# X-Content-Type-Options: nosniff，避免浏览器按内容嗅探回 HTML/XHTML。
 
 
 def _get_folder_browse_service() -> Any:
@@ -67,10 +69,7 @@ async def open_case_folder_file(request: HttpRequest, case_id: int, subpath: str
     """内联预览（或下载）绑定文件夹内的单个文件。"""
     abs_path: Path = await _call_service("resolve_file", request, case_id, subpath=subpath)
 
-    content_type = mimetypes.guess_type(abs_path.name)[0] or "application/octet-stream"
-    force_download = abs_path.suffix.lower() in _DANGEROUS_EXTENSIONS or content_type.startswith("text/html")
-    if force_download:
-        content_type = "application/octet-stream"
+    content_type, force_download = resolve_inline_content_type(abs_path)
 
     logger.info(
         "case_folder_file_open",
@@ -78,6 +77,7 @@ async def open_case_folder_file(request: HttpRequest, case_id: int, subpath: str
     )
     response = FileResponse(open(abs_path, "rb"), content_type=content_type)
     response["Content-Disposition"] = content_disposition(abs_path.name, inline=not force_download)
+    response["X-Content-Type-Options"] = "nosniff"
     # 写回乐观锁需要原文件真实 mtime；HTTP 日期头是秒级 RFC-1123。
     response["Last-Modified"] = http_date(abs_path.stat().st_mtime)
     return response

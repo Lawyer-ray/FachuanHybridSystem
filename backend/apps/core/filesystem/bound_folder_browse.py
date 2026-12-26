@@ -10,6 +10,9 @@
 
 - 子路径只收相对路径，规范化后必须收敛在绑定根内（拒 ``../``、绝对路径、
   ``~``、Windows 盘符；``resolve()`` 后 ``is_relative_to`` 兜底符号链接逃逸）；
+- 复制（``copy_entry``）拒绝符号链接：源是符号链接或目录树任意一层含符号链接
+  都直接拒绝；``copytree(..., symlinks=True)`` 仅作纵深防御，复制后仍逐项校验
+  ``resolve().is_relative_to(root)``，越界即清理已复制内容并报错；
 - 新建 / 重命名的名字拒路径分隔符、``..``、隐藏前缀与 Windows 非法字符；
 - 上传文件名经 ``FolderPathValidator.sanitize_file_name`` 清洗，同名自动
   ``_1`` 序号错开；单文件大小上限 ``MAX_UPLOAD_BYTES``。
@@ -29,6 +32,56 @@ from apps.core.exceptions import ConflictError, NotFoundError, ValidationExcepti
 from apps.core.filesystem.path_validator import FolderPathValidator
 
 logger = logging.getLogger("apps.core.filesystem")
+
+
+def _find_symlink_entry(tree: Path) -> Path | None:
+    """在目录树中找第一个符号链接（不跟随链接本身）；没有返回 None。"""
+    for dirpath, dirnames, filenames in os.walk(tree, followlinks=False):
+        base = Path(dirpath)
+        for name in (*dirnames, *filenames):
+            entry = base / name
+            if entry.is_symlink():
+                return entry
+    return None
+
+
+def _assert_tree_confined(tree: Path, root: Path) -> None:
+    """校验复制结果整棵树都收敛在绑定根内且不含符号链接。
+
+    复制后用 ``resolve()`` 逐项复核，任何越界/符号链接都抛 ValidationException，
+    由调用方清理已复制内容（防止 TOCTOU：预扫描后又被塞入指向根外的链接）。
+    """
+    resolved_root = root.resolve()
+    if tree.is_symlink() or not tree.resolve().is_relative_to(resolved_root):
+        raise ValidationException(
+            message="复制结果不在绑定目录内，已取消",
+            code="FOLDER_COPY_UNSAFE",
+            errors={"dest": tree.name},
+        )
+    for dirpath, dirnames, filenames in os.walk(tree, followlinks=False):
+        base = Path(dirpath)
+        if not base.resolve().is_relative_to(resolved_root):
+            raise ValidationException(
+                message="复制结果不在绑定目录内，已取消",
+                code="FOLDER_COPY_UNSAFE",
+                errors={"dest": tree.name},
+            )
+        for name in (*dirnames, *filenames):
+            entry = base / name
+            if entry.is_symlink() or not entry.resolve().is_relative_to(resolved_root):
+                raise ValidationException(
+                    message="复制结果包含符号链接或越界条目，已取消",
+                    code="FOLDER_COPY_UNSAFE",
+                    errors={"dest": tree.name},
+                )
+
+
+def _cleanup_copy(dest: Path, *, is_dir: bool) -> None:
+    """复制失败/越界时清掉已落下的半截目标（尽力而为，不掩盖原异常）。"""
+    if is_dir:
+        shutil.rmtree(dest, ignore_errors=True)
+    else:
+        dest.unlink(missing_ok=True)
 
 
 def _count_child_files(path: Path) -> int:
@@ -413,10 +466,22 @@ class BoundFolderBrowseService:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> dict[str, str]:
-        """把 ``subpath`` 指向的文件/文件夹复制到 ``dest_subpath`` 目录（同名自动加序号）。"""
+        """把 ``subpath`` 指向的文件/文件夹复制到 ``dest_subpath`` 目录（同名自动加序号）。
+
+        安全口径（B-INJ-03）：源本身是符号链接、或目录树任意一层含符号链接时直接拒绝，
+        不跟随链接解引用；``copytree`` 用 ``symlinks=True`` 只作纵深防御，复制后仍逐项
+        ``resolve().is_relative_to(root)`` 复核，越界即清理已复制内容并报错。
+        """
         root, _ = self._checked_root(
             owner_id=owner_id, user=user, org_access=org_access, perm_open_access=perm_open_access
         )
+        resolved_root, raw_src = self._raw_subpath(root, subpath)
+        if raw_src != resolved_root and raw_src.is_symlink():
+            raise ValidationException(
+                message="复制源不能是符号链接",
+                code="FOLDER_SYMLINK_REJECTED",
+                errors={"subpath": subpath},
+            )
         src = self._resolve_subpath(root, subpath)
         dest_dir = self._resolve_subpath(root, dest_subpath)
         if not src.exists():
@@ -427,13 +492,34 @@ class BoundFolderBrowseService:
             raise NotFoundError(message="目标文件夹不存在", code="FOLDER_NOT_FOUND")
         if src.is_dir() and (dest_dir == src or dest_dir.is_relative_to(src)):
             raise ValidationException(message="不能复制到自身内部", errors={"dest_subpath": dest_subpath})
+        if src.is_dir():
+            link = _find_symlink_entry(src)
+            if link is not None:
+                rel = link.relative_to(src).as_posix()
+                raise ValidationException(
+                    message="源文件夹包含符号链接，已拒绝复制",
+                    code="FOLDER_SYMLINK_REJECTED",
+                    errors={"subpath": f"{subpath}/{rel}" if subpath else rel},
+                )
 
         dest = self._unique_destination(dest_dir, src.name)
-        if src.is_dir():
-            # copytree 对符号链接默认保留链接本身，不会跟随读出绑定根外的内容
-            shutil.copytree(src, dest)
-        else:
-            shutil.copy2(src, dest)
+        try:
+            if src.is_dir():
+                # 预扫描已拒绝符号链接；symlinks=True 是纵深防御：万一竞态期间冒出新链接，
+                # 也保留链接本身而不是跟随解引用，随后逐项复核并清理。
+                shutil.copytree(src, dest, symlinks=True)
+                _assert_tree_confined(dest, root)
+            else:
+                shutil.copy2(src, dest)
+                if dest.is_symlink() or not dest.resolve().is_relative_to(root.resolve()):
+                    raise ValidationException(
+                        message="复制结果不在绑定目录内，已取消",
+                        code="FOLDER_COPY_UNSAFE",
+                        errors={"subpath": subpath},
+                    )
+        except (OSError, ValidationException):
+            _cleanup_copy(dest, is_dir=src.is_dir())
+            raise
         logger.info(
             "bound_folder_copy",
             extra={"owner_id": owner_id, "src": subpath, "dest": self._subpath_of(root, dest)},
@@ -544,12 +630,18 @@ class BoundFolderBrowseService:
             raise ValidationException(message="子路径路径非法", errors={"subpath": raw})
         return "/".join(parts)
 
-    def _resolve_subpath(self, root: Path, subpath: str) -> Path:
+    def _raw_subpath(self, root: Path, subpath: str) -> tuple[Path, Path]:
+        """返回 ``(resolved_root, 未 resolve 的子路径)``，用于在解析前识别符号链接。"""
         normalized = self.normalize_subpath(subpath)
         # root 先 resolve：macOS 的 /var 等符号链接路径若不解析，target resolve 后会假性越界
-        root = root.resolve()
-        target = root if not normalized else (root / normalized).resolve()
-        if target != root and not target.is_relative_to(root):
+        resolved_root = root.resolve()
+        raw = resolved_root if not normalized else resolved_root / normalized
+        return resolved_root, raw
+
+    def _resolve_subpath(self, root: Path, subpath: str) -> Path:
+        resolved_root, raw = self._raw_subpath(root, subpath)
+        target = raw.resolve()
+        if target != resolved_root and not target.is_relative_to(resolved_root):
             raise ValidationException(message="子路径不在绑定目录内", errors={"subpath": subpath})
         return target
 
@@ -570,12 +662,14 @@ class BoundFolderBrowseService:
     @staticmethod
     def _unique_destination(directory: Path, filename: str) -> Path:
         dest = directory / filename
-        if not dest.exists():
+        # is_symlink 必须一起看：悬空符号链接 exists() 为 False，直接拿来当目标
+        # 会让 copy2/open 沿链接写到绑定根外。
+        if not dest.exists() and not dest.is_symlink():
             return dest
         stem, suffix = dest.stem, dest.suffix
         for i in range(1, 1000):
             candidate = directory / f"{stem}_{i}{suffix}"
-            if not candidate.exists():
+            if not candidate.exists() and not candidate.is_symlink():
                 return candidate
         raise ValidationException(message="同名文件过多", errors={"filename": filename})
 

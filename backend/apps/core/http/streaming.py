@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import os
 from collections.abc import Iterator
+from pathlib import Path
 
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 
@@ -20,8 +21,70 @@ _DANGEROUS_CONTENT_TYPES = frozenset(
         "application/xml",
         "application/javascript",
         "text/javascript",
+        "message/rfc822",
     }
 )
+
+# 危险扩展名（与 Content-Type 兜底互补）：本地 MIME 库可能把它们映射成安全类型或猜不出，
+# 或根本不会猜（.shtml/.hta 等），命中即强制附件下载。B-INJ-04 补齐：
+# .xht（application/xhtml+xml）、.svgz（image/svg+xml）、.shtml/.shtm、.mht/.mhtml、.hta。
+_DANGEROUS_EXTENSIONS = frozenset(
+    {
+        ".html",
+        ".htm",
+        ".xhtml",
+        ".xht",
+        ".svg",
+        ".svgz",
+        ".shtml",
+        ".shtm",
+        ".mht",
+        ".mhtml",
+        ".hta",
+        ".xml",
+        ".js",
+        ".mjs",
+        ".xsl",
+        ".xslt",
+    }
+)
+
+# 允许 inline 预览的安全类型白名单（仅 PDF 与常见位图）：其余扩展名一律
+# application/octet-stream + attachment，避免未知/可执行类型被浏览器渲染。
+_SAFE_INLINE_EXTENSIONS = frozenset(
+    {
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+    }
+)
+
+
+def _is_dangerous_content_type(content_type: str) -> bool:
+    """Content-Type 是否属于可执行/可渲染脚本类型（忽略 charset 等参数与大小写）。"""
+    base = content_type.split(";", 1)[0].strip().lower()
+    return base in _DANGEROUS_CONTENT_TYPES or base.startswith("text/html")
+
+
+def resolve_inline_content_type(file_path: str | Path) -> tuple[str, bool]:
+    """返回 ``(Content-Type, force_download)``，用于绑定文件夹单文件预览（folder-file）。
+
+    安全白名单：只有 ``_SAFE_INLINE_EXTENSIONS`` 且 guess 出的不是危险类型时才 inline；
+    其余（含 .xht/.svgz/.shtml/.mht/.mhtml/.hta 等）一律 octet-stream + attachment，
+    不依赖扩展名黑名单是否漏项（B-INJ-04）。
+    """
+    path = Path(file_path)
+    guessed = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    is_safe = path.suffix.lower() in _SAFE_INLINE_EXTENSIONS and not _is_dangerous_content_type(guessed)
+    if is_safe:
+        return guessed, False
+    return "application/octet-stream", True
 
 
 def build_range_file_response(
@@ -43,9 +106,8 @@ def build_range_file_response(
     file_size = os.path.getsize(file_path)
     guessed, _ = mimetypes.guess_type(file_path)
     ct: str = content_type or guessed or "application/octet-stream"
-
-    # 安全加固：对危险 Content-Type 强制下载，防止 XSS
-    if ct in _DANGEROUS_CONTENT_TYPES:
+    # 安全加固：对危险 Content-Type / 扩展名强制下载，防止 XSS（B-INJ-04）
+    if _is_dangerous_content_type(ct) or Path(file_path).suffix.lower() in _DANGEROUS_EXTENSIONS:
         ct = "application/octet-stream"
         as_attachment = True
 
