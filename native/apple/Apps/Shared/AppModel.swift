@@ -13,7 +13,28 @@ protocol AppAuthentication: TokenStore {
     func login(username: String, password: String) async throws -> LawyerUser
     func register(username: String, password: String, realName: String?, phone: String?) async throws -> RegisterResponse
     func restoreSession() async -> LawyerUser?
+    func restoreSessionOutcome() async -> AuthRestoreOutcome
+    func loadCachedUser() async -> LawyerUser?
+    func saveCachedUser(_ user: LawyerUser) async
+    func storedTokens() async -> TokenPair?
     func logout() async
+}
+
+extension AppAuthentication {
+    /// 旧测试替身默认按「有 token 即已确认身份 / 无 token 未登录」映射三态。
+    func restoreSessionOutcome() async -> AuthRestoreOutcome {
+        if let user = await restoreSession() { return .authenticated(user) }
+        if let cached = await loadCachedUser() { return .offline(cachedUser: cached) }
+        return .unauthenticated
+    }
+    func loadCachedUser() async -> LawyerUser? { nil }
+    func saveCachedUser(_ user: LawyerUser) async {}
+    func storedTokens() async -> TokenPair? {
+        let access = await accessToken()
+        let refresh = await refreshToken()
+        guard let access, !access.isEmpty, let refresh, !refresh.isEmpty else { return nil }
+        return TokenPair(access: access, refresh: refresh)
+    }
 }
 
 extension AuthManager: AppAuthentication {}
@@ -118,6 +139,17 @@ final class AppModel {
     var signingOut: Task<Void, Never>?
     var notificationIDs: [String] = []
     var restoreStarted = false
+    /// 冷启动因传输/超时/服务端不可达进入离线只读壳时为 true（不把离线误报为登录失效）。
+    private(set) var isOfflineReadOnly = false
+    /// 离线只读壳的非阻断提示；登录/恢复在线后清零。
+    private(set) var offlineRestoreNotice: String?
+    /// 在线恢复重试（登录页或离线壳点「重新核对」/网络恢复自动触发）；同一时刻只跑一个。
+    @ObservationIgnored var offlineRestoreTask: Task<Void, Never>?
+    /// 离线恢复任务代次：取消/重建后旧任务的结束清理不得清掉新任务的引用。
+    @ObservationIgnored var offlineRestoreGeneration = 0
+    /// 离线壳等待网络恢复的轮询间隔（单测可缩短；生产 500ms 足够及时且开销可忽略）。
+    @ObservationIgnored var offlineRecoveryPollInterval: Duration = .milliseconds(500)
+    @ObservationIgnored var offlineRecoveryMaxPollInterval: Duration = .seconds(30)
     let notificationSink: any AppNotificationSink
     private(set) var monitorAccountID: String?
     var pendingRoute: (accountID: String, sessionId: String)?
@@ -317,7 +349,11 @@ final class AppModel {
             Task { @MainActor in
                 guard let self, self.loginEpoch == epoch else { return }
                 self.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
-                if pair == nil, self.user != nil { self.detachAccount() }
+                if pair == nil, self.user != nil {
+                    // 已登录壳（含离线只读壳）被服务端 401/refresh 拒绝清凭证：回登录页并说明原因。
+                    self.loginError = "登录已过期，请重新登录。"
+                    self.detachAccount()
+                }
             }
         }
     }
@@ -369,6 +405,9 @@ final class AppModel {
         requestedOpenTaskCenter = nil
         user = nil
         tokens = nil
+        isOfflineReadOnly = false
+        offlineRestoreNotice = nil
+        cancelOfflineRecovery()
         isLoggingIn = false
         isRestoring = false
         attemptedInitialNotificationAuthorization = false
@@ -382,7 +421,21 @@ final class AppModel {
         #endif
     }
 
-    func attach(_ identity: LawyerUser, epoch: UUID) async {
+    /// 离线恢复状态唯一写入口（`AppModel+AuthAndWeb.swift` 调用）：读状态由 UI 观察只读属性。
+    func setOfflineRestoreState(readOnly: Bool, notice: String?) {
+        isOfflineReadOnly = readOnly
+        offlineRestoreNotice = notice
+    }
+
+    /// 在线恢复确认身份后替换为权威 `LawyerUser`（不改 store / 当前选择）。
+    func adoptRestoredIdentity(_ identity: LawyerUser) {
+        user = identity
+    }
+
+    /// 装配当前账号的 Store / 监控器 / 各领域 API。
+    /// - Parameter offlineReadOnly: 冷启动因离线进入只读壳（保留 token 与缓存身份）。
+    ///   此时不触发任何刷新/网络装载（`storedTokens()` 只读钥匙串），只预热本地加密缓存。
+    func attach(_ identity: LawyerUser, epoch: UUID, offlineReadOnly: Bool = false) async {
         guard epoch == loginEpoch else { return }
         guard identity.isActive != false else {
             webLogout()
@@ -393,12 +446,27 @@ final class AppModel {
             loginError = "服务器地址配置无效，无法恢复登录。请在设置中修正 API 地址后重新启动应用。"
             return
         }
-        let access = await authManager.accessToken()
-        let refresh = await authManager.refreshToken()
+        let access: String?
+        let refresh: String?
+        if offlineReadOnly {
+            // 离线只读壳：只读已存 token，不因为 access 过期就去 refresh（避免离线二次打点与 401 清号）。
+            let stored = await authManager.storedTokens()
+            access = stored?.access
+            refresh = stored?.refresh
+        } else {
+            access = await authManager.accessToken()
+            refresh = await authManager.refreshToken()
+        }
         guard epoch == loginEpoch else { return }
         guard let access, let refresh, !access.isEmpty, !refresh.isEmpty else {
             loginError = "当前登录不可用，请重新登录。"
             return
+        }
+        // 在线 attach 成功后刷新身份缓存（离线冷启动恢复用）；id 缺失/停用会清旧缓存。
+        // 离线只读壳不再回写（identity 本就来自缓存）。
+        if !offlineReadOnly {
+            await authManager.saveCachedUser(identity)
+            guard epoch == loginEpoch else { return }
         }
         needsAccessVerification = false
         loginError = nil
@@ -422,7 +490,7 @@ final class AppModel {
         biometricLock.bindAccount(account.identifier, enabled: settings.biometricLockEnabled)
         let pushClient = APIClient(baseURL: apiURL, tokenStore: source, session: session)
         PushNotificationManager.shared.bind(registrar: LivePushDeviceRegistrar(client: pushClient))
-        if settings.notificationsEnabled {
+        if settings.notificationsEnabled, !offlineReadOnly {
             PushNotificationManager.shared.registerForRemoteNotifications()
             requestInitialNotificationAuthorizationIfNeeded()
         }
@@ -447,13 +515,19 @@ final class AppModel {
         let preferred = created.lastDraftKey
         monitor.start()
         bootstrap = Task {
-            // QUALITY §0 #4（P1-1）：三者互不依赖（backends→模型选择器 / sessions→侧栏 /
-            // scopeOptions→归属选择器），并行发起把冷启 3 个串行 RTT 压成 1 个；任一失败
-            // 不阻塞其它（loadBackends 自带错误写 errorMessage，其余静默降级，语义不变）。
-            async let backends: Void = created.loadBackends()
-            async let sessions: Void = created.loadSessions()
-            async let scopes: Void = created.loadScopeOptions()
-            _ = await (backends, sessions, scopes)
+            if offlineReadOnly {
+                // 离线只读壳：只从本地加密缓存回填会话列表（`refreshSessions(reportError: false)`），
+                // 不发注定失败的 backends / 归属请求，也不把离线错误写进 errorMessage。
+                await created.refreshSessionsSilently()
+            } else {
+                // QUALITY §0 #4（P1-1）：三者互不依赖（backends→模型选择器 / sessions→侧栏 /
+                // scopeOptions→归属选择器），并行发起把冷启 3 个串行 RTT 压成 1 个；任一失败
+                // 不阻塞其它（loadBackends 自带错误写 errorMessage，其余静默降级，语义不变）。
+                async let backends: Void = created.loadBackends()
+                async let sessions: Void = created.loadSessions()
+                async let scopes: Void = created.loadScopeOptions()
+                _ = await (backends, sessions, scopes)
+            }
             guard !Task.isCancelled, created.draftOwner == initial, created.draft.revision == 0 else { return }
             if let preferred, preferred.sessionID == nil,
                created.otherLocalDrafts.contains(where: { $0.key == preferred }) {
