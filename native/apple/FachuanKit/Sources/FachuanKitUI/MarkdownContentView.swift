@@ -35,18 +35,19 @@ public struct MarkdownContentView: View {
     }
 
     public var body: some View {
-        let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
-        let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
+        let snapshot = renderCache.snapshot(for: stableID, text: text, streaming: streaming)
+        let blocks = snapshot.blocks
+        let cacheKey = stableID ?? "anon-\(snapshot.version)"
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             if !streaming, onQuoteSelection != nil {
-                let version = MarkdownRenderCache.contentVersion(text)
-                ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { offset, segment in
-                    switch segment {
+                let segments = Self.groupedSegments(blocks)
+                ForEach(segments.indices, id: \.self) { offset in
+                    switch segments[offset] {
                     case .prose(let slice):
                         SelectableMarkdownView(
                             attributedText: renderCache.document(
                                 for: cacheKey,
-                                version: version,
+                                version: snapshot.version,
                                 knownCitations: knownCitations,
                                 sliceIndex: offset
                             ) {
@@ -59,9 +60,10 @@ public struct MarkdownContentView: View {
                             onCitationTap: onCitationTap,
                             onQuoteSelection: onQuoteSelection
                         )
-                    case .card(let block, let index):
+                    case .card(let parsed, let index):
                         EquatableMarkdownBlockView(
-                            block: block,
+                            block: parsed.block,
+                            contentHash: parsed.contentHash,
                             blockIndex: index,
                             knownCitations: knownCitations,
                             streaming: false,
@@ -71,9 +73,11 @@ public struct MarkdownContentView: View {
                     }
                 }
             } else {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                ForEach(blocks.indices, id: \.self) { index in
+                    let parsed = blocks[index]
                     EquatableMarkdownBlockView(
-                        block: block,
+                        block: parsed.block,
+                        contentHash: parsed.contentHash,
                         blockIndex: index,
                         knownCitations: knownCitations,
                         streaming: streaming,
@@ -98,23 +102,23 @@ public struct MarkdownContentView: View {
 
     private enum RenderSegment {
         case prose([MarkdownBlock])
-        case card(MarkdownBlock, Int)
+        case card(MarkdownParsedBlock, Int)
     }
 
     /// 把连续的段落/标题/列表/引用/公式合为统一可跨段拖选段，保留代码卡与表格卡的独立交互。
-    private static func groupedSegments(_ blocks: [MarkdownBlock]) -> [RenderSegment] {
+    private static func groupedSegments(_ blocks: [MarkdownParsedBlock]) -> [RenderSegment] {
         var result: [RenderSegment] = []
         var buffer: [MarkdownBlock] = []
-        for (idx, block) in blocks.enumerated() {
-            switch block {
+        for (idx, parsed) in blocks.enumerated() {
+            switch parsed.block {
             case .code, .table:
                 if !buffer.isEmpty {
                     result.append(.prose(buffer))
                     buffer.removeAll(keepingCapacity: true)
                 }
-                result.append(.card(block, idx))
+                result.append(.card(parsed, idx))
             default:
-                buffer.append(block)
+                buffer.append(parsed.block)
             }
         }
         if !buffer.isEmpty {
@@ -127,8 +131,10 @@ public struct MarkdownContentView: View {
 /// 块级 `Equatable` 隔离视图：
 /// 流式期间前 N-1 个已闭合块完全跳过 `body`、`inlineAttributed` 查表与 SwiftUI diff；
 /// 同时在 `streaming == true` 时延后挂载 `.textSelection(.enabled)`（流式一结束即切入 `SelectableMarkdownView` 支持跨段划词）。
-private struct EquatableMarkdownBlockView: View, Equatable {
+/// `==` 用解析阶段算好的 `contentHash` O(1) 比较，不再对 `.code/.table` 的 String 关联值做全量深比。
+struct EquatableMarkdownBlockView: View, Equatable {
     let block: MarkdownBlock
+    let contentHash: UInt64
     let blockIndex: Int
     let knownCitations: Set<Int>
     let streaming: Bool
@@ -138,7 +144,7 @@ private struct EquatableMarkdownBlockView: View, Equatable {
         lhs.blockIndex == rhs.blockIndex
             && lhs.streaming == rhs.streaming
             && lhs.knownCitations == rhs.knownCitations
-            && lhs.block == rhs.block
+            && lhs.contentHash == rhs.contentHash
     }
 
     var body: some View {
@@ -431,18 +437,59 @@ enum MarkdownBlock: Equatable {
 }
 
 /// 块 + 源行范围（半开 `[startLine, endLine)`），供流式缓存只重算尾部窗口。
+/// `contentHash` 在解析产出块时一次性计算（FNV-1a 64），供渲染层 Equatable 边界 O(1) 判重；
+/// 增量解析复用的块直接携带旧 hash，只有尾部重算窗口付一次 O(block 内容) 成本。
 struct MarkdownParsedBlock: Equatable {
     let block: MarkdownBlock
     let startLine: Int
     let endLine: Int
     /// 仅代码块有意义：输入内是否读到了闭合围栏。
     let closedFence: Bool
+    let contentHash: UInt64
 
     init(block: MarkdownBlock, startLine: Int, endLine: Int, closedFence: Bool = true) {
         self.block = block
         self.startLine = startLine
         self.endLine = endLine
         self.closedFence = closedFence
+        self.contentHash = Self.hash(block)
+    }
+
+    /// 规范化内容 hash：含块类型判别码 + 所有语义字段（字段间带长度/0xFF 边界防拼接歧义）。
+    static func hash(_ block: MarkdownBlock) -> UInt64 {
+        var state = MarkdownStableHash.State()
+        switch block {
+        case .heading(let level, let text):
+            state.mixInt(1)
+            state.mixInt(level)
+            state.mixString(text)
+        case .paragraph(let text):
+            state.mixInt(2)
+            state.mixString(text)
+        case .code(let language, let text):
+            state.mixInt(3)
+            state.mixString(language)
+            state.mixString(text)
+        case .table(let header, let rows):
+            state.mixInt(4)
+            state.mixStrings(header)
+            state.mixRows(rows)
+        case .bullet(let items):
+            state.mixInt(5)
+            state.mixStrings(items)
+        case .numbered(let items):
+            state.mixInt(6)
+            state.mixStrings(items)
+        case .quote(let text):
+            state.mixInt(7)
+            state.mixString(text)
+        case .math(let text):
+            state.mixInt(8)
+            state.mixString(text)
+        case .divider:
+            state.mixInt(9)
+        }
+        return state.value
     }
 }
 

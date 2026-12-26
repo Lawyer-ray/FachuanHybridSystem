@@ -8,6 +8,71 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+// MARK: - 稳定内容 hash（FNV-1a 64）
+
+/// 进程内稳定 hash：既用于消息内容版本，也用于块内容 hash（Equatable 视图 O(1) 跳过未变块）。
+/// 不跨进程持久化，避免 `Hasher` 每进程随机导致测试不可断言；FNV-1a 字节流可增量续算。
+enum MarkdownStableHash {
+    static let offsetBasis: UInt64 = 0xcbf2_9ce4_8422_2325
+    static let prime: UInt64 = 0x0000_0100_0000_01b3
+
+    struct State {
+        var value: UInt64 = 0xcbf2_9ce4_8422_2325
+
+        @inline(__always)
+        mutating func mixByte(_ byte: UInt8) {
+            value ^= UInt64(byte)
+            value = value &* 0x0000_0100_0000_01b3
+        }
+
+        /// 小端 8 字节编码；用于在结构字段之间加入无歧义边界。
+        mutating func mixInt(_ number: Int) {
+            var remaining = UInt64(bitPattern: Int64(number))
+            for _ in 0..<8 {
+                mixByte(UInt8(truncatingIfNeeded: remaining))
+                remaining >>= 8
+            }
+        }
+
+        /// 字符串内容 + 合法 UTF-8 不可能出现的 0xFF 终止符。
+        mutating func mixString(_ text: String) {
+            for byte in text.utf8 { mixByte(byte) }
+            mixByte(0xFF)
+        }
+
+        mutating func mixStrings(_ strings: [String]) {
+            mixInt(strings.count)
+            for string in strings { mixString(string) }
+        }
+
+        mutating func mixRows(_ rows: [[String]]) {
+            mixInt(rows.count)
+            for row in rows { mixStrings(row) }
+        }
+    }
+
+    static func hash(_ text: String) -> UInt64 {
+        var state = State()
+        for byte in text.utf8 { state.mixByte(byte) }
+        return state.value
+    }
+
+    /// FNV-1a 可增量续算：`extending(hash(a), with: b) == hash(a + b)`（字节前缀一致时成立）。
+    static func extending(_ base: UInt64, with text: String) -> UInt64 {
+        var state = State(value: base)
+        for byte in text.utf8 { state.mixByte(byte) }
+        return state.value
+    }
+}
+
+/// 单次取块的只读快照：
+/// - `blocks` 直接携带 `contentHash`，流式每帧不再 `merged.map(\.block)` 全量重建；
+/// - `version` 是整段文本的 FNV-1a 版本号，非流式文档缓存直接复用，避免 body 每轮重算全文 hash。
+struct MarkdownRenderSnapshot {
+    let blocks: [MarkdownParsedBlock]
+    let version: UInt64
+}
+
 // MARK: - 块级 parse 缓存
 
 final class MarkdownRenderCache: @unchecked Sendable {
@@ -64,11 +129,13 @@ final class MarkdownRenderCache: @unchecked Sendable {
     }
 
     private struct Entry {
-        let text: String
+        var text: String
+        var byteCount: Int
         let streaming: Bool
-        let lines: [String]
-        let endedWithCR: Bool
-        let blocks: [MarkdownParsedBlock]
+        var lines: [String]
+        var endedWithCR: Bool
+        var blocks: [MarkdownParsedBlock]
+        var version: UInt64
         var lastUsed: UInt64
 
         var lineCount: Int { lines.count }
@@ -138,64 +205,90 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
     /// 内容版本：确定性的 FNV-1a 64 位 hash（仅进程内缓存，不跨端）。
     static func contentVersion(_ text: String) -> UInt64 {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x0000_0100_0000_01b3
-        }
-        return hash
+        MarkdownStableHash.hash(text)
     }
 
+    /// 兼容旧调用（单测 / 非渲染路径）：返回纯块数组；UI 热路径请用 `snapshot(for:)` 直接取带 hash 的解析块。
     func blocks(for stableID: String, text: String, streaming: Bool = false) -> [MarkdownBlock] {
+        snapshot(for: stableID, text: text, streaming: streaming).blocks.map(\.block)
+    }
+
+    /// 取当前帧的块快照（带 contentHash 与全文版本号）：
+    /// - 同帧复读：先比缓存的 UTF-8 字节数（O(1)），长度一致才做一次 `==` 确认命中；
+    /// - 流式追加：按 UTF-8 字节前缀（`memcmp`）确认旧全文未变，直接进增量分支，不再做 `entry.text == text` 全文比较；
+    /// - 非流式：仍要求精确相等才命中，收尾/编辑一律全量 parse 校正；
+    /// - 命中/增量直接返回 entry 自身存储的 `[MarkdownParsedBlock]`（带 contentHash），不再每帧 `map(\.block)` 重建数组。
+    func snapshot(for stableID: String?, text: String, streaming: Bool = false) -> MarkdownRenderSnapshot {
+        let key: String
+        let precomputedVersion: UInt64?
+        if let stableID {
+            key = stableID
+            precomputedVersion = nil
+        } else {
+            let version = Self.contentVersion(text)
+            key = "anon-\(version)"
+            precomputedVersion = version
+        }
+
         lock.lock()
         defer { lock.unlock() }
         tick &+= 1
 
-        if var entry = entries[stableID] {
-            if entry.streaming == streaming, entry.text.utf8.count == text.utf8.count, entry.text == text {
-                stats.hitCount += 1
-                stats.lastReusedBlockCount = entry.blocks.count
-                entry.lastUsed = tick
-                entries[stableID] = entry
-                return entry.blocks.map(\.block)
-            }
+        if var entry = entries.removeValue(forKey: key) {
+            let incomingByteCount = text.utf8.count
+            let entryByteCount = entry.byteCount
 
-            // 流式追加：仅对新增 suffix 做行切分并复用已闭合块，避免每 33ms 对全文 O(N) 重扫重分。
-            if streaming, entry.streaming, text.utf8.count > entry.text.utf8.count, text.hasPrefix(entry.text) {
-                let oldTextEndsWithNewline = entry.text.hasSuffix("\n")
-                let reused = reusableBlockCount(in: entry, oldTextEndsWithNewline: oldTextEndsWithNewline)
-                let suffixText = String(text.dropFirst(entry.text.count))
-                let newLines = Self.appendNormalizedLines(
-                    existing: entry.lines,
-                    endedWithCR: entry.endedWithCR,
-                    suffix: suffixText
-                )
-                let cutLine: Int
-                if reused < entry.blocks.count {
-                    cutLine = entry.blocks[reused].startLine
-                } else {
-                    cutLine = max(entry.lineCount - 1, 0)
+            if entry.streaming == streaming {
+                // 同长度：只有精确相等才算命中（非流式重复请求、流式同帧复读都走这里）。
+                if incomingByteCount == entryByteCount {
+                    if entry.text == text {
+                        stats.hitCount += 1
+                        stats.lastReusedBlockCount = entry.blocks.count
+                        entry.lastUsed = tick
+                        entries[key] = entry
+                        return MarkdownRenderSnapshot(blocks: entry.blocks, version: entry.version)
+                    }
+                } else if streaming, incomingByteCount > entryByteCount,
+                          Self.utf8HasPrefix(text, prefix: entry.text) {
+                    // 流式追加：仅对新增 suffix 做行切分并复用已闭合块，避免每 33ms 对全文 O(N) 重扫重分。
+                    let oldTextEndsWithNewline = entry.text.hasSuffix("\n")
+                    let reused = reusableBlockCount(in: entry, oldTextEndsWithNewline: oldTextEndsWithNewline)
+                    let suffixText = Self.utf8Suffix(of: text, droppingByteCount: entryByteCount)
+                    let cutLine: Int
+                    if reused < entry.blocks.count {
+                        cutLine = entry.blocks[reused].startLine
+                    } else {
+                        cutLine = max(entry.lineCount - 1, 0)
+                    }
+                    // 原地改写 entry.lines / entry.blocks（removeValue 后本地 entry 独占缓冲，避免每帧 COW 全量拷贝）。
+                    Self.appendNormalizedLines(
+                        existing: &entry.lines,
+                        endedWithCR: entry.endedWithCR,
+                        suffix: suffixText
+                    )
+                    let suffixLines = Array(entry.lines[min(cutLine, entry.lines.count)...])
+                    let suffix = MarkdownParser.parseLines(
+                        suffixLines,
+                        streaming: true,
+                        lineOffset: cutLine
+                    )
+                    if reused < entry.blocks.count {
+                        entry.blocks.removeSubrange(reused...)
+                    }
+                    entry.blocks.append(contentsOf: suffix)
+                    entry.text = text
+                    entry.byteCount = incomingByteCount
+                    entry.endedWithCR = text.utf8.last == 0x0D
+                    entry.version = MarkdownStableHash.extending(entry.version, with: suffixText)
+                    entry.lastUsed = tick
+                    stats.incrementalParseCount += 1
+                    stats.lastReusedBlockCount = reused
+                    let snapshot = MarkdownRenderSnapshot(blocks: entry.blocks, version: entry.version)
+                    entries[key] = entry
+                    return snapshot
                 }
-                let suffixLines = Array(newLines[min(cutLine, newLines.count)...])
-                let suffix = MarkdownParser.parseLines(
-                    suffixLines,
-                    streaming: true,
-                    lineOffset: cutLine
-                )
-                let merged = Array(entry.blocks.prefix(reused)) + suffix
-                stats.incrementalParseCount += 1
-                stats.lastReusedBlockCount = reused
-                let updated = Entry(
-                    text: text,
-                    streaming: true,
-                    lines: newLines,
-                    endedWithCR: text.utf8.last == 0x0D,
-                    blocks: merged,
-                    lastUsed: tick
-                )
-                entries[stableID] = updated
-                return merged.map(\.block)
             }
+            // 未命中且不满足增量：旧 entry 已移除，走下方全量 parse 覆盖。
         }
 
         // 首次 / 收尾校正 / 非追加编辑：全量 parse。streaming=false 与一次性 parse 完全同义。
@@ -203,45 +296,83 @@ final class MarkdownRenderCache: @unchecked Sendable {
         let parsed = FachuanLog.withInterval(PerfInterval.markdownParseFirst) {
             MarkdownParser.parseLines(lines, streaming: streaming, lineOffset: 0)
         }
+        let version = precomputedVersion ?? Self.contentVersion(text)
         stats.fullParseCount += 1
         stats.lastReusedBlockCount = 0
-        entries[stableID] = Entry(
+        entries[key] = Entry(
             text: text,
+            byteCount: text.utf8.count,
             streaming: streaming,
             lines: lines,
             endedWithCR: text.utf8.last == 0x0D,
             blocks: parsed,
+            version: version,
             lastUsed: tick
         )
         evictIfNeeded()
-        return parsed.map(\.block)
+        return MarkdownRenderSnapshot(blocks: parsed, version: version)
+    }
+
+    /// UTF-8 字节级前缀判定：流式追加以字节前缀为准（避免 String 字符规范等价比较与额外扫描）。
+    /// 调用方已保证 `text` 的字节数 > `prefix` 的字节数。
+    private static func utf8HasPrefix(_ text: String, prefix: String) -> Bool {
+        let prefixCount = prefix.utf8.count
+        guard prefixCount > 0 else { return true }
+        var fastResult: Bool?
+        prefix.utf8.withContiguousStorageIfAvailable { prefixBuffer in
+            text.utf8.withContiguousStorageIfAvailable { textBuffer in
+                if let prefixBase = prefixBuffer.baseAddress, let textBase = textBuffer.baseAddress {
+                    fastResult = memcmp(textBase, prefixBase, prefixCount) == 0
+                }
+            }
+        }
+        if let fastResult { return fastResult }
+        return text.utf8.starts(with: prefix.utf8)
+    }
+
+    /// 按 UTF-8 字节偏移取 suffix（O(delta)）：避免 `text.dropFirst(entry.text.count)` 的 O(n) 字符计数，
+    /// 也避免跨片 CRLF 被 Swift 字符簇吞掉导致丢换行。
+    private static func utf8Suffix(of text: String, droppingByteCount offset: Int) -> String {
+        guard offset > 0 else { return text }
+        if let suffix = text.utf8.withContiguousStorageIfAvailable({ buffer -> String in
+            guard offset <= buffer.count else { return "" }
+            return String(decoding: buffer[offset...], as: UTF8.self)
+        }) {
+            return suffix
+        }
+        let utf8 = text.utf8
+        guard let start = utf8.index(utf8.startIndex, offsetBy: offset, limitedBy: utf8.endIndex) else {
+            return ""
+        }
+        return String(decoding: utf8[start...], as: UTF8.self)
     }
 
     /// O(delta) 增量拼接规范化行数组，与 `MarkdownParser.normalizedLines(old + suffix)` 严格等价（含跨片 `\r` + `\n`）。
     private static func appendNormalizedLines(
-        existing: [String],
+        existing: inout [String],
         endedWithCR: Bool,
         suffix: String
-    ) -> [String] {
-        var result = existing
+    ) {
         let suffixLines = MarkdownParser.normalizedLines(suffix)
-        guard !result.isEmpty else { return suffixLines }
+        guard !existing.isEmpty else {
+            existing = suffixLines
+            return
+        }
         if endedWithCR, suffix.hasPrefix("\n") {
-            if result[result.count - 1].hasSuffix("\r") {
-                result[result.count - 1].removeLast()
+            if existing[existing.count - 1].hasSuffix("\r") {
+                existing[existing.count - 1].removeLast()
             }
             if suffixLines.count > 1 {
-                result.append(contentsOf: suffixLines.dropFirst())
+                existing.append(contentsOf: suffixLines.dropFirst())
             } else {
-                result.append("")
+                existing.append("")
             }
-            return result
+            return
         }
-        result[result.count - 1] += suffixLines[0]
+        existing[existing.count - 1] += suffixLines[0]
         if suffixLines.count > 1 {
-            result.append(contentsOf: suffixLines.dropFirst())
+            existing.append(contentsOf: suffixLines.dropFirst())
         }
-        return result
     }
 
     /// 行内 Markdown 解析 + `[Kn]` citation 链接缓存：`MarkdownContentView.body` 只查表，
