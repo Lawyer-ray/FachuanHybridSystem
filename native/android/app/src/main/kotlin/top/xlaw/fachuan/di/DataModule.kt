@@ -10,6 +10,7 @@ import top.xlaw.fachuan.data.cache.SessionCacheRepository
 import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.draft.EncryptedDraftStorage
 import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.sms.CourtSmsRepository
 
 /**
  * 数据层 Koin 模块（REVIEW §2.3 存储/加密/DI；§3 `di/` 按 AppModule / NetworkModule / DataModule /
@@ -27,4 +28,5 @@ val dataModule =
         single<DraftStorage> { EncryptedDraftStorage(androidContext(), get<CryptoProvider>()) }
         single { SettingsStore(androidContext()) }
         single { SessionCacheRepository(get<FachuanDatabase>().sessionCacheDao(), get<CryptoProvider>()) }
+        single { CourtSmsRepository(get<FachuanDatabase>().courtSmsQueueDao(), get<CryptoProvider>()) }
     }

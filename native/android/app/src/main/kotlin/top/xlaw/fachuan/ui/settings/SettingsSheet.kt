@@ -161,6 +161,10 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
 
             HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
+            CourtSmsSettingsSection(settings = settings, settingsStore = settingsStore)
+
+            HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
             SectionLabel(text = "服务")
             ReadOnlyValueRow(label = "后端地址", value = config.apiBaseUrl)
             ReadOnlyValueRow(label = "网页地址", value = config.webBaseUrl)

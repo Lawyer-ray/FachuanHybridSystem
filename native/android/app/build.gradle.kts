@@ -125,6 +125,7 @@ dependencies {
     implementation(libs.unifiedpush.connector)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.biometric)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.coil.compose)
     implementation(libs.markdown.m3)
     implementation(libs.markdown.code)

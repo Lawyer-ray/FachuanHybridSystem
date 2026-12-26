@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -18,6 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -35,6 +39,7 @@ import top.xlaw.fachuan.data.settings.AppSettings
 import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.share.ShareIntake
+import top.xlaw.fachuan.sms.CourtSmsScheduler
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.store.IncomingRouter
 import top.xlaw.fachuan.store.SessionScopeAction
@@ -84,6 +89,26 @@ fun FachuanRoot(
                 backStack.clear()
                 backStack.add(LoginRoute)
             }
+        }
+
+        // 已登录且开启法院短信自动收集时：确保 15 分钟周期任务就绪，并在每次切回前台时立即补扫一次
+        LaunchedEffect(state.user, settings.courtSmsSyncEnabled) {
+            if (state.user != null && settings.courtSmsSyncEnabled) {
+                runCatching {
+                    CourtSmsScheduler.syncSchedule(context, enabled = true)
+                    CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L)
+                }
+            }
+        }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, state.user, settings.courtSmsSyncEnabled) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && state.user != null && settings.courtSmsSyncEnabled) {
+                    runCatching { CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L) }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
         LaunchedEffect(state.user, state.sessionsLoaded, incoming.value) {

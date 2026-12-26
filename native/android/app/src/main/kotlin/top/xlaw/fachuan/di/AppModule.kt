@@ -3,6 +3,10 @@ package top.xlaw.fachuan.di
 import android.app.NotificationManager
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
@@ -20,6 +24,9 @@ import top.xlaw.fachuan.data.db.RecentSessionRepository
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
+import top.xlaw.fachuan.sms.CourtSmsRepository
+import top.xlaw.fachuan.sms.CourtSmsScheduler
+import top.xlaw.fachuan.sms.CourtSmsSyncEngine
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.auth.LoginViewModel
 import top.xlaw.fachuan.ui.shell.ShellViewModel
@@ -70,9 +77,20 @@ val appModule =
                 client = get(),
             )
         }
+        single {
+            CourtSmsSyncEngine(
+                context = androidContext(),
+                settingsStore = get(),
+                repository = get(),
+                auth = get(),
+                api = get(),
+                notifier = get(),
+            )
+        }
 
         single {
             val ctx = androidContext()
+            val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             AppSessionStore(
                 auth = get<AuthManager>(),
                 api = get<ApiClient>(),
@@ -81,6 +99,10 @@ val appModule =
                 onAccountBound = { accountId -> PushRegistry.saveAccountId(ctx, accountId) },
                 onCleanupPlatformState = {
                     PushRegistry.clear(ctx)
+                    runCatching { CourtSmsScheduler.syncSchedule(ctx, enabled = false) }.getOrNull()
+                    cleanupScope.launch {
+                        runCatching { get<CourtSmsRepository>().clearAll() }
+                    }
                     runCatching { get<PendingNotifier>().cancelAll() }.getOrNull()
                     runCatching {
                         CookieManager.getInstance().removeAllCookies(null)

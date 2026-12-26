@@ -60,6 +60,9 @@ object UiTestTags {
     // 设置面板（SettingsSheet）
     const val SETTINGS_SHEET = "settings.sheet"
     const val SETTINGS_NOTIFICATION_SWITCH = "settings.notification.switch"
+    const val SETTINGS_COURT_SMS_SWITCH = "settings.courtSms.switch"
+    const val SETTINGS_COURT_SMS_DIAGNOSE = "settings.courtSms.diagnose"
+    const val SETTINGS_COURT_SMS_SCAN_NOW = "settings.courtSms.scanNow"
     const val SETTINGS_DEBUG_OPEN = "settings.debug.open"
 
     fun settingsAppearance(wire: String): String = "settings.appearance.$wire"
