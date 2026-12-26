@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.BuildConfig
+import top.xlaw.fachuan.core.net.CloudflareAccessPolicy
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.WebRefreshResult
 import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
@@ -137,6 +138,7 @@ fun FachuanWebTab(
     onRefreshRequest: (String) -> Unit,
     onDownloadReady: (DownloadEnvelope) -> Unit,
     onOpenExternal: (String) -> Unit,
+    onAccessVerificationRequired: () -> Unit = {},
     modifier: Modifier = Modifier,
     refreshResults: Flow<WebRefreshResult> = emptyFlow(),
     visible: Boolean = true,
@@ -164,6 +166,7 @@ fun FachuanWebTab(
     val currentOnRefreshRequest by rememberUpdatedState(onRefreshRequest)
     val currentOnDownloadReady by rememberUpdatedState(onDownloadReady)
     val currentOnOpenExternal by rememberUpdatedState(onOpenExternal)
+    val currentOnAccessVerificationRequired by rememberUpdatedState(onAccessVerificationRequired)
     val currentAccessToken by rememberUpdatedState(accessToken)
     val currentRefreshToken by rememberUpdatedState(refreshToken)
 
@@ -294,9 +297,11 @@ fun FachuanWebTab(
                 webController?.webView = webView
                 configureWebSettings(webView)
                 webView.webViewClient = FachuanWebViewClient(
+                    siteUrl = webUrl,
                     isCurrentWebView = { it === tabHolder.webView },
                     isAllowedOrigin = { currentController.isAllowedOrigin(it) },
                     onOpenExternal = { currentOnOpenExternal(it) },
+                    onAccessVerificationRequired = { currentOnAccessVerificationRequired() },
                     onRenderProcessGone = { generation += 1 },
                     onUrlChanged = {
                         lastUrl.value = it
@@ -508,9 +513,11 @@ private fun replaceDocumentStartScript(
 }
 
 private class FachuanWebViewClient(
+    private val siteUrl: String,
     private val isCurrentWebView: (WebView) -> Boolean,
     private val isAllowedOrigin: (String) -> Boolean,
     private val onOpenExternal: (String) -> Unit,
+    private val onAccessVerificationRequired: () -> Unit,
     private val onRenderProcessGone: () -> Unit,
     private val onUrlChanged: (String) -> Unit,
     private val documentStartSupported: Boolean,
@@ -529,6 +536,10 @@ private class FachuanWebViewClient(
             return false
         }
         if (!request.isForMainFrame) return false
+        if (CloudflareAccessPolicy.isAccessLogin(uri.toString(), siteUrl)) {
+            onAccessVerificationRequired()
+            return true
+        }
         onOpenExternal(uri.toString())
         return true
     }

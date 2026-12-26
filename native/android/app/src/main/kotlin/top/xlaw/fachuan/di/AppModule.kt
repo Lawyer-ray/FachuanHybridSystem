@@ -21,6 +21,7 @@ import top.xlaw.fachuan.data.crypto.KeystoreCryptoProvider
 import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
+import top.xlaw.fachuan.data.net.WebViewCookieJar
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
@@ -42,6 +43,7 @@ val appModule =
         includes(dataModule)
 
         single { appDebugBridge.resolveConfig(androidContext()) }
+        single { WebViewCookieJar(get<AppConfig>().webOrigin) }
         single<CryptoProvider> { KeystoreCryptoProvider(androidContext()) }
         single { FachuanDatabase.build(androidContext()) }
         single<RecentSessionDao> { get<FachuanDatabase>().recentSessionDao() }
@@ -54,14 +56,11 @@ val appModule =
         single {
             val interceptors = appDebugBridge.networkInterceptors()
             val eventListenerFactory = appDebugBridge.eventListenerFactory()
-            if (interceptors.isEmpty() && eventListenerFactory == null) {
-                ApiClient.defaultClient()
-            } else {
-                ApiClient.defaultClient().newBuilder().apply {
-                    interceptors.forEach { addInterceptor(it) }
-                    eventListenerFactory?.let { eventListenerFactory(it) }
-                }.build()
-            }
+            ApiClient.defaultClient().newBuilder().apply {
+                cookieJar(get<WebViewCookieJar>())
+                interceptors.forEach { addInterceptor(it) }
+                eventListenerFactory?.let { eventListenerFactory(it) }
+            }.build()
         }
         single {
             AuthManager(

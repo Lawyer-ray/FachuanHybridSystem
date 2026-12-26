@@ -15,6 +15,7 @@ import top.xlaw.fachuan.core.model.RegisterResponse
 object ErrorCopy {
     const val LOGIN_FAILED = "用户名或密码错误"
     const val LOGIN_EXPIRED = "登录已失效，请重新登录"
+    const val ACCESS_VERIFICATION_REQUIRED = "请先完成 Cloudflare 访问验证，再返回操作"
     const val NETWORK_FAILED = "网络连接失败，请稍后重试"
     const val RATE_LIMITED = "请求过于频繁，请稍后重试"
 
@@ -32,6 +33,8 @@ object ErrorCopy {
         }
 
         is ApiError.Unauthorized -> LOGIN_FAILED
+
+        is ApiError.AccessVerificationRequired -> ACCESS_VERIFICATION_REQUIRED
 
         is ApiError.Transport -> NETWORK_FAILED
 
@@ -56,6 +59,8 @@ object ErrorCopy {
         }
 
         is ApiError.Unauthorized -> LOGIN_EXPIRED
+
+        is ApiError.AccessVerificationRequired -> ACCESS_VERIFICATION_REQUIRED
 
         is ApiError.Transport -> NETWORK_FAILED
 

@@ -284,6 +284,9 @@ class ApiClient(
             onCall?.invoke(call)
             try {
                 call.execute().use { response ->
+                    if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                        throw ApiError.AccessVerificationRequired
+                    }
                     if (response.code == 401) {
                         if (!retried) {
                             retried = true
@@ -439,6 +442,9 @@ class ApiClient(
             .build()
         return try {
             client.newCall(request).execute().use { response ->
+                if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                    throw ApiError.AccessVerificationRequired
+                }
                 val text = response.body.string()
                 if (response.code == 401) throw ApiError.Unauthorized
                 if (!response.isSuccessful) throw ApiError.Http(response.code, text.take(2048))
@@ -472,6 +478,9 @@ class ApiClient(
     private fun executeRaw(request: Request): String {
         try {
             client.newCall(request).execute().use { response ->
+                if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                    throw ApiError.AccessVerificationRequired
+                }
                 val text = response.body.string()
                 if (response.code == 401) throw ApiError.Unauthorized
                 if (!response.isSuccessful) {

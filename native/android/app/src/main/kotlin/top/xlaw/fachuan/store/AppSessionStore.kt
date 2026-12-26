@@ -94,6 +94,7 @@ data class BotUiState(
     val isCompacting: Boolean = false,
     val pendingExternalUrl: String? = null,
     val loggedOutByAuth: Boolean = false,
+    val needsAccessVerification: Boolean = false,
 )
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
@@ -136,16 +137,22 @@ class AppSessionStore(
 
     // ── 登录 / 注册 / 会话恢复 ───────────────────────────────────────────
 
-    suspend fun restoreSession(): Boolean {
+    suspend fun restoreSession(): Boolean = try {
         val user = auth.restoreSession() ?: return false
         bindAccount(user)
-        return true
+        true
+    } catch (_: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        false
     }
 
     suspend fun login(username: String, password: String): String? = try {
         val user = auth.login(username, password)
         bindAccount(user)
         null
+    } catch (e: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        ErrorCopy.forLogin(e)
     } catch (e: ApiError) {
         ErrorCopy.forLogin(e)
     } catch (e: Exception) {
@@ -159,10 +166,31 @@ class AppSessionStore(
         phone: String? = null,
     ): Result<RegisterResponse> = try {
         Result.success(auth.register(username, password, realName, phone))
+    } catch (e: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        Result.failure(IllegalStateException(ErrorCopy.forSession(e), e))
     } catch (e: ApiError) {
         Result.failure(IllegalStateException(ErrorCopy.forSession(e), e))
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    fun requestAccessVerification() {
+        _state.update { it.copy(needsAccessVerification = true) }
+    }
+
+    fun onAccessVerified() {
+        _state.update {
+            it.copy(
+                needsAccessVerification = false,
+                offline = false,
+                errorMessage = if (it.errorMessage == ErrorCopy.ACCESS_VERIFICATION_REQUIRED) null else it.errorMessage,
+            )
+        }
+    }
+
+    fun dismissAccessVerificationPrompt() {
+        _state.update { it.copy(needsAccessVerification = false) }
     }
 
     private fun bindAccount(user: LawyerUser) {
@@ -177,6 +205,7 @@ class AppSessionStore(
                 draft = draftBook?.current,
                 scope = SessionScope.chat,
                 loggedOutByAuth = false,
+                needsAccessVerification = false,
                 tokenVersion = it.tokenVersion + 1,
             )
         }
@@ -234,6 +263,15 @@ class AppSessionStore(
                 restoreBootstrapSelection(sessions)
             } catch (_: ApiError.Unauthorized) {
                 _state.update { it.copy(loading = false, errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
+            } catch (_: ApiError.AccessVerificationRequired) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        sessionsLoaded = true,
+                        needsAccessVerification = true,
+                        errorMessage = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                    )
+                }
             } catch (_: Exception) {
                 _state.update { it.copy(loading = false, sessionsLoaded = true, offline = true) }
             }
@@ -370,6 +408,14 @@ class AppSessionStore(
                         loadingHistory = false,
                         errorMessage = "登录已失效，请重新登录",
                         loggedOutByAuth = true,
+                    )
+                }
+            } catch (_: ApiError.AccessVerificationRequired) {
+                _state.update {
+                    it.copy(
+                        loadingHistory = false,
+                        needsAccessVerification = true,
+                        errorMessage = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
                     )
                 }
             } catch (_: Exception) {
@@ -626,6 +672,10 @@ class AppSessionStore(
             book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, "登录已失效，请重新登录")
             _state.update { it.copy(loggedOutByAuth = true) }
+        } catch (_: ApiError.AccessVerificationRequired) {
+            book.hold(activeSnapshot.id)
+            markStreamingFailed(run, bubbleId, ErrorCopy.ACCESS_VERIFICATION_REQUIRED)
+            _state.update { it.copy(needsAccessVerification = true) }
         } catch (e: ApiError) {
             book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, friendlyError(e))

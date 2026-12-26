@@ -22,6 +22,7 @@ import top.xlaw.fachuan.core.model.RegisterResponse
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.TokenRefreshResponse
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.net.CloudflareAccessPolicy
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -151,6 +152,8 @@ class AuthManager(
             if (tokens.refresh.isEmpty()) return null
             val refreshed = try {
                 refreshTokens()
+            } catch (e: ApiError.AccessVerificationRequired) {
+                throw e
             } catch (_: ApiError) {
                 return null
             }
@@ -162,10 +165,14 @@ class AuthManager(
         return try {
             val user: LawyerUser = getJson("organization/me", accessToken = access)
             if (epoch == restoring) user else null
+        } catch (e: ApiError.AccessVerificationRequired) {
+            throw e
         } catch (_: ApiError.Unauthorized) {
             if (epoch != restoring) return null
             val refreshed = try {
                 refreshTokens()
+            } catch (e: ApiError.AccessVerificationRequired) {
+                throw e
             } catch (_: ApiError) {
                 if (epoch == restoring) clear()
                 return null
@@ -173,6 +180,8 @@ class AuthManager(
             try {
                 val user: LawyerUser = getJson("organization/me", accessToken = refreshed.access)
                 if (epoch == restoring) user else null
+            } catch (e: ApiError.AccessVerificationRequired) {
+                throw e
             } catch (_: ApiError) {
                 if (epoch == restoring) clear()
                 null
@@ -305,6 +314,9 @@ class AuthManager(
             )
         }
         response.use { res ->
+            if (CloudflareAccessPolicy.isAccessChallenge(res, apiBase)) {
+                throw ApiError.AccessVerificationRequired
+            }
             val text = res.body.string()
             if (res.code == 401) throw ApiError.Unauthorized
             if (!res.isSuccessful) throw ApiError.Http(res.code, text.take(2048))
@@ -325,6 +337,8 @@ class AuthManager(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

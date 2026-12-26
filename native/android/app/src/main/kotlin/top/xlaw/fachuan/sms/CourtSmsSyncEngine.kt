@@ -159,6 +159,11 @@ class CourtSmsSyncEngine(
                 repository.resetForRetry(item.id)
                 authExpired = true
                 break
+            } catch (_: ApiError.AccessVerificationRequired) {
+                // 公网网关验证过期时不消耗重试上限，待前台完成 Cloudflare Access 验证后自动续传
+                repository.resetForRetry(item.id)
+                authExpired = true
+                break
             } catch (e: ApiError.Http) {
                 repository.markFailed(item.id, "服务端返回 HTTP ${e.status}")
                 failed += 1

@@ -1,5 +1,6 @@
 package top.xlaw.fachuan.ui.shell
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -100,6 +102,7 @@ import top.xlaw.fachuan.ui.settings.SettingsSheet
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import top.xlaw.fachuan.ui.web.AccessVerificationActivity
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import top.xlaw.fachuan.ui.web.FachuanWebTab
 import top.xlaw.fachuan.ui.web.WebTabController
@@ -242,6 +245,36 @@ fun ShellScreen(
             snackbarHostState.showSnackbar(
                 if (saved) "已保存 ${envelope.filename}" else "保存失败：${envelope.filename}",
             )
+        }
+    }
+
+    val accessVerificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            store.onAccessVerified()
+            store.refreshSessions()
+            store.loadBackends()
+            store.loadScopeOptions()
+            store.refreshPending()
+            webController.reload()
+        } else {
+            store.dismissAccessVerificationPrompt()
+            scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                    message = "需要完成 Cloudflare 访问验证才能继续连接服务端",
+                    actionLabel = "去验证",
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    store.requestAccessVerification()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(state.needsAccessVerification) {
+        if (state.needsAccessVerification && config.webOrigin.startsWith("https://")) {
+            accessVerificationLauncher.launch(AccessVerificationActivity.createIntent(context, config.webOrigin))
         }
     }
 
@@ -791,6 +824,7 @@ private fun WebTabContent(
             onRefreshRequest = { id -> store.onWebRefreshRequest(id) },
             onDownloadReady = { envelope -> store.onWebDownload(envelope) },
             onOpenExternal = onOpenExternal,
+            onAccessVerificationRequired = { store.requestAccessVerification() },
             refreshResults = store.webRefreshEvents,
             visible = visible,
             webController = webController,

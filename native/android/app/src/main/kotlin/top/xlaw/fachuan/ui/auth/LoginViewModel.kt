@@ -76,4 +76,6 @@ class LoginViewModel : ViewModel() {
     }
 
     fun clearError() = _uiState.update { it.copy(error = null) }
+
+    fun showNotice(message: String) = _uiState.update { it.copy(error = null, notice = message) }
 }
