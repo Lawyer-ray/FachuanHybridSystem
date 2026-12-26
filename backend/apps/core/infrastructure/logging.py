@@ -142,8 +142,52 @@ class SensitiveDataFilter(logging.Filter):
     # 标记打在 record 上（下划线开头，既不会被下面的 extra 脱敏循环扫到，也不进 JSON 顶层）。
     _SCRUBBED_ATTR = "_sensitive_scrubbed"
 
-    # 需要完全遮蔽的字段名（不区分大小写）
-    _SENSITIVE_KEYS = frozenset({"authorization", "token", "password", "secret", "api_key", "apikey"})
+    # 需要完全遮蔽的字段名（归一化后精确匹配或后缀匹配，见 _is_sensitive_key）
+    _SENSITIVE_KEYS = frozenset(
+        {
+            "authorization",
+            "token",
+            "password",
+            "passwd",
+            "secret",
+            "api_key",
+            "apikey",
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "session_token",
+            "auth_token",
+            "client_secret",
+            "app_secret",
+            "api_secret",
+            "secret_key",
+            "private_key",
+            "access_key",
+            "credential",
+            "credentials",
+        }
+    )
+    _SENSITIVE_KEY_SUFFIXES = (
+        "_token",
+        "_secret",
+        "_password",
+        "_passwd",
+        "_api_key",
+        "_apikey",
+        "_secret_key",
+        "_private_key",
+        "_access_key",
+    )
+    _CAMEL_BOUNDARY: ClassVar[re.Pattern[str]] = re.compile(r"([a-z0-9])([A-Z])")
+
+    # 引号形态（JSON 双引号 / Python dict repr 单引号）的敏感键：保留 key 与引号，只打码值。
+    # 覆盖 access_token / refresh_token / id_token / session_token / client_secret /
+    # app_secret / secret_key / api_key / password / token / secret / authorization。
+    _QUOTED_SENSITIVE_KEY_NAMES = (
+        r"access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|"
+        r"client[_-]?secret|app[_-]?secret|api[_-]?secret|secret[_-]?key|api[_-]?key|apikey|"
+        r"password|passwd|authorization|token|secret"
+    )
 
     # JWT 三段式形态（header.payload.signature，signature 可为空——未签名 token）
     _JWT_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
@@ -160,6 +204,18 @@ class SensitiveDataFilter(logging.Filter):
 
     # 成品消息（% 格式化之后）才套用：模板里的 %s / %(token)s 不能被提前打码。
     _RENDERED_MSG_PATTERNS: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        # 先处理带引号形态（JSON / dict repr / 转义 JSON），避免被下面的无引号规则截断半截
+        (
+            re.compile(
+                rf'(?i)(["\'](?:{_QUOTED_SENSITIVE_KEY_NAMES})["\']\s*[:=]\s*)(["\'])'
+                rf'((?:\\.|[^"\'\\\r\n])+?)\2'
+            ),
+            r"\1\2***\2",
+        ),
+        (
+            re.compile(rf'(?i)(\\?["\'](?:{_QUOTED_SENSITIVE_KEY_NAMES})\\?["\']\s*[:=]\s*\\?")([^"\\\r\n]+)(\\?")'),
+            r"\1***\3",
+        ),
         (re.compile(r"(token\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
         (re.compile(r"(api[_-]?key\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
         (re.compile(r"(authorization\s*[:=]\s*)(?!Bearer\b)\S+", re.IGNORECASE), r"\1***"),
@@ -168,6 +224,16 @@ class SensitiveDataFilter(logging.Filter):
         (re.compile(r"(account\s*[:=]\s*)[^,\s]+", re.IGNORECASE), r"\1***"),
         (re.compile(r"(账号(?:\s*[:：=]\s*|\s+))\S+"), r"\1***"),
     ]
+
+    @classmethod
+    def _is_sensitive_key(cls, key: str) -> bool:
+        """key 是否敏感（支持 snake_case / kebab-case / camelCase 与常见后缀）。"""
+        normalized = cls._CAMEL_BOUNDARY.sub(r"\1_\2", str(key or "")).lower().strip().replace("-", "_")
+        if not normalized:
+            return False
+        if normalized in cls._SENSITIVE_KEYS:
+            return True
+        return normalized.endswith(cls._SENSITIVE_KEY_SUFFIXES)
 
     @staticmethod
     def _mask_email(value: str) -> str:
@@ -185,16 +251,26 @@ class SensitiveDataFilter(logging.Filter):
         return "***"
 
     def _scrub_value(self, key: str, value: object) -> object:
-        """根据 key 决定如何脱敏 value"""
+        """根据 key 决定如何脱敏 value。
+
+        - 敏感 key（含 access_token / client_secret 等）：无论值形态一律 ``***``；
+        - dict / list / tuple：递归到叶子；
+        - 普通字符串：账号类部分遮蔽；其余走 ``scrub_text`` 识别内嵌的 JSON / key=value /
+          Bearer / sk- / JWT 凭证（如 ``logger.warning("... %s", json.dumps(data))``）。
+        """
+        if self._is_sensitive_key(key):
+            return "***"
         if isinstance(value, dict):
             # dict 的 key 不一定是 str（日志参数里常见 int/枚举 key），统一转字符串再查敏感键
             return {k: self._scrub_value(str(k), v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            items = [self._scrub_value(key, item) for item in value]
+            return tuple(items) if isinstance(value, tuple) else items
         if isinstance(value, str):
             lower_key = key.lower()
-            if lower_key in self._SENSITIVE_KEYS:
-                return "***"
             if lower_key in {"account", "email", "username"}:
                 return self._mask_email(value)
+            value = self._scrub_embedded_text(value)
             # 检查值本身是否包含敏感 token（sk- 密钥 / JWT 三段式）
             if re.search(r"sk-[A-Za-z0-9]{20,}", value, re.IGNORECASE):
                 value = re.sub(r"sk-[A-Za-z0-9]{20,}", "***", value, flags=re.IGNORECASE)
@@ -202,17 +278,27 @@ class SensitiveDataFilter(logging.Filter):
                 value = self._JWT_PATTERN.sub("***", value)
         return value
 
+    @staticmethod
+    def _scrub_embedded_text(text: str) -> str:
+        """对普通文本值套用 ``scrub_text`` 的 key=value / 带引号形态（延迟 import 避免启动期硬依赖）。"""
+        try:
+            from apps.core.security.scrub import scrub_text
+        except ImportError:  # pragma: no cover - 安全模块始终存在；保底不阻断日志
+            return text
+        return scrub_text(text)
+
     def _scrub_message(self, msg: str) -> str:
         for pattern, replacement in self._MSG_PATTERNS:
             msg = pattern.sub(replacement, msg)
         return msg
 
     def _scrub_rendered(self, msg: str) -> str:
-        """对已成形的消息（% 格式化完成后）脱敏：模板规则 + key=value 形态。"""
+        """对已成形的消息（% 格式化完成后）脱敏：模板规则 + key=value / 带引号形态。"""
         msg = self._scrub_message(msg)
         for pattern, replacement in self._RENDERED_MSG_PATTERNS:
             msg = pattern.sub(replacement, msg)
-        return msg
+        # 兜底复用 scrub 的统一规则（camelCase key / 转义 JSON 等长尾形态）
+        return self._scrub_embedded_text(msg)
 
     def _scrub_args(self, args: Any) -> Any:
         """脱敏 record.args：dict 形态按 key 脱敏，tuple 形态逐项按值脱敏。"""

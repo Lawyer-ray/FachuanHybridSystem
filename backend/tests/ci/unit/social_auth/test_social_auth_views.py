@@ -804,3 +804,182 @@ class TestCreateSessionApi:
             SocialAuthProvider.objects.filter(name="feishu").delete()
             SystemConfig.objects.filter(category="feishu").delete()
             ProviderRegistry.clear_configs()
+
+
+class TestProviderErrorLoggingNeverLeaksTokens:
+    """B-INJ-02：OAuth provider 错误分支只记录白名单字段，不得整包打印上游响应。"""
+
+    def _config(self, name: str) -> ProviderConfig:
+        return ProviderConfig(
+            name=name,
+            display_name=name,
+            client_id=f"{name}-client-id",
+            client_secret=f"{name}-fake-secret",  # pragma: allowlist secret
+            extra={"redirect_uri": "http://127.0.0.1:8002/social/callback/"},
+        )
+
+    def _request(self, name: str) -> AuthorizationRequest:
+        return AuthorizationRequest(provider=name, state="ST", redirect_uri="http://127.0.0.1:8002/social/callback/")
+
+    def test_github_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {
+            "error": "bad_verification_code",
+            "error_description": "The code passed is incorrect",
+            "access_token": "gho_fake_leak_1234567890",
+            "refresh_token": "ghr_fake_leak_1234567890",
+        }
+        resp = MagicMock(status_code=400, json=lambda: body)
+        provider = GitHubProvider(self._config("github"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.github"),
+            patch("httpx.post", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("github"))
+        assert "gho_fake_leak_1234567890" not in caplog.text
+        assert "ghr_fake_leak_1234567890" not in caplog.text
+        assert "bad_verification_code" in caplog.text
+
+    def test_github_token_exchange_200_error_body_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {"error": "bad_verification_code", "access_token": "gho_fake_leak_200_9876543210"}
+        resp = MagicMock(status_code=200, json=lambda: body)
+        provider = GitHubProvider(self._config("github"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.github"),
+            patch("httpx.post", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("github"))
+        assert "gho_fake_leak_200_9876543210" not in caplog.text
+        assert "bad_verification_code" in caplog.text
+
+    def test_github_profile_error_body_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        resp = MagicMock(
+            status_code=401, text='{"message": "Bad credentials", "access_token": "gho_fake_profile_123456"}'
+        )
+        provider = GitHubProvider(self._config("github"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.github"),
+            patch("httpx.get", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.get_profile(MagicMock(access_token="gho_fake_bearer_123456"))  # pragma: allowlist secret
+        assert "gho_fake_profile_123456" not in caplog.text
+        assert "Bad credentials" in caplog.text
+
+    def test_wechat_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {
+            "errcode": 40029,
+            "errmsg": "invalid code",
+            "access_token": "wx_fake_leak_1234567890",
+            "refresh_token": "wxr_fake_leak_1234567890",
+        }
+        resp = MagicMock(json=lambda: body)
+        provider = WeChatProvider(self._config("wechat"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.wechat"),
+            patch("httpx.get", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("wechat"))
+        assert "wx_fake_leak_1234567890" not in caplog.text
+        assert "wxr_fake_leak_1234567890" not in caplog.text
+        assert "invalid code" in caplog.text
+
+    def test_wechat_profile_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {
+            "errcode": 40001,
+            "errmsg": "invalid credential",
+            "access_token": "wx_fake_profile_123456",
+            "openid": "o_fake_openid",
+        }
+        resp = MagicMock(json=lambda: body)
+        provider = WeChatProvider(self._config("wechat"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.wechat"),
+            patch("httpx.get", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.get_profile(MagicMock(access_token="wx_tok", raw={"openid": "o_fake"}))
+        assert "wx_fake_profile_123456" not in caplog.text
+        assert "o_fake_openid" not in caplog.text
+        assert "invalid credential" in caplog.text
+
+    def test_feishu_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {
+            "error": "invalid_grant",
+            "error_description": "code not found",
+            "access_token": "feishu_fake_token_123456",
+        }
+        resp = MagicMock(status_code=400, json=lambda: body)
+        provider = FeishuProvider(self._config("feishu"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.feishu"),
+            patch("httpx.post", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("feishu"))
+        assert "feishu_fake_token_123456" not in caplog.text
+        assert "invalid_grant" in caplog.text
+
+    def test_google_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        from apps.social_auth.providers.google import GoogleProvider
+
+        body = {
+            "error": "invalid_grant",
+            "error_description": "Bad Request",
+            "id_token": "google_fake_id_token_123456",
+            "refresh_token": "google_fake_refresh_123456",
+        }
+        resp = MagicMock(status_code=400, json=lambda: body)
+        provider = GoogleProvider(self._config("google"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.google"),
+            patch("httpx.post", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("google"))
+        assert "google_fake_id_token_123456" not in caplog.text
+        assert "google_fake_refresh_123456" not in caplog.text
+        assert "Bad Request" in caplog.text
+
+    def test_microsoft_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        body = {
+            "error": "invalid_grant",
+            "error_description": "code expired",
+            "access_token": "ms_fake_access_123456",
+            "client_secret": "ms_fake_secret_123456",  # pragma: allowlist secret
+        }
+        resp = MagicMock(status_code=400, json=lambda: body)
+        provider = MicrosoftProvider(self._config("microsoft"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.microsoft"),
+            patch("httpx.post", return_value=resp),
+        ):
+            with pytest.raises(ValueError):
+                provider.exchange_code("bad", self._request("microsoft"))
+        assert "ms_fake_access_123456" not in caplog.text
+        assert "ms_fake_secret_123456" not in caplog.text
+        assert "code expired" in caplog.text
+
+    def test_feishu_async_exchange_error_log_has_no_tokens(self, caplog: pytest.LogCaptureFixture) -> None:
+        import asyncio
+
+        body = {
+            "error": "invalid_grant",
+            "error_description": "bad async code",
+            "access_token": "feishu_async_fake_123456",
+        }
+        resp = MagicMock(status_code=400, json=lambda: body)
+        client = MagicMock()
+        client.post = AsyncMock(return_value=resp)
+        provider = FeishuProvider(self._config("feishu"))
+        with (
+            caplog.at_level("WARNING", logger="apps.social_auth.providers.feishu"),
+            patch("httpx.AsyncClient") as mock_cls,
+        ):
+            mock_cls.return_value.__aenter__.return_value = client
+            with pytest.raises(ValueError):
+                asyncio.run(provider.aexchange_code("bad", self._request("feishu")))
+        assert "feishu_async_fake_123456" not in caplog.text
+        assert "bad async code" in caplog.text

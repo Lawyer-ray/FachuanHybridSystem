@@ -91,7 +91,7 @@ class GitHubProvider(SocialProvider):  # pragma: no cover
         data = resp.json()
         # GitHub 按 RFC 6749 返回 {"error": "...", "error_description": "..."}
         if resp.status_code >= 400 or "error" in data:
-            logger.warning("GitHub token exchange failed: %s %s", resp.status_code, data)
+            logger.warning("GitHub token exchange failed: %s %s", resp.status_code, self._log_safe_error(data))
             raise ValueError(f"GitHub 授权失败: {data.get('error_description') or data.get('error') or 'unknown'}")
         return TokenResponse(
             access_token=data["access_token"],
@@ -123,7 +123,7 @@ class GitHubProvider(SocialProvider):  # pragma: no cover
         self, user_resp: httpx.Response, emails_resp: httpx.Response | None
     ) -> SocialProfile:  # pragma: no cover
         if user_resp.status_code >= 400:
-            logger.warning("GitHub get profile failed: %s %s", user_resp.status_code, user_resp.text[:200])
+            logger.warning("GitHub get profile failed: %s %s", user_resp.status_code, self._log_safe_body(user_resp))
             raise ValueError("获取 GitHub 用户信息失败")
 
         info = user_resp.json()

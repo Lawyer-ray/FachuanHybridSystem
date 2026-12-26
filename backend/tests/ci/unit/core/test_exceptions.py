@@ -59,6 +59,29 @@ class TestBusinessException:
         assert d["message"] == "error msg"
         assert d["errors"] == {"f": "v"}
 
+    def test_message_is_scrubbed_at_source(self) -> None:
+        """B-INJ-18：上游响应拼进 message 的 JSON 凭证必须在源头脱敏（to_dict 与日志都不能漏）。"""
+        exc = BusinessException('upstream 401: {"access_token": "gho_fake_msg_1234567890"}')  # pragma: allowlist secret
+        assert "gho_fake_msg_1234567890" not in exc.message
+        assert "gho_fake_msg_1234567890" not in str(exc)
+        assert "gho_fake_msg_1234567890" not in exc.to_dict()["message"]
+        assert "gho_fake_msg_1234567890" not in str(exc.to_dict()["error"])
+
+    def test_message_key_value_is_scrubbed(self) -> None:
+        exc = BusinessException("login failed password=fake_secret_123456")  # pragma: allowlist secret
+        assert "fake_secret_123456" not in exc.message
+        assert "password=" in exc.message
+
+    def test_plain_message_unchanged(self) -> None:
+        exc = BusinessException("合同名称不能为空")
+        assert exc.message == "合同名称不能为空"
+
+    def test_errors_still_scrubbed(self) -> None:
+        exc = BusinessException(
+            "failed", errors={"detail": '{"refresh_token": "ghr_fake_err_1234567890"}'}
+        )  # pragma: allowlist secret
+        assert "ghr_fake_err_1234567890" not in exc.errors["detail"]
+
 
 class TestBusinessError:
     def test_init(self) -> None:

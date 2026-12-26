@@ -10,13 +10,13 @@ from apps.core.security.scrub import (
     fingerprint_sha256,
     is_sensitive_key_name,
     looks_like_token,
+    mask_account,
     mask_secret,
     mask_value_for_key,
     scrub_for_storage,
     scrub_obj,
     scrub_text,
 )
-
 
 # ---------------------------------------------------------------------------
 # scrub module
@@ -132,6 +132,79 @@ class TestScrubText:
     def test_clean_text_unchanged(self) -> None:
         text = "This is a normal message with no secrets"
         assert scrub_text(text) == text
+
+    def test_masks_json_access_token(self) -> None:
+        """B-INJ-02：JSON 双引号形态的 access_token / refresh_token 必须脱敏，保留 key 与引号。"""
+        payload = '{"access_token": "gho_fake_abc123456", "refresh_token": "ghr_fake_xyz987654", "token_type": "bearer"}'  # pragma: allowlist secret
+        result = scrub_text(payload)
+        assert "gho_fake_abc123456" not in result
+        assert "ghr_fake_xyz987654" not in result
+        assert '"access_token": "gh***56"' in result
+        assert '"refresh_token": "gh***54"' in result
+        # 非敏感字段不受影响
+        assert '"token_type": "bearer"' in result
+
+    def test_masks_dict_repr_access_token(self) -> None:
+        """Python dict repr（单引号）同样脱敏。"""
+        payload = "{'access_token': 'gho_fake_abc123456', 'token_type': 'bearer'}"  # pragma: allowlist secret
+        result = scrub_text(payload)
+        assert "gho_fake_abc123456" not in result
+        assert "'access_token': 'gh***56'" in result
+
+    def test_masks_json_secret_and_key_variants(self) -> None:
+        payload = (
+            '{"id_token": "idtok_fake_111111", "session_token": "sess_fake_222222", '
+            '"client_secret": "client_fake_333333", "app_secret": "app_fake_444444", '  # pragma: allowlist secret
+            '"secret_key": "skey_fake_555555", "api_key": "apikey_fake_666666", '  # pragma: allowlist secret
+            '"password": "pw_fake_777777"}'  # pragma: allowlist secret
+        )
+        result = scrub_text(payload)
+        for raw in (
+            "idtok_fake_111111",
+            "sess_fake_222222",
+            "client_fake_333333",
+            "app_fake_444444",
+            "skey_fake_555555",
+            "apikey_fake_666666",
+            "pw_fake_777777",
+        ):
+            assert raw not in result
+        assert '"client_secret": "cl***33"' in result  # pragma: allowlist secret
+
+    def test_masks_camel_case_quoted_keys(self) -> None:
+        payload = '{"accessToken": "gho_fake_camel_123456", "clientSecret": "client_fake_camel_123456"}'  # pragma: allowlist secret
+        result = scrub_text(payload)
+        assert "gho_fake_camel_123456" not in result
+        assert "client_fake_camel_123456" not in result
+        assert '"accessToken": "gh***56"' in result
+
+    def test_masks_escaped_json_tokens(self) -> None:
+        """嵌在 JSON 字符串里的转义形态（{\\\"access_token\\\": ...}）同样脱敏。"""
+        payload = '{\\"access_token\\": \\"gho_fake_escaped_123456\\", \\"token_type\\": \\"bearer\\"}'  # pragma: allowlist secret
+        result = scrub_text(payload)
+        assert "gho_fake_escaped_123456" not in result
+        assert '"token_type": "bearer"' in result.replace("\\", "")
+
+    def test_masks_unquoted_forms_still_work(self) -> None:
+        """无引号形态保持原有行为。"""
+        assert scrub_text("token=t-g1044abcde") == "token=t-***de"
+        assert "***" in scrub_text("password = mysecretpassword123")
+        assert "***" in scrub_text("api_key=sk-abcdefghijklmno")
+        assert "mysecretpassword123" not in scrub_text("password = mysecretpassword123")
+
+    def test_quoted_non_sensitive_keys_unchanged(self) -> None:
+        """token_type / tokens / error_description 等非敏感键不被误伤。"""
+        payload = '{"token_type": "bearer", "tokens": "visible", "error_description": "bad code"}'
+        assert scrub_text(payload) == payload
+
+
+class TestMaskAccount:
+    def test_long_account_keeps_head_tail(self) -> None:
+        assert mask_account("alice@example.com") == "al***om"
+
+    def test_short_account_fully_masked(self) -> None:
+        assert mask_account("abc") == "***"
+        assert mask_account("") == "***"
 
 
 class TestScrubObj:

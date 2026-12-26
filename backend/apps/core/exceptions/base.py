@@ -51,11 +51,13 @@ class BusinessException(Exception):
             code: 错误码(用于前端判断),默认使用类名
             errors: 结构化错误详情(字段级别的错误)
         """
-        self.message = message
+        # 在源头脱敏：message 与 errors 都过 scrub_text，to_dict / ErrorEnvelope / 日志
+        # 不再泄露上游 401 原文回显的 Key 或 JSON 形态凭证（B-INJ-18）。
+        # Promise（gettext_lazy）是惰性翻译对象，保留原对象不强制求值。
+        self.message = _scrub_error_texts(message) if isinstance(message, str) else message
         self.code = code or self.__class__.__name__
-        # 在源头脱敏：to_dict / ErrorEnvelope / 日志都读 self.errors，上游 401 原文可能回显所发 Key
         self.errors = _scrub_error_texts(errors or {})
-        super().__init__(str(message))
+        super().__init__(str(self.message))
 
     def __str__(self) -> str:
         """返回字符串表示"""

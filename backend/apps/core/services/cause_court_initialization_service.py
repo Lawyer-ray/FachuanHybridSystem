@@ -17,6 +17,7 @@ from apps.core.dto import AccountCredentialDTO
 from apps.core.exceptions import TokenError
 from apps.core.models import CauseOfAction, Court
 from apps.core.repositories import CauseCourtRepository
+from apps.core.security.scrub import mask_account
 
 from .court_api_client import CauseItem, CourtApiClient, CourtItem
 
@@ -237,7 +238,7 @@ class CauseCourtInitializationService:  # pragma: no cover
             token_prefix="eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9",
         )
         if token_info:
-            logger.info("✅ 找到现有有效一张网 Token: %s", token_info.account)
+            logger.info("✅ 找到现有有效一张网 Token: %s", mask_account(token_info.account))
             return token_info.token
 
         # 3. 如果没有有效 Token,需要登录获取
@@ -283,7 +284,7 @@ class CauseCourtInitializationService:  # pragma: no cover
         account = credential.account
         password = credential.password
 
-        logger.info("使用账号 %s 登录获取一张网 Token", account)
+        logger.info("使用账号 %s 登录获取一张网 Token", mask_account(account))
 
         def _do_login() -> str | None:  # pragma: no cover
             """同步执行登录"""
@@ -322,7 +323,7 @@ class CauseCourtInitializationService:  # pragma: no cover
             expires_in=3600,  # 一张网 Token 有效期 1 小时
         )
 
-        logger.info("✅ 一张网 Token 已保存: %s", account)
+        logger.info("✅ 一张网 Token 已保存: %s", mask_account(account))
         return token
 
     async def _get_token(
