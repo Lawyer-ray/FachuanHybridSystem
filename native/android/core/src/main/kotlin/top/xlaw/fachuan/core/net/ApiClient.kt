@@ -33,6 +33,7 @@ import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.sms.CourtSmsSubmitResponse
 
 /**
  * 后端 `CopilotAPI` 的 OkHttp 实现（`backend/openapi.json` + 源码校正，lanes/backend-contract.md §2）。
@@ -283,6 +284,9 @@ class ApiClient(
             onCall?.invoke(call)
             try {
                 call.execute().use { response ->
+                    if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                        throw ApiError.AccessVerificationRequired
+                    }
                     if (response.code == 401) {
                         if (!retried) {
                             retried = true
@@ -317,6 +321,46 @@ class ApiClient(
                 refreshBlocking()
                 continue
             }
+        }
+    }
+
+    // ── Court SMS ──────────────────────────────────────────────────────
+
+    /**
+     * 上报法院短信到后端 `POST /api/v1/automation/court-sms`（走现有 JWT 单飞鉴权）。
+     *
+     * 默认携带 `source_channel=device_forwarder` 以便后台按来源筛选并跳过无插件机型的强制后四位拦截；
+     * 若用户在设置页填写了本机 4 位尾号，会一并透传给一张网身份核验。
+     */
+    fun submitCourtSms(
+        content: String,
+        receivedAtIso: String? = null,
+        sender: String = "",
+        device: String = "",
+        digits: String? = null,
+        sourceChannel: String = "device_forwarder",
+    ): CourtSmsSubmitResponse {
+        val body = buildString {
+            append("{\"content\":\"").append(escape(content)).append("\"")
+            if (!receivedAtIso.isNullOrBlank()) {
+                append(",\"received_at\":\"").append(escape(receivedAtIso)).append("\"")
+            }
+            if (sender.isNotBlank()) {
+                append(",\"sender\":\"").append(escape(sender.take(64))).append("\"")
+            }
+            if (device.isNotBlank()) {
+                append(",\"device\":\"").append(escape(device.take(64))).append("\"")
+            }
+            if (!digits.isNullOrBlank()) {
+                append(",\"digits\":\"").append(escape(digits)).append("\"")
+            }
+            if (sourceChannel.isNotBlank()) {
+                append(",\"source_channel\":\"").append(escape(sourceChannel)).append("\"")
+            }
+            append("}")
+        }
+        return authorized { token ->
+            postJson("automation/court-sms", body, token, CourtSmsSubmitResponse.serializer())
         }
     }
 
@@ -398,6 +442,9 @@ class ApiClient(
             .build()
         return try {
             client.newCall(request).execute().use { response ->
+                if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                    throw ApiError.AccessVerificationRequired
+                }
                 val text = response.body.string()
                 if (response.code == 401) throw ApiError.Unauthorized
                 if (!response.isSuccessful) throw ApiError.Http(response.code, text.take(2048))
@@ -431,6 +478,9 @@ class ApiClient(
     private fun executeRaw(request: Request): String {
         try {
             client.newCall(request).execute().use { response ->
+                if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                    throw ApiError.AccessVerificationRequired
+                }
                 val text = response.body.string()
                 if (response.code == 401) throw ApiError.Unauthorized
                 if (!response.isSuccessful) {

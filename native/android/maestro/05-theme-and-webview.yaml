@@ -1,0 +1,22 @@
+# 05: 通过设置页与调试指令验证浅色/深色主题切换及应用内调试台打开
+appId: top.xlaw.fachuan.debug
+tags:
+  - theme
+  - settings
+---
+- launchApp:
+    clearState: false
+- openLink: "fachuan-debug://nav/settings"
+- assertVisible:
+    id: "settings.sheet"
+- tapOn:
+    id: "settings.appearance.dark"
+- tapOn:
+    id: "settings.appearance.light"
+- tapOn:
+    id: "settings.appearance.system"
+- tapOn:
+    id: "settings.debug.open"
+- assertVisible:
+    id: "debug.sheet"
+- back

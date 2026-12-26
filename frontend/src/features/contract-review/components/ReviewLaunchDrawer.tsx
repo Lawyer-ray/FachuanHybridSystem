@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2, X } from 'lucide-react'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
@@ -129,7 +130,10 @@ function ReviewLaunchDrawerBody({
   /** 上传阶段的错误（读合同失败）与提交阶段的错误（选漏 / 接口失败）都走同一条展示 */
   const err = upload.err ?? submit.submitErr
 
-  return (
+  // portal 到 body：宿主（项目详情/阅读器）的 main 带 app-page-enter 入场动画，
+  // transform 会变成 fixed 后代的包含块，导致 full-screen 抽屉相对长页面定位、
+  // 视口里只剩底部一条或完全看不到关闭钮（MessageDrawer 踩的是同一坑）。
+  return createPortal(
     <>
       <div className="fixed inset-0 z-[96] bg-foreground/30" onClick={onClose} />
       <aside
@@ -198,6 +202,7 @@ function ReviewLaunchDrawerBody({
           </button>
         </div>
       </aside>
-    </>
+    </>,
+    document.body,
   )
 }

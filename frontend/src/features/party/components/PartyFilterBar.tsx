@@ -71,7 +71,7 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm">
+      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[680px]:w-full">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           value={keyword}

@@ -231,7 +231,7 @@ export function DealDetailPage() {
 
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载委托…" className="min-h-[calc(100vh-100px)]" />
+    return <LoadingBlock text="正在加载委托…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
   }
   if (d.error || !deal) {
     return <DetailError error={d.error ?? '委托不存在'} onRetry={() => d.refetch()} />
@@ -328,7 +328,8 @@ export function DealDetailPage() {
                     <div
                       key={c.id}
                       className={
-                        'grid grid-cols-[40px_minmax(0,1fr)] ' + (i > 0 ? 'border-t border-border ' : '')
+                        'grid grid-cols-[40px_minmax(0,1fr)] max-[680px]:grid-cols-[24px_minmax(0,1fr)] ' +
+                        (i > 0 ? 'border-t border-border ' : '')
                       }
                     >
                       {/* 时间轴：点 + 上下连接线（首段不画上线、末段不画下线）。

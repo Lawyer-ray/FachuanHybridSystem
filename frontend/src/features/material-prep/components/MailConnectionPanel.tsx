@@ -134,7 +134,7 @@ export function MailConnectionPanel({ source, onClose }: { source: InboxSource; 
 
   return (
     <>
-      <div className="max-h-[60vh] space-y-3 overflow-y-auto py-2 pr-1">
+      <div className="max-h-[calc(var(--app-vh)*60)] space-y-3 overflow-y-auto py-2 pr-1">
         {/* 当前同步健康态条 */}
         <div
           className={cn(

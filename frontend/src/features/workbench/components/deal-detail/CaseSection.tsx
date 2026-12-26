@@ -164,7 +164,7 @@ export function CaseSection({
       {/* 段头的上内边距要比下大：卡片顶边到标题只有 8px 时，圆角旁的 27px 按钮跟卡边黏在
           一起，看着像标题被顶到框外（律师的原话：「顶部空间太挤」）。上 14 / 下 8 与右栏
           各节（pt-3.5）同一套节奏；多段卡片里每一段统一，不会第二段比第一段紧。 */}
-      <div className="flex flex-wrap items-baseline gap-2.5 pt-[18px] pb-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
+      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-2 pt-[18px] pb-2 pr-5 pl-2.5 max-[680px]:pr-3 max-[680px]:pl-1">
         <b
           className={
             'tracking-[-0.015em] ' +
@@ -187,7 +187,8 @@ export function CaseSection({
         {c.numbers.map((n) => (
           <CaseNo key={n}>{n}</CaseNo>
         ))}
-        <span className="relative top-[-2px] ml-auto flex items-center gap-2">
+        {/* 窄屏允许换行并独占整行：五个控件总宽 ~415px，不折行会被外层 overflow-hidden 裁掉「证据 / ＋ 记日志」 */}
+        <span className="relative top-[-2px] ml-auto flex flex-wrap items-center gap-2 max-[680px]:top-0 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:gap-1.5">
           {onDraft && (
             <ActionButton sm onClick={() => onDraft(c.id)} title="按文书类型起草一份新文书，落进本案文件夹">
               ＋ 生成文书
@@ -298,7 +299,7 @@ export function CaseSection({
            卡(白) → 已结段(灰) → 这个盒子(近白)，三层近白面叠在一起。现在只留一条上发丝线，
            面全部去掉，靠「地位小字 + 名字 + 实心/空心点」把信息说清。
            两列自适应：两个当事人的案子（最常见）从两行变一行，三段卡少 60~80px。 */
-        <div className="mr-5 mt-2 grid grid-cols-[repeat(auto-fit,minmax(232px,1fr))] gap-x-6 gap-y-1 border-t border-border-light pt-2 text-small max-[680px]:mr-3.5">
+        <div className="mr-5 mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(232px,100%),1fr))] gap-x-6 gap-y-1 border-t border-border-light pt-2 text-small max-[680px]:mr-3">
           {/* 一行一个地位，判决书逻辑顺序（原告 → 被告 → 第三人），排序在 legalStatusGroups */}
           {legGroups.map((g) => (
             <div key={g.status} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">

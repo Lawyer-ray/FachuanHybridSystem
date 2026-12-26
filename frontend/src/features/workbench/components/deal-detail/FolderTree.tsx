@@ -106,14 +106,14 @@ export function FolderTree({
   // 一是「改绑定」在目录读不出来时恰恰最需要（路径绑错了就靠它救），
   // 二是加载瞬间少一行会让右栏跳一下。
   const header = (
-    <div className="mb-1 flex items-center gap-2">
+    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
       {title && (
         <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
       )}
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <button
           type="button"
-          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
+          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => state.setCreatingIn('')}
         >
           <FolderPlus className="size-3.5" /> {newFolderLabel}

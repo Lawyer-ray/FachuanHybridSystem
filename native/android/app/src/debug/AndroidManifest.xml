@@ -1,6 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- 仅 Debug 变体注册：供宿主机 adb broadcast 触发真机调试动作，Release 包不含此声明 -->
+        <receiver
+            android:name="top.xlaw.fachuan.debug.DebugCommandReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="${applicationId}.DEBUG" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 仅 Debug 变体注册：fachuan-debug:// 调试深链（移除 BROWSABLE 防止浏览器网页跨应用劫持） -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="fachuan-debug" />
+            </intent-filter>
+        </activity>
+    </application>
 
 </manifest>

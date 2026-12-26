@@ -121,9 +121,9 @@ export function InvoiceRow({
     : payments
 
   return (
-    <li className="flex items-center gap-1.5 border-b border-border-light py-[5px] text-meta last:border-b-0">
+    <li className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border-light py-[5px] text-meta last:border-b-0">
       <FileText className="size-3 flex-none text-muted-foreground/60" />
-      <span className="min-w-0 flex-1 truncate" title={inv.display_filename}>
+      <span className="min-w-[110px] flex-1 truncate" title={inv.display_filename}>
         {inv.display_filename}
       </span>
       <span className="flex-none whitespace-nowrap text-muted-foreground tabular-nums" title="价税合计">

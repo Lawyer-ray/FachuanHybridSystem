@@ -187,9 +187,9 @@ export function ReviewWorkbenchPage() {
   }
 
   return (
-    <main className="app-page-enter @container mx-auto flex h-[calc(100vh-56px)] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
-      {/* 页头 */}
-      <div className="flex flex-none items-center gap-3 pb-2.5">
+    <main className="app-page-enter @container mx-auto flex h-[calc(var(--app-vh)*100-56px)] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
+      {/* 页头：窄屏允许折行（此前 6 个控件挤在一行，320/390 视口直接顶出视口右侧 65px） */}
+      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 pb-2.5">
         <button
           type="button"
           className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-border bg-card px-2.5 text-small font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
@@ -204,7 +204,7 @@ export function ReviewWorkbenchPage() {
             {isLoading ? '正在加载修订清单…' : progressText(total, pendingCount)}
           </p>
         </div>
-        <div className="flex flex-none items-center gap-1.5">
+        <div className="flex flex-none flex-wrap items-center gap-1.5 max-[680px]:basis-full">
           {(['review', 'view', 'edit'] as ReviewEditorMode[]).map((m) => (
             <button
               key={m}
@@ -223,7 +223,7 @@ export function ReviewWorkbenchPage() {
           <VersionChainButton count={versions.length} onClick={() => setShowVersions((v) => !v)} />
           <button
             type="button"
-            className="ml-1 h-[31px] rounded-card border border-foreground bg-foreground px-3.5 text-small font-semibold text-background transition-opacity hover:opacity-85"
+            className="ml-1 h-[31px] rounded-card border border-foreground bg-foreground px-3.5 text-small font-semibold text-background transition-opacity hover:opacity-85 max-[680px]:ml-auto"
             onClick={finalize}
           >
             保存定稿
@@ -340,7 +340,7 @@ export function ReviewWorkbenchPage() {
 
 function CenterHint({ text }: { text: string }) {
   return (
-    <main className="grid min-h-[60vh] place-items-center px-6">
+    <main className="grid min-h-[calc(var(--app-vh)*60)] place-items-center px-6">
       <p className="text-body text-muted-foreground">{text}</p>
     </main>
   )

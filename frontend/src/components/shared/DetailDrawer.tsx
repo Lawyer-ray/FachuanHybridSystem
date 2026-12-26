@@ -93,7 +93,7 @@ export function DetailDrawer({
    * 不看挂在哪。
    */
   return createPortal(
-    <div className="fixed inset-0 z-[110] h-screen w-screen overflow-hidden">
+    <div className="fixed inset-0 z-[110] h-[calc(var(--app-vh)*100)] w-screen overflow-hidden">
       {/* 遮罩 */}
       <div className="absolute inset-0 bg-foreground/20 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
 
@@ -106,7 +106,7 @@ export function DetailDrawer({
         // 焦点陷阱打开时会把焦点移到这里（见 hooks/use-focus-trap.ts）；-1 = 可编程聚焦但不进 Tab 序
         tabIndex={-1}
         className={cn(
-          'absolute top-0 right-0 bottom-0 flex h-full max-h-screen flex-col border-l border-border bg-card shadow-md',
+          'absolute top-0 right-0 bottom-0 flex h-full max-h-[calc(var(--app-vh)*100)] flex-col border-l border-border bg-card shadow-md',
           'animate-[drawer-in_.2s_cubic-bezier(.16,1,.3,1)]',
         )}
         // 固定 px 宽度可能在窄视口（手机 360/375）下超过视口：aside 靠 right-0 贴右，

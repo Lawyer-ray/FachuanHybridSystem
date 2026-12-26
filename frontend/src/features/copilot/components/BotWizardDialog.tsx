@@ -160,13 +160,13 @@ export function BotWizardDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[560px]">
+      <DialogContent className="max-h-[calc(var(--app-vh)*90)] overflow-y-auto sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>新建 Bot</DialogTitle>
           <DialogDescription>一套「谁干活 + 它管哪儿 + 什么时候问你」的存档，建好后可以随时改。</DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+        <div className="max-h-[calc(var(--app-vh)*60)] space-y-4 overflow-y-auto pr-1">
           {/* ① 谁干活 */}
           <section aria-labelledby="bot-wizard-step-agent" className="space-y-1.5">
             <h3 id="bot-wizard-step-agent" className="text-small font-medium text-foreground">

@@ -61,7 +61,7 @@ const STATUS_CLS: Record<ServiceItem['status'], string> = {
 function StatusCell({ status }: { status: ServiceItem['status'] }) {
   if (status === 'done') {
     return (
-      <td className="px-5 py-2.5 text-right align-baseline">
+      <td className="px-5 py-2.5 text-right align-baseline max-[680px]:ml-auto max-[680px]:p-0">
         <span className="sr-only">{STATUS_LABEL.done}</span>
         <span
           aria-hidden
@@ -72,7 +72,12 @@ function StatusCell({ status }: { status: ServiceItem['status'] }) {
     )
   }
   return (
-    <td className={'px-5 py-2.5 text-right align-baseline text-meta font-[600] ' + STATUS_CLS[status]}>
+    <td
+      className={
+        'px-5 py-2.5 text-right align-baseline text-meta font-[600] max-[680px]:ml-auto max-[680px]:p-0 ' +
+        STATUS_CLS[status]
+      }
+    >
       {STATUS_LABEL[status]}
     </td>
   )
@@ -123,7 +128,7 @@ function ItemRow({
     <>
       <tr
         className={
-          'border-t border-border/60 ' +
+          'border-t border-border/60 max-[680px]:flex max-[680px]:flex-wrap max-[680px]:items-baseline max-[680px]:gap-x-2 max-[680px]:gap-y-1 max-[680px]:px-3.5 max-[680px]:py-2.5 ' +
           (expandable ? 'cursor-pointer hover:bg-secondary/40' : 'hover:bg-secondary/20')
         }
         onClick={() => void toggle()}
@@ -132,35 +137,35 @@ function ItemRow({
           className={
             // whitespace-nowrap：日期是 `2026-10-17` 这类不可断的短串，允许换行
             // 会把它拆成两行（列宽被浏览器按内容比例压时必然发生），读起来断成两截
-            'whitespace-nowrap px-5 py-2.5 align-baseline text-small tabular-nums ' +
+            'whitespace-nowrap px-5 py-2.5 align-baseline text-small tabular-nums max-[680px]:p-0 max-[680px]:text-meta ' +
             (it.today ? 'font-[650] text-status-red-fg' : 'text-muted-foreground')
           }
         >
           {/* 完整日期：截成 06-09 会丢掉年份，跨年度服务期（如 2026-03 至
               2027-03）里同一月日可能指两年，必须带年 */}
           {it.date || '—'}
-          {it.today && <div className="text-micro">今天</div>}
+          {it.today && <div className="text-micro max-[680px]:ml-1 max-[680px]:inline">今天</div>}
         </td>
-        <td className="py-2.5 align-baseline">
+        <td className="py-2.5 align-baseline max-[680px]:p-0">
           {/* 原来每行一个 `border + bg-secondary` 的小 chip：13 行就是 13 个灰盒子，
               而这一列只有「办案 / 往来」两种值时，盒子并不增加任何信息。降为纯文字，
               表格的分隔交给行线——参考 build_brief 大事记简表「表内只画横线、不画竖线」 */}
           <span className="whitespace-nowrap text-micro text-muted-foreground">{it.kind}</span>
         </td>
-        <td className="py-2.5 align-baseline">
+        <td className="py-2.5 align-baseline max-[680px]:order-4 max-[680px]:w-full max-[680px]:basis-full max-[680px]:p-0">
           <div className="flex items-center gap-1 font-[620]">
             {expandable && (
               <ChevronRight
                 className={'size-3 flex-none text-muted-foreground transition-transform ' + (open ? 'rotate-90' : '')}
               />
             )}
-            {it.title || <span className="text-muted-foreground/70">未命名事项</span>}
+            <span className="min-w-0 break-words">{it.title || <span className="text-muted-foreground/70">未命名事项</span>}</span>
           </div>
-          {it.detail && <div className="mt-0.5 text-meta text-muted-foreground">{it.detail}</div>}
+          {it.detail && <div className="mt-0.5 text-meta break-words text-muted-foreground">{it.detail}</div>}
         </td>
-        <td className="py-2.5 align-baseline">
+        <td className="py-2.5 align-baseline max-[680px]:order-5 max-[680px]:w-full max-[680px]:basis-full max-[680px]:p-0">
           {it.fileCount ? (
-            <span className="text-small text-secondary-foreground">{it.fileCount} 个文件</span>
+            <span className="text-small text-secondary-foreground max-[680px]:text-meta">{it.fileCount} 个文件</span>
           ) : (
             <span className="text-meta text-muted-foreground/50">—</span>
           )}
@@ -169,9 +174,9 @@ function ItemRow({
       </tr>
 
       {open && (
-        <tr className="border-t border-border-light bg-secondary/20">
-          <td />
-          <td colSpan={4} className="py-2 pr-5">
+        <tr className="border-t border-border-light bg-secondary/20 max-[680px]:block max-[680px]:px-3.5 max-[680px]:py-2">
+          <td className="max-[680px]:hidden" />
+          <td colSpan={4} className="py-2 pr-5 max-[680px]:block max-[680px]:p-0">
             {loading ? (
               <span className="text-meta text-muted-foreground">读取交付物…</span>
             ) : files && files.length > 0 ? (
@@ -184,7 +189,7 @@ function ItemRow({
                       e.stopPropagation()
                       onOpenDeliverable?.({ subpath: f.subpath, name: f.name })
                     }}
-                    className="inline-flex max-w-[320px] items-center gap-1.5 text-left text-small text-secondary-foreground transition-colors hover:text-foreground"
+                    className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-left text-small text-secondary-foreground transition-colors hover:text-foreground sm:max-w-[320px]"
                     title={f.name}
                   >
                     <FileKindBadge name={f.name} />
@@ -252,7 +257,7 @@ export function ServiceItemStream({
   const allDelivered = items.length > 0 && items.every((i) => i.status === 'done')
   return (
     <div className="rounded-panel border border-border bg-card shadow-sm">
-      <div className="flex items-center gap-2.5 px-5 pt-3.5">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 px-5 pt-3.5 max-[680px]:px-3.5">
         <b className="text-body font-[680]">服务事项</b>
         <span className="rounded-full bg-secondary px-2 text-meta font-[600] leading-[18px] text-muted-foreground tabular-nums">
           {items.length}
@@ -311,28 +316,30 @@ export function ServiceItemStream({
           )}
         </EmptyBlock>
       ) : (
-        <table className="mt-1 w-full table-fixed border-collapse text-body">
-          <thead>
-            {/* 表头下线 `border-border` 比行间线 `border-border/60` 重一档：
-                参考 table.chron 的做法（表头 .16 黑、行间 .08 黑），层次靠线的两档，不靠底色 */}
-            <tr className="border-b border-border text-meta text-muted-foreground/70">
-              <th className="w-[116px] px-5 py-2 text-left font-[600] tracking-[0.03em]">日期</th>
-              <th className="w-[68px] py-2 text-left font-[600] tracking-[0.03em]">类型</th>
-              <th className="py-2 text-left font-[600] tracking-[0.03em]">事项</th>
-              <th className="py-2 text-left font-[600] tracking-[0.03em]">交付物</th>
-              <th className="w-[84px] px-5 py-2 text-right font-[600] tracking-[0.03em]">状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((it, i) => (
-              <ItemRow key={`${it.date}-${i}`} it={it} loadFiles={loadFiles} onOpenDeliverable={onOpenDeliverable} />
-            ))}
-          </tbody>
-        </table>
+        <div className="mt-1 overflow-x-auto" tabIndex={0} role="region" aria-label="服务事项表">
+          <table className="w-full min-w-[540px] table-fixed border-collapse text-body max-[680px]:block max-[680px]:min-w-0">
+            <thead className="max-[680px]:hidden">
+              {/* 表头下线 `border-border` 比行间线 `border-border/60` 重一档：
+                  参考 table.chron 的做法（表头 .16 黑、行间 .08 黑），层次靠线的两档，不靠底色 */}
+              <tr className="border-b border-border text-meta text-muted-foreground/70">
+                <th className="w-[116px] px-5 py-2 text-left font-[600] tracking-[0.03em]">日期</th>
+                <th className="w-[68px] py-2 text-left font-[600] tracking-[0.03em]">类型</th>
+                <th className="py-2 text-left font-[600] tracking-[0.03em]">事项</th>
+                <th className="py-2 text-left font-[600] tracking-[0.03em]">交付物</th>
+                <th className="w-[84px] px-5 py-2 text-right font-[600] tracking-[0.03em]">状态</th>
+              </tr>
+            </thead>
+            <tbody className="max-[680px]:block">
+              {items.map((it, i) => (
+                <ItemRow key={`${it.date}-${i}`} it={it} loadFiles={loadFiles} onOpenDeliverable={onOpenDeliverable} />
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {note && (
-        <div className="border-t border-border-light px-5 py-2.5 text-meta text-muted-foreground">
+        <div className="border-t border-border-light px-5 py-2.5 text-meta text-muted-foreground max-[680px]:px-3.5">
           <FileText className="mr-1 inline size-3 align-[-2px]" />
           {note}
         </div>

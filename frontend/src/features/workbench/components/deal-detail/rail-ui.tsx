@@ -10,9 +10,9 @@ import type { ReactNode } from 'react'
 /** 统计格：灰标签 + 粗体金额；未收不可知（风险代理）时降为一字占位 */
 export function StatCell({ label, value, muted = false }: { label: string; value: string; muted?: boolean }) {
   return (
-    <div className="flex flex-col items-center gap-px py-[7px]">
-      <span className="text-micro text-muted-foreground/80">{label}</span>
-      <b className={'text-body font-[680] tabular-nums ' + (muted ? 'text-muted-foreground/50' : 'text-secondary-foreground')}>
+    <div className="flex min-w-0 flex-col items-center gap-px px-1 py-[7px]">
+      <span className="text-micro whitespace-nowrap text-muted-foreground/80">{label}</span>
+      <b className={'max-w-full truncate text-body font-[680] tabular-nums ' + (muted ? 'text-muted-foreground/50' : 'text-secondary-foreground')}>
         {value}
       </b>
     </div>

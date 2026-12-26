@@ -96,3 +96,36 @@ class TestZxfwDigitsGate:
         service = _patch_gate(monkeypatch, plugins=True)
         _run(court_sms_api.submit_sms(None, CourtSMSSubmitIn(content=_ZXFW_SMS)))  # type: ignore[call-arg]
         assert service.calls == [{"content": _ZXFW_SMS, "received_at": None, "process_options": None}]
+
+    def test_device_forwarder_via_jwt_passes_provenance_and_skips_digits_gate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """原生 Android 经 JWT 通道上报：透传 sender/device/source_channel，且缺后四位不阻断入库。"""
+        service = _patch_gate(monkeypatch, plugins=False)
+        out = _run(
+            court_sms_api.submit_sms(
+                None,
+                CourtSMSSubmitIn(
+                    content=_ZXFW_SMS,
+                    sender="12368",
+                    device="Redmi-Note-13-Pro+",
+                    source_channel="device_forwarder",
+                ),
+            )  # type: ignore[call-arg]
+        )
+        assert out.success is True
+        assert service.calls == [
+            {
+                "content": _ZXFW_SMS,
+                "received_at": None,
+                "process_options": None,
+                "source_channel": "device_forwarder",
+                "sender": "12368",
+                "device_mark": "Redmi-Note-13-Pro+",
+            }
+        ]
+
+    def test_rejects_unsupported_source_channel(self) -> None:
+        """只允许 court_sms / device_forwarder，防止伪造 inbox 等内部通道。"""
+        with pytest.raises(ValueError, match="不支持的来源通道"):
+            CourtSMSSubmitIn(content=_ZXFW_SMS, source_channel="inbox")

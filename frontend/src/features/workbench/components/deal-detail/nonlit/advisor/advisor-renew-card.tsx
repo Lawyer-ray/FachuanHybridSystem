@@ -69,7 +69,10 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
           格与格之间只留一条竖线，不再每格套一个近白的小盒子。 */}
       <div className="mt-2.5 grid grid-cols-3 divide-x divide-border max-[900px]:grid-cols-1 max-[900px]:divide-x-0 max-[900px]:divide-y">
         {suggestion.signals.map((sig) => (
-          <div key={sig.key} className="min-w-0 px-3 py-0.5 first:pl-0 last:pr-0">
+          <div
+            key={sig.key}
+            className="min-w-0 px-3 py-0.5 first:pl-0 last:pr-0 max-[900px]:px-0 max-[900px]:py-2 max-[900px]:first:pt-0 max-[900px]:last:pb-0"
+          >
             <div className="flex items-baseline gap-2">
               <span className="text-micro text-muted-foreground">{sig.label}</span>
               <span
@@ -97,7 +100,7 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
           一屏里最抢眼的一块却说着一件"还没有发生"的建议。字号也顺带提上来——
           11.5px 比下面服务事项表的 13px 还小，最该被读的一句反而最小。 */}
       <div className={cn('mt-3 border-l-2 pl-2.5', tone.bar)}>
-        <div className="flex items-baseline gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <span className={cn('text-small font-[650] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
           {suggestion.suggestedFee != null ? (
             <span className="ml-auto flex-none text-meta tabular-nums text-secondary-foreground">

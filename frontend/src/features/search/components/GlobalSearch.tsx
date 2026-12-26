@@ -211,7 +211,7 @@ export function GlobalSearch({
         )}
 
         {/* 结果 */}
-        <div className="max-h-[52vh] overflow-y-auto px-2 py-2">
+        <div className="max-h-[calc(var(--app-vh)*52)] overflow-y-auto px-2 py-2">
           {!searching && <EmptyBlock className={HINT_CLS}>输入关键词开始搜索</EmptyBlock>}
           {searching && flat.length === 0 && !isFetching && (
             <EmptyBlock className={HINT_CLS}>没有匹配「{trimmed}」的结果</EmptyBlock>

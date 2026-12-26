@@ -111,8 +111,8 @@ export function PartyPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-start gap-2">
-        <div ref={wrapRef} className="relative min-w-0 flex-1">
+      <div className="flex items-start gap-2 max-[420px]:flex-wrap">
+        <div ref={wrapRef} className="relative min-w-0 flex-1 max-[420px]:basis-full">
           {/* combobox 的 ARIA 与渲染条件同源：expanded 既是 aria-expanded 也是弹层条件 */}
           <input
             role="combobox"
@@ -255,7 +255,7 @@ export function PartyPicker({
         <Button
           type="button"
           variant="outline"
-          className="h-9 flex-none gap-1 px-3 text-small"
+          className="h-9 flex-none gap-1 px-3 text-small max-[420px]:w-full"
           disabled={disabled}
           onClick={() => setManual({ name: keyword.trim() })}
         >

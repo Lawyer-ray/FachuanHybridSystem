@@ -3,7 +3,6 @@ package top.xlaw.fachuan.ui.theme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -40,16 +39,6 @@ object FachuanIcons {
             lineTo(20f, 12f)
             moveTo(4f, 17.5f)
             lineTo(15f, 17.5f)
-        }
-    }
-
-    val ArrowBack: ImageVector by lazy {
-        strokeIcon("ArrowBack", strokeWidth = 2f) {
-            moveTo(19f, 12f)
-            lineTo(5f, 12f)
-            moveTo(11.5f, 5.5f)
-            lineTo(5f, 12f)
-            lineTo(11.5f, 18.5f)
         }
     }
 
@@ -306,7 +295,7 @@ fun FachuanBrandMark(size: Dp = 56.dp, modifier: Modifier = Modifier) {
  */
 @Composable
 fun FachuanBrandMedallion(size: Dp = 64.dp, modifier: Modifier = Modifier) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = LocalFachuanIsDark.current
     val semantic = LocalFachuanColors.current
     val fillBrush = Brush.radialGradient(
         colors = if (isDark) {

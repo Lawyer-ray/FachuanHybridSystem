@@ -187,7 +187,7 @@ export function NonLitDetailPage() {
     // 占位高度与真容器同源：真内容里文档栏用的是 DealDocLayout.tsx:132 的
     // `h-[calc(100vh-100px)] min-h-[520px]`，这里取同一句的「一屏减页头」当最小
     // 高度，数据到手换页时纵向不跳（不新造高度魔法数）。
-    return <LoadingBlock text="正在加载项目…" className="min-h-[calc(100vh-100px)]" />
+    return <LoadingBlock text="正在加载项目…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
   }
   if (d.error || !deal) {
     return <DetailError error={d.error ?? '项目不存在'} onRetry={() => d.refetch()} />

@@ -1,5 +1,8 @@
 package top.xlaw.fachuan.ui.auth
 
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -32,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,16 +45,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
+import org.koin.compose.koinInject
+import top.xlaw.fachuan.data.AppConfig
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import top.xlaw.fachuan.ui.web.AccessVerificationActivity
 
 /**
  * 登录 / 注册页（对齐 macOS `LoginView` 视觉语言 + 原生 Material 3 规范）：
@@ -60,11 +72,44 @@ import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 @Composable
 fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
     val viewModel: LoginViewModel = koinViewModel()
+    val config: AppConfig = koinInject()
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
+    val storeState by store.state.collectAsState()
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val semantic = LocalFachuanColors.current
     var passwordVisible by remember { mutableStateOf(false) }
+    var autoLaunchedVerification by remember { mutableStateOf(false) }
+
+    val accessVerificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            store.onAccessVerified()
+            viewModel.clearError()
+            scope.launch {
+                if (store.restoreSession()) {
+                    onLoggedIn()
+                } else if (viewModel.canSubmit()) {
+                    if (viewModel.submit(store)) onLoggedIn()
+                } else {
+                    viewModel.showNotice("Cloudflare 访问验证已完成，请登录")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(storeState.needsAccessVerification) {
+        if (storeState.needsAccessVerification && !autoLaunchedVerification &&
+            config.webOrigin.startsWith("https://")
+        ) {
+            autoLaunchedVerification = true
+            accessVerificationLauncher.launch(AccessVerificationActivity.createIntent(context, config.webOrigin))
+        } else if (!storeState.needsAccessVerification) {
+            autoLaunchedVerification = false
+        }
+    }
 
     val fieldShape = RoundedCornerShape(12.dp)
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -120,7 +165,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                     ) {
                         OutlinedTextField(
                             state = viewModel.username,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_USERNAME),
                             label = { Text("账号") },
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = fieldShape,
@@ -133,7 +178,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
 
                         OutlinedSecureTextField(
                             state = viewModel.password,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_PASSWORD),
                             label = { Text("密码") },
                             shape = fieldShape,
                             colors = fieldColors,
@@ -199,7 +244,7 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
 
                         uiState.error?.let { message ->
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag(UiTestTags.AUTH_ERROR),
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.errorContainer,
                             ) {
@@ -212,10 +257,25 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                             }
                         }
 
+                        if (storeState.needsAccessVerification && config.webOrigin.startsWith("https://")) {
+                            OutlinedButton(
+                                modifier = Modifier.fillMaxWidth().height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, semantic.border),
+                                onClick = {
+                                    accessVerificationLauncher.launch(
+                                        AccessVerificationActivity.createIntent(context, config.webOrigin),
+                                    )
+                                },
+                            ) {
+                                Text("完成 Cloudflare 访问验证")
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(2.dp))
 
                         Button(
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag(UiTestTags.AUTH_SUBMIT),
                             enabled = !uiState.loading,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -244,13 +304,18 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                     }
                 }
 
-                TextButton(onClick = { viewModel.toggleMode() }) {
+                TextButton(
+                    onClick = { viewModel.toggleMode() },
+                    modifier = Modifier.testTag(UiTestTags.AUTH_TOGGLE_MODE),
+                ) {
                     Text(
                         text = if (uiState.registerMode) "已有账号？返回登录" else "还没有账号？申请注册",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                appDebugBridge.LoginDebugEntry(modifier = Modifier.padding(top = 4.dp))
             }
         }
     }

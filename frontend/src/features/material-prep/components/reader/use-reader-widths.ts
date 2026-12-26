@@ -44,8 +44,14 @@ export function useReaderWidths(params: {
     : 'h-full flex-none'
   // 窄屏浮层宽度：与宽屏默认宽同一个常量（见文件头）。宽屏不设宽度——
   // 那里宽度由 Rail/MetaPanel 的拖拽手柄控制
-  const railWrapStyle: React.CSSProperties | undefined = narrow ? { width: RAIL_WIDE_DEFAULT } : undefined
-  const metaWrapStyle: React.CSSProperties | undefined = narrow ? { width: META_WIDE_DEFAULT } : undefined
+  // 窄屏抽屉宽度夹到视口内：320px 手机上 268/296 的固定宽会把中栏完全盖住，
+  // 连点遮罩关闭的落点都不剩；留出 48px 让用户仍能看到并点到背后的画布。
+  const railWrapStyle: React.CSSProperties | undefined = narrow
+    ? { width: RAIL_WIDE_DEFAULT, maxWidth: 'calc(100vw - 48px)' }
+    : undefined
+  const metaWrapStyle: React.CSSProperties | undefined = narrow
+    ? { width: META_WIDE_DEFAULT, maxWidth: 'calc(100vw - 48px)' }
+    : undefined
 
   return { maxCols, effCols, railWrapCls, metaWrapCls, railWrapStyle, metaWrapStyle }
 }

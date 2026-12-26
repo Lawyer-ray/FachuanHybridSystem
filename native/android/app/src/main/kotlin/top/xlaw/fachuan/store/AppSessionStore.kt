@@ -40,7 +40,9 @@ import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.net.ErrorCopy
 import top.xlaw.fachuan.core.security.AccountNamespace
+import top.xlaw.fachuan.core.state.BootstrapSelection
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
 import top.xlaw.fachuan.core.state.PendingIndex
@@ -50,7 +52,9 @@ import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
+import top.xlaw.fachuan.core.stream.TranscriptReconciler
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.UUID
 
@@ -62,6 +66,9 @@ data class BotUiState(
     val sessionsLoaded: Boolean = false,
     val currentSessionId: String? = null,
     val messages: List<CopilotMessage> = emptyList(),
+
+    /** 正在切换会话并拉历史（对齐 Apple `isLoadingHistory`）：期间不渲染空态，避免闪一下「新对话」松鼠页。 */
+    val loadingHistory: Boolean = false,
     val hasMoreHistory: Boolean = false,
     val loadingMoreHistory: Boolean = false,
     val approvals: List<PendingApproval> = emptyList(),
@@ -83,8 +90,11 @@ data class BotUiState(
     val tokenVersion: Long = 0,
     val pendingDownload: DownloadEnvelope? = null,
     val pendingWebPath: String? = null,
+    val pendingTab: String? = null,
+    val isCompacting: Boolean = false,
     val pendingExternalUrl: String? = null,
     val loggedOutByAuth: Boolean = false,
+    val needsAccessVerification: Boolean = false,
 )
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
@@ -127,20 +137,26 @@ class AppSessionStore(
 
     // ── 登录 / 注册 / 会话恢复 ───────────────────────────────────────────
 
-    suspend fun restoreSession(): Boolean {
+    suspend fun restoreSession(): Boolean = try {
         val user = auth.restoreSession() ?: return false
         bindAccount(user)
-        return true
+        true
+    } catch (_: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        false
     }
 
     suspend fun login(username: String, password: String): String? = try {
         val user = auth.login(username, password)
         bindAccount(user)
         null
+    } catch (e: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        ErrorCopy.forLogin(e)
     } catch (e: ApiError) {
-        friendlyError(e)
+        ErrorCopy.forLogin(e)
     } catch (e: Exception) {
-        friendlyError(e)
+        ErrorCopy.forLogin(e)
     }
 
     suspend fun register(
@@ -150,10 +166,31 @@ class AppSessionStore(
         phone: String? = null,
     ): Result<RegisterResponse> = try {
         Result.success(auth.register(username, password, realName, phone))
+    } catch (e: ApiError.AccessVerificationRequired) {
+        _state.update { it.copy(needsAccessVerification = true) }
+        Result.failure(IllegalStateException(ErrorCopy.forSession(e), e))
     } catch (e: ApiError) {
-        Result.failure(IllegalStateException(friendlyError(e), e))
+        Result.failure(IllegalStateException(ErrorCopy.forSession(e), e))
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    fun requestAccessVerification() {
+        _state.update { it.copy(needsAccessVerification = true) }
+    }
+
+    fun onAccessVerified() {
+        _state.update {
+            it.copy(
+                needsAccessVerification = false,
+                offline = false,
+                errorMessage = if (it.errorMessage == ErrorCopy.ACCESS_VERIFICATION_REQUIRED) null else it.errorMessage,
+            )
+        }
+    }
+
+    fun dismissAccessVerificationPrompt() {
+        _state.update { it.copy(needsAccessVerification = false) }
     }
 
     private fun bindAccount(user: LawyerUser) {
@@ -168,6 +205,7 @@ class AppSessionStore(
                 draft = draftBook?.current,
                 scope = SessionScope.chat,
                 loggedOutByAuth = false,
+                needsAccessVerification = false,
                 tokenVersion = it.tokenVersion + 1,
             )
         }
@@ -222,11 +260,66 @@ class AppSessionStore(
                 _state.update {
                     it.copy(sessions = sessions, sessionsLoaded = true, loading = false, offline = false)
                 }
+                restoreBootstrapSelection(sessions)
             } catch (_: ApiError.Unauthorized) {
                 _state.update { it.copy(loading = false, errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
+            } catch (_: ApiError.AccessVerificationRequired) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        sessionsLoaded = true,
+                        needsAccessVerification = true,
+                        errorMessage = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                    )
+                }
             } catch (_: Exception) {
                 _state.update { it.copy(loading = false, sessionsLoaded = true, offline = true) }
             }
+        }
+    }
+
+    /**
+     * 冷启动恢复上次草稿/会话（对齐 Apple `AppModel.bootstrap`）：
+     * 仅在用户还没动过编辑区（仍为空、无 currentSessionId、无消息）时做一次；
+     * 决策纯函数在 [BootstrapSelection]（:core 单测覆盖）。
+     */
+    private fun restoreBootstrapSelection(sessions: List<AgentSession>) {
+        val book = draftBook ?: return
+        val state = _state.value
+        if (state.currentSessionId != null || state.messages.isNotEmpty()) return
+        val current = state.draft ?: return
+        if (!current.isEmpty || current.revision != 0L) return
+        val choice = BootstrapSelection.choose(
+            lastKey = book.lastKey,
+            localDraftKeys = book.localDrafts.map { it.key }.toSet(),
+            sessionIds = sessions.map { it.sessionId },
+        )
+        when (choice) {
+            is BootstrapSelection.Choice.Session -> selectSession(choice.sessionId)
+
+            is BootstrapSelection.Choice.LocalDraft -> {
+                if (choice.key == book.currentKey) return
+                val kind = choice.key.kind ?: SessionScope.Kind.Chat
+                val scope = when (kind) {
+                    SessionScope.Kind.Chat -> SessionScope.chat
+
+                    SessionScope.Kind.Case, SessionScope.Kind.Contract -> {
+                        val prefix = if (kind == SessionScope.Kind.Case) "case:" else "contract:"
+                        val option = _state.value.scopeOptions.firstOrNull { it.id == "$prefix${choice.key.refId}" }
+                        SessionScope(kind, choice.key.refId, option?.name.orEmpty())
+                    }
+                }
+                book.select(choice.key, scope)
+                _state.update {
+                    it.copy(
+                        currentSessionId = null,
+                        scope = scope,
+                        draft = book.current,
+                    )
+                }
+            }
+
+            BootstrapSelection.Choice.None -> Unit
         }
     }
 
@@ -248,16 +341,19 @@ class AppSessionStore(
                     ?: SessionScope.chat
             draftBook?.select(DraftKey.session(bookAccount(), sessionId, scope), scope)
             _state.update {
-                it.copy(
+                val next = it.copy(
                     currentSessionId = sessionId,
                     scope = scope,
                     messages = emptyList(),
+                    loadingHistory = true,
                     hasMoreHistory = false,
                     approvals = emptyList(),
                     questions = emptyList(),
                     errorMessage = null,
                     draft = draftBook?.current,
+                    pendingTab = "bot",
                 )
+                appDebugBridge.preserveDebugMocks(it, next)
             }
             loadHistory(sessionId)
         }
@@ -270,7 +366,17 @@ class AppSessionStore(
                     runCatching { sessionCache.loadHistory(sessionId) }.getOrNull()
                 }
                 if (!cachedRows.isNullOrEmpty() && _state.value.currentSessionId == sessionId) {
-                    _state.update { it.copy(messages = Transcript.historyToMessages(cachedRows)) }
+                    // 有缓存先秒开（仍保持 loadingHistory，避免空态闪现），同时后台拉权威页。
+                    _state.update {
+                        if (it.currentSessionId == sessionId) {
+                            appDebugBridge.preserveDebugMocks(
+                                it,
+                                it.copy(messages = Transcript.historyToMessages(cachedRows)),
+                            )
+                        } else {
+                            it
+                        }
+                    }
                 }
             }
             try {
@@ -279,19 +385,47 @@ class AppSessionStore(
                 if (_state.value.currentSessionId == sessionId) {
                     val messages = Transcript.historyToMessages(rows)
                     _state.update {
-                        it.copy(
-                            messages = messages,
-                            hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
-                            offline = false,
-                        )
+                        if (it.currentSessionId != sessionId) {
+                            it
+                        } else {
+                            appDebugBridge.preserveDebugMocks(
+                                it,
+                                it.copy(
+                                    messages = messages,
+                                    loadingHistory = false,
+                                    hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
+                                    offline = false,
+                                ),
+                            )
+                        }
                     }
                     refreshPending()
                     refreshStats()
                 }
             } catch (_: ApiError.Unauthorized) {
-                _state.update { it.copy(errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
+                _state.update {
+                    it.copy(
+                        loadingHistory = false,
+                        errorMessage = "登录已失效，请重新登录",
+                        loggedOutByAuth = true,
+                    )
+                }
+            } catch (_: ApiError.AccessVerificationRequired) {
+                _state.update {
+                    it.copy(
+                        loadingHistory = false,
+                        needsAccessVerification = true,
+                        errorMessage = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                    )
+                }
             } catch (_: Exception) {
-                _state.update { it.copy(offline = true) }
+                _state.update {
+                    if (it.currentSessionId != sessionId) {
+                        it
+                    } else {
+                        it.copy(loadingHistory = false, offline = true)
+                    }
+                }
             }
         }
     }
@@ -334,12 +468,14 @@ class AppSessionStore(
                 currentSessionId = null,
                 scope = scope,
                 messages = emptyList(),
+                loadingHistory = false,
                 hasMoreHistory = false,
                 approvals = emptyList(),
                 questions = emptyList(),
                 contextUsage = null,
                 errorMessage = null,
                 draft = book.current,
+                pendingTab = "bot",
             )
         }
     }
@@ -494,15 +630,37 @@ class AppSessionStore(
             val agents = activeSnapshot.agents
             val idempotencyKey = activeSnapshot.idempotencyKey
 
-            withContext(Dispatchers.IO) {
-                api.sendMessage(
-                    sessionId = sessionId,
-                    message = body,
-                    agents = agents,
-                    idempotencyKey = idempotencyKey,
-                    onFrame = { frame -> onSseFrame(sessionId, run, bubbleId, frame) },
-                    onCall = { call -> activeSseCall = call },
-                )
+            appDebugBridge.onSseStart(runId = bubbleId, sessionId = sessionId)
+            var sseStatus = "eof"
+            try {
+                withContext(Dispatchers.IO) {
+                    api.sendMessage(
+                        sessionId = sessionId,
+                        message = body,
+                        agents = agents,
+                        idempotencyKey = idempotencyKey,
+                        onFrame = { frame ->
+                            appDebugBridge.onSseEvent(runId = bubbleId, eventType = frame.event.type)
+                            onSseFrame(sessionId, run, bubbleId, frame)
+                        },
+                        onCall = { call -> activeSseCall = call },
+                    )
+                }
+                sseStatus = synchronized(runLock) { run.phase.name.lowercase() }
+            } catch (e: ApiError.Cancelled) {
+                sseStatus = "cancelled"
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                sseStatus = "unauthorized"
+                throw e
+            } catch (e: ApiError) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "api_error"
+                throw e
+            } catch (e: Exception) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "error"
+                throw e
+            } finally {
+                appDebugBridge.onSseEnd(runId = bubbleId, status = sseStatus)
             }
             // 流正常 EOF 不是证明：只有 accept 过的 done 才算确认
             finalizeRun(book, activeSnapshot, run, sessionId)
@@ -514,6 +672,10 @@ class AppSessionStore(
             book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, "登录已失效，请重新登录")
             _state.update { it.copy(loggedOutByAuth = true) }
+        } catch (_: ApiError.AccessVerificationRequired) {
+            book.hold(activeSnapshot.id)
+            markStreamingFailed(run, bubbleId, ErrorCopy.ACCESS_VERIFICATION_REQUIRED)
+            _state.update { it.copy(needsAccessVerification = true) }
         } catch (e: ApiError) {
             book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, friendlyError(e))
@@ -650,7 +812,9 @@ class AppSessionStore(
         val needsSync: Boolean
         synchronized(runLock) {
             confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
-            needsSync = !confirmed && (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
+            needsSync = !confirmed && run.failed.isEmpty() &&
+                (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
+            if (run.failed.isNotEmpty()) run.phase = RunPhase.Failed
             if (needsSync) run.phase = RunPhase.NeedsSync
         }
         if (confirmed) {
@@ -682,9 +846,7 @@ class AppSessionStore(
                     },
                 )
             }
-            if (needsSync) {
-                reconcile(sessionId, run.lastEventId)
-            }
+            reconcile(sessionId, run.lastEventId)
         }
         refreshSessions()
     }
@@ -749,7 +911,7 @@ class AppSessionStore(
                 if (_state.value.currentSessionId == sessionId) {
                     _state.update {
                         it.copy(
-                            messages = Transcript.historyToMessages(rows),
+                            messages = TranscriptReconciler.merge(it.messages, rows),
                             hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
                         )
                     }
@@ -924,8 +1086,18 @@ class AppSessionStore(
         return current
     }
 
+    fun requestBotTab() {
+        _state.update { it.copy(pendingTab = "bot") }
+    }
+
+    fun consumePendingTab(): String? {
+        val tab = _state.value.pendingTab
+        if (tab != null) _state.update { it.copy(pendingTab = null) }
+        return tab
+    }
+
     fun openWebPath(path: String) {
-        _state.update { it.copy(pendingWebPath = path) }
+        _state.update { it.copy(pendingWebPath = path, pendingTab = "web") }
     }
 
     fun consumePendingWebPath(): String? {
@@ -958,6 +1130,34 @@ class AppSessionStore(
         _state.update { it.copy(errorMessage = null) }
     }
 
+    fun compactContext() {
+        val current = _state.value
+        val sessionId = current.currentSessionId ?: return
+        if (current.isCompacting || current.streaming) return
+        _state.update { it.copy(isCompacting = true) }
+        storeScope.launch {
+            try {
+                val receipt = withContext(Dispatchers.IO) { api.compact(sessionId) }
+                if (receipt.compacted) {
+                    _state.update {
+                        it.copy(
+                            contextUsage = ContextUsage(
+                                used = receipt.contextUsedTokens ?: it.contextUsage?.used,
+                                total = receipt.contextTotalTokens ?: it.contextUsage?.total,
+                            ),
+                        )
+                    }
+                } else {
+                    showNotice("会话还没有对话历史，无需压缩")
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(errorMessage = ErrorCopy.compactError(e)) }
+            } finally {
+                _state.update { it.copy(isCompacting = false) }
+            }
+        }
+    }
+
     fun refreshStats() {
         val sessionId = _state.value.currentSessionId ?: return
         storeScope.launch {
@@ -976,6 +1176,33 @@ class AppSessionStore(
         }
     }
 
+    /** 仅限同模块 `src/debug/` 调试工具与单测使用：注入/清理本地界面状态。 */
+    internal fun debugUpdateState(transform: (BotUiState) -> BotUiState) {
+        _state.update(transform)
+    }
+
+    /** 仅限同模块 `src/debug/` 调试工具使用：按需清理 Room 缓存与当前账号草稿。 */
+    internal suspend fun debugClearCaches(clearRoom: Boolean, clearDrafts: Boolean) {
+        if (clearRoom) {
+            runCatching { withContext(Dispatchers.IO) { sessionCache?.clearAll() } }
+        }
+        if (clearDrafts) {
+            val account = bookAccount()
+            runCatching { withContext(Dispatchers.IO) { draftStorage.wipe(account) } }
+        }
+    }
+
+    /**
+     * 仅限同模块 `src/debug/` 调试工具使用：把当前 access token 替换为已过期占位 JWT
+     * （保留真实 refresh token），使下一次 API / Web 刷新真实走通单飞刷新链路。
+     */
+    internal suspend fun debugExpireAccessToken(): Boolean {
+        val current = auth.currentTokens() ?: return false
+        auth.save(TokenPair(access = DEBUG_EXPIRED_JWT, refresh = current.refresh))
+        _state.update { it.copy(tokenVersion = it.tokenVersion + 1) }
+        return true
+    }
+
     private fun BotUiState.selectedAgents(): List<AgentSpec> {
         val kind = selectedBackend ?: return emptyList()
         return listOf(
@@ -989,33 +1216,15 @@ class AppSessionStore(
 
     private fun bookAccount(): String = _state.value.accountId ?: AccountNamespace.fromAccountId("anon").value
 
-    private fun errorText(event: AgentStreamEvent): String? = when (event.code) {
-        "duplicate_message" -> "该提问已提交，正在核对已有结果。"
-        "rate_limited" -> "当前使用人数较多，请稍后重试。"
-        else -> event.message ?: "请求失败"
-    }
+    private fun errorText(event: AgentStreamEvent): String? = ErrorCopy.streamErrorText(event)
 
-    private fun friendlyError(e: Throwable): String = when (e) {
-        is ApiError.Http -> when {
-            e.status == 401 -> "登录已失效，请重新登录"
-            e.status == 429 && e.retryAfterSeconds != null -> "请求过于频繁，请 ${e.retryAfterSeconds} 秒后重试"
-            e.status == 429 -> "请求过于频繁，请稍后重试"
-            else -> "请求失败（${e.status}）"
-        }
-
-        is ApiError.Unauthorized -> "登录已失效，请重新登录"
-
-        is ApiError.Transport -> "网络连接失败，请稍后重试"
-
-        is ApiError.Decode -> "服务端返回无法解析"
-
-        is ApiError.Cancelled -> "已取消"
-
-        else -> e.message ?: "操作失败"
-    }
+    private fun friendlyError(e: Throwable): String = ErrorCopy.forSession(e)
 
     companion object {
         private const val HISTORY_PAGE_SIZE = 200
         private const val MAX_TOKEN_LEN = 8192
+
+        // 仅用于 Debug 触发 JwtExpiry.isExpired()：header={"alg":"HS256"}, payload={"exp":1}；占位串非真实凭证
+        private const val DEBUG_EXPIRED_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9.debug" // pragma: allowlist secret
     }
 }

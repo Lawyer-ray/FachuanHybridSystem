@@ -8,6 +8,9 @@ sealed class ApiError(message: String) : Exception(message) {
     /** 401 且刷新后仍失败；应触发登录失效。 */
     data object Unauthorized : ApiError("unauthorized")
 
+    /** 被公网网关（Cloudflare Access）拦截，需先在独立无桥页面完成访问验证。 */
+    data object AccessVerificationRequired : ApiError("access verification required")
+
     /** 网络/传输失败（超时、断网、DNS 等）。 */
     class Transport(cause: Throwable) : ApiError(cause.message ?: "network error")
 

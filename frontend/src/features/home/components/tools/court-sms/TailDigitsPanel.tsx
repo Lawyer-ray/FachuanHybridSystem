@@ -37,7 +37,7 @@ export function TailDigitsPanel({
           aria-label="手机号后四位"
           aria-required={required}
           required={required}
-          className={cn(FIELD, 'pl-[28px] tracking-[0.35em]')}
+          className={cn(FIELD, 'pl-[28px] tracking-[0.35em] @max-[280px]:pl-6 @max-[280px]:py-1 @max-[280px]:tracking-[0.2em]')}
           inputMode="numeric"
           autoComplete="one-time-code"
           maxLength={4}
@@ -47,7 +47,7 @@ export function TailDigitsPanel({
           onChange={(e) => onDigitsChange(normalizeTailDigits(e.target.value))}
         />
       </div>
-      <p className="text-micro leading-[1.4] text-muted-foreground">
+      <p className="line-clamp-2 text-micro leading-[1.4] text-muted-foreground @max-[280px]:leading-[1.3]">
         {required && <span className="mr-1 text-destructive">必填</span>}
         {progressText || capabilityHint(capability)}
       </p>

@@ -91,7 +91,7 @@ function TrialResultView({ result }: { result: AgentSkillTrialResult }) {
   return (
     <div className="mt-2 rounded-card border border-border bg-card px-2.5 py-2">
       <TrialMeta result={result} />
-      <p className="mt-1 max-h-[34vh] overflow-y-auto whitespace-pre-wrap text-meta leading-relaxed text-foreground">
+      <p className="mt-1 max-h-[calc(var(--app-vh)*34)] overflow-y-auto whitespace-pre-wrap text-meta leading-relaxed text-foreground">
         {result.text || '（模型没有返回正文）'}
       </p>
       {result.tool_calls.length > 0 ? (

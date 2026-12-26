@@ -1,0 +1,22 @@
+# 02: Web 前台收到 fachuan://session/ 深链切回 Bot，fachuan://case/ 跳转 Web 详情
+appId: top.xlaw.fachuan.debug
+tags:
+  - deeplink
+  - smoke
+---
+- launchApp:
+    clearState: false
+- tapOn:
+    id: "shell.tab.web"
+- assertVisible:
+    id: "web.container"
+- openLink: "fachuan://new-chat"
+- assertVisible:
+    id: "bot.composer.input"
+- openLink: "fachuan://web/projects"
+- assertVisible:
+    id: "web.container"
+- tapOn:
+    id: "shell.tab.bot"
+- assertVisible:
+    id: "bot.composer.input"

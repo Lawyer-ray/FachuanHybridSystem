@@ -74,10 +74,12 @@ export function WorkbenchPage() {
   return (
     <>
       {/* 导航栏由 AppShell 常驻；入场过渡挂在 main 上，换页重挂才播一次 */}
-      <main className="app-page-enter mx-auto max-w-[1460px] px-7 pt-[30px] pb-[110px]">
-        {/* 页头单行：标题 + 摘要 + 搜索/筛选/chips */}
-        <div className="mb-3.5 flex flex-wrap items-center gap-4">
-          <h1 className="text-display font-[750] tracking-[-0.02em]">项目</h1>
+      <main className="app-page-enter mx-auto max-w-[1460px] px-7 pt-[30px] pb-[110px] max-[680px]:px-3 max-[680px]:pt-4 max-[680px]:pb-12">
+        {/* 页头单行：标题 + 摘要 + 搜索/筛选/chips。
+            窄屏（≤760px）分两行：首行「标题 + 摘要 + 右侧工具按钮」，次行 FilterBar 占满整行，
+            避免固定 300px 搜索框把页头挤成错位的三行或撑出横向溢出。 */}
+        <div className="mb-3.5 flex flex-wrap items-center gap-x-4 gap-y-2.5 max-[680px]:gap-x-2.5">
+          <h1 className="text-display font-[750] tracking-[-0.02em] max-[680px]:text-title">项目</h1>
           {!isLoading && !error && facets && (
             <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
               <b className="font-semibold text-secondary-foreground">{totalContracts}</b> 个项目 ·{' '}
@@ -85,18 +87,17 @@ export function WorkbenchPage() {
             </span>
           )}
           <FilterBar facets={facets} filter={filter} onChange={onFilterChange} />
-          {/* OA 案号回填机器人：一个页头入口按钮 + 弹窗，不占列表纵向空间（工具不该跟项目抢视线）。
-              它自己管自己的读取与错误态，不跟着列表接口的状态走。 */}
-          <OaBackfillBotPanel defaultOpen={searchParams.get('oaBot') === '1'} />
-          {/* 当事人库入口：与「OA 案号」同排、同一套 ghost 按钮度量，靠在它右侧——
-              两个都是「不属于项目列表本身、但要顺手能到」的工具入口。
-              不新起一行、不进导航栏（导航只放首页/预处理/项目三条主线）。 */}
-          <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
-            <Link to={clientList()}>
-              <Users aria-hidden />
-              <span className="hidden sm:inline">当事人库</span>
-            </Link>
-          </Button>
+          {/* OA 案号回填机器人 + 当事人库：页头工具入口组。
+              手机窄屏通过 ml-auto 贴到标题首行右侧，FilterBar 用 order-last 落到次行整宽。 */}
+          <div className="flex flex-none items-center gap-1 max-[760px]:ml-auto">
+            <OaBackfillBotPanel defaultOpen={searchParams.get('oaBot') === '1'} />
+            <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
+              <Link to={clientList()}>
+                <Users aria-hidden />
+                <span className="hidden sm:inline">当事人库</span>
+              </Link>
+            </Button>
+          </div>
         </div>
 
         {isLoading ? (
@@ -142,22 +143,22 @@ export function WorkbenchPage() {
           </section>
         )}
         {!isLoading && !error && total > 0 && totalPages > 1 && (
-          <div className="mt-7 flex items-center justify-center gap-5 text-small text-muted-foreground">
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-5 text-small text-muted-foreground max-[680px]:mt-5 max-[680px]:gap-2 max-[680px]:text-meta">
             <button
               type="button"
               disabled={page <= 1 || fetching}
-              className="rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+              className="whitespace-nowrap rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
               onClick={() => gotoPage(page - 1)}
             >
               ‹ 上一页
             </button>
-            <span className="tabular-nums">
+            <span className="whitespace-nowrap tabular-nums">
               第 {page} / {totalPages} 页 · 共 {total} 个
             </span>
             <button
               type="button"
               disabled={page >= totalPages || fetching}
-              className="rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+              className="whitespace-nowrap rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
               onClick={() => gotoPage(page + 1)}
             >
               下一页

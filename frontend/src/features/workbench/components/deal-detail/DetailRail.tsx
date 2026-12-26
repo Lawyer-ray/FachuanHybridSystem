@@ -135,7 +135,7 @@ export function DetailRail({
               <div className="mt-2 mb-[3px] text-meta font-[650] text-muted-foreground/80 first:mt-0">{g.group}</div>
               {g.rows.map((r, i) => (
                 <div key={r.name + i}>
-                  <div className="flex items-baseline gap-2 py-[3.5px] text-small">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-[3.5px] text-small">
                     <span className="font-semibold">{r.name}</span>
                     {r.role && <span className="text-meta text-muted-foreground">{r.role}</span>}
                     {r.phone && (
@@ -157,7 +157,7 @@ export function DetailRail({
         <RailSection title="律师">
           {team.map((t) => (
             <div key={t.name + '|' + t.license} className="py-1">
-              <div className="flex items-baseline gap-2 text-body">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-body">
                 <b className="font-[640]">{t.name}</b>
                 {t.primary && (
                   <span className="rounded-tag border border-border bg-secondary px-[5px] text-micro font-[620] text-secondary-foreground">
@@ -165,7 +165,7 @@ export function DetailRail({
                   </span>
                 )}
                 {(t.phone || (t.primary && deal.primaryPhone)) && (
-                  <span className="ml-auto flex items-baseline gap-1 text-meta text-muted-foreground tabular-nums">
+                  <span className="ml-auto flex items-baseline gap-1 whitespace-nowrap text-meta text-muted-foreground tabular-nums">
                     {t.phone || deal.primaryPhone}
                     <CopyText text={t.phone || deal.primaryPhone} onCopy={copy} />
                   </span>

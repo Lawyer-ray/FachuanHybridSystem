@@ -73,6 +73,7 @@ export function ToolShell({
   icon,
   title,
   headerExtra,
+  titleFullRow = false,
   dropAccept,
   onDropFiles,
   testId,
@@ -81,6 +82,8 @@ export function ToolShell({
   icon: ReactNode
   title: ReactNode
   headerExtra?: ReactNode
+  /** 卡片窄（四卡并排）时让标题整行下移：合并卡的标题是两段式切换器，一行放不下 */
+  titleFullRow?: boolean
   dropAccept?: string
   onDropFiles?: (files: File[]) => void
   testId?: string
@@ -88,11 +91,13 @@ export function ToolShell({
 }) {
   const { dragOver, cardDragProps } = useCardDrop(dropAccept, onDropFiles)
   return (
+    // 窄卡紧凑样式由外层 cell 的 `@container` 驱动（ToolDock 每格一个容器）：卡片自身
+    // 宽度 <280px 时 `@max-[280px]:` 收紧内边距 / 图标 / 副文案；`h-full` 保证并排时等高。
     <div
       {...cardDragProps}
       data-testid={testId}
       className={cn(
-        'relative flex flex-col rounded-panel border bg-secondary/30 p-[13px] transition-colors',
+        'relative flex h-full flex-col rounded-panel border bg-secondary/30 p-[13px] transition-colors @max-[280px]:p-2',
         dragOver ? 'border-status-blue bg-status-blue-bg' : 'border-border',
       )}
     >
@@ -103,14 +108,24 @@ export function ToolShell({
           </span>
         </div>
       )}
-      <div className="mb-[11px] flex items-center gap-2.5">
-        <div className="flex h-7 w-7 flex-none items-center justify-center rounded-card border border-border bg-card text-secondary-foreground">
+      <div
+        className={cn(
+          'mb-[11px] flex items-center gap-2.5 @max-[280px]:mb-1.5 @max-[280px]:gap-1.5',
+          titleFullRow && '@max-[280px]:flex-wrap @max-[280px]:gap-y-1',
+        )}
+      >
+        <div className="flex h-7 w-7 flex-none items-center justify-center rounded-card border border-border bg-card text-secondary-foreground @max-[280px]:h-5 @max-[280px]:w-5">
           {icon}
         </div>
-        <div className="min-w-0 flex-1">
+        <div
+          className={cn(
+            'min-w-0 flex-1',
+            titleFullRow && '@max-[280px]:order-last @max-[280px]:basis-full',
+          )}
+        >
           <div className="text-small leading-[1.2] font-semibold">{title}</div>
         </div>
-        {headerExtra}
+        {headerExtra ? <div className="flex-none @max-[280px]:ml-auto">{headerExtra}</div> : null}
       </div>
       {children}
     </div>
@@ -136,7 +151,7 @@ export function FilePicker({
   return (
     <label
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-card border border-dashed border-input bg-secondary/30 px-[9px] py-[6px] transition-colors hover:border-ring/40 hover:bg-card',
+        'flex cursor-pointer items-center gap-2 rounded-card border border-dashed border-input bg-secondary/30 px-[9px] py-[6px] transition-colors hover:border-ring/40 hover:bg-card @max-[280px]:flex-col @max-[280px]:items-start @max-[280px]:gap-0.5 @max-[280px]:px-1.5 @max-[280px]:py-1',
         disabled && 'pointer-events-none opacity-60',
       )}
     >
@@ -153,7 +168,7 @@ export function FilePicker({
         }}
       />
       <span className="text-meta font-medium whitespace-nowrap text-secondary-foreground">{label}</span>
-      <span className="truncate text-micro text-muted-foreground">{hint}</span>
+      <span className="min-w-0 max-w-full truncate text-micro text-muted-foreground @max-[280px]:line-clamp-2 @max-[280px]:whitespace-normal">{hint}</span>
     </label>
   )
 }

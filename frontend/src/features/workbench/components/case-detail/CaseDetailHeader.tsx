@@ -74,13 +74,14 @@ export function CaseDetailHeader({
           <span className="text-muted-foreground/60">无所属项目</span>
         )}
         <span className="text-border">/</span>
-        <span className="font-[550] text-foreground">{crumbName(rawName, 18)}</span>
+        <span className="min-w-0 break-words font-[550] text-foreground">{crumbName(rawName, 18)}</span>
       </div>
 
+      {/* 窄屏：标题区与操作按钮各占一整行（basis-full），避免操作栏把标题挤成窄柱折成多行 */}
       <div className="mt-1.5 flex flex-wrap items-start gap-x-5 gap-y-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5 max-[680px]:basis-full">
           <h1
-            className="font-serif text-hero leading-[1.3] font-[700] tracking-[0.005em] break-all max-[680px]:text-display"
+            className="font-serif text-hero leading-[1.3] font-[700] tracking-[0.005em] break-all max-[680px]:text-title"
             title={rawName}
           >
             {rawName}
@@ -98,7 +99,7 @@ export function CaseDetailHeader({
           ))}
         </div>
 
-        <div className="ml-auto flex flex-none flex-wrap items-center gap-2 max-[680px]:ml-0 max-[680px]:w-full">
+        <div className="ml-auto flex flex-none flex-wrap items-center gap-2 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full">
           {onOpenActions && (
             <button
               type="button"

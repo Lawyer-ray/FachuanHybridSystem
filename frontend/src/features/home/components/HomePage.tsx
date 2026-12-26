@@ -194,7 +194,7 @@ export function HomePage() {
       {/* 导航栏由 AppShell 常驻；入场过渡挂在 main 上，换页重挂才播一次。
           @container：布局断点改量 main 的净宽——Bot 并排让位（padding-right）
           后视口断点量不到被吃掉的宽度，会把日历挤成窄条（详见 AppShell 并排注释） */}
-      <main className="app-page-enter @container mx-auto max-w-[1920px] px-[32px] pt-[26px] pb-20 max-[760px]:px-[14px] max-[760px]:pt-[18px]">
+      <main className="app-page-enter @container mx-auto max-w-[1920px] px-6 pt-[26px] pb-20 min-[1280px]:px-8 max-[760px]:px-[14px] max-[760px]:pt-[18px]">
         {/* 问候 + 快速记一笔 */}
         <div className="mb-5 flex flex-wrap items-end gap-[18px]">
           <div className="min-w-0">
@@ -229,9 +229,14 @@ export function HomePage() {
           <QuickAdd onAdded={invalidateCalendar} />
         </div>
 
-        {/* 双栏阈值按容器净宽（1200 ≈ 旧视口 xl 1280 扣页边距）：助手让位后
-            净宽不足即回落单栏，日历占满、右栏下移，不再被挤成窄条 */}
-        <div className="grid grid-cols-1 items-start gap-6 @min-[1200px]:grid-cols-[minmax(0,1fr)_340px]">
+        {/* 双栏阈值按容器净宽（960：平板横屏 1138×615 实测净宽 1074，原 1200 断点下
+            整页 2229px、要滑三屏半）。右栏宽度分两档（2026-12-26 平板实测：340px 时
+            左栏只剩 710、四列工具卡每张仅 160px 太窄）：
+            · 960–1200（平板）→ 280px：左栏 770、四张卡各 ~175px
+            · ≥1200（桌面）→ 340px：保持原样
+            右栏（今日/机器人/待认领/收件箱）在 280 下标题行不折行、条目正常省略。
+            助手并排让位后净宽不足 960 才回落单栏。 */}
+        <div className="grid grid-cols-1 items-start gap-6 @min-[960px]:grid-cols-[minmax(0,1fr)_280px] @min-[1200px]:grid-cols-[minmax(0,1fr)_340px]">
           {/* 左：日历 + 工具。@container 让 ToolDock / 日历密度按本栏宽度自适应 */}
           <div className="@container min-w-0">
             {viewQuery.isError ? (

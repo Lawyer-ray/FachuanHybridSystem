@@ -25,7 +25,7 @@
 
 .fc-auth {
   color-scheme: light;
-  min-height: 100dvh;
+  min-height: calc(var(--app-vh)*100);
   display: flex;
   justify-content: center;
   background: var(--paper);

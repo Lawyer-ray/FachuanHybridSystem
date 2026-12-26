@@ -18,7 +18,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,30 +64,32 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.BuildConfig
+import top.xlaw.fachuan.core.net.CloudflareAccessPolicy
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.WebRefreshResult
+import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
-/** WebView 轻控制句柄（供顶部共享栏驱动后退与刷新，不把 WebView 实例暴露给 ViewModel）。 */
+/** WebView 轻控制句柄（供顶部共享栏驱动刷新，不把 WebView 实例暴露给 ViewModel）。 */
 class WebTabController {
-    var canGoBack by mutableStateOf(false)
-        internal set
-
     internal var webView: WebView? = null
-
-    fun goBack() {
-        val view = webView ?: return
-        if (view.canGoBack()) {
-            view.goBack()
-            canGoBack = view.canGoBack()
-        }
-    }
 
     fun reload() {
         webView?.reload()
+    }
+
+    /** 仅限同模块调试探针在主线程执行只读视口/样式检查；WebView 未挂载时回调 null。 */
+    internal fun evaluateDebugScript(script: String, onResult: (String?) -> Unit) {
+        val view = webView
+        if (view == null) {
+            onResult(null)
+            return
+        }
+        view.evaluateJavascript(script) { raw -> onResult(raw) }
     }
 }
 
@@ -123,12 +127,16 @@ fun FachuanWebTab(
     onRefreshRequest: (String) -> Unit,
     onDownloadReady: (DownloadEnvelope) -> Unit,
     onOpenExternal: (String) -> Unit,
+    onAccessVerificationRequired: () -> Unit = {},
     modifier: Modifier = Modifier,
     refreshResults: Flow<WebRefreshResult> = emptyFlow(),
     visible: Boolean = true,
     webController: WebTabController? = null,
 ) {
     val context = LocalContext.current
+    // 与原生壳同源：已计入设置里的外观覆盖（跟随系统/浅色/深色），不再直接读系统深色。
+    val darkTheme = LocalFachuanIsDark.current
+    val currentDarkTheme by rememberUpdatedState(darkTheme)
     val bridgeSupported = remember {
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     }
@@ -147,16 +155,29 @@ fun FachuanWebTab(
     val currentOnRefreshRequest by rememberUpdatedState(onRefreshRequest)
     val currentOnDownloadReady by rememberUpdatedState(onDownloadReady)
     val currentOnOpenExternal by rememberUpdatedState(onOpenExternal)
+    val currentOnAccessVerificationRequired by rememberUpdatedState(onAccessVerificationRequired)
     val currentAccessToken by rememberUpdatedState(accessToken)
     val currentRefreshToken by rememberUpdatedState(refreshToken)
 
     val controller = remember(allowedOrigins) {
         WebBridgeController(
             allowedOrigins = allowedOrigins,
-            onTokenUpdate = { access, refresh -> currentOnTokenUpdate(access, refresh) },
-            onLogout = { currentOnLogout() },
-            onRefreshRequest = { id -> currentOnRefreshRequest(id) },
-            onDownload = { envelope -> currentOnDownloadReady(envelope) },
+            onTokenUpdate = { access, refresh ->
+                appDebugBridge.recordWebEvent("auth", "token_update")
+                currentOnTokenUpdate(access, refresh)
+            },
+            onLogout = {
+                appDebugBridge.recordWebEvent("auth", "logout")
+                currentOnLogout()
+            },
+            onRefreshRequest = { id ->
+                appDebugBridge.recordWebEvent("auth", "refresh_req#$id")
+                currentOnRefreshRequest(id)
+            },
+            onDownload = { envelope ->
+                appDebugBridge.recordWebEvent("download", "${envelope.mime} (${envelope.bytes.size}B)")
+                currentOnDownloadReady(envelope)
+            },
         )
     }
     val currentController by rememberUpdatedState(controller)
@@ -195,7 +216,6 @@ fun FachuanWebTab(
                 webViewState.value = null
                 if (webController?.webView === view) {
                     webController?.webView = null
-                    webController?.canGoBack = false
                 }
                 if (view != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                     WebViewCompat.removeWebMessageListener(view, NATIVE_AUTH_BRIDGE)
@@ -223,11 +243,22 @@ fun FachuanWebTab(
             view.evaluateJavascript(tokenInjectionScript(access, refresh), null)
         }
 
+        // 系统深浅色切换及新页面加载后同步 Web 页面（与原生外壳一致，不启用算法暗化避免双暗化）
+        LaunchedEffect(darkTheme, webViewState.value) {
+            val view = webViewState.value ?: return@LaunchedEffect
+            view.evaluateJavascript(themeScript(darkTheme), null)
+        }
+
         // 精确按 id 结算每一次 fetch('/token/refresh')，无论成功或失败都不挂死 Promise
         LaunchedEffect(webViewState.value, refreshResults) {
             val view = webViewState.value ?: return@LaunchedEffect
             refreshResults.collect { result ->
                 val ok = !result.access.isNullOrEmpty() && !result.refresh.isNullOrEmpty()
+                appDebugBridge.recordWebEvent(
+                    kind = "auth",
+                    detail = "refresh_res#${result.id} ok=$ok",
+                    isError = !ok,
+                )
                 val payload = if (ok) {
                     refreshResultJson(ok = true, access = result.access, refresh = result.refresh)
                 } else {
@@ -245,6 +276,7 @@ fun FachuanWebTab(
                 WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
                 val initialUrl = lastUrl.value
                 val webView = WebView(viewContext)
+                webView.setBackgroundColor(if (darkTheme) 0xFF17171B.toInt() else 0xFFFCFCFD.toInt())
                 tabHolder.webView = webView
                 tabHolder.requestedUrl = webUrl
                 tabHolder.scriptAccess = accessToken.orEmpty()
@@ -253,13 +285,14 @@ fun FachuanWebTab(
                 webController?.webView = webView
                 configureWebSettings(webView)
                 webView.webViewClient = FachuanWebViewClient(
+                    siteUrl = webUrl,
                     isCurrentWebView = { it === tabHolder.webView },
                     isAllowedOrigin = { currentController.isAllowedOrigin(it) },
                     onOpenExternal = { currentOnOpenExternal(it) },
+                    onAccessVerificationRequired = { currentOnAccessVerificationRequired() },
                     onRenderProcessGone = { generation += 1 },
                     onUrlChanged = {
                         lastUrl.value = it
-                        webController?.canGoBack = webView.canGoBack()
                     },
                     documentStartSupported = documentStartSupported,
                     bootstrapScript = {
@@ -268,6 +301,7 @@ fun FachuanWebTab(
                     tokenScript = {
                         tokenInjectionScript(currentAccessToken.orEmpty(), currentRefreshToken.orEmpty())
                     },
+                    themeScriptProvider = { themeScript(currentDarkTheme) },
                 )
                 webView.webChromeClient = FachuanWebChromeClient(
                     context = viewContext,
@@ -466,14 +500,17 @@ private fun replaceDocumentStartScript(
 }
 
 private class FachuanWebViewClient(
+    private val siteUrl: String,
     private val isCurrentWebView: (WebView) -> Boolean,
     private val isAllowedOrigin: (String) -> Boolean,
     private val onOpenExternal: (String) -> Unit,
+    private val onAccessVerificationRequired: () -> Unit,
     private val onRenderProcessGone: () -> Unit,
     private val onUrlChanged: (String) -> Unit,
     private val documentStartSupported: Boolean,
     private val bootstrapScript: () -> String,
     private val tokenScript: () -> String,
+    private val themeScriptProvider: () -> String,
 ) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -486,15 +523,42 @@ private class FachuanWebViewClient(
             return false
         }
         if (!request.isForMainFrame) return false
+        if (CloudflareAccessPolicy.isAccessLogin(uri.toString(), siteUrl)) {
+            onAccessVerificationRequired()
+            return true
+        }
         onOpenExternal(uri.toString())
         return true
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        appDebugBridge.recordWebEvent("ssl", "err=${error.primaryError}", isError = true)
         handler.cancel()
     }
 
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+        val scope = if (request.isForMainFrame) "main" else "sub"
+        val host = request.url?.host.orEmpty()
+        val path = request.url?.encodedPath.orEmpty()
+        appDebugBridge.recordWebEvent(
+            kind = "error",
+            detail = "$scope code=${error.errorCode} $host$path",
+            isError = true,
+        )
+    }
+
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+        val scope = if (request.isForMainFrame) "main" else "sub"
+        val path = request.url?.encodedPath.orEmpty()
+        appDebugBridge.recordWebEvent(
+            kind = "http",
+            detail = "$scope ${errorResponse.statusCode} $path",
+            isError = errorResponse.statusCode >= 400,
+        )
+    }
+
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        appDebugBridge.recordWebEvent("render", "gone didCrash=${detail.didCrash()}", isError = true)
         if (isCurrentWebView(view)) onRenderProcessGone()
         return true
     }
@@ -511,6 +575,12 @@ private class FachuanWebViewClient(
     override fun onPageFinished(view: WebView, url: String?) {
         if (!documentStartSupported && url != null && isAllowedOrigin(url)) {
             view.evaluateJavascript(tokenScript(), null)
+        }
+        if (url != null &&
+            (url.startsWith("http://") || url.startsWith("https://")) &&
+            isAllowedOrigin(url)
+        ) {
+            view.evaluateJavascript(themeScriptProvider(), null)
         }
     }
 }

@@ -26,7 +26,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
       ) : (
         <ul className="space-y-1">
           {assignments.map((a) => (
-            <li key={a.id ?? a.lawyer} className="flex items-center gap-2 text-small">
+            <li key={a.id ?? a.lawyer} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-small">
               <span className="font-[600] text-secondary-foreground">
                 {a.lawyer_detail?.real_name || a.lawyer_detail?.username || `律师 #${a.lawyer}`}
               </span>
@@ -38,7 +38,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
                   type="button"
                   disabled={remove.isPending}
                   onClick={() => remove.mutate(a.id as number)}
-                  className="ml-auto text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                  className="ml-auto flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
                 >
                   取消指派
                 </button>

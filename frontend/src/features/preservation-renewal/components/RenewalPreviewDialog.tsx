@@ -127,7 +127,7 @@ export function RenewalPreviewDialog({
           原来是整块 DialogContent 滚动 + footer sticky 负边距，底部按钮会浮在半透明层上，
           后面的输入行透出来（俗称"穿页"）。拆成 flex 列后，footer 是普通子元素，
           背景不透明、不随内容滚动。 */}
-      <DialogContent className="flex max-h-[92vh] w-[min(1280px,96vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(1280px,96vw)]">
+      <DialogContent className="flex max-h-[calc(var(--app-vh)*92)] w-[min(1280px,96vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(1280px,96vw)]">
         <DialogHeader className="border-b border-border px-5 py-3">
           <DialogTitle>续封申请书 · 核对要素</DialogTitle>
         </DialogHeader>

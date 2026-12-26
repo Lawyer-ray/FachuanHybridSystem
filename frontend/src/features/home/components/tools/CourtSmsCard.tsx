@@ -50,7 +50,7 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
     { key: 'material', label: '客户材料', title: '客户微信转来的材料，直接归档' },
   ]
   return (
-    <div role="tablist" aria-label="材料来源" className="flex gap-1 rounded-ctl bg-secondary/60 p-[3px]">
+    <div role="tablist" aria-label="材料来源" className="flex gap-1 rounded-ctl bg-secondary/60 p-[3px] @max-[280px]:gap-0.5 @max-[280px]:p-[2px]">
       {tabs.map((t) => (
         <button
           key={t.key}
@@ -61,7 +61,7 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
           disabled={disabled}
           onClick={() => onChange(t.key)}
           className={cn(
-            'flex-1 rounded-tag px-2 py-[3px] text-micro font-medium transition-colors',
+            'flex-1 truncate rounded-tag px-2 py-[3px] text-micro font-medium whitespace-nowrap transition-colors @max-[280px]:px-0 @max-[280px]:py-[2px]',
             mode === t.key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
             disabled && 'cursor-not-allowed opacity-60',
           )}
@@ -197,11 +197,11 @@ export function CourtSmsCard() {
         <button
           type="button"
           title="历史短信记录"
-          className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-micro font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-micro font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground @max-[180px]:h-6 @max-[180px]:w-6 @max-[180px]:justify-center @max-[180px]:gap-0 @max-[180px]:px-0"
           onClick={() => setHistoryOpen(true)}
         >
-          <History className="h-3 w-3" />
-          历史
+          <History className="h-3 w-3 flex-none" />
+          <span className="@max-[180px]:sr-only">历史</span>
         </button>
       }
     >
@@ -211,7 +211,7 @@ export function CourtSmsCard() {
         {mode === 'sms' ? (
           <>
             <textarea
-              className={FIELD + ' resize-none leading-[1.5]'}
+              className={FIELD + ' resize-none leading-[1.5] @max-[280px]:px-1.5 @max-[280px]:py-1'}
               rows={3}
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -242,7 +242,7 @@ export function CourtSmsCard() {
         <div className="mt-auto flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={BTN_PRIMARY}
+            className={BTN_PRIMARY + ' @max-[280px]:px-2'}
             onClick={() => {
               void (mode === 'sms' ? submitSmsWithDigits() : submitMaterials())
             }}
@@ -257,7 +257,7 @@ export function CourtSmsCard() {
             </button>
           )}
           {!flowActive && !collecting && (
-            <span className="flex-1 truncate text-right text-micro text-muted-foreground">
+            <span className="flex-1 truncate text-right text-micro text-muted-foreground @max-[280px]:hidden">
               {mode === 'material' ? '与短信同一套归档流程' : smsHint}
             </span>
           )}

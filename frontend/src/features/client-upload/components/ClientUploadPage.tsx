@@ -168,7 +168,7 @@ export function ClientUploadPage() {
 
   if (invalid) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
+      <main className="mx-auto flex min-h-[calc(var(--app-vh)*100)] max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
         <BrandMark size="lg" />
         <p className="text-lead font-medium">链接不存在或已关闭</p>
         <p className="text-body text-secondary-foreground">请向律师核对上传链接是否正确、是否仍在有效期内。</p>
@@ -178,7 +178,7 @@ export function ClientUploadPage() {
 
   if (!info) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-6">
+      <main className="flex min-h-[calc(var(--app-vh)*100)] flex-col items-center justify-center gap-6">
         <BrandMark size="lg" />
         {loadError ? (
           <ErrorBlock error={loadError} onRetry={() => setReloadKey((n) => n + 1)} className="mx-6" />
@@ -196,8 +196,8 @@ export function ClientUploadPage() {
   const lawyerReplies = folderMode ? uploaded.filter((item) => item.source === 'reply') : []
 
   return (
-    <div className="min-h-dvh bg-secondary/40">
-      <main className="mx-auto min-h-dvh max-w-xl px-4 pb-16 pt-8 sm:px-6">
+    <div className="min-h-[calc(var(--app-vh)*100)] bg-secondary/40">
+      <main className="mx-auto min-h-[calc(var(--app-vh)*100)] max-w-xl px-4 pb-16 pt-8 sm:px-6">
         {/* 页头：品牌字标 + 来源说明。客户上传页是律所对外门面，
             没有品牌会被当成钓鱼页面，所以品牌必须出现在第一屏 */}
         <header className="mb-6 flex flex-col items-center gap-1.5 text-center">

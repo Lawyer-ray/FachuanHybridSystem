@@ -163,7 +163,7 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
         else onOpenChange(o)
       }}
     >
-      <DialogContent className="top-[46%] flex max-h-[80vh] flex-col gap-0 p-0 sm:max-w-[560px]">
+      <DialogContent className="top-[46%] flex max-h-[calc(var(--app-vh)*80)] flex-col gap-0 p-0 sm:max-w-[560px]">
         {detailId === null ? (
           /* ───── 列表视图 ───── */
           <>

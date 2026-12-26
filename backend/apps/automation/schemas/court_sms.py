@@ -26,14 +26,23 @@ class SMSParseResult:
     has_valid_download_link: bool
 
 
+_USER_ALLOWED_SOURCE_CHANNELS = frozenset({"court_sms", "device_forwarder"})
+
+
 class CourtSMSSubmitIn(BaseModel):
-    """提交法院短信请求"""
+    """提交法院短信请求（网页卡片与登录态原生 App 共用 JWT 通道）"""
 
     content: str = Field(..., min_length=1, description="短信内容", json_schema_extra={})
     received_at: datetime | None = Field(
         None, description="收到时间,默认为当前时间", json_schema_extra={"example": "2025-12-14T10:30:00Z"}
     )
     digits: str | None = Field(None, description="手机号后四位（无私有插件机型必填：法院送达页要先过身份核验）")
+    sender: str = Field("", max_length=64, description="发送方号码（可选，原生移动端自动上报时携带）")
+    device: str = Field("", max_length=64, description="来源设备标识（可选，原生移动端自动上报时携带）")
+    source_channel: str | None = Field(
+        None,
+        description="来源通道（可选，仅允许 court_sms / device_forwarder；缺省为 court_sms）",
+    )
 
     @field_validator("content")
     @classmethod
@@ -58,6 +67,17 @@ class CourtSMSSubmitIn(BaseModel):
         if len(code) != 4:
             raise ValueError("手机号后四位应是 4 位")
         return code
+
+    @field_validator("source_channel", mode="before")
+    @classmethod
+    def normalize_source_channel(cls, v: object) -> str | None:
+        """校验可选来源通道白名单（空值保持 None，回落到默认网页提交）。"""
+        text = str(v or "").strip()
+        if not text:
+            return None
+        if text not in _USER_ALLOWED_SOURCE_CHANNELS:
+            raise ValueError("不支持的来源通道")
+        return text
 
 
 class CourtSMSDeviceSubmitIn(BaseModel):

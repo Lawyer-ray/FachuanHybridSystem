@@ -88,7 +88,7 @@ export function PhaseDesignDialog({
       <DialogContent
         showCloseButton={false}
         className="flex w-[min(960px,calc(100vw-40px))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none max-[780px]:w-[calc(100vw-20px)]"
-        style={{ maxHeight: '82vh' }}
+        style={{ maxHeight: 'calc(var(--app-vh)*82)' }}
       >
         <div className="flex items-baseline gap-2 px-[22px] pt-[18px] pb-3.5">
           <DialogTitle className="text-lead leading-none font-[680]">设计阶段</DialogTitle>

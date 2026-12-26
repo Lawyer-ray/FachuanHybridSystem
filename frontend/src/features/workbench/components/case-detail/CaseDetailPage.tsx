@@ -159,7 +159,7 @@ export function CaseDetailPage() {
 
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载案件…" className="min-h-[calc(100vh-100px)]" />
+    return <LoadingBlock text="正在加载案件…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
   }
   if (d.error || !raw || !dealCase) {
     return <DetailError error={d.error ?? '案件不存在'} onRetry={() => d.refetch()} />
@@ -295,12 +295,12 @@ function SiblingCasesCard({
 }) {
   return (
     <div className="rounded-panel border border-border bg-card">
-      <div className="border-b border-border-light px-[18px] pt-3.5 pb-2">
+      <div className="border-b border-border-light px-[18px] pt-3.5 pb-2 max-[680px]:px-3.5">
         <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">
           同项目其他案件 · {cases.length}
         </h4>
       </div>
-      <div className="px-[18px] pb-2.5">
+      <div className="px-[18px] pb-2.5 max-[680px]:px-3.5">
         {cases.map((s) => (
           <a
             key={s.id}

@@ -103,7 +103,7 @@
 
   /* 点睛：整组朝左上角铭牌位置缩小飞去；origin 取视口比例点 */
   .fc-intro__stage {
-    transform-origin: 16vw 10vh;
+    transform-origin: 16vw calc(var(--app-vh)*10);
     animation: fc-stage-exit 0.65s cubic-bezier(0.5, 0, 0.2, 1) 6.85s both;
   }
 

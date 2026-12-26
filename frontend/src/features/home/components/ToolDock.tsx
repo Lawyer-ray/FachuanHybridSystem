@@ -37,15 +37,27 @@ export function ToolDock() {
         <b className="text-body font-semibold">快捷工具</b>
         <span className="text-meta text-muted-foreground">收案 · 文书 · 解析，不用进后台</span>
       </div>
-      {/* 列数按本栏容器净宽（外层左栏 @container）。阈值按「卡片不窄于 ~300」定：
-          四卡并排 1180、三卡 920、双栏 620（旧值 560 在恰好两栏时只剩 268 宽，
-          合并卡卡头的模式切换器会被截成「DOC 转 DO…」）；再窄回落单栏。
-          续封申请书排最后：它是一次性动作（传文书出稿），不像前三卡那样常驻待命。 */}
-      <div className="grid grid-cols-1 gap-3 @min-[620px]:grid-cols-2 @min-[920px]:grid-cols-3 @min-[1180px]:grid-cols-4">
-        <CourtSmsCard />
-        <DocToolCard />
-        <DocParseCard />
-        <RenewalCard />
+      {/* 列数按本栏容器净宽（外层左栏 @container）。平板横屏 1138×615 双栏后左栏净宽
+          770（右栏已收窄到 280，见 HomePage），旧三档（620 两列 / 920 三列 / 1180 四列）
+          在这里只能排 2 列、4 张卡占 548px 高。
+          现在：520 起两列、680 起直接四列。每个 cell 自己包一层 `@container`，卡片宽度
+          <280px（四列并排 ~175–276px）时 ToolShell 的 `@max-[280px]:` 自动切紧凑样式
+          （缩内边距/图标、标题换行、历史按钮缩图标、隐藏右侧提示小字），不会出现
+          「DOC 转 DO…」这类截断；>280px 的宽屏卡自动回到常规样式。
+          不把 @container 放在卡片根节点上——容器查询只能查后代，查不到自身。 */}
+      <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[680px]:grid-cols-4">
+        <div className="@container min-w-0">
+          <CourtSmsCard />
+        </div>
+        <div className="@container min-w-0">
+          <DocToolCard />
+        </div>
+        <div className="@container min-w-0">
+          <DocParseCard />
+        </div>
+        <div className="@container min-w-0">
+          <RenewalCard />
+        </div>
       </div>
     </section>
   )

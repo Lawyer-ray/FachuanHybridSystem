@@ -112,7 +112,7 @@ export function DocConverterBody({
         />
 
         <div className="mt-auto flex items-center gap-2">
-          <button type="button" className={BTN_PRIMARY} onClick={start} disabled={busy}>
+          <button type="button" className={BTN_PRIMARY + ' @max-[280px]:px-2'} onClick={start} disabled={busy}>
             {busy && <Spinner />}
             开始转换
           </button>
@@ -121,7 +121,7 @@ export function DocConverterBody({
               已完成 · 查看结果
             </button>
           )}
-          <span className="flex-1 truncate text-right text-micro text-muted-foreground">
+          <span className="flex-1 truncate text-right text-micro text-muted-foreground @max-[280px]:hidden">
             {job ? `${job.done}/${job.total || '?'} 已完成` : 'LibreOffice 转换'}
           </span>
         </div>

@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -63,6 +64,38 @@ class PendingNotifier(private val context: Context, private val notificationMana
             sessionId = sessionId,
             itemId = TASK_ITEM_ID,
         )
+    }
+
+    /**
+     * 法院短信自动上报成功后的脱敏本地提醒（绝不携带正文、案号或发送方号码）。
+     * 点击经白名单深链 `fachuan://web/inbox` 跳到网页收件箱查看处理进度。
+     */
+    fun notifyCourtSmsUploaded(count: Int) {
+        if (count <= 0) return
+        if (!notificationManager.areNotificationsEnabled()) return
+        if (!hasPostNotificationPermission(context)) return
+        val body = "已自动上报 $count 条法院短信，点击查看处理进度"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("fachuan://web/inbox"), context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(
+            context,
+            COURT_SMS_NOTIFY_ID,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(context, NotificationChannels.CHANNEL_TASKS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(NOTIFICATION_TITLE)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        notificationManager.notify(COURT_SMS_NOTIFY_TAG, COURT_SMS_NOTIFY_ID, notification)
     }
 
     /** 退登/换号时撤回本应用投递的全部通知。 */
@@ -139,6 +172,8 @@ class PendingNotifier(private val context: Context, private val notificationMana
 
         private const val NOTIFICATION_TITLE = "法穿"
         private const val TASK_ITEM_ID = "task"
+        private const val COURT_SMS_NOTIFY_TAG = "court_sms_upload"
+        private const val COURT_SMS_NOTIFY_ID = 41026
 
         /** API 33+ 检查 `POST_NOTIFICATIONS` 运行时授权；API 26–32 不要求该权限。 */
         fun hasPostNotificationPermission(context: Context): Boolean {

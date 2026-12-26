@@ -41,7 +41,7 @@ export function NewProjectSidebar({
   return (
     // 上限只给到左列表单的自然高度（约 30rem）：命中多时由详情栏内部滚动，
     // 不把整张弹窗撑高、让左边表单下面空一大片
-    <aside className="flex min-w-0 flex-col gap-3 sm:sticky sm:top-0 sm:max-h-[min(30rem,calc(100dvh-10rem))]">
+    <aside className="flex min-w-0 flex-col gap-3 sm:sticky sm:top-0 sm:max-h-[min(30rem,calc(var(--app-vh)*100-10rem))]">
       {conflictName != null && conflictLookup != null && (
         <ConflictSidePanel
           name={conflictName}

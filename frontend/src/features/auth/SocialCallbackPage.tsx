@@ -82,7 +82,7 @@ export function SocialCallbackPage() {
   }, [navigate, setUser])
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background px-4">
+    <div className="flex min-h-[calc(var(--app-vh)*100)] flex-col items-center justify-center gap-3 bg-background px-4">
       {status === 'loading' && <Loader2 className="size-5 animate-spin text-muted-foreground" />}
       <p className="text-body text-muted-foreground">{message}</p>
       {status === 'failed' && (

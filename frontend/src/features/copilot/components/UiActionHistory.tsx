@@ -65,7 +65,7 @@ export function UiActionHistory({ open, onOpenChange }: UiActionHistoryProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[80vh] flex-col gap-3 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[calc(var(--app-vh)*80)] flex-col gap-3 sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>AI 操作历史</DialogTitle>
           <DialogDescription>只有需要审批的界面动作才有记录；只列你自己的，最近的在前。</DialogDescription>

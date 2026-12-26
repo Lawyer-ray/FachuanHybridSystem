@@ -1,5 +1,8 @@
 package top.xlaw.fachuan.ui.bot
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -26,9 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,15 +53,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftAttachment
@@ -67,7 +74,9 @@ import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.share.ShareIntake
+import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
 import top.xlaw.fachuan.ui.pdf.PdfPreviewDialog
 import top.xlaw.fachuan.ui.theme.FachuanBrandMedallion
@@ -107,6 +116,8 @@ fun BotChatScreen(
     onBackendSelected: (String) -> Unit,
     onModelSelected: (String?) -> Unit,
     onThinkingLevelSelected: (String) -> Unit,
+    isCompacting: Boolean = false,
+    onCompact: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     attachments: List<DraftAttachment> = emptyList(),
     onAttachFile: (OutgoingAttachment) -> Unit = {},
@@ -115,19 +126,27 @@ fun BotChatScreen(
     scopeOptions: List<ScopeOption> = emptyList(),
     onSelectScope: (SessionScope) -> Unit = {},
     onQuickPrompt: (String) -> Unit = {},
+    loadingHistory: Boolean = false,
     hasMoreHistory: Boolean = false,
     loadingMoreHistory: Boolean = false,
     onLoadMoreHistory: () -> Unit = {},
     onRateMessage: (Int, String) -> Unit = { _, _ -> },
     onRefreshPending: () -> Unit = {},
+    scopePickerRequestNonce: Int = 0,
 ) {
     val semantic = LocalFachuanColors.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val dictation = rememberSpeechDictationController()
+    val dictationAvailable = remember(dictation) { dictation.isAvailable() }
 
     var showConfigSheet by remember { mutableStateOf(false) }
-    var scopeMenuExpanded by remember { mutableStateOf(false) }
+    var showScopePicker by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
+
+    LaunchedEffect(scopePickerRequestNonce) {
+        if (scopePickerRequestNonce > 0) showScopePicker = true
+    }
 
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val modelDisplay = selectedModel
@@ -146,7 +165,6 @@ fun BotChatScreen(
             append(" · ").append(selectedThinkingLevel)
         }
     }
-    val usageLabel = contextUsageLabel(contextUsage)
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
 
     val pickDocumentLauncher = rememberLauncherForActivityResult(
@@ -170,6 +188,21 @@ fun BotChatScreen(
         }
     }
 
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startDictation(dictation, inputState)
+        } else {
+            dictation.setError("请在系统设置中允许法穿使用麦克风权限。")
+        }
+    }
+
+    // 切换会话/草稿或离开页面时取消听写，避免迟到识别结果写回新输入框
+    LaunchedEffect(session?.sessionId, inputState) {
+        dictation.cancel()
+    }
+
     PdfPreviewDialog(handle = previewPdf, onClose = { previewPdf = null })
 
     Column(
@@ -178,10 +211,13 @@ fun BotChatScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条
-        val sessionTitle = session?.title?.takeIf { it.isNotBlank() }
+        // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条；
+        // 会话标题默认就是首条用户消息前 30 字，和下方气泡完全重复，所以仅在用户重命名过
+        // （与首条用户消息不相等且非自动截断）时展示。
+        val firstUserMessage = messages.firstOrNull { it.role == ChatRole.User }?.content
+        val sessionTitle = session?.title?.takeIf { SessionTitle.shouldShowHeader(it, firstUserMessage) }
         val hasScopeBanner = sessionScope != null && sessionScope.kind != SessionScope.Kind.Chat
-        if (sessionTitle != null || hasScopeBanner || usageLabel != null) {
+        if (sessionTitle != null || hasScopeBanner || contextUsage != null || isCompacting) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -218,11 +254,11 @@ fun BotChatScreen(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-                if (usageLabel != null) {
-                    Text(
-                        text = usageLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (contextUsage != null || isCompacting) {
+                    ContextUsageBadge(
+                        usage = contextUsage,
+                        isCompacting = isCompacting,
+                        onCompact = onCompact,
                     )
                 }
             }
@@ -231,7 +267,10 @@ fun BotChatScreen(
         // 错误提示条
         errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag(UiTestTags.BOT_ERROR_BANNER),
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -244,8 +283,30 @@ fun BotChatScreen(
             }
         }
 
-        // 消息流或品牌空态
-        if (messages.isEmpty()) {
+        // 消息流或品牌空态：切会话拉历史期间显示加载态（对齐 Apple `isLoadingHistory`），
+        // 不能直接画「新对话」空态，否则抽屉收起时主画布会闪一下松鼠页。
+        if (messages.isEmpty() && loadingHistory) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "正在加载历史…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else if (messages.isEmpty()) {
             ChatEmptyState(
                 onQuickPrompt = onQuickPrompt,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -354,7 +415,8 @@ fun BotChatScreen(
                     state = inputState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                        .padding(horizontal = 2.dp, vertical = 4.dp)
+                        .testTag(UiTestTags.BOT_COMPOSER_INPUT),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
@@ -374,6 +436,19 @@ fun BotChatScreen(
                     },
                 )
 
+                // 语音听写失败提示（权限/网络/识别服务不可用）
+                dictation.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { dictation.clearError() }
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                    )
+                }
+
                 // 底部工具行：附件 + 模型/引擎胶囊 + 归属 + 圆形发送/停止按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -382,7 +457,7 @@ fun BotChatScreen(
                 ) {
                     IconButton(
                         onClick = { pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES) },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(34.dp).testTag(UiTestTags.BOT_COMPOSER_ATTACH),
                     ) {
                         Icon(
                             imageVector = FachuanIcons.Attach,
@@ -396,53 +471,51 @@ fun BotChatScreen(
                     ComposerPillButton(
                         label = modelPillLabel,
                         onClick = { showConfigSheet = true },
+                        modifier = Modifier.testTag(UiTestTags.BOT_MODEL_PILL),
                     )
 
                     // 归属选择（仅新建草稿且有可选项时）
                     if (session == null && scopeOptions.isNotEmpty()) {
-                        Box {
-                            ComposerPillButton(
-                                label = when {
-                                    sessionScope == null || sessionScope.isChat -> "通用"
-                                    sessionScope.title.isNotBlank() -> sessionScope.title
-                                    else -> "#${sessionScope.refId ?: 0}"
-                                },
-                                onClick = { scopeMenuExpanded = true },
-                            )
-                            DropdownMenu(
-                                expanded = scopeMenuExpanded,
-                                onDismissRequest = { scopeMenuExpanded = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("通用对话") },
-                                    onClick = {
-                                        scopeMenuExpanded = false
-                                        onSelectScope(SessionScope.chat)
-                                    },
-                                )
-                                scopeOptions.take(30).forEach { opt ->
-                                    val refId = opt.id.substringAfter(':').toIntOrNull()
-                                    if (refId != null) {
-                                        val kind = if (opt.kind == "case") {
-                                            SessionScope.Kind.Case
-                                        } else {
-                                            SessionScope.Kind.Contract
-                                        }
-                                        val prefix = if (kind == SessionScope.Kind.Case) "案件" else "项目"
-                                        DropdownMenuItem(
-                                            text = { Text("$prefix · ${opt.name}") },
-                                            onClick = {
-                                                scopeMenuExpanded = false
-                                                onSelectScope(SessionScope(kind, refId, opt.name))
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        ComposerPillButton(
+                            label = when {
+                                sessionScope == null || sessionScope.isChat -> "通用"
+                                sessionScope.title.isNotBlank() -> sessionScope.title
+                                else -> "#${sessionScope.refId ?: 0}"
+                            },
+                            onClick = { showScopePicker = true },
+                            modifier = Modifier.testTag(UiTestTags.BOT_SCOPE_PILL),
+                        )
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
+
+                    // 语音听写（对齐 Apple ComposerToolbar：紧邻发送球左侧，系统无识别服务时隐藏）
+                    if (dictationAvailable && !streaming) {
+                        val listening = dictation.isListening
+                        IconButton(
+                            onClick = {
+                                if (listening) {
+                                    dictation.stop()
+                                } else if (hasRecordAudioPermission(context)) {
+                                    startDictation(dictation, inputState)
+                                } else {
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp).testTag("bot.composer.mic"),
+                        ) {
+                            Icon(
+                                imageVector = SpeechUiIcons.Mic,
+                                contentDescription = if (listening) "停止语音输入" else "语音输入",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (listening) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
 
                     // 发送 / 停止圆形按钮
                     if (streaming) {
@@ -451,7 +524,7 @@ fun BotChatScreen(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(36.dp).testTag(UiTestTags.BOT_COMPOSER_STOP),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -464,7 +537,12 @@ fun BotChatScreen(
                     } else {
                         val canSend = inputState.text.isNotBlank()
                         Surface(
-                            onClick = { if (canSend) onSend() },
+                            onClick = {
+                                if (canSend) {
+                                    dictation.cancel()
+                                    onSend()
+                                }
+                            },
                             enabled = canSend,
                             shape = CircleShape,
                             color = if (canSend) {
@@ -477,7 +555,7 @@ fun BotChatScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                             },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(36.dp).testTag(UiTestTags.BOT_COMPOSER_SEND),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -600,6 +678,19 @@ fun BotChatScreen(
             }
         }
     }
+
+    // 归属选择弹窗（全量项目 / 案件 + 搜索）
+    if (showScopePicker) {
+        ScopePickerSheet(
+            scopeOptions = scopeOptions,
+            selected = sessionScope ?: SessionScope.chat,
+            onPick = { next ->
+                showScopePicker = false
+                onSelectScope(next)
+            },
+            onDismiss = { showScopePicker = false },
+        )
+    }
 }
 
 @Composable
@@ -659,10 +750,11 @@ private fun ChatEmptyState(onQuickPrompt: (String) -> Unit, modifier: Modifier =
 }
 
 @Composable
-private fun ComposerPillButton(label: String, onClick: () -> Unit) {
+private fun ComposerPillButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val semantic = LocalFachuanColors.current
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, semantic.border),
@@ -721,11 +813,14 @@ private val ALLOWED_PICKER_MIMES = arrayOf(
     "text/plain",
 )
 
-private fun contextUsageLabel(usage: ContextUsage?): String? {
-    usage ?: return null
-    usage.percent?.let { return "上下文 $it%" }
-    val used = usage.used ?: return null
-    val total = usage.total ?: return null
-    if (total <= 0) return null
-    return "上下文 $used/$total"
+private fun hasRecordAudioPermission(context: Context): Boolean = ContextCompat.checkSelfPermission(
+    context,
+    Manifest.permission.RECORD_AUDIO,
+) == PackageManager.PERMISSION_GRANTED
+
+private fun startDictation(dictation: SpeechDictationController, inputState: TextFieldState) {
+    dictation.start(
+        currentText = { inputState.text.toString() },
+        onText = { text -> inputState.setTextAndPlaceCursorAtEnd(text) },
+    )
 }

@@ -226,7 +226,7 @@ export function PaymentDialog({
         </AlertDialogContent>
       </AlertDialog>
 
-      <DialogContent className="max-h-[88vh] grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto p-6 sm:max-w-[620px]">
+      <DialogContent className="max-h-[calc(var(--app-vh)*88)] grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto p-6 sm:max-w-[620px]">
         <DialogHeader className="pb-3">
           <DialogTitle className="text-lead">记收款</DialogTitle>
         </DialogHeader>

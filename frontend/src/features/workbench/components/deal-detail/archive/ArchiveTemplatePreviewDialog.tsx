@@ -90,7 +90,7 @@ export function ArchiveTemplatePreviewDialog({
   }
 
   const content = (
-    <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[84vh] flex-col'}>
+    <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[calc(var(--app-vh)*84)] flex-col'}>
         <div className="flex-none border-b border-border-light px-4 py-3">
           <p className="text-body leading-[1.5] font-[660]">{itemName}</p>
           <p className="mt-1 text-meta leading-[1.6] text-muted-foreground">

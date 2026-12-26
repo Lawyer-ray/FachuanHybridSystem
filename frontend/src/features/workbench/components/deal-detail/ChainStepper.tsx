@@ -19,16 +19,16 @@ export function ChainStepper({
   return (
     <Card className="mb-[18px] flex overflow-x-auto px-5 py-[13px] max-[680px]:px-3.5">
       {/* 内容整体居中：超宽屏下不再「节点贴左、摘要飘到另一端」 */}
-      <div className="mx-auto flex min-w-max items-center">
+      <div className="mx-auto flex min-w-max items-center" tabIndex={0}>
         {steps.map((s, i) => (
           <Fragment key={s.key}>
-            {i > 0 && <span className="mx-1.5 h-px w-[34px] flex-none bg-border" />}
+            {i > 0 && <span className="mx-1.5 h-px w-[34px] flex-none bg-border max-[680px]:w-4" />}
             <button
               type="button"
               disabled={s.caseId == null}
               title={s.caseId == null ? '未启动' : '跳到 ' + s.stage}
               className={
-                'flex flex-none items-center gap-[9px] rounded-card px-1.5 py-1 text-left transition-colors ' +
+                'flex flex-none items-center gap-[9px] rounded-card px-1.5 py-1 text-left transition-colors max-[680px]:gap-1.5 ' +
                 (s.caseId == null ? 'cursor-default' : 'hover:bg-secondary')
               }
               onClick={() => s.caseId != null && onJump(s.caseId)}
@@ -45,7 +45,7 @@ export function ChainStepper({
           </Fragment>
         ))}
         {summary && (
-          <span className="ml-6 flex-none text-small whitespace-nowrap text-muted-foreground tabular-nums">{summary}</span>
+          <span className="ml-6 flex-none text-small whitespace-nowrap text-muted-foreground tabular-nums max-[680px]:ml-3">{summary}</span>
         )}
       </div>
     </Card>

@@ -4,6 +4,22 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 平板等无蜂窝硬件设备仍可正常安装（仅手机端启用法院短信扫描） -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
+    <!-- Android 11+ 包可见性：不声明则 SpeechRecognizer.isRecognitionAvailable 恒 false -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:name=".FachuanApp"
@@ -58,6 +74,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 公网 Cloudflare Access 独立无桥验证页（不导出，无 nativeAuth/nativeDownload 桥） -->
+        <activity
+            android:name=".ui.web.AccessVerificationActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- UnifiedPush 推送服务（REVIEW §6：库 AAR 自带 MessagingReceiver/RaiseToForegroundService，只需声明本 service） -->
         <service
             android:name=".push.FachuanPushService"
@@ -66,6 +89,16 @@
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- 法院短信唤醒门铃：仅接受系统 BROADCAST_SMS，延迟 3 秒触发收件箱完整正文扫描（不在此处解析分片或发网络请求） -->
+        <receiver
+            android:name=".sms.CourtSmsTriggerReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

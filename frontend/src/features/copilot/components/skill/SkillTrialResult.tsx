@@ -83,7 +83,7 @@ export function InjectedBlock({ text }: { text: string }) {
         模型实际看到的技能原文
       </button>
       {open ? (
-        <pre className="mt-1 max-h-[30vh] overflow-auto rounded-card border border-border bg-secondary px-2.5 py-2 font-mono text-micro leading-relaxed whitespace-pre-wrap text-muted-foreground">
+        <pre className="mt-1 max-h-[calc(var(--app-vh)*30)] overflow-auto rounded-card border border-border bg-secondary px-2.5 py-2 font-mono text-micro leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {text}
         </pre>
       ) : null}

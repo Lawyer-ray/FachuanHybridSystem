@@ -52,7 +52,12 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
     private var archive = Archive()
     private var pendingStorage: DraftStorage? = storage
     private val inFlight = HashSet<String>()
-    private var selection: DraftKey = DraftKey.local(accountId, null, UUID.randomUUID().toString())
+
+    // 初始稿是「通用对话」本地稿：key.kind 必须显式为 Chat（与 Apple DraftBook.init 的 scope: .chat 同口径）。
+    // 若用 kind=null 建键，AppSessionStore.bindAccount 把 scope 设为 SessionScope.chat 后会立刻触发
+    // OutgoingBuilder.validate 的 `draft.key.matches(scope)` 失败 → 首发报「正在确认归属，草稿已保留」。
+    private var selection: DraftKey =
+        DraftKey.local(accountId, SessionScope.chat, UUID.randomUUID().toString())
     private var isActive = true
     private var memoryOnly = true
     private var loginEpoch: String = UUID.randomUUID().toString()
@@ -113,6 +118,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
 
     fun select(destination: DraftKey, scope: SessionScope?) {
         if (!isActive) return
+        // scope == null 表示「归属待确认」（kind=null），与 Apple DraftKey(scope: nil) 同口径。
         val key = if (scope == null) {
             DraftKey(destination.accountId, destination.sessionId, destination.localId, null, null)
         } else {
@@ -251,7 +257,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
     fun discardSession(sessionId: String) {
         if (!isActive) return
         if (selection.sessionId == sessionId) {
-            select(DraftKey.local(accountId, null, UUID.randomUUID().toString()), SessionScope.chat)
+            select(DraftKey.local(accountId, SessionScope.chat, UUID.randomUUID().toString()), SessionScope.chat)
         }
         archive.drafts.keys.filter { it.sessionId == sessionId }.forEach { archive.drafts.remove(it) }
         archive.outbox.filter { it.draft.key.sessionId == sessionId }.forEach { inFlight.remove(it.id) }
@@ -293,7 +299,7 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
         isActive = false
         inFlight.clear()
         archive = Archive()
-        selection = DraftKey.local(accountId, null, UUID.randomUUID().toString())
+        selection = DraftKey.local(accountId, SessionScope.chat, UUID.randomUUID().toString())
         loginEpoch = UUID.randomUUID().toString()
         generation = UUID.randomUUID().toString()
     }

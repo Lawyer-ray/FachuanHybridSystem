@@ -3,6 +3,10 @@ package top.xlaw.fachuan.di
 import android.app.NotificationManager
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
@@ -17,8 +21,13 @@ import top.xlaw.fachuan.data.crypto.KeystoreCryptoProvider
 import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
+import top.xlaw.fachuan.data.net.WebViewCookieJar
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
+import top.xlaw.fachuan.sms.CourtSmsRepository
+import top.xlaw.fachuan.sms.CourtSmsScheduler
+import top.xlaw.fachuan.sms.CourtSmsSyncEngine
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.auth.LoginViewModel
 import top.xlaw.fachuan.ui.shell.ShellViewModel
@@ -33,7 +42,8 @@ val appModule =
     module {
         includes(dataModule)
 
-        single { AppConfig.fromBuildConfig() }
+        single { appDebugBridge.resolveConfig(androidContext()) }
+        single { WebViewCookieJar(get<AppConfig>().webOrigin) }
         single<CryptoProvider> { KeystoreCryptoProvider(androidContext()) }
         single { FachuanDatabase.build(androidContext()) }
         single<RecentSessionDao> { get<FachuanDatabase>().recentSessionDao() }
@@ -43,11 +53,43 @@ val appModule =
             PendingNotifier(ctx, ctx.getSystemService(NotificationManager::class.java))
         }
 
-        single { AuthManager(store = get<TokenStore>(), baseUrl = get<AppConfig>().apiBaseUrl) }
-        single { ApiClient(baseUrl = get<AppConfig>().apiBaseUrl, auth = get<AuthManager>()) }
+        single {
+            val interceptors = appDebugBridge.networkInterceptors()
+            val eventListenerFactory = appDebugBridge.eventListenerFactory()
+            ApiClient.defaultClient().newBuilder().apply {
+                cookieJar(get<WebViewCookieJar>())
+                interceptors.forEach { addInterceptor(it) }
+                eventListenerFactory?.let { eventListenerFactory(it) }
+            }.build()
+        }
+        single {
+            AuthManager(
+                store = get<TokenStore>(),
+                baseUrl = get<AppConfig>().apiBaseUrl,
+                client = get(),
+            )
+        }
+        single {
+            ApiClient(
+                baseUrl = get<AppConfig>().apiBaseUrl,
+                auth = get<AuthManager>(),
+                client = get(),
+            )
+        }
+        single {
+            CourtSmsSyncEngine(
+                context = androidContext(),
+                settingsStore = get(),
+                repository = get(),
+                auth = get(),
+                api = get(),
+                notifier = get(),
+            )
+        }
 
         single {
             val ctx = androidContext()
+            val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             AppSessionStore(
                 auth = get<AuthManager>(),
                 api = get<ApiClient>(),
@@ -56,6 +98,10 @@ val appModule =
                 onAccountBound = { accountId -> PushRegistry.saveAccountId(ctx, accountId) },
                 onCleanupPlatformState = {
                     PushRegistry.clear(ctx)
+                    runCatching { CourtSmsScheduler.syncSchedule(ctx, enabled = false) }.getOrNull()
+                    cleanupScope.launch {
+                        runCatching { get<CourtSmsRepository>().clearAll() }
+                    }
                     runCatching { get<PendingNotifier>().cancelAll() }.getOrNull()
                     runCatching {
                         CookieManager.getInstance().removeAllCookies(null)

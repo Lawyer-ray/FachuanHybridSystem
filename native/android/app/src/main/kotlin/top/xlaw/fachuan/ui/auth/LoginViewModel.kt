@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import top.xlaw.fachuan.core.net.ErrorCopy
 import top.xlaw.fachuan.store.AppSessionStore
 
 /**
@@ -54,11 +55,16 @@ class LoginViewModel : ViewModel() {
         )
         return result.fold(
             onSuccess = { resp ->
-                val message = resp.message.ifBlank {
-                    if (resp.requiresApproval) "注册申请已提交，待管理员审核通过后可登录" else "注册成功，请登录"
-                }
-                _uiState.update {
-                    it.copy(loading = false, registerMode = false, error = null, notice = message)
+                // 后端注册接口用 HTTP 200 + success=false 表达业务拒绝（用户名已存在 / 密码不合规），
+                // 必须把 message 当错误展示，不能仅凭 HTTP 200 就停在「待审批」提示。
+                when (val outcome = ErrorCopy.classifyRegister(resp)) {
+                    is ErrorCopy.RegisterOutcome.Ok -> _uiState.update {
+                        it.copy(loading = false, registerMode = false, error = null, notice = outcome.notice)
+                    }
+
+                    is ErrorCopy.RegisterOutcome.Rejected -> _uiState.update {
+                        it.copy(loading = false, error = outcome.message)
+                    }
                 }
                 false
             },
@@ -70,4 +76,6 @@ class LoginViewModel : ViewModel() {
     }
 
     fun clearError() = _uiState.update { it.copy(error = null) }
+
+    fun showNotice(message: String) = _uiState.update { it.copy(error = null, notice = message) }
 }

@@ -273,16 +273,18 @@ export function CopilotHeader({
         title="查看 AI 需要审批的操作记录：谁批的、页面报的成功是否真的在库里发生"
       >
         <History className="h-3.5 w-3.5" />
-        历史
+        {/* 窄屏只留图标：三颗带文字按钮占掉 210px，320px 手机上标题被压成 6px（实测） */}
+        <span className="max-[480px]:hidden">历史</span>
       </button>
       <button
         type="button"
+        aria-label="新对话"
         className="flex h-7 flex-none items-center gap-1 rounded-card px-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         onClick={onNewSession}
         title="需要换后端请新建对话——后端在建会话时确定，中途更换会丢失上下文"
       >
         <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
-        新对话
+        <span className="max-[480px]:hidden">新对话</span>
       </button>
       {historyOpen && <UiActionHistory open onOpenChange={setHistoryOpen} />}
       {onExitFullscreen && (
@@ -294,7 +296,7 @@ export function CopilotHeader({
           title="退出全屏，回到进入前的页面"
         >
           <Minimize2 className="h-3.5 w-3.5" />
-          退出全屏
+          <span className="max-[480px]:hidden">退出全屏</span>
         </button>
       )}
       {onExpand && (

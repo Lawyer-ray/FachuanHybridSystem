@@ -176,7 +176,7 @@ export function DocParseCard() {
     >
       <div className="flex flex-1 flex-col gap-[7px]">
         <select
-          className={FIELD}
+          className={FIELD + ' @max-[280px]:px-1.5 @max-[280px]:py-1'}
           value={backend}
           onChange={(e) => setBackend(e.target.value as ParseBackend)}
           disabled={busy}
@@ -209,7 +209,7 @@ export function DocParseCard() {
         </label>
 
         <div className="mt-auto flex items-center gap-2">
-          <button type="button" className={BTN_PRIMARY} onClick={() => { void run() }} disabled={busy}>
+          <button type="button" className={BTN_PRIMARY + ' @max-[280px]:px-2'} onClick={() => { void run() }} disabled={busy}>
             {busy && <Spinner />}
             {busy ? '解析中' : '开始解析'}
           </button>
@@ -218,7 +218,7 @@ export function DocParseCard() {
               {ok ? '已完成 · 查看结果' : '解析失败 · 查看'}
             </button>
           )}
-          {!done && <span className="flex-1 truncate text-right text-micro text-muted-foreground">{busy ? hint : ENGINE_HINT}</span>}
+          {!done && <span className="flex-1 truncate text-right text-micro text-muted-foreground @max-[280px]:hidden">{busy ? hint : ENGINE_HINT}</span>}
         </div>
       </div>
 

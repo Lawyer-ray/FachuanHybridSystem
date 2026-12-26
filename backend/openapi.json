@@ -50977,7 +50977,7 @@
         "type": "object"
       },
       "CourtSMSSubmitIn": {
-        "description": "提交法院短信请求",
+        "description": "提交法院短信请求（网页卡片与登录态原生 App 共用 JWT 通道）",
         "properties": {
           "content": {
             "description": "短信内容",
@@ -51010,6 +51010,32 @@
             ],
             "description": "手机号后四位（无私有插件机型必填：法院送达页要先过身份核验）",
             "title": "Digits"
+          },
+          "sender": {
+            "default": "",
+            "description": "发送方号码（可选，原生移动端自动上报时携带）",
+            "maxLength": 64,
+            "title": "Sender",
+            "type": "string"
+          },
+          "device": {
+            "default": "",
+            "description": "来源设备标识（可选，原生移动端自动上报时携带）",
+            "maxLength": 64,
+            "title": "Device",
+            "type": "string"
+          },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源通道（可选，仅允许 court_sms / device_forwarder；缺省为 court_sms）",
+            "title": "Source Channel"
           }
         },
         "required": [

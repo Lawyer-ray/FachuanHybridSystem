@@ -304,11 +304,13 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
 
   return (
     <main className="app-page-enter mx-auto max-w-[820px] px-[30px] pt-[26px] pb-24 max-[680px]:px-3 max-[680px]:pt-4">
+      {/* 面包屑：项目名吃掉剩余宽度并截断——以前 max-w-[360px] 在窄屏上挤成多行，
+          尾部的「/ 编辑」被压成竖排单字并顶出容器 */}
       <nav className="mb-2 flex items-center gap-1.5 text-small text-muted-foreground">
         {/* 面包屑也是「离开」：有未保存改动时同样要拦一下，否则它成了守卫的漏口 */}
         <Link
           to="/projects"
-          className="hover:text-foreground"
+          className="flex-none whitespace-nowrap hover:text-foreground"
           onClick={(e) => {
             e.preventDefault()
             guardDirty(() => void navigate('/projects'))
@@ -319,7 +321,7 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
         <span>/</span>
         <Link
           to={projectDetail(contract.id)}
-          className="max-w-[360px] truncate hover:text-foreground"
+          className="min-w-0 flex-1 truncate hover:text-foreground"
           onClick={(e) => {
             e.preventDefault()
             back()
@@ -327,8 +329,8 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
         >
           {contract.name}
         </Link>
-        <span>/</span>
-        <span className="text-secondary-foreground">编辑</span>
+        <span className="flex-none">/</span>
+        <span className="flex-none whitespace-nowrap text-secondary-foreground">编辑</span>
       </nav>
 
       <div className="mb-5 flex flex-wrap items-baseline gap-3">

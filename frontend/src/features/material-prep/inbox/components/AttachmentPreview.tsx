@@ -91,7 +91,7 @@ export function AttachmentPreview({
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[min(90vh,940px)] w-[min(1240px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+        className="flex h-[min(calc(var(--app-vh)*90),940px)] w-[min(1240px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
         onKeyDown={onKeyDown}
       >
         <DialogTitle className="sr-only">附件预览：{attachment ? attachmentDisplayName(attachment) : '附件'}</DialogTitle>

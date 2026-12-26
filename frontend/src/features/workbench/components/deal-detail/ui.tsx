@@ -199,7 +199,7 @@ export function KV({
 /** 右栏节：细线分隔、小号大写字距标题 */
 export function RailSection({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px]">
+    <div className="border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px] max-[680px]:px-3.5">
       <div className="mb-[9px] flex items-center gap-2">
         <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
         {action && <span className="ml-auto">{action}</span>}

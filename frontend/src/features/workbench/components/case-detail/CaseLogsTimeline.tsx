@@ -109,12 +109,17 @@ export function CaseLogsTimeline({
   })
 
   return (
-    <div className="rounded-ctl border border-border-light bg-background px-2 pt-1 pb-0">
+    <div
+      className="overflow-x-auto rounded-ctl border border-border-light bg-background px-2 pt-1 pb-0"
+      tabIndex={0}
+      role="region"
+      aria-label="案件日志时间线滚动区域"
+    >
       <svg
         viewBox={`0 0 ${W} ${AXIS_H}`}
         role="img"
         aria-label="案件日志时间线"
-        className="block w-full select-none overflow-visible"
+        className="block w-full min-w-[540px] select-none overflow-visible"
       >
         {/* 年份刻度：细竖线 + 年份小字 */}
         {ticks.map((t) => (

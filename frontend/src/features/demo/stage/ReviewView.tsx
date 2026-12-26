@@ -87,7 +87,7 @@ export function ReviewView({
   const pending = revisions.filter((r) => r.status === 'pending').length
 
   return (
-    <main className="@container mx-auto flex h-[calc(100vh-var(--app-navbar-h))] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
+    <main className="@container mx-auto flex h-[calc(var(--app-vh)*100-var(--app-navbar-h))] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
       {/* 页头：与真实复审页同一套结构（返回 / 标题+进度 / 模式 / 版本链 / 保存定稿） */}
       <div className="flex flex-none items-center gap-3 pb-2.5">
         <button

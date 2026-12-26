@@ -93,7 +93,7 @@ export function DocConvertBody({
         />
 
         <div className="mt-auto flex items-center gap-2">
-          <button type="button" className={BTN_PRIMARY} onClick={() => { void submit() }} disabled={busy}>
+          <button type="button" className={BTN_PRIMARY + ' @max-[280px]:px-2'} onClick={() => { void submit() }} disabled={busy}>
             {busy && <Spinner />}
             {busy ? '转换中' : '转换'}
           </button>
@@ -103,7 +103,7 @@ export function DocConvertBody({
             </button>
           )}
           {phase !== 'success' && phase !== 'running' && (
-            <span className="flex-1 truncate text-right text-micro text-muted-foreground">→ 要素式文书</span>
+            <span className="flex-1 truncate text-right text-micro text-muted-foreground @max-[280px]:hidden">→ 要素式文书</span>
           )}
         </div>
       </div>

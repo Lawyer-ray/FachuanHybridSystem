@@ -55,7 +55,7 @@ function SheetContent({
       <DialogPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-panel border bg-card shadow-md outline-none duration-300 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
+          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-panel border bg-card shadow-md outline-none duration-300 max-[640px]:inset-2 max-[640px]:w-auto max-[640px]:max-w-none data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
           className,
         )}
         {...props}
@@ -79,7 +79,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="sheet-header"
-      className={cn('flex-none border-b border-border-light px-6 pt-5 pb-4', className)}
+      className={cn('flex-none border-b border-border-light px-6 pt-5 pb-4 max-[640px]:px-4 max-[640px]:pt-4 max-[640px]:pb-3', className)}
       {...props}
     />
   )

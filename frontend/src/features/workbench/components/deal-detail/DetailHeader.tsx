@@ -52,12 +52,12 @@ export function DetailHeader({
 
   return (
     <>
-      <nav className="mb-3.5 flex gap-[7px] text-small text-muted-foreground">
-        <Link to="/projects" className="transition-colors hover:text-foreground">
+      <nav className="mb-3.5 flex flex-wrap items-center gap-x-[7px] gap-y-0.5 text-small text-muted-foreground">
+        <Link to="/projects" className="flex-none transition-colors hover:text-foreground">
           项目
         </Link>
-        <span>/</span>
-        <span className="font-[550] text-foreground" title={deal.client}>
+        <span className="flex-none">/</span>
+        <span className="min-w-0 break-words font-[550] text-foreground" title={deal.client}>
           {crumbName(deal.client)}
         </span>
       </nav>
@@ -66,7 +66,7 @@ export function DetailHeader({
           手机上 flex 会先把标题压成一条窄柱去容纳四个按钮，标题于是折成七八行 */}
       <div className="mb-4">
         {/* 标题行：标题与动作并排（窄屏各自占一整行，见两个 max-[680px] 分支） */}
-        <div className="flex flex-wrap items-start gap-[18px]">
+        <div className="flex flex-wrap items-start gap-[18px] max-[680px]:gap-2.5">
           <div className="min-w-0 flex-1 max-[680px]:basis-full">
             <h1 className="text-display leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-title">
               {deal.client}

@@ -179,6 +179,26 @@ class DraftBookTest {
     }
 
     @Test
+    fun initialSelectionIsChatScopedSoFirstSendValidates() {
+        // 真机回归（小米平板）：登录后直接发第一条消息报「正在确认归属，草稿已保留」。
+        // 根因是初始 selection 的 kind=null，而 AppSessionStore 的 scope 是 SessionScope.chat。
+        val book = newBook()
+        val draft = book.current.copy(text = "第一条")
+        book.edit(book.owner) { draft }
+        val snapshot = book.snapshotOfSelection(SessionScope.chat, SendMode.Message, emptyList())
+        // 不抛 ValidationException 即通过
+        OutgoingBuilder.validate(snapshot.draft, SendMode.Message, SessionScope.chat)
+        assertEquals(SessionScope.Kind.Chat, book.currentKey.kind)
+    }
+
+    @Test
+    fun newDraftAfterInvalidateIsChatScoped() {
+        val book = newBook()
+        book.invalidate()
+        assertEquals(SessionScope.Kind.Chat, book.currentKey.kind)
+    }
+
+    @Test
     fun draftAttachmentDataNotSerialized() {
         val att = top.xlaw.fachuan.core.model.DraftAttachment("f1", "a.pdf", "application/pdf", 2).also {
             it.data = byteArrayOf(1, 2)

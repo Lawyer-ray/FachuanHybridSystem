@@ -225,6 +225,33 @@ export default defineConfig([
           message:
             '禁止直取调色板表达状态。用语义令牌：text-status-red / bg-status-green-bg 等（DESIGN.md §3）；状态徽标统一走 StatusBadge。',
         },
+        // ===== 视口高度单位门禁（2026-12-26 平板 WebView 真机事故）=====
+        // 平板 Android WebView（159）里 100vh / 100dvh / 100svh / 100lvh 全部解析成 0px，
+        // 所有弹窗被压成一条标题栏（「新建项目」只剩标题）。全站改用 JS 实测的
+        // `--app-vh`（src/lib/viewport-height.ts）：`calc(var(--app-vh) * N)`。
+        // 想用视口高度 → 用 --app-vh，不要再引入 vh 系单位或 screen 具名类。
+        {
+          selector: 'Literal[value=/(^|[^a-z0-9-])[0-9.]+(dvh|svh|lvh|vh)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 vh/dvh/svh 单位（Android WebView 里解析成 0px）。用 calc(var(--app-vh) * N)，定义见 src/lib/viewport-height.ts。',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/(^|[^a-z0-9-])[0-9.]+(dvh|svh|lvh|vh)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 vh/dvh/svh 单位（Android WebView 里解析成 0px）。用 calc(var(--app-vh) * N)，定义见 src/lib/viewport-height.ts。',
+        },
+        {
+          selector:
+            'Literal[value=/(^|[^a-z0-9-])(min-h|max-h|h)-(screen|dvh|svh|lvh)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 min-h-screen / h-screen / *-dvh 等视口高度具名类（Android WebView 里 100vh 解析成 0px）。用 min-h-[calc(var(--app-vh)*100)]。',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/(^|[^a-z0-9-])(min-h|max-h|h)-(screen|dvh|svh|lvh)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 min-h-screen / h-screen / *-dvh 等视口高度具名类（Android WebView 里 100vh 解析成 0px）。用 min-h-[calc(var(--app-vh)*100)]。',
+        },
       ],
     },
   },

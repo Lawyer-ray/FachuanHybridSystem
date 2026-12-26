@@ -107,8 +107,11 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
   const set = (patch: Partial<WorkbenchFilter>) => onChange({ ...filter, ...patch })
 
   return (
-    <div className="ml-auto flex flex-wrap items-center gap-2" ref={wrapRef}>
-      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm">
+    <div
+      className="ml-auto flex flex-wrap items-center gap-2 max-[760px]:order-last max-[760px]:ml-0 max-[760px]:w-full max-[760px]:basis-full"
+      ref={wrapRef}
+    >
+      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm max-[760px]:w-auto max-[760px]:min-w-0 max-[760px]:flex-1">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           ref={inputRef}
@@ -118,7 +121,9 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
           placeholder="搜索项目（名称）"
           className="min-w-0 flex-1 bg-transparent text-small text-foreground outline-none placeholder:text-muted-foreground"
         />
-        <kbd className="rounded-tag border border-border bg-secondary px-1 text-micro text-muted-foreground">/</kbd>
+        <kbd className="rounded-tag border border-border bg-secondary px-1 text-micro text-muted-foreground max-[760px]:hidden">
+          /
+        </kbd>
       </label>
 
       <div className="relative flex-none">
@@ -142,7 +147,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
         </button>
 
         {panelOpen && (
-          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(100vh-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-md">
+          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(var(--app-vh)*100-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-md">
             <div className="mb-2 text-meta font-[650] tracking-[0.09em] text-muted-foreground uppercase">状态</div>
             <div className="flex flex-wrap gap-1.5">
               {STATUS_OPTIONS.map((s) => (
@@ -183,7 +188,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
       </div>
 
       {activeChips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-[760px]:basis-full">
           {activeChips.map((c) => (
             <ActiveChip
               key={c.key}

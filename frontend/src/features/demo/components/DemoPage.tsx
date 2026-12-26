@@ -13,7 +13,7 @@ import { demoCollabPath, ROUTES } from '@/app/paths'
 
 export function DemoPage() {
   return (
-    <div className="mx-auto min-h-screen max-w-[1080px] px-6 py-10">
+    <div className="mx-auto min-h-[calc(var(--app-vh)*100)] max-w-[1080px] px-6 py-10">
       <div className="flex items-center gap-2">
         <div className="text-meta font-semibold tracking-[0.12em] text-muted-foreground">演示空间 · 样例数据</div>
         <Link to={ROUTES.home} className="ml-auto text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground">

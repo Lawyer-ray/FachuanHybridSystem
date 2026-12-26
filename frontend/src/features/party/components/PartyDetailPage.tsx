@@ -131,7 +131,7 @@ function PartyDetailView() {
   })
 
   if (!valid) return <Navigate to={clientList()} replace />
-  if (isLoading) return <LoadingBlock text="正在加载当事人…" className="min-h-[calc(100vh-100px)]" />
+  if (isLoading) return <LoadingBlock text="正在加载当事人…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
   if (error || !party || !relations) {
     return (
       <div className="mx-auto max-w-[720px] px-6 py-10">

@@ -62,9 +62,19 @@ fun MessageList(
     onLoadMoreHistory: (() -> Unit)? = null,
     onRateMessage: ((Int, String) -> Unit)? = null,
 ) {
+    // 首次进入（切会话后历史刚回来）直接跳到底，不播滚动画：
+    // 旧实现每次都用 animateScrollToItem，切会话瞬间会看到内容从顶部「翻」到底部
+    // （对齐 Apple `scrollToLast(animated: false)` 的首帧语义）。
+    var firstScroll by remember { mutableStateOf(true) }
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty() && !loadingMoreHistory) {
-            listState.animateScrollToItem(messages.lastIndex + if (hasMoreHistory) 1 else 0)
+            val target = messages.lastIndex + if (hasMoreHistory) 1 else 0
+            if (firstScroll) {
+                firstScroll = false
+                listState.scrollToItem(target)
+            } else {
+                listState.animateScrollToItem(target)
+            }
         }
     }
     LazyColumn(

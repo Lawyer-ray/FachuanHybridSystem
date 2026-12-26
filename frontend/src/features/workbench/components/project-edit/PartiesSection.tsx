@@ -196,7 +196,7 @@ function ConflictRail({
         lookup={lookup}
         onRetry={onRetry}
         onClose={onClose}
-        className="pointer-events-auto w-full max-w-[24rem] shadow-md duration-200 animate-in slide-in-from-right-4 max-sm:mt-auto max-sm:max-h-[70dvh]"
+        className="pointer-events-auto w-full max-w-[24rem] shadow-md duration-200 animate-in slide-in-from-right-4 max-sm:mt-auto max-sm:max-h-[calc(var(--app-vh)*70)]"
       />
     </div>,
     document.body,

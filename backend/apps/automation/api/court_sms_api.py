@@ -252,12 +252,15 @@ async def submit_sms(request: Any, payload: CourtSMSSubmitIn) -> CourtSMSSubmitO
     from apps.automation.services.sms.collect.capability import plugins_available
     from apps.core.exceptions import ValidationException
 
+    is_device_ingest = payload.source_channel == CourtSMSSource.DEVICE_FORWARDER
     if payload.digits:
         # 有插件机型也能用这份后四位：一张网送达不到核验开关时，下游会直接跳过它。
         process_options: dict[str, Any] | None = {"zxfw_phone_tail4": payload.digits}
     else:
         process_options = None
-        if not plugins_available() and len(_parse_zxfw_url_params(payload.content)) > 0:
+        # 自动上报通道（原生手机端）没有即时补输界面，与 `/court-sms/device` 一致不阻断入库；
+        # 网页卡片手工提交仍提前拦截，避免用户白等十几秒才看到核验失败。
+        if not is_device_ingest and not plugins_available() and len(_parse_zxfw_url_params(payload.content)) > 0:
             raise ValidationException(
                 message="这台机器没有私有插件，必须填手机号后四位才能收（会打开法院送达页核验）",
                 code="COURT_DIGITS_REQUIRED",
@@ -266,9 +269,19 @@ async def submit_sms(request: Any, payload: CourtSMSSubmitIn) -> CourtSMSSubmitO
 
     service = _get_court_sms_service()
 
-    sms = await sync_to_async(service.submit_sms)(
-        content=payload.content, received_at=payload.received_at, process_options=process_options
-    )
+    submit_kwargs: dict[str, Any] = {
+        "content": payload.content,
+        "received_at": payload.received_at,
+        "process_options": process_options,
+    }
+    if payload.source_channel:
+        submit_kwargs["source_channel"] = payload.source_channel
+    if payload.sender:
+        submit_kwargs["sender"] = payload.sender
+    if payload.device:
+        submit_kwargs["device_mark"] = payload.device
+
+    sms = await sync_to_async(service.submit_sms)(**submit_kwargs)
 
     return CourtSMSSubmitOut(
         success=True,
@@ -627,7 +640,9 @@ def new_court_sms_zip_buffer(file_paths: list[Path]) -> tempfile.SpooledTemporar
     from apps.core.exceptions import ValidationException
 
     if len(file_paths) > COURT_SMS_DOCUMENTS_ZIP_MAX_FILES:
-        raise ValidationException(f"一次最多下载 {COURT_SMS_DOCUMENTS_ZIP_MAX_FILES} 份文书", "COURT_SMS_ZIP_TOO_MANY_FILES")
+        raise ValidationException(
+            f"一次最多下载 {COURT_SMS_DOCUMENTS_ZIP_MAX_FILES} 份文书", "COURT_SMS_ZIP_TOO_MANY_FILES"
+        )
     if sum(fp.stat().st_size for fp in file_paths) > COURT_SMS_DOCUMENTS_ZIP_MAX_TOTAL_BYTES:
         raise ValidationException("一次最多下载 200MB 文书", "COURT_SMS_ZIP_TOO_LARGE")
     return tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)

@@ -87,13 +87,17 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
                       : 'rounded-tag border border-muted-foreground/55')
                   }
                 />
-                <PartyLink id={p.client_detail?.id ?? p.client} name={p.client_detail?.name || `客户 #${p.client}`} className="text-small" />
-                <span className={'text-micro ' + (p.client_detail?.is_our_client ? 'text-foreground' : 'text-muted-foreground')}>
+                <PartyLink
+                  id={p.client_detail?.id ?? p.client}
+                  name={p.client_detail?.name || `客户 #${p.client}`}
+                  className="min-w-0 break-words text-small"
+                />
+                <span className={'flex-none text-micro ' + (p.client_detail?.is_our_client ? 'text-foreground' : 'text-muted-foreground')}>
                   {p.client_detail?.is_our_client ? '我方' : '对方'}
                 </span>
                 <select
                   aria-label={`${p.client_detail?.name || '当事人'} 的诉讼地位`}
-                  className="ml-auto h-7 rounded-ctl border border-border-light bg-transparent px-1.5 text-meta outline-none"
+                  className="ml-auto h-7 flex-none rounded-ctl border border-border-light bg-transparent px-1.5 text-meta outline-none"
                   value={code}
                   disabled={changeStatus.isPending || p.id == null}
                   onChange={(e) => {
@@ -113,7 +117,7 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
                     type="button"
                     disabled={remove.isPending}
                     onClick={() => remove.mutate(p.id as number)}
-                    className="text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                    className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
                   >
                     移除
                   </button>

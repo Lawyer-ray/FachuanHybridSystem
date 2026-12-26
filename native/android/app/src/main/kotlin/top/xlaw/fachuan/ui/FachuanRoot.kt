@@ -1,6 +1,11 @@
 package top.xlaw.fachuan.ui
 
+import android.content.Intent
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -8,7 +13,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -19,9 +32,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.IncomingIntent
+import top.xlaw.fachuan.core.model.AppearanceMode
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.data.settings.AppSettings
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.share.ShareIntake
+import top.xlaw.fachuan.sms.CourtSmsScheduler
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.store.IncomingRouter
 import top.xlaw.fachuan.store.SessionScopeAction
@@ -38,9 +56,18 @@ import java.util.UUID
  * - 深链 `fachuan://web/...` 切到 Web Tab 并加载站内路径（不走外部浏览器）；
  * - 分享入站读取 `shareUris`（IO 线程校验扩展名与 20MB 上限）并附加到本地草稿。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStateOf(null) }) {
-    FachuanTheme {
+fun FachuanRoot(
+    incoming: MutableState<IncomingIntent?> = remember { mutableStateOf(null) },
+    onInjectIncoming: (Intent) -> Unit = {},
+) {
+    // 外观覆盖（跟随系统/浅色/深色）在根层读一次，传给主题与 WebView 共用。
+    val settingsStore: SettingsStore = koinInject()
+    val settings by settingsStore.flow.collectAsState(initial = AppSettings())
+    val systemDark = isSystemInDarkTheme()
+    val darkTheme = AppearanceMode.from(settings.appearance).isDark(systemDark)
+    FachuanTheme(darkTheme = darkTheme) {
         val store: AppSessionStore = koinInject()
         val state by store.state.collectAsState()
         val context = LocalContext.current
@@ -62,6 +89,26 @@ fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStat
                 backStack.clear()
                 backStack.add(LoginRoute)
             }
+        }
+
+        // 已登录且开启法院短信自动收集时：确保 15 分钟周期任务就绪，并在每次切回前台时立即补扫一次
+        LaunchedEffect(state.user, settings.courtSmsSyncEnabled) {
+            if (state.user != null && settings.courtSmsSyncEnabled) {
+                runCatching {
+                    CourtSmsScheduler.syncSchedule(context, enabled = true)
+                    CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L)
+                }
+            }
+        }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, state.user, settings.courtSmsSyncEnabled) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && state.user != null && settings.courtSmsSyncEnabled) {
+                    runCatching { CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L) }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
         LaunchedEffect(state.user, state.sessionsLoaded, incoming.value) {
@@ -129,32 +176,52 @@ fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStat
             top.xlaw.fachuan.ui.shell.SplashScreen()
             return@FachuanTheme
         }
-        NavDisplay<NavKey>(
-            backStack = backStack,
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
-                rememberViewModelStoreNavEntryDecorator<NavKey>(),
-            ),
-            entryProvider = entryProvider {
-                entry<LoginRoute> {
-                    LoginScreen(
-                        store = store,
-                        onLoggedIn = {
-                            backStack.clear()
-                            backStack.add(ShellRoute)
-                        },
-                    )
-                }
-                entry<ShellRoute> {
-                    ShellScreen(
-                        store = store,
-                        onLoggedOut = {
-                            backStack.clear()
-                            backStack.add(LoginRoute)
-                        },
-                    )
-                }
-            },
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { testTagsAsResourceId = true },
+        ) {
+            NavDisplay<NavKey>(
+                backStack = backStack,
+                entryDecorators = listOf(
+                    rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+                    rememberViewModelStoreNavEntryDecorator<NavKey>(),
+                ),
+                entryProvider = entryProvider {
+                    entry<LoginRoute> {
+                        LoginScreen(
+                            store = store,
+                            onLoggedIn = {
+                                backStack.clear()
+                                backStack.add(ShellRoute)
+                            },
+                        )
+                    }
+                    entry<ShellRoute> {
+                        ShellScreen(
+                            store = store,
+                            onLoggedOut = {
+                                backStack.clear()
+                                backStack.add(LoginRoute)
+                            },
+                            onInjectIncoming = onInjectIncoming,
+                        )
+                    }
+                },
+            )
+            appDebugBridge.RootHudOverlay(modifier = Modifier.align(Alignment.TopCenter))
+            appDebugBridge.DebugHost(
+                store = store,
+                onLoggedIn = {
+                    backStack.clear()
+                    backStack.add(ShellRoute)
+                },
+                onLoggedOut = {
+                    backStack.clear()
+                    backStack.add(LoginRoute)
+                },
+                onInjectIncoming = onInjectIncoming,
+            )
+        }
     }
 }

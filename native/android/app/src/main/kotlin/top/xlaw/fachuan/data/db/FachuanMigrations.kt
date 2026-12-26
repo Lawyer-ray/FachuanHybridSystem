@@ -31,3 +31,29 @@ val MIGRATION_1_2: Migration = Migration(1, 2) { connection ->
             "PRIMARY KEY(`session_id`, `message_id`))",
     )
 }
+
+/**
+ * 2 → 3：新增字段级加密的法院短信本地队列表 `court_sms_queue` 及 `dedup_hash` 唯一索引。
+ */
+val MIGRATION_2_3: Migration = Migration(2, 3) { connection ->
+    connection.execSQL(
+        "CREATE TABLE IF NOT EXISTS `court_sms_queue` (" +
+            "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+            "`dedup_hash` TEXT NOT NULL, " +
+            "`system_sms_id` INTEGER NOT NULL, " +
+            "`sender_cipher` TEXT NOT NULL, " +
+            "`content_cipher` TEXT NOT NULL, " +
+            "`match_reason` TEXT NOT NULL, " +
+            "`received_at_ms` INTEGER NOT NULL, " +
+            "`status` TEXT NOT NULL, " +
+            "`remote_sms_id` INTEGER, " +
+            "`retry_count` INTEGER NOT NULL, " +
+            "`last_error` TEXT NOT NULL, " +
+            "`created_at_ms` INTEGER NOT NULL, " +
+            "`updated_at_ms` INTEGER NOT NULL)",
+    )
+    connection.execSQL(
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_court_sms_queue_dedup_hash` " +
+            "ON `court_sms_queue` (`dedup_hash`)",
+    )
+}

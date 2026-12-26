@@ -322,7 +322,7 @@ function NewProjectDialogForm({
           拖放提示层用的是 `fixed`，不需要定位祖先，见 `ContractDropOverlay`。 */}
       <DialogContent
         className={cn(
-          'max-h-[calc(100dvh-2rem)] overflow-y-auto',
+          'max-h-[calc(var(--app-vh)*100-2rem)] overflow-y-auto',
           // 登录态失效时右栏多一列扫码：窄窗塞两列会把项目名压成一条缝，所以整窗拉宽，
           // 表单那列宽度不变（`sm:max-w-[620px]` 减去内边距 ≈ 左列宽）。
           // `min(…, calc(100% - 2rem))` 是为了 640–960px 的窄屏也留出边距，

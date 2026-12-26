@@ -35,7 +35,7 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
       <div
         // 宽视口（助手并排 / 分屏把日历压窄后仍可能视口很宽）居中限宽，
         // 否则一张 1400px 通屏底部抽屉比被它挡住的日历还难看清；手机上仍满宽
-        className={`fixed inset-x-0 bottom-0 z-61 mx-auto flex w-full max-w-[640px] max-h-[72vh] flex-col rounded-t-panel bg-card shadow-md transition-transform duration-300 ease-out ${
+        className={`fixed inset-x-0 bottom-0 z-61 mx-auto flex w-full max-w-[640px] max-h-[calc(var(--app-vh)*72)] flex-col rounded-t-panel bg-card shadow-md transition-transform duration-300 ease-out ${
           open ? 'translate-y-0' : 'translate-y-[105%]'
         }`}
       >
