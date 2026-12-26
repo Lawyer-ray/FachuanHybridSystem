@@ -87,6 +87,40 @@ final class AppSystemObserverBag: @unchecked Sendable {
     deinit { removeAll() }
 }
 
+/// 主窗与 macOS 菜单栏工作台共用的隐私遮罩纯判定（AUDIT P1-8）：任一条成立即遮罩，
+/// 两侧必须同源，防止「主窗遮了菜单栏没遮」。
+struct PrivacyShieldDecision: Equatable {
+    let deviceLocked: Bool
+    let biometricLocked: Bool
+    let lockOnInactive: Bool
+    let appInactive: Bool
+
+    var isShielded: Bool {
+        deviceLocked || biometricLocked || (lockOnInactive && appInactive)
+    }
+}
+
+/// App 活跃/非活跃 observer 的轻量持有盒（与 `AppSystemObserverBag` 分开，不参与 9 个系统通知计数）。
+final class AppActivityObserverBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [NSObjectProtocol] = []
+
+    func add(_ token: NSObjectProtocol) {
+        lock.withLock { tokens.append(token) }
+    }
+
+    func removeAll() {
+        let current = lock.withLock { () -> [NSObjectProtocol] in
+            let all = tokens
+            tokens.removeAll()
+            return all
+        }
+        for token in current { NotificationCenter.default.removeObserver(token) }
+    }
+
+    deinit { removeAll() }
+}
+
 /// 应用级模型：Bot 和 Web 共用 AuthManager。每次身份交接都先收回旧代次的读写权。
 @MainActor
 @Observable
@@ -100,7 +134,12 @@ final class AppModel {
     let apiURL: URL?
     /// 启动配置非法时暴露给界面显式报错；合法时为 nil。
     let startupConfigurationIssue: DeploymentURLIssue?
+    /// 启动配置合法且通过 `DeploymentURLValidator` 的 Web 地址；非法时仅为类型占位（默认值），
+    /// 绝不可直接用于渲染 WebTabView —— 必须经 `webTabConfiguration` 双闸判断。
     let webURL: URL
+    /// Web 地址配置非法时的原因（AUDIT P1-7 fail-closed）：非 nil 时 Web 标签页不渲染 WebView，
+    /// 避免向任意 origin 注入 JWT。Bot 标签页不受影响。
+    let webURLIssue: DeploymentURLIssue?
     let session: URLSession
     /// 当前 Web 会话的 nonPersistent 数据存储：账号交接时整体轮换，旧 store 随旧 WebView 一起丢弃。
     private(set) var webDataStore = WKWebsiteDataStore.nonPersistent()
@@ -191,6 +230,28 @@ final class AppModel {
         return 0
         #endif
     }
+    /// App 级非活跃状态（AUDIT P1-8）：macOS 由 `NSApplication` 活跃状态通知维护，
+    /// 主窗与菜单栏工作台共用同一判据（MenuBarExtra 是独立 Scene，其 scenePhase 不可靠）。
+    /// iOS 不在此维护，沿用现有 scenePhase 逻辑。
+    var isAppInactive = false
+    /// App 活跃/非活跃 observer 持有盒：与 `systemObservers`（9 个系统锁屏/睡眠 observer）分开计数，
+    /// 随 AppModel 释放同步移除，不留全局闭包。
+    @ObservationIgnored private let appActivityObservers = AppActivityObserverBag()
+
+    /// `lockOnInactive` 对应的切后台遮罩是否生效（主窗 / 菜单栏 / Spotlight 共用同源判定）。
+    var isInactivityShielded: Bool { settings.lockOnInactive && isAppInactive }
+
+    /// 菜单栏工作台是否应显示隐私锁层（AUDIT P1-8）：与主窗 `shieldState` 同源，
+    /// 涵盖系统锁屏/睡眠/快速用户切换、生物识别锁、`lockOnInactive` 切后台。
+    var isPrivacyShielded: Bool {
+        PrivacyShieldDecision(
+            deviceLocked: isMacScreenLocked,
+            biometricLocked: biometricLock.isLocked,
+            lockOnInactive: settings.lockOnInactive,
+            appInactive: isAppInactive
+        ).isShielded
+    }
+
     /// 仅首次 attach 尝试按 `notificationsEnabled` 请求一次本地通知授权；`detach` 复位。
     @ObservationIgnored var attemptedInitialNotificationAuthorization = false
     var currentAccount: AccountNamespace?
@@ -215,7 +276,10 @@ final class AppModel {
         apiURL = resolvedAPIURL
         startupConfigurationIssue = resolvedAPIURL == nil
             ? (settings.apiBaseURLIssue ?? .malformed) : nil
-        webURL = settings.webURLValue
+        let resolvedWebURL = settings.effectiveWebURL
+        webURLIssue = resolvedWebURL == nil ? (settings.webURLIssue ?? .malformed) : nil
+        // 仅类型占位：非法配置时绝不由 WebTabView 读取，必须经 webTabConfiguration 双闸。
+        webURL = resolvedWebURL ?? URL(string: SettingsStore.defaultWebURL)!
         self.session = session
         self.notificationSink = notificationSink ?? SystemNotificationSink()
         networkMonitor.start()
@@ -245,6 +309,7 @@ final class AppModel {
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
         #if os(macOS)
         observeSystemNotifications()
+        observeAppActivation()
         #endif
         PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
             self?.taskMonitor?.requestRefresh()
@@ -255,7 +320,50 @@ final class AppModel {
         AppGroupHandoff.purgeExpired()
     }
 
+    /// Web 标签页配置决策（AUDIT P1-7）：非法 Web 地址一律 `.blocked`，不渲染 WebView。
+    enum WebTabConfiguration: Equatable {
+        case ready(URL)
+        case blocked(DeploymentURLIssue)
+    }
+
+    var webTabConfiguration: WebTabConfiguration {
+        if let webURLIssue { return .blocked(webURLIssue) }
+        return .ready(webURL)
+    }
+
     #if os(macOS)
+    /// App 级活跃状态变化（resign/become active）：驱动主窗与菜单栏共用的 `isAppInactive`，
+    /// 并在离开前台且开启 `lockOnInactive` 时立即清空菜单栏 store 的敏感内容（AUDIT P1-8）。
+    func applyAppScenePhase(active: Bool) {
+        let inactive = !active
+        if isAppInactive != inactive { isAppInactive = inactive }
+        guard inactive, settings.lockOnInactive else { return }
+        // 与系统锁屏 `applyMacScreenLockState(true)` 同样清场：切后台即清菜单栏 store 敏感内容（
+        // 法院短信/收件箱/发票正文与详情），回前台由 MenuBarRootView.onChange(isPrivacyShielded) 重拉。
+        menuBarStore?.clearSensitiveContentForPrivacyShield()
+    }
+
+    /// 只监听 `NSApplication` 活跃状态（App 级、主窗关闭/仅菜单栏运行时仍然生效）。
+    private func observeAppActivation() {
+        let center = NotificationCenter.default
+        let resign = center.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAppScenePhase(active: false) }
+        }
+        let become = center.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAppScenePhase(active: true) }
+        }
+        appActivityObservers.add(resign)
+        appActivityObservers.add(become)
+    }
+
     /// 注册 9 个系统通知 observer；每个句柄同时登记到 `systemObservers`，`deinit` 统一移除。
     private func observeSystemNotifications() {
         let center = DistributedNotificationCenter.default()
