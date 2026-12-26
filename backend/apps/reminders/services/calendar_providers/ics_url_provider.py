@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from apps.core.utils.outbound_guard import is_public_ip
+
 from .base import CalendarEvent
 from .ics_provider import IcsFileProvider
 
@@ -185,7 +187,9 @@ class IcsUrlProvider:
         except ValueError:
             ip = None
         if ip is not None:
-            if ip.is_private or ip.is_loopback or ip.is_reserved:
+            # 与 fetch_url 共用同一非公网口径（B-INJ-06 同族）：NAT64 / IPv4-translated /
+            # 组播 / CGNAT / 198.18 等只靠 is_private/is_reserved 会漏。
+            if not is_public_ip(ip):
                 return "不允许访问内网地址", "", ""
             return "", hostname, str(ip)
 
@@ -208,7 +212,7 @@ class IcsUrlProvider:
                 resolved = ipaddress.ip_address(str(addr).split("%")[0])
             except ValueError:
                 continue
-            if resolved.is_private or resolved.is_loopback or resolved.is_reserved:
+            if not is_public_ip(resolved):
                 return "不允许访问内网地址", "", ""
             if not resolved_ip:
                 resolved_ip = str(resolved)
