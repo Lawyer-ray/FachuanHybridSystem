@@ -1,0 +1,8 @@
+# Issue 模板配置。
+# 仓库当前不提供其他 issue 模板（空白 issue 保持开启）；
+# 安全漏洞只走私密报告渠道，不要在公开 issue 披露细节（见 SECURITY.md）。
+blank_issues_enabled: true
+contact_links:
+  - name: 报告安全漏洞（GitHub 私密漏洞报告）
+    url: https://github.com/Lawyer-ray/FachuanHybridSystem/security/advisories/new
+    about: 请通过 GitHub Private Vulnerability Reporting 私密提交，不要在公开 issue 披露漏洞细节。详见 SECURITY.md。
