@@ -251,6 +251,47 @@ class TestGates:
         assert not review_pipeline.has_quantified_consequence("建议关注相关风险")
         assert not review_pipeline.has_quantified_consequence("")
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("12345678", False),
+            ("12345678元", True),
+            ("编号1234567890没有单位", False),
+            ("A12345元", True),
+            ("12345%", True),
+            ("1.5倍", True),
+            ("1个月", True),
+            ("99元99元", True),
+        ],
+    )
+    def test_quantified_detector_boundaries(self, text: str, expected: bool) -> None:
+        assert review_pipeline.has_quantified_consequence(text) is expected
+
+    def test_quantified_detector_long_digit_run_no_unit_stays_linear(self) -> None:
+        """无单位超长纯数字串不得在 `_QUANTIFIED_RE` 上 O(N²) 逐位重试。"""
+        import time
+
+        started = time.perf_counter()
+        assert not review_pipeline.has_quantified_consequence("编号 " + "1" * 10000 + " 无单位")
+        elapsed = time.perf_counter() - started
+        assert elapsed < 0.5, f"10,000 位无单位数字串耗时 {elapsed:.3f}s（疑似回溯退化）"
+
+    def test_quantified_regex_matches_legacy_pattern(self) -> None:
+        """`(?<!\\d)` 改写必须与原式在任意输入上逐项等价（含起点/边界）。"""
+        import random
+        import re
+
+        from apps.doc_workspace.services import review_gates
+
+        legacy = re.compile(r"\d+(?:\.\d+)?\s*(?:%|％|万|亿|元|日|天|个月|年|倍|次|条|页)")
+        rng = random.Random(20261226)
+        alphabet = "0123456789.,万元日%亿个月年倍次条页 无"
+        for _ in range(2000):
+            sample = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 24)))
+            actual = [(m.start(), m.end(), m.group(0)) for m in review_gates._QUANTIFIED_RE.finditer(sample)]
+            expected = [(m.start(), m.end(), m.group(0)) for m in legacy.finditer(sample)]
+            assert actual == expected, f"sample={sample!r}"
+
 
 class TestRunReviewShape:
     def test_review_creates_run_without_second_docx(self, wired: Path) -> None:
