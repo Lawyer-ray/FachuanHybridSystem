@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -29,6 +29,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.IncomingIntent
@@ -62,38 +64,57 @@ fun FachuanRoot(
     incoming: MutableState<IncomingIntent?> = remember { mutableStateOf(null) },
     onInjectIncoming: (Intent) -> Unit = {},
 ) {
-    // 外观覆盖（跟随系统/浅色/深色）在根层读一次，传给主题与 WebView 共用。
+    // 外观覆盖（跟随系统/浅色/深色）与法院短信开关在根层读一次；只订阅这两个字段的切片，
+    // 法院短信扫描游标（courtSmsLastSystemId/LastScanAtMs）每 15 分钟刷新时不触发根层重组。
     val settingsStore: SettingsStore = koinInject()
-    val settings by settingsStore.flow.collectAsState(initial = AppSettings())
+    val settingsSlice by remember(settingsStore) {
+        settingsStore.flow
+            .map { settings -> settings.appearance to settings.courtSmsSyncEnabled }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = AppSettings().appearance to AppSettings().courtSmsSyncEnabled)
     val systemDark = isSystemInDarkTheme()
-    val darkTheme = AppearanceMode.from(settings.appearance).isDark(systemDark)
+    val darkTheme = AppearanceMode.from(settingsSlice.first).isDark(systemDark)
     FachuanTheme(darkTheme = darkTheme) {
         val store: AppSessionStore = koinInject()
-        val state by store.state.collectAsState()
         val context = LocalContext.current
-        var restoring by remember { mutableStateOf(true) }
+        val user by store.stateSlice { it.user }
+        val loggedOutByAuth by store.stateSlice { it.loggedOutByAuth }
+        val sessionsLoaded by store.stateSlice { it.sessionsLoaded }
+        val accountId by store.stateSlice { it.accountId }
+        val sessions by store.stateSlice { it.sessions }
+        val courtSmsSyncEnabled = settingsSlice.second
+        // Activity 重建（深浅色/fontScale 切换）时 store 是进程级单例、已绑定账号：不再重跑
+        // restoreSession（避免 Keystore 读 + /me 网络 + Splash 闪烁），直接用已有登录态进 Shell。
+        // 进程被杀后重建时 store 内存为空 → 仍走 Splash + restoreSession，失败则回落登录页。
+        var restoring by remember { mutableStateOf(store.state.value.user == null) }
         val backStack = rememberNavBackStack(LoginRoute)
 
         LaunchedEffect(Unit) {
-            val restored = store.restoreSession()
-            if (restored) {
-                backStack.clear()
-                backStack.add(ShellRoute)
+            if (store.state.value.user != null) {
+                if (backStack.lastOrNull() != ShellRoute) {
+                    backStack.clear()
+                    backStack.add(ShellRoute)
+                }
+                restoring = false
+                return@LaunchedEffect
             }
+            val restored = store.restoreSession()
+            backStack.clear()
+            backStack.add(if (restored) ShellRoute else LoginRoute)
             restoring = false
         }
 
         // 认证失效或 Web 侧登出时自动回到登录页
-        LaunchedEffect(state.loggedOutByAuth) {
-            if (state.loggedOutByAuth) {
+        LaunchedEffect(loggedOutByAuth) {
+            if (loggedOutByAuth) {
                 backStack.clear()
                 backStack.add(LoginRoute)
             }
         }
 
         // 已登录且开启法院短信自动收集时：确保 15 分钟周期任务就绪，并在每次切回前台时立即补扫一次
-        LaunchedEffect(state.user, settings.courtSmsSyncEnabled) {
-            if (state.user != null && settings.courtSmsSyncEnabled) {
+        LaunchedEffect(user, courtSmsSyncEnabled) {
+            if (user != null && courtSmsSyncEnabled) {
                 runCatching {
                     CourtSmsScheduler.syncSchedule(context, enabled = true)
                     CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L)
@@ -101,9 +122,9 @@ fun FachuanRoot(
             }
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner, state.user, settings.courtSmsSyncEnabled) {
+        DisposableEffect(lifecycleOwner, user, courtSmsSyncEnabled) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME && state.user != null && settings.courtSmsSyncEnabled) {
+                if (event == Lifecycle.Event.ON_RESUME && user != null && courtSmsSyncEnabled) {
                     runCatching { CourtSmsScheduler.triggerSoon(context, delaySeconds = 1L) }
                 }
             }
@@ -111,14 +132,14 @@ fun FachuanRoot(
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        LaunchedEffect(state.user, state.sessionsLoaded, incoming.value) {
+        LaunchedEffect(user, sessionsLoaded, incoming.value) {
             val event = incoming.value ?: return@LaunchedEffect
-            if (state.user == null) return@LaunchedEffect
+            if (user == null) return@LaunchedEffect
             // 冷启动点通知：等待会话列表加载完再做归属核验，避免空集合误拦截
-            if (event.notificationSessionId != null && !state.sessionsLoaded) return@LaunchedEffect
+            if (event.notificationSessionId != null && !sessionsLoaded) return@LaunchedEffect
 
-            val ownedIds = state.sessions.map { it.sessionId }.toSet()
-            val routed = IncomingRouter.route(event, state.accountId, ownedIds)
+            val ownedIds = sessions.map { it.sessionId }.toSet()
+            val routed = IncomingRouter.route(event, accountId, ownedIds)
             if (!routed.navigationAllowed) {
                 incoming.value = null
                 return@LaunchedEffect

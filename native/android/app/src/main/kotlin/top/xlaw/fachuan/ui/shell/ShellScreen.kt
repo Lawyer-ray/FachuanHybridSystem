@@ -6,8 +6,6 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,7 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +26,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,17 +51,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -72,6 +75,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -96,9 +103,11 @@ import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.bot.AdaptiveBotShell
+import top.xlaw.fachuan.ui.bot.BotChatActions
 import top.xlaw.fachuan.ui.bot.BotChatScreen
 import top.xlaw.fachuan.ui.bot.isTwoPane
 import top.xlaw.fachuan.ui.settings.SettingsSheet
+import top.xlaw.fachuan.ui.stateSlice
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
@@ -137,6 +146,11 @@ fun SplashScreen() {
  * - 省出底部 80dp 垂直空间，Bot 输入胶囊直抵系统手势条/键盘，Web 网页铺满全高；
  * - 共享顶栏在 Bot 模式左 `☰` / 右 `+`，Web 模式左空 / 右 `↻` 刷新，位置纹丝不动；
  * - Bot 与 Web 在同一 `Box` 内保活，160ms 透明度交叉过渡，切 Tab 不销毁 WebView。
+ *
+ * 重组边界（Top #3）：根组合**不再** `collectAsState()` 整份 `BotUiState`，而是用 [stateSlice]
+ * 只订阅本层真正用到的控制字段（错误 / 提示 / 待办事件 / 草稿）；会话列表与消息由抽屉、Bot 页等
+ * 叶子各自订阅，因此 SSE 每个 delta 不会让整个壳（含抽屉 200 条会话列表）整树重组。
+ * `selectedTab` / `webVisited` / `currentWebPath` 用 `rememberSaveable` 保持配置重建（深浅色切换）状态。
  */
 @Composable
 fun ShellScreen(
@@ -147,16 +161,24 @@ fun ShellScreen(
 ) {
     val shellViewModel: ShellViewModel = koinViewModel()
     val config: AppConfig = koinInject()
-    val state by store.state.collectAsState()
-    var selectedTab by remember { mutableStateOf(if (initialWebPath != null) ShellTab.Web else ShellTab.Bot) }
-    var webVisited by remember { mutableStateOf(initialWebPath != null) }
-    var currentWebPath by remember { mutableStateOf(initialWebPath ?: "/") }
+    var selectedTab by rememberSaveable { mutableStateOf(if (initialWebPath != null) ShellTab.Web else ShellTab.Bot) }
+    var webVisited by rememberSaveable { mutableStateOf(initialWebPath != null) }
+    var currentWebPath by rememberSaveable { mutableStateOf(initialWebPath ?: "/") }
     var renameTarget by remember { mutableStateOf<AgentSession?>(null) }
     var deleteTarget by remember { mutableStateOf<AgentSession?>(null) }
     var savingEnvelope by remember { mutableStateOf<DownloadEnvelope?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var scopePickerRequestNonce by remember { mutableIntStateOf(0) }
     val webController = remember { WebTabController() }
+
+    // 根层只订阅控制字段（每帧 SSE delta 不会命中这些字段 → 根组件不重组）
+    val needsAccessVerification by store.stateSlice { it.needsAccessVerification }
+    val errorMessage by store.stateSlice { it.errorMessage }
+    val statusNotice by store.stateSlice { it.statusNotice }
+    val pendingWebPath by store.stateSlice { it.pendingWebPath }
+    val pendingTab by store.stateSlice { it.pendingTab }
+    val pendingDownload by store.stateSlice { it.pendingDownload }
+    val pendingExternalUrl by store.stateSlice { it.pendingExternalUrl }
 
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val twoPane = isTwoPane(adaptiveInfo.windowSizeClass, adaptiveInfo.windowSizeClass)
@@ -272,8 +294,8 @@ fun ShellScreen(
         }
     }
 
-    LaunchedEffect(state.needsAccessVerification) {
-        if (state.needsAccessVerification && config.webOrigin.startsWith("https://")) {
+    LaunchedEffect(needsAccessVerification) {
+        if (needsAccessVerification && config.webOrigin.startsWith("https://")) {
             accessVerificationLauncher.launch(AccessVerificationActivity.createIntent(context, config.webOrigin))
         }
     }
@@ -284,9 +306,7 @@ fun ShellScreen(
         store.loadScopeOptions()
         store.refreshPending()
     }
-    LaunchedEffect(state.draft?.key, state.draft?.revision, state.draft?.text) {
-        state.draft?.let { shellViewModel.syncFromDraft(it) }
-    }
+    DraftSyncEffect(store = store, shellViewModel = shellViewModel)
     // 输入即落草稿（与 Apple DraftBook.edit 的 250ms 合并写同口径）：
     // 之前只在点发送时才 flushToDraft，导致输入到一半退进程/重启后草稿全丢（「重进恢复草稿」失效）。
     LaunchedEffect(shellViewModel) {
@@ -305,17 +325,21 @@ fun ShellScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         shellViewModel.flushToDraft { text -> store.editDraft { it.copy(text = text) } }
     }
-    LaunchedEffect(state.errorMessage) {
-        state.errorMessage?.let {
+    LaunchedEffect(errorMessage) {
+        errorMessage?.let {
             snackbarHostState.showSnackbar(it)
             store.clearError()
         }
     }
-    LaunchedEffect(state.statusNotice) {
+    // 一次性提示（含 compact 结果）：`consumeNotice()` 会把 statusNotice 置空并让本 effect key 变化；
+    // 因此在 composition 作用域另起协程展示 snackbar，避免 showSnackbar 随 key 变化被立即取消（旧实现只闪一帧）。
+    LaunchedEffect(statusNotice) {
         val msg = store.consumeNotice()
-        if (msg != null) snackbarHostState.showSnackbar(msg)
+        if (msg != null) {
+            scope.launch { snackbarHostState.showSnackbar(msg) }
+        }
     }
-    LaunchedEffect(state.pendingWebPath) {
+    LaunchedEffect(pendingWebPath) {
         val path = store.consumePendingWebPath()
         if (path != null) {
             currentWebPath = path
@@ -323,7 +347,7 @@ fun ShellScreen(
             selectedTab = ShellTab.Web
         }
     }
-    LaunchedEffect(state.pendingTab) {
+    LaunchedEffect(pendingTab) {
         val tab = store.consumePendingTab()
         when (tab) {
             "web" -> {
@@ -342,7 +366,7 @@ fun ShellScreen(
             else -> Unit
         }
     }
-    LaunchedEffect(state.pendingDownload) {
+    LaunchedEffect(pendingDownload) {
         val envelope = store.consumePendingDownload()
         if (envelope != null) {
             savingEnvelope = envelope
@@ -354,7 +378,7 @@ fun ShellScreen(
             }
         }
     }
-    LaunchedEffect(state.pendingExternalUrl) {
+    LaunchedEffect(pendingExternalUrl) {
         val url = store.consumeExternalUrl()
         if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
             val uri = url.toUri()
@@ -370,10 +394,69 @@ fun ShellScreen(
         }
     }
 
-    val performLogout: () -> Unit = {
-        store.logout()
-        onLoggedOut()
+    val performLogout: () -> Unit = remember(store, onLoggedOut) {
+        {
+            store.logout()
+            onLoggedOut()
+        }
     }
+
+    // 稳定回调：remember 后传给抽屉/顶栏，避免每次重组都新建 lambda
+    val onDrawerSelect: (String) -> Unit = remember(store, shellViewModel, scope, drawerState) {
+        { id ->
+            shellViewModel.clearDraftState(store)
+            // 先等抽屉收起动画播完，再切会话状态：切换要拆旧消息列表 + 画新内容
+            // （真机实搭 50–75ms 长帧），跟收起动画抢 UI 线程会让抽屉「抖一下直接瞬移」。
+            scope.launch {
+                if (drawerState.isOpen) runCatching { drawerState.close() }
+                store.selectSession(id)
+            }
+        }
+    }
+    val onDrawerNewChat: () -> Unit = remember(store, shellViewModel, scope, drawerState) {
+        {
+            shellViewModel.clearDraftState(store)
+            scope.launch {
+                if (drawerState.isOpen) runCatching { drawerState.close() }
+                store.newLocalDraft(SessionScope.chat)
+            }
+        }
+    }
+    val onDirectSelect: (String) -> Unit = remember(store, shellViewModel) {
+        { id ->
+            shellViewModel.clearDraftState(store)
+            store.selectSession(id)
+        }
+    }
+    val onDirectNewChat: () -> Unit = remember(store, shellViewModel) {
+        {
+            shellViewModel.clearDraftState(store)
+            store.newLocalDraft(SessionScope.chat)
+        }
+    }
+    val onRenameRequest: (AgentSession) -> Unit = remember { { renameTarget = it } }
+    val onDeleteRequest: (AgentSession) -> Unit = remember { { deleteTarget = it } }
+    val onOpenSettings: () -> Unit = remember { { showSettings = true } }
+    val onDrawerOpenSettings: () -> Unit = remember(scope, drawerState) {
+        {
+            scope.launch { runCatching { drawerState.close() } }
+            showSettings = true
+        }
+    }
+    val onDrawerLogout: () -> Unit = remember(scope, drawerState, performLogout) {
+        {
+            scope.launch { runCatching { drawerState.close() } }
+            performLogout()
+        }
+    }
+    val onOpenDrawer: () -> Unit = remember(scope, drawerState) { { scope.launch { drawerState.open() } } }
+    val onSelectTab: (ShellTab) -> Unit = remember {
+        { next ->
+            if (next == ShellTab.Web) webVisited = true
+            selectedTab = next
+        }
+    }
+    val onWebReload: () -> Unit = remember(webController) { { webController.reload() } }
 
     renameTarget?.let { target ->
         RenameSessionDialog(
@@ -397,12 +480,16 @@ fun ShellScreen(
                         deleteTarget = null
                         store.deleteSession(target.sessionId)
                     },
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DELETE_CONFIRM),
                 ) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+                TextButton(
+                    onClick = { deleteTarget = null },
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DELETE_CANCEL),
+                ) { Text("取消") }
             },
         )
     }
@@ -415,36 +502,14 @@ fun ShellScreen(
         drawerState = drawerState,
         gesturesEnabled = !twoPane && selectedTab == ShellTab.Bot,
         drawerContent = {
-            SessionDrawerSheet(
-                userName = state.user?.realName?.takeIf { it.isNotBlank() } ?: state.user?.username.orEmpty(),
-                sessions = state.sessions,
-                currentSessionId = state.currentSessionId,
-                onSelect = { id ->
-                    shellViewModel.clearDraftState(store)
-                    // 先等抽屉收起动画播完，再切会话状态：切换要拆旧消息列表 + 画新内容
-                    // （真机实搭 50–75ms 长帧），跟收起动画抢 UI 线程会让抽屉「抖一下直接瞬移」。
-                    scope.launch {
-                        if (drawerState.isOpen) runCatching { drawerState.close() }
-                        store.selectSession(id)
-                    }
-                },
-                onNewChat = {
-                    shellViewModel.clearDraftState(store)
-                    scope.launch {
-                        if (drawerState.isOpen) runCatching { drawerState.close() }
-                        store.newLocalDraft(SessionScope.chat)
-                    }
-                },
-                onRename = { session -> renameTarget = session },
-                onDelete = { session -> deleteTarget = session },
-                onOpenSettings = {
-                    scope.launch { runCatching { drawerState.close() } }
-                    showSettings = true
-                },
-                onLogout = {
-                    scope.launch { runCatching { drawerState.close() } }
-                    performLogout()
-                },
+            ShellDrawerSheet(
+                store = store,
+                onSelect = onDrawerSelect,
+                onNewChat = onDrawerNewChat,
+                onRename = onRenameRequest,
+                onDelete = onDeleteRequest,
+                onOpenSettings = onDrawerOpenSettings,
+                onLogout = onDrawerLogout,
             )
         },
     ) {
@@ -462,35 +527,25 @@ fun ShellScreen(
                 UnifiedTopBar(
                     selectedTab = selectedTab,
                     showMenuButton = !twoPane,
-                    onSelectTab = { next ->
-                        if (next == ShellTab.Web) webVisited = true
-                        selectedTab = next
-                    },
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onNewChat = {
-                        shellViewModel.clearDraftState(store)
-                        store.newLocalDraft(SessionScope.chat)
-                    },
-                    onWebReload = { webController.reload() },
+                    onSelectTab = onSelectTab,
+                    onOpenDrawer = onOpenDrawer,
+                    onNewChat = onDirectNewChat,
+                    onWebReload = onWebReload,
                 )
                 HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
                 // ── 主画布：Bot 与 Web 同 Box 保活，160ms 交叉淡入淡出 ──
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val webAlpha by animateFloatAsState(
-                        targetValue = if (selectedTab == ShellTab.Web) 1f else 0f,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "webTabAlpha",
-                    )
-
                     if (selectedTab == ShellTab.Bot) {
                         BotTabContent(
                             store = store,
                             shellViewModel = shellViewModel,
-                            onRename = { renameTarget = it },
-                            onDelete = { deleteTarget = it },
+                            onSelect = onDirectSelect,
+                            onNewChat = onDirectNewChat,
+                            onRename = onRenameRequest,
+                            onDelete = onDeleteRequest,
                             onLogout = performLogout,
-                            onOpenSettings = { showSettings = true },
+                            onOpenSettings = onOpenSettings,
                             scopePickerRequestNonce = scopePickerRequestNonce,
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
@@ -502,14 +557,24 @@ fun ShellScreen(
                             config = config,
                             path = currentWebPath,
                             visible = selectedTab == ShellTab.Web,
-                            alpha = webAlpha,
                             webController = webController,
-                            onOpenExternal = { url -> store.openExternal(url) },
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * 草稿 → 输入框同步叶子：独立订阅 `draft` 切片，草稿 revision 每 250ms 变化时只重组这个空壳，
+ * 不再让 ShellScreen 根与整棵主画布跟着重组。
+ */
+@Composable
+private fun DraftSyncEffect(store: AppSessionStore, shellViewModel: ShellViewModel) {
+    val draft by store.stateSlice { it.draft }
+    LaunchedEffect(draft?.key, draft?.revision, draft?.text) {
+        draft?.let { shellViewModel.syncFromDraft(it) }
     }
 }
 
@@ -527,12 +592,12 @@ private fun UnifiedTopBar(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 左侧操作位（固定 44dp 宽度保证中间分段胶囊严格居中）
-        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+        // 左侧操作位（固定 48dp 宽度保证中间分段胶囊严格居中，且满足触控目标下限）
+        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             when (selectedTab) {
                 ShellTab.Bot -> if (showMenuButton) {
                     IconButton(
@@ -557,8 +622,8 @@ private fun UnifiedTopBar(
             ModeSegmentedPill(selectedTab = selectedTab, onSelectTab = onSelectTab)
         }
 
-        // 右侧操作位（固定 44dp 宽度）
-        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+        // 右侧操作位（固定 48dp 宽度）
+        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             when (selectedTab) {
                 ShellTab.Bot -> IconButton(
                     onClick = onNewChat,
@@ -598,7 +663,7 @@ private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> 
         border = BorderStroke(0.75.dp, semantic.border),
     ) {
         Row(
-            modifier = Modifier.padding(3.dp),
+            modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -618,31 +683,40 @@ private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> 
     }
 }
 
+/**
+ * 分段按钮：视觉尺寸保持 68×28dp，外层用 `minimumInteractiveComponentSize` 补足 48dp 触控高度，
+ * 并用 `selectable(role = Role.Tab)` 提供选中态语义（TalkBack 读「Bot，标签页，已选中」）。
+ */
 @Composable
 private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(
-        shape = RoundedCornerShape(7.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
-        shadowElevation = if (selected) 1.dp else 0.dp,
+    Box(
         modifier = modifier
-            .clip(RoundedCornerShape(7.dp))
-            .clickable(onClick = onClick),
+            .minimumInteractiveComponentSize()
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier.width(68.dp).height(28.dp),
-            contentAlignment = Alignment.Center,
+        Surface(
+            shape = RoundedCornerShape(7.dp),
+            color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+            shadowElevation = if (selected) 1.dp else 0.dp,
+            modifier = Modifier.clip(RoundedCornerShape(7.dp)),
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            Box(
+                modifier = Modifier.width(68.dp).heightIn(min = 28.dp).padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
         }
     }
 }
@@ -651,6 +725,8 @@ private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit,
 private fun BotTabContent(
     store: AppSessionStore,
     shellViewModel: ShellViewModel,
+    onSelect: (String) -> Unit,
+    onNewChat: () -> Unit,
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
     onLogout: () -> Unit,
@@ -659,32 +735,23 @@ private fun BotTabContent(
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
 ) {
-    val state by store.state.collectAsState()
-    val currentSession: AgentSession? = state.sessions.firstOrNull { it.sessionId == state.currentSessionId }
-    val scope = state.scope
     val semantic = LocalFachuanColors.current
+    // 回调容器只建一次：BotChatScreen 与抽屉收到的 lambda 全部稳定，重组时不被判脏
+    val actions = remember(store, shellViewModel) { BotChatActions(store, shellViewModel) }
 
     AdaptiveBotShell(
         widthSizeClass = widthSizeClass,
         heightSizeClass = heightSizeClass,
         drawer = {
             Row(modifier = Modifier.fillMaxWidth(0.32f).fillMaxHeight()) {
-                SessionDrawerContent(
+                ShellDrawerContent(
+                    store = store,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .background(semantic.sidebar),
-                    userName = state.user?.realName?.takeIf { it.isNotBlank() } ?: state.user?.username.orEmpty(),
-                    sessions = state.sessions,
-                    currentSessionId = state.currentSessionId,
-                    onSelect = { id ->
-                        shellViewModel.clearDraftState(store)
-                        store.selectSession(id)
-                    },
-                    onNewChat = {
-                        shellViewModel.clearDraftState(store)
-                        store.newLocalDraft(SessionScope.chat)
-                    },
+                    onSelect = onSelect,
+                    onNewChat = onNewChat,
                     onRename = onRename,
                     onDelete = onDelete,
                     onOpenSettings = onOpenSettings,
@@ -700,67 +767,9 @@ private fun BotTabContent(
         },
         content = {
             BotChatScreen(
-                session = currentSession,
-                sessionScope = scope,
-                messages = state.messages,
-                approvals = state.approvals,
-                questions = state.questions,
-                streaming = state.streaming,
-                errorMessage = state.errorMessage,
-                contextUsage = state.contextUsage,
-                isCompacting = state.isCompacting,
-                onCompact = { store.compactContext() },
-                inputState = shellViewModel.input,
-                selectedAgents = emptyList(),
-                backends = state.backends,
-                selectedBackend = state.selectedBackend,
-                selectedModel = state.selectedModel,
-                selectedThinkingLevel = state.selectedThinkingLevel,
-                onSend = {
-                    shellViewModel.flushToDraft { text ->
-                        store.editDraft { it.copy(text = text) }
-                    }
-                    if (store.send()) {
-                        shellViewModel.resetInput()
-                    }
-                },
-                onStop = { store.stop() },
-                onApprove = { approval, approved ->
-                    if (!appDebugBridge.interceptMockApproval(store, approval.approvalId, approved)) {
-                        store.decideApproval(approval.approvalId, approved)
-                    }
-                },
-                onAnswerQuestion = { question, answers, skipped ->
-                    if (!appDebugBridge.interceptMockQuestion(store, question.questionId, skipped)) {
-                        store.answerQuestion(question.questionId, answers, skipped)
-                    }
-                },
-                onSkipQuestion = { question ->
-                    if (!appDebugBridge.interceptMockQuestion(store, question.questionId, skipped = true)) {
-                        store.answerQuestion(question.questionId, emptyList(), skipped = true)
-                    }
-                },
-                onBackendSelected = { kind -> store.selectBackend(kind) },
-                onModelSelected = { model -> store.selectModel(model) },
-                onThinkingLevelSelected = { level -> store.selectThinkingLevel(level) },
-                attachments = state.draft?.attachments.orEmpty(),
-                onAttachFile = { store.attachFile(it) },
-                onRemoveAttachment = { store.removeAttachment(it) },
-                onAttachmentRejected = { store.showNotice(it) },
-                scopeOptions = state.scopeOptions,
-                onSelectScope = { nextScope ->
-                    shellViewModel.clearDraftState(store)
-                    store.newLocalDraft(nextScope)
-                },
-                onQuickPrompt = { prompt ->
-                    store.editDraft { it.copy(text = prompt) }
-                },
-                loadingHistory = state.loadingHistory,
-                hasMoreHistory = state.hasMoreHistory,
-                loadingMoreHistory = state.loadingMoreHistory,
-                onLoadMoreHistory = { store.loadMoreHistory() },
-                onRateMessage = { mid, rating -> store.rateMessage(mid, rating) },
-                onRefreshPending = { store.refreshPending() },
+                store = store,
+                shellViewModel = shellViewModel,
+                actions = actions,
                 scopePickerRequestNonce = scopePickerRequestNonce,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -774,24 +783,39 @@ private fun WebTabContent(
     config: AppConfig,
     path: String,
     visible: Boolean,
-    alpha: Float,
     webController: WebTabController,
-    onOpenExternal: (String) -> Unit,
 ) {
-    val state by store.state.collectAsState()
+    val tokenVersion by store.stateSlice { it.tokenVersion }
     val webBase = config.webBaseUrl
     val initialUrl = if (path.startsWith("/") && !path.startsWith("//")) webBase.trimEnd('/') + path else webBase
     val apiBase = config.webApiBaseUrl
     val origins = remember(webBase) { setOf(webBase.toUri().let { "${it.scheme}://${it.authority}" }) }
-    val tokenVersion = state.tokenVersion
     val access = remember(tokenVersion) { store.currentAccessToken() }
     val refresh = remember(tokenVersion) { store.currentRefreshToken() }
+
+    // 动画读值下沉到 Web 层内部：切 Tab 的 160ms 淡入淡出只重组这里，不影响整个壳
+    val webAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        label = "webTabAlpha",
+    )
+
+    // 稳定回调：只建一次，避免 token 刷新/切 Tab 重组时 WebView AndroidView 收到新 lambda
+    val onTokenUpdate: (String, String) -> Unit = remember(store) {
+        { a, r -> store.onWebTokenUpdate(a, r) }
+    }
+    val onLogout: () -> Unit = remember(store) { { store.onWebLogout() } }
+    val onRefreshRequest: (String) -> Unit = remember(store) { { id -> store.onWebRefreshRequest(id) } }
+    val onDownloadReady: (DownloadEnvelope) -> Unit = remember(store) { { envelope -> store.onWebDownload(envelope) } }
+    val onOpenExternal: (String) -> Unit = remember(store) { { url -> store.openExternal(url) } }
+    val onAccessVerificationRequired: () -> Unit = remember(store) { { store.requestAccessVerification() } }
+    val refreshResults = remember(store) { store.webRefreshEvents }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .alpha(alpha)
+            .alpha(webAlpha)
             .testTag(UiTestTags.WEB_CONTAINER),
     ) {
         FachuanWebTab(
@@ -800,13 +824,13 @@ private fun WebTabContent(
             allowedOrigins = origins,
             accessToken = access,
             refreshToken = refresh,
-            onTokenUpdate = { a, r -> store.onWebTokenUpdate(a, r) },
-            onLogout = { store.onWebLogout() },
-            onRefreshRequest = { id -> store.onWebRefreshRequest(id) },
-            onDownloadReady = { envelope -> store.onWebDownload(envelope) },
+            onTokenUpdate = onTokenUpdate,
+            onLogout = onLogout,
+            onRefreshRequest = onRefreshRequest,
+            onDownloadReady = onDownloadReady,
             onOpenExternal = onOpenExternal,
-            onAccessVerificationRequired = { store.requestAccessVerification() },
-            refreshResults = store.webRefreshEvents,
+            onAccessVerificationRequired = onAccessVerificationRequired,
+            refreshResults = refreshResults,
             visible = visible,
             webController = webController,
             modifier = Modifier.fillMaxSize(),
@@ -815,10 +839,8 @@ private fun WebTabContent(
 }
 
 @Composable
-private fun SessionDrawerSheet(
-    userName: String,
-    sessions: List<AgentSession>,
-    currentSessionId: String?,
+private fun ShellDrawerSheet(
+    store: AppSessionStore,
     onSelect: (String) -> Unit,
     onNewChat: () -> Unit,
     onRename: (AgentSession) -> Unit,
@@ -831,11 +853,9 @@ private fun SessionDrawerSheet(
         drawerContainerColor = semantic.sidebar,
         modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_SHEET),
     ) {
-        SessionDrawerContent(
+        ShellDrawerContent(
+            store = store,
             modifier = Modifier.fillMaxSize(),
-            userName = userName,
-            sessions = sessions,
-            currentSessionId = currentSessionId,
             onSelect = onSelect,
             onNewChat = onNewChat,
             onRename = onRename,
@@ -846,12 +866,19 @@ private fun SessionDrawerSheet(
     }
 }
 
+/**
+ * 会话抽屉内容：自己订阅 `user / sessions / currentSessionId` 三个切片（抽屉只在展开时渲染，
+ * 不再由 ShellScreen 根把整份 state 捕获进来）。
+ *
+ * - 搜索过滤（F-10）：顶部搜索框按标题/归属即时过滤（纯客户端，[filterSessionsByQuery]）；
+ * - 置顶（F-05）：`sessions.firstOrNull()?.sessionId` 变化且列表原本停在顶部时 `scrollToItem(0)`，
+ *   让新建会话/刚发送的会话立刻出现在首屏；
+ * - 条目加 `contentDescription` 与 `selected` 语义（F-17）。
+ */
 @Composable
-private fun SessionDrawerContent(
+private fun ShellDrawerContent(
+    store: AppSessionStore,
     modifier: Modifier,
-    userName: String,
-    sessions: List<AgentSession>,
-    currentSessionId: String?,
     onSelect: (String) -> Unit,
     onNewChat: () -> Unit,
     onRename: (AgentSession) -> Unit,
@@ -860,6 +887,32 @@ private fun SessionDrawerContent(
     onLogout: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
+    val user by store.stateSlice { it.user }
+    val sessions by store.stateSlice { it.sessions }
+    val currentSessionId by store.stateSlice { it.currentSessionId }
+    val userName = user?.realName?.takeIf { it.isNotBlank() } ?: user?.username.orEmpty()
+
+    val searchState = rememberTextFieldState()
+    val query by remember(searchState) {
+        derivedStateOf { searchState.text.toString().trim() }
+    }
+    val filteredSessions by remember(sessions) {
+        derivedStateOf { filterSessionsByQuery(sessions, query) }
+    }
+    val listState = rememberLazyListState()
+
+    // 新会话插到头部后 LazyColumn 按 key 保持旧锚点会把新条目留在视口上方；若原本在顶部则滚回 0
+    val headId = sessions.firstOrNull()?.sessionId
+    var lastHeadId by remember { mutableStateOf(headId) }
+    LaunchedEffect(headId) {
+        if (headId != lastHeadId) {
+            lastHeadId = headId
+            if (listState.firstVisibleItemIndex <= 1 && query.isEmpty()) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
+
     Column(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -882,7 +935,10 @@ private fun SessionDrawerContent(
             }
             IconButton(
                 onClick = onNewChat,
-                modifier = Modifier.size(36.dp).testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(36.dp)
+                    .testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
             ) {
                 Icon(
                     imageVector = FachuanIcons.NewChat,
@@ -892,10 +948,27 @@ private fun SessionDrawerContent(
                 )
             }
         }
+        OutlinedTextField(
+            state = searchState,
+            placeholder = { Text("搜索会话标题或归属") },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(UiTestTags.SHELL_SESSION_SEARCH),
+            textStyle = MaterialTheme.typography.bodySmall,
+        )
         HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
-        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(sessions, key = { it.sessionId }) { session ->
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag(UiTestTags.SHELL_SESSION_LIST),
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            items(
+                items = filteredSessions,
+                key = { it.sessionId },
+                contentType = { "session-row" },
+            ) { session ->
                 SessionRowItem(
                     session = session,
                     selected = session.sessionId == currentSessionId,
@@ -903,6 +976,19 @@ private fun SessionDrawerContent(
                     onRename = { onRename(session) },
                     onDelete = { onDelete(session) },
                 )
+            }
+            if (filteredSessions.isEmpty() && query.isNotEmpty()) {
+                item(key = "session-search-empty", contentType = "empty") {
+                    Text(
+                        text = "没有匹配的会话",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                            .testTag(UiTestTags.SHELL_SESSION_EMPTY),
+                    )
+                }
             }
         }
 
@@ -965,6 +1051,11 @@ private fun SessionRowItem(
 ) {
     val semantic = LocalFachuanColors.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val titleText = session.title.ifBlank { "未命名会话" }
+    val rowDescription = buildString {
+        append(titleText)
+        session.scopeName?.takeIf { it.isNotBlank() }?.let { append("，").append(it) }
+    }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -973,6 +1064,10 @@ private fun SessionRowItem(
             .fillMaxWidth()
             .testTag(UiTestTags.sessionRow(session.sessionId))
             .clip(RoundedCornerShape(10.dp))
+            .semantics {
+                contentDescription = rowDescription
+                this.selected = selected
+            }
             .clickable(onClick = onSelect),
     ) {
         Row(
@@ -981,7 +1076,7 @@ private fun SessionRowItem(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = session.title.ifBlank { "未命名会话" },
+                    text = titleText,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                     ),
@@ -1002,7 +1097,10 @@ private fun SessionRowItem(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(32.dp)
+                        .testTag(UiTestTags.SHELL_SESSION_MENU),
                 ) {
                     Icon(
                         imageVector = FachuanIcons.MoreVert,
@@ -1021,6 +1119,7 @@ private fun SessionRowItem(
                             menuExpanded = false
                             onRename()
                         },
+                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_RENAME),
                     )
                     DropdownMenuItem(
                         text = { Text("删除", color = MaterialTheme.colorScheme.error) },
@@ -1028,6 +1127,7 @@ private fun SessionRowItem(
                             menuExpanded = false
                             onDelete()
                         },
+                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_DELETE),
                     )
                 }
             }
@@ -1045,7 +1145,7 @@ private fun RenameSessionDialog(initialTitle: String, onDismiss: () -> Unit, onC
             OutlinedTextField(
                 state = state,
                 label = { Text("会话标题") },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag(UiTestTags.SHELL_RENAME_INPUT),
             )
         },
         confirmButton = {
@@ -1054,12 +1154,16 @@ private fun RenameSessionDialog(initialTitle: String, onDismiss: () -> Unit, onC
                     val value = state.text.toString().trim()
                     if (value.isNotEmpty()) onConfirm(value)
                 },
+                modifier = Modifier.testTag(UiTestTags.SHELL_RENAME_SAVE),
             ) {
                 Text("保存")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag(UiTestTags.SHELL_RENAME_CANCEL),
+            ) { Text("取消") }
         },
     )
 }
