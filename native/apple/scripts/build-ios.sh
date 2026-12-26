@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodegen generate
-xcodebuild -project Fachuan.xcodeproj -scheme Fachuan -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project Fachuan.xcodeproj -scheme Fachuan -destination 'generic/platform=iOS' -derivedDataPath "${TMPDIR:-/tmp}/fachuan-build-ios" CODE_SIGNING_ALLOWED=NO build

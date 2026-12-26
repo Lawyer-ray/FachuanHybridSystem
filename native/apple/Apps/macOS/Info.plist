@@ -94,8 +94,9 @@
 			</dict>
 			<key>NSMessage</key>
 			<string>handleFachuanService</string>
+			<!-- 与 CFBundleName / 可执行文件名一致（FachuanMac 的 PRODUCT_NAME 与 EXECUTABLE_NAME 均为 法穿SI Copilot）；写死 FachuanMac 会让服务端口找不到 App -->
 			<key>NSPortName</key>
-			<string>FachuanMac</string>
+			<string>$(EXECUTABLE_NAME)</string>
 			<key>NSSendTypes</key>
 			<array>
 				<string>NSStringPboardType</string>

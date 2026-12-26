@@ -18,6 +18,21 @@ def main() -> None:
     parser.add_argument("--dmg", required=True)
     parser.add_argument("--download-url", required=True)
     parser.add_argument("--notes", default="稳定性与体验优化。")
+    parser.add_argument(
+        "--notes-file",
+        default="",
+        help="从 UTF-8 文件读取发布说明（优先于 --notes）",
+    )
+    parser.add_argument(
+        "--link",
+        default="https://app.xlaw.top",
+        help="appcast item 的 <link>（默认 https://app.xlaw.top；传空串则不输出）",
+    )
+    parser.add_argument(
+        "--release-notes-link",
+        default="",
+        help="sparkle:fullReleaseNotesLink 链接（如 https://app.xlaw.top/changelog/...；不传则不输出）",
+    )
     parser.add_argument("--ed-signature", default="")
     parser.add_argument("--bundle-id", default="")
     parser.add_argument(
@@ -31,6 +46,13 @@ def main() -> None:
     if args.require_ed_signature and not args.ed_signature:
         raise SystemExit("缺少 --ed-signature：Sparkle 2 要求 EdDSA 签名，拒绝生成未签名 appcast")
 
+    notes = args.notes
+    if args.notes_file:
+        notes_path = Path(args.notes_file)
+        if not notes_path.is_file():
+            raise SystemExit(f"发布说明文件不存在：{notes_path}")
+        notes = notes_path.read_text(encoding="utf-8").strip()
+
     dmg_path = Path(args.dmg)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -43,7 +65,7 @@ def main() -> None:
     json_payload = {
         "version": args.version,
         "build": args.build,
-        "releaseNotes": args.notes,
+        "releaseNotes": notes,
         "downloadURL": args.download_url,
         "publishedAt": now_iso,
         "sha256": sha256,
@@ -55,9 +77,15 @@ def main() -> None:
     )
 
     sig_attr = f' sparkle:edSignature="{escape(args.ed_signature)}"' if args.ed_signature else ""
+    link_el = f"\n      <link>{escape(args.link)}</link>" if args.link else ""
     bundle_id_el = (
         f"\n      <sparkle:bundleIdentifier>{escape(args.bundle_id)}</sparkle:bundleIdentifier>"
         if args.bundle_id
+        else ""
+    )
+    full_notes_el = (
+        f"\n      <sparkle:fullReleaseNotesLink>{escape(args.release_notes_link)}</sparkle:fullReleaseNotesLink>"
+        if args.release_notes_link
         else ""
     )
     xml_payload = f"""<?xml version="1.0" encoding="utf-8"?>
@@ -65,12 +93,12 @@ def main() -> None:
   <channel>
     <title>法穿SI Copilot macOS 更新</title>
     <item>
-      <title>版本 {escape(args.version)}</title>
+      <title>版本 {escape(args.version)}</title>{link_el}
       <pubDate>{now_rfc2822}</pubDate>
       <sparkle:version>{escape(args.build)}</sparkle:version>
       <sparkle:shortVersionString>{escape(args.version)}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>{bundle_id_el}
-      <description>{escape(args.notes)}</description>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>{bundle_id_el}{full_notes_el}
+      <description>{escape(notes)}</description>
       <enclosure url="{escape(args.download_url)}" length="{size}" type="application/octet-stream"{sig_attr}/>
     </item>
   </channel>

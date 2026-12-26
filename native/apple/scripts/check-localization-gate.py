@@ -21,7 +21,8 @@ Rules:
   R8 `--max-debt N` fails when counted debt grows past N (ratchet). Counted
      debt = keys with `shouldTranslate: false`, restricted to keys containing
      Han by default (`--debt-scope han`), minus `--allowlist` exact keys.
-     Default max-debt is 85 (W44-09 option A: 94-key catalog branch baseline).
+     Default max-debt is 85: current catalog is 130 keys with debt 83 baseline
+     (ratchet ceiling 85; originally W44-09 option A 94-key branch baseline).
 Exit codes: 0 pass, 1 gate errors, 2 CLI/file errors.
 """
 from __future__ import annotations
@@ -33,7 +34,7 @@ from pathlib import Path
 
 ALLOWED_CJK = ("法穿SI Copilot", "法穿")
 SYMBOLS = ("lld", "llu", "ld", "lf", "@", "d", "f", "u", "s")
-DEFAULT_MAX_DEBT = 85  # W44-09 option A: 94-key catalog branch baseline
+DEFAULT_MAX_DEBT = 85  # 当前 catalog 130 键 / debt 83 基线，棘轮上限保持 85（原 W44-09 option A：94 键分支基线）
 
 
 def has_han(text: str) -> bool:
@@ -218,7 +219,7 @@ def self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="String catalog localization gate (read-only).")
     ap.add_argument("catalog", type=Path, nargs="?")
-    ap.add_argument("--max-debt", type=int, default=DEFAULT_MAX_DEBT)  # W44-09 option A: 94-key branch = 85
+    ap.add_argument("--max-debt", type=int, default=DEFAULT_MAX_DEBT)  # 当前 130 键 / debt 83，上限 85
     ap.add_argument("--debt-scope", choices=("han", "all"), default="han")
     ap.add_argument("--allowlist", type=Path, default=None,
                     help="file with exact non-translatable keys, one per line; # comments")
