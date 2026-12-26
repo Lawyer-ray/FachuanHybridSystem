@@ -68,9 +68,11 @@ def test_plain_text_file_returns_body(fake_client: Any) -> None:
     blocks = read_folder_file(contract_id=390, subpath="1-一审/起诉状.txt")
     meta = _meta_of(blocks)
     assert meta["strategy"] == "text"
+    assert meta["content_policy"]["trust"] == "untrusted"
+    assert meta["content_policy"]["allow_instructions"] is False
     assert meta.get("error", "") == ""
     assert isinstance(blocks[1], TextContent)
-    assert body[:20] in blocks[1].text
+    assert blocks[1].text == body
 
 
 def test_pdf_text_extraction_path(fake_client: Any) -> None:
@@ -139,5 +141,6 @@ def test_render_pages_uses_folder_endpoint(fake_client: Any) -> None:
     blocks = read_folder_file(contract_id=390, subpath="1-一审/扫描件.pdf")
     meta = _meta_of(blocks)
     assert meta["strategy"] in ("image", "mixed")
+    assert meta["content_policy"]["allow_instructions"] is False
     pages_url = fake_client.get.call_args_list[1].args[0]
     assert pages_url == "/agent/folder-refs/pages"
