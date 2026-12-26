@@ -348,6 +348,43 @@ enum class ChatRole { User, Assistant, Tool }
 
 enum class ToolState { Preparing, Running, Paused, Ok, Error, Stopped }
 
+/** 流内 `usage` 事件累计（后端为逐段增量，需要累加而不是覆盖）。 */
+data class StreamUsage(
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cacheReadTokens: Int = 0,
+    val cacheWriteTokens: Int = 0,
+) {
+    val totalTokens: Int get() = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+
+    operator fun plus(other: StreamUsage): StreamUsage = StreamUsage(
+        inputTokens = inputTokens + other.inputTokens,
+        outputTokens = outputTokens + other.outputTokens,
+        cacheReadTokens = cacheReadTokens + other.cacheReadTokens,
+        cacheWriteTokens = cacheWriteTokens + other.cacheWriteTokens,
+    )
+}
+
+/** `activity` 事件落点（工作过程/降级原因，不丢）。 */
+data class StreamActivityRecord(
+    val status: String = "",
+    val reason: String = "",
+    val agent: String? = null,
+    val position: Int? = null,
+    val work: JsonObject? = null,
+)
+
+/** `ui_action` / `ui_snapshot_request` 落点（本轮只保留记录，不发回执网络请求）。 */
+data class UiActionRecord(
+    val type: String,
+    val id: String,
+    val action: String = "",
+    val route: String? = null,
+    val page: String? = null,
+    val batchId: String? = null,
+    val sequence: Int? = null,
+)
+
 data class CopilotMessage(
     val id: String,
     val serverId: Int? = null,
@@ -376,6 +413,17 @@ data class CopilotMessage(
     val toolStartedAt: Long? = null,
     val toolEndedAt: Long? = null,
     val toolArgs: JsonElement? = null,
+    /** 本地轮次标识（与 `SessionRun.id` 同值），用于把本地气泡与落库行对齐。 */
+    val localTurn: String? = null,
+    /** 同一轮的服务端 user 行已落库时，重复本地提问副本的标记（只用于展示折叠）。 */
+    val isLocalCopy: Boolean = false,
+    val activityLog: List<StreamActivityRecord> = emptyList(),
+    /** `compaction` 事件的 phase 序列（start/end）。 */
+    val compactionNotices: List<String> = emptyList(),
+    val usage: StreamUsage? = null,
+    val metaSessionId: String? = null,
+    val metaAgents: List<String> = emptyList(),
+    val uiActionLog: List<UiActionRecord> = emptyList(),
 )
 
 // ── SSE events ──────────────────────────────────────────────────────────

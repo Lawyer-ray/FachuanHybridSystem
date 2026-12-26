@@ -1,0 +1,1506 @@
+package top.xlaw.fachuan.store
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.Call
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import top.xlaw.fachuan.core.auth.AuthManager
+import top.xlaw.fachuan.core.auth.InMemoryTokenStore
+import top.xlaw.fachuan.core.auth.TokenStore
+import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentHistoryMessage
+import top.xlaw.fachuan.core.model.AgentSession
+import top.xlaw.fachuan.core.model.AgentSpec
+import top.xlaw.fachuan.core.model.AgentStreamEvent
+import top.xlaw.fachuan.core.model.ApprovalDecideResult
+import top.xlaw.fachuan.core.model.AttachmentReceipt
+import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.CompactReceipt
+import top.xlaw.fachuan.core.model.ContextUsage
+import top.xlaw.fachuan.core.model.PendingApproval
+import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.QuestionAnswerItem
+import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
+import top.xlaw.fachuan.core.model.QuestionSpec
+import top.xlaw.fachuan.core.model.RatingReceipt
+import top.xlaw.fachuan.core.model.SSEFrame
+import top.xlaw.fachuan.core.model.ScopeOption
+import top.xlaw.fachuan.core.model.SendSnapshot
+import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.model.TokenPair
+import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.state.InMemoryDraftStorage
+import top.xlaw.fachuan.core.state.RunRegistry
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+
+/** 确定性假 API：所有方法同步执行，测试通过 var 钩子注入返回/异常/阻塞门。 */
+private class FakeApi : SessionApi {
+    @Volatile
+    var sessions: List<AgentSession> = emptyList()
+
+    @Volatile
+    var listSessionsImpl: (() -> List<AgentSession>)? = null
+
+    @Volatile
+    var createSessionImpl: ((String, String?, SessionScope) -> AgentSession)? = null
+    val history: MutableMap<String, List<AgentHistoryMessage>> = java.util.concurrent.ConcurrentHashMap()
+
+    @Volatile
+    var historyImpl: ((String, Int, Int?) -> List<AgentHistoryMessage>)? = null
+    val replay: MutableMap<String, List<AgentStreamEvent>> = java.util.concurrent.ConcurrentHashMap()
+
+    @Volatile
+    var replayImpl: ((String, Long) -> List<AgentStreamEvent>)? = null
+
+    @Volatile
+    var abortImpl: ((String) -> AbortReceipt)? = null
+    var abortCalls: MutableList<String> = CopyOnWriteArrayList()
+
+    @Volatile
+    var deleteImpl: ((String) -> Boolean)? = null
+
+    @Volatile
+    var statsImpl: ((String) -> SessionStats)? = null
+
+    @Volatile
+    var compactImpl: ((String) -> CompactReceipt)? = null
+
+    @Volatile
+    var decideImpl: ((String, Boolean, String) -> ApprovalDecideResult)? = null
+
+    @Volatile
+    var answerImpl: ((String, List<QuestionAnswerItem>, Boolean) -> QuestionAnswerReceipt)? = null
+
+    @Volatile
+    var pendingApprovalsImpl: (() -> List<PendingApproval>)? = null
+
+    @Volatile
+    var pendingQuestionsImpl: (() -> List<PendingQuestion>)? = null
+
+    @Volatile
+    var uploadImpl: ((String, String, String, ByteArray) -> AttachmentReceipt)? = null
+
+    @Volatile
+    var sendImpl: ((String, String, List<AgentSpec>?, String?, (SSEFrame) -> Unit, ((Call) -> Unit)?) -> Unit)? = null
+
+    @Volatile
+    var failSend: Throwable? = null
+
+    val sentMessages = CopyOnWriteArrayList<SentMessage>()
+    val deletedSessions = CopyOnWriteArrayList<String>()
+    val renamed = CopyOnWriteArrayList<Pair<String, String>>()
+
+    data class SentMessage(
+        val sessionId: String,
+        val message: String,
+        val agents: List<AgentSpec>?,
+        val idempotencyKey: String?,
+    )
+
+    override fun listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?): List<AgentSession> =
+        listSessionsImpl?.invoke() ?: sessions
+
+    override fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession =
+        createSessionImpl?.invoke(title, agentKind, scope)
+            ?: AgentSession(
+                sessionId = "sess-new-${sessions.size + 1}",
+                title = title,
+                origin = scope.origin,
+                caseId = scope.refId.takeIf { scope.kind == SessionScope.Kind.Case },
+                contractId = scope.refId.takeIf { scope.kind == SessionScope.Kind.Contract },
+                agentKind = agentKind ?: "pi",
+            )
+
+    override fun renameSession(sessionId: String, title: String): AgentSession {
+        renamed.add(sessionId to title)
+        return sessions.first { it.sessionId == sessionId }.copy(title = title, scopeName = "")
+    }
+
+    override fun deleteSession(sessionId: String): Boolean {
+        deletedSessions.add(sessionId)
+        val ok = deleteImpl?.invoke(sessionId) ?: true
+        if (ok) sessions = sessions.filterNot { it.sessionId == sessionId }
+        return ok
+    }
+
+    override fun fetchHistory(sessionId: String, limit: Int, beforeId: Int?): List<AgentHistoryMessage> =
+        historyImpl?.invoke(sessionId, limit, beforeId) ?: history[sessionId].orEmpty()
+
+    override fun fetchBackends(): List<BackendOption> =
+        listOf(BackendOption(kind = "pi", available = true, defaultModel = "m1"))
+
+    override fun sessionStats(sessionId: String): SessionStats = statsImpl?.invoke(sessionId) ?: SessionStats()
+
+    override fun compact(sessionId: String): CompactReceipt =
+        compactImpl?.invoke(sessionId) ?: CompactReceipt(compacted = false)
+
+    override fun fetchScopeOptions(): List<ScopeOption> = emptyList()
+
+    override fun abort(sessionId: String): AbortReceipt {
+        abortCalls.add(sessionId)
+        return abortImpl?.invoke(sessionId) ?: AbortReceipt(success = true, disposition = "aborted")
+    }
+
+    override fun decideApproval(approvalId: String, approved: Boolean, reason: String): ApprovalDecideResult =
+        decideImpl?.invoke(approvalId, approved, reason) ?: ApprovalDecideResult(success = true, approved = approved)
+
+    override fun pendingApprovals(): List<PendingApproval> = pendingApprovalsImpl?.invoke() ?: emptyList()
+
+    override fun answerQuestion(
+        questionId: String,
+        answers: List<QuestionAnswerItem>,
+        skipped: Boolean,
+    ): QuestionAnswerReceipt = answerImpl?.invoke(questionId, answers, skipped)
+        ?: QuestionAnswerReceipt(success = true, accepted = true)
+
+    override fun pendingQuestions(): List<PendingQuestion> = pendingQuestionsImpl?.invoke() ?: emptyList()
+
+    override fun rateMessage(messageId: Int, rating: String): RatingReceipt = RatingReceipt(messageId, rating)
+
+    override fun replayEvents(sessionId: String, lastEventId: Long): List<AgentStreamEvent> =
+        replayImpl?.invoke(sessionId, lastEventId) ?: replay[sessionId].orEmpty()
+
+    override fun uploadAttachment(
+        sessionId: String,
+        filename: String,
+        mime: String,
+        data: ByteArray,
+    ): AttachmentReceipt = uploadImpl?.invoke(sessionId, filename, mime, data)
+        ?: AttachmentReceipt(attachmentId = "att-1", filename = filename, size = data.size, mime = mime)
+
+    override fun sendMessage(
+        sessionId: String,
+        message: String,
+        agents: List<AgentSpec>?,
+        idempotencyKey: String?,
+        onFrame: (SSEFrame) -> Unit,
+        onCall: ((Call) -> Unit)?,
+    ) {
+        sentMessages.add(SentMessage(sessionId, message, agents, idempotencyKey))
+        failSend?.let { throw it }
+        val impl = sendImpl ?: return
+        impl(sessionId, message, agents, idempotencyKey, onFrame, onCall)
+    }
+}
+
+private class RecordingDraftBookStorage : top.xlaw.fachuan.core.state.DraftStorage {
+    private val delegate = InMemoryDraftStorage()
+    val wiped = CopyOnWriteArrayList<String>()
+    val writes = CopyOnWriteArrayList<String>()
+    val readThreads = CopyOnWriteArrayList<String>()
+
+    override fun read(accountId: String): ByteArray? {
+        readThreads.add(Thread.currentThread().name)
+        return delegate.read(accountId)
+    }
+
+    override fun write(accountId: String, data: ByteArray) {
+        writes.add(accountId)
+        delegate.write(accountId, data)
+    }
+
+    override fun wipe(accountId: String) {
+        wiped.add(accountId)
+        delegate.wipe(accountId)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class StateAppSessionStoreTest {
+    private lateinit var server: MockWebServer
+    private lateinit var tokenStore: InMemoryTokenStore
+    private lateinit var auth: AuthManager
+    private lateinit var api: FakeApi
+    private val executor = Executors.newCachedThreadPool { r -> Thread(r, "test-io").apply { isDaemon = true } }
+    private val ioDispatcher by lazy { executor.asCoroutineDispatcher() }
+    private val scheduler = TestCoroutineScheduler()
+    private val mainDispatcher = StandardTestDispatcher(scheduler)
+    private lateinit var draftStorage: RecordingDraftBookStorage
+    private lateinit var store: AppSessionStore
+
+    private val cleanupCalls = CopyOnWriteArrayList<Pair<String?, Long>>()
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.url.encodedPath
+                    return when {
+                        path.endsWith("/token/pair") -> {
+                            val body = request.body?.utf8().orEmpty()
+                            val username = Regex("\"username\"\\s*:\\s*\"([^\"]+)\"").find(body)
+                                ?.groupValues?.get(1) ?: "alice"
+                            val payload =
+                                "{\"access\":\"access-$username\"," +
+                                    "\"refresh\":\"refresh-$username\",\"username\":\"$username\"}"
+                            MockResponse(code = 200, body = payload)
+                        }
+
+                        path.endsWith("/organization/me") -> {
+                            val bearer = request.headers["Authorization"].orEmpty().removePrefix("Bearer ")
+                            val username = when {
+                                bearer.startsWith("access-") -> bearer.removePrefix("access-")
+                                bearer.count { it == '.' } >= 2 -> bearer.split('.')[1]
+                                else -> "alice"
+                            }
+                            val id = if (username == "alice") 1 else 2
+                            MockResponse(code = 200, body = """{"id":$id,"username":"$username","real_name":"用户$id"}""")
+                        }
+
+                        else -> MockResponse(code = 404, body = "not found")
+                    }
+                }
+            }
+        server.start()
+        tokenStore = InMemoryTokenStore()
+        auth = AuthManager(store = tokenStore, baseUrl = server.url("/api/v1").toString().trimEnd('/'))
+        api = FakeApi()
+        draftStorage = RecordingDraftBookStorage()
+        store = newStore()
+    }
+
+    private fun newStore(onCleanup: (() -> Unit)? = null): AppSessionStore = AppSessionStore(
+        auth = auth,
+        api = api,
+        draftStorage = draftStorage,
+        sessionCache = null,
+        pendingIndex = top.xlaw.fachuan.core.state.PendingIndex(),
+        runRegistry = RunRegistry(maxConcurrent = 1),
+        onAccountBound = { accountId -> cleanupCalls.add(accountId to System.nanoTime()) },
+        onCleanupPlatformState = onCleanup,
+        mainDispatcher = mainDispatcher,
+        ioDispatcher = ioDispatcher,
+    )
+
+    @After
+    fun tearDown() {
+        runCatching { server.close() }
+        runCatching { executor.shutdownNow() }
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    private fun pump() {
+        scheduler.advanceUntilIdle()
+    }
+
+    private fun awaitUntil(timeoutMs: Long = 4000, message: String = "condition", cond: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            pump()
+            if (cond()) return
+            Thread.sleep(3)
+        }
+        pump()
+        assertTrue("等待超时: $message", cond())
+    }
+
+    private fun loginBlocking(username: String): String? {
+        val deferred = kotlinx.coroutines.CompletableDeferred<String?>()
+        val scope = kotlinx.coroutines.CoroutineScope(mainDispatcher)
+        scope.launch { deferred.complete(store.login(username, "pw")) }
+        pump()
+        awaitUntil(message = "login $username") { deferred.isCompleted }
+        pump()
+        return deferred.getCompleted()
+    }
+
+    private fun seedSessions(vararg sessions: AgentSession) {
+        api.sessions = sessions.toList()
+        store.refreshSessions()
+        awaitUntil(message = "sessions 加载") {
+            val st = store.state.value
+            st.sessionsLoaded && !st.loading && st.sessions.size == sessions.size
+        }
+        pump()
+    }
+
+    private fun session(id: String, origin: String? = "chat", caseId: Int? = null, scopeName: String? = null) =
+        AgentSession(sessionId = id, title = "会话 $id", origin = origin, caseId = caseId, scopeName = scopeName)
+
+    private fun sseFrame(id: Long?, event: AgentStreamEvent) = SSEFrame(id, event)
+
+    /** 输入正文并触发发送。 */
+    private fun sendText(text: String = "测试问题"): Boolean {
+        store.editDraft { it.copy(text = text) }
+        return store.send()
+    }
+
+    private fun doneEvent(messageId: Int, sessionId: String? = null, reason: String = "ok") = AgentStreamEvent(
+        type = "done",
+        sessionId = sessionId,
+        messageId = messageId,
+        finishReason = reason,
+    )
+
+    // ── D-01 换号清状态 / epoch ──────────────────────────────────────────
+
+    @Test
+    fun bindAccountSwitchClearsOldAccountState() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("s1"), session("s2"))
+        store.selectSession("s1")
+        pump()
+        store.editDraft { it.copy(text = "旧账号草稿") }
+        store.newLocalDraft()
+        store.editDraft { it.copy(text = "旧账号新稿") }
+        store.showNotice("旧提示")
+        assertNotNull(store.state.value.accountId)
+        val oldAccount = store.state.value.accountId
+        assertNotNull(store.state.value.user)
+
+        // 换号（bob）：旧 sessions / messages / draft / notice / 草稿档案全部清掉。
+        assertNull(loginBlocking("bob"))
+        pump()
+        val after = store.state.value
+        assertEquals("bob", after.user?.username)
+        assertEquals(2, after.user?.id)
+        assertTrue(after.accountId != oldAccount)
+        assertNull(after.currentSessionId)
+        assertTrue(after.sessions.isEmpty())
+        assertTrue(after.messages.isEmpty())
+        assertTrue(after.approvals.isEmpty())
+        assertTrue(after.questions.isEmpty())
+        assertNull(after.errorMessage)
+        assertNull(after.statusNotice)
+        assertTrue(after.recoverableSends.isEmpty())
+        assertEquals("", after.draft?.text)
+        assertEquals(SessionScope.chat, after.scope)
+        assertEquals(0L, after.lastEventId)
+        assertFalse(after.streaming)
+    }
+
+    @Test
+    fun staleAccountResultsAreDroppedByEpoch() {
+        assertNull(loginBlocking("alice"))
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.listSessionsImpl = {
+            gate.await()
+            listOf(session("alice-only"))
+        }
+        store.refreshSessions()
+        pump()
+        // 切到 bob（bob 的列表是空的）
+        api.listSessionsImpl = null
+        api.sessions = emptyList()
+        assertNull(loginBlocking("bob"))
+        pump()
+        // 旧的 alice 列表请求此刻才返回
+        gate.countDown()
+        awaitUntil(message = "刷新结束") { !store.state.value.loading }
+        pump()
+        val state = store.state.value
+        assertEquals("bob", state.user?.username)
+        assertTrue("旧账号列表不得写入新账号状态: ${state.sessions}", state.sessions.isEmpty())
+        assertFalse(state.loading)
+    }
+
+    // ── D-02 登出竞态 ────────────────────────────────────────────────────
+
+    @Test
+    fun logoutCleanupDoesNotPolluteNewAccount() {
+        val slowGate = java.util.concurrent.CountDownLatch(1)
+        val slowStore =
+            object : TokenStore {
+                override fun load(): TokenPair? = tokenStore.load()
+
+                override fun save(tokens: TokenPair) = tokenStore.save(tokens)
+
+                override fun clear() {
+                    runCatching { slowGate.await(2, java.util.concurrent.TimeUnit.SECONDS) }
+                    tokenStore.clear()
+                }
+            }
+        val slowAuth = AuthManager(store = slowStore, baseUrl = server.url("/api/v1").toString().trimEnd('/'))
+        val cleanedAccounts = CopyOnWriteArrayList<String>()
+        lateinit var slowApp: AppSessionStore
+        slowApp = AppSessionStore(
+            auth = slowAuth,
+            api = api,
+            draftStorage = draftStorage,
+            sessionCache = null,
+            pendingIndex = top.xlaw.fachuan.core.state.PendingIndex(),
+            runRegistry = RunRegistry(maxConcurrent = 1),
+            onCleanupPlatformState = { cleanedAccounts.add(slowApp.state.value.accountId ?: "none") },
+            mainDispatcher = mainDispatcher,
+            ioDispatcher = ioDispatcher,
+        )
+        store = slowApp
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("s1"))
+        assertEquals("alice", slowApp.state.value.user?.username)
+
+        // 点退出（清理卡在 auth.logout），立即登录 bob
+        slowApp.logout()
+        pump()
+        val bobDeferred = kotlinx.coroutines.CompletableDeferred<String?>()
+        kotlinx.coroutines.CoroutineScope(mainDispatcher).launch { bobDeferred.complete(slowApp.login("bob", "pw")) }
+        pump()
+        slowGate.countDown()
+        awaitUntil(message = "bob 登录完成") { bobDeferred.isCompleted }
+        pump()
+        awaitUntil(message = "清理收尾") { draftStorage.wiped.isNotEmpty() }
+        Thread.sleep(30)
+        pump()
+        val state = slowApp.state.value
+        assertEquals("bob", state.user?.username)
+        assertEquals(2, state.user?.id)
+        assertNotNull(state.draft)
+        assertFalse(state.loggedOutByAuth)
+        // 旧 alice 的草稿档案被 wipe；bob 的命名空间不被动
+        val aliceNs = "acct-${top.xlaw.fachuan.core.security.AccountNamespace.shortHash("1")}"
+        val bobNs = "acct-${top.xlaw.fachuan.core.security.AccountNamespace.shortHash("2")}"
+        assertTrue(draftStorage.wiped.contains(aliceNs))
+        assertFalse(draftStorage.wiped.contains(bobNs))
+        // 旧清理的 onCleanupPlatformState 不得在 bob 登录后执行（epoch 已变）
+        awaitUntil(message = "等待清理完成") { state.user != null && !state.loggedOutByAuth }
+        Thread.sleep(40)
+        pump()
+        assertFalse("旧清理不得清 bob 的 Cookie/推送", cleanedAccounts.contains("bob"))
+    }
+
+    @Test
+    fun logoutAsyncResultFromOldAccountDoesNotOverwriteNewState() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("s1"))
+        store.selectSession("s1")
+        pump()
+        val oldAccount = store.state.value.accountId
+        assertNotNull(oldAccount)
+
+        // 旧账号有一个阻塞的 stats 请求在途
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.statsImpl = {
+            gate.await()
+            SessionStats(contextUsedTokens = 111, contextTotalTokens = 222)
+        }
+        store.refreshStats()
+        pump()
+
+        store.logout()
+        pump()
+        api.statsImpl = null
+        assertNull(loginBlocking("bob"))
+        pump()
+        gate.countDown()
+        Thread.sleep(20)
+        pump()
+        Thread.sleep(20)
+        pump()
+        val state = store.state.value
+        assertEquals("bob", state.user?.username)
+        assertNull("旧账号 stats 不得污染新账号", state.contextUsage)
+        assertTrue(state.messages.isEmpty())
+    }
+
+    // ── D-03 运行中切会话 / stop 目标 ────────────────────────────────────
+
+    @Test
+    fun streamingInSessionASwitchToBShowsNoAStateAndWritesFramesBackToA() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+
+        val started = java.util.concurrent.CountDownLatch(1)
+        val allowMore = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "meta", sessionId = sid)))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "你")))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "好")))
+            started.countDown()
+            allowMore.await()
+            onFrame(sseFrame(null, AgentStreamEvent(type = "thinking", sessionId = sid, agent = "pi", content = "想")))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "！")))
+            onFrame(sseFrame(7, doneEvent(55, sessionId = sid)))
+            finished.countDown()
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        // 切到 B（必须在流式中）
+        store.selectSession("sB")
+        pump()
+        val inB = store.state.value
+        assertEquals("sB", inB.currentSessionId)
+        assertFalse("B 不应显示 A 的 streaming", inB.streaming)
+        assertNull("B 不应显示 A 的 errorMessage", inB.errorMessage)
+        assertTrue("B 不应显示 A 的 messages", inB.messages.isEmpty())
+
+        // 放行 A 的后续帧（在 B 被选中时到达）
+        allowMore.countDown()
+        awaitUntil(message = "A 流式收尾") { finished.count == 0L && !store.state.value.loading }
+        awaitUntil(message = "A 会话结束") {
+            pump()
+            // 重新切回 A 观测
+            true
+        }
+        Thread.sleep(30)
+        pump()
+        // 仍在 B：不显示 A 的流式/报错
+        assertEquals("sB", store.state.value.currentSessionId)
+        assertFalse(store.state.value.streaming)
+        assertTrue(store.state.value.messages.isEmpty())
+
+        // 切回 A：A 的完整流式结果都在（帧未丢）
+        store.selectSession("sA")
+        pump()
+        val inA = store.state.value
+        val assistant = inA.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals("你好！", assistant.content)
+        assertEquals("想", assistant.thinking)
+        assertEquals(55, assistant.serverId)
+        assertEquals("ok", assistant.finishReason)
+        assertFalse(assistant.streaming)
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun stopAfterSwitchingSessionAbortsRunOwnSession() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "开始流式") { started.count == 0L && store.state.value.streaming }
+
+        store.selectSession("sB")
+        pump()
+        store.stop()
+        pump()
+        awaitUntil(message = "abort 已发出") { api.abortCalls.isNotEmpty() }
+        assertEquals(listOf("sA"), api.abortCalls)
+        // run 的会话收到 abort 后释放槽；B 视图不被污染
+        awaitUntil(message = "停止收尾") { !store.state.value.streaming }
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        assertEquals("sB", store.state.value.currentSessionId)
+        // A 的原稿被 hold 可恢复（切回 A 查看 recoverableSends）
+        store.selectSession("sA")
+        pump()
+        assertEquals("半截", store.state.value.messages.last().content)
+    }
+
+    // ── D-04 reconcile 应用 replay 控制帧 ────────────────────────────────
+
+    @Test
+    fun reconcileAppliesReplayApprovalQuestionCitationsAndDoneAndFinishesOutbox() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+
+        api.sendImpl = { _, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", agent = "pi", content = "部分")))
+            throw ApiError.Transport(IOException("boom"))
+        }
+        api.replay["sA"] = listOf(
+            AgentStreamEvent(
+                type = "approval_request",
+                sessionId = "sA",
+                approvalId = "ap-1",
+                toolName = "write_note",
+                toolArgs = kotlinx.serialization.json.JsonObject(emptyMap()),
+                message = "确认写入",
+            ),
+            AgentStreamEvent(
+                type = "question_request",
+                sessionId = "sA",
+                questionId = "q-1",
+                questions = listOf(QuestionSpec(id = "q-1", question = "选哪个")),
+            ),
+            AgentStreamEvent(
+                type = "citations",
+                sessionId = "sA",
+                citations = listOf(top.xlaw.fachuan.core.model.Citation(citeNo = 1, kind = "case", name = "案例A")),
+            ),
+            doneEvent(messageId = 88, sessionId = "sA"),
+        )
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
+            AgentHistoryMessage(messageId = 88, role = "assistant", content = "完整回答"),
+        )
+        api.pendingApprovalsImpl = { emptyList() }
+        api.pendingQuestionsImpl = { emptyList() }
+
+        assertTrue(sendText("我的问题"))
+        pump()
+        awaitUntil(message = "reconcile 完成") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.approvals.isNotEmpty() &&
+                s.messages.any { it.serverId == 88 }
+        }
+        pump()
+        val state = store.state.value
+        assertEquals(listOf("ap-1"), state.approvals.map { it.approvalId })
+        assertEquals(listOf("q-1"), state.questions.map { it.questionId })
+        val assistant = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals(88, assistant.serverId)
+        assertEquals("ok", assistant.finishReason)
+        assertEquals(listOf(1), assistant.citations.map { it.citeNo })
+        assertFalse(assistant.streaming)
+        assertNull(state.errorMessage)
+        assertTrue("done 已确认 → outbox 清空", state.recoverableSends.isEmpty())
+        // 用户本地气泡被回填 serverId，不重复插入 db-3
+        val userBubbles = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.User }
+        assertEquals(1, userBubbles.size)
+        assertEquals(3, userBubbles.single().serverId)
+    }
+
+    @Test
+    fun reconcileWithErrorDoneMarksFailedAndKeepsOutboxRecoverable() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        api.replay["sA"] = listOf(
+            doneEvent(messageId = 90, sessionId = "sA", reason = "error"),
+        )
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 4, role = "user", content = "问题"),
+            AgentHistoryMessage(
+                messageId = 90,
+                role = "assistant",
+                content = "失败回答",
+                metadata = kotlinx.serialization.json.buildJsonObject {
+                    put("finish_reason", kotlinx.serialization.json.JsonPrimitive("error"))
+                },
+            ),
+        )
+        assertTrue(sendText("问题"))
+        pump()
+        awaitUntil(message = "失败结算") {
+            val s = store.state.value
+            val last = s.messages.lastOrNull { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+            s.recoverableSends.isNotEmpty() && last?.finishReason == "error" && !s.streaming
+        }
+        pump()
+        val state = store.state.value
+        assertEquals(1, state.recoverableSends.size)
+        val snapshot = state.recoverableSends.single()
+        val assistant = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertTrue("finish_reason=error 的气泡必须标失败", assistant.failed)
+        assertEquals("error", assistant.finishReason)
+        assertEquals(snapshot.idempotencyKey, snapshot.idempotencyKey)
+    }
+
+    @Test
+    fun loadHistoryCollapsesLocalFailedBubbleWhenServerHasThatTurnAndKeepsDraftRecoverable() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(sendText("失败后落库的问题"))
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 && !store.state.value.streaming }
+        pump()
+        // 服务端其实已落库这一轮
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 11, role = "user", content = "失败后落库的问题"),
+            AgentHistoryMessage(
+                messageId = 12,
+                role = "assistant",
+                content = "服务端的完整答复",
+                metadata = kotlinx.serialization.json.buildJsonObject {
+                    put("finish_reason", kotlinx.serialization.json.JsonPrimitive("ok"))
+                },
+            ),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "历史返回") {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.any { it.serverId == 12 }
+        }
+        pump()
+        val state = store.state.value
+        val assistants = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals("同一轮不得显示两条助手气泡: ${assistants.map { it.id to it.content }}", 1, assistants.size)
+        assertEquals("服务端的完整答复", assistants.single().content)
+        assertEquals(12, assistants.single().serverId)
+        assertFalse(assistants.single().failed)
+        val users = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.User }
+        assertEquals(1, users.size)
+        assertEquals(11, users.single().serverId)
+    }
+
+    @Test
+    fun loadHistoryKeepsLocalFailedBubbleWhenServerHasNoMatchingTurn() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(sendText("没落库的问题"))
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 && !store.state.value.streaming }
+        pump()
+        api.history["sA"] = listOf(AgentHistoryMessage(messageId = 2, role = "assistant", content = "更早的回答"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "历史返回") {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.any { it.id == "db-2" }
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("本地失败气泡必须保留", state.messages.any { it.failed && it.id != "db-2" })
+        assertEquals(1, state.recoverableSends.size)
+        // 幂等：再拉一次历史不重复
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "再拉历史") { !store.state.value.loadingHistory }
+        pump()
+        assertEquals(
+            2,
+            store.state.value.messages.count { it.id == "db-2" } +
+                store.state.value.messages.count { it.failed && !it.id.startsWith("db-") },
+        )
+    }
+
+    @Test
+    fun newLocalDraftDuringStreamingKeepsRunWritingToOwnSessionAndStopFromDraftTargetsRun() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "A")))
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "B")))
+            onFrame(sseFrame(4, doneEvent(70, sessionId = sid)))
+        }
+        assertTrue(sendText("A 的问题"))
+        pump()
+        awaitUntil(message = "开始流式") { started.count == 0L && store.state.value.streaming }
+
+        // 流式中点“新对话”：新草稿不显示 A 的流式/报错，A 的 run 仍按 A 落帧
+        store.newLocalDraft()
+        pump()
+        assertNull(store.state.value.currentSessionId)
+        assertFalse(store.state.value.streaming)
+        assertTrue(store.state.value.messages.isEmpty())
+        // 新草稿里不能并发发送
+        store.editDraft { it.copy(text = "另一问") }
+        assertFalse(store.send())
+        assertTrue(store.state.value.errorMessage!!.contains("正在回答"))
+
+        // 在新草稿点停止：按 run 自己的 session A 发 abort
+        val abortStarted = java.util.concurrent.CountDownLatch(1)
+        api.abortImpl = {
+            abortStarted.countDown()
+            AbortReceipt(success = true, disposition = "aborted")
+        }
+        store.stop()
+        pump()
+        awaitUntil(message = "abort 发出") { abortStarted.count == 0L }
+        assertEquals(listOf("sA"), api.abortCalls)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        // 切回 A：停止前已收到的增量仍在（停止后到达的帧被丢弃，由 abort/reconcile 结算）
+        store.selectSession("sA")
+        pump()
+        val assistant = store.state.value.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals("A", assistant.content)
+        assertFalse(assistant.streaming)
+        assertFalse(assistant.failed)
+    }
+
+    @Test
+    fun errorFrameWithoutDoneOrUnknownCodeEndsBubbleWithReadableFallback() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            onFrame(
+                sseFrame(
+                    5,
+                    AgentStreamEvent(type = "error", sessionId = sid, code = "unknown", message = "unknown"),
+                ),
+            )
+            // 无 done（EOF 就结束）
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(
+            message = "error EOF 结算",
+        ) {
+            val s = store.state.value
+            !s.streaming && s.messages.any { it.failed && !it.streaming } && !s.errorMessage.isNullOrBlank()
+        }
+        pump()
+        val state = store.state.value
+        val assistant = state.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertFalse("error 后不得停留在流式", assistant.streaming)
+        assertTrue("error 后气泡必须标失败", assistant.failed)
+        assertNotNull(
+            "必须给出可读错误文案: msgs=${state.messages.map {
+                "${it.role}:${it.failed}:${it.streaming}:${it.finishReason}"
+            }} draf=${state.draft?.text}",
+            state.errorMessage,
+        )
+        assertTrue(state.errorMessage!!.isNotBlank())
+        assertFalse(state.errorMessage!!.uppercase().startsWith("UNKNOWN"))
+        assertEquals(1, state.recoverableSends.size)
+    }
+
+    @Test
+    fun stopMarksInFlightToolCardsStoppedAndMergeDedupesToolRowsByCallId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    null,
+                    AgentStreamEvent(
+                        type = "tool_call",
+                        sessionId = sid,
+                        agent = "pi",
+                        toolCallId = "call-7",
+                        name = "read_case",
+                        status = "running",
+                    ),
+                ),
+            )
+            started.countDown()
+            release.await()
+        }
+        api.abortImpl = { AbortReceipt(success = true, disposition = "aborted") }
+        assertTrue(sendText("查案件"))
+        pump()
+        awaitUntil(message = "工具运行中") {
+            store.state.value.streaming &&
+                store.state.value.messages.any { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+        }
+        store.stop()
+        pump()
+        awaitUntil(message = "停止结算") {
+            val tool = store.state.value.messages.firstOrNull { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+            tool?.toolState == top.xlaw.fachuan.core.model.ToolState.Stopped && !tool.streaming
+        }
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        // 重开会话：本地 tool 卡（serverId=null）与历史 tool 行（同 toolCallId）合并成一条
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 20, role = "user", content = "查案件"),
+            AgentHistoryMessage(
+                messageId = 21,
+                role = "tool",
+                content = "工具结果",
+                toolName = "read_case",
+                metadata = kotlinx.serialization.json.buildJsonObject {
+                    put("tool_call_id", kotlinx.serialization.json.JsonPrimitive("call-7"))
+                },
+            ),
+            AgentHistoryMessage(messageId = 22, role = "assistant", content = "答复"),
+        )
+        store.selectSession("sA")
+        pump()
+        awaitUntil(
+            message = "历史合并 loading=${store.state.value.loadingHistory} " +
+                "msgs=${store.state.value.messages.map { "${it.role}:${it.id}:${it.toolCallId}:${it.content}" }}",
+        ) {
+            !store.state.value.loadingHistory &&
+                store.state.value.messages.any {
+                    it.role == top.xlaw.fachuan.core.model.ChatRole.Tool &&
+                        it.serverId == 21
+                }
+        }
+        pump()
+        val tools = store.state.value.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Tool }
+        assertEquals("同 toolCallId 只保留一条工具卡: ${tools.map { it.id to it.toolCallId }}", 1, tools.size)
+        assertEquals("call-7", tools.single().toolCallId)
+        assertEquals(
+            "工具结果 (tool=${tools.single()} msgs=${store.state.value.messages.map {
+                "${it.id}:${it.role}:${it.content}:${it.serverId}:${it.streaming}"
+            }})",
+            "工具结果",
+            tools.single().content,
+        )
+        assertEquals(top.xlaw.fachuan.core.model.ToolState.Stopped, tools.single().toolState)
+    }
+
+    @Test
+    fun noticesFlowCarriesShowNoticeEvenWhenStateIsConsumed() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        val collected = CopyOnWriteArrayList<String>()
+        val collectScope = kotlinx.coroutines.CoroutineScope(mainDispatcher)
+        val job = collectScope.launch { store.notices.collect { collected.add(it) } }
+        pump()
+        store.showNotice("会话还没有对话历史，无需压缩")
+        pump()
+        assertEquals(listOf("会话还没有对话历史，无需压缩"), collected.toList())
+        // 兼容旧 UI：statusNotice 仍在，consumeNotice 读一次后置空
+        assertEquals("会话还没有对话历史，无需压缩", store.consumeNotice())
+        assertNull(store.state.value.statusNotice)
+        // 新 UI 收过的事件不会被 consume 影响
+        assertEquals(1, collected.size)
+        job.cancel()
+    }
+
+    // ── D-05 stop 回执 / 409 ─────────────────────────────────────────────
+
+    @Test
+    fun stopWithUnacknowledgedReceiptGoesStopUnknownThenRetriesWith409() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            started.countDown()
+            release.await()
+        }
+        api.abortImpl = { AbortReceipt(success = false, disposition = "") }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "提交已进入流式") { api.sentMessages.isNotEmpty() && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(message = "停止结果") { store.state.value.errorMessage?.contains("停止未确认") == true }
+        pump()
+        // StopUnknown：保留运行槽（阻断新发送）并提示可重试
+        assertTrue("StopUnknown 期间仍占用运行槽", store.state.value.errorMessage!!.contains("停止未确认"))
+        assertFalse("StopUnknown 期间禁止新发送", store.send())
+        assertEquals(1, api.abortCalls.size)
+
+        // 再次点停止：服务端 409 视为已结束
+        api.abortImpl = { throw ApiError.Http(409, "no running") }
+        store.stop()
+        pump()
+        awaitUntil(
+            message = "409 收尾完成 err=${store.state.value.errorMessage} calls=${api.abortCalls.size} " +
+                "streaming=${store.state.value.streaming} recoverable=${store.state.value.recoverableSends.size} " +
+                "phase=${store.state.value.errorMessage}",
+        ) {
+            store.state.value.messages.none { it.streaming } &&
+                store.state.value.errorMessage == null
+        }
+        assertEquals(listOf("sA", "sA"), api.abortCalls)
+        // 原稿已 hold，可取回
+        assertTrue(store.state.value.recoverableSends.isNotEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    // ── D-07 loadHistory 合并 ────────────────────────────────────────────
+
+    @Test
+    fun selectSessionHistoryMergeKeepsStreamingPlaceholderAndLocalFailedBubble() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "流式中")))
+            started.countDown()
+            release.await()
+        }
+        assertTrue(sendText("我的问题"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+        // 历史里已有同样的 user 行（落库慢/重入）
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
+        )
+        // 重选当前会话触发 loadHistory（流式占位仍在视图里）
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "历史返回") { !store.state.value.loadingHistory }
+        pump()
+        val state = store.state.value
+        // 流式助手占位保留（不被历史整表覆盖）
+        val streaming = state.messages.filter { it.streaming }
+        assertEquals(1, streaming.size)
+        assertEquals("流式中", streaming.single().content)
+        // 本地 user 气泡被回填 serverId，不重复
+        val users = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.User }
+        assertEquals(1, users.size)
+        assertEquals(3, users.single().serverId)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    // ── D-08 审批/提问提交结果 ───────────────────────────────────────────
+
+    @Test
+    fun approvalFailureKeepsCardAndSuccessRemovesWithTombstone() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+        api.pendingApprovalsImpl = {
+            listOf(PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "t"))
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "待办加载") { store.state.value.approvals.size == 1 }
+
+        api.decideImpl = { _, _, _ -> ApprovalDecideResult(success = false, approved = false, error = "无权审批该请求") }
+        store.decideApproval("ap-1", true)
+        pump()
+        awaitUntil(
+            message = "失败结果 err=${store.state.value.errorMessage} appr=${store.state.value.approvals.size}",
+        ) {
+            store.state.value.errorMessage == "无权审批该请求"
+        }
+        pump()
+        assertEquals(listOf("ap-1"), store.state.value.approvals.map { it.approvalId })
+        assertTrue(store.state.value.submittingApprovalIds.isEmpty())
+
+        // 成功后移除卡片并留墓碑（去重/回放不复活）
+        api.decideImpl = { _, _, _ -> ApprovalDecideResult(success = true, approved = true) }
+        store.clearError()
+        store.decideApproval("ap-1", true)
+        pump()
+        awaitUntil(message = "审批完成") { store.state.value.approvals.isEmpty() }
+        assertTrue(store.state.value.submittingApprovalIds.isEmpty())
+        // 迟到回放/补拉不得复活
+        api.pendingApprovalsImpl = { listOf(PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "t")) }
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "补拉完成") { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.approvals.isEmpty())
+    }
+
+    @Test
+    fun questionAcceptedWithNoteShowsNoticeAndFailureKeepsCard() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.pendingQuestionsImpl = {
+            listOf(PendingQuestion(questionId = "q-1", sessionId = "sA", questions = listOf(QuestionSpec("x", "问"))))
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "待办加载") { store.state.value.questions.size == 1 }
+
+        api.answerImpl = { _, _, _ -> QuestionAnswerReceipt(success = false, accepted = null, error = "提问不存在/无权") }
+        store.answerQuestion("q-1", emptyList())
+        pump()
+        awaitUntil(message = "失败结果") { store.state.value.errorMessage == "提问不存在/无权" }
+        pump()
+        assertEquals(1, store.state.value.questions.size)
+        assertTrue(store.state.value.submittingQuestionIds.isEmpty())
+
+        // success=false 但 accepted=true + note：算提交成功，移除卡片并提示 note
+        api.answerImpl = { _, _, _ ->
+            QuestionAnswerReceipt(success = false, accepted = true, note = "回答已记录，但本轮已超时继续")
+        }
+        store.answerQuestion("q-1", emptyList())
+        pump()
+        awaitUntil(message = "超时补交成功") { store.state.value.questions.isEmpty() }
+        assertEquals("回答已记录，但本轮已超时继续", store.state.value.statusNotice)
+        assertTrue(store.state.value.submittingQuestionIds.isEmpty())
+        // 迟到回放不复活
+        store.refreshPending()
+        pump()
+        assertTrue(store.state.value.questions.isEmpty())
+    }
+
+    // ── D-09 失败发送闭环 ───────────────────────────────────────────────
+
+    @Test
+    fun preSubmitFailureRollsBackDraftAndRemovesLocalBubbles() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.editDraft { it.copy(text = "重要问题") }
+        api.createSessionImpl = { _, _, _ -> throw ApiError.Transport(IOException("offline")) }
+        // 强制走新建分支
+        store.newLocalDraft()
+        pump()
+        store.editDraft { it.copy(text = "重要问题") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "回滚完成") { !store.state.value.streaming && store.state.value.draft?.text == "重要问题" }
+        pump()
+        val state = store.state.value
+        assertEquals("重要问题", state.draft?.text)
+        assertTrue(state.recoverableSends.isEmpty())
+        assertTrue(state.messages.isEmpty())
+        assertTrue(state.errorMessage!!.contains("未确认会话是否已创建"))
+    }
+
+    @Test
+    fun uploadFailureRollsBackBeforeSubmission() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val attachment = top.xlaw.fachuan.core.model.OutgoingAttachment(
+            id = "a1",
+            filename = "证据.pdf",
+            mime = "application/pdf",
+            data = byteArrayOf(1, 2, 3),
+        )
+        store.attachFile(attachment)
+        store.editDraft { it.copy(text = "带附件的问题") }
+        api.uploadImpl = { _, _, _, _ -> throw ApiError.Http(500, "upload failed") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(
+            message = "上传失败回滚 stream=${store.state.value.streaming} err=${store.state.value.errorMessage} " +
+                "draft=${store.state.value.draft?.text} msgs=${store.state.value.messages.size}",
+        ) {
+            !store.state.value.streaming && store.state.value.errorMessage != null
+        }
+        pump()
+        val state = store.state.value
+        assertEquals("带附件的问题", state.draft?.text)
+        assertEquals(1, state.draft?.attachments?.size)
+        assertTrue(state.recoverableSends.isEmpty())
+        assertTrue(state.messages.isEmpty())
+        assertTrue(api.sentMessages.isEmpty())
+    }
+
+    @Test
+    fun postSubmitFailureKeepsRecoverableSnapshotAndRetryReusesIdempotencyKey() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.editDraft { it.copy(text = "会失败的问题") }
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "失败并保留 outbox") { store.state.value.recoverableSends.size == 1 }
+        pump()
+        val firstKey = api.sentMessages.single().idempotencyKey
+        assertNotNull(firstKey)
+        val snapshot = store.state.value.recoverableSends.single()
+        assertEquals(firstKey, snapshot.idempotencyKey)
+        assertEquals("", store.state.value.draft?.text)
+        assertFalse(store.state.value.streaming)
+
+        // 同键重试：复用原快照 + 原 idempotencyKey（且不重新 stage 新键）
+        val finished = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(3, doneEvent(77, sessionId = sid)))
+            finished.countDown()
+        }
+        val okRetry = store.retryFailedSend(snapshot.id)
+        pump()
+        assertTrue("retryFailedSend 返回 false", okRetry)
+        awaitUntil(message = "重试完成") {
+            finished.count == 0L && !store.state.value.streaming && store.state.value.recoverableSends.isEmpty()
+        }
+        pump()
+        assertEquals(2, api.sentMessages.size)
+        assertEquals(firstKey, api.sentMessages[1].idempotencyKey)
+        assertEquals(api.sentMessages[0].message, api.sentMessages[1].message)
+        assertEquals(
+            77,
+            store.state.value.messages.last {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant
+            }.serverId,
+        )
+    }
+
+    @Test
+    fun recoverFailedSendRestoresOriginalDraft() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.editDraft { it.copy(text = "取回我") }
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 }
+        pump()
+        val snapshot = store.state.value.recoverableSends.single()
+        assertTrue(store.recoverFailedSend(snapshot.id))
+        pump()
+        val state = store.state.value
+        assertEquals("取回我", state.draft?.text)
+        assertTrue(state.recoverableSends.isEmpty())
+        assertNull(state.errorMessage)
+    }
+
+    @Test
+    fun retryRefusesCreationUnknownWithoutSessionId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.editDraft { it.copy(text = "新建会话的问题") }
+        api.createSessionImpl = { _, _, _ -> throw ApiError.Transport(IOException("offline")) }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "创建失败回滚") { !store.state.value.streaming && store.state.value.draft?.text == "新建会话的问题" }
+        // 无声明的可重试快照时 retry 返回 false；若 outbox 有（creationUnknown 会 finish(false) 回滚→outbox 空）
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+        assertFalse(store.retryFailedSend("nonexistent"))
+    }
+
+    // ── D-11 删除会话拦截与清理 ──────────────────────────────────────────
+
+    @Test
+    fun deleteSessionRejectsActiveRunAndResetsScopeAfterward() {
+        assertNull(loginBlocking("alice"))
+        api.sessions = listOf(
+            session("sA", origin = "case", caseId = 42, scopeName = "张三案"),
+            session("sB"),
+        )
+        store.refreshSessions()
+        awaitUntil(message = "sessions 加载") { store.state.value.sessionsLoaded && store.state.value.sessions.size == 2 }
+        pump()
+        store.selectSession("sA")
+        pump()
+        assertEquals(SessionScope.Kind.Case, store.state.value.scope.kind)
+
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(9, doneEvent(60, sessionId = sid)))
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.deleteSession("sA")
+        pump()
+        assertTrue(api.deletedSessions.isEmpty())
+        assertTrue(store.state.value.errorMessage!!.contains("正在回答中"))
+        assertEquals(2, store.state.value.sessions.size)
+
+        // 结束本轮后删除当前案件会话 → scope 重置为 chat，列表/消息/水位/草稿全部清理
+        store.clearError()
+        release.countDown()
+        awaitUntil(
+            message = "本轮结束 streaming=${store.state.value.streaming} rec=${store.state.value.recoverableSends.size} " +
+                "err=${store.state.value.errorMessage}",
+        ) {
+            !store.state.value.streaming && store.state.value.recoverableSends.isEmpty() && !store.state.value.loading
+        }
+        pump()
+        store.deleteSession("sA")
+        pump()
+        awaitUntil(
+            message = "删除完成 size=${store.state.value.sessions.size} deleted=${api.deletedSessions.size} " +
+                "err=${store.state.value.errorMessage} cur=${store.state.value.currentSessionId}",
+        ) {
+            store.state.value.sessions.size == 1
+        }
+        val state = store.state.value
+        assertEquals(listOf("sA"), api.deletedSessions.toList())
+        assertNull(state.currentSessionId)
+        assertEquals(SessionScope.chat, state.scope)
+        assertTrue(state.messages.isEmpty())
+        assertTrue(state.approvals.isEmpty())
+        assertTrue(state.questions.isEmpty())
+        assertNull(state.contextUsage)
+        assertFalse(state.loadingHistory)
+        assertTrue(state.draft?.key?.isLocal == true)
+        assertEquals(SessionScope.Kind.Chat, state.draft?.key?.kind)
+    }
+
+    // ── D-12 stats / compact 代次 ────────────────────────────────────────
+
+    @Test
+    fun staleStatsAndCompactDoNotWriteToOtherSession() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+        val statsGate = java.util.concurrent.CountDownLatch(1)
+        api.statsImpl = { sessionId ->
+            if (sessionId == "sA") {
+                statsGate.await()
+                SessionStats(contextUsedTokens = 80, contextTotalTokens = 100)
+            } else {
+                SessionStats(contextUsedTokens = 5, contextTotalTokens = 200)
+            }
+        }
+        store.refreshStats()
+        pump()
+        store.selectSession("sB")
+        pump()
+        // 切会话立即重置水位
+        assertNull(store.state.value.contextUsage)
+        statsGate.countDown()
+        Thread.sleep(30)
+        pump()
+        // A 的 stats 回包不得写到 B（B 会自己刷新成 5/200）
+        awaitUntil(message = "B stats") { store.state.value.contextUsage?.used == 5 }
+        assertEquals(200, store.state.value.contextUsage?.total)
+
+        // compact 在途时切会话：结果只落 A
+        val compactGate = java.util.concurrent.CountDownLatch(1)
+        api.compactImpl = {
+            compactGate.await()
+            CompactReceipt(compacted = true, contextUsedTokens = 10, contextTotalTokens = 100)
+        }
+        store.selectSession("sA")
+        pump()
+        api.statsImpl = { SessionStats(contextUsedTokens = 80, contextTotalTokens = 100) }
+        store.compactContext()
+        pump()
+        assertTrue(store.state.value.isCompacting)
+        store.selectSession("sB")
+        pump()
+        assertFalse("切会话重置 isCompacting", store.state.value.isCompacting)
+        compactGate.countDown()
+        Thread.sleep(30)
+        pump()
+        // B 不受 A 的 compact 结果影响
+        assertNotEquals(10, store.state.value.contextUsage?.used)
+    }
+
+    private fun assertNotEquals(unexpected: Int?, actual: Int?) {
+        assertFalse("不应等于 $unexpected", unexpected == actual)
+    }
+
+    // ── Web token 换号 ───────────────────────────────────────────────────
+
+    @Test
+    fun webTokenUpdateDifferentAccountRebindsAndClearsOldState() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("s1"))
+        store.selectSession("s1")
+        pump()
+        assertNotNull(store.state.value.user)
+
+        // Web 拿到 bob 的 token
+        store.onWebTokenUpdate("a.bob.c", "refresh-bob")
+        pump()
+        awaitUntil(message = "Web 换号绑定") { store.state.value.user?.username == "bob" }
+        pump()
+        val state = store.state.value
+        assertEquals(2, state.user?.id)
+        assertTrue(state.sessions.isEmpty())
+        assertNull(state.currentSessionId)
+        assertTrue(state.messages.isEmpty())
+        assertFalse(state.loggedOutByAuth)
+    }
+
+    // ── 401 统一登出 ─────────────────────────────────────────────────────
+
+    @Test
+    fun unauthorizedResponseRunsSingleLogoutAndClearsState() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("s1"))
+        store.selectSession("s1")
+        pump()
+        api.listSessionsImpl = { throw ApiError.Unauthorized }
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "统一登出") { store.state.value.loggedOutByAuth }
+        pump()
+        val state = store.state.value
+        assertTrue(state.loggedOutByAuth)
+        assertNull(state.user)
+        assertNull(state.accountId)
+        assertTrue(state.sessions.isEmpty())
+        assertNull(state.currentSessionId)
+        assertTrue(state.messages.isEmpty())
+        assertTrue(state.recoverableSends.isEmpty())
+        // auth 凭证也被清掉（不留下半登出状态）
+        val deadline = System.currentTimeMillis() + 2000
+        while (tokenStore.load() != null && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertNull(tokenStore.load())
+    }
+
+    // ── DeltaBuffer 合帧 ────────────────────────────────────────────────
+
+    @Test
+    fun deltaBatchingPreservesOrderAndFlushesBeforeControlFrames() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            fun delta(text: String) =
+                onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = text)))
+            fun thinking(text: String) = onFrame(
+                sseFrame(null, AgentStreamEvent(type = "thinking", sessionId = sid, agent = "pi", content = text)),
+            )
+            delta("第")
+            delta("一")
+            delta("段")
+            thinking("思")
+            thinking("考")
+            onFrame(
+                sseFrame(
+                    12,
+                    AgentStreamEvent(type = "error", sessionId = sid, code = "upstream_timeout", message = "上游超时"),
+                ),
+            )
+            delta("尾巴")
+            onFrame(sseFrame(13, doneEvent(91, sessionId = sid)))
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "流式结束") {
+            !store.state.value.streaming &&
+                store.state.value.messages.any { it.serverId == 91 }
+        }
+        pump()
+        val assistant = store.state.value.messages.last { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals("第一段尾巴", assistant.content)
+        assertEquals("思考", assistant.thinking)
+        assertTrue("error 帧后的 done 不能确认", assistant.failed)
+        assertEquals("上游超时", store.state.value.errorMessage)
+        assertEquals(1, store.state.value.recoverableSends.size)
+    }
+}

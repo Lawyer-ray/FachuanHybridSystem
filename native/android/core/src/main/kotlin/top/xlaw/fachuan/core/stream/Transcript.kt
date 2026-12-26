@@ -284,6 +284,7 @@ object Transcript {
         val truncated = metadata?.bool("truncated") == true
         val rating = validRating(row.rating) ?: validRating(metadata?.str("rating"))
         val finishReason = metadata?.str("finish_reason")?.takeIf { it.isNotEmpty() }
+        val failed = role == ChatRole.Assistant && finishReason == "error"
         val agentKind = if (role == ChatRole.User) null else row.agentKind?.takeIf { it.isNotEmpty() }
         val toolState = if (role == ChatRole.Tool) {
             if (metadata?.bool("is_error") == true) ToolState.Error else ToolState.Ok
@@ -298,7 +299,7 @@ object Transcript {
             content = content,
             createdAt = row.createdAt.takeIf { it.isNotEmpty() },
             streaming = false,
-            failed = false,
+            failed = failed,
             truncated = truncated,
             agentKind = agentKind,
             toolName = toolName.takeIf { it.isNotEmpty() },

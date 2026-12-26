@@ -54,8 +54,26 @@ class SessionRun(val id: String, val agents: List<AgentSpec>, val multi: Boolean
     var mayHaveRun: Boolean = false
     var failedAll: Boolean = false
 
+    /** 运行所属会话（本地草稿创建前为 null）；用于按会话落点、按 run 所属会话发 abort。 */
+    var sessionId: String? = null
+
+    /** 是否已开始提交（POST /messages 可能已送达服务端）；false 时失败可安全回滚原稿。 */
+    var submitted: Boolean = false
+
+    /** 用户已请求停止；`stopAcknowledged` 记录是否拿到明确停止回执（aborted/not_running/409）。 */
+    var stopRequested: Boolean = false
+    var stopAcknowledged: Boolean = false
+
+    /** 本轮冻结的发送快照（用于 done 确认清 outbox / 失败 hold / 同键重试）。 */
+    var snapshot: SendSnapshot? = null
+
+    /** 最近一条 error 帧的可读文案（保留具体原因，finalize 时优先展示而不是通用文案）。 */
+    var lastErrorText: String? = null
+
     fun accept(event: top.xlaw.fachuan.core.model.AgentStreamEvent, cursor: Long?, replay: Boolean): Boolean {
         if (replay && !REPLAY_ACCEPTED.contains(event.type)) return false
+        val incomingSession = event.sessionId
+        if (!incomingSession.isNullOrEmpty() && !sessionId.isNullOrEmpty() && incomingSession != sessionId) return false
         val agent = event.agent.orEmpty()
         val lane = if (multi) agent else ""
         if (multi && agent.isEmpty()) {
