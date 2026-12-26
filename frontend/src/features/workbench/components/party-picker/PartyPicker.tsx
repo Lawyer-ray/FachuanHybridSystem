@@ -284,4 +284,4 @@ export function PartyPicker({
 }
 
 const inputCls =
-  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-55'
+  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-55 pointer-coarse:min-h-11'

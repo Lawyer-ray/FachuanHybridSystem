@@ -56,6 +56,7 @@ export function ArchiveItemRow({
   onPickUpload,
   onPreviewMaterial,
   onRequestDeleteMaterial,
+  onMoveMaterial,
   onOpenItem,
   onPreviewTemplate,
 }: {
@@ -74,6 +75,8 @@ export function ArchiveItemRow({
   onPickUpload: (itemCode: string) => void
   onPreviewMaterial: (m: ArchiveMaterial) => void
   onRequestDeleteMaterial: (m: ArchiveMaterial) => void
+  /** 触屏排序替代入口：把材料在所属清单项内上/下移一位（拖拽在触屏不可用） */
+  onMoveMaterial?: (m: ArchiveMaterial, direction: -1 | 1) => void
   /** 打开合并后的清单项文件（preview=true → 浏览器内预览，否则下载） */
   onOpenItem: (itemCode: string, preview: boolean) => void
   /** 模板项的**替换词预览**（第三种预览，走 `/documents/…/archive-preview`） */
@@ -191,6 +194,10 @@ export function ArchiveItemRow({
               busy={busy}
               onPreview={() => onPreviewMaterial(m)}
               onRequestDelete={() => onRequestDeleteMaterial(m)}
+              onMoveUp={onMoveMaterial ? () => onMoveMaterial(m, -1) : undefined}
+              onMoveDown={onMoveMaterial ? () => onMoveMaterial(m, 1) : undefined}
+              canMoveUp={i > 0}
+              canMoveDown={i < materialCount - 1}
               a4={a4ByMaterialId?.get(m.id)}
             />
           ))}

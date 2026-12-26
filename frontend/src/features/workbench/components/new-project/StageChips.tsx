@@ -46,7 +46,7 @@ export function StageChips({
               aria-pressed={on}
               onClick={() => onChange(on ? active.filter((c) => c !== o.code) : [...active, o.code])}
               className={
-                'h-6 rounded-tag border px-1.5 text-meta transition-colors ' +
+                'h-6 rounded-tag border px-1.5 text-meta transition-colors pointer-coarse:h-11 pointer-coarse:px-3 ' +
                 (on
                   ? 'border-foreground/40 bg-secondary font-[600] text-foreground'
                   : 'border-border text-muted-foreground hover:border-foreground/25')

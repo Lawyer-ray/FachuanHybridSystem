@@ -1,4 +1,4 @@
-import { Eye, FileText, GripVertical, Loader2, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, FileText, GripVertical, Loader2, Trash2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -30,6 +30,10 @@ export function ArchiveMaterialRow({
   busy,
   onPreview,
   onRequestDelete,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp = false,
+  canMoveDown = false,
   a4,
 }: {
   material: ArchiveMaterial
@@ -41,6 +45,11 @@ export function ArchiveMaterialRow({
   onPreview: () => void
   /** 删除走确认弹窗（React 状态驱动的 AlertDialog，不是 window.confirm） */
   onRequestDelete: () => void
+  /** 触屏无拖拽：上移 / 下移是排序的替代入口（仅 pointer-coarse 显示） */
+  onMoveUp?: () => void
+  onMoveDown?: () => void
+  canMoveUp?: boolean
+  canMoveDown?: boolean
   /**
    * 这份材料「不是 A4」（A4 体检结果，只读）。挂一枚小签让人**在生成之前**就看见——
    * 生成卷宗时会自动缩进 A4 画布，但那是事后；这里管的是事前。
@@ -89,6 +98,32 @@ export function ArchiveMaterialRow({
           }
         >
           非 A4
+        </span>
+      )}
+      {/* 触屏排序：HTML5 拖拽在触屏不可用（手指无法触发 dragstart），
+          给 pointer-coarse 两组上/下移按钮作等价入口；鼠澳端仍靠拖拽，不增冗余。 */}
+      {onMoveUp && onMoveDown && (
+        <span className="hidden flex-none items-center gap-0.5 pointer-coarse:flex">
+          <button
+            type="button"
+            aria-label={`上移 ${material.original_filename}`}
+            title="上移"
+            disabled={!canMoveUp || deleting}
+            onClick={onMoveUp}
+            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+          >
+            <ArrowUp className="size-[13px]" aria-hidden />
+          </button>
+          <button
+            type="button"
+            aria-label={`下移 ${material.original_filename}`}
+            title="下移"
+            disabled={!canMoveDown || deleting}
+            onClick={onMoveDown}
+            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+          >
+            <ArrowDown className="size-[13px]" aria-hidden />
+          </button>
         </span>
       )}
       <span className="flex w-[52px] flex-none justify-end">

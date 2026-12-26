@@ -119,6 +119,33 @@ export function ArchiveChecklistPanel({
     window.open(await withDownloadTicket(url), '_blank', 'noopener')
   }
 
+  /**
+   * 同项内重排（拖拽与触屏上/下移共用一条落库路径）：
+   * 乐观写 orders → 调 a.reorder → 失败清空 orders 回滚。
+   */
+  const reorderWithin = (code: string, next: number[]) => {
+    setOrders((prev) => ({ ...prev, [code]: next }))
+    void a.reorder(code, next).then((ok) => {
+      setOrders((prev) => {
+        if (!ok) return {}
+        const rest = { ...prev }
+        delete rest[code]
+        return rest
+      })
+    })
+  }
+
+  /** 触屏排序入口：把材料在所属项内上/下移一位 */
+  const handleMoveMaterial = (itemCode: string, material: ArchiveMaterial, direction: -1 | 1) => {
+    const ids = items.find((i) => i.code === itemCode)?.materials.map((m) => m.id) ?? []
+    const from = ids.indexOf(material.id)
+    const to = from + direction
+    if (from < 0 || to < 0 || to >= ids.length) return
+    const next = [...ids]
+    ;[next[from], next[to]] = [next[to]!, next[from]!]
+    reorderWithin(itemCode, next)
+  }
+
   /** 一次拖拽的结算：同项内 → 排序；跨项 → 移动 */
   const handleDrop = (d: ArchiveDragging, t: ArchiveDropTarget) => {
     if (t.code === d.fromCode) {
@@ -130,15 +157,7 @@ export function ArchiveChecklistPanel({
       const at = rawAt > from ? rawAt - 1 : rawAt
       if (at === from) return
       const next = [...rest.slice(0, at), d.materialId, ...rest.slice(at)]
-      setOrders((prev) => ({ ...prev, [d.fromCode]: next }))
-      void a.reorder(d.fromCode, next).then((ok) => {
-        setOrders((prev) => {
-          if (!ok) return {}
-          const rest2 = { ...prev }
-          delete rest2[d.fromCode]
-          return rest2
-        })
-      })
+      reorderWithin(d.fromCode, next)
       return
     }
     void a.move(d.materialId, t.code)
@@ -281,6 +300,7 @@ export function ArchiveChecklistPanel({
                     }}
                     onPreviewMaterial={(m) => void openSigned(archiveMaterialUrl(contractId, m.id))}
                     onRequestDeleteMaterial={setPendingDelete}
+                    onMoveMaterial={(m, dir) => handleMoveMaterial(item.code, m, dir)}
                     onOpenItem={(code, preview) => void openSigned(archiveItemUrl(contractId, code, preview))}
                     onPreviewTemplate={(it) => {
                       if (!it.template) return

@@ -523,6 +523,28 @@ describe('拖拽排序：乐观更新，落库失败要回滚', () => {
     await waitFor(() => expect(api.reorderArchiveMaterials).not.toHaveBeenCalled())
     expect(materialOrder()).toEqual(['预览 甲.pdf', '预览 乙.pdf'])
   })
+
+  it('触屏排序：点「下移」把甲移到乙后面（与拖拽同一条 reorder 路径）', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} wide />)
+    await screen.findByText('诉讼/仲裁')
+
+    fireEvent.click(screen.getByRole('button', { name: '下移 甲.pdf' }))
+    expect(materialOrder()).toEqual(['预览 乙.pdf', '预览 甲.pdf'])
+    await waitFor(() => expect(api.reorderArchiveMaterials).toHaveBeenCalledWith(448, { lt_4: [12, 11] }))
+  })
+
+  it('触屏排序：端点按钮禁用（第一行上移、最后一行下移），不产生写请求', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} wide />)
+    await screen.findByText('诉讼/仲裁')
+
+    const up = screen.getByRole('button', { name: '上移 甲.pdf' }) as HTMLButtonElement
+    const down = screen.getByRole('button', { name: '下移 乙.pdf' }) as HTMLButtonElement
+    expect(up.disabled).toBe(true)
+    expect(down.disabled).toBe(true)
+    fireEvent.click(up)
+    fireEvent.click(down)
+    await waitFor(() => expect(api.reorderArchiveMaterials).not.toHaveBeenCalled())
+  })
 })
 
 describe('外层接管预览与同步（工作台主从）：传了回调就不许再挂第二层弹窗', () => {

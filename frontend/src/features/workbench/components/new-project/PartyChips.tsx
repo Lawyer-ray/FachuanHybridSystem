@@ -45,8 +45,8 @@ const ROWS: ReadonlyArray<{ side: 'PRINCIPAL' | 'OPPOSING'; label: string }> = [
 
 const CHIP =
   'relative inline-flex items-center gap-1 rounded-tag border border-border-light bg-secondary px-1.5 py-[1px] text-micro'
-const ADD_BUTTON = 'flex-none rounded-tag px-0.5 text-muted-foreground/70 hover:bg-secondary-foreground/10 hover:text-foreground'
-const REMOVE_BUTTON = 'flex-none rounded-tag p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground'
+const ADD_BUTTON = 'flex-none rounded-tag px-0.5 text-muted-foreground/70 hover:bg-secondary-foreground/10 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:inline-flex pointer-coarse:items-center pointer-coarse:justify-center'
+const REMOVE_BUTTON = 'flex-none rounded-tag p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground pointer-coarse:grid pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:place-items-center'
 /** chip 里的身份下拉：比表单控件轻两档，别把 chip 撑成一格输入框 */
 const ROLE_SELECT =
   'max-w-[86px] flex-none cursor-pointer appearance-none rounded-tag bg-transparent text-micro text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline'

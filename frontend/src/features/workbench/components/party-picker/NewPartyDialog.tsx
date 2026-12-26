@@ -193,7 +193,7 @@ export function NewPartyForm({
                   setTypeTouched(true)
                 }}
                 className={
-                  'h-7 px-2.5 text-small transition-colors ' +
+                  'h-7 px-2.5 text-small transition-colors pointer-coarse:h-11 pointer-coarse:px-3 ' +
                   (clientType === o.value
                     ? 'bg-secondary font-[600] text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/60')
@@ -216,7 +216,7 @@ export function NewPartyForm({
                 aria-pressed={role === o.value}
                 onClick={() => setRole(o.value)}
                 className={
-                  'h-7 px-2.5 text-small transition-colors ' +
+                  'h-7 px-2.5 text-small transition-colors pointer-coarse:h-11 pointer-coarse:px-3 ' +
                   (role === o.value
                     ? 'bg-secondary font-[600] text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/60')
