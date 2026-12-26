@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import TASK_ID_PATTERN, require_matching
 
 #: 支持的子系统前缀 → (端点模板, 是否已完成判定字段)
 _KINDS: dict[str, str] = {
@@ -59,6 +60,7 @@ def get_async_task_status(kind: str, task_id: str) -> dict[str, Any]:
     template = _KINDS.get(key)
     if template is None:
         raise ValueError(f"未知的 kind={kind!r}；支持: {', '.join(sorted(_KINDS))}")
+    task_id = require_matching(task_id, "task_id", TASK_ID_PATTERN, "应为数字 / UUID / 32 位十六进制任务 ID")
 
     raw: dict[str, Any] = client.get(template.format(task_id=task_id))
     if not isinstance(raw, dict):

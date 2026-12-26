@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import CONFIG_KEY_PATTERN, require_matching
 
 
 def list_system_configs() -> dict[str, Any]:
@@ -29,9 +30,11 @@ def create_system_config(key: str, value: str, category: str = "general", descri
 
 def patch_system_config(key: str, fields: dict[str, Any] | None = None) -> dict[str, Any]:
     """部分更新单个配置项的属性（如描述/启用状态）。"""
+    key = require_matching(key, "key", CONFIG_KEY_PATTERN, "只允许字母/数字/下划线/连字符")
     return client.patch(f"/config/system-configs/{key}", json=fields or {})  # type: ignore[no-any-return]
 
 
 def delete_system_config(key: str) -> dict[str, Any]:
     """删除系统配置项——管理员;删错会影响依赖该配置的功能。"""
+    key = require_matching(key, "key", CONFIG_KEY_PATTERN, "只允许字母/数字/下划线/连字符")
     return client.delete(f"/config/system-configs/{key}")  # type: ignore[no-any-return]

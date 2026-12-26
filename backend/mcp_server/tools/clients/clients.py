@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.path_guard import TASK_ID_PATTERN, require_matching
 from mcp_server.tool_shaping import list_result
 
 #: 与 apps.client.models.client.ClientType 同源(测试逐值对账)。
@@ -144,6 +145,7 @@ def list_clients_with_docs(
 
 def get_identity_doc_task(task_id: str) -> dict[str, Any]:
     """查询证件识别（OCR）任务的状态与结果。"""
+    task_id = require_matching(task_id, "task_id", TASK_ID_PATTERN, "应为数字记录 ID 或任务 ID")
     return client.get(f"/client/identity-doc/task/{task_id}")  # type: ignore[no-any-return]
 
 

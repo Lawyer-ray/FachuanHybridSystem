@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_uuid
 
 
 def start_folder_scan(
@@ -48,6 +49,7 @@ def get_scan_status(case_id: int, session_id: str) -> dict[str, Any]:
 
     session_id 是 start_folder_scan 返回的 UUID 文本（后端路由形参为 UUID）。
     """
+    session_id = require_uuid(session_id, "session_id")
     return client.get(f"/cases/{case_id}/folder-scan/{session_id}")  # type: ignore[no-any-return]
 
 
@@ -62,4 +64,5 @@ def create_scan_stage(case_id: int, session_id: str, items: list[dict[str, Any]]
         session_id: start_folder_scan 返回的扫描会话 ID（UUID 文本）。
         items: 阶段条目数组（每项包含子文件夹与阶段的对应关系）。
     """
+    session_id = require_uuid(session_id, "session_id")
     return client.post(f"/cases/{case_id}/folder-scan/{session_id}/stage", json={"items": items})  # type: ignore[no-any-return]

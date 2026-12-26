@@ -6,6 +6,7 @@ import base64
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_uuid
 
 
 def create_pdf_split_job(
@@ -44,26 +45,31 @@ def archive_pdf_split_to_case_folder(
     body: dict[str, Any] = {"case_id": case_id, "segments": segments}
     if date.strip():
         body["date"] = date.strip()
+    job_id = require_uuid(job_id, "job_id")
     return client.post(f"/pdf-splitting/jobs/{job_id}/archive-to-case-folder", json=body)  # type: ignore[no-any-return]
 
 
 def get_pdf_split_job(job_id: str) -> dict[str, Any]:
     """查询 PDF 拆解任务状态和结果。status: pending/processing/review_required/exporting/completed/failed/cancelled。"""
+    job_id = require_uuid(job_id, "job_id")
     return client.get(f"/pdf-splitting/jobs/{job_id}")  # type: ignore[no-any-return]
 
 
 def confirm_pdf_split(job_id: str, segments: list[dict[str, Any]]) -> dict[str, Any]:
     """确认 PDF 拆解分段结果，触发最终打包。segments 为分段列表，每项包含 page_start、page_end、segment_type、filename 等字段。"""
+    job_id = require_uuid(job_id, "job_id")
     return client.post(f"/pdf-splitting/jobs/{job_id}/confirm", json={"segments": segments})  # type: ignore[no-any-return]
 
 
 def cancel_pdf_split(job_id: str) -> dict[str, Any]:
     """取消进行中的 PDF 拆解任务。"""
+    job_id = require_uuid(job_id, "job_id")
     return client.post(f"/pdf-splitting/jobs/{job_id}/cancel", json={})  # type: ignore[no-any-return]
 
 
 def download_pdf_split_result(job_id: str) -> dict[str, Any]:
     """下载 PDF 拆解结果 ZIP 压缩包。返回 {filename, content_type, data_base64}。"""
+    job_id = require_uuid(job_id, "job_id")
     content, filename, content_type = client.download(f"/pdf-splitting/jobs/{job_id}/download")
     return {
         "filename": filename,
@@ -74,6 +80,7 @@ def download_pdf_split_result(job_id: str) -> dict[str, Any]:
 
 def get_pdf_split_page_preview(job_id: str, page_no: int) -> dict[str, Any]:
     """获取 PDF 拆解任务中某一页的图片预览。返回 {filename, content_type, data_base64}。"""
+    job_id = require_uuid(job_id, "job_id")
     content, filename, content_type = client.download(f"/pdf-splitting/jobs/{job_id}/pages/{page_no}/preview")
     return {
         "filename": filename,
@@ -84,6 +91,7 @@ def get_pdf_split_page_preview(job_id: str, page_no: int) -> dict[str, Any]:
 
 def download_pdf_split_raw(job_id: str) -> dict[str, Any]:
     """下载 PDF 拆解任务的原始 PDF 文件。返回 {filename, content_type, data_base64}。"""
+    job_id = require_uuid(job_id, "job_id")
     content, filename, content_type = client.download(f"/pdf-splitting/jobs/{job_id}/pdf")
     return {
         "filename": filename,

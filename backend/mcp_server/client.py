@@ -17,6 +17,7 @@ from . import config
 from .cancellation import ToolCancelled, should_abort
 from .config import http_transport_enabled
 from .identity import SESSION_HEADER, current_session_id, passthrough_authorization
+from .path_guard import validate_request_path
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +231,7 @@ class FachuanClient:
             ) from exc
 
     def get(self, path: str, **kwargs: Any) -> Any:
+        path = validate_request_path(path)
         abort_if_cancelled("GET", path)
         headers = self._headers()
         # GET 幂等：传输故障 / 502/503/504 自动重试一次（0.5s 退避）。只重试
@@ -252,16 +254,19 @@ class FachuanClient:
         return self._warn_bulk(self._handle(resp), path)
 
     def post(self, path: str, **kwargs: Any) -> Any:
+        path = validate_request_path(path)
         abort_if_cancelled("POST", path)
         resp = self._guard_transport(lambda: self._http.post(path, headers=self._headers(), **kwargs), "POST", path)
         return self._warn_bulk(self._handle(resp), path)
 
     def put(self, path: str, **kwargs: Any) -> Any:
+        path = validate_request_path(path)
         abort_if_cancelled("PUT", path)
         resp = self._guard_transport(lambda: self._http.put(path, headers=self._headers(), **kwargs), "PUT", path)
         return self._warn_bulk(self._handle(resp), path)
 
     def delete(self, path: str, **kwargs: Any) -> Any:
+        path = validate_request_path(path)
         abort_if_cancelled("DELETE", path)
         if "json" in kwargs or "data" in kwargs or "content" in kwargs:
             # httpx.Client.delete() 没有请求体参数（0.29 只收 params/headers 等），
@@ -276,6 +281,7 @@ class FachuanClient:
         return self._handle(resp)
 
     def patch(self, path: str, **kwargs: Any) -> Any:
+        path = validate_request_path(path)
         abort_if_cancelled("PATCH", path)
         resp = self._guard_transport(lambda: self._http.patch(path, headers=self._headers(), **kwargs), "PATCH", path)
         return self._warn_bulk(self._handle(resp), path)
@@ -292,6 +298,7 @@ class FachuanClient:
         dict,或同字段多文件的 ``[(field, (filename, content, type)), ...]``
         列表(httpx 原生都接受)。
         """
+        path = validate_request_path(path)
         abort_if_cancelled("POST", path)
         resp = self._guard_transport(
             lambda: self._http.post(path, headers=self._headers(), files=files, data=data or {}),
@@ -316,6 +323,7 @@ class FachuanClient:
         给模型可执行的替代方案而不是腐败数据（列表投影防「条数多」，
         这里防「单件大」，是同一原则的两半）。
         """
+        path = validate_request_path(path)
         abort_if_cancelled(method.upper(), path)
         resp = self._guard_transport(
             lambda: self._http.request(method.upper(), path, headers=self._headers(), **kwargs),

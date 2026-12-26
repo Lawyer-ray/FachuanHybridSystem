@@ -6,6 +6,7 @@ import base64
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import ARCHIVE_ITEM_CODE_PATTERN, require_matching
 
 
 def learn_archive_rules() -> dict[str, Any]:
@@ -20,6 +21,9 @@ def get_archive_checklist(contract_id: int) -> dict[str, Any]:
 
 def download_archive_item(contract_id: int, archive_item_code: str) -> dict[str, Any]:
     """下载归档清单某项的材料（多份合并为 PDF）——1MB 闸门内返回 base64。"""
+    archive_item_code = require_matching(
+        archive_item_code, "archive_item_code", ARCHIVE_ITEM_CODE_PATTERN, "形如 nl_1 / lt_6 / cr_1"
+    )
     content, filename, content_type = client.download(
         f"/contracts/{contract_id}/archive/download-item/{archive_item_code}"
     )

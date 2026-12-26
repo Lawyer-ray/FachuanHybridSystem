@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import SESSION_ID_PATTERN, require_matching
 
 
 def chat_with_context(session_id: str, message: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -24,6 +25,7 @@ def chat_with_context(session_id: str, message: str, extra: dict[str, Any] | Non
 
 def get_conversation_history(session_id: str) -> dict[str, Any]:
     """获取 chat_with_context 会话的历史记录。"""
+    session_id = require_matching(session_id, "session_id", SESSION_ID_PATTERN, "只允许字母/数字/下划线/连字符")
     return client.get(f"/llm/conversation/{session_id}/history")  # type: ignore[no-any-return]
 
 

@@ -29,6 +29,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_positive_int
 
 
 def _owner(contract_id: int | None, case_id: int | None) -> tuple[str, int]:
@@ -118,7 +119,8 @@ def list_document_findings(
         `{"status": ..., "findings": [...], "summary": {...}}`。
     """
     if run_id is not None:
-        by_run: dict[str, Any] = client.get(f"/doc-workspace/review/runs/{run_id}")
+        safe_run_id = require_positive_int(run_id, "run_id")
+        by_run: dict[str, Any] = client.get(f"/doc-workspace/review/runs/{safe_run_id}")
         return by_run
     kind, owner_id = _owner(contract_id, case_id)
     if not (subpath or "").strip():

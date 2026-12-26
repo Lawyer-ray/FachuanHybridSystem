@@ -24,6 +24,7 @@ import base64
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import TASK_ID_PATTERN, require_matching
 
 #: 常用扩展名 → MIME。解析端点按 MIME 选后端，缺省按 PDF 处理。
 #: 供其他工具模块复用（如 agent 附件白名单同口径），勿另建副本。
@@ -151,6 +152,7 @@ def get_document_parsing_task(task_id: str) -> dict[str, Any]:
     Args:
         task_id: ``parse_document`` / ``extract_document_text`` 返回的任务 ID。
     """
+    task_id = require_matching(task_id, "task_id", TASK_ID_PATTERN, "应为数字记录 ID 或任务 ID")
     result: dict[str, Any] = client.get(f"/document-parsing/task/{task_id}")
     return result
 

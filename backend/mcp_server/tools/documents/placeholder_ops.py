@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import PLACEHOLDER_KEY_PATTERN, require_matching
 
 
 def get_placeholder(placeholder_id: int) -> dict[str, Any]:
@@ -14,6 +15,7 @@ def get_placeholder(placeholder_id: int) -> dict[str, Any]:
 
 def get_placeholder_by_key(key: str) -> dict[str, Any]:
     """按 key 精确获取替换词。"""
+    key = require_matching(key, "key", PLACEHOLDER_KEY_PATTERN, "只允许中文/字母/数字/下划线/连字符")
     return client.get(f"/documents/placeholders/by-key/{key}")  # type: ignore[no-any-return]
 
 

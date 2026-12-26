@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_uuid
 
 
 def start_contract_scan(contract_id: int, rescan: bool = False, scan_subfolder: str | None = None) -> dict[str, Any]:
@@ -37,6 +38,7 @@ def get_latest_contract_scan(contract_id: int) -> dict[str, Any]:
 
 def get_contract_scan_status(contract_id: int, session_id: str) -> dict[str, Any]:
     """获取指定扫描会话的状态（传入会话 ID）。"""
+    session_id = require_uuid(session_id, "session_id")
     return client.get(f"/contracts/{contract_id}/folder-scan/{session_id}")  # type: ignore[no-any-return]
 
 
@@ -54,6 +56,7 @@ def confirm_contract_scan(
         items: 要导入的候选文件列表——取扫描结果里的候选对象原样传回(空=全部不导)。
         work_log_suggestions: 要采纳的工作日志建议列表——同样取扫描结果原样传回。
     """
+    session_id = require_uuid(session_id, "session_id")
     return client.post(  # type: ignore[no-any-return]
         f"/contracts/{contract_id}/folder-scan/{session_id}/confirm",
         json={"items": items or [], "work_log_suggestions": work_log_suggestions or []},
