@@ -15,6 +15,11 @@ protocol SpotlightIndexBackend: AnyObject {
 }
 
 /// 生产实现：包一层 `CSSearchableIndex`，把 completionHandler 转成 async throws。
+///
+/// Swift 6 并发安全：CoreSpotlight 会在后台队列回调 completionHandler；若闭包继承
+/// `@MainActor` 隔离，后台回调会被 actor 校验拦下并触发 `dispatch_assert_queue_fail` 闪退。
+/// 四个系统调用统一经 `nonisolated static` 辅助函数发出，让 completion 闭包在非隔离
+/// 上下文执行（与 `SpeechDictationController` / `ShareViewController` 同款桥接）。
 @MainActor
 final class SystemSpotlightBackend: SpotlightIndexBackend {
     private let index: CSSearchableIndex
@@ -24,50 +29,82 @@ final class SystemSpotlightBackend: SpotlightIndexBackend {
     }
 
     func index(_ items: [CSSearchableItem]) async throws {
+        let index = self.index
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            index.indexSearchableItems(items) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
+            Self.indexAwait(index, items: items, continuation: continuation)
         }
     }
 
     func delete(identifiers: [String]) async throws {
+        let index = self.index
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            index.deleteSearchableItems(withIdentifiers: identifiers) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
+            Self.deleteAwait(index, identifiers: identifiers, continuation: continuation)
         }
     }
 
     func delete(domainIdentifiers: [String]) async throws {
+        let index = self.index
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            index.deleteSearchableItems(withDomainIdentifiers: domainIdentifiers) { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
+            Self.deleteDomainAwait(index, domainIdentifiers: domainIdentifiers, continuation: continuation)
         }
     }
 
     func deleteAll() async throws {
+        let index = self.index
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            index.deleteAllSearchableItems { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            }
+            Self.deleteAllAwait(index, continuation: continuation)
+        }
+    }
+
+    // MARK: - Nonisolated ObjC Callback Bridges (Swift 6 后台回调隔离守卫)
+
+    private nonisolated static func indexAwait(
+        _ index: CSSearchableIndex,
+        items: [CSSearchableItem],
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        index.indexSearchableItems(items) { error in
+            resume(continuation, error: error)
+        }
+    }
+
+    private nonisolated static func deleteAwait(
+        _ index: CSSearchableIndex,
+        identifiers: [String],
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        index.deleteSearchableItems(withIdentifiers: identifiers) { error in
+            resume(continuation, error: error)
+        }
+    }
+
+    private nonisolated static func deleteDomainAwait(
+        _ index: CSSearchableIndex,
+        domainIdentifiers: [String],
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        index.deleteSearchableItems(withDomainIdentifiers: domainIdentifiers) { error in
+            resume(continuation, error: error)
+        }
+    }
+
+    private nonisolated static func deleteAllAwait(
+        _ index: CSSearchableIndex,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        index.deleteAllSearchableItems { error in
+            resume(continuation, error: error)
+        }
+    }
+
+    private nonisolated static func resume(
+        _ continuation: CheckedContinuation<Void, Error>,
+        error: Error?
+    ) {
+        if let error {
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume()
         }
     }
 }

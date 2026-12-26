@@ -50,6 +50,17 @@ extension SettingsPermissionState {
         }
     }
 
+    /// 在非隔离上下文内完成 `UNNotificationSettings` 的读取与映射，只把 Sendable 的
+    /// `SettingsPermissionState` 送回 `@MainActor`，避免 Swift 6 严格并发下跨隔离传递
+    /// 非 Sendable 的 `UNNotificationSettings`。
+    nonisolated static func currentNotification() async -> SettingsPermissionState {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return notification(
+            status: settings.authorizationStatus,
+            alertSetting: settings.alertSetting
+        )
+    }
+
     static func microphone(_ status: AVAuthorizationStatus) -> SettingsPermissionState {
         switch status {
         case .authorized: return .allowed
@@ -79,11 +90,7 @@ struct SettingsPermissionProbes: Sendable {
 
     static let system = SettingsPermissionProbes(
         notification: {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            return SettingsPermissionState.notification(
-                status: settings.authorizationStatus,
-                alertSetting: settings.alertSetting
-            )
+            await SettingsPermissionState.currentNotification()
         },
         microphone: {
             SettingsPermissionState.microphone(AVCaptureDevice.authorizationStatus(for: .audio))
