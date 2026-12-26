@@ -163,9 +163,11 @@ extension AppModel {
             wire(store: secondary, monitor: monitor, account: currentAccount, epoch: loginEpoch)
         }
         Task { @MainActor in
-            await secondary.loadBackends()
-            await secondary.loadSessions()
-            await secondary.loadScopeOptions()
+            // 与主窗口 bootstrap 同口径：三路互不依赖，并行发起（QUALITY §0 #4）。
+            async let backends: Void = secondary.loadBackends()
+            async let sessions: Void = secondary.loadSessions()
+            async let scopes: Void = secondary.loadScopeOptions()
+            _ = await (backends, sessions, scopes)
         }
         return secondary
     }

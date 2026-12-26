@@ -1,11 +1,26 @@
 import Foundation
 import UserNotifications
 
+/// 系统通知授权三态（`unknown` = 非 App 宿主，如单测 xctest 进程，不触碰系统 API）。
+/// 用于 MAC-R1-006：登录 attach 时只在「尚未决定」请求一次授权，已决过的（已允许/已拒绝）不重复弹窗。
+enum AppNotificationAuthorizationState: Sendable, Equatable {
+    case notDetermined
+    case denied
+    case authorized
+    case unknown
+}
+
 /// 通知投递出口：生产走 `UNUserNotificationCenter`，测试注入替身验证授权/去重/撤回。
 protocol AppNotificationSink: Sendable {
     func requestAuthorization() async
+    func authorizationState() async -> AppNotificationAuthorizationState
     func post(title: String, body: String, identifier: String, userInfo: [String: String])
     func withdraw(_ identifiers: [String])
+}
+
+extension AppNotificationSink {
+    /// 默认未知（测试替身不必实现；AppModel 只在明确 `.notDetermined` 时自动请求）。
+    func authorizationState() async -> AppNotificationAuthorizationState { .unknown }
 }
 
 /// 本地通知桥（macOS / iOS 通用，`UserNotifications` 两平台都有）。
@@ -13,8 +28,26 @@ protocol AppNotificationSink: Sendable {
 /// 只在用户开着「系统通知」开关时由 `AppModel` 闸控后调用；
 /// 授权被拒 / 通知发送失败一律静默——提醒只是增强，不能打断主流程。
 final class SystemNotificationSink: AppNotificationSink, @unchecked Sendable {
-    /// 请求通知授权（已授权/已拒绝时系统会立即返回，不弹窗）。
+    /// 仅在真实 App bundle 内访问 `UNUserNotificationCenter`：无宿主的 xctest / 命令行进程
+    /// 取 `current()` 会直接抛出 `bundleProxyForCurrentProcess is nil` 异常。
+    private static var isHostedApp: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+
+    /// 查询当前系统通知授权态；非 App 宿主返回 `.unknown`。
+    func authorizationState() async -> AppNotificationAuthorizationState {
+        guard Self.isHostedApp else { return .unknown }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .authorized, .provisional, .ephemeral: return .authorized
+        @unknown default: return .denied
+        }
+    }
+
+    /// 请求通知授权（已授权/已拒绝时系统会立即返回，不弹窗；未决定才真正发请求）。
     func requestAuthorization() async {
+        guard Self.isHostedApp else { return }
+        guard await authorizationState() == .notDetermined else { return }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 

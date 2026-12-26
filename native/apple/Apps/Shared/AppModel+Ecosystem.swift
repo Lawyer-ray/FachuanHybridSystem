@@ -31,6 +31,36 @@ extension AppModel {
         Task { [notificationSink] in await notificationSink.requestAuthorization() }
     }
 
+    /// MAC-R1-006：`notificationsEnabled` 默认 true，但旧版登录后只注册 APNs、从未请求本地通知授权，
+    /// 默认状态下任务完成通知静默丢弃。登录 attach 时若开关开启且系统仍为 `.notDetermined` 请求一次；
+    /// 已允许/已拒绝/非 App 宿主（测试进程）不弹窗、不重复请求（幂等）。
+    func requestInitialNotificationAuthorizationIfNeeded() {
+        guard settings.notificationsEnabled, !attemptedInitialNotificationAuthorization else { return }
+        attemptedInitialNotificationAuthorization = true
+        let sink = notificationSink
+        Task { [weak self] in
+            guard await sink.authorizationState() == .notDetermined else { return }
+            guard let self, self.user != nil, self.settings.notificationsEnabled else { return }
+            await sink.requestAuthorization()
+        }
+    }
+
+    // MARK: - Settings open request (⌘, / 菜单栏工作台)
+
+    /// MAC-R1-002：`⌘,` 在无主窗口时 `openWindow(id: "main")` 与通知同一 runloop，新窗口未建好会丢通知。
+    /// 改写入持久请求标记；主窗口 `AppRootView` 出现（`onAppear`）或收到变更（`onChange`）时消费一次。
+    func requestOpenSettings() {
+        pendingOpenSettings = UUID()
+    }
+
+    /// 消费待打开的设置请求；一次请求只消费一次（首个出现的窗口拿到后立即清零）。
+    @discardableResult
+    func consumeOpenSettingsRequest() -> Bool {
+        guard pendingOpenSettings != nil else { return false }
+        pendingOpenSettings = nil
+        return true
+    }
+
     // MARK: - Application-level TaskMonitor & routing
 
     func updatePresence(token: UUID, windowVisible: Bool, appActive: Bool, botVisible: Bool) {

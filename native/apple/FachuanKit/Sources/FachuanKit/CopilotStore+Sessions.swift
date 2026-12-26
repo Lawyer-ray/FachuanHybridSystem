@@ -160,7 +160,7 @@ extension CopilotStore {
 
         let rows: [AgentHistoryMessage]
         do {
-            rows = try await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil)
+            rows = try await api.fetchHistory(sessionId: sessionId, limit: Self.historyPageSize, beforeId: nil)
         } catch {
             guard drafts.matches(loading) else { return }
             if hydratedFromCache {
@@ -185,7 +185,7 @@ extension CopilotStore {
         runtime = target
         if target.historyRequest == request {
             mergeHistory(rows, into: target)
-            if rows.count < 200 { target.noMoreHistory = true }
+            if rows.count < Self.historyPageSize { target.noMoreHistory = true }
             if let cache {
                 let targetAccount = account
                 Task.detached(priority: .utility) {
@@ -201,6 +201,20 @@ extension CopilotStore {
         await refreshContextUsage(sessionId: sessionId)
     }
 
+    /// 首页分页大小（与 `loadSelection` / `loadOlderHistory` 一致）。
+    static let historyPageSize = 200
+
+    /// 是否可向前翻页（MAC-R1-005）：
+    /// - `loadSelection` 首页 < 200 条 → `noMoreHistory = true`；
+    /// - 新会话首次绑定 / 显式 `newSession` → 同样在绑定后置 `noMoreHistory = true`；
+    /// - 再叠加「本地已加载 ≥ 200 条 + 有可作 beforeId 的已落库消息」守卫：
+    ///   任何尚未经过完整首页加载的临时 runtime（只有 2 条本地消息 / 只有流式气泡）
+    ///   都不会误显「加载更早的消息」；真实分页会话（≥ 200 条且未到头）仍可翻页。
+    public var hasOlderHistory: Bool {
+        !noMoreHistory && messages.count >= Self.historyPageSize
+            && messages.first(where: { $0.serverId != nil }) != nil
+    }
+
     /// 往更早翻一页历史（`beforeId` = 当前最早一条已落库消息的主键）。
     public func loadOlderHistory() async {
         guard let sessionId = currentSessionId, !isLoadingOlder, !noMoreHistory,
@@ -209,9 +223,10 @@ extension CopilotStore {
         let epoch = selection, turn = latestTurn
         isLoadingOlder = true
         defer { if drafts.matches(epoch) { isLoadingOlder = false } }
-        let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: beforeId)
+        let pageSize = Self.historyPageSize
+        let rows = try? await api.fetchHistory(sessionId: sessionId, limit: pageSize, beforeId: beforeId)
         guard drafts.matches(epoch), turn == latestTurn, let rows else { return }
-        if rows.count < 200 { runtime.noMoreHistory = true }
+        if rows.count < pageSize { runtime.noMoreHistory = true }
         runtime.messages = TranscriptReconciler.merge(messages, rows: rows, page: .older, superseded: runtime.superseded)
     }
 
@@ -244,6 +259,8 @@ extension CopilotStore {
             guard drafts.matches(epoch), let actual = session.businessScope,
                   let key = drafts.bindLocal(epoch.key, to: session.sessionId, scope: actual) else { return }
             activate(key.destination, scope: actual.title.isEmpty ? target : actual)
+            // 刚创建的会话没有任何历史；避免后续发送后误显「加载更早的消息」（MAC-R1-005）。
+            runtime.noMoreHistory = true
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
         }
