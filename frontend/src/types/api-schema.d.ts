@@ -22631,7 +22631,7 @@ export interface components {
         };
         /**
          * CourtSMSSubmitIn
-         * @description 提交法院短信请求
+         * @description 提交法院短信请求（网页卡片与登录态原生 App 共用 JWT 通道）
          */
         CourtSMSSubmitIn: {
             /**
@@ -22650,6 +22650,23 @@ export interface components {
              * @description 手机号后四位（无私有插件机型必填：法院送达页要先过身份核验）
              */
             digits?: string | null;
+            /**
+             * Sender
+             * @description 发送方号码（可选，原生移动端自动上报时携带）
+             * @default
+             */
+            sender: string;
+            /**
+             * Device
+             * @description 来源设备标识（可选，原生移动端自动上报时携带）
+             * @default
+             */
+            device: string;
+            /**
+             * Source Channel
+             * @description 来源通道（可选，仅允许 court_sms / device_forwarder；缺省为 court_sms）
+             */
+            source_channel?: string | null;
         };
         /** Input */
         Input: {
@@ -55369,4 +55386,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 9245c5921b1266c58146d18c52f43a5d28844684709b04c0b7048ac3f2f9b6cf
+// openapi-json-sha256: 917a2fe7fa715e5243bede490e26085658e70b0ab057834c7626dea9612ace4e
