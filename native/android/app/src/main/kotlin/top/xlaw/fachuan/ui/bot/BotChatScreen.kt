@@ -1,5 +1,8 @@
 package top.xlaw.fachuan.ui.bot
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,12 +57,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftAttachment
@@ -68,6 +74,7 @@ import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -130,6 +137,8 @@ fun BotChatScreen(
     val semantic = LocalFachuanColors.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val dictation = rememberSpeechDictationController()
+    val dictationAvailable = remember(dictation) { dictation.isAvailable() }
 
     var showConfigSheet by remember { mutableStateOf(false) }
     var showScopePicker by remember { mutableStateOf(false) }
@@ -179,6 +188,21 @@ fun BotChatScreen(
         }
     }
 
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startDictation(dictation, inputState)
+        } else {
+            dictation.setError("请在系统设置中允许法穿使用麦克风权限。")
+        }
+    }
+
+    // 切换会话/草稿或离开页面时取消听写，避免迟到识别结果写回新输入框
+    LaunchedEffect(session?.sessionId, inputState) {
+        dictation.cancel()
+    }
+
     PdfPreviewDialog(handle = previewPdf, onClose = { previewPdf = null })
 
     Column(
@@ -187,8 +211,11 @@ fun BotChatScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条
-        val sessionTitle = session?.title?.takeIf { it.isNotBlank() }
+        // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条；
+        // 会话标题默认就是首条用户消息前 30 字，和下方气泡完全重复，所以仅在用户重命名过
+        // （与首条用户消息不相等且非自动截断）时展示。
+        val firstUserMessage = messages.firstOrNull { it.role == ChatRole.User }?.content
+        val sessionTitle = session?.title?.takeIf { SessionTitle.shouldShowHeader(it, firstUserMessage) }
         val hasScopeBanner = sessionScope != null && sessionScope.kind != SessionScope.Kind.Chat
         if (sessionTitle != null || hasScopeBanner || contextUsage != null || isCompacting) {
             Row(
@@ -409,6 +436,19 @@ fun BotChatScreen(
                     },
                 )
 
+                // 语音听写失败提示（权限/网络/识别服务不可用）
+                dictation.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { dictation.clearError() }
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                    )
+                }
+
                 // 底部工具行：附件 + 模型/引擎胶囊 + 归属 + 圆形发送/停止按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -449,6 +489,34 @@ fun BotChatScreen(
 
                     Spacer(modifier = Modifier.weight(1f))
 
+                    // 语音听写（对齐 Apple ComposerToolbar：紧邻发送球左侧，系统无识别服务时隐藏）
+                    if (dictationAvailable && !streaming) {
+                        val listening = dictation.isListening
+                        IconButton(
+                            onClick = {
+                                if (listening) {
+                                    dictation.stop()
+                                } else if (hasRecordAudioPermission(context)) {
+                                    startDictation(dictation, inputState)
+                                } else {
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp).testTag("bot.composer.mic"),
+                        ) {
+                            Icon(
+                                imageVector = SpeechUiIcons.Mic,
+                                contentDescription = if (listening) "停止语音输入" else "语音输入",
+                                modifier = Modifier.size(19.dp),
+                                tint = if (listening) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+
                     // 发送 / 停止圆形按钮
                     if (streaming) {
                         Surface(
@@ -469,7 +537,12 @@ fun BotChatScreen(
                     } else {
                         val canSend = inputState.text.isNotBlank()
                         Surface(
-                            onClick = { if (canSend) onSend() },
+                            onClick = {
+                                if (canSend) {
+                                    dictation.cancel()
+                                    onSend()
+                                }
+                            },
                             enabled = canSend,
                             shape = CircleShape,
                             color = if (canSend) {
@@ -739,3 +812,15 @@ private val ALLOWED_PICKER_MIMES = arrayOf(
     "image/*",
     "text/plain",
 )
+
+private fun hasRecordAudioPermission(context: Context): Boolean = ContextCompat.checkSelfPermission(
+    context,
+    Manifest.permission.RECORD_AUDIO,
+) == PackageManager.PERMISSION_GRANTED
+
+private fun startDictation(dictation: SpeechDictationController, inputState: TextFieldState) {
+    dictation.start(
+        currentText = { inputState.text.toString() },
+        onText = { text -> inputState.setTextAndPlaceCursorAtEnd(text) },
+    )
+}
