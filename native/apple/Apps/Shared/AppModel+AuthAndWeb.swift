@@ -138,9 +138,9 @@ extension AppModel {
     // MARK: - Multi-window store ownership
 
     /// 校验某个 Store 是否仍归属当前有效登录代次（主窗口 Store 或当前账号派生的辅助窗口 Store）。
+    /// 纯只读：可能被 SwiftUI body 求值调用，绝不能在此清理/修改任何状态（MAC-R1-001）。
     func isOwnedStore(_ candidate: CopilotStore) -> Bool {
         if store === candidate { return true }
-        secondaryStores.removeAll { $0.value == nil }
         return secondaryStores.contains { $0.value === candidate }
     }
 
@@ -150,13 +150,14 @@ extension AppModel {
     /// 杜绝两窗口各自 flush 覆盖磁盘加密草稿档案。
     func makeSecondaryWindowStore() -> CopilotStore? {
         guard let credentials, let currentAccount, let apiURL else { return nil }
+        // 已关闭副窗口的弱引用只在创建/销毁路径清理，不在 body 读取路径清理。
+        secondaryStores.removeAll { $0.value == nil }
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session, monitor: networkMonitor)
         let secondary = CopilotStore(
             api: api,
             account: currentAccount,
             storage: nil
         )
-        secondaryStores.removeAll { $0.value == nil }
         secondaryStores.append(WeakStoreBox(secondary))
         if let monitor = taskMonitor {
             wire(store: secondary, monitor: monitor, account: currentAccount, epoch: loginEpoch)
