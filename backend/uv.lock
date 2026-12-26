@@ -5,26 +5,26 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
-    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
+    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.13.*' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version < '3.13' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
     "python_full_version == '3.13.*' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.13' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version < '3.13' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.13' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
+    "python_full_version < '3.13' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version < '3.13' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -952,7 +952,7 @@ wheels = [
 
 [[package]]
 name = "claude-agent-sdk"
-version = "0.2.198"
+version = "0.2.200"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -960,13 +960,13 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "sniffio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/92/2281bcb97649a522e1b5cc399c228b85bf848de8a9746ad699c9c966b20e/claude_agent_sdk-0.2.198.tar.gz", hash = "sha256:15692ada296e5be6108db27a4609550a127c541b825348326f2366ba8c88cc56", size = 459053, upload-time = "2026-12-16T23:57:56.191Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/77/e84a39df2479c34d4a4b8b0371b175036a627934f86a82fd4d23f51fd880/claude_agent_sdk-0.2.200.tar.gz", hash = "sha256:bc3d07fb0597def9b53e18eaf3f2abd9f6358220617e431e8e3bb4ce23ca880c", size = 459033, upload-time = "2026-12-18T21:17:39.699Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/48/512105abda68214fdd3ff81bdea1c29e2ba006dcff95fbd4197717921795/claude_agent_sdk-0.2.198-py3-none-macosx_11_0_arm64.whl", hash = "sha256:2e072ef04a8e21e451ad87ff3f6bf6f5beaa24cfe2a1d501885df58f80881a2f", size = 146763933, upload-time = "2026-12-16T23:58:04.058Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/eb/5029b77ceba65a064358cc083328cb6f2807ffe4065771033a1707c2a927/claude_agent_sdk-0.2.198-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:18bb4e653182228234e43a116cbe65253a333f407c90d9cfef60c53ce9ce4ea0", size = 148056586, upload-time = "2026-12-16T23:58:11.915Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/5b/33f927784a2c5da818e0a40531557c7efb7990887709bcc5f767228802e6/claude_agent_sdk-0.2.198-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:7549c4b9b8520462108b9eed9cf30b906fac504042c395193ca14621b2202908", size = 155817165, upload-time = "2026-12-16T23:58:19.4Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/f8/10cdcfe07fa125e385d7ac1ec26cbcfac8129085577a0e9ef36d705fb4e0/claude_agent_sdk-0.2.198-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:ee025618f363dda0c7cfbfe81eac02956f4a66a10ab068c377c7620ca273dab1", size = 153802105, upload-time = "2026-12-16T23:58:28.706Z" },
-    { url = "https://files.pythonhosted.org/packages/73/a1/3000e813a6736aa37cfac6e25c04980ab01bc726804ed90ff46c9e5d0623/claude_agent_sdk-0.2.198-py3-none-win_amd64.whl", hash = "sha256:2bc5cb01e7f868f4ddd700e764fd4637e4d0b953b9955cfd86ffdab54bdd4827", size = 156429372, upload-time = "2026-12-16T23:58:37.086Z" },
+    { url = "https://files.pythonhosted.org/packages/04/0d/995eff4a3ab3d610c7ec3bed4e883638596e8d8c0cf06a17d0fcc76dfcb1/claude_agent_sdk-0.2.200-py3-none-macosx_11_0_arm64.whl", hash = "sha256:08258e931d3835b7ff3cf5d5e8fd9bc12e1464cd2a8183ab3d65f5ad9144414b", size = 150352931, upload-time = "2026-12-18T21:17:44.946Z" },
+    { url = "https://files.pythonhosted.org/packages/08/7c/25a67248f47caa70098d2aadcb487a6e0e90980dd4b2330a791f25734abb/claude_agent_sdk-0.2.200-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:c3ac4d729f1655200d5612c9aa9b45f60c17793e25c2fd39cbe4094edbaa04bf", size = 151627763, upload-time = "2026-12-18T21:17:50.228Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/fa/38f60347b0846fcfd478a97b375bf1515b52d66842a8aaffeff34065fe77/claude_agent_sdk-0.2.200-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:d286b63b54dc1325d0e6741f72a4375af0b4d8784d19b6301881fb3ce7deb87b", size = 159455817, upload-time = "2026-12-18T21:17:55.57Z" },
+    { url = "https://files.pythonhosted.org/packages/51/39/f6ae2c79c7ff2bc57b5885ba90a60d3acd1f6270a988d27d4ae9c878fc76/claude_agent_sdk-0.2.200-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:344b9033b3568ca50ba00b19dea6ed6fbb59dedc8dc3a6c47ab5697d978af210", size = 157318550, upload-time = "2026-12-18T21:18:00.71Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/89/9d5cf83754a096b1c1a2fa7fa681074fe06586e9085b4cd7f1021f2def5d/claude_agent_sdk-0.2.200-py3-none-win_amd64.whl", hash = "sha256:101e5e498a33af57119bd0ba6555ecbc927c2ad79f867c287ecf1cdb64e7f5d6", size = 160060452, upload-time = "2026-12-18T21:18:05.635Z" },
 ]
 
 [[package]]
@@ -1286,26 +1286,26 @@ wheels = [
 
 [[package]]
 name = "deepseek-harness-runtime-bin"
-version = "0.2.3a3"
+version = "0.3.0rc2"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/68/bfe3c9333fa66e21ebba827e1abd18607258efc77b589fc6b79b10333982/deepseek_harness_runtime_bin-0.2.3a3-py3-none-macosx_14_0_arm64.whl", hash = "sha256:1f4832a6552b438e8204c0e4165b8f49531a9b9e4637c75271f6901ed6d41315", size = 93886285, upload-time = "2026-12-02T06:39:56.842Z" },
-    { url = "https://files.pythonhosted.org/packages/43/a7/f585337ab50886c503030dd31f610cf6e57b3605b54e71db53d6f1c05acf/deepseek_harness_runtime_bin-0.2.3a3-py3-none-macosx_14_0_x86_64.whl", hash = "sha256:88a99ed3919e26b8c4109a68d6f57b2e811d5ddd005220ad846a70478e163335", size = 97283520, upload-time = "2026-12-02T06:40:01.167Z" },
-    { url = "https://files.pythonhosted.org/packages/89/b5/1db551ffead3e52557b4911a3005ff50f57e95dd6b8f6408ea4360742ff3/deepseek_harness_runtime_bin-0.2.3a3-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:93614ef2c0cf26cf812e98538739f6703cb96e45071508d39fbc26dbf99a9a97", size = 101555514, upload-time = "2026-12-02T06:40:05.369Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/29/09a42230ba7a04a5df491bcf45b35431740c1a1db418fd779eb3fae29302/deepseek_harness_runtime_bin-0.2.3a3-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:bc8c96614ea930489024f8fe2a4a7e0119940a5428bfafd00fc1bc7a3b373043", size = 99678482, upload-time = "2026-12-02T06:40:10.609Z" },
-    { url = "https://files.pythonhosted.org/packages/43/ea/e05ed607d6a5691f316667dc8b146d483beb609b8190bc6b9bfc1182fc5a/deepseek_harness_runtime_bin-0.2.3a3-py3-none-win_amd64.whl", hash = "sha256:34808da45bcb777d6b2110ece225d074f0a0d8312a89e5740306ae4a2cfa9991", size = 89288861, upload-time = "2026-12-02T06:40:14.8Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/6e/e0d1f82df04b39c37602639ce1bac535ac50af85ad170ebc958a3a99aaeb/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:cbfe724a8e6a7a1e8b414cd9e92581e6b0810669642677f08cfaf698b8708bbd", size = 95847530, upload-time = "2026-12-15T14:54:05.456Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/cb/d216240164ebf6cdfd89f8439c10f8e2520eadd86f947e30baaba08cc347/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-macosx_14_0_x86_64.whl", hash = "sha256:2f37eb8bbefbf6a79a3ddbe40eb0304b800b4490125d149f96c8952a8d50bd78", size = 99242924, upload-time = "2026-12-15T14:54:10.826Z" },
+    { url = "https://files.pythonhosted.org/packages/00/31/da1da50dc43c6935ce659be36f25bdb8839db622559ac8abe1e95bf4ff5e/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:b6225ac93026a9ca7099cf0b16a14334d1204f22bf60c51b7424cf880d118361", size = 103499228, upload-time = "2026-12-15T14:54:16.757Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/8d/034bc821889eb3e968c095313e6328450337c910391fef5f91fcd2e13e57/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:3f51e90feff92d57b19ddc9a4efbd353c03fef077c4541cc7a6f51ae2c9d44a6", size = 101623730, upload-time = "2026-12-15T14:54:23.411Z" },
+    { url = "https://files.pythonhosted.org/packages/08/8b/14c50463b89eb3da57555e471ed0a1051a85d4bb48da967fe6538f5c1082/deepseek_harness_runtime_bin-0.3.0rc2-py3-none-win_amd64.whl", hash = "sha256:869fa6783aaf9034771276c6550729380be4cb2414c80a53f5443f076ee1884c", size = 91234085, upload-time = "2026-12-15T14:54:30.217Z" },
 ]
 
 [[package]]
 name = "deepseek-harness-sdk"
-version = "0.2.3a3"
+version = "0.3.0rc2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "deepseek-harness-runtime-bin" },
     { name = "pydantic" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/82/446a33e58ec3830ba6d5a1550ccbd78c3463bd4f19917db12ebcb70f244d/deepseek_harness_sdk-0.2.3a3-py3-none-any.whl", hash = "sha256:34d519c2bfaabdb670b1b7d0a83a052ddcb2d1a22c79f7ef3372fe9e63b7aabb", size = 25906, upload-time = "2026-12-02T06:41:41.719Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/cd/82eac026b2297a34d2c8a964f76f25935f961832f57bd1efc50156382992/deepseek_harness_sdk-0.3.0rc2-py3-none-any.whl", hash = "sha256:26539a9fdadfe8bd1335c660603f4f87714dac985fb54ae31fe5bff335138310", size = 25985, upload-time = "2026-12-15T15:50:33.616Z" },
 ]
 
 [[package]]
@@ -1482,7 +1482,7 @@ wheels = [
 
 [[package]]
 name = "django-stubs"
-version = "6.1.2"
+version = "6.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -1490,22 +1490,22 @@ dependencies = [
     { name = "types-pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/56/d0/00a9af43bf65ee54706e29b1c41b3a00d7a97157fbf97ed3038dcc73d584/django_stubs-6.1.2.tar.gz", hash = "sha256:d62b15fa5cbae79b1922d015e1454d299959d230221dadb23f65c749480b97ec", size = 295860, upload-time = "2026-10-05T06:47:17.595Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ff/8b/7526386c0ee5be4a8bb12796347eb9b260941d03be63f53a6fb2b5a6dfd2/django_stubs-6.1.3.tar.gz", hash = "sha256:ee74a2ac567dcfb99a135cc5d9f092ce9a56266b8b58431e608be1211a42f7a3", size = 348653, upload-time = "2026-12-05T18:38:21.022Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/36/206be00ba6aaf21c72cf61fd38cee492c7dcf51eac72fd61a9f7ddd0f916/django_stubs-6.1.2-py3-none-any.whl", hash = "sha256:ffb6e74f54b8c1f9b2f3bc4852c5abbaa2324b2a7cb1c51854c5f95abe67165c", size = 559846, upload-time = "2026-10-05T06:47:15.889Z" },
+    { url = "https://files.pythonhosted.org/packages/04/47/9da25128418f78b87bffc5559340391d4377a9e9de6b4177794306828d1a/django_stubs-6.1.3-py3-none-any.whl", hash = "sha256:e23bc1b9e700817d1f369bfea62016c55c1d9ad7bc9ba73d3a21fc2008797816", size = 572723, upload-time = "2026-12-05T18:38:19.722Z" },
 ]
 
 [[package]]
 name = "django-stubs-ext"
-version = "6.1.2"
+version = "6.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/62/de532d58736d671b9ac0c0467909a9429758ae579d636e868ce74519566b/django_stubs_ext-6.1.2.tar.gz", hash = "sha256:2142da7fffbbe897ccecf9b4c97e09ea1a2e9291760b0a824b4c402b375ce6f9", size = 7221, upload-time = "2026-10-05T06:46:43.717Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/e7/d76c6260f4e6cd44c63779c297db9c54367995e70cc72d2ff9e3a21f09b2/django_stubs_ext-6.1.3.tar.gz", hash = "sha256:b6eda763b19f469a7baefc434b0a2bfea5cf5760be7c1cadc5d63a6f10f13091", size = 8245, upload-time = "2026-12-05T18:37:58.509Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/21/bb/393c3c1e24aaf37d62918ea50f3ea22e30d5f3162fc62f4c3bf3275e5ed3/django_stubs_ext-6.1.2-py3-none-any.whl", hash = "sha256:7334e687ab6dc78a6c3da90ab1ccb0e412efd827ea11de8d3f85adbad948abb1", size = 10850, upload-time = "2026-10-05T06:46:42.647Z" },
+    { url = "https://files.pythonhosted.org/packages/60/9f/991968d23b80413fc75b602a60afb90c068c0a9f4a701d913d59ad3ccb15/django_stubs_ext-6.1.3-py3-none-any.whl", hash = "sha256:ff528a9b42d8b44e84b6bc4c6256995d852ca66defc41ca76d91af0af37596dc", size = 11140, upload-time = "2026-12-05T18:37:57.476Z" },
 ]
 
 [[package]]
@@ -1731,11 +1731,11 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.43.64" },
     { name = "channels", specifier = "==4.3.2" },
     { name = "channels-redis", specifier = "==4.3.0" },
-    { name = "claude-agent-sdk", specifier = "==0.2.198" },
+    { name = "claude-agent-sdk", specifier = "==0.2.200" },
     { name = "concurrent-log-handler", specifier = ">=0.9.25" },
     { name = "cryptography", specifier = "==51.0.1" },
     { name = "ddddocr", specifier = ">=1.6.0" },
-    { name = "deepseek-harness-sdk", specifier = "==0.2.3a3" },
+    { name = "deepseek-harness-sdk", specifier = "==0.3.0rc2" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "django", specifier = "==6.1.4" },
     { name = "django-cors-headers", specifier = "==4.9.0" },
@@ -1746,7 +1746,7 @@ requires-dist = [
     { name = "django-ninja-jwt", specifier = "==5.4.5" },
     { name = "django-q2", specifier = "==1.11.1" },
     { name = "django-simple-history", specifier = ">=3.13.0" },
-    { name = "django-stubs-ext", specifier = "==6.1.2" },
+    { name = "django-stubs-ext", specifier = "==6.1.3" },
     { name = "dnspython", specifier = ">=2.9.0" },
     { name = "docxtpl", specifier = "==0.20.2" },
     { name = "dropbox", specifier = ">=12.2.1" },
@@ -1766,8 +1766,8 @@ requires-dist = [
     { name = "markdown", specifier = ">=3.10.3" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.2.0" },
     { name = "onnxruntime", specifier = ">=1.32.0" },
-    { name = "openai", specifier = "==3.72.0" },
-    { name = "openai-agents", specifier = "==0.27.0" },
+    { name = "openai", specifier = "==3.74.1" },
+    { name = "openai-agents", specifier = "==0.28.0" },
     { name = "opencv-python-headless", specifier = "==5.1.0.95" },
     { name = "openpyxl", specifier = "==3.1.5" },
     { name = "opentelemetry-api", specifier = ">=1.45.1" },
@@ -1780,7 +1780,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary", "pool"], specifier = "==3.3.10" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pydantic-ai", specifier = "==2.82.0" },
-    { name = "pymupdf", specifier = "==2.2" },
+    { name = "pymupdf", specifier = "==2.3" },
     { name = "pyobjc-framework-eventkit", marker = "sys_platform == 'darwin'", specifier = ">=12.0" },
     { name = "pyobjc-framework-vision", marker = "sys_platform == 'darwin'", specifier = ">=12.0" },
     { name = "python-dateutil", specifier = "==4.0.0" },
@@ -1809,7 +1809,7 @@ requires-dist = [
 dev = [
     { name = "bandit", specifier = "==1.9.4" },
     { name = "detect-secrets", specifier = "==1.5.0" },
-    { name = "django-stubs", specifier = "==6.1.2" },
+    { name = "django-stubs", specifier = "==6.1.3" },
     { name = "isort", specifier = "==9.0.2" },
     { name = "mypy", specifier = "==2.4.1" },
     { name = "pip-audit", specifier = "==2.10.1" },
@@ -3838,7 +3838,7 @@ wheels = [
 
 [[package]]
 name = "openai"
-version = "3.72.0"
+version = "3.74.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -3848,14 +3848,14 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/8c/43aed2d4019381d47a60e2a1ffac93ba8874a7f4be55ea085e89cb48ff32/openai-3.72.0.tar.gz", hash = "sha256:f61827ddd51b8bbbe9f889633630f26a0faad93cd3e1aeac6db43578b53d68dd", size = 2586800, upload-time = "2026-12-16T22:30:39.968Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/82/f4d18754e319b8624270c2203045458900114e8f5c552339c3bb86ed9b88/openai-3.74.1.tar.gz", hash = "sha256:d929e767ec9f855e329778ec1d2b10e6620808d7abe2665a70612ce3c33f63ba", size = 2742555, upload-time = "2026-12-18T21:49:52.577Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/86/08/fa9dfffadb0dcbf5441dccf48127976c0f683c77dd721fc25c1fefe4de25/openai-3.72.0-py3-none-any.whl", hash = "sha256:81a0b6989d73d526a3ea44db9cb2567655c84d137f94019e4eafdc2361790c1b", size = 2719760, upload-time = "2026-12-16T22:30:37.491Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/a5/1769fc64d784b4678f0d7b385aad5fd2789edcfa3cd4423bdfb2ee64c579/openai-3.74.1-py3-none-any.whl", hash = "sha256:9ec74ea45877387c6eb84c18eeedf2b7ca1327cd164d1a3abe1cb0d36cd28c6a", size = 2793669, upload-time = "2026-12-18T21:49:50.464Z" },
 ]
 
 [[package]]
 name = "openai-agents"
-version = "0.27.0"
+version = "0.28.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -3872,9 +3872,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fb/d6/2500adfcf008bcc8ec0a08ad6fcb1287abbc7ae8be7bb27e0542bf207352/openai_agents-0.27.0.tar.gz", hash = "sha256:0156cdb28f363b097b13fc975323326d39fa15c1030c7b5d0fbd0140df189ec3", size = 7272165, upload-time = "2026-12-09T18:31:09.169Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ef/ef/71558e24857a97d43803abdbb9ac1b99118494eeec8d9c9d02c8446eb3a8/openai_agents-0.28.0.tar.gz", hash = "sha256:926307da412151c7eaaa265c52c85b981b692eeef93c832bf1bc42a95bfc222d", size = 7448554, upload-time = "2026-12-18T17:10:24.461Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/41/0665854e7599247e0e02468b482c30e6a76f8291a9f8677a84dbe66109f2/openai_agents-0.27.0-py3-none-any.whl", hash = "sha256:8cc6728294a5d76ef2d1aa84f447c131928c5a1fd321e21866e287a3d0118c47", size = 1263589, upload-time = "2026-12-09T18:31:07.272Z" },
+    { url = "https://files.pythonhosted.org/packages/43/ab/505319f79626e644816458806fe8157c50a4090c021726eab8536a4119b7/openai_agents-0.28.0-py3-none-any.whl", hash = "sha256:5889af1399ebde27968b377fc46651f10431a6fe1a6e4ec539c7927e21802bf0", size = 1299877, upload-time = "2026-12-18T17:10:22.742Z" },
 ]
 
 [[package]]
@@ -5102,7 +5102,7 @@ crypto = [
 
 [[package]]
 name = "pymupdf"
-version = "2.2"
+version = "2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "networkx" },
@@ -5114,36 +5114,37 @@ dependencies = [
     { name = "pyyaml" },
     { name = "tabulate" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/c5/25a5e7d63224bece0196207ab3e8f300abcd079051a79447be370d387e02/pymupdf-2.2.tar.gz", hash = "sha256:593ad37f814496e359dea5c4d7532856842988bf35320cb3e25d03e9438ae236", size = 88978161, upload-time = "2026-11-25T23:20:50.668Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/55/d5/4e1626771ae35ac35e5b26672fbd1e599b7aac6d57697136bc0336bbd61d/pymupdf-2.3.tar.gz", hash = "sha256:607f9569ee023828625fe97fe3e2529a111a9e82841b33f3398acfa742cfca87", size = 89666630, upload-time = "2026-12-18T09:22:52.811Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/cc/8aca7071a36351c04ebe171b967093ba802a0d871450bc6aba3674d90f49/pymupdf-2.2-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:bc54f498f0b0cb0f8c082c0171705369bcc0b4d9856810704cfdc1e31b7c9013", size = 67211491, upload-time = "2026-11-25T23:19:42.585Z" },
-    { url = "https://files.pythonhosted.org/packages/dd/a8/6ee12083cda64555f0af211bce9627530791d3d5564d4861cda107824d61/pymupdf-2.2-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:c682ff3c7a3ee82364409590f970e66a208774564c6bec642c699797351824b7", size = 68342865, upload-time = "2026-11-25T23:19:47.325Z" },
-    { url = "https://files.pythonhosted.org/packages/6e/08/86eee736b37e75bea39286205eb2a8e1c5defad63de7ec86bb6cd8b02a86/pymupdf-2.2-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:62f4e616192d86419f94ce59c9de498e5f735c682908488c1305f4acec8b0dc0", size = 69017977, upload-time = "2026-11-25T23:19:51.859Z" },
-    { url = "https://files.pythonhosted.org/packages/48/fb/66b0ecb2ea76086552a1ba1360a1b25da815d463f3cc58530c9438577898/pymupdf-2.2-cp311-abi3-win_amd64.whl", hash = "sha256:c22e081d07d4b5596ca11c4fda6c8a6bd882205cebe956e063796672374a5e76", size = 63054304, upload-time = "2026-11-25T23:19:56.675Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/40/10f76e4c6696d60c53d2b272471652d3ee7cb81f1a2879fbfdc4e03d62c0/pymupdf-2.3-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:95bab182464023035ad5cefa78b467fa53c296161e928c278645f0badc12bfae", size = 67246685, upload-time = "2026-12-18T09:21:25.59Z" },
+    { url = "https://files.pythonhosted.org/packages/da/c2/d5043cbf6087b151aac329b40223f71bcf897ee6f30d93a58353a80d45f4/pymupdf-2.3-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:5044773c007da38aa8060570145ce93623fcf332fc63cf3dc3484b3d30570d67", size = 68378677, upload-time = "2026-12-18T09:21:30.24Z" },
+    { url = "https://files.pythonhosted.org/packages/24/e7/c3361ddaba40c6608403908a8c722562966af08dbdce85d4fbdde981c21c/pymupdf-2.3-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:2750f14124e11712b714b13a1c51ed6c501901749179587f460149c0ff3f6e22", size = 69048430, upload-time = "2026-12-18T09:21:42.431Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/26/6456d1f90d0099b0ad6b058c0ccc6bc779fd2a1f6c7e0875028b50426554/pymupdf-2.3-cp311-abi3-win_amd64.whl", hash = "sha256:d6c767516bfe00c9b36edbd6f699f8a49638a1504bfeb07b46e248de15513bec", size = 63087546, upload-time = "2026-12-18T09:21:46.838Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/84/b2042facdd791addc8977286bf4dad00e20eefbecbe9d05edf4c8839805e/pymupdf-2.3-cp311-abi3-win_arm64.whl", hash = "sha256:502d97177cac9e5d65c69d0b299c1fe7cbfef56473ff5cf12d27fb10237d5f9f", size = 62999340, upload-time = "2026-12-18T09:21:51.834Z" },
 ]
 
 [[package]]
 name = "pymupdf-layout"
-version = "2.2"
+version = "2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pymupdf" },
     { name = "pymupdf4llm" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/ca/9c420be0671e228fd999fbe79a88194088cddb1a1258fe62518d8c952c49/pymupdf_layout-2.2-py3-none-any.whl", hash = "sha256:098d17df7d7904fe1454a7d605539fd1d9098b876fd881b922fd9f8367245d5c", size = 1043, upload-time = "2026-11-25T23:20:00.111Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/d9/6145ef1e3c192d3698ef20013bdee244a4bef7bf838a32450b46697e67e4/pymupdf_layout-2.3-py3-none-any.whl", hash = "sha256:224f4a876d68bbec91a560c1dd279ee6fa1364353225c67364cb34a6c2229f7d", size = 1498, upload-time = "2026-12-18T09:21:55.501Z" },
 ]
 
 [[package]]
 name = "pymupdf4llm"
-version = "2.2"
+version = "2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pymupdf" },
     { name = "pymupdf-layout" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/35/d010c604b27537edf92d6e3cb1cbbf3eede470c735c3b18e58d09567ac42/pymupdf4llm-2.2-py3-none-any.whl", hash = "sha256:0e453094d318c5b21cd86ff328383b217d432b8b5c22869adbea823ea2303c27", size = 1026, upload-time = "2026-11-25T23:19:59.104Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/dd/4dd5ebb6a76ebc7041cbc1a64498f834c7f6fe623369202cb56d94bf4213/pymupdf4llm-2.3-py3-none-any.whl", hash = "sha256:aa7d6925e5d0955a6eaaec41c4e8a50248c80fadc9a4ff6a80e16b781f4818e2", size = 1024, upload-time = "2026-12-18T09:21:54.492Z" },
 ]
 
 [[package]]
