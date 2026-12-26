@@ -113,7 +113,7 @@ class TestWeChatIntakeAdminGate:
         assert excinfo.value.code == "PERMISSION_DENIED"
 
     def test_admin_config_redacts_local_path_and_review_user(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(intake_api, "_get_intake_service", lambda: _ConfigStub())
+        monkeypatch.setattr(intake_api, "_get_intake_service", _ConfigStub)
         request = _request(_user(admin=True))
 
         result = async_to_sync(intake_api.get_wechat_intake_config)(request)
