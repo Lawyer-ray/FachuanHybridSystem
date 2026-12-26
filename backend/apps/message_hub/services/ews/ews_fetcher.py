@@ -135,8 +135,15 @@ def _soap_envelope(body_xml: str, *, server_version: str = "Exchange2016") -> by
     return xml.encode("utf-8")
 
 
-def _ews_post(client: httpx.Client, url: str, body_xml: str) -> Any:
-    resp = client.post(url, content=_soap_envelope(body_xml))
+def _ews_post(
+    client: httpx.Client,
+    url: str,
+    body_xml: str,
+    *,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
+) -> Any:
+    resp = client.post(url, content=_soap_envelope(body_xml), headers=headers, extensions=extensions)
     if resp.status_code == 401:
         raise ValueError("Exchange EWS 认证失败（401）：请检查邮箱账号或密码是否正确，或服务器是否禁用 Basic 认证")
     if resp.status_code == 403:
@@ -164,8 +171,18 @@ def _folder_id_xml(folder_name: str, custom_folder_ids: dict[str, str]) -> str:
     return '<t:DistinguishedFolderId Id="inbox"/>'
 
 
-def list_ews_folders(client: httpx.Client, url: str) -> list[dict[str, str]]:
-    """列出邮箱根及收件箱下可见子文件夹，返回 ``[{"name": ..., "id": ...}]``。"""
+def list_ews_folders(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """列出邮箱根及收件箱下可见子文件夹，返回 ``[{"name": ..., "id": ...}]``。
+
+    ``headers``/``extensions`` 供测连路径把请求钉在已校验 IP 上（Host 头与 TLS SNI 保留原域名，
+    消除 DNS rebinding TOCTOU）；普通同步调用不传，行为不变。
+    """
     body = (
         '<m:FindFolder Traversal="Deep">'
         "<m:FolderShape>"
@@ -180,7 +197,7 @@ def list_ews_folders(client: httpx.Client, url: str) -> list[dict[str, str]]:
         "</m:ParentFolderIds>"
         "</m:FindFolder>"
     )
-    root = _ews_post(client, url, body)
+    root = _ews_post(client, url, body, headers=headers, extensions=extensions)
     folders: list[dict[str, str]] = []
     for node in root.findall(".//t:Folder", _NS):
         fid_el = node.find("t:FolderId", _NS)

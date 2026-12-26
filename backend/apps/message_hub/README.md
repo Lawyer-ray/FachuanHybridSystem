@@ -20,9 +20,9 @@
 - **秒级实时到达与快慢车道解耦**：
   - `sync_source_by_id`（快车道，带 `source_id` 级互斥锁与 `SyncStatus.RUNNING` 态，覆盖邮箱与一张网）只做拉信入库；四条重活（短信提交 / AI 归档 / 回传件归位 / 自动转材料包）异步扇出至 `run_post_sync_automations`（`long_cluster`）
   - 常驻守护命令 `manage.py mail_watcher` 同步托管邮箱（IMAP `IDLE` 1–3 秒唤醒 / EWS 轻频探测）与一张网（每 18 分钟 `token_refresh` 保活 + 每 120 秒 `znxx/count` + `sdfw(pageSize=5)` 轻量并发探测，仅指纹变化时秒级唤醒同步），配合 Valkey PubSub → `GET /api/v1/inbox/events` SSE 推送给前端自动刷新
-- **自动发现与在线测连**：
-  - `POST /sources/discover`（内置国内主流邮箱预设 + MX 记录 + RFC 6186 SRV + Exchange EWS 探测）
-  - `POST /sources/{id}/test`（实时校验连通性、延迟 ms、是否支持 `IDLE`/`EWS` 与服务器文件夹清单）
+- **自动发现与在线测连**（B-INJ-05 SSRF 守卫，复用共享 `apps.core.utils.outbound_guard`）：
+  - `POST /sources/discover`（内置国内主流邮箱预设 + MX 记录 + RFC 6186 SRV + Exchange EWS 探测）：字面内网 IP / 解析到私网的域名直接拒绝；候选主机逐个公网校验 + 钉 IP 探测（DNS 全量检查 + 禁私网/环回/链路本地/元数据/保留/组播，HTTPS 只允许 443、IMAP 只允许 143/993）
+  - `POST /sources/{id}/test`（实时校验连通性、延迟 ms、是否支持 `IDLE`/`EWS` 与服务器文件夹清单）：EWS URL 只允许 https + 443 + 公网且钉 IP；请求覆盖未保存的 `imap_host` / `ews_url` 时只做无凭证探测（绝不把已保存密码发往请求方可改写的目标）；目标与已保存配置一致时仍用已保存凭证完整登录测试
 - **材料预处理、缩略图与附件服务**：
   - 多文件打包上传、拆分草稿 `draft_state`、附件按需下载 / inline 预览 / 自定义重命名
   - 服务端 PyMuPDF 渲染首页缩略图（JPEG + ETag + 落盘缓存）
