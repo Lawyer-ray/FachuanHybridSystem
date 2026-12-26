@@ -87,6 +87,7 @@ final class MacUIRedesignTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testHomeStatusEyebrowFormatsDateAndRealSkillCount() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
@@ -102,6 +103,7 @@ final class MacUIRedesignTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testSkillDisplayTitleHumanizesBuiltinSlugsAndPreservesCustomTitles() {
         let builtin = SkillOut(key: "b:1", name: "deadline-queries", title: "deadline-queries", description: "", scope: "builtin", source: "builtin")
         XCTAssertEqual(SkillDrawerSheet.displayTitle(for: builtin), "期限与排期查询")
