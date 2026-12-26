@@ -60,7 +60,7 @@ export function MemoryGroup({
                   type="button"
                   aria-label="删除这条记忆"
                   disabled={forgetting}
-                  className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-tag text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus:opacity-100"
+                  className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-tag text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus:opacity-100 pointer-coarse:opacity-100"
                   onClick={() => onForget(memory.id)}
                 >
                   <Trash2 className="h-3 w-3" />

@@ -161,8 +161,9 @@ function FolderRow({
           <span className="min-w-0 flex-1 truncate text-body" title={folder.name}>
             {stripEntryParens(folder.name)}
           </span>
-          {/* 上下文动作 hover 显形：浮层绝对定位，不挤占行布局（否则名字会被压短/跳动） */}
-          <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center gap-0.5 rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
+          {/* 上下文动作 hover 显形：浮层绝对定位，不挤占行布局（否则名字会被压短/跳动）；
+              触屏无 hover（pointer-coarse:）常显，否则手机上无法新建子文件夹/重命名 */}
+          <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center gap-0.5 rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex pointer-coarse:flex">
             <button
               type="button"
               title="新建子文件夹"

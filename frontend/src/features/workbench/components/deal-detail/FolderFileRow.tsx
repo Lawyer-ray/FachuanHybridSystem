@@ -97,12 +97,13 @@ export function FolderFileRow({
       <span className="min-w-0 flex-1 truncate text-small" title={file.name}>
         {stripEntryParens(file.name)}
       </span>
-      {/* 日期/大小 hover 时让位给浮层按钮（绝对定位，不参与布局）；窄屏省掉文件大小，把宽度让给文件名 */}
-      <span className="flex-none text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0">
+      {/* 日期/大小 hover 时让位给浮层按钮（绝对定位，不参与布局）；窄屏省掉文件大小，把宽度让给文件名。
+          触屏无 hover（pointer-coarse:）：日期让位、动作常显，否则手机上重命名/审查入口永远不出现 */}
+      <span className="flex-none text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0">
         {file.modified_at.slice(0, 10)}
         {file.size > 0 && <span className="max-[480px]:hidden">{' · ' + formatBytes(file.size)}</span>}
       </span>
-      <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
+      <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex pointer-coarse:flex">
         {ctx.onReviewFile && (
           <button
             type="button"

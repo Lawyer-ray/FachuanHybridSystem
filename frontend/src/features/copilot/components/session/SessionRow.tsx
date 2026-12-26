@@ -124,8 +124,9 @@ export function SessionRow({
         {session.title || '未命名对话'}
       </span>
       {/* 操作浮在标题末端，不参与行高计算。否则悬停挤出第二行会把下一条会话推走。
-          两个 24px 按钮 + 2px 内隙 + 6px 行间隙 = 56px；徽标和时间始终另占一列。 */}
-      <span className="relative -my-1 -ml-14 hidden flex-none gap-0.5 rounded-ctl bg-secondary shadow-sm group-hover:flex group-focus-visible:flex focus-within:flex">
+          两个 24px 按钮 + 2px 内隙 + 6px 行间隙 = 56px；徽标和时间始终另占一列。
+          触屏没有 hover（pointer-coarse:）必须常显，否则手机上无法重命名/删除会话。 */}
+      <span className="relative -my-1 -ml-14 hidden flex-none gap-0.5 rounded-ctl bg-secondary shadow-sm group-hover:flex group-focus-visible:flex focus-within:flex pointer-coarse:flex">
         <button
           type="button"
           className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-foreground"
