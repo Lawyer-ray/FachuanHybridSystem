@@ -1,5 +1,5 @@
 # 03: 新建对话归属搜索弹窗 + 调试注入高水位上下文触发压缩弹窗
-appId: top.xlaw.fachuan
+appId: top.xlaw.fachuan.debug
 tags:
   - scope
   - context

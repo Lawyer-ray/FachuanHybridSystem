@@ -54,6 +54,7 @@ import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
 import top.xlaw.fachuan.core.stream.TranscriptReconciler
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.UUID
 
@@ -302,7 +303,7 @@ class AppSessionStore(
                     ?: SessionScope.chat
             draftBook?.select(DraftKey.session(bookAccount(), sessionId, scope), scope)
             _state.update {
-                it.copy(
+                val next = it.copy(
                     currentSessionId = sessionId,
                     scope = scope,
                     messages = emptyList(),
@@ -314,6 +315,7 @@ class AppSessionStore(
                     draft = draftBook?.current,
                     pendingTab = "bot",
                 )
+                appDebugBridge.preserveDebugMocks(it, next)
             }
             loadHistory(sessionId)
         }
@@ -329,7 +331,10 @@ class AppSessionStore(
                     // 有缓存先秒开（仍保持 loadingHistory，避免空态闪现），同时后台拉权威页。
                     _state.update {
                         if (it.currentSessionId == sessionId) {
-                            it.copy(messages = Transcript.historyToMessages(cachedRows))
+                            appDebugBridge.preserveDebugMocks(
+                                it,
+                                it.copy(messages = Transcript.historyToMessages(cachedRows)),
+                            )
                         } else {
                             it
                         }
@@ -345,11 +350,14 @@ class AppSessionStore(
                         if (it.currentSessionId != sessionId) {
                             it
                         } else {
-                            it.copy(
-                                messages = messages,
-                                loadingHistory = false,
-                                hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
-                                offline = false,
+                            appDebugBridge.preserveDebugMocks(
+                                it,
+                                it.copy(
+                                    messages = messages,
+                                    loadingHistory = false,
+                                    hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
+                                    offline = false,
+                                ),
                             )
                         }
                     }
@@ -576,15 +584,37 @@ class AppSessionStore(
             val agents = activeSnapshot.agents
             val idempotencyKey = activeSnapshot.idempotencyKey
 
-            withContext(Dispatchers.IO) {
-                api.sendMessage(
-                    sessionId = sessionId,
-                    message = body,
-                    agents = agents,
-                    idempotencyKey = idempotencyKey,
-                    onFrame = { frame -> onSseFrame(sessionId, run, bubbleId, frame) },
-                    onCall = { call -> activeSseCall = call },
-                )
+            appDebugBridge.onSseStart(runId = bubbleId, sessionId = sessionId)
+            var sseStatus = "eof"
+            try {
+                withContext(Dispatchers.IO) {
+                    api.sendMessage(
+                        sessionId = sessionId,
+                        message = body,
+                        agents = agents,
+                        idempotencyKey = idempotencyKey,
+                        onFrame = { frame ->
+                            appDebugBridge.onSseEvent(runId = bubbleId, eventType = frame.event.type)
+                            onSseFrame(sessionId, run, bubbleId, frame)
+                        },
+                        onCall = { call -> activeSseCall = call },
+                    )
+                }
+                sseStatus = synchronized(runLock) { run.phase.name.lowercase() }
+            } catch (e: ApiError.Cancelled) {
+                sseStatus = "cancelled"
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                sseStatus = "unauthorized"
+                throw e
+            } catch (e: ApiError) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "api_error"
+                throw e
+            } catch (e: Exception) {
+                sseStatus = e::class.simpleName?.lowercase() ?: "error"
+                throw e
+            } finally {
+                appDebugBridge.onSseEnd(runId = bubbleId, status = sseStatus)
             }
             // 流正常 EOF 不是证明：只有 accept 过的 done 才算确认
             finalizeRun(book, activeSnapshot, run, sessionId)

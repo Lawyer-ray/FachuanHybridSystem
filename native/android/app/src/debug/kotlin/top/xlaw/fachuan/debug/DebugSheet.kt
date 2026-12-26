@@ -38,9 +38,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,19 +54,25 @@ import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.store.BotUiState
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import java.util.Locale
 
 /**
- * 仅 Debug 变体：应用内真机调试工作台（零第三方依赖，适配手机与平板）。
- * 分 4 个页签：快捷触发 / 环境切换 / 脱敏网络 / 存储诊断。
+ * 仅 Debug 变体：应用内真机调试工作台（零第三方依赖，适配手机与平板，登录页与主壳均可唤起）。
+ * 分 5 个页签：快捷触发 / 环境 / 网络+SSE / Web 桥 / 诊断+掉帧。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@Suppress("LongParameterList")
 @Composable
 fun DebugSheet(
     config: AppConfig,
     uiState: BotUiState,
     shellSnapshot: DebugShellSnapshot?,
     hudVisible: Boolean,
+    shakeEnabled: Boolean,
+    strictDiskEnabled: Boolean,
     onToggleHud: (Boolean) -> Unit,
+    onToggleShake: (Boolean) -> Unit,
+    onToggleStrictDisk: (Boolean) -> Unit,
     onDispatch: (DebugCommand) -> Unit,
     onBuildDiagnosticJson: () -> String,
     onDismiss: () -> Unit,
@@ -71,16 +80,28 @@ fun DebugSheet(
     val context = LocalContext.current
     val semantic = LocalFachuanColors.current
     val netRecords by DebugNetInspector.records.collectAsState()
+    val sseRecords by DebugNetInspector.sseRecords.collectAsState()
+    val adbReverseSuspected by DebugNetInspector.adbReverseSuspected.collectAsState()
+    val webRecords by DebugWebInspector.records.collectAsState()
+    val jankSummary by DebugJankTracker.summary.collectAsState()
     var activeTab by remember { mutableIntStateOf(0) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    val tabs = listOf("快捷触发", "环境", "网络(${netRecords.size})", "诊断")
+    val tabs = listOf(
+        "快捷触发",
+        "环境",
+        "网络(${netRecords.size}/${sseRecords.size})",
+        "Web(${webRecords.size})",
+        "诊断",
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = Modifier.testTag(UiTestTags.DEBUG_SHEET),
+        modifier = Modifier
+            .semantics { testTagsAsResourceId = true }
+            .testTag(UiTestTags.DEBUG_SHEET),
     ) {
         Column(
             modifier = Modifier
@@ -100,8 +121,9 @@ fun DebugSheet(
                         text = "真机调试台（Debug Only）",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     )
+                    val devInfo = "${Build.MANUFACTURER} ${Build.MODEL} · API ${Build.VERSION.SDK_INT}"
                     Text(
-                        text = "${Build.MANUFACTURER} ${Build.MODEL} · API ${Build.VERSION.SDK_INT}",
+                        text = "$devInfo · ${BuildConfig.APPLICATION_ID}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -115,7 +137,22 @@ fun DebugSheet(
                 }
             }
 
-            // 4 个分区切换胶囊
+            if (adbReverseSuspected) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Text(
+                        text = "检测到 127.0.0.1 连接失败：USB 重插或休眠后 adb reverse 可能已断开。" +
+                            "请在宿主机运行 dev-device.sh reverse all，或切换到「环境」改用局域网 IP。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -169,9 +206,26 @@ fun DebugSheet(
 
                 2 -> NetworkLogTab(
                     records = netRecords,
+                    sseRecords = sseRecords,
                     onClear = {
                         DebugNetInspector.clear()
-                        feedback = "已清空网络记录"
+                        feedback = "已清空网络与 SSE 记录"
+                    },
+                )
+
+                3 -> WebBridgeTab(
+                    records = webRecords,
+                    onClear = {
+                        DebugWebInspector.clear()
+                        feedback = "已清空 Web 桥事件记录"
+                    },
+                    onProbe = {
+                        onDispatch(DebugCommand.WebProbe)
+                        feedback = "已触发 WebView 视口探针"
+                    },
+                    onReload = {
+                        onDispatch(DebugCommand.WebReload)
+                        feedback = "已强刷 WebView"
                     },
                 )
 
@@ -179,6 +233,15 @@ fun DebugSheet(
                     config = config,
                     uiState = uiState,
                     shellSnapshot = shellSnapshot,
+                    jankSummary = jankSummary,
+                    shakeEnabled = shakeEnabled,
+                    strictDiskEnabled = strictDiskEnabled,
+                    onToggleShake = onToggleShake,
+                    onToggleStrictDisk = onToggleStrictDisk,
+                    onResetJank = {
+                        DebugJankTracker.reset()
+                        feedback = "已重置实时掉帧统计"
+                    },
                     onClearCache = { target, hint ->
                         onDispatch(DebugCommand.ClearCache(target))
                         feedback = hint
@@ -354,7 +417,7 @@ private fun EnvironmentTab(currentConfig: AppConfig, onApplyEnv: (String, String
 }
 
 @Composable
-private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
+private fun NetworkLogTab(records: List<DebugHttpRecord>, sseRecords: List<DebugSseRecord>, onClear: () -> Unit) {
     val semantic = LocalFachuanColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -362,15 +425,80 @@ private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = "最近 ${records.size} 条请求（自动跳过 SSE、敏感参数已脱敏）",
+            text = "SSE(${sseRecords.size}) · HTTP(${records.size})（脱敏元数据，不缓冲流）",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         TextButton(onClick = onClear) { Text("清空") }
     }
+
+    if (sseRecords.isNotEmpty()) {
+        Text(
+            text = "SSE 流式帧时间线",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            sseRecords.take(8).forEach { sse ->
+                val counts = sse.eventCounts.entries
+                    .sortedByDescending { it.value }
+                    .take(5)
+                    .joinToString(" ") { "${it.key}×${it.value}" }
+                val timing = buildString {
+                    sse.firstEventMs?.let { append("首帧 ${it}ms") }
+                    sse.totalMs?.let {
+                        if (isNotEmpty()) append(" · ")
+                        append("总计 ${it}ms")
+                    }
+                }.ifEmpty { "流式传输中" }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(0.5.dp, semantic.border),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "SSE [${sse.status}] · ${sse.frameCount} 帧",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (sse.status in setOf("completed", "streaming", "eof")) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                            Text(
+                                text = timing,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (counts.isNotEmpty()) {
+                            Text(
+                                text = counts,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (records.isEmpty()) {
         Text(
-            text = "暂无网络请求记录",
+            text = "暂无 HTTP 请求记录",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -391,6 +519,11 @@ private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
 
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
+            val phases = buildList {
+                rec.dnsMs?.let { add("DNS:${it}ms") }
+                rec.connectMs?.let { add("TCP:${it}ms") }
+                rec.tlsMs?.let { add("TLS:${it}ms") }
+            }.joinToString(" ")
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(8.dp),
@@ -410,7 +543,7 @@ private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
                             color = badgeColor,
                         )
                         Text(
-                            text = "${rec.durationMs}ms",
+                            text = if (rec.isSse) "TTFB ${rec.durationMs}ms" else "${rec.durationMs}ms",
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -424,6 +557,14 @@ private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    if (phases.isNotEmpty()) {
+                        Text(
+                            text = phases,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -432,15 +573,91 @@ private fun NetworkLogTab(records: List<DebugHttpRecord>, onClear: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun WebBridgeTab(
+    records: List<DebugWebRecord>,
+    onClear: () -> Unit,
+    onProbe: () -> Unit,
+    onReload: () -> Unit,
+) {
+    val semantic = LocalFachuanColors.current
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionChip("探针 Web 视口") { onProbe() }
+        ActionChip("强刷 WebView") { onReload() }
+        ActionChip("清空事件") { onClear() }
+    }
+    if (records.isEmpty()) {
+        Text(
+            text = "暂无 WebView 双桥或错误记录（切到 Web Tab 后自动采集）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        records.forEach { rec ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, semantic.border),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val textColor = if (rec.isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Text(
+                        text = "[${rec.kind}] ${rec.detail}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = textColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    rec.durationMs?.let { ms ->
+                        Text(
+                            text = "${ms}ms",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Suppress("LongParameterList")
+@Composable
 private fun DiagnosticsTab(
     config: AppConfig,
     uiState: BotUiState,
     shellSnapshot: DebugShellSnapshot?,
+    jankSummary: DebugJankSummary,
+    shakeEnabled: Boolean,
+    strictDiskEnabled: Boolean,
+    onToggleShake: (Boolean) -> Unit,
+    onToggleStrictDisk: (Boolean) -> Unit,
+    onResetJank: () -> Unit,
     onClearCache: (String, String) -> Unit,
     onCopySnapshot: () -> Unit,
 ) {
+    val jankPct = String.format(Locale.US, "%.1f%%", jankSummary.jankPercent)
+    val topStates = jankSummary.stateJanks.entries
+        .sortedByDescending { it.value }
+        .take(4)
+        .joinToString(", ") { "${it.key}:${it.value}" }
+        .ifEmpty { "无掉帧" }
     val lines = listOf(
-        "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) Debug",
+        "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.APPLICATION_ID}",
         "设备: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})",
         "窗口: ${shellSnapshot?.let {
             "${it.widthDp}×${it.heightDp}dp, twoPane=${it.twoPane}, land=${it.isLandscape}"
@@ -452,6 +669,9 @@ private fun DiagnosticsTab(
         "状态: loggedIn=${uiState.user != null}, sessions=${uiState.sessions.size}, " +
             "msgs=${uiState.messages.size}, approvals=${uiState.approvals.size}, " +
             "questions=${uiState.questions.size}, streaming=${uiState.streaming}, offline=${uiState.offline}",
+        "帧率: total=${jankSummary.totalFrames}, jank=${jankSummary.jankyFrames} ($jankPct), " +
+            "frozen=${jankSummary.frozenFrames}, worst=${jankSummary.worstFrameMs}ms",
+        "掉帧分桶: $topStates",
     )
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -470,8 +690,30 @@ private fun DiagnosticsTab(
         }
     }
 
-    Text("缓存清理（仅清本机）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("摇一摇唤起调试台（含登录页）", style = MaterialTheme.typography.bodySmall)
+        Switch(checked = shakeEnabled, onCheckedChange = onToggleShake)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("StrictMode 主线程磁盘读日志", style = MaterialTheme.typography.bodySmall)
+        Switch(checked = strictDiskEnabled, onCheckedChange = onToggleStrictDisk)
+    }
+
+    Text(
+        "缓存清理与统计重置（仅本机）",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionChip("重置帧统计") { onResetJank() }
         ActionChip("清 Room 缓存") { onClearCache("room", "已清空 Room 会话与历史缓存") }
         ActionChip("清加密草稿") { onClearCache("draft", "已清空当前账号加密草稿") }
         ActionChip("清 WebView") { onClearCache("web", "已清空 WebView Cookie 与存储") }

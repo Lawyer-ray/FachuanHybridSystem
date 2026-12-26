@@ -7,17 +7,24 @@
 #   reverse [phone|tablet|all|<id>]   同时打通 adb reverse tcp:8002 与 tcp:5090
 #   deploy  [phone|tablet|all|<id>]   单次 assembleDebug 并行安装 + 拉起 App（--no-build 跳过编译）
 #   mirror                            启动双窗 scrcpy（手机左窗、平板右窗，保持亮屏）
-#   cmd     <target> <cmd> [k=v ...]  向指定设备/双机同步发 Debug 广播指令
+#   wifi    [target] [--lan]          一键开启无线 ADB（tcpip 5555）并可选自动切 LAN 环境
+#   cmd     <target> <cmd> [k=v ...]  向指定设备/双机同步发 Debug 广播指令并打印同步 JSON 回执
+#   tap     <target> <id-or-text>     进程内 Compose 语义树毫秒级点击（未命中时自动回退 uiautomator）
+#   tree    [target]                  进程内毫秒级导出当前可见 Compose UiTestTags 树 JSON
+#   cdp     [target]                  一键转发双机 WebView DevTools 端口（phone:9222 / tablet:9223）
+#   webprobe [target]                 同步获取双机 WebView 真实视口（不清空 logcat，无 sleep 盲等）
+#   record  <target> [secs] [label]   真机录屏拉回 tmp/android-shots/（可选 --frames 抽帧）
+#   jank    [target] [reset]          输出/重置实时状态分桶掉帧 + gfxinfo P50/P90/P95/P99
 #   rotate  <target> port|land|auto   控制真机横竖屏切换（平板双栏回归神器）
-#   shot    [target] [label]          双机同步截屏 + UI 树 dump + 脱敏状态快照到 tmp/android-shots/
-#   dump    [target]                  仅触发 dump_state 并读取 FachuanDebug 状态 JSON
+#   shot    [target] [label]          双机同步截屏 + UI 树 dump 到 tmp/android-shots/
+#   dump    [target]                  同步获取双机脱敏 STATE_DUMP JSON（不清空 logcat）
 #   logcat  <target>                  按包名 + FachuanDebug 实时过滤日志
 #   maestro [target] [flow.yaml]      运行 native/android/maestro/ 回归流
 
 set -euo pipefail
 
-PKG="top.xlaw.fachuan"
-MAIN_ACTIVITY="${PKG}/.MainActivity"
+PKG="${FACHUAN_PKG:-top.xlaw.fachuan.debug}"
+MAIN_ACTIVITY="${PKG}/top.xlaw.fachuan.MainActivity"
 DEBUG_ACTION="${PKG}.DEBUG"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,6 +112,43 @@ resolve_targets() {
     esac
 }
 
+# 读取应用私有目录中的高危指令授权 token（绝不打印到 stdout）
+fetch_debug_token() {
+    local serial="$1"
+    "${ADB}" -s "${serial}" shell run-as "${PKG}" cat files/fachuan_debug_token </dev/null 2>/dev/null | tr -d '\r\n' || true
+}
+
+# 向单台设备同步发送 Ordered Broadcast 并解包 resultData（纯 JSON）
+broadcast_sync() {
+    local serial="$1"
+    local subcmd="$2"
+    shift 2
+    local extras=(--es cmd "${subcmd}")
+    case "${subcmd}" in
+        login|logout|set_env|env|clear_cache)
+            local tok
+            tok=$(fetch_debug_token "${serial}")
+            if [[ -n "${tok}" ]]; then
+                extras+=(--es token "${tok}")
+            fi
+            ;;
+    esac
+    if [[ $# -gt 0 ]]; then
+        extras+=("$@")
+    fi
+    local raw
+    raw=$("${ADB}" -s "${serial}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" "${extras[@]}" </dev/null 2>&1 || true)
+    python3 - "${raw}" <<'PY'
+import re, sys
+raw = sys.argv[1]
+m = re.search(r'data="(.*)"\s*$', raw, re.DOTALL)
+if m:
+    print(m.group(1))
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
 cmd_list() {
     local serials
     serials=$(list_serials)
@@ -168,7 +212,7 @@ cmd_deploy() {
             role=$(device_role "${s}")
             "${ADB}" -s "${s}" reverse tcp:8002 tcp:8002 </dev/null >/dev/null 2>&1 || true
             "${ADB}" -s "${s}" reverse tcp:5090 tcp:5090 </dev/null >/dev/null 2>&1 || true
-            echo "==> [${s} (${role})] 安装并启动..."
+            echo "==> [${s} (${role})] 安装并启动 (${PKG})..."
             "${ADB}" -s "${s}" install -r -d "${APK_PATH}" </dev/null >/dev/null
             "${ADB}" -s "${s}" shell am start -n "${MAIN_ACTIVITY}" </dev/null >/dev/null
             echo "[OK] [${s} (${role})] 已启动 ${PKG}"
@@ -208,6 +252,48 @@ cmd_mirror() {
     echo "双窗投屏已在后台启动（关闭窗口即可退出）。"
 }
 
+host_lan_ip() {
+    if [[ "$(uname)" == "Darwin" ]]; then
+        ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true
+    else
+        hostname -I 2>/dev/null | awk '{print $1}' || true
+    fi
+}
+
+cmd_wifi() {
+    local target="all"
+    local apply_lan=0
+    for arg in "$@"; do
+        case "${arg}" in
+            --lan) apply_lan=1 ;;
+            *) target="${arg}" ;;
+        esac
+    done
+    local serials s host_ip
+    serials=$(resolve_targets "${target}")
+    host_ip=$(host_lan_ip)
+    for s in ${serials}; do
+        local role dev_ip
+        role=$(device_role "${s}")
+        dev_ip=$("${ADB}" -s "${s}" shell ip -f inet addr show wlan0 </dev/null 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1 || true)
+        if [[ -z "${dev_ip}" ]]; then
+            echo "[WARN] [${s} (${role})] 未检测到 wlan0 IPv4 地址，请确认设备已连 Wi-Fi" >&2
+            continue
+        fi
+        "${ADB}" -s "${s}" tcpip 5555 </dev/null >/dev/null
+        sleep 1
+        "${ADB}" connect "${dev_ip}:5555" </dev/null >/dev/null || true
+        echo "[OK] [${s} (${role})] 已开启无线 ADB: ${dev_ip}:5555"
+        if [[ "${apply_lan}" -eq 1 && -n "${host_ip}" ]]; then
+            local reply
+            reply=$(broadcast_sync "${dev_ip}:5555" set_env --es preset lan --es host "${host_ip}" || true)
+            echo "     已切 LAN 环境 (${host_ip}): ${reply:-sent}"
+        elif [[ -n "${host_ip}" ]]; then
+            echo "     拔线前如需切局域网后端，可运行: $0 cmd ${dev_ip}:5555 set_env preset=lan host=${host_ip}"
+        fi
+    done
+}
+
 cmd_broadcast() {
     if [[ $# -lt 2 ]]; then
         echo "用法：$0 cmd <phone|tablet|all|serial> <cmd_name> [key=value ...]" >&2
@@ -220,19 +306,20 @@ cmd_broadcast() {
     local target="$1"
     local subcmd="$2"
     shift 2
-    local extras=(--es cmd "${subcmd}")
+    local extras=()
     for kv in "$@"; do
         if [[ "${kv}" == *=* ]]; then
             local k="${kv%%=*}"
             local v="${kv#*=}"
             extras+=(--es "${k}" "${v}")
         else
-            # 简写语法兜底：cmd all hud true / cmd all mock approval / cmd all theme dark / cmd all nav web
             case "${subcmd}" in
                 hud) extras+=(--es visible "${kv}") ;;
                 mock) extras+=(--es kind "${kv}") ;;
                 theme) extras+=(--es mode "${kv}") ;;
                 nav|open|clear_cache) extras+=(--es target "${kv}") ;;
+                tap_tag|tap) extras+=(--es query "${kv}") ;;
+                jank) extras+=(--es reset "${kv}") ;;
                 deeplink) extras+=(--es uri "${kv}") ;;
                 share) extras+=(--es text "${kv}") ;;
                 set_env|env) extras+=(--es preset "${kv}") ;;
@@ -244,8 +331,12 @@ cmd_broadcast() {
     local serials s
     serials=$(resolve_targets "${target}")
     for s in ${serials}; do
-        "${ADB}" -s "${s}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" "${extras[@]}" </dev/null >/dev/null
-        echo "[${s} ($(device_role "${s}"))] 已发送 ${subcmd}"
+        local reply
+        if reply=$(broadcast_sync "${s}" "${subcmd}" "${extras[@]}"); then
+            echo "[${s} ($(device_role "${s}"))] ${reply}"
+        else
+            echo "[${s} ($(device_role "${s}"))] 已发送 ${subcmd}（无同步回执，请确认 App 已启动）"
+        fi
     done
 }
 
@@ -281,13 +372,30 @@ cmd_dump() {
     local serials s
     serials=$(resolve_targets "${target}")
     for s in ${serials}; do
-        local role
+        local role reply
         role=$(device_role "${s}")
-        "${ADB}" -s "${s}" logcat -c </dev/null
-        "${ADB}" -s "${s}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" --es cmd dump_state </dev/null >/dev/null
-        sleep 0.4
         echo "=== [${s} (${role})] STATE_DUMP ==="
-        "${ADB}" -s "${s}" logcat -d -s FachuanDebug:I </dev/null | grep 'STATE_DUMP' | tail -n 1 || echo "（未捕获到 STATE_DUMP，请确认 App 在运行）"
+        if reply=$(broadcast_sync "${s}" dump_state); then
+            echo "${reply}"
+        else
+            echo "（未获取到 STATE_DUMP 回执，请确认 ${PKG} 正在运行）" >&2
+        fi
+    done
+}
+
+cmd_tree() {
+    local target="${1:-all}"
+    local serials s
+    serials=$(resolve_targets "${target}")
+    for s in ${serials}; do
+        local role reply
+        role=$(device_role "${s}")
+        echo "=== [${s} (${role})] UI_TREE ==="
+        if reply=$(broadcast_sync "${s}" ui_tree); then
+            echo "${reply}"
+        else
+            echo "（未获取到 UI_TREE 回执，请确认 ${PKG} 在前台运行）" >&2
+        fi
     done
 }
 
@@ -316,7 +424,7 @@ cmd_logcat() {
     s=$(resolve_targets "${target}" | head -n 1)
     local pid
     pid=$("${ADB}" -s "${s}" shell pidof "${PKG}" 2>/dev/null | tr -d '\r' || true)
-    echo "==> 跟踪 [${s} ($(device_role "${s}"))] 日志（pid=${pid:-未运行}，Ctrl-C 退出）"
+    echo "==> 跟踪 [${s} ($(device_role "${s}"))] 日志（pkg=${PKG}, pid=${pid:-未运行}，Ctrl-C 退出）"
     if [[ -n "${pid}" ]]; then
         "${ADB}" -s "${s}" logcat --pid="${pid}" -v color
     else
@@ -339,18 +447,213 @@ cmd_maestro() {
     done
 }
 
+cmd_tap() {
+    if [[ $# -lt 2 ]]; then
+        echo "用法：$0 tap <phone|tablet|all|serial> <resource-id-or-text>" >&2
+        exit 1
+    fi
+    local target="$1"
+    local query="$2"
+    local serials s
+    serials=$(resolve_targets "${target}")
+    for s in ${serials}; do
+        local role coords reply
+        role=$(device_role "${s}")
+
+        # 优先走进程内 Compose 语义树（<20ms，不受流式吐字/加载动画导致 uiautomator 卡死影响）
+        if reply=$(broadcast_sync "${s}" tap_tag --es query "${query}" --es click false); then
+            coords=$(python3 - "${reply}" <<'PY'
+import json, sys
+try:
+    obj = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+if obj.get("found"):
+    print(f"{obj['cx']} {obj['cy']} {obj.get('tag', '')}")
+    sys.exit(0)
+sys.exit(1)
+PY
+            ) || coords=""
+            if [[ -n "${coords}" ]]; then
+                local cx cy label
+                cx=$(echo "${coords}" | awk '{print $1}')
+                cy=$(echo "${coords}" | awk '{print $2}')
+                label=$(echo "${coords}" | cut -d' ' -f3-)
+                "${ADB}" -s "${s}" shell input tap "${cx}" "${cy}" </dev/null
+                echo "[OK] [${s} (${role})] fast-tap (${cx}, ${cy}) -> ${label}"
+                continue
+            fi
+        fi
+
+        # 回退 uiautomator（兼容系统权限弹窗 / WebView 原生 DOM / 非本应用界面）
+        local tmp_xml
+        tmp_xml="$(mktemp "${TMPDIR:-/tmp}/fachuan-ui.XXXXXX.xml")"
+        "${ADB}" -s "${s}" shell uiautomator dump /sdcard/fachuan_tap_dump.xml </dev/null >/dev/null 2>&1 || true
+        "${ADB}" -s "${s}" pull /sdcard/fachuan_tap_dump.xml "${tmp_xml}" </dev/null >/dev/null 2>&1 || true
+        coords=$(python3 - "${tmp_xml}" "${query}" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+
+xml_path, query = sys.argv[1], sys.argv[2]
+try:
+    root = ET.parse(xml_path).getroot()
+except Exception:
+    sys.exit(2)
+
+matches = []
+for node in root.iter("node"):
+    rid = node.attrib.get("resource-id", "")
+    text = node.attrib.get("text", "")
+    desc = node.attrib.get("content-desc", "")
+    bounds = node.attrib.get("bounds", "")
+    score = None
+    if rid == query:
+        score = 0
+    elif rid.endswith(f"/{query}") or (query and query in rid):
+        score = 1
+    elif desc == query or text == query:
+        score = 2
+    elif query and (query in desc or query in text):
+        score = 3
+    if score is not None:
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds)
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            matches.append((score, (x1 + x2) // 2, (y1 + y2) // 2, rid or text or desc))
+
+if not matches:
+    sys.exit(1)
+matches.sort(key=lambda item: item[0])
+_, cx, cy, label = matches[0]
+print(f"{cx} {cy} {label}")
+PY
+        ) || coords=""
+        rm -f "${tmp_xml}"
+        if [[ -z "${coords}" ]]; then
+            echo "[ERR] [${s} (${role})] 未在当前界面找到节点: ${query}" >&2
+            return 1
+        fi
+        local cx cy label
+        cx=$(echo "${coords}" | awk '{print $1}')
+        cy=$(echo "${coords}" | awk '{print $2}')
+        label=$(echo "${coords}" | cut -d' ' -f3-)
+        "${ADB}" -s "${s}" shell input tap "${cx}" "${cy}" </dev/null
+        echo "[OK] [${s} (${role})] uiautomator-tap (${cx}, ${cy}) -> ${label}"
+    done
+}
+
+cmd_cdp() {
+    local target="${1:-all}"
+    local serials s
+    serials=$(resolve_targets "${target}")
+    local next_extra_port=9224
+    for s in ${serials}; do
+        local role pid socket port
+        role=$(device_role "${s}")
+        pid=$("${ADB}" -s "${s}" shell pidof "${PKG}" </dev/null 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)
+        if [[ -z "${pid}" ]]; then
+            echo "[WARN] [${s} (${role})] 应用 (${PKG}) 未运行，无法转发 WebView DevTools" >&2
+            continue
+        fi
+        socket="webview_devtools_remote_${pid}"
+        case "${role}" in
+            phone) port=9222 ;;
+            tablet) port=9223 ;;
+            *) port="${next_extra_port}"; next_extra_port=$((next_extra_port + 1)) ;;
+        esac
+        "${ADB}" -s "${s}" forward "tcp:${port}" "localabstract:${socket}" </dev/null >/dev/null
+        echo "[${s} (${role})] WebView CDP 已转发: http://127.0.0.1:${port}/json (socket=@${socket})"
+    done
+    echo "提示：Chrome 地址栏打开 chrome://inspect/#devices 或直接访问上述 /json 检查目标页。"
+}
+
+cmd_webprobe() {
+    local target="${1:-all}"
+    local serials s
+    serials=$(resolve_targets "${target}")
+    for s in ${serials}; do
+        local role reply
+        role=$(device_role "${s}")
+        echo "=== [${s} (${role})] WEB_PROBE ==="
+        if reply=$(broadcast_sync "${s}" web_probe); then
+            echo "${reply}"
+        else
+            echo "（未获取到 WEB_PROBE 回执，请确认 ${PKG} 正在运行）" >&2
+        fi
+    done
+}
+
+cmd_record() {
+    local target="${1:-phone}"
+    local secs="${2:-8}"
+    local label="${3:-rec}"
+    local extract_frames=0
+    for arg in "$@"; do
+        [[ "${arg}" == "--frames" ]] && extract_frames=1
+    done
+    local s role ts out_mp4
+    s=$(resolve_targets "${target}" | head -n 1)
+    role=$(device_role "${s}")
+    ts=$(date +"%Y%m%d-%H%M%S")
+    mkdir -p "${SHOT_DIR}"
+    out_mp4="${SHOT_DIR}/${ts}_${role}_${s}_${label}.mp4"
+    echo "==> [${s} (${role})] 开始录屏 ${secs}s..."
+    "${ADB}" -s "${s}" shell screenrecord --time-limit "${secs}" /sdcard/fachuan_rec.mp4 </dev/null
+    "${ADB}" -s "${s}" pull /sdcard/fachuan_rec.mp4 "${out_mp4}" </dev/null >/dev/null
+    "${ADB}" -s "${s}" shell rm -f /sdcard/fachuan_rec.mp4 </dev/null >/dev/null 2>&1 || true
+    echo "[OK] [${role}] 录屏已保存: ${out_mp4}"
+    if [[ "${extract_frames}" -eq 1 ]]; then
+        if command -v ffmpeg >/dev/null 2>&1; then
+            local frame_dir="${out_mp4%.mp4}_frames"
+            mkdir -p "${frame_dir}"
+            ffmpeg -y -i "${out_mp4}" -vf "fps=15" "${frame_dir}/f_%04d.png" >/dev/null 2>&1
+            echo "[OK] [${role}] 已按 15fps 抽帧至: ${frame_dir}/"
+        else
+            echo "[WARN] 未安装 ffmpeg，跳过自动抽帧（brew install ffmpeg）" >&2
+        fi
+    fi
+}
+
+cmd_jank() {
+    local target="${1:-all}"
+    local mode="${2:-show}"
+    local serials s
+    serials=$(resolve_targets "${target}")
+    for s in ${serials}; do
+        local role reply
+        role=$(device_role "${s}")
+        if [[ "${mode}" == "reset" ]]; then
+            broadcast_sync "${s}" jank --es reset true >/dev/null || true
+            "${ADB}" -s "${s}" shell dumpsys gfxinfo "${PKG}" reset </dev/null >/dev/null
+            echo "[${s} (${role})] 实时帧分桶与 gfxinfo 统计已重置"
+        else
+            echo "=== [${s} (${role})] JANK (FrameMetrics + GFXINFO) ==="
+            if reply=$(broadcast_sync "${s}" jank); then
+                echo "FrameMetrics: ${reply}"
+            fi
+            "${ADB}" -s "${s}" shell dumpsys gfxinfo "${PKG}" </dev/null | grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile|95th percentile|99th percentile|Number Missed Vsync|Number Slow" || true
+        fi
+    done
+}
+
 case "${1:-help}" in
     list) shift; cmd_list "$@" ;;
     reverse) shift; cmd_reverse "$@" ;;
     deploy) shift; cmd_deploy "$@" ;;
     mirror) shift; cmd_mirror "$@" ;;
+    wifi) shift; cmd_wifi "$@" ;;
     cmd) shift; cmd_broadcast "$@" ;;
+    tap) shift; cmd_tap "$@" ;;
+    tree) shift; cmd_tree "$@" ;;
+    cdp) shift; cmd_cdp "$@" ;;
+    webprobe) shift; cmd_webprobe "$@" ;;
+    record) shift; cmd_record "$@" ;;
+    jank) shift; cmd_jank "$@" ;;
     rotate) shift; cmd_rotate "$@" ;;
     dump) shift; cmd_dump "$@" ;;
     shot) shift; cmd_shot "$@" ;;
     logcat) shift; cmd_logcat "$@" ;;
     maestro) shift; cmd_maestro "$@" ;;
     *)
-        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
         ;;
 esac

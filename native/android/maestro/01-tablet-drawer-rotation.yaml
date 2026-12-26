@@ -1,5 +1,5 @@
 # 01: 平板单栏抽屉 -> 旋转横屏双栏，验证抽屉自动收起、遮罩不残留且右侧输入框可点击
-appId: top.xlaw.fachuan
+appId: top.xlaw.fachuan.debug
 tags:
   - tablet
   - rotation

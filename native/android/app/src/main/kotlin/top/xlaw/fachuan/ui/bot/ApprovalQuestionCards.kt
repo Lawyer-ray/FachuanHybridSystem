@@ -27,8 +27,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import top.xlaw.fachuan.core.model.PendingApproval
@@ -72,6 +75,7 @@ fun buildAnswerItems(
  * 交互同 Apple `ApprovalSheet.swift`）：展示 toolName、riskLevel、toolArgs 与同意/拒绝按钮；
  * `needsSecondConfirmation` 时同意必须经 [AlertDialog] 二次确认；`waiterDead` 时禁用操作。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     var showSecondConfirmation by remember(approval.approvalId) { mutableStateOf(false) }
@@ -160,6 +164,7 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
     if (showSecondConfirmation) {
         AlertDialog(
             onDismissRequest = { showSecondConfirmation = false },
+            modifier = Modifier.semantics { testTagsAsResourceId = true },
             title = { Text("二次确认") },
             text = { Text("即将执行 ${approval.toolName.ifBlank { "工具调用" }}，请确认是否同意。") },
             confirmButton = {

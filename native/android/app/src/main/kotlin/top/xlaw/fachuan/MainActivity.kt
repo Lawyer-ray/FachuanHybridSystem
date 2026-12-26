@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         NotificationChannels.ensureChannels(this)
         // 仅首次启动消费 Intent，避免深浅色切换等配置重建时重复触发深链/分享
-        if (savedInstanceState == null && !appDebugBridge.handleDebugIntent(intent)) {
+        if (savedInstanceState == null && !appDebugBridge.handleDebugIntent(this, intent)) {
             incomingState.value = parseIncoming(intent)
         }
         setContent {
@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (appDebugBridge.handleDebugIntent(intent)) return
+        if (appDebugBridge.handleDebugIntent(this, intent)) return
         val parsed = parseIncoming(intent)
         if (parsed != null) incomingState.value = parsed
     }

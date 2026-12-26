@@ -210,6 +210,8 @@ fun ShellScreen(
                 scopePickerRequestNonce += 1
             },
             injectIncomingIntent = onInjectIncoming,
+            reloadWeb = { webController.reload() },
+            evalWeb = { script, cb -> webController.evaluateDebugScript(script, cb) },
         )
         appDebugBridge.registerShellHooks(hooks)
         onDispose { appDebugBridge.unregisterShellHooks(hooks) }
@@ -709,12 +711,20 @@ private fun BotTabContent(
                     }
                 },
                 onStop = { store.stop() },
-                onApprove = { approval, approved -> store.decideApproval(approval.approvalId, approved) },
+                onApprove = { approval, approved ->
+                    if (!appDebugBridge.interceptMockApproval(store, approval.approvalId, approved)) {
+                        store.decideApproval(approval.approvalId, approved)
+                    }
+                },
                 onAnswerQuestion = { question, answers, skipped ->
-                    store.answerQuestion(question.questionId, answers, skipped)
+                    if (!appDebugBridge.interceptMockQuestion(store, question.questionId, skipped)) {
+                        store.answerQuestion(question.questionId, answers, skipped)
+                    }
                 },
                 onSkipQuestion = { question ->
-                    store.answerQuestion(question.questionId, emptyList(), skipped = true)
+                    if (!appDebugBridge.interceptMockQuestion(store, question.questionId, skipped = true)) {
+                        store.answerQuestion(question.questionId, emptyList(), skipped = true)
+                    }
                 },
                 onBackendSelected = { kind -> store.selectBackend(kind) },
                 onModelSelected = { model -> store.selectModel(model) },

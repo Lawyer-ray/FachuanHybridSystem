@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
@@ -256,6 +257,8 @@ fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                appDebugBridge.LoginDebugEntry(modifier = Modifier.padding(top = 4.dp))
             }
         }
     }

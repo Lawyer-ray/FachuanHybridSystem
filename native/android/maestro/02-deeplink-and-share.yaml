@@ -1,5 +1,5 @@
 # 02: Web 前台收到 fachuan://session/ 深链切回 Bot，fachuan://case/ 跳转 Web 详情
-appId: top.xlaw.fachuan
+appId: top.xlaw.fachuan.debug
 tags:
   - deeplink
   - smoke

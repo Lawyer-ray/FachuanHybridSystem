@@ -18,7 +18,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,6 +64,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.BuildConfig
+import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.store.WebRefreshResult
 import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
 import java.io.ByteArrayOutputStream
@@ -87,6 +90,16 @@ class WebTabController {
 
     fun reload() {
         webView?.reload()
+    }
+
+    /** 仅限同模块调试探针在主线程执行只读视口/样式检查；WebView 未挂载时回调 null。 */
+    internal fun evaluateDebugScript(script: String, onResult: (String?) -> Unit) {
+        val view = webView
+        if (view == null) {
+            onResult(null)
+            return
+        }
+        view.evaluateJavascript(script) { raw -> onResult(raw) }
     }
 }
 
@@ -157,10 +170,22 @@ fun FachuanWebTab(
     val controller = remember(allowedOrigins) {
         WebBridgeController(
             allowedOrigins = allowedOrigins,
-            onTokenUpdate = { access, refresh -> currentOnTokenUpdate(access, refresh) },
-            onLogout = { currentOnLogout() },
-            onRefreshRequest = { id -> currentOnRefreshRequest(id) },
-            onDownload = { envelope -> currentOnDownloadReady(envelope) },
+            onTokenUpdate = { access, refresh ->
+                appDebugBridge.recordWebEvent("auth", "token_update")
+                currentOnTokenUpdate(access, refresh)
+            },
+            onLogout = {
+                appDebugBridge.recordWebEvent("auth", "logout")
+                currentOnLogout()
+            },
+            onRefreshRequest = { id ->
+                appDebugBridge.recordWebEvent("auth", "refresh_req#$id")
+                currentOnRefreshRequest(id)
+            },
+            onDownload = { envelope ->
+                appDebugBridge.recordWebEvent("download", "${envelope.mime} (${envelope.bytes.size}B)")
+                currentOnDownloadReady(envelope)
+            },
         )
     }
     val currentController by rememberUpdatedState(controller)
@@ -238,6 +263,11 @@ fun FachuanWebTab(
             val view = webViewState.value ?: return@LaunchedEffect
             refreshResults.collect { result ->
                 val ok = !result.access.isNullOrEmpty() && !result.refresh.isNullOrEmpty()
+                appDebugBridge.recordWebEvent(
+                    kind = "auth",
+                    detail = "refresh_res#${result.id} ok=$ok",
+                    isError = !ok,
+                )
                 val payload = if (ok) {
                     refreshResultJson(ok = true, access = result.access, refresh = result.refresh)
                 } else {
@@ -504,10 +534,33 @@ private class FachuanWebViewClient(
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        appDebugBridge.recordWebEvent("ssl", "err=${error.primaryError}", isError = true)
         handler.cancel()
     }
 
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+        val scope = if (request.isForMainFrame) "main" else "sub"
+        val host = request.url?.host.orEmpty()
+        val path = request.url?.encodedPath.orEmpty()
+        appDebugBridge.recordWebEvent(
+            kind = "error",
+            detail = "$scope code=${error.errorCode} $host$path",
+            isError = true,
+        )
+    }
+
+    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+        val scope = if (request.isForMainFrame) "main" else "sub"
+        val path = request.url?.encodedPath.orEmpty()
+        appDebugBridge.recordWebEvent(
+            kind = "http",
+            detail = "$scope ${errorResponse.statusCode} $path",
+            isError = errorResponse.statusCode >= 400,
+        )
+    }
+
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        appDebugBridge.recordWebEvent("render", "gone didCrash=${detail.didCrash()}", isError = true)
         if (isCurrentWebView(view)) onRenderProcessGone()
         return true
     }

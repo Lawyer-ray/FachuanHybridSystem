@@ -41,8 +41,79 @@ class DebugToolkitTest {
         assertEquals(DebugCommand.ClearCache("all"), DebugCommandParser.parse("clear_cache", emptyMap()))
         assertEquals(DebugCommand.Hud(true), DebugCommandParser.parse("hud", mapOf("visible" to "true")))
         assertEquals(DebugCommand.Hud(false), DebugCommandParser.parse("hud", mapOf("visible" to "false")))
+        assertEquals(DebugCommand.WebReload, DebugCommandParser.parse("web_reload", emptyMap()))
+        assertEquals(DebugCommand.WebProbe, DebugCommandParser.parse("web_probe", emptyMap()))
         assertEquals(DebugCommand.DumpState, DebugCommandParser.parse("dump_state", emptyMap()))
+        assertEquals(DebugCommand.UiTree, DebugCommandParser.parse("ui_tree", emptyMap()))
+        assertEquals(
+            DebugCommand.TapTag(query = "bot.composer.input", performClick = false),
+            DebugCommandParser.parse("tap_tag", mapOf("query" to "bot.composer.input")),
+        )
+        assertEquals(
+            DebugCommand.TapTag(query = "shell.settings", performClick = true),
+            DebugCommandParser.parse("tap", mapOf("target" to "shell.settings", "click" to "true")),
+        )
+        assertNull(DebugCommandParser.parse("tap_tag", emptyMap()))
+        assertEquals(DebugCommand.Jank(reset = false), DebugCommandParser.parse("jank", emptyMap()))
+        assertEquals(DebugCommand.Jank(reset = true), DebugCommandParser.parse("jank", mapOf("reset" to "true")))
         assertNull(DebugCommandParser.parse("unknown_cmd", emptyMap()))
+    }
+
+    @Test
+    fun `auth guard classifies high-risk commands and verifies tokens strictly`() {
+        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.SetEnv(preset = "lan", lanHost = "10.0.0.1")))
+        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.Login("u", "p")))
+        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.Logout))
+        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.ClearCache("all")))
+
+        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.Mock("approval")))
+        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.Nav("debug")))
+        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.DumpState))
+        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.UiTree))
+        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.TapTag("bot.composer.input")))
+
+        assertTrue(DebugAuthGuard.verifyToken("sample-debug-token-01", "sample-debug-token-01"))
+        assertTrue(DebugAuthGuard.verifyToken("  sample-debug-token-01 \n", "sample-debug-token-01"))
+        assertFalse(DebugAuthGuard.verifyToken(null, "sample-debug-token-01"))
+        assertFalse(DebugAuthGuard.verifyToken("", "sample-debug-token-01"))
+        assertFalse(DebugAuthGuard.verifyToken("wrong-token", "sample-debug-token-01"))
+    }
+
+    @Test
+    fun `preserveDebugMocks retains injected mock items across session switch and history load`() {
+        var previous = BotUiState()
+        previous = DebugMockInjector.apply(previous, "approval")
+        previous = DebugMockInjector.apply(previous, "question")
+        previous = DebugMockInjector.apply(previous, "stream_error")
+
+        val realMsg = CopilotMessage(id = "real-42", role = ChatRole.Assistant, content = "真实历史消息")
+        val nextReset = BotUiState(
+            currentSessionId = "s-real",
+            messages = listOf(realMsg),
+            approvals = emptyList(),
+            questions = emptyList(),
+            errorMessage = null,
+        )
+
+        val merged = preserveDebugMocksInternal(previous, nextReset)
+        assertEquals(1, merged.approvals.size)
+        assertEquals(1, merged.questions.size)
+        assertEquals(2, merged.messages.size)
+        assertTrue(merged.messages.any { it.id == "real-42" })
+        assertTrue(merged.messages.any { it.id.startsWith(DebugMockInjector.MOCK_PREFIX) })
+        assertEquals(previous.errorMessage, merged.errorMessage)
+    }
+
+    @Test
+    fun `web probe unquotes evaluateJavascript json payload cleanly`() {
+        assertEquals("{\"mounted\":false}", DebugWebProbeFormatter.unquoteJsJson(null))
+        assertEquals("{\"mounted\":false}", DebugWebProbeFormatter.unquoteJsJson("null"))
+        assertEquals(
+            "{\"mounted\":true,\"innerWidth\":1137,\"dark\":true}",
+            DebugWebProbeFormatter.unquoteJsJson(
+                "\"{\\\"mounted\\\":true,\\\"innerWidth\\\":1137,\\\"dark\\\":true}\"",
+            ),
+        )
     }
 
     @Test
@@ -83,7 +154,8 @@ class DebugToolkitTest {
     }
 
     @Test
-    fun `net inspector detects sse streams and redacts sensitive query parameters`() {
+    fun `net inspector tracks sse timeline detects loopback and redacts query params`() {
+        DebugNetInspector.clear()
         val sseReq = Request.Builder()
             .url("http://127.0.0.1:8002/api/v1/agent/sessions/s1/stream")
             .header("Accept", "text/event-stream")
@@ -94,6 +166,9 @@ class DebugToolkitTest {
 
         assertTrue(DebugNetInspector.isSseRequest(sseReq))
         assertFalse(DebugNetInspector.isSseRequest(jsonReq))
+        assertTrue(DebugNetInspector.isLoopbackHost("127.0.0.1"))
+        assertTrue(DebugNetInspector.isLoopbackHost("localhost"))
+        assertFalse(DebugNetInspector.isLoopbackHost("app.xlaw.top"))
 
         val redacted = DebugNetInspector.redactUrlPath(
             "http://127.0.0.1:8002/api/v1/download?limit=50&ticket=one-time-secret&token=jwt-secret&safe=1".toHttpUrl(),
@@ -101,6 +176,52 @@ class DebugToolkitTest {
         assertEquals("/api/v1/download?limit=50&ticket=***&token=***&safe=1", redacted)
         assertFalse(redacted.contains("one-time-secret"))
         assertFalse(redacted.contains("jwt-secret"))
+
+        DebugNetInspector.onSseStart("run-1")
+        DebugNetInspector.onSseEvent("run-1", "delta")
+        DebugNetInspector.onSseEvent("run-1", "delta")
+        DebugNetInspector.onSseEvent("run-1", "done")
+        DebugNetInspector.onSseEnd("run-1", "completed")
+
+        val sse = DebugNetInspector.sseRecords.value.first()
+        assertEquals("run-1", sse.runId)
+        assertEquals(3, sse.frameCount)
+        assertEquals(2, sse.eventCounts["delta"])
+        assertEquals(1, sse.eventCounts["done"])
+        assertEquals("completed", sse.status)
+        DebugNetInspector.clear()
+    }
+
+    @Test
+    fun `web inspector strips query strings and caps ring buffer`() {
+        DebugWebInspector.clear()
+        DebugWebInspector.record("error", "main code=-6 127.0.0.1/api?ticket=secret999", isError = true)
+        val first = DebugWebInspector.records.value.first()
+        assertEquals("error", first.kind)
+        assertEquals("main code=-6 127.0.0.1/api", first.detail)
+        assertFalse(first.detail.contains("secret999"))
+        assertTrue(first.isError)
+        DebugWebInspector.clear()
+    }
+
+    @Test
+    fun `jank tracker buckets janky frames by ui state and resets cleanly`() {
+        DebugJankTracker.reset()
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P")
+        DebugJankTracker.recordFrame(24_000_000L, "bot/2P/SSE")
+        DebugJankTracker.recordFrame(750_000_000L, "bot/2P/Drawer")
+
+        val summary = DebugJankTracker.summary.value
+        assertEquals(3L, summary.totalFrames)
+        assertEquals(2L, summary.jankyFrames)
+        assertEquals(1L, summary.frozenFrames)
+        assertEquals(750, summary.worstFrameMs)
+        assertEquals(1L, summary.stateJanks["bot/2P/SSE"])
+        assertEquals(1L, summary.stateJanks["bot/2P/Drawer"])
+        assertTrue(DebugJankTracker.formatJson().contains("\"bot/2P/SSE\":1"))
+
+        DebugJankTracker.reset()
+        assertEquals(0L, DebugJankTracker.summary.value.totalFrames)
     }
 
     @Test
@@ -123,6 +244,7 @@ class DebugToolkitTest {
         assertTrue(json.contains("\"twoPane\":true"))
         assertTrue(json.contains("\"widthDp\":1100"))
         assertTrue(json.contains("\"messageCount\":1"))
+        assertTrue(json.contains("\"jankTotalFrames\":"))
         assertFalse(json.contains(secretBody))
         assertFalse(json.contains("secret-error-detail"))
     }

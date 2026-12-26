@@ -9,18 +9,17 @@
             android:exported="true"
             tools:ignore="ExportedReceiver">
             <intent-filter>
-                <action android:name="top.xlaw.fachuan.DEBUG" />
+                <action android:name="${applicationId}.DEBUG" />
             </intent-filter>
         </receiver>
 
-        <!-- 仅 Debug 变体注册：fachuan-debug:// 调试深链（跨端对齐命令入口） -->
+        <!-- 仅 Debug 变体注册：fachuan-debug:// 调试深链（移除 BROWSABLE 防止浏览器网页跨应用劫持） -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="fachuan-debug" />
             </intent-filter>
         </activity>

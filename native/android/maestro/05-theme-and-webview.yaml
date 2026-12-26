@@ -1,5 +1,5 @@
 # 05: 通过设置页与调试指令验证浅色/深色主题切换及应用内调试台打开
-appId: top.xlaw.fachuan
+appId: top.xlaw.fachuan.debug
 tags:
   - theme
   - settings

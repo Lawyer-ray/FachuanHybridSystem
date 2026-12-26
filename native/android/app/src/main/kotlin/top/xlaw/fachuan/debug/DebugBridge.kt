@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import okhttp3.EventListener
 import okhttp3.Interceptor
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.store.BotUiState
 
 /**
  * 壳层向 Debug 工具暴露的只读快照与导航回调。
@@ -30,6 +32,8 @@ data class DebugShellHooks(
     val openSettings: () -> Unit,
     val openScopePicker: () -> Unit,
     val injectIncomingIntent: (Intent) -> Unit,
+    val reloadWeb: () -> Unit = {},
+    val evalWeb: (String, (String?) -> Unit) -> Unit = { _, cb -> cb(null) },
 )
 
 /**
@@ -44,8 +48,32 @@ interface DebugBridge {
 
     fun networkInterceptors(): List<Interceptor> = emptyList()
 
+    fun eventListenerFactory(): EventListener.Factory? = null
+
     /** 处理 `fachuan-debug://` 调试深链；返回 true 表示已消费，主流程不再继续路由。 */
-    fun handleDebugIntent(intent: Intent?): Boolean = false
+    fun handleDebugIntent(context: Context, intent: Intent?): Boolean = false
+
+    /** 仅 Debug 变体拦截模拟审批卡片决策，避免向真实后端发 404 请求；Release 恒返回 false。 */
+    fun interceptMockApproval(store: AppSessionStore, approvalId: String, approved: Boolean): Boolean = false
+
+    /** 仅 Debug 变体拦截模拟提问卡片提交/跳过，避免向真实后端发 404 请求；Release 恒返回 false。 */
+    fun interceptMockQuestion(store: AppSessionStore, questionId: String, skipped: Boolean): Boolean = false
+
+    /**
+     * 仅 Debug 变体在冷启切会话或拉取历史覆盖列表时保留已注入的 `debug-mock-*` 条目，
+     * 避免冷启动竞态冲掉模拟审批卡、提问卡与错误气泡；Release 直接返回 [next]。
+     */
+    fun preserveDebugMocks(previous: BotUiState, next: BotUiState): BotUiState = next
+
+    /** 仅 Debug 变体记录 SSE 流式元数据（事件类型计数、总耗时与收尾状态，绝不采正文）。 */
+    fun onSseStart(runId: String, sessionId: String) = Unit
+
+    fun onSseEvent(runId: String, eventType: String) = Unit
+
+    fun onSseEnd(runId: String, status: String) = Unit
+
+    /** 仅 Debug 变体记录 WebView 双桥动作与错误元数据（绝不记录 token / cookie / 控制台正文）。 */
+    fun recordWebEvent(kind: String, detail: String, durationMs: Long? = null, isError: Boolean = false) = Unit
 
     fun registerShellHooks(hooks: DebugShellHooks) = Unit
 
@@ -55,6 +83,9 @@ interface DebugBridge {
 
     @Composable
     fun RootHudOverlay(modifier: Modifier) = Unit
+
+    @Composable
+    fun LoginDebugEntry(modifier: Modifier) = Unit
 
     @Composable
     fun SettingsDebugSection(onCloseSettings: () -> Unit) = Unit

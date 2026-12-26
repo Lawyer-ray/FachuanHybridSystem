@@ -1,5 +1,5 @@
 # 04: 零后端等待注入模拟审批卡、提问卡与 SSE 错误帧，验证渲染与清理
-appId: top.xlaw.fachuan
+appId: top.xlaw.fachuan.debug
 tags:
   - mock
   - cards

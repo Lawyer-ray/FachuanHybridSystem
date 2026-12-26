@@ -89,20 +89,29 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 
 ## 手机 + 平板双真机调试工具链（仅 Debug 变体）
 
-- **稳定 UI 锚点**：根层已开启 `testTagsAsResourceId = true`，核心交互节点统一标注 `UiTestTags`（对齐 Apple `accessibilityIdentifier`），供 `adb uiautomator` / `Maestro` / `mobile-mcp` 确定性点击。
+- **正式包 / 联调包共存与安全边界**：Debug 变体已配置 `applicationIdSuffix = ".debug"`（包名 `top.xlaw.fachuan.debug`，桌面名 `法穿 Debug`），可与线上正式包 `top.xlaw.fachuan` 同机共存；`fachuan-debug://` 移除 `BROWSABLE` 防浏览器跨应用劫持，高危外部指令（`set_env`/`login`/`logout`/`clear_cache`）受私有 `files/fachuan_debug_token` 鉴权保护（`dev-device.sh` 通过 `run-as` 自动附带）。
+- **稳定 UI 锚点 & 进程内毫秒级点击**：根层及独立弹窗 Window 均开启 `testTagsAsResourceId = true`，并内置基于 Compose `RootForTest` / `SemanticsOwner` 的进程内树检查器（`dev-device.sh tap`/`tree`，`<20ms`，SSE 流式动画期间不卡死，未命中时自动回退 `uiautomator`）。
 - **物理隔离调试能力**：全部位于 `app/src/debug/`（`app/src/release/` 为空实现，Release APK 零调试类、零广播声明、零明文放行），支持：
-  - 应用内「设置 → 开发者调试（仅 Debug）」面板：热切环境（本机 / 模拟器 / 局域网 IP / 线上）、一键注入模拟审批卡/提问卡/SSE 错误气泡/高水位上下文/过期 Token、脱敏网络 RingBuffer（自动跳过 SSE）、清缓存、复制脱敏诊断 JSON、开关顶部双栏/dp HUD。
-  - 命令总线：`adb shell am broadcast -a top.xlaw.fachuan.DEBUG -p top.xlaw.fachuan --es cmd ...` 与 `fachuan-debug://...`。
-- **双真机宿主机脚本**（自动识别 `phone` / `tablet` / `all`）：
+  - **多入口免连线唤起**：登录页底部 Debug 入口 + 设置页「打开调试台」 + 摇一摇手机/平板唤起（未登录卡后端时也能直接切 LAN IP）。
+  - **5 页签调试台**：快捷触发（冷启切会话自动保留 `debug-mock-*`）、环境热切、网络+SSE 帧时间线+DNS/TCP/TLS 阶段耗时、`adb reverse` 断连提醒、WebView 双桥与错误 RingBuffer、实时状态分桶掉帧（`FrameMetrics`）与 `StrictMode` 开关。
+  - **同步 Ordered Broadcast RPC**：`DebugCommandReceiver` 通过 `goAsync() + setResultData(json)` 直接回传 JSON，`dump` / `webprobe` / `tree` / `jank` 不再清空 `logcat` 或 `sleep` 盲等。
+- **双真机宿主机脚本**（自动识别 `phone` / `tablet` / `all`，默认目标 `top.xlaw.fachuan.debug`）：
 
 ```bash
 ./native/android/scripts/dev-device.sh list                 # 查看手机/平板角色、dp、WebView 版本
 ./native/android/scripts/dev-device.sh deploy               # 单次编译并双机并行安装 + adb reverse + 启动
 ./native/android/scripts/dev-device.sh mirror               # 启动双窗 scrcpy（需 brew install scrcpy）
-./native/android/scripts/dev-device.sh cmd all hud true     # 双机开启顶部实时双栏/dp HUD
-./native/android/scripts/dev-device.sh cmd all mock approval # 双机注入模拟审批卡（clear 清理）
+./native/android/scripts/dev-device.sh wifi all --lan       # 一键开启无线 ADB（tcpip 5555）并可选自动切 LAN 环境
+./native/android/scripts/dev-device.sh cmd all hud true     # 双机开启顶部实时双栏/dp HUD（含 adb reverse 断连告警）
+./native/android/scripts/dev-device.sh cmd all mock approval # 双机注入模拟审批卡（冷启不丢，点击本地闭环，clear 清理）
+./native/android/scripts/dev-device.sh tap tablet bot.composer.input # 进程内 Compose 语义树毫秒级点击（流式期不卡）
+./native/android/scripts/dev-device.sh tree tablet          # 毫秒级导出当前界面可见 UiTestTags 树 JSON
+./native/android/scripts/dev-device.sh cdp all               # 转发双机 WebView DevTools (phone:9222 / tablet:9223)
+./native/android/scripts/dev-device.sh webprobe all          # 同步获取双机 WebView 真实视口/--app-vh/dark/path
+./native/android/scripts/dev-device.sh jank all              # 输出实时状态分桶 FrameMetrics + gfxinfo P50/P90/P95/P99
+./native/android/scripts/dev-device.sh record phone 8 drawer --frames # 录屏拉回并可选抽帧
 ./native/android/scripts/dev-device.sh rotate tablet land   # 平板切横屏/竖屏（port|land|auto）
-./native/android/scripts/dev-device.sh dump all             # 双机输出脱敏 STATE_DUMP JSON
+./native/android/scripts/dev-device.sh dump all             # 同步获取双机脱敏 STATE_DUMP JSON（不清空 logcat）
 ./native/android/scripts/dev-device.sh shot all check       # 双机同步截屏 + uiautomator XML
 ./native/android/scripts/dev-device.sh maestro all          # 运行 native/android/maestro/ 回归流（需 Maestro CLI）
 ```

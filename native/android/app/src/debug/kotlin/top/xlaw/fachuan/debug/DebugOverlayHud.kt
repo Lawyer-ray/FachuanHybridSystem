@@ -23,11 +23,17 @@ import top.xlaw.fachuan.ui.UiTestTags
 
 /**
  * 仅 Debug 变体：面向手机 + 平板自适应联调的极细顶部状态条（默认关闭，不遮挡正常视觉验收）。
- * 实时展示当前窗口 dp、是否双栏、横竖屏、Tab、抽屉开合与 WebView 版本；点击直接展开 Debug 面板。
+ * 实时展示当前窗口 dp、是否双栏、横竖屏、Tab、抽屉开合与 WebView 版本；检测到 `127.0.0.1` 连不通时
+ * 醒目提示 `adb reverse?`；点击直接展开 Debug 面板。
  */
 @Composable
-fun DebugOverlayHud(snapshot: DebugShellSnapshot?, onOpenDebugSheet: () -> Unit, modifier: Modifier = Modifier) {
-    val summary = if (snapshot == null) {
+fun DebugOverlayHud(
+    snapshot: DebugShellSnapshot?,
+    adbReverseSuspected: Boolean,
+    onOpenDebugSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val baseSummary = if (snapshot == null) {
         "DBG · Login"
     } else {
         val pane = if (snapshot.twoPane) "2Pane" else "1Pane"
@@ -36,6 +42,23 @@ fun DebugOverlayHud(snapshot: DebugShellSnapshot?, onOpenDebugSheet: () -> Unit,
         val wv = snapshot.webViewVersion.substringBefore('.').takeIf { it.isNotEmpty() }?.let { " · WV$it" }.orEmpty()
         "DBG ${snapshot.widthDp}×${snapshot.heightDp}dp · $pane · $orient · ${snapshot.selectedTab.uppercase()}$drawer$wv"
     }
+    val summary = if (adbReverseSuspected) "$baseSummary · ⚠ adb reverse?" else baseSummary
+    val containerColor = if (adbReverseSuspected) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
+    } else {
+        MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f)
+    }
+    val contentColor = if (adbReverseSuspected) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.inverseOnSurface
+    }
+    val borderColor = if (adbReverseSuspected) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+    }
+
     Surface(
         modifier = modifier
             .statusBarsPadding()
@@ -43,9 +66,9 @@ fun DebugOverlayHud(snapshot: DebugShellSnapshot?, onOpenDebugSheet: () -> Unit,
             .testTag(UiTestTags.DEBUG_HUD_BAR)
             .clickable(onClick = onOpenDebugSheet),
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
-        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(0.75.dp, borderColor),
         shadowElevation = 2.dp,
     ) {
         Row(

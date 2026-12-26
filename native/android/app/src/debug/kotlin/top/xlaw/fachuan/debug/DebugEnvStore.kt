@@ -14,6 +14,8 @@ object DebugEnvStore {
     private const val KEY_API_BASE = "api_base_url"
     private const val KEY_WEB_BASE = "web_base_url"
     private const val KEY_HUD_VISIBLE = "hud_visible"
+    private const val KEY_SHAKE_ENABLED = "shake_enabled"
+    private const val KEY_STRICT_DISK = "strict_disk"
 
     const val LOCAL_API = "http://127.0.0.1:8002/api/v1"
     const val LOCAL_WEB = "http://127.0.0.1:5090"
@@ -73,6 +75,26 @@ object DebugEnvStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_HUD_VISIBLE, visible)
+            .apply()
+    }
+
+    fun isShakeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_SHAKE_ENABLED, true)
+
+    fun setShakeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHAKE_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isStrictDiskEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_STRICT_DISK, false)
+
+    fun setStrictDiskEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_STRICT_DISK, enabled)
             .apply()
     }
 

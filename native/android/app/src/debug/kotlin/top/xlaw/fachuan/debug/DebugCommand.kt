@@ -2,6 +2,7 @@ package top.xlaw.fachuan.debug
 
 import android.content.Intent
 import android.net.Uri
+import top.xlaw.fachuan.BuildConfig
 
 /**
  * 仅 Debug 变体：跨端对齐的调试指令模型（支持 `adb broadcast` 与 `fachuan-debug://` 两种入口）。
@@ -35,12 +36,22 @@ sealed interface DebugCommand {
 
     data class Hud(val visible: Boolean) : DebugCommand
 
+    data object WebReload : DebugCommand
+
+    data object WebProbe : DebugCommand
+
     data object DumpState : DebugCommand
+
+    data object UiTree : DebugCommand
+
+    data class TapTag(val query: String, val performClick: Boolean = false) : DebugCommand
+
+    data class Jank(val reset: Boolean = false) : DebugCommand
 }
 
 /** 纯解析器：从键值 Map、ADB Intent Extras 或 `fachuan-debug://` URI 产出 [DebugCommand]。 */
 object DebugCommandParser {
-    const val ACTION_DEBUG = "top.xlaw.fachuan.DEBUG"
+    val ACTION_DEBUG: String = "${BuildConfig.APPLICATION_ID}.DEBUG"
     const val SCHEME_DEBUG = "fachuan-debug"
 
     private val EXTRA_KEYS = listOf(
@@ -52,6 +63,9 @@ object DebugCommandParser {
         "host",
         "restart",
         "target",
+        "query",
+        "click",
+        "reset",
         "uri",
         "text",
         "subject",
@@ -59,6 +73,16 @@ object DebugCommandParser {
         "kind",
         "visible",
     )
+
+    fun extractToken(intent: Intent?): String? {
+        if (intent == null) return null
+        intent.data?.takeIf { it.scheme == SCHEME_DEBUG }?.let { uri ->
+            return uri.getQueryParameter("token")
+        }
+        return intent.getStringExtra("token")
+    }
+
+    fun extractToken(uri: Uri?): String? = uri?.takeIf { it.scheme == SCHEME_DEBUG }?.getQueryParameter("token")
 
     fun parseFromIntent(intent: Intent?): DebugCommand? {
         if (intent == null) return null
@@ -77,6 +101,12 @@ object DebugCommandParser {
             if (intent.hasExtra("restart") && !containsKey("restart")) {
                 put("restart", intent.getBooleanExtra("restart", true).toString())
             }
+            if (intent.hasExtra("click") && !containsKey("click")) {
+                put("click", intent.getBooleanExtra("click", false).toString())
+            }
+            if (intent.hasExtra("reset") && !containsKey("reset")) {
+                put("reset", intent.getBooleanExtra("reset", false).toString())
+            }
         }
         return parse(cmd, params)
     }
@@ -90,7 +120,7 @@ object DebugCommandParser {
             }
             val firstSegment = uri.pathSegments.firstOrNull()?.trim()
             if (!firstSegment.isNullOrEmpty() && !containsKey("target") && !containsKey("kind") &&
-                !containsKey("mode")
+                !containsKey("mode") && !containsKey("query")
             ) {
                 when (cmd) {
                     "nav" -> put("target", firstSegment)
@@ -98,6 +128,8 @@ object DebugCommandParser {
                     "theme" -> put("mode", firstSegment)
                     "clear_cache" -> put("target", firstSegment)
                     "hud" -> put("visible", firstSegment)
+                    "tap_tag", "tap" -> put("query", firstSegment)
+                    "jank" -> put("reset", (firstSegment == "reset").toString())
                 }
             }
         }
@@ -156,7 +188,24 @@ object DebugCommandParser {
             DebugCommand.Hud(visible)
         }
 
+        "web_reload" -> DebugCommand.WebReload
+
+        "web_probe" -> DebugCommand.WebProbe
+
         "dump_state", "dump" -> DebugCommand.DumpState
+
+        "ui_tree", "tree" -> DebugCommand.UiTree
+
+        "tap_tag", "tap" -> {
+            val query = (params["query"] ?: params["target"]).orEmpty().trim()
+            val click = params["click"]?.trim()?.lowercase() in setOf("true", "1", "yes")
+            if (query.isNotEmpty()) DebugCommand.TapTag(query = query, performClick = click) else null
+        }
+
+        "jank" -> {
+            val reset = params["reset"]?.trim()?.lowercase() in setOf("true", "1", "reset")
+            DebugCommand.Jank(reset = reset)
+        }
 
         else -> null
     }

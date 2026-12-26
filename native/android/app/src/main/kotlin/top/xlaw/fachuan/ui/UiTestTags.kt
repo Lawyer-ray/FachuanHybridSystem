@@ -14,6 +14,7 @@ object UiTestTags {
     const val AUTH_SUBMIT = "auth.submit"
     const val AUTH_ERROR = "auth.error"
     const val AUTH_TOGGLE_MODE = "auth.toggleMode"
+    const val AUTH_DEBUG_OPEN = "auth.debug.open"
 
     // 壳层与顶栏（ShellScreen）
     const val SHELL_DRAWER_TOGGLE = "shell.drawer.toggle"

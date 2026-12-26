@@ -46,11 +46,13 @@ val appModule =
 
         single {
             val interceptors = appDebugBridge.networkInterceptors()
-            if (interceptors.isEmpty()) {
+            val eventListenerFactory = appDebugBridge.eventListenerFactory()
+            if (interceptors.isEmpty() && eventListenerFactory == null) {
                 ApiClient.defaultClient()
             } else {
                 ApiClient.defaultClient().newBuilder().apply {
                     interceptors.forEach { addInterceptor(it) }
+                    eventListenerFactory?.let { eventListenerFactory(it) }
                 }.build()
             }
         }

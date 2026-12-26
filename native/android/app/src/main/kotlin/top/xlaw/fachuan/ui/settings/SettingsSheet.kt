@@ -32,9 +32,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -56,7 +59,7 @@ import top.xlaw.fachuan.ui.theme.LocalFachuanColors
  * - 未授权时提示当前状态，并可跳转系统应用详情页手动授权；
  * - 服务地址与版本号只读展示。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val settingsStore: SettingsStore = koinInject()
@@ -74,7 +77,9 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = modifier.testTag(UiTestTags.SETTINGS_SHEET),
+        modifier = modifier
+            .semantics { testTagsAsResourceId = true }
+            .testTag(UiTestTags.SETTINGS_SHEET),
     ) {
         Column(
             modifier = Modifier
