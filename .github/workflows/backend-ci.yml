@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - '.pre-commit-config.yaml'
       - 'scripts/check-openapi-fresh.sh'
       - '.github/workflows/backend-ci.yml'
   push:
@@ -13,6 +14,7 @@ on:
       - dev
     paths:
       - 'backend/**'
+      - '.pre-commit-config.yaml'
       - 'scripts/check-openapi-fresh.sh'
       - '.github/workflows/backend-ci.yml'
   schedule:
@@ -192,21 +194,36 @@ jobs:
       - name: Pre-commit (changed files)
         env:
           BASE: ${{ steps.base.outputs.base }}
+          # hook 的 entry 写死 `--mode staged`，但 CI 没有暂存区（index==HEAD）——
+          # 不覆盖的话「新增行」护栏会对着空 diff 空扫放行。显式给 range 基准，
+          # security_guard 见到这个 env 会把 staged 改写成 range base..HEAD。
+          FACHUAN_PRE_COMMIT_RANGE_BASE: ${{ steps.base.outputs.base }}
+          FACHUAN_PRE_COMMIT_RANGE_HEAD: HEAD
         run: |
           set -euo pipefail
           if [ -z "${BASE}" ]; then
             echo "No base commit found, skipping pre-commit changed-files gate."
             exit 0
           fi
+          # 本 job 的 cwd 是 backend/（defaults.run.working-directory），而 git diff
+          # 输出仓根相对路径：必须像下面 ruff 步骤一样去掉 `backend/` 前缀。
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed backend files."
             exit 0
           fi
-          uv run pre-commit run --files "${files[@]}"
+          # 防回归：pre-commit 会把不存在的 --files 静默过滤成
+          # "(no files to check) Skipped"；逐个断言存在，路径前缀错配立刻红。
+          for file in "${files[@]}"; do
+            if [ ! -f "${file}" ]; then
+              echo "::error::pre-commit 入参不存在：${file}（cwd=$(pwd)；--files 路径前缀与 working-directory 错配？）"
+              exit 1
+            fi
+          done
+          uv run pre-commit run --config ../.pre-commit-config.yaml --files "${files[@]}"
 
       - name: Lint (ruff, changed files)
         env:

@@ -1,7 +1,11 @@
 # Pre-commit hooks for code quality
 # Install: uv tool install pre-commit
-# Setup: pre-commit install
+# Setup: pre-commit install   （仓库根唯一配置，本文件入库；不要再放 backend/ 或本地符号链接）
 # Run manually: pre-commit run --all-files
+#
+# 所有 entry、`--config=backend/...`、files/exclude 正则都按**仓库根相对**写。
+# 本地提交走 `--mode staged`；CI / ci-local / backend/Makefile 用环境变量
+# FACHUAN_PRE_COMMIT_RANGE_BASE 把 diff 型 hook 切到 `--mode range`（见 security_guard.py）。
 
 repos:
   # General file checks

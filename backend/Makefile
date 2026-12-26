@@ -91,11 +91,14 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	if [ -z "$$CI_BASE" ] || ! git rev-parse "$$CI_BASE" &>/dev/null; then CI_BASE="main"; fi; \
 	CI_MERGE_BASE=$$(git merge-base HEAD "$$CI_BASE" 2>/dev/null || true); \
 	if [ -n "$$CI_MERGE_BASE" ]; then \
-		PRE_FILES=$$(git diff --name-only --diff-filter=ACMRT "$$CI_MERGE_BASE" HEAD | grep -E '^backend/' | sed 's|^backend/||' || true); \
+		PRE_FILES=$$(git diff --name-only --diff-filter=ACMRT "$$CI_MERGE_BASE" HEAD | grep -E '^backend/' || true); \
 		if [ -z "$$PRE_FILES" ]; then \
 			echo "  无变更文件，跳过"; \
 		else \
-			$(PYTHON) -m pre_commit run --files $$PRE_FILES; \
+			( ROOT=$$(git rev-parse --show-toplevel) && cd "$$ROOT" && \
+			  for f in $$PRE_FILES; do [ -f "$$f" ] || { echo "  pre-commit 入参不存在: $$f"; exit 1; }; done && \
+			  FACHUAN_PRE_COMMIT_RANGE_BASE="$$CI_MERGE_BASE" FACHUAN_PRE_COMMIT_RANGE_HEAD=HEAD \
+			  $(abspath $(PYTHON)) -m pre_commit run --config .pre-commit-config.yaml --files $$PRE_FILES ); \
 		fi; \
 	else \
 		echo "  ⚠️  无基准 commit，跳过"; \
