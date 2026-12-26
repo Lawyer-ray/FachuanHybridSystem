@@ -33,12 +33,20 @@ def ensure_admin_request(
     raise PermissionDenied(message=message, code=code)
 
 
+def _has_active_admin_session(request: HttpRequest) -> bool:
+    """后台行级策略只接收已登录且启用的用户，开放访问也须满足此前提。"""
+    user = getattr(request, "user", None)
+    return bool(getattr(user, "is_authenticated", False) and getattr(user, "is_active", False))
+
+
 def apply_admin_access_filter(request: HttpRequest, qs: Any, policy: Any) -> Any:
     """在 Django admin get_queryset 中应用行级权限过滤.
 
     复用 CaseAccessPolicy / ContractAccessPolicy 的 filter_queryset,
     根据用户团队分配和显式授权过滤 queryset.
     """
+    if not _has_active_admin_session(request):
+        return qs.none()
     org_access = getattr(request, "org_access", None)
     perm_open_access = getattr(request, "perm_open_access", False)
     return policy.filter_queryset(qs, request.user, org_access, perm_open_access)
@@ -99,6 +107,8 @@ def ensure_admin_object_access(
 
     from apps.core.exceptions import PermissionDenied as BizPermissionDenied
 
+    if not _has_active_admin_session(request):
+        raise DjangoPermissionDenied(message)
     policy_kwargs: dict[str, Any] = {id_kwarg: object_id, "ctx": get_request_access_context(request)}
     if obj_kwarg is not None:
         policy_kwargs[obj_kwarg] = obj
