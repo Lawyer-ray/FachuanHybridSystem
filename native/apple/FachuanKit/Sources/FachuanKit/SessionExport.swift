@@ -499,6 +499,102 @@ public enum SessionExporter {
     }
 }
 
+/// 全量导出（自动翻页加载更早历史）的纯状态机：
+/// - 初始把当前已加载窗口并入 `ExportRangeModel(requestedFull: true)`；
+/// - `hasOlder == true` 且未在加载时输出 `.requestOlder`，由壳层调用 `onLoadOlder()`；
+/// - 每一页落地（`messages` 增长）后继续请求下一页，直到 `hasOlder == false`；
+/// - `hasOlder == false` 且 `isLoadingOlder == false` 时以当前条数作为权威总数收口为 `.complete`；
+/// - 超页数上限 / 页已返回但消息未增长 / 壳层超时，一律 `.failed`，绝不宣称完整。
+public struct SessionFullExportState: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case requestOlder
+        case waiting
+        case ready
+        case failed(String)
+    }
+
+    public private(set) var range: MessageActions.ExportRangeModel
+    public private(set) var pagesRequested: Int = 0
+    public let maxPages: Int
+    public private(set) var failureMessage: String?
+    private var pendingRequestCount: Int?
+    private var sawLoadingForRequest = false
+
+    public init(loadedMessages: [CopilotMessage], maxPages: Int = 50) {
+        self.range = MessageActions.ExportRangeModel(loadedMessages: loadedMessages, requestedFull: true)
+        self.maxPages = max(1, maxPages)
+    }
+
+    /// 同步当前已加载消息到范围模型（按 serverId/id 去重；新增的更早消息并入计数）。
+    private mutating func absorbNew(_ messages: [CopilotMessage]) {
+        let rows = messages.filter { !range.seenKeys.contains(MessageActions.ExportRangeModel.key(for: $0)) }
+        if !rows.isEmpty { range.absorb(rows) }
+    }
+
+    /// 壳层在启动 / `messages`、`hasOlder`、`isLoadingOlder` 变化时调用，按返回值决定下一步。
+    public mutating func observe(
+        messages: [CopilotMessage],
+        hasOlder: Bool,
+        isLoadingOlder: Bool
+    ) -> Action {
+        if let failureMessage { return .failed(failureMessage) }
+        absorbNew(messages)
+
+        if !hasOlder {
+            if isLoadingOlder { return .waiting }
+            range.finish(authoritativeTotal: messages.count)
+            return range.isComplete ? .ready : .failed("已加载条数不足以确认完整，请重试。")
+        }
+
+        if isLoadingOlder {
+            sawLoadingForRequest = true
+            return .waiting
+        }
+
+        if let pendingCount = pendingRequestCount {
+            if sawLoadingForRequest {
+                if messages.count > pendingCount {
+                    // 上一页已落地：继续请求下一页（带上限，避免异常服务端无限翻页）。
+                    pendingRequestCount = nil
+                    sawLoadingForRequest = false
+                    return requestNextPage(loadedCount: messages.count)
+                }
+                // 页请求已完成但没有任何新消息落地：继续翻只会空转。
+                let reason = "更早历史加载失败或未返回新消息，已停止全量导出。"
+                failureMessage = reason
+                return .failed(reason)
+            }
+            // 请求刚发出（或流式追加了消息但翻页尚未启动）：等待 isLoadingOlder 或看门狗超时。
+            if messages.count > pendingCount {
+                pendingRequestCount = messages.count
+            }
+            return .waiting
+        }
+
+        return requestNextPage(loadedCount: messages.count)
+    }
+
+    private mutating func requestNextPage(loadedCount: Int) -> Action {
+        guard pagesRequested < maxPages else {
+            let reason = "已达到全量翻页上限（\(maxPages) 页），已停止全量导出。"
+            failureMessage = reason
+            return .failed(reason)
+        }
+        pagesRequested += 1
+        pendingRequestCount = loadedCount
+        sawLoadingForRequest = false
+        return .requestOlder
+    }
+
+    /// 壳层看门狗：请求发出后长时间无任何状态变化（如流式中 store 拒绝翻页）。
+    public mutating func timeout() -> Action {
+        guard failureMessage == nil else { return .failed(failureMessage!) }
+        let reason = "加载更早历史超时，已停止全量导出。"
+        failureMessage = reason
+        return .failed(reason)
+    }
+}
+
 /// 导出临时文件生命周期策略（见文件头说明）。只清理本应用生成的 `法穿问答-*.{md,txt,json}`，不碰用户文件。
 public enum SessionExportTemporaryFiles {
     public static let maxAge: TimeInterval = 24 * 60 * 60

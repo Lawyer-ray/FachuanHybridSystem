@@ -4,6 +4,28 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+/// 任务中心待办行「审批 / 回答」的处理回调载体。
+/// 由 `BotChatView` 在根布局注入环境，macOS 右侧画布的 `TaskCenterView` 与 iOS sheet 都能拿到，
+/// 壳层无需修改既有 `TaskCenterView` 构造调用点。
+public struct TaskCenterPendingOpenHandler: @unchecked Sendable {
+    public let open: (PendingKind, String, String?) -> Void
+
+    public init(open: @escaping (PendingKind, String, String?) -> Void) {
+        self.open = open
+    }
+}
+
+private struct TaskCenterPendingOpenKey: EnvironmentKey {
+    static let defaultValue: TaskCenterPendingOpenHandler? = nil
+}
+
+public extension EnvironmentValues {
+    var taskCenterPendingOpen: TaskCenterPendingOpenHandler? {
+        get { self[TaskCenterPendingOpenKey.self] }
+        set { self[TaskCenterPendingOpenKey.self] = newValue }
+    }
+}
+
 public struct TaskCenterView: View {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
@@ -23,6 +45,8 @@ public struct TaskCenterView: View {
     public let wechatIntakeTotal: Int?
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
     public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
+    /// 待审批 / 待答提问行的直接处理入口：`(kind, itemID, sessionID)`，壳层切到对应会话并选中该条。
+    public let onOpenPending: ((PendingKind, String, String?) -> Void)?
     /// 内嵌在 macOS 右侧画布时的返回对话回调（nil = 独立弹窗模式）。
     public let onClose: (() -> Void)?
 
@@ -34,6 +58,8 @@ public struct TaskCenterView: View {
     @State private var showIntake = true
     /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
     @State private var lastSyncedAt: Date?
+    /// 壳层通过根布局注入的待办处理回调（macOS 画布 / iOS sheet 通用）。
+    @Environment(\.taskCenterPendingOpen) private var pendingOpenHandler
 
     public init(
         tasks: [TaskItem],
@@ -49,6 +75,7 @@ public struct TaskCenterView: View {
         wechatIntakeTotal: Int? = nil,
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
+        onOpenPending: ((PendingKind, String, String?) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.tasks = tasks
@@ -64,6 +91,7 @@ public struct TaskCenterView: View {
         self.wechatIntakeTotal = wechatIntakeTotal
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
+        self.onOpenPending = onOpenPending
         self.onClose = onClose
     }
 
@@ -370,13 +398,39 @@ public struct TaskCenterView: View {
         )
     }
 
+    /// 显式参数优先，其次用环境注入的壳层回调（macOS 侧栏画布调用点未直接传参）。
+    private var resolvedPendingOpen: ((PendingKind, String, String?) -> Void)? {
+        onOpenPending ?? pendingOpenHandler?.open
+    }
+
+    /// 待审批/待答提问行显示「审批」/「回答」直接处理按钮的条件。
+    private func pendingActionTitle(for entry: TaskCenterEntry) -> String? {
+        guard entry.category == .pending, resolvedPendingOpen != nil else { return nil }
+        guard entry.statusTone == .pending else { return nil }
+        switch entry.kind {
+        case .approval: return "审批"
+        case .question: return "回答"
+        default: return nil
+        }
+    }
+
     @ViewBuilder
     private func actionRow(_ entry: TaskCenterEntry) -> some View {
         let feedback = cancelFeedback[entry.id]
         let showsResync = entry.showsResyncAction(feedback: feedback)
-        if showsResync || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint {
+        let pendingTitle = pendingActionTitle(for: entry)
+        if showsResync || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint || pendingTitle != nil {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 HStack(spacing: FachuanSpacing.sm) {
+                    if let pendingTitle, let resolvedPendingOpen, let itemID = pendingItemID(for: entry) {
+                        Button(pendingTitle) {
+                            resolvedPendingOpen(entry.kind == .approval ? .approval : .question, itemID, entry.sessionId)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(FachuanColor.primary)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("taskCenter.pendingAction.\(entry.id)")
+                    }
                     if showsResync {
                         Button("重新同步") { resync(clearing: entry.id) }
                             .buttonStyle(.bordered)
@@ -413,6 +467,11 @@ public struct TaskCenterView: View {
                 }
             }
         }
+    }
+
+    /// 待办行 id 形如 `pending|<sessionID>|<kind>|<itemID>`（`TaskCenterModel+Builders`），取出末段 itemID。
+    private func pendingItemID(for entry: TaskCenterEntry) -> String? {
+        PendingQueueOrdering.taskCenterPendingItemID(from: entry.id)
     }
 
     private func cancel(_ entry: TaskCenterEntry, sessionId: String,

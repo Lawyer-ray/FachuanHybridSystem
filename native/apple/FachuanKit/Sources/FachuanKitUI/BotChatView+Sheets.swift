@@ -7,6 +7,9 @@ extension BotChatView {
     var bodyWithLayoutChrome: some View {
         rootLayout
             .environment(\.markdownRenderCache, renderCache)
+            .environment(\.taskCenterPendingOpen, TaskCenterPendingOpenHandler { kind, itemID, sessionID in
+                openPendingFromTaskCenter(kind: kind, itemID: itemID, sessionID: sessionID)
+            })
             .background(GeometryReader { proxy in
                 Color.clear
                     .onAppear { measuredWidth = proxy.size.width }
@@ -51,6 +54,10 @@ extension BotChatView {
                     },
                     onOpenIntakeInWeb: onOpenIntakeInWeb.map { handler in
                         { record in showTaskCenter = false; handler(record) }
+                    },
+                    onOpenPending: { kind, itemID, sessionID in
+                        showTaskCenter = false
+                        openPendingFromTaskCenter(kind: kind, itemID: itemID, sessionID: sessionID)
                     }
                 )
                 .frame(minWidth: 460, minHeight: 460)
@@ -191,6 +198,9 @@ extension BotChatView {
                 workspaceCitation = nil
                 lastClosedSelection = nil
                 detailApprovalID = nil
+                approvalQueue = PendingQueueSelection()
+                questionQueue = PendingQueueSelection()
+                resetFullExportState(notice: nil)
                 onSnapshotAnchorChange?(nil)
             }
             .onAppear { consumeWorkspaceReopenTrigger(workspaceReopenTrigger) }
@@ -216,6 +226,29 @@ extension BotChatView {
                 onInspectorOpenChange?(workspace.isOpen)
                 // 启动后只发令牌，由 ComposerNativeEditor 等窗口 key 再异步拉焦点（不 onAppear 硬抢）。
                 requestComposerFocus()
+                syncPendingQueueSelection()
+            }
+            .onChange(of: approvals.map(\.approvalId)) { _, _ in
+                syncPendingQueueSelection()
+            }
+            .onChange(of: questions.map(\.questionId)) { _, _ in
+                syncPendingQueueSelection()
+            }
+            .onChange(of: currentSessionId) { _, _ in
+                consumePendingQueueRequest()
+            }
+            .onChange(of: messages.count) { _, _ in
+                advanceFullExportIfNeeded()
+            }
+            .onChange(of: hasOlder) { _, _ in
+                advanceFullExportIfNeeded()
+            }
+            .onChange(of: isLoadingOlder) { _, _ in
+                advanceFullExportIfNeeded()
+            }
+            .onDisappear {
+                fullExportWatchdog?.cancel()
+                fullExportWatchdog = nil
             }
             .onChange(of: openTaskCenterTrigger) { _, next in
                 consumeTaskCenterTrigger(next)
@@ -227,16 +260,29 @@ extension BotChatView {
             .onChange(of: showFind) { _, presented in
                 if !presented { requestComposerFocus() }
             }
-            .sheet(item: pendingQuestionBinding) { pending in
+            .sheet(item: pendingQuestionBinding) { presented in
+                // `sheet(item:)` 闭包参数是首次弹出快照；队列切换时动态读取当前选中提问并以 id 重建表单。
+                let pending = selectedQuestion ?? presented
+                let queue = orderedQuestions
+                let ids = queue.map(\.questionId)
                 QuestionSheet(
                     question: pending,
                     scopeText: questionScopeText(pending),
                     isActionable: questionEntries[pending.questionId]?.isActionable,
                     ownershipNote: questionOwnershipNote(pending),
+                    queuedCount: queue.count,
+                    queueIndex: questionQueue.index(in: ids) ?? 0,
+                    onSelectPrevious: {
+                        questionQueue.step(-1, in: orderedQuestions.map(\.questionId))
+                    },
+                    onSelectNext: {
+                        questionQueue.step(1, in: orderedQuestions.map(\.questionId))
+                    },
                     onAnswer: { answers, skipped in
                         onAnswer(pending.questionId, answers, skipped)
                     }
                 )
+                .id(pending.questionId)
             }
     }
 
@@ -249,6 +295,7 @@ extension BotChatView {
                 attachmentNotice = nil
                 dropTargeted = false
                 detailApprovalID = nil
+                resetFullExportState(notice: nil)
             }
             .onChange(of: sessions.map(\.sessionId)) { _, current in
                 readingStore.prune(keepingSessionIDs: Set(current))
@@ -371,12 +418,71 @@ extension BotChatView {
         return nil
     }
 
+    /// 待审批队列（按到达序号 / createdAt 稳定排序）：InlineApprovalBar 与 ApprovalSheet 共用同一顺序。
+    var orderedApprovals: [PendingApproval] {
+        PendingQueueOrdering.approvals(approvals, entries: approvalEntries)
+    }
+
+    /// 待答提问队列（与审批同口径稳定排序）。
+    var orderedQuestions: [PendingQuestion] {
+        PendingQueueOrdering.questions(questions, entries: questionEntries)
+    }
+
+    /// 当前悬浮条展示的审批：由 `approvalQueue` 选中 id 决定；选中项消失时回退第一条。
+    var selectedApproval: PendingApproval? {
+        let queue = orderedApprovals
+        guard let id = approvalQueue.selectedID(in: queue.map(\.approvalId)) else { return nil }
+        return queue.first { $0.approvalId == id }
+    }
+
+    /// 当前提问弹窗展示的提问：由 `questionQueue` 选中 id 决定；选中项消失时回退第一条。
+    var selectedQuestion: PendingQuestion? {
+        let queue = orderedQuestions
+        guard let id = questionQueue.selectedID(in: queue.map(\.questionId)) else { return nil }
+        return queue.first { $0.questionId == id }
+    }
+
+    /// 队列变化时同步选中态：新项到达或选中项消失 → 回退第一条；同时消费任务中心带入的选择请求。
+    func syncPendingQueueSelection() {
+        approvalQueue.sync(ids: orderedApprovals.map(\.approvalId))
+        questionQueue.sync(ids: orderedQuestions.map(\.questionId))
+        consumePendingQueueRequest()
+    }
+
+    /// 任务中心「审批 / 回答」入口：先切会话，待列表同步到目标项后再选中并打开对应弹层。
+    func openPendingFromTaskCenter(kind: PendingKind, itemID: String, sessionID: String?) {
+        pendingQueueRequest = PendingQueueRequest(kind: kind, itemID: itemID, sessionID: sessionID)
+        if let sessionID, !sessionID.isEmpty, sessionID != currentSessionId {
+            onSelectSession(sessionID)
+            return
+        }
+        consumePendingQueueRequest()
+    }
+
+    /// 只在目标待办实际出现后消费请求；会话尚未切完或列表未到时保留，下一次队列变化再试。
+    func consumePendingQueueRequest() {
+        guard let request = pendingQueueRequest else { return }
+        switch request.kind {
+        case .approval:
+            let ids = orderedApprovals.map(\.approvalId)
+            guard ids.contains(request.itemID) else { return }
+            approvalQueue.select(request.itemID, in: ids)
+            detailApprovalID = request.itemID
+            pendingQueueRequest = nil
+        case .question:
+            let ids = orderedQuestions.map(\.questionId)
+            guard ids.contains(request.itemID) else { return }
+            questionQueue.select(request.itemID, in: ids)
+            pendingQueueRequest = nil
+        }
+    }
+
     /// 可关闭的审批详情弹窗绑定：点「详情」或高风险审批点「同意」打开；队列中该审批消失时自动收起。
     var approvalDetailBinding: Binding<PendingApproval?> {
         Binding(
             get: {
                 guard let id = detailApprovalID else { return nil }
-                return approvals.first { $0.approvalId == id }
+                return orderedApprovals.first { $0.approvalId == id }
             },
             set: { next in
                 if next == nil { detailApprovalID = nil }
@@ -385,6 +491,6 @@ extension BotChatView {
     }
 
     var pendingQuestionBinding: Binding<PendingQuestion?> {
-        Binding(get: { questions.first }, set: { _ in })
+        Binding(get: { selectedQuestion }, set: { _ in })
     }
 }

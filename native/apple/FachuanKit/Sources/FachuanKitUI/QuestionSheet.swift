@@ -10,6 +10,10 @@ public struct QuestionSheet: View {
     public let ownershipNote: String?
     public let peerHandled: Bool
     public let submitState: QuestionSubmitState
+    public let queuedCount: Int
+    public let queueIndex: Int
+    public let onSelectPrevious: (() -> Void)?
+    public let onSelectNext: (() -> Void)?
     public let onAnswer: ([QuestionAnswerItem], Bool) -> Void
 
     @State private var selections: [String: Set<String>] = [:]
@@ -25,14 +29,23 @@ public struct QuestionSheet: View {
         ownershipNote: String? = nil,
         peerHandled: Bool = false,
         submitState: QuestionSubmitState = .idle,
+        queuedCount: Int = 1,
+        queueIndex: Int = 0,
+        onSelectPrevious: (() -> Void)? = nil,
+        onSelectNext: (() -> Void)? = nil,
         onAnswer: @escaping ([QuestionAnswerItem], Bool) -> Void
     ) {
+        let normalizedCount = max(1, queuedCount)
         self.question = question
         self.scopeText = scopeText
         self.isActionable = isActionable
         self.ownershipNote = ownershipNote
         self.peerHandled = peerHandled
         self.submitState = submitState
+        self.queuedCount = normalizedCount
+        self.queueIndex = min(max(queueIndex, 0), normalizedCount - 1)
+        self.onSelectPrevious = onSelectPrevious
+        self.onSelectNext = onSelectNext
         self.onAnswer = onAnswer
     }
 
@@ -94,6 +107,62 @@ public struct QuestionSheet: View {
             footer
         }
         .background(FachuanColor.background)
+        .onChange(of: question.questionId) { _, _ in
+            // 队列切换后上一题的草稿不能串到下一题。
+            selections = [:]
+            freeTexts = [:]
+            comments = [:]
+            receivedAt = Date()
+        }
+    }
+
+    /// 多条待答提问的队列切换条：与 InlineApprovalBar 的 i/n 导航同口径。
+    private var queueNavigation: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Button {
+                onSelectPrevious?()
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "chevron.left")
+                        .accessibilityHidden(true)
+                    Text("上一条")
+                }
+                .font(FachuanType.meta.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(queueIndex <= 0 || onSelectPrevious == nil)
+            .accessibilityLabel("上一条待答提问")
+            .accessibilityIdentifier("question.queue.previous")
+
+            Text("第 \(min(queueIndex + 1, queuedCount))/\(queuedCount) 条")
+                .font(FachuanType.meta.weight(.medium))
+                .foregroundStyle(FachuanColor.accentPillFg)
+                .monospacedDigit()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(FachuanColor.accentPillBg, in: Capsule())
+                .accessibilityLabel("第 \(queueIndex + 1) 条，共 \(queuedCount) 条待答提问")
+                .accessibilityIdentifier("question.queue.position")
+
+            Button {
+                onSelectNext?()
+            } label: {
+                HStack(spacing: 2) {
+                    Text("下一条")
+                    Image(systemName: "chevron.right")
+                        .accessibilityHidden(true)
+                }
+                .font(FachuanType.meta.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(queueIndex >= queuedCount - 1 || onSelectNext == nil)
+            .accessibilityLabel("下一条待答提问")
+            .accessibilityIdentifier("question.queue.next")
+
+            Spacer(minLength: 0)
+        }
     }
 
     private func notice(_ text: String, color: Color) -> some View {
@@ -105,6 +174,9 @@ public struct QuestionSheet: View {
 
     private func header(_ model: QuestionCardModel) -> some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            if queuedCount > 1 {
+                queueNavigation
+            }
             Text("请回答问题")
                 .font(FachuanType.title)
                 .foregroundStyle(FachuanColor.foreground)
