@@ -10,7 +10,7 @@ use libadwaita::prelude::*;
 
 use crate::actions;
 use crate::app::{AppContext, APP_ID};
-use crate::settings::Appearance;
+use crate::settings::{Appearance, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderMenuAction {
@@ -79,6 +79,10 @@ const SERVER_GROUP_DESCRIPTION: &str =
     "服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。";
 /// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
+/// 「恢复默认设置」实际改了值后的反馈（副标题 + 读屏播报共用）。
+const RESET_DONE_DESCRIPTION: &str = "已恢复默认设置。";
+/// 「恢复默认设置」时本来就已经是默认值的反馈（幂等，不谎称改了）。
+const RESET_NOOP_DESCRIPTION: &str = "当前已是默认设置。";
 
 /// 设置页保存 URL 的结果：C-05 非法输入 fail-closed（不覆盖已存值，给出原因）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -322,9 +326,111 @@ pub fn open_settings_dialog(
     server_group.add(&restart_row);
     page.add(&server_group);
 
+    // 「恢复默认设置」：把设置页可改的 5 项（外观/通知/默认后端/两个已存地址）重置为默认值，
+    // 立即应用并落盘；窗口尺寸、侧栏开合、登录态不受影响（R1 P2④）。破坏性动作先二次确认。
+    let reset_group = libadwaita::PreferencesGroup::new();
+    reset_group.set_title("恢复默认");
+    let reset_row = libadwaita::ActionRow::new();
+    reset_row.set_title("恢复默认设置");
+    reset_row.set_subtitle("外观跟随系统、通知开启、默认后端自动，服务器地址恢复默认；不改窗口尺寸与登录状态");
+    let reset_button = gtk4::Button::with_label("恢复默认");
+    reset_button.add_css_class("destructive-action");
+    reset_button.set_valign(Align::Center);
+    reset_row.add_suffix(&reset_button);
+    reset_group.add(&reset_row);
+    page.add(&reset_group);
+
     dialog.add(&page);
 
     let on_saved = Rc::new(on_saved);
+
+    // 「恢复默认」：弹 AdwAlertDialog 确认 → apply_reset_defaults + save + 立即应用外观 +
+    // 把 4 个可见控件刷成默认值 + 读屏播报结果。所有闭包只持弱引用，避免与行/对话框成环。
+    {
+        let ctx = ctx.clone();
+        let on_saved = on_saved.clone();
+        let appearance_row_ref = appearance_row.downgrade();
+        let notifications_row_ref = notifications_row.downgrade();
+        let backend_row_ref = backend_row.downgrade();
+        let api_row_ref = api_row.downgrade();
+        let web_row_ref = web_row.downgrade();
+        let reset_button_ref = reset_button.downgrade();
+        let reset_row_ref = reset_row.downgrade();
+        reset_button.connect_clicked(move |button| {
+            let ctx = ctx.clone();
+            let on_saved = on_saved.clone();
+            let appearance_row_ref = appearance_row_ref.clone();
+            let notifications_row_ref = notifications_row_ref.clone();
+            let backend_row_ref = backend_row_ref.clone();
+            let api_row_ref = api_row_ref.clone();
+            let web_row_ref = web_row_ref.clone();
+            let reset_button_ref = reset_button_ref.clone();
+            let reset_row_ref = reset_row_ref.clone();
+            confirm_dialog(
+                Some(button.clone().upcast()),
+                "恢复默认设置？",
+                "外观、通知、默认后端与服务器地址会回到默认值；窗口尺寸与登录状态不受影响。",
+                "恢复默认",
+                move || {
+                    let defaults = Settings::reset_defaults();
+                    let changed = {
+                        let mut settings = ctx.settings.borrow_mut();
+                        let changed = settings.apply_reset_defaults(&defaults);
+                        if changed {
+                            settings.save();
+                        }
+                        changed
+                    };
+                    // 立即应用外观（即使外观没变也套一次，幂等）。
+                    ctx.settings.borrow().appearance.apply();
+                    // 同步可见控件：程序化 set 会触发各自的 notify 处理器，但此时 settings
+                    // 已是默认值，处理器读到的就是默认值再存一次 → 幂等，无副作用。
+                    if let Some(row) = appearance_row_ref.upgrade() {
+                        if row.selected() != 0 {
+                            row.set_selected(0);
+                        }
+                    }
+                    if let Some(row) = notifications_row_ref.upgrade() {
+                        if !row.is_active() {
+                            row.set_active(true);
+                        }
+                    }
+                    if let Some(row) = backend_row_ref.upgrade() {
+                        if row.selected() != 0 {
+                            row.set_selected(0);
+                        }
+                    }
+                    if let Some(row) = api_row_ref.upgrade() {
+                        if row.is_sensitive() {
+                            row.set_text(&defaults.stored_api_base_url);
+                        }
+                    }
+                    if let Some(row) = web_row_ref.upgrade() {
+                        if row.is_sensitive() {
+                            row.set_text(&defaults.stored_web_url);
+                        }
+                    }
+                    on_saved();
+                    // 反馈：分组副标题 + 读屏播报（复用 server_group 的说明更新路径）。
+                    let message = if changed {
+                        RESET_DONE_DESCRIPTION
+                    } else {
+                        RESET_NOOP_DESCRIPTION
+                    };
+                    if let Some(button) = reset_button_ref.upgrade() {
+                        crate::a11y::announce_status(
+                            &button,
+                            message,
+                            gtk4::AccessibleAnnouncementPriority::Medium,
+                        );
+                    }
+                    if let Some(row) = reset_row_ref.upgrade() {
+                        row.set_subtitle(message);
+                    }
+                },
+            );
+        });
+    }
 
     // Apply appearance immediately on change.
     {

@@ -556,7 +556,7 @@ impl MessageList {
                 }
                 return glib::ControlFlow::Continue;
             }
-            let next = if live.streaming.get() {
+            let next = if should_pace_stream(live.streaming.get(), animations_enabled()) {
                 smooth_stream::next_visible(&target, &current).to_string()
             } else {
                 target.clone()
@@ -835,7 +835,7 @@ impl MessageList {
         bubble.append(&thinking_box);
 
         let content_box = gtk4::Box::new(Orientation::Vertical, 6);
-        let initial_visible = if message.streaming {
+        let initial_visible = if should_pace_stream(message.streaming, animations_enabled()) {
             smooth_stream::next_visible(&message.content, "").to_string()
         } else {
             message.content.clone()
@@ -953,7 +953,12 @@ impl MessageList {
             live.actions_box.set_visible(true);
         } else if live.rendered_text.borrow().is_empty() && !message.content.is_empty() {
             // First delta arrives: render immediately so TTFT feels instant.
-            let first = smooth_stream::next_visible(&message.content, "").to_string();
+            // 减少动态效果时整段直出（不再逐字）。
+            let first = if should_pace_stream(true, animations_enabled()) {
+                smooth_stream::next_visible(&message.content, "").to_string()
+            } else {
+                message.content.clone()
+            };
             live.rendered_text.replace(first.clone());
             let mut prev = live.rendered_blocks.borrow_mut();
             render_markdown_blocks_incremental(
@@ -1175,8 +1180,14 @@ impl MessageList {
         let message = message.clone();
         let widget = bubble.clone().upcast::<gtk4::Widget>();
         let click = gtk4::GestureClick::new();
+        // 右键落在可选文本 Label 上时，GtkLabel 自带的右键菜单（剪切/复制/粘贴）会先吞掉事件：
+        // 必须在 Capture 阶段（自根向叶，先于子 Label 的 Bubble 阶段）拿到并 Claim 事件序列，
+        // 自定义菜单才能覆盖整个气泡而不是只剩边缘可点（R1 P1①）。
+        click.set_propagation_phase(context_menu_gesture_phase());
         click.set_button(3);
-        click.connect_pressed(move |_, _, x, y| {
+        click.connect_pressed(move |gesture, _, x, y| {
+            // 抢占事件序列：子 Label 的文本菜单 / 手势收到 Denied 后不再弹原生菜单。
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
             let text = message.content.clone();
             let items: Vec<(String, Box<dyn Fn()>)> = vec![
                 (
@@ -2129,6 +2140,13 @@ pub fn popup_menu_at(
     popover.popup();
 }
 
+/// 消息气泡右键菜单的手势传播阶段：必须是 `Capture`，这样挂在气泡 `Box` 上的手势会先于
+/// 内部 selectable `GtkLabel` 的 Bubble 阶段原生菜单处理器拿到事件并 Claim（R1 P1①）。
+/// 抽成纯函数便于单测钉住这条约束（改成 Bubble 就会静默退回「只有气泡边缘可出菜单」）。
+fn context_menu_gesture_phase() -> gtk4::PropagationPhase {
+    gtk4::PropagationPhase::Capture
+}
+
 fn tone_css(tone: fachuan_core::tool_view::ToolStateTone) -> &'static str {
     match tone {
         fachuan_core::tool_view::ToolStateTone::Muted => "tone-muted",
@@ -2189,6 +2207,20 @@ fn shows_loading_history(draft_mode: bool, loading_history: bool) -> bool {
     !draft_mode && loading_history
 }
 
+/// 流式正文是否走逐字放字（PIT-007 smooth pacing）：仅在「正在流式」且系统未开
+/// 「减少动态效果」时启用；关闭动画时整段直出（R1 P2⑤ / 审计 P2）。
+fn should_pace_stream(streaming: bool, animations_enabled: bool) -> bool {
+    streaming && animations_enabled
+}
+
+/// 系统是否开启动画：读 GTK `gtk-enable-animations`（GNOME `org.gnome.desktop.interface
+/// enable-animations` / 「减少动态效果」会把它置 false）。无 display/Settings 时按默认 true。
+fn animations_enabled() -> bool {
+    gtk4::Settings::default()
+        .map(|settings| settings.is_gtk_enable_animations())
+        .unwrap_or(true)
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -2201,7 +2233,10 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_fingerprint, message_digest, shows_loading_history};
+    use super::{
+        context_menu_gesture_phase, content_fingerprint, message_digest, should_pace_stream,
+        shows_loading_history,
+    };
     use fachuan_core::{Citation, CopilotMessage};
 
     /// 正在加载历史时显示加载占位；草稿页不算加载（UX-252/252b）。
@@ -2211,6 +2246,29 @@ mod tests {
         assert!(!shows_loading_history(true, true), "草稿页不是加载历史");
         assert!(!shows_loading_history(false, false), "未在加载");
         assert!(!shows_loading_history(true, false), "草稿页且未加载");
+    }
+
+    /// Reduce Motion：gtk-enable-animations=false 时流式不再逐字放字（R1 P2⑤）。
+    #[test]
+    fn smooth_pacing_respects_reduced_motion() {
+        assert!(should_pace_stream(true, true), "流式 + 动画开启 → 逐字放字");
+        assert!(!should_pace_stream(true, false), "流式 + 减少动态效果 → 整段直出");
+        assert!(!should_pace_stream(false, true), "非流式不逐字");
+        assert!(!should_pace_stream(false, false));
+    }
+
+    /// 气泡右键菜单必须在 Capture 阶段抢占，否则会被 selectable Label 的原生右键菜单吞掉（R1 P1①）。
+    #[test]
+    fn bubble_context_menu_gesture_runs_in_capture_phase() {
+        assert_eq!(
+            context_menu_gesture_phase(),
+            gtk4::PropagationPhase::Capture,
+            "右键手势必须是 Capture 阶段，不能退回 Bubble"
+        );
+        assert_ne!(
+            context_menu_gesture_phase(),
+            gtk4::PropagationPhase::Bubble
+        );
     }
 
     /// 指纹确定性 + 空串等于 FNV-1a 初始常量 + 同长度异内容可区分（UX-220）。
