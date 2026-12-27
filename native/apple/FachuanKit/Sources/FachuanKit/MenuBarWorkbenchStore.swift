@@ -381,6 +381,7 @@ public final class MenuBarWorkbenchStore {
     /// 失败只更新 `lastError`，保留上次成功数据与动作级重试槽；隐藏/隐私遮罩/正在轮询时跳过。
     @discardableResult
     public func silentRefresh() async -> Bool {
+        guard !Task.isCancelled else { return false }
         guard MenuBarRefreshPolicy.shouldTick(
             isPanelVisible: isPanelVisible,
             isPrivacyShielded: false,
@@ -427,6 +428,8 @@ public final class MenuBarWorkbenchStore {
                 guard let self, !Task.isCancelled, self.periodicRefreshEpoch == epoch else { return }
                 guard self.isPanelVisible else { return }
                 await action()
+                // pause/stop 可能落在 action 悬挂期间：回来后再确认一次，禁止旧 epoch 再进下一轮。
+                guard !Task.isCancelled, self.periodicRefreshEpoch == epoch, self.isPanelVisible else { return }
             }
         }
     }
@@ -478,7 +481,7 @@ public final class MenuBarWorkbenchStore {
         async let paymentRequest = try? api.fetchPaymentIntakeCount()
         async let invoiceRequest = try? api.fetchInvoiceIntakeCount()
         let (court, inbox, payment, invoice) = await (courtRequest, inboxRequest, paymentRequest, invoiceRequest)
-        guard gen == generation else { return }
+        guard gen == generation, !Task.isCancelled else { return }
         if let court {
             courtSmsManualCount = max(0, court)
             courtSmsCountEstablished = true
