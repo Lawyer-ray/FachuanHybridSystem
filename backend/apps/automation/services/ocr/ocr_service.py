@@ -11,7 +11,7 @@ OCR 服务 - 统一路由层
 - paddleocr_api: 百度 PaddleOCR API 云端引擎
 - mac_vision: macOS Vision 本地引擎（仅 Darwin，不可用或失败自动回落 local）
 
-同时支持 PP-OCRv5 Server 模型，提供高精度的文字识别能力。
+本地 RapidOCR 的模型档位由 ``FACHUAN_OCR_TIER`` 选择（默认 PP-OCRv5 server，见 ``resolve_ocr_tier``）。
 """
 
 import io
@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,11 +32,64 @@ _VISION_BBOX_SCALE = 1000
 
 logger = logging.getLogger(__name__)
 
-# 全局 OCR 引擎实例缓存(按模型档位区分,避免 fast/accurate 串用同一引擎)
-_ocr_engine_cache: dict[bool, Any] = {}
+# 全局 OCR 引擎实例缓存(按模型档位名分桶,避免 fast/accurate 串用同一引擎)
+_ocr_engine_cache: dict[str, Any] = {}
 
 #: 低置信度过滤阈值默认值（``FACHUAN_OCR_MIN_SCORE`` 可覆盖，见 ``_resolve_min_score``）。
 DEFAULT_MIN_SCORE = 0.50
+
+#: 本地 OCR 档位 env：决定 RapidOCR 用哪套模型（缓存档案键也带这个标识）。
+_OCR_TIER_ENV = "FACHUAN_OCR_TIER"
+
+#: PP-OCRv5 SERVER —— 默认档，精度最高、最慢（实测 rec 占 81–90% 墙钟）。
+OCR_TIER_V5_SERVER = "v5_server"
+#: PP-OCRv5 mobile —— 速度与 v6 small 同量级，精度未抽测。
+OCR_TIER_V5_MOBILE = "v5_mobile"
+#: RapidOCR 3.10.1 自带默认档 PP-OCRv6 small —— 同线程比 v5 server 快 25–36×，精度未抽测。
+OCR_TIER_V6_SMALL = "v6_small"
+
+DEFAULT_OCR_TIER = OCR_TIER_V5_SERVER
+
+
+@dataclass(frozen=True)
+class OcrTierSpec:
+    """一个本地 OCR 档位：决定 RapidOCR 构造参数、引擎缓存桶与页缓存档案标识。
+
+    ``ocr_version``/``model_type`` 成对给出；两者为 None 时不给 RapidOCR 传 Det/Rec
+    params，直接用其自带默认模型（3.10.1 是 PP-OCRv6 small）—— ``v6_small`` 档的
+    构造参数因此逐字节等于「只设线程数」。
+    """
+
+    name: str
+    #: 是否 PP-OCRv5 阵营（沿用 ``use_v5`` bool 口径：True = v5，False = v6 small）。
+    use_v5: bool
+    #: 日志里给人看的档位名（对外报「初始化哪一档」时只用这个字段）。
+    label: str
+    ocr_version: str | None = None
+    model_type: str | None = None
+
+
+_OCR_TIER_SPECS: dict[str, OcrTierSpec] = {
+    OCR_TIER_V5_SERVER: OcrTierSpec(
+        name=OCR_TIER_V5_SERVER,
+        use_v5=True,
+        label="PP-OCRv5 server",
+        ocr_version="PP-OCRv5",
+        model_type="server",
+    ),
+    OCR_TIER_V5_MOBILE: OcrTierSpec(
+        name=OCR_TIER_V5_MOBILE,
+        use_v5=True,
+        label="PP-OCRv5 mobile",
+        ocr_version="PP-OCRv5",
+        model_type="mobile",
+    ),
+    OCR_TIER_V6_SMALL: OcrTierSpec(
+        name=OCR_TIER_V6_SMALL,
+        use_v5=False,
+        label="PP-OCRv6 small",
+    ),
+}
 
 #: Det 阈值/参数的 env 覆盖表：env 名 → RapidOCR params 键。
 #: 未设的键一律不传（RapidOCR 用自带默认值），保证默认行为逐字节不变。
@@ -94,15 +148,41 @@ _local_infer_lock = threading.Lock()
 _ocr_engine_lock = threading.Lock()
 
 
-def get_ocr_engine(use_v5: bool = True) -> Any:  # 内部实现，外部请通过 ServiceLocator.get_ocr_service() 获取
+def resolve_ocr_tier(tier: str | bool | None = None) -> OcrTierSpec:
+    """解析本地 OCR 档位（``FACHUAN_OCR_TIER``，未设 = ``v5_server`` 现行默认）。
+
+    ``tier`` 传档位名或旧的 ``use_v5`` bool 口径（True = v5 server，False = v6 small）
+    时按传入值解析、不读 env；传 None（默认）才读 ``FACHUAN_OCR_TIER``。未知取值只
+    warning 并回退默认档：手滑的 env 不该让识别路径换档或抛错。
     """
-    获取本地 OCR 引擎实例(单例模式)
+    if isinstance(tier, bool):
+        return _OCR_TIER_SPECS[OCR_TIER_V5_SERVER if tier else OCR_TIER_V6_SMALL]
+    raw = (tier if tier is not None else (os.environ.get(_OCR_TIER_ENV, "") or "")).strip().lower()
+    if not raw:
+        return _OCR_TIER_SPECS[DEFAULT_OCR_TIER]
+    spec = _OCR_TIER_SPECS.get(raw)
+    if spec is None:
+        logger.warning(
+            "%s=%r 不是支持的 OCR 档位（%s），按默认档 %s 处理",
+            _OCR_TIER_ENV,
+            raw,
+            "/".join(_OCR_TIER_SPECS),
+            DEFAULT_OCR_TIER,
+        )
+        return _OCR_TIER_SPECS[DEFAULT_OCR_TIER]
+    return spec
+
+
+def get_ocr_engine(tier: str | bool | None = None) -> Any:  # 内部实现，外部请通过 ServiceLocator.get_ocr_service() 获取
+    """
+    获取本地 OCR 引擎实例(单例模式，按档位分桶)
 
     注意：此函数为 OCRService 内部实现细节，外部模块不应直接调用。
     请通过 ServiceLocator.get_ocr_service() 获取 IOcrService 实例。
 
     Args:
-        use_v5: 是否使用 PP-OCRv5 模型(默认 True)
+        tier: 档位名（``FACHUAN_OCR_TIER`` 取值）或旧 ``use_v5`` bool 口径；
+            None（默认）跟随 ``FACHUAN_OCR_TIER``，未设即 PP-OCRv5 server
 
     Returns:
         RapidOCR 实例
@@ -115,17 +195,18 @@ def get_ocr_engine(use_v5: bool = True) -> Any:  # 内部实现，外部请通�
         third_party_logger.setLevel(logging.WARNING)
         third_party_logger.propagate = False
 
-    cached = _ocr_engine_cache.get(use_v5)
+    spec = resolve_ocr_tier(tier)
+    cached = _ocr_engine_cache.get(spec.name)
     if cached is not None:
         return cached
 
     with _ocr_engine_lock:
         # 双检：等锁期间可能已被别的线程建好，直接复用
-        cached = _ocr_engine_cache.get(use_v5)
+        cached = _ocr_engine_cache.get(spec.name)
         if cached is not None:
             return cached
-        _ocr_engine_cache[use_v5] = _build_ocr_engine(use_v5)
-        return _ocr_engine_cache[use_v5]
+        _ocr_engine_cache[spec.name] = _build_ocr_engine(spec)
+        return _ocr_engine_cache[spec.name]
 
 
 def _ocr_serialize_enabled() -> bool:
@@ -184,7 +265,7 @@ def _warmup_image() -> Any:
     return Image.new("RGB", (32, 32), "white")
 
 
-def warmup_ocr_engine(use_v5: bool = True) -> bool:
+def warmup_ocr_engine(tier: str | bool | None = None) -> bool:
     """预热本地 OCR 引擎，把模型加载/首次推理的代价从第一个真实请求里挪到启动期。
 
     按当前解析出的 provider 分流：``mac_vision`` 调 ``MacVisionOCREngine().warmup()``，
@@ -196,7 +277,7 @@ def warmup_ocr_engine(use_v5: bool = True) -> bool:
     识别路径去暴露，不能让预热把服务启动打挂。
 
     Args:
-        use_v5: 预热哪一档模型（与 ``get_ocr_engine`` 同口径，默认 PP-OCRv5）
+        tier: 预热哪一档模型（与 ``get_ocr_engine`` 同口径，默认跟随 ``FACHUAN_OCR_TIER``）
 
     Returns:
         True = 本次真的跑了一次预热；False = 已预热过（或预热失败）。
@@ -221,7 +302,7 @@ def warmup_ocr_engine(use_v5: bool = True) -> bool:
 
                 MacVisionOCREngine().warmup()
                 return True
-            engine = get_ocr_engine(use_v5)
+            engine = get_ocr_engine(tier)
             image = _warmup_image()
             if _ocr_serialize_enabled():
                 with _local_infer_lock:
@@ -245,7 +326,7 @@ def _warmup_provider() -> str | None:
         return "mac_vision" if is_mac_vision_available() else "local"
 
 
-def _build_ocr_engine(use_v5: bool) -> Any:
+def _build_ocr_engine(spec: OcrTierSpec) -> Any:
     """真正构造引擎（调用方必须持有 `_ocr_engine_lock`）。"""
     from rapidocr import ModelType, OCRVersion, RapidOCR
 
@@ -256,20 +337,20 @@ def _build_ocr_engine(use_v5: bool) -> Any:
         # env 没设时返回空字典 → params 逐字节不变
         **_ocr_det_param_overrides(),
     }
-    if use_v5:
-        # 使用 PP-OCRv5 server 模型(精度更高)
-        logger.info("初始化 RapidOCR 引擎 (PP-OCRv5 server, intra_op=%d)", threads)
+    logger.info("初始化 RapidOCR 引擎 (%s, intra_op=%d)", spec.label, threads)
+    if spec.ocr_version and spec.model_type:
+        ocr_version = OCRVersion(spec.ocr_version)
+        model_type = ModelType(spec.model_type)
         return RapidOCR(
             params={
                 **engine_params,
-                "Det.ocr_version": OCRVersion.PPOCRV5,
-                "Det.model_type": ModelType.SERVER,
-                "Rec.ocr_version": OCRVersion.PPOCRV5,
-                "Rec.model_type": ModelType.SERVER,
+                "Det.ocr_version": ocr_version,
+                "Det.model_type": model_type,
+                "Rec.ocr_version": ocr_version,
+                "Rec.model_type": model_type,
             }
         )
-    # 使用默认 PP-OCRv4 模型
-    logger.info("初始化 RapidOCR 引擎 (PP-OCRv4, intra_op=%d)", threads)
+    # 档位没指定模型 → 不传 Det/Rec params，沿用 RapidOCR 自带默认档（PP-OCRv6 small）
     return RapidOCR(params=engine_params)
 
 
@@ -317,17 +398,23 @@ def _vision_blocks_to_raw_result(blocks: list[dict[str, Any]], image_bytes: byte
 
 
 class OCRService:
-    """OCR 服务类 - 统一路由层"""
+    """OCR 服务类 - 统一路由层
 
-    def __init__(self, use_v5: bool = True, provider: str | None = None) -> None:
+    ``tier`` 是本地引擎的模型档位（见 ``resolve_ocr_tier``）；``use_v5`` 只是它的
+    bool 投影（True = v5 阵营，False = v6 small），保留旧口径给显式传 ``use_v5`` 的调用方。
+    """
+
+    def __init__(self, use_v5: bool | None = None, provider: str | None = None) -> None:
         """
         初始化 OCR 服务
 
         Args:
-            use_v5: 是否使用 PP-OCRv5 模型(默认 True)，仅本地模式生效
+            use_v5: 显式档位口径（True = PP-OCRv5 server，False = PP-OCRv6 small），
+                None（默认）跟随 ``FACHUAN_OCR_TIER``，仅本地模式生效
             provider: OCR 引擎选择，None 时从 SystemConfig 读取
         """
-        self.use_v5 = use_v5
+        self.tier = resolve_ocr_tier(use_v5)
+        self.use_v5 = self.tier.use_v5
         self._provider = provider
         self._resolved_provider: tuple[str, int] | None = None
         self._ocr: Any | None = None
@@ -369,9 +456,9 @@ class OCRService:
 
     @property
     def ocr(self) -> Any:
-        """懒加载本地 OCR 引擎"""
+        """懒加载本地 OCR 引擎（按本实例档位取，不重新读 env）"""
         if self._ocr is None:
-            self._ocr = get_ocr_engine(self.use_v5)
+            self._ocr = get_ocr_engine(self.tier.name)
         return self._ocr
 
     def _run_local_engine(self, image: Any) -> Any:
