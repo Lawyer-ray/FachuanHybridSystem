@@ -221,7 +221,9 @@ jobs:
           fetch_alerts() {
             local out="$1" ref="${2:-}" err url
             err="$(mktemp)"
-            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            # tool_name=CodeQL：本门禁只统计 CodeQL 告警（scorecard.yml 的供应链告警
+            # 也写进 Security → Code scanning，但属于 `Scorecard` 这个 tool，不算 CodeQL 基线）。
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100&tool_name=CodeQL"
             if [ -n "$ref" ]; then
               url="${url}&ref=${ref}"
             fi
@@ -431,7 +433,9 @@ jobs:
           fetch_alerts() {
             local out="$1" ref="${2:-}" err url
             err="$(mktemp)"
-            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            # tool_name=CodeQL：本门禁只统计 CodeQL 告警（scorecard.yml 的供应链告警
+            # 也写进 Security → Code scanning，但属于 `Scorecard` 这个 tool，不算 CodeQL 基线）。
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100&tool_name=CodeQL"
             if [ -n "$ref" ]; then
               url="${url}&ref=${ref}"
             fi
