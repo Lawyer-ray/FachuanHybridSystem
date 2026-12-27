@@ -196,8 +196,25 @@ class ContractService(ContractServiceQueryMixin):
     def update_contract(self, contract_id: int, data: dict[str, Any]) -> Contract:
         return self.mutation_service.update_contract(contract_id, data)
 
-    def delete_contract(self, contract_id: int) -> None:
-        """删除合同。"""
+    def delete_contract(
+        self,
+        contract_id: int,
+        *,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> None:
+        """删除合同。
+
+        A-11：服务层二次校验——仅管理员或合同主办律师可删（``perm_open_access=True``
+        的内部/开放调用保持放行）。API 层已先做过同一校验，这里是纵深防御。
+        """
+        self.access_policy.ensure_delete_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
         self.mutation_service.delete_contract(contract_id)
 
     def get_finance_summary(self, contract_id: int) -> dict[str, Any]:
@@ -212,8 +229,26 @@ class ContractService(ContractServiceQueryMixin):
         """移除合同当事人。"""
         self.party_service.remove_party(contract_id=contract_id, client_id=client_id)
 
-    def update_contract_lawyers(self, contract_id: int, lawyer_ids: list[int]) -> list[ContractAssignment]:
-        """更新合同律师指派。"""
+    def update_contract_lawyers(
+        self,
+        contract_id: int,
+        lawyer_ids: list[int],
+        *,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> list[ContractAssignment]:
+        """更新合同律师指派。
+
+        A-11：服务层二次校验——合同改派仅管理员（``perm_open_access=True`` 的内部/
+        开放调用保持放行）。API 层已先做过同一校验，这里是纵深防御。
+        """
+        self.access_policy.ensure_update_lawyers_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
         return self.mutation_service.update_contract_lawyers(contract_id, lawyer_ids)
 
     def create_contract_with_cases(

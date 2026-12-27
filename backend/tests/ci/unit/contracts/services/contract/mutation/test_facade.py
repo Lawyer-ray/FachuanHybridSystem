@@ -214,6 +214,8 @@ class TestContractMutationFacadeUpdateContractLawyers:
             lawyer_ids=[10, 20],
             user=MagicMock(),
         )
+        # A-11：改派走 ensure_update_lawyers_access（行级 + 管理员）
+        facade._access_policy.ensure_update_lawyers_access.assert_called_once()
         facade._mutation_service.update_contract_lawyers.assert_called_once_with(1, [10, 20])
         assert result is contract
 
@@ -229,6 +231,8 @@ class TestContractMutationFacadeDeleteContract:
         facade._mutation_service = MagicMock()
 
         facade.delete_contract(contract_id=1, user=MagicMock())
+        # A-11：删合同走 ensure_delete_access（行级 + 主办律师/管理员）
+        facade._access_policy.ensure_delete_access.assert_called_once()
         facade._mutation_service.delete_contract.assert_called_once_with(1)
 
 
