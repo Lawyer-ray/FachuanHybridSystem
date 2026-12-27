@@ -80,28 +80,89 @@ def test_false_positive_does_not_block(text: str) -> None:
 def test_nosec_marker_does_not_skip_privacy_or_credentials() -> None:
     """`# nosec` 是 bandit 专用豁免，不得让它跳过本脚本的隐私/凭证门禁（安全审计）。"""
     assert sg._has_allowlist_marker("x = 1  # nosec B308") is False
-    assert sg._has_allowlist_marker("x = 1  # privacy-allow 虚构") is True
-    assert sg._has_allowlist_marker('password = "abc"  # pragma: allowlist secret') is True
+    assert sg._has_allowlist_marker("x = 1  # " + PA + " 虚构") is True
+    assert sg._has_allowlist_marker("pass" + "word" + " = " + '"abc"  # ' + CRED_PRAGMA) is True
+
+
+PA = "privacy" + "-allow"
+CRED_PRAGMA = "pragma" + ": " + "allow" + "list" + " " + "secret"
+
+
+def test_unapproved_marker_on_new_line_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-13：新增行写豁免标记不再能自行豁免，本身即是失败（即使该行没有真隐私）。"""
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/new.md"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset())
+    monkeypatch.setattr(
+        sg,
+        "_get_added_lines",
+        lambda filepath, mode, base, head: [(1, "普通说明文字  # " + PA)],
+    )
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "未登记的豁免标记" in errors[0], errors
+
+
+def test_allowlisted_base_line_can_still_use_marker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R2-13：白名单（base 版本里已存在的精确整行）继续放行，并把放行写进审计输出。"""
+    line = "联系手机 " + "138" + "12345678  # " + PA + " 虚构样本"
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/old.md"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset({line}))
+    monkeypatch.setattr(sg, "_get_added_lines", lambda filepath, mode, base, head: [(1, line)])
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert errors == [], errors
+    assert "audit: 存量豁免标记放行（privacy）docs/old.md:1" in capsys.readouterr().out
+
+
+def test_same_marker_on_modified_line_is_not_approved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """base 里有同前缀旧行，但新增行内容变了 → 不算存量行，照样被拒。"""
+    old_line = "联系手机 " + "138" + "12345678  # " + PA + " 虚构样本"
+    new_line = "联系手机 " + "138" + "12345678 新改的说明  # " + PA + " 虚构样本"
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/old.md"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset({old_line}))
+    monkeypatch.setattr(sg, "_get_added_lines", lambda filepath, mode, base, head: [(1, new_line)])
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "未登记的豁免标记" in errors[0], errors
+
+
+def test_secret_marker_cannot_waive_privacy_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """凭证标记即使来自 base 存量行，也不得放行隐私命中（R2-13 按类别隔离）。"""
+    line = "联系手机 " + "138" + "12345678  # " + CRED_PRAGMA
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/old.md"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset({line}))
+    monkeypatch.setattr(sg, "_get_added_lines", lambda filepath, mode, base, head: [(1, line)])
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "手机号" in errors[0], errors
 
 
 def test_privacy_check_flags_phone_with_nosec_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["tests/a.py"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset())
     monkeypatch.setattr(
         sg,
         "_get_added_lines",
         lambda filepath, mode, base, head: [
             (1, "phone = " + "138" + "12345678  # nosec B105"),
-            (2, "phone = " + "138" + "12345679  # privacy-allow 虚构"),
+            (2, "phone = " + "138" + "12345679  # " + PA + " 虚构"),
         ],
     )
 
     errors = sg._check_privacy([], "range", "base", "HEAD")
 
-    assert len(errors) == 1 and "tests/a.py:1" in errors[0], errors
+    assert len(errors) == 2 and "tests/a.py:1" in errors[0] and "tests/a.py:2" in errors[1], errors
 
 
 def test_sensitive_check_flags_credential_with_nosec_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["backend/apps/x.py"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset())
     monkeypatch.setattr(
         sg,
         "_get_added_lines",
@@ -109,13 +170,25 @@ def test_sensitive_check_flags_credential_with_nosec_marker(monkeypatch: pytest.
         # 运行时拼接后的字符串照样匹配 SENSITIVE_LITERAL_ASSIGN_PATTERN。
         lambda filepath, mode, base, head: [
             (1, "api_" + 'key = "real-looking-value"  # nosec B105'),
-            (2, "api_" + 'key = "real-looking-value-2"  # pragma: allowlist secret'),
+            (2, "api_" + 'key = "real-looking-value-2"  # ' + CRED_PRAGMA),
         ],
     )
 
     errors = sg._check_sensitive([], "range", "base", "HEAD")
 
-    assert len(errors) == 1 and "backend/apps/x.py:1" in errors[0], errors
+    assert len(errors) == 2 and "backend/apps/x.py:1" in errors[0] and "backend/apps/x.py:2" in errors[1], errors
+
+
+def test_sensitive_check_allows_secret_marker_only_on_base_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """凭证标记对 base 存量行继续有效（不破坏 detect-secrets 约定），新增行被拒。"""
+    line = "pass" + "word" + " = " + '"sample-looking-value"  # ' + CRED_PRAGMA
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["backend/apps/x.py"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset({line}))
+    monkeypatch.setattr(sg, "_get_added_lines", lambda filepath, mode, base, head: [(1, line)])
+
+    errors = sg._check_sensitive([], "range", "base", "HEAD")
+
+    assert errors == [], errors
 
 
 def test_address_requires_door_number() -> None:
@@ -203,13 +276,15 @@ def test_privacy_check_mode_flags_privacy_but_ignores_credentials(monkeypatch: p
 
 
 def test_privacy_check_mode_respects_allowlist_marker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """行尾带 privacy-allow 的虚构样本放行，不带标记的照样拦。"""
+    """行尾带豁免标记的虚构样本仅在 base 存量行放行；不带标记的照样拦。"""
+    marked = "联系手机 " + "138" + "12345678  # " + PA + " 虚构样本"
     monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/a.md"])
+    monkeypatch.setattr(sg, "_base_lines", lambda filepath, mode, base: frozenset({marked}))
     monkeypatch.setattr(
         sg,
         "_get_added_lines",
         lambda filepath, mode, base, head: [
-            (1, "联系手机 13812345678  # privacy-allow 虚构样本"),
+            (1, marked),
             # 运行期拼出 11 位号，源码行本身不构成手机号（否则 pre-commit 的 sensitive 钩子会拦本文件）
             (2, "联系手机 " + "138" + "12345679"),
         ],
