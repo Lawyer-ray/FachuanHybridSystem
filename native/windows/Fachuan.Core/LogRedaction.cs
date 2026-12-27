@@ -5,7 +5,7 @@ namespace Fachuan.Core;
 
 /// <summary>
 /// Pure log redaction shared by the Shell logger (cross-platform unit-testable, no UI/IO).
-/// Strips CR/LF (log injection), masks secrets, e-mails and Windows paths/user names, and
+/// Strips CR/LF (log injection), masks secrets, e-mails and Windows/Unix paths/user names, and
 /// truncates to a bounded length without splitting a UTF-16 surrogate pair.
 /// Fails closed on regex timeout or unexpected error.
 /// </summary>
@@ -14,7 +14,7 @@ public static class LogRedaction
     public const int DefaultMaxMessageChars = 4096;
 
     private static readonly Regex SecretRx = new(
-        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token|ticket)\s*[=:]\s*(?:""(?:[^""\\]|\\.)*""?|'(?:[^'\\]|\\.)*'?|[^&""\s,}]+)|""(?:access_token|refresh_token|password|token|ticket)""\s*:\s*(?:""(?:[^""\\]|\\.)*""?|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
+        @"(?i)(bearer\s+[A-Za-z0-9._~+/=\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|passwd|pwd|secret|token|ticket|authorization|cookie|api[_-]?key|apikey)\b\s*[=:]\s*(?:bearer\s+)?(?:""(?:[^""\\]|\\.)*""?|'(?:[^'\\]|\\.)*'?|[^&""\s,;}]+)|""(?:access_token|refresh_token|password|passwd|pwd|secret|token|ticket|authorization|cookie|api[_-]?key|apikey)""\s*:\s*(?:""(?:[^""\\]|\\.)*""?|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
         RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex EmailRx = new(
@@ -29,8 +29,14 @@ public static class LogRedaction
     private static readonly Regex UncRx = new(
         @"\\\\(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
+    // Unix/macOS home paths: mask the whole path starting at /Users/<name> or /home/<name>
+    // (aligned with Linux fachuan_core::log_redaction; stops at quote/pipe/EOL or ": " so trailing
+    // diagnostics survive, allowing spaces in names like WinPathRx).
+    private static readonly Regex UnixHomeRx = new(
+        @"(?i)(?<![A-Za-z0-9_])/(?:users|home)/(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.None, TimeSpan.FromMilliseconds(100));
+
     private static readonly Regex UserSegmentRx = new(
-        @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        @"(?i)(?<=[\\/](?:users|home)[\\/])[^\\/\s""'<>]+", RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     /// <summary>
     /// Sanitizes text before logging. Never throws; null/empty becomes "".
@@ -46,6 +52,7 @@ public static class LogRedaction
             oneLine = EmailRx.Replace(oneLine, "%Email%");
             oneLine = WinPathRx.Replace(oneLine, "%Path%");
             oneLine = UncRx.Replace(oneLine, "%Path%");
+            oneLine = UnixHomeRx.Replace(oneLine, "%Path%");
             oneLine = UserSegmentRx.Replace(oneLine, "%User%");
             return TruncateSafe(oneLine, maxChars);
         }
