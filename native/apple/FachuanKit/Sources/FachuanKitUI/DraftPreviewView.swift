@@ -12,6 +12,8 @@ public struct DraftPreviewView: View {
     public let onRedo: (() -> Void)?
     public let onCopy: ((String) -> Void)?
     public let onSaveAs: ((String) -> Void)?
+    /// MAC-10：导出标准 Word 红线修订稿（含 <w:ins>/<w:del>/<w:comment>）。
+    public let onExportTrackedDocx: ((DraftPreview) -> Void)?
 
     @State private var showsOriginalComparison = false
 
@@ -21,7 +23,8 @@ public struct DraftPreviewView: View {
         onUndo: (() -> Void)? = nil,
         onRedo: (() -> Void)? = nil,
         onCopy: ((String) -> Void)? = nil,
-        onSaveAs: ((String) -> Void)? = nil
+        onSaveAs: ((String) -> Void)? = nil,
+        onExportTrackedDocx: ((DraftPreview) -> Void)? = nil
     ) {
         self.preview = preview
         self.onDecide = onDecide
@@ -29,6 +32,7 @@ public struct DraftPreviewView: View {
         self.onRedo = onRedo
         self.onCopy = onCopy
         self.onSaveAs = onSaveAs
+        self.onExportTrackedDocx = onExportTrackedDocx
     }
 
     // MARK: - 值驱动的可用性（无回调禁用 / 冲突不可采纳）
@@ -121,6 +125,9 @@ public struct DraftPreviewView: View {
             Button("另存…") { onSaveAs?(preview.candidate) }
                 .disabled(!isSaveAsEnabled)
                 .accessibilityIdentifier("draft.saveAs")
+            Button("导出 Word 红线修订稿") { onExportTrackedDocx?(preview) }
+                .disabled(onExportTrackedDocx == nil || preview.hasConflicts)
+                .accessibilityIdentifier("draft.exportTrackedDocx")
         }
         .font(FachuanType.small)
         .buttonStyle(.bordered)

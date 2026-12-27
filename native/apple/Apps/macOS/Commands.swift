@@ -154,6 +154,19 @@ struct FachuanCommands: Commands {
 
         // View：界面字号（B0：只改原生 SwiftUI 界面乘数，默认 100%；⌘+ / ⌘− / ⌘0 到边界置灰）。
         CommandGroup(after: .toolbar) {
+            // MAC-18：双屏质证投屏（⌃⌘F）。
+            Button(CourtroomPresenterController.shared.isPresenting ? "结束双屏质证投屏" : "开启双屏质证投屏") {
+                if CourtroomPresenterController.shared.isPresenting {
+                    CourtroomPresenterController.shared.stopPresentation()
+                } else {
+                    _ = CourtroomPresenterController.shared.startPresentation()
+                }
+            }
+            .keyboardShortcut("f", modifiers: [.control, .command])
+            .disabled(!CourtroomPresenterController.shared.canEnableDualScreen && !CourtroomPresenterController.shared.isPresenting)
+
+            Divider()
+
             Button("增大界面字号") {
                 settings.textScale = FachuanTextScale.stepped(settings.textScale, by: FachuanTextScale.step)
             }

@@ -230,6 +230,7 @@ private struct AppRootView: View {
         .onChange(of: model.isPrivacyShielded, initial: true) { _, shielded in
             ScreenShareStealthController.shared.updatePrivacyShielded(shielded)
             QuickLookLocalPreview.shared.privacyShieldChanged(isShielded: shielded)
+            CourtroomPresenterController.shared.privacyShieldChanged(isShielded: shielded)
         }
         .onChange(of: model.monitorAccountID, initial: true) { _, accountID in
             ScreenShareStealthController.shared.updateSignedOut(accountID == nil)

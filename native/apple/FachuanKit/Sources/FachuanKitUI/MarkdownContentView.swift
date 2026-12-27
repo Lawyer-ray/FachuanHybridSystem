@@ -14,7 +14,7 @@ public struct MarkdownContentView: View {
     /// 消息稳定 ID：接入 `MarkdownRenderCache`，流式追加时复用已闭合块。
     public let stableID: String?
     public let onCitationTap: ((Int) -> Void)?
-    /// 跨段落划词右键/菜单「引用选段到输入框」回调（流式完成后启用统一 TextKit 文本视图）。
+    /// 跨段落划词右键/菜单「引用选段到输入框」回调（流式期间即启用统一 TextKit 2 文本视图）。
     public let onQuoteSelection: ((String) -> Void)?
 
     @Environment(\.markdownRenderCache) private var renderCache
@@ -38,27 +38,16 @@ public struct MarkdownContentView: View {
     public var body: some View {
         let snapshot = renderCache.snapshot(for: stableID, text: text, streaming: streaming)
         let blocks = snapshot.blocks
-        let cacheKey = stableID ?? "anon-\(snapshot.version)"
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
-            if !streaming, onQuoteSelection != nil {
+            if onQuoteSelection != nil {
                 let segments = Self.groupedSegments(blocks)
                 ForEach(segments.indices, id: \.self) { offset in
                     switch segments[offset] {
                     case .prose(let slice):
-                        SelectableMarkdownView(
-                            attributedText: renderCache.document(
-                                for: cacheKey,
-                                version: snapshot.version,
-                                knownCitations: knownCitations,
-                                sliceIndex: offset,
-                                textScale: textScale
-                            ) {
-                                UnifiedMarkdownDocumentBuilder.build(
-                                    blocks: slice,
-                                    knownCitations: knownCitations,
-                                    textScale: textScale
-                                )
-                            },
+                        UnifiedTextKit2MarkdownView(
+                            blocks: slice,
+                            streaming: streaming && offset == segments.count - 1,
+                            textScale: textScale,
                             knownCitations: knownCitations,
                             onCitationTap: onCitationTap,
                             onQuoteSelection: onQuoteSelection
