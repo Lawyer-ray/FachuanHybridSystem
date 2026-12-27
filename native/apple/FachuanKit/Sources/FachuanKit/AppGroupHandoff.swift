@@ -89,6 +89,34 @@ public enum AppGroupHandoff {
         return base
     }
 
+    /// 把目录/文件标记为不进 iCloud / iTunes 备份（C-13）：分享暂存含用户从微信/邮件/文件
+    /// 分享的合同正文与附件原件，不得随设备备份外流到云端。
+    private static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    /// 收紧目录权限为 `0700`（`createDirectory` 的 attributes 对已存在目录不生效，必须显式再设）。
+    private static func restrictDirectory(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        excludeFromBackup(url)
+    }
+
+    /// 写入后收紧单个暂存文件（C-13）：`0600` + 排除备份；iOS 另加 `.completeFileProtection`
+    /// （写入时已带，这里再显式设一次防止 `.atomic` 重命名后丢失保护类）。
+    private static func protectStagedFile(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: url.path
+        )
+        #endif
+        excludeFromBackup(url)
+    }
+
     /// 扩展侧写入一个共享批次，返回可传入 `fachuan://share-intake/<batchID>` 的批次 ID。
     @discardableResult
     public static func stageBatch(
@@ -100,14 +128,20 @@ public enum AppGroupHandoff {
             throw CocoaError(.fileNoSuchFile)
         }
         let batchID = UUID().uuidString.lowercased()
-        let dir = root
-            .appending(path: inboxFolderName, directoryHint: .isDirectory)
-            .appending(path: batchID, directoryHint: .isDirectory)
+        let inbox = root.appending(path: inboxFolderName, directoryHint: .isDirectory)
+        let dir = inbox.appending(path: batchID, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: inbox,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        restrictDirectory(inbox)
         try FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        restrictDirectory(dir)
 
         var items: [SharedFileItem] = []
         for (idx, att) in attachments.prefix(10).enumerated() {
@@ -122,6 +156,7 @@ public enum AppGroupHandoff {
             #else
             try att.data.write(to: fileURL, options: [.atomic])
             #endif
+            protectStagedFile(fileURL)
             items.append(SharedFileItem(
                 storedName: stored,
                 originalFilename: cleanName,
@@ -145,6 +180,7 @@ public enum AppGroupHandoff {
         #else
         try data.write(to: manifestURL, options: [.atomic])
         #endif
+        protectStagedFile(manifestURL)
         return batchID
     }
 
@@ -200,6 +236,21 @@ public enum AppGroupHandoff {
             if let modified = values?.contentModificationDate, modified < cutoff {
                 try? FileManager.default.removeItem(at: child)
             }
+        }
+        excludeFromBackup(inbox)
+    }
+
+    /// 清空全部未消费的共享批次（C-13）：登录切换 / 退登时调用，旧账号遗留的
+    /// 分享暂存不得被下一个账号读取，也不得长期留在 App Group 容器里。
+    public static func purgeAll(containerURL: URL? = defaultContainerURL()) {
+        guard let root = containerURL else { return }
+        let inbox = root.appending(path: inboxFolderName, directoryHint: .isDirectory)
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: inbox,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for child in children {
+            try? FileManager.default.removeItem(at: child)
         }
     }
 }

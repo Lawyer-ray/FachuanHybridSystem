@@ -312,15 +312,27 @@ final class AppModel {
     /// `lockOnInactive` 对应的切后台遮罩是否生效（主窗 / 菜单栏 / Spotlight 共用同源判定）。
     var isInactivityShielded: Bool { settings.lockOnInactive && isAppInactive }
 
-    /// 菜单栏工作台是否应显示隐私锁层（AUDIT P1-8）：与主窗 `shieldState` 同源，
-    /// 涵盖系统锁屏/睡眠/快速用户切换、生物识别锁、`lockOnInactive` 切后台。
-    var isPrivacyShielded: Bool {
+    /// 主窗 / 菜单栏 / 全局速问共用同一份隐私遮罩判定输入（AUDIT P1-8 / C-12）。
+    var privacyShieldDecision: PrivacyShieldDecision {
         PrivacyShieldDecision(
             deviceLocked: isMacScreenLocked,
             biometricLocked: biometricLock.isLocked,
             lockOnInactive: settings.lockOnInactive,
             appInactive: isAppInactive
-        ).isShielded
+        )
+    }
+
+    /// 菜单栏工作台是否应显示隐私锁层（AUDIT P1-8）：与主窗 `shieldState` 同源，
+    /// 涵盖系统锁屏/睡眠/快速用户切换、生物识别锁、`lockOnInactive` 切后台。
+    var isPrivacyShielded: Bool {
+        privacyShieldDecision.isShielded
+    }
+
+    /// 全局速问（`⌥Space` 悬浮速问面板）当前是否可用（C-12）：未登录/无 store，
+    /// 或系统锁屏/生物识别锁/`lockOnInactive` 切后台任一遮罩生效时一律不可用。
+    /// 面板显示、面板内发送入口与全局热键回调共用此判据。
+    var canUseQuickAsk: Bool {
+        user != nil && store != nil && !isPrivacyShielded
     }
 
     /// 仅首次 attach 尝试按 `notificationsEnabled` 请求一次本地通知授权；`detach` 复位。
@@ -528,6 +540,11 @@ final class AppModel {
     }
 
     func detachAccount() {
+        // C-13：退登 / 换号时清空 App Group 里未消费的分享暂存批次；未登录时（user == nil）
+        // 保留——此刻的暂存是分享扩展等待登录后带入的合法批次，attach 后会 drain 消费。
+        if user != nil || currentAccount != nil {
+            AppGroupHandoff.purgeAll()
+        }
         loginEpoch = UUID()
         resetWebSession()
         credentials?.invalidate()

@@ -193,6 +193,12 @@ private struct AppRootView: View {
         #if os(macOS)
         .onAppear { consumePendingOpenSettings() }
         .onChange(of: model.pendingOpenSettings) { _, _ in consumePendingOpenSettings() }
+        .onChange(of: model.isPrivacyShielded) { _, shielded in
+            // C-12：系统锁屏 / 生物识别锁 / lockOnInactive 切后台生效时，立即收起速问面板。
+            if shielded {
+                QuickAskPanelController.shared.dismiss()
+            }
+        }
         .onChange(of: settings.globalHotKeyEnabled) { _, enabled in
             guard !isSecondaryWindow else { return }
             GlobalHotKeyManager.shared.configure(enabled: enabled) { [model] in
