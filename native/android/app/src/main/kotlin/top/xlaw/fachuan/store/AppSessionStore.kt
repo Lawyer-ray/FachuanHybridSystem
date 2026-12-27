@@ -483,7 +483,13 @@ data class BotUiState(
     val historyAttachmentLoadingId: String? = null,
     /** 已下载、待 UI 展示的历史附件预览载荷（PDF 交给 PdfPreviewDialog，图片/文本走内置弹窗）。 */
     val historyAttachmentPreview: HistoryAttachmentPreview? = null,
+
+    /** 实时 `ui_action` 反馈条（对齐 Apple `session.uiActionBanner`；回执后按 ok/error 自动消失）。 */
+    val uiActionBanner: UiActionBanner? = null,
 )
+
+/** `ui_action` 反馈条快照：`action` 为动作名，`state` 取 running / ok / error；`webPath` 供「在 Web 标签打开」。 */
+data class UiActionBanner(val action: String, val state: String, val detail: String = "", val webPath: String? = null)
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
 data class WebRefreshResult(val id: String, val access: String?, val refresh: String?, val error: String?)
@@ -1072,6 +1078,7 @@ class AppSessionStore internal constructor(
                 // L2：queuedSteers 是会话级运行态，切会话清空（对齐 Apple session.queuedSteers）。
                 queuedSteers = emptyList(),
                 isSteering = false,
+                uiActionBanner = null,
                 // N-R4-06：selectedAgentKinds 是跨会话保留的用户选择（对齐 Apple selectedAgents
                 // 只在 invalidate/登出清）。切会话不再清空；只在用户显式单选某个后端时退出合议。
             )
@@ -1273,6 +1280,7 @@ class AppSessionStore internal constructor(
                 offline = false,
                 queuedSteers = emptyList(),
                 isSteering = false,
+                uiActionBanner = null,
                 // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
@@ -2572,11 +2580,19 @@ class AppSessionStore internal constructor(
             uiReceiptMarks.getOrPut(run) { HashSet() }.add("action:$callId")
         }
         if (!fresh) return
-        val decision = UiActionPolicy.decideUiAction(event.action.orEmpty(), event.arguments)
+        val action = event.action.orEmpty()
+        val decision = UiActionPolicy.decideUiAction(action, event.arguments)
         val webPath = decision.webPath
+        // 反馈条：收到动作先亮 running（对齐 Apple `session.uiActionBanner = (action, "running")`）。
+        if (epoch == accountEpoch) {
+            _state.update {
+                it.copy(uiActionBanner = UiActionBanner(action, UiActionPolicy.BANNER_RUNNING, webPath = webPath))
+            }
+        }
         if (webPath != null && epoch == accountEpoch) openWebPath(webPath)
         storeScope.launch {
             if (epoch != accountEpoch) return@launch
+            var receiptDelivered = false
             try {
                 withContext(ioDispatcher) {
                     api.submitUiActionResult(
@@ -2587,6 +2603,7 @@ class AppSessionStore internal constructor(
                         observedLocation = decision.observedLocation,
                     )
                 }
+                receiptDelivered = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiError.Unauthorized) {
@@ -2594,7 +2611,46 @@ class AppSessionStore internal constructor(
             } catch (_: Exception) {
                 // 回执失败不影响聊天（等待方可能已超时，且下一次对账/重发都不应打断本轮）。
             }
+            if (epoch != accountEpoch) return@launch
+            // 回执后按裁决收尾：成功打开 → ok（1.2s 消失）；不支持/取消 → error（8s 留出「在 Web 标签打开」）。
+            // 回执未送达也落到 error，让用户仍能点「在 Web 标签打开」兜底（不静默消失）。
+            val terminalState = if (webPath != null && receiptDelivered) {
+                UiActionPolicy.BANNER_OK
+            } else {
+                UiActionPolicy.BANNER_ERROR
+            }
+            _state.update { st ->
+                // 仅当当前仍是同一条 running 反馈条时收尾；期间被切会话/新草稿/登出清掉的不复活。
+                val current = st.uiActionBanner
+                if (current == null || current.action != action) {
+                    st
+                } else {
+                    st.copy(
+                        uiActionBanner = UiActionBanner(
+                            action = action,
+                            state = terminalState,
+                            detail = if (terminalState == UiActionPolicy.BANNER_ERROR) decision.detail else "",
+                            webPath = webPath,
+                        ),
+                    )
+                }
+            }
+            delay(UiActionPolicy.bannerDurationMs(terminalState))
+            if (epoch != accountEpoch) return@launch
+            _state.update { st ->
+                val current = st.uiActionBanner
+                if (current != null && current.action == action && current.state == terminalState) {
+                    st.copy(uiActionBanner = null)
+                } else {
+                    st
+                }
+            }
         }
+    }
+
+    /** 手动收起 `ui_action` 反馈条（用户点关闭 / 切换会话 / 新草稿时清）。 */
+    fun clearUiActionBanner() {
+        _state.update { if (it.uiActionBanner == null) it else it.copy(uiActionBanner = null) }
     }
 
     /** 实时 `ui_snapshot_request`：原生端无页面状态，固定回空快照（同口径 [UiActionPolicy.emptyUiSnapshot]）。 */

@@ -16,6 +16,11 @@ import kotlinx.serialization.json.intOrNull
  */
 object UiActionPolicy {
     const val ACTION_COPILOT_OPEN = "ui_copilot_open"
+    const val ACTION_NAVIGATE = "ui_navigate"
+    const val BANNER_RUNNING = "running"
+    const val BANNER_OK = "ok"
+    const val BANNER_ERROR = "error"
+    const val BANNER_ABORTED = "aborted"
     const val OUTCOME_OK = "ok"
     const val OUTCOME_ABORTED = "aborted"
     const val CODE_UNSUPPORTED = "unsupported"
@@ -23,6 +28,27 @@ object UiActionPolicy {
     const val OBSERVED_LOCATION_NATIVE = "native"
     const val SNAPSHOT_DEFAULT_ROUTE = "native"
     const val SNAPSHOT_DEFAULT_NOTE = "原生端无页面状态"
+
+    /** 动作名 → 中文名；未知动作原样回落（对齐 Apple `uiActionLabel`）。 */
+    fun uiActionLabel(action: String): String = when (action) {
+        ACTION_NAVIGATE -> "跳转页面"
+        ACTION_COPILOT_OPEN -> "打开助手"
+        else -> action
+    }
+
+    /**
+     * 动作执行态 → 反馈条文案（逐字对齐 Apple `uiActionBannerText`）：
+     * ok 只说完成，其余带动作名；未知 state 按「正在操作」处理。
+     */
+    fun uiActionBannerText(action: String, state: String): String = when (state) {
+        BANNER_OK -> "AI 已完成"
+        BANNER_ERROR -> "AI 操作失败：${uiActionLabel(action)}"
+        BANNER_ABORTED -> "AI 操作已取消：${uiActionLabel(action)}"
+        else -> "AI 正在操作：${uiActionLabel(action)}"
+    }
+
+    /** 反馈条停留时长（毫秒）：成功 1.2s，失败/取消 8s 留出「在 Web 标签打开」点击时间（对齐 Apple）。 */
+    fun bannerDurationMs(state: String): Long = if (state == BANNER_OK) 1_200L else 8_000L
 
     /** 站内相对路径白名单：必须以单个 `/` 开头、不含反斜杠/控制字符（对齐 Apple `trustedRelativePath`）。 */
     fun trustedRelativePath(raw: String): String? {

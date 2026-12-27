@@ -198,6 +198,26 @@ fun MessageList(
 
     val lastAssistantIndex = visibleMessages.indexOfLast { it.role == ChatRole.Assistant }
     val assistantCount = visibleMessages.count { it.role == ChatRole.Assistant }
+    // 多专家合议（L1）：同一 `localTurn` 的多个助手气泡 → 首栏顶部显示「合议 N 栏」小标题，
+    // 让单栏/宽屏下都能认出这是一轮多栏回答（真正横向并排待后续）。
+    val councilTurns = remember(visibleMessages) {
+        visibleMessages.asSequence()
+            .filter { it.role == ChatRole.Assistant && it.localTurn != null }
+            .groupingBy { it.localTurn }
+            .eachCount()
+            .filterValues { it > 1 }
+    }
+    val councilFirstIds = remember(visibleMessages, councilTurns) {
+        if (councilTurns.isEmpty()) {
+            emptySet()
+        } else {
+            visibleMessages.asSequence()
+                .filter { it.role == ChatRole.Assistant && it.localTurn != null && councilTurns[it.localTurn] != null }
+                .distinctBy { it.localTurn }
+                .map { it.id }
+                .toSet()
+        }
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
@@ -257,6 +277,8 @@ fun MessageList(
                         message = message,
                         position = position,
                         streaming = streaming,
+                        councilLaneCount = message.localTurn?.let { councilTurns[it] }
+                            ?.takeIf { message.id in councilFirstIds },
                         onRateMessage = onRateMessage,
                         onRegenerate = onRegenerate,
                         onQuoteMessage = onQuoteMessage,
@@ -474,6 +496,22 @@ private fun MessageActionBar(
     }
 }
 
+/**
+ * 过程小字（N4 + 批9）：[MessageProcessSummary.line] 之外，把转录里的 `ui_action` 记录拼成
+ * 「已执行页面动作：<动作>」追加；`ui_snapshot_request` 是内部状态同步，不打扰用户。
+ */
+internal fun messageProcessLine(message: CopilotMessage): String? {
+    val base = MessageProcessSummary.line(message)
+    val actions = message.uiActionLog
+        .filter { it.type == "ui_action" }
+        .map { it.action.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    if (actions.isEmpty()) return base
+    val actionHint = "已执行页面动作：${actions.joinToString("、")}"
+    return if (base == null) actionHint else "$base · $actionHint"
+}
+
 private fun actionMenuLabel(item: MessageActions.Item): String =
     if (item.isEnabled) item.action.title else "${item.action.title}（${item.reason.orEmpty()}）"
 
@@ -584,6 +622,7 @@ private fun AssistantMessageRow(
     message: CopilotMessage,
     position: MessageActions.Position,
     streaming: Boolean,
+    councilLaneCount: Int? = null,
     onRateMessage: ((Int, String) -> Unit)?,
     onRegenerate: ((Int, RegenerateMode) -> Unit)?,
     onQuoteMessage: ((CopilotMessage) -> Unit)?,
@@ -624,6 +663,17 @@ private fun AssistantMessageRow(
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // 多专家合议（L1）：同轮多栏气泡的首栏顶部给出「合议 N 栏」小标题（视觉分组）。
+        councilLaneCount?.let { lanes ->
+            Text(
+                text = "合议 $lanes 栏",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .testTag(UiTestTags.BOT_COUNCIL_LANE_HEADER)
+                    .semantics { contentDescription = "本轮合议共 $lanes 栏回答" },
+            )
+        }
         // 多专家合议（L1）：每栏助手气泡顶部显示专家标签，同屏可区分不同后端。
         message.agentKind?.takeIf { it.isNotBlank() }?.let { kind ->
             val label = AgentCouncilPolicy.displayLabel(kind)
@@ -719,10 +769,15 @@ private fun AssistantMessageRow(
             )
         }
 
-        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）；按相关字段记录，
-        // 流式正文每次合帧不重建该列表。
-        val processLine = remember(message.activityLog, message.compactionNotices, message.usage) {
-            MessageProcessSummary.line(message)
+        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token + 页面动作记录（一行小字）；
+        // 按相关字段记录，流式正文每次合帧不重建该列表。
+        val processLine = remember(
+            message.activityLog,
+            message.compactionNotices,
+            message.usage,
+            message.uiActionLog,
+        ) {
+            messageProcessLine(message)
         }
         processLine?.let { line ->
             Text(
