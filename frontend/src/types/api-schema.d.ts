@@ -18305,6 +18305,11 @@ export interface components {
             name: string;
             /** Subpath */
             subpath: string;
+            /**
+             * File Count
+             * @default 0
+             */
+            file_count: number;
         };
         /**
          * CaseFolderEntryNameIn
@@ -55426,4 +55431,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 3c13da8f0058150ebe1b41e6eaaf41f2574b1b093d0c807e77af2c7fa7529bf8
+// openapi-json-sha256: 126d5fc82834f744219945acad8b513144e2f77a3dcaeb38ea1e357b7560c4f1

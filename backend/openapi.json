@@ -42506,6 +42506,11 @@
           "subpath": {
             "title": "Subpath",
             "type": "string"
+          },
+          "file_count": {
+            "default": 0,
+            "title": "File Count",
+            "type": "integer"
           }
         },
         "required": [

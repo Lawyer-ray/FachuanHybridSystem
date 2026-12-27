@@ -19,6 +19,8 @@ class CaseFolderSubfolderSchema(Schema):
     """绑定根下的相对路径（posix，不含开头斜杠），下钻时原样回传"""
 
     subpath: str
+    """子目录下**一层**文件数（不递归、跳隐藏文件）；前端折叠目录据此显示子项数"""
+    file_count: int = 0
 
 
 class CaseFolderFileSchema(Schema):

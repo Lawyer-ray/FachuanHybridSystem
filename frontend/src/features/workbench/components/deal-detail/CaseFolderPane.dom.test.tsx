@@ -97,4 +97,22 @@ describe('CaseFolderPane：已绑定态节头动作', () => {
     fireEvent.click(screen.getByRole('button', { name: '改绑定' }))
     expect(await screen.findByText('改绑案件文件夹')).toBeTruthy()
   })
+
+  it('折叠目录显示子项数：案件端点带 file_count 时不用展开就能看到', async () => {
+    api.listFolderEntries.mockResolvedValue({
+      browsable: true,
+      message: null,
+      path_display: '/x',
+      subpath: '',
+      parent_subpath: '',
+      folders: [{ name: '1-起诉材料', subpath: '1-起诉材料', file_count: 2 }],
+      files: [],
+    })
+    wrap(<CaseFolderPane caseId={1} binding={BINDING} />)
+    await waitFor(() => expect(screen.getByText('1-起诉材料')).toBeTruthy())
+
+    const row = screen.getByText('1-起诉材料').closest('[role="treeitem"]') as HTMLElement
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(within(row).getByText('2 项')).toBeTruthy()
+  })
 })
