@@ -169,6 +169,12 @@ _request_metrics_env = (os.environ.get("DJANGO_REQUEST_METRICS", "") or "").lowe
 _enable_request_metrics = _request_metrics_env in ("true", "1", "yes") or (_request_metrics_env == "" and not DEBUG)
 REQUEST_METRICS_ENABLED = _enable_request_metrics
 
+# 条件 GET（ETag / 304）中间件开关：默认关闭（P2A 原型）。策略由各资源域用
+# apps.core.middleware.http_etag.register_etag_policy 登记，没登记策略的路径完全不受影响；
+# 打开后仍只在命中策略且能认证到调用方时才发 ETag。
+_http_etag_env = (os.environ.get("DJANGO_HTTP_ETAG", "") or "").lower().strip()
+_enable_http_etag = _http_etag_env in ("true", "1", "yes")
+
 MIDDLEWARE = [
     # 响应压缩放最外层：列表 JSON（中文文本）压缩率通常 5-8 倍。
     # 用 SSESafeGZipMiddleware：text/event-stream 不压缩（gzip 后的 SSE 代理层
@@ -197,6 +203,10 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "simple_history.middleware.HistoryRequestMiddleware",
     "apps.organization.middleware.OrgAccessMiddleware",
+    # 条件 GET 放 gzip 内侧（更靠后）、AuthenticationMiddleware 之内（request.user 已就位）：
+    # 弱校验符在 gzip 压缩后仍合法，且 304 短路落在 RequestId / 限流 / CORS / 安全头之内。
+    # 只在显式打开开关时进栈（默认关闭，P2A 原型）。
+    *(["apps.core.middleware.http_etag.HttpETagMiddleware"] if _enable_http_etag else []),
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "apps.core.middleware.SecurityHeadersMiddleware",
