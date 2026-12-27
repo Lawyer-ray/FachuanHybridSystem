@@ -399,6 +399,10 @@ data class UiActionRecord(
     val sequence: Int? = null,
 )
 
+/** 历史用户消息里 `[已上传附件：name (attachment_id=…)]` 解析出的可点击附件引用（X4）。 */
+@Serializable
+data class MessageAttachmentRef(val name: String, val attachmentId: String)
+
 data class CopilotMessage(
     val id: String,
     val serverId: Int? = null,
@@ -417,6 +421,8 @@ data class CopilotMessage(
     val rating: String? = null,
     val refs: List<SentRefMeta> = emptyList(),
     val attachmentNames: List<String> = emptyList(),
+    /** 历史/本地用户气泡附件（带 attachment_id，可点击下载预览）；`attachmentNames` 仍保留兼容。 */
+    val attachments: List<MessageAttachmentRef> = emptyList(),
     val quote: SelectionQuote? = null,
     val pageHint: String? = null,
     val bizHint: BizHint? = null,

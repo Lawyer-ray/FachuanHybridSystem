@@ -50,6 +50,11 @@ object UiTestTags {
     const val BOT_COMPOSER_STATUS = "bot.composer.status"
     const val BOT_MODEL_PILL = "bot.composer.model"
     const val BOT_SCOPE_PILL = "bot.composer.scope"
+    const val BOT_COMPOSER_ATTACH_MENU = "bot.composer.attach.menu"
+    const val BOT_COMPOSER_ATTACH_MULTI = "bot.composer.attach.multi"
+    const val BOT_COMPOSER_ATTACH_GALLERY = "bot.composer.attach.gallery"
+    const val BOT_COMPOSER_ATTACH_CAMERA = "bot.composer.attach.camera"
+    const val BOT_COMPOSER_ATTACH_PASTE = "bot.composer.attach.paste"
     const val BOT_ATTACHMENT_CHIP = "bot.attachment.chip"
     const val BOT_ATTACHMENT_REMOVE = "bot.attachment.remove"
     const val BOT_ATTACHMENT_RESELECT = "bot.attachment.reselect"
@@ -66,6 +71,32 @@ object UiTestTags {
     const val BOT_CITATION_OPEN_ATTACHMENT = "bot.citation.openAttachment"
     const val BOT_COMPOSER_QUOTE = "bot.composer.quote"
     const val BOT_COMPOSER_QUOTE_REMOVE = "bot.composer.quote.remove"
+
+    // @ 引用 / / 技能菜单（X3 UI）
+    const val BOT_MENTION_MENU = "bot.mention.menu"
+    const val BOT_MENTION_MENU_NOTE = "bot.mention.menu.note"
+    const val BOT_SKILL_MENU = "bot.skill.menu"
+    const val BOT_SKILL_MENU_NOTE = "bot.skill.menu.note"
+    const val BOT_MENTION_CHIPS = "bot.mention.chips"
+
+    fun botMentionItem(kind: String, label: String): String = "bot.mention.item.$kind.$label"
+
+    fun botSkillItem(name: String): String = "bot.skill.item.$name"
+
+    fun botMentionChip(label: String): String = "bot.mention.chip.$label"
+
+    // 历史用户消息附件（X4 可点预览）
+    fun messageAttachment(messageId: String, attachmentId: String): String =
+        "bot.message.$messageId.attachment.$attachmentId"
+
+    const val BOT_ATTACHMENT_PREVIEW_DIALOG = "bot.attachment.preview.dialog"
+
+    // 多专家合议（L1 ≤5 栏）
+    const val BOT_COUNCIL_SECTION = "bot.config.council"
+
+    fun botCouncilPill(kind: String): String = "bot.config.council.$kind"
+
+    const val BOT_COUNCIL_CLEAR = "bot.config.council.clear"
     const val BOT_RECOVERABLE_BAR = "bot.recoverable.bar"
     const val BOT_RECOVERABLE_RETRY = "bot.recoverable.retry"
     const val BOT_RECOVERABLE_RECOVER = "bot.recoverable.recover"

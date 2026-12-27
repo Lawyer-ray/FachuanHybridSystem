@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 路径白名单（X4 拍照附件）：只暴露 cacheDir/attachments 子目录，不暴露其他缓存/文件。 -->
+<paths>
+    <cache-path
+        name="attachments"
+        path="attachments/" />
+</paths>

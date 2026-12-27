@@ -76,6 +76,35 @@ class TranscriptTest {
     }
 
     @Test
+    fun userBubbleKeepsAttachmentIds() {
+        val content = "[当前业务：本案“张三诉李四” case_id=42]\n" +
+            "[已上传附件：证据.pdf (attachment_id=att-1)]\n" +
+            "[已上传附件：笔录.txt (attachment_id=att-2)]\n" +
+            "真实提问"
+        val bubble = Transcript.userBubble("u1", content)
+        assertEquals("真实提问", bubble.content)
+        assertEquals(listOf("证据.pdf", "笔录.txt"), bubble.attachmentNames)
+        assertEquals(
+            listOf("证据.pdf" to "att-1", "笔录.txt" to "att-2"),
+            bubble.attachments.map { it.name to it.attachmentId },
+        )
+    }
+
+    @Test
+    fun splitAttachmentBlocksKeepsLegacyLinesAndBody() {
+        val legacy = "[已上传附件：旧格式.pdf (attachment_id=)]\n正文"
+        val split = Transcript.splitAttachmentBlocks(legacy)
+        assertTrue(split.attachments.isEmpty())
+        assertEquals(legacy, split.body)
+        val ok = Transcript.splitAttachmentBlocks("前文\n[已上传附件：a b.pdf (attachment_id=abc-123)]\n后文")
+        assertEquals(listOf("a b.pdf" to "abc-123"), ok.attachments.map { it.name to it.attachmentId })
+        assertEquals("前文\n后文", ok.body)
+        val none = Transcript.splitAttachmentBlocks("只是正文")
+        assertTrue(none.attachments.isEmpty())
+        assertEquals("只是正文", none.body)
+    }
+
+    @Test
     fun narrowCitationsDedupesAndFilters() {
         val raw = listOf(
             top.xlaw.fachuan.core.model.Citation(citeNo = 1, kind = "case", name = "案例A", page = 3),

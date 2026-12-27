@@ -8,6 +8,7 @@ import top.xlaw.fachuan.core.model.BizHint
 import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.Citation
 import top.xlaw.fachuan.core.model.CopilotMessage
+import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.SelectionQuote
 import top.xlaw.fachuan.core.model.SentRefMeta
 import top.xlaw.fachuan.core.model.SessionScope
@@ -28,7 +29,7 @@ object Transcript {
     private val sentQuotePattern = Regex("""^\[已引用选段："(.+?)" \((contract_id|case_id)=(\d+), subpath="(.+?)"\)]$""")
     private val pageHintPattern = Regex("""^\[当前页面：(.+?)]$""")
     private val bizHintPattern = Regex("""^\[当前业务：(本委托|本案)“(.+?)” (contract_id|case_id)=(\d+)]$""")
-    private val attachmentLinePattern = Regex("""^\[已上传附件：(.+?) \(attachment_id=[\w-]+\)]$""")
+    private val attachmentLinePattern = Regex("""^\[已上传附件：(.+?) \(attachment_id=([\w-]+)\)]$""")
 
     private val citationKinds = setOf("case", "contract", "statute", "judgment", "file")
 
@@ -38,6 +39,7 @@ object Transcript {
     data class QuoteSplit(val quote: SelectionQuote?, val body: String)
     data class PageHintSplit(val pageHint: String?, val body: String)
     data class BizHintSplit(val bizHint: BizHint?, val body: String)
+    data class AttachmentSplit(val attachments: List<MessageAttachmentRef>, val body: String)
 
     fun splitRefBlocks(content: String): RefSplit {
         val refs = mutableListOf<SentRefMeta>()
@@ -105,6 +107,30 @@ object Transcript {
         val m = pageHintPattern.matchEntire(first) ?: return PageHintSplit(null, content)
         val hint = m.groupValues[1]
         return PageHintSplit(hint, trimLeadingNewlines(lines.drop(1).joinToString("\n")))
+    }
+
+    /**
+     * 拆出用户消息里的 `[已上传附件：name (attachment_id=…)]` 行，保留名字与 attachment_id（X4：历史附件可点预览）。
+     * 解析不出 id 的旧格式行按普通行保留（不吞正文）。
+     */
+    fun splitAttachmentBlocks(content: String): AttachmentSplit {
+        if (!content.contains("[已上传附件：")) return AttachmentSplit(emptyList(), content)
+        val attachments = mutableListOf<MessageAttachmentRef>()
+        val kept = mutableListOf<String>()
+        for (line in content.split("\n")) {
+            val m = attachmentLinePattern.matchEntire(line.trim())
+            if (m != null) {
+                val name = m.groupValues[1].trim()
+                val attachmentId = m.groupValues[2]
+                if (name.isNotEmpty() && attachmentId.isNotEmpty()) {
+                    attachments.add(MessageAttachmentRef(name = name, attachmentId = attachmentId))
+                    continue
+                }
+            }
+            kept.add(line)
+        }
+        if (attachments.isEmpty()) return AttachmentSplit(emptyList(), content)
+        return AttachmentSplit(attachments, trimNewlines(kept.joinToString("\n")))
     }
 
     fun splitBizHintLine(content: String): BizHintSplit {
@@ -247,16 +273,8 @@ object Transcript {
         val page = splitPageHintLine(quote.body)
         val business = splitBizHintLine(page.body)
         val refs = splitRefBlocks(business.body)
-        var contentBody = refs.body
-        val attachmentNames = mutableListOf<String>()
-        if (contentBody.contains("[已上传附件：")) {
-            val kept = mutableListOf<String>()
-            for (line in contentBody.split("\n")) {
-                val m = attachmentLinePattern.matchEntire(line.trim())
-                if (m != null) attachmentNames.add(m.groupValues[1]) else kept.add(line)
-            }
-            contentBody = trimNewlines(kept.joinToString("\n"))
-        }
+        val attachmentSplit = splitAttachmentBlocks(refs.body)
+        val contentBody = attachmentSplit.body
         return CopilotMessage(
             id = id,
             role = ChatRole.User,
@@ -265,7 +283,8 @@ object Transcript {
             quote = quote.quote,
             pageHint = page.pageHint,
             bizHint = business.bizHint,
-            attachmentNames = attachmentNames,
+            attachmentNames = attachmentSplit.attachments.map { it.name },
+            attachments = attachmentSplit.attachments,
         )
     }
 
@@ -310,6 +329,7 @@ object Transcript {
             rating = rating,
             refs = user?.refs ?: emptyList(),
             attachmentNames = user?.attachmentNames ?: emptyList(),
+            attachments = user?.attachments ?: emptyList(),
             quote = user?.quote,
             pageHint = user?.pageHint,
             bizHint = user?.bizHint,

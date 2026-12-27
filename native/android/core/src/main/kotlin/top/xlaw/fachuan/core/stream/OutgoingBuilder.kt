@@ -9,6 +9,7 @@ import top.xlaw.fachuan.core.model.SelectionQuote
 import top.xlaw.fachuan.core.model.SendMode
 import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 
 /**
  * 发送装配与校验（与 Apple `OutgoingBuilder.swift` 同口径，lanes §5.2）。
@@ -50,6 +51,12 @@ object OutgoingBuilder {
             ) {
                 throw ValidationException("附件格式或大小不支持，请重新选择（每件上限 20MB）。")
             }
+        }
+        // X4：草稿内全部附件合计上限 60MB（单件 20MB 之外的第二道闸，UI 预先拦一次、发送时再兜底）。
+        val totalBytes = draft.attachments.sumOf { it.data?.size ?: 0 }
+        if (totalBytes > AttachmentIntakePolicy.DRAFT_TOTAL_MAX_BYTES) {
+            val limitMb = AttachmentIntakePolicy.DRAFT_TOTAL_MAX_BYTES / (1024 * 1024)
+            throw ValidationException("附件总大小不能超过 ${limitMb}MB，请移除部分附件或分批发送。")
         }
         for (candidate in draft.mentions) validateMention(candidate, scope)
         draft.quote?.let { quote ->
