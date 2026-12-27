@@ -1,10 +1,12 @@
 /**
  * material-prep 对外出口单测（node 环境）。
  *
- * 出口只承诺两件事，都写在同一处以防有人「顺手改成静态引」：
- * 1. resetMaterialPrepState 走动态 import（链路带 pdfjs-dist，静态引会把整个
- *    材料预处理域拖进首屏包），调用后阅读器状态真的被清空；
- * 2. 收件箱消息内容仍然经出口对外（home 的收件箱卡免于穿透内部目录）。
+ * 出口只承诺三件事，都写在同一处：
+ * 1. resetMaterialPrepState 调用后阅读器状态真的被清空（且先把待存草稿落盘）；
+ *    「不进首屏」靠调用方 `lib/reset-client-state` 的动态 import，不靠本桶内部；
+ * 2. 收件箱消息内容仍然经出口对外；
+ * 3. 首屏专用小出口 `./message-content` 与桶出口是**同一个**组件（首页收件箱卡
+ *    走它——桶静态带 DeskPage→pdf.js，会把 pdf 436K 拖进首页 chunk）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,6 +20,8 @@ vi.mock('@/lib/token', () => tokenMock)
 vi.mock('./draft-persistence', () => persistenceMock)
 
 import { InboxMessageContent, resetMaterialPrepState } from './index'
+// 首屏专用小出口（首页收件箱卡只能走它，不得走桶：桶静态带 DeskPage→pdf.js）
+import { InboxMessageContent as InboxMessageContentEntry } from './message-content'
 import { useReader } from './store'
 
 describe('material-prep index 出口', () => {
@@ -42,6 +46,10 @@ describe('material-prep index 出口', () => {
 
   it('复用收件箱消息内容组件（home 不穿透内部目录）', () => {
     expect(typeof InboxMessageContent).toBe('function')
+  })
+
+  it('首屏小出口与桶出口是同一个组件（两处各维护一份就会漂移）', () => {
+    expect(InboxMessageContentEntry).toBe(InboxMessageContent)
   })
 
   it('resetMaterialPrepState 返回 Promise（调用方可 await，不阻塞渲染）', async () => {

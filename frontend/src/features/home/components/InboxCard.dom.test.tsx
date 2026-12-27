@@ -25,7 +25,8 @@ vi.mock('../api', () => ({ ...apiMock }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 // 就地展开的内容组件：真实实现会拉入收件箱域（含 pdfjs 依赖链）。
 // 本文件只验「展开/收起」交互，内容渲染不在职责内。
-vi.mock('@/features/material-prep', () => ({
+// mock 的模块路径必须与 InboxCard 实际引的一致（首屏专用小出口，不是 material-prep 桶）。
+vi.mock('@/features/material-prep/message-content', () => ({
   InboxMessageContent: ({ row }: { row: { id: number } }) => <div>展开内容 {row.id}</div>,
 }))
 vi.mock('@/features/document-recognition', () => ({
