@@ -316,6 +316,12 @@ public sealed class CopilotMessage
     public DateTime? CreatedAt { get; set; }
     public bool Streaming { get; set; }
     public bool Failed { get; set; }
+    /// <summary>
+    /// Exact outbound wire text of a live user bubble (reference/quote/hint/attachment blocks
+    /// included). History rows leave it null; R1 F-05 retry prefers it so re-sending a failed turn
+    /// reproduces the same blocks instead of losing them to the displayed-body split.
+    /// </summary>
+    public string? OutboundText { get; set; }
     public bool Truncated { get; set; }
     public string Thinking
     {

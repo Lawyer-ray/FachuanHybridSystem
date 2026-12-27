@@ -195,6 +195,10 @@ public sealed partial class BotChatView : UserControl
             {
                 if (_store != null) AppLogger.RunSafe(() => _store.RateAsync(sid, rating), "bot");
             },
+            OnRetry = id =>
+            {
+                if (_store != null) AppLogger.RunSafe(() => _store.RetryFailedAsync(id), "bot");
+            },
         });
     }
 
@@ -561,6 +565,7 @@ public sealed partial class BotChatView : UserControl
         public List<CopilotMessage>? Run;
         public bool CanRegenerate;
         public bool CanContinue;
+        public bool CanRetry;
     }
 
     private sealed class ToolSnap
@@ -611,7 +616,7 @@ public sealed partial class BotChatView : UserControl
         public DateTime? CreatedAt;
         public object? ContentRef, ThinkingRef, CitationsRef;
         public int CitationCount;
-        public bool CanRegenerate, CanContinue;
+        public bool CanRegenerate, CanContinue, CanRetry;
         public List<ToolSnap>? RunSnaps;
 
         public bool Matches(RowSpec spec)
@@ -634,7 +639,7 @@ public sealed partial class BotChatView : UserControl
                 return Message == m && ReferenceEquals(ContentRef, m.Content);
             }
             if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
-            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue) return false;
+            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue || CanRetry != spec.CanRetry) return false;
             if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
                 || FinishReason != m.FinishReason
                 || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId
@@ -710,6 +715,8 @@ public sealed partial class BotChatView : UserControl
                 // (turn_no, lane) while the client truncates locally, so older turns would revive.
                 CanRegenerate = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Regenerate),
                 CanContinue = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Continue),
+                // R1 F-05: a failed bubble can be retried only when its prompting user text is known.
+                CanRetry = MessageActions.RetryPrompt(messages, index) != null,
             });
             i++;
         }
@@ -757,12 +764,13 @@ public sealed partial class BotChatView : UserControl
             entry.ContentRef = m.Content;
             return entry;
         }
-        var (row, handles) = _rows!.BuildAssistantRow(m, spec.CanRegenerate, spec.CanContinue);
+        var (row, handles) = _rows!.BuildAssistantRow(m, spec.CanRegenerate, spec.CanContinue, spec.CanRetry);
         entry.Row = row;
         entry.Handles = handles;
         entry.Message = m;
         entry.CanRegenerate = spec.CanRegenerate;
         entry.CanContinue = spec.CanContinue;
+        entry.CanRetry = spec.CanRetry;
         entry.Streaming = m.Streaming;
         entry.Failed = m.Failed;
         entry.Truncated = m.Truncated;
