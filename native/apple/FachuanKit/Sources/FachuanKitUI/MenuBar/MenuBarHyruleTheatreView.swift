@@ -243,10 +243,10 @@ public struct MenuBarHyruleTheatreView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "leaf.fill")
                         .accessibilityHidden(true)
-                        .font(.system(size: 10, weight: .semibold))
+                        .menuBarFont(10, weight: .semibold)
                         .foregroundStyle(MenuBarTheme.emerald)
                     Text("海拉鲁休憩中")
-                        .font(.system(size: 11, weight: .semibold))
+                        .menuBarFont(11, weight: .semibold)
                         .foregroundStyle(FachuanColor.foreground)
                 }
                 .padding(.horizontal, 11)
@@ -260,10 +260,10 @@ public struct MenuBarHyruleTheatreView: View {
             HStack(spacing: 5) {
                 Image(systemName: pendingCount > 0 ? "tray.full.fill" : "checkmark.seal.fill")
                     .accessibilityHidden(true)
-                    .font(.system(size: 10, weight: .semibold))
+                    .menuBarFont(10, weight: .semibold)
                     .foregroundStyle(pendingCount > 0 ? theme.accent(for: colorScheme) : MenuBarTheme.emerald)
                 Text(pendingLabel)
-                    .font(.system(size: 11, weight: .medium))
+                    .menuBarFont(11, weight: .medium)
                     .foregroundStyle(FachuanColor.foreground)
             }
             .padding(.horizontal, 10)
@@ -285,7 +285,7 @@ public struct MenuBarHyruleTheatreView: View {
                     selectMode(option)
                 } label: {
                     Text(option.title)
-                        .font(.system(size: 11, weight: option == mode ? .semibold : .medium))
+                        .menuBarFont(11, weight: option == mode ? .semibold : .medium)
                         .lineLimit(1)
                         .foregroundStyle(option == mode ? Color.white : FachuanColor.foreground)
                         .padding(.horizontal, 11)
@@ -311,9 +311,9 @@ public struct MenuBarHyruleTheatreView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.uturn.backward")
                         .accessibilityHidden(true)
-                        .font(.system(size: 10, weight: .bold))
+                        .menuBarFont(10, weight: .bold)
                     Text("返回工作")
-                        .font(.system(size: 11, weight: .semibold))
+                        .menuBarFont(11, weight: .semibold)
                 }
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 12)
@@ -334,16 +334,16 @@ public struct MenuBarHyruleTheatreView: View {
         HStack(spacing: 8) {
             Image(systemName: "film")
                 .accessibilityHidden(true)
-                .font(.system(size: 11, weight: .semibold))
+                .menuBarFont(11, weight: .semibold)
                 .foregroundStyle(FachuanColor.foreground)
             Text(hint)
-                .font(.system(size: 11, weight: .medium))
+                .menuBarFont(11, weight: .medium)
                 .foregroundStyle(FachuanColor.foreground)
             Button {
                 chooseVideo()
             } label: {
                 Text("选择视频")
-                    .font(.system(size: 11, weight: .semibold))
+                    .menuBarFont(11, weight: .semibold)
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 9)
                     .frame(height: 22)

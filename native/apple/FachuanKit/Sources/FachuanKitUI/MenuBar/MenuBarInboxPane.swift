@@ -128,7 +128,7 @@ public struct MenuBarInboxPane: View {
                     .controlSize(.small)
                     .accessibilityLabel("正在加载收件箱")
                 Text("正在加载收件箱…")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -179,10 +179,10 @@ public struct MenuBarInboxPane: View {
     private func groupHeader(_ group: InboxTimeGroup, count: Int) -> some View {
         HStack(spacing: 4) {
             Text(group.title)
-                .font(.system(size: 10.5, weight: .semibold))
+                .menuBarFont(10.5, weight: .semibold)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Text("\(count)")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .menuBarFont(10.5, weight: .medium, monospacedDigit: true)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Spacer(minLength: 0)
         }
@@ -248,14 +248,14 @@ public struct MenuBarInboxPane: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(subject)
-                    .font(.system(size: 12.5, weight: row.isUnread ? .semibold : .medium))
+                    .menuBarFont(12.5, weight: row.isUnread ? .semibold : .medium)
                     .foregroundStyle(theme.fg(for: colorScheme))
                     .lineLimit(1)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if !time.isEmpty {
                     Text(time)
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .menuBarFont(10.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgSubtle(for: colorScheme))
                         .lineLimit(1)
                         .fixedSize()
@@ -263,7 +263,7 @@ public struct MenuBarInboxPane: View {
             }
             HStack(spacing: 6) {
                 Text(sender)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
                 Spacer(minLength: 4)

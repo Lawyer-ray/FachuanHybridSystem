@@ -68,13 +68,13 @@ struct MenuBarFinancePickRow: View {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .menuBarFont(12.5, weight: .semibold)
                         .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 11))
+                            .menuBarFont(11)
                             .foregroundStyle(theme.fgMuted(for: colorScheme))
                             .lineLimit(3)
                             .fixedSize(horizontal: false, vertical: true)
@@ -84,7 +84,7 @@ struct MenuBarFinancePickRow: View {
                 Spacer(minLength: 0)
                 if let trailing, !trailing.isEmpty {
                     Text(trailing)
-                        .font(.system(size: 11).monospacedDigit())
+                        .menuBarFont(11, monospacedDigit: true)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(2)
                         .multilineTextAlignment(.trailing)
@@ -138,14 +138,14 @@ struct MenuBarFinanceContractPicker: View {
                     ProgressView()
                         .controlSize(.mini)
                     Text("正在搜索项目…")
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     Spacer(minLength: 0)
                 }
                 .padding(.vertical, 4)
             } else if contracts.isEmpty {
                 Text(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无可选项目" : "没有匹配的项目")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .padding(.vertical, 4)
             } else {
@@ -187,7 +187,7 @@ struct MenuBarFinanceNoteField: View {
     var body: some View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
-            .font(.system(size: 12))
+            .menuBarFont(12)
             .foregroundStyle(FachuanColor.foreground)
             .padding(.horizontal, 8)
             .frame(height: 28)
@@ -217,7 +217,7 @@ struct MenuBarConfirmedInvoiceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(MenuBarFinanceFormat.amountText(row.totalAmount, empty: "金额未识别"))
-                    .font(.system(size: onSelect == nil ? 21 : 13, weight: .semibold).monospacedDigit())
+                    .menuBarFont(onSelect == nil ? 21 : 13, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -229,16 +229,16 @@ struct MenuBarConfirmedInvoiceCard: View {
             }
             if !row.buyerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(row.buyerName)
-                    .font(.system(size: 12, weight: .medium))
+                    .menuBarFont(12, weight: .medium)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(2)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("发票文件")
-                    .font(.system(size: 10, weight: .semibold))
+                    .menuBarFont(10, weight: .semibold)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Text(row.displayFilename.isEmpty ? "发票文件已生成" : row.displayFilename)
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.foreground)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

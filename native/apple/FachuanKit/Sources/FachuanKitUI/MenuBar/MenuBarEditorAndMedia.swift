@@ -95,13 +95,14 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
         scroll.hasHorizontalScroller = false
         scroll.automaticallyAdjustsContentInsets = false
 
+        let resolvedFont = Self.resolvedFontSize(baseSize: fontSize, textScale: context.environment.fachuanTextScale)
         let tv = MenuBarNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
         tv.delegate = context.coordinator
         tv.isRichText = false
         tv.isEditable = true
         tv.isSelectable = true
         tv.drawsBackground = false
-        tv.font = .systemFont(ofSize: fontSize)
+        tv.font = .systemFont(ofSize: resolvedFont)
         tv.textColor = NSColor(FachuanColor.foreground)
         tv.insertionPointColor = NSColor(FachuanColor.foreground)
         tv.textContainerInset = NSSize(width: 0, height: verticalInset)
@@ -120,7 +121,7 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
         paragraph.lineSpacing = lineSpacing
         tv.defaultParagraphStyle = paragraph
         tv.typingAttributes = [
-            .font: NSFont.systemFont(ofSize: fontSize),
+            .font: NSFont.systemFont(ofSize: resolvedFont),
             .foregroundColor: NSColor(FachuanColor.foreground),
             .paragraphStyle: paragraph,
         ]
@@ -134,7 +135,8 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
     public func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? MenuBarNSTextView else { return }
-        tv.font = .systemFont(ofSize: fontSize)
+        let resolvedFont = Self.resolvedFontSize(baseSize: fontSize, textScale: context.environment.fachuanTextScale)
+        tv.font = .systemFont(ofSize: resolvedFont)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
         tv.defaultParagraphStyle = paragraph
@@ -147,7 +149,7 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
             let length = (text as NSString).length
             tv.setSelectedRange(NSRange(location: length, length: 0))
             tv.typingAttributes = [
-                .font: NSFont.systemFont(ofSize: fontSize),
+                .font: NSFont.systemFont(ofSize: resolvedFont),
                 .foregroundColor: NSColor(FachuanColor.foreground),
                 .paragraphStyle: paragraph,
             ]
@@ -158,6 +160,11 @@ public struct MenuBarPlainTextEditor: NSViewRepresentable {
            abs(tv.frame.width - tvWidth) > 0.5 {
             tv.frame.size.width = tvWidth
         }
+    }
+
+    /// AppKit 文本视图不走 SwiftUI `.menuBarFont`：同样按 `fachuanTextScale` 缩放基准字号。
+    nonisolated static func resolvedFontSize(baseSize: CGFloat, textScale: CGFloat) -> CGFloat {
+        MenuBarFontMetrics.scaledSize(baseSize: baseSize, textScale: textScale)
     }
 
     private func colorSchemePlaceholder(_ context: Context) -> NSColor {
@@ -230,13 +237,13 @@ public struct MenuBarPlainTextEditor: View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
                 Text(placeholder)
-                    .font(.system(size: fontSize))
+                    .menuBarFont(fontSize)
                     .foregroundStyle(MenuBarTheme().fgSubtle(for: colorScheme))
                     .padding(.top, verticalInset)
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
-                .font(.system(size: fontSize))
+                .menuBarFont(fontSize)
                 .scrollContentBackground(.hidden)
                 .padding(.top, verticalInset)
         }
@@ -402,7 +409,7 @@ public struct MenuBarFilePreviewSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(file.filename)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .menuBarFont(12.5, weight: .semibold)
                     .foregroundStyle(theme.fg(for: colorScheme))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -427,7 +434,7 @@ public struct MenuBarFilePreviewSheet: View {
 
             if let dragHint {
                 Text(dragHint)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.amberFg(for: colorScheme))
                     .padding(.horizontal, 16)
                     .padding(.top, 8)

@@ -15,12 +15,12 @@ extension MenuBarCourtSmsPane {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("最近记录")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .menuBarFont(11.5, weight: .semibold)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                 Spacer(minLength: 0)
                 if store.courtSmsTotal > 0 {
                     Text("\(store.courtSmsTotal)")
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .menuBarFont(11.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                 }
             }
@@ -90,7 +90,7 @@ extension MenuBarCourtSmsPane {
                 .controlSize(.small)
                 .accessibilityHidden(true)
             Text(message)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -112,22 +112,22 @@ extension MenuBarCourtSmsPane {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("当前处理 #\(detail.id)")
-                    .font(.system(size: 11, weight: .semibold))
+                    .menuBarFont(11, weight: .semibold)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                 Text(CourtSmsPipeline.statusLabel(detail.status))
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                 Spacer(minLength: 0)
             }
             if detail.documents.isEmpty {
                 Text("暂无可下载文书")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
             } else {
                 ForEach(Array(detail.documents.enumerated()), id: \.offset) { index, document in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(document.name.isEmpty ? "文书 \(index + 1)" : document.name)
-                            .font(.system(size: 12, weight: .medium))
+                            .menuBarFont(12, weight: .medium)
                             .foregroundStyle(theme.fg(for: colorScheme))
                             .lineLimit(1)
                         completedDocumentActions(
@@ -151,7 +151,7 @@ extension MenuBarCourtSmsPane {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rowTitle(item))
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .menuBarFont(12.5, weight: .semibold)
                         .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -159,13 +159,13 @@ extension MenuBarCourtSmsPane {
                     HStack(spacing: 6) {
                         if let caseName = item.caseName, !caseName.isEmpty {
                             Text(caseName)
-                                .font(.system(size: 11))
+                                .menuBarFont(11)
                                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                                 .lineLimit(1)
                         }
                         if !dateText.isEmpty {
                             Text(dateText)
-                                .font(.system(size: 11))
+                                .menuBarFont(11)
                                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                                 .lineLimit(1)
                         }
@@ -185,7 +185,7 @@ extension MenuBarCourtSmsPane {
             }
             if !item.isPendingManual, !item.isCompleted, let error = item.errorMessage, !error.isEmpty {
                 Text(error)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.redFg(for: colorScheme))
                     .lineLimit(2)
             }

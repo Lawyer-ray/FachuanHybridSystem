@@ -62,7 +62,7 @@ struct MenuBarPaymentDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(MenuBarFinanceFormat.amountText(payment.amount))
-                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                    .menuBarFont(22, weight: .bold, design: .monospaced)
                     .foregroundStyle(theme.fg(for: colorScheme))
                     .lineLimit(1)
                 MenuBarTag(
@@ -74,12 +74,12 @@ struct MenuBarPaymentDetailView: View {
             }
             HStack(spacing: 8) {
                 Text(MenuBarFinanceFormat.payerText(payment))
-                    .font(.system(size: 11.5))
+                    .menuBarFont(11.5)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(MenuBarFinanceFormat.shortDate(payment.receivedAt))
-                    .font(.system(size: 11.5).monospacedDigit())
+                    .menuBarFont(11.5, monospacedDigit: true)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
             }
@@ -94,13 +94,13 @@ struct MenuBarPaymentDetailView: View {
     private var remarkCard: some View {
         HStack(alignment: .top, spacing: 8) {
             Text("银行摘要")
-                .font(.system(size: 11.5))
+                .menuBarFont(11.5)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
                 .frame(width: 72, alignment: .leading)
             Text(payment.bankRemark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "（无附言）"
                 : payment.bankRemark)
-                .font(.system(size: 12))
+                .menuBarFont(12)
                 .foregroundStyle(theme.fg(for: colorScheme))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct MenuBarPaymentDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("归属项目")
-                    .font(.system(size: 11, weight: .semibold))
+                    .menuBarFont(11, weight: .semibold)
                     .foregroundStyle(theme.fgSubtle(for: colorScheme))
                 Spacer(minLength: 0)
                 Button(showContractPicker ? "收起" : "换个项目") {
@@ -123,7 +123,7 @@ struct MenuBarPaymentDetailView: View {
             }
             if payment.candidates.isEmpty {
                 Text("没有自动匹配到项目，请点「换个项目」选择。")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -163,17 +163,17 @@ struct MenuBarPaymentDetailView: View {
         if let id = selectedContractId {
             HStack(spacing: 6) {
                 Text("将认领到")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Text(selectedContractName(for: id))
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(2)
                 Spacer(minLength: 0)
             }
         } else {
             Text("请选择一个项目后再确认认领")
-                .font(.system(size: 11, weight: .medium))
+                .menuBarFont(11, weight: .medium)
                 .foregroundStyle(FachuanColor.statusYellowFg)
         }
     }

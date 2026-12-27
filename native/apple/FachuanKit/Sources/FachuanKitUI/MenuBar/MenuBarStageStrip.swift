@@ -58,7 +58,7 @@ public struct MenuBarStageStrip: View {
             }
             if let message, !message.isEmpty {
                 Text(message)
-                    .font(FachuanType.meta)
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -103,7 +103,7 @@ public struct MenuBarStageStrip: View {
                 }
                 .clipShape(Capsule())
             Text(title)
-                .font(FachuanType.micro.weight(labelWeight(for: state)))
+                .menuBarFont(10, weight: labelWeight(for: state))
                 .foregroundStyle(labelColor(for: state))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
