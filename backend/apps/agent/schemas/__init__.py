@@ -22,6 +22,7 @@ from .memory_schemas import (
     PromoteIn,
     SnapshotOut,
 )
+from .push_schemas import PushDeviceAck, PushDeviceIn
 from .question_schemas import QuestionAnswerIn, QuestionAnswerItem
 from .session_schemas import (
     AgentSpecIn,
@@ -85,6 +86,8 @@ __all__ = [
     "PiApprovalIn",
     "PiApprovalOut",
     "PromoteCandidateOut",
+    "PushDeviceAck",
+    "PushDeviceIn",
     "PromoteIn",
     "QuestionAnswerIn",
     "QuestionAnswerItem",

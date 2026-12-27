@@ -12,6 +12,7 @@ from .approval_api import router as approval_router
 from .attachment_api import router as attachment_router
 from .bot_api import router as bot_router
 from .chat_api import router as chat_router
+from .push_api import router as push_router
 from .qoder_auth_api import router as qoder_auth_router
 from .question_api import router as question_router
 from .review_api import router as review_router
@@ -36,4 +37,5 @@ router.add_router("", synthesis_router)
 router.add_router("", attachment_router)
 router.add_router("", skill_router)
 router.add_router("", usage_router)
+router.add_router("", push_router)
 router.add_router("", qoder_auth_router)
