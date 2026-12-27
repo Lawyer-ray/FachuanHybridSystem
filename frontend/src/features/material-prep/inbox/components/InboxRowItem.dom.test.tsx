@@ -64,6 +64,7 @@ function row(over: Partial<InboxRow> & { id: number }): InboxRow {
     attachments: [],
     uploaded_by_id: null,
     uploaded_by_name: '',
+  urgency_tag: '',
     created_at: now,
     status: 'todo',
     segs: 0,
