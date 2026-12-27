@@ -526,6 +526,29 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         }
     }
 
+    /// 等 Mock API 的调用记录连续 `quietPeriod` 秒不再增长（用于等 pause 时已在飞的一次 tick 落账）。
+    private func waitUntilCallCountSettles(
+        _ api: MockMenuBarDomainAPI,
+        label: String,
+        quietPeriod: TimeInterval = 0.08,
+        timeout: TimeInterval = 2
+    ) async throws {
+        let end = Date().addingTimeInterval(timeout)
+        var lastCount = await api.calls.count
+        var stableSince = Date()
+        while Date() < end {
+            try await Task.sleep(for: .milliseconds(5))
+            let count = await api.calls.count
+            if count != lastCount {
+                lastCount = count
+                stableSince = Date()
+                continue
+            }
+            if Date().timeIntervalSince(stableSince) >= quietPeriod { return }
+        }
+        XCTFail("等待超时：\(label)")
+    }
+
     private func smsRow(_ id: Int, status: String = "completed", caseName: String? = nil) -> CourtSmsItem {
         CourtSmsItem(
             id: id, content: "样例案号-\(id)送达", receivedAt: "2026-12-24T10:00:00Z",
@@ -1276,13 +1299,39 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         try await waitUntil("周期刷新开始") { await api.calls.count >= 2 }
 
         store.pauseForHidden()
+        // 一次 tick 会打好几个接口（并发计数 + 当前页签静默重拉）；waitUntil 可能在 tick 中途返回，
+        // pause 时这次已发出的请求仍在飞（取消任务不会让 Mock 已入队的调用消失）。
+        // 先等调用记录彻底停稳，再以停稳后的计数为基线断言隐藏期间没有任何新增调用。
+        try await waitUntilCallCountSettles(api, label: "隐藏后在飞 tick 落账")
         let callsAtPause = await api.calls.count
-        try await Task.sleep(for: .milliseconds(60))
+        try await Task.sleep(for: .milliseconds(80))
         let callsWhileHidden = await api.calls.count
         XCTAssertEqual(callsWhileHidden, callsAtPause, "面板隐藏后周期刷新必须停掉")
 
         store.resumeAfterVisible()
         try await waitUntil("恢复后继续周期刷新") { await api.calls.count > callsAtPause }
+        store.stopPeriodicRefresh()
+    }
+
+    func testPeriodicRefreshInjectedTickNeverStartsNextTickAfterPause() async throws {
+        let api = MockMenuBarDomainAPI()
+        let store = MenuBarWorkbenchStore(
+            api: api,
+            account: account,
+            config: config(periodicInterval: .milliseconds(10))
+        )
+        var started = 0
+        var releaseFirstTick = false
+        // 门控模拟「慢 tick 在飞」：tick 自己不让出直到门控放开（不靠真实时长，避免慢 runner 上暂停前已起第二拍）。
+        store.startPeriodicRefresh(tick: {
+            started += 1
+            while !releaseFirstTick { await Task.yield() }
+        })
+        try await waitUntil("首个 tick 启动") { started >= 1 }
+        store.pauseForHidden()
+        releaseFirstTick = true
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(started, 1, "面板隐藏后在飞 tick 结束也不得再启动新 tick")
         store.stopPeriodicRefresh()
     }
 
