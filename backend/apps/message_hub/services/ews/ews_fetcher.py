@@ -34,6 +34,7 @@ from django.utils.dateparse import parse_datetime
 from django.utils.html import strip_tags
 
 from apps.core.exceptions import ValidationException
+from apps.core.utils.outbound_guard import OutboundTargetError
 from apps.message_hub.services.base import MessageFetcher, resolve_media_attachment_path, resolve_sync_since
 from apps.message_hub.services.mail_common import (
     BODY_TEXT_MAX,
@@ -45,6 +46,7 @@ from apps.message_hub.services.mail_common import (
     sender_allowed,
     trigger_intake_scan_by_pks,
 )
+from apps.message_hub.services.mail_target_guard import blocked_target_message, ews_request_parts, validate_ews_target
 
 if TYPE_CHECKING:
     from apps.message_hub.models import MessageSource
@@ -221,6 +223,8 @@ def _sync_folder_item_ids(
     folder_xml: str,
     sync_state: str | None,
     max_pages: int = 5,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
 ) -> tuple[list[str], str]:
     """调用 ``SyncFolderItems`` 获取增量新增 ItemId 列表与最新 ``SyncState``。"""
     item_ids: list[str] = []
@@ -237,7 +241,7 @@ def _sync_folder_item_ids(
             "<m:SyncScope>NormalItems</m:SyncScope>"
             "</m:SyncFolderItems>"
         )
-        root = _ews_post(client, url, body)
+        root = _ews_post(client, url, body, headers=headers, extensions=extensions)
         resp_msg = root.find(".//m:SyncFolderItemsResponseMessage", _NS)
         if resp_msg is None:
             break
@@ -273,6 +277,8 @@ def _find_recent_item_ids(
     folder_xml: str,
     since_dt: datetime,
     limit: int = 200,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
 ) -> list[str]:
     """首次同步（无 SyncState）或按时间窗口拉取时，用服务端 Restriction 过滤 ``DateTimeReceived >= since``。"""
     iso_since = since_dt.astimezone(timezone.get_default_timezone()).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -292,7 +298,7 @@ def _find_recent_item_ids(
         f"<m:ParentFolderIds>{folder_xml}</m:ParentFolderIds>"
         "</m:FindItem>"
     )
-    root = _ews_post(client, url, body)
+    root = _ews_post(client, url, body, headers=headers, extensions=extensions)
     ids: list[str] = []
     for node in root.findall(".//t:Message/t:ItemId", _NS):
         item_id = node.attrib.get("Id")
@@ -301,7 +307,14 @@ def _find_recent_item_ids(
     return ids
 
 
-def _fetch_items_batch(client: httpx.Client, url: str, item_ids: list[str]) -> list[dict[str, Any]]:
+def _fetch_items_batch(
+    client: httpx.Client,
+    url: str,
+    item_ids: list[str],
+    *,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """批量调用 ``GetItem`` 拿到正文与附件元信息（不下载附件字节、不修改 IsRead）。"""
     ids_xml = "".join(f'<t:ItemId Id="{xml_escape(iid)}"/>' for iid in item_ids)
     body = (
@@ -323,7 +336,7 @@ def _fetch_items_batch(client: httpx.Client, url: str, item_ids: list[str]) -> l
         f"<m:ItemIds>{ids_xml}</m:ItemIds>"
         "</m:GetItem>"
     )
-    root = _ews_post(client, url, body)
+    root = _ews_post(client, url, body, headers=headers, extensions=extensions)
     results: list[dict[str, Any]] = []
     for msg_node in root.findall(".//t:Message", _NS):
         item_id_el = msg_node.find("t:ItemId", _NS)
@@ -397,7 +410,14 @@ def _fetch_items_batch(client: httpx.Client, url: str, item_ids: list[str]) -> l
     return results
 
 
-def _download_ews_attachment(client: httpx.Client, url: str, attachment_id: str) -> tuple[bytes, str, str]:
+def _download_ews_attachment(
+    client: httpx.Client,
+    url: str,
+    attachment_id: str,
+    *,
+    headers: dict[str, str] | None = None,
+    extensions: dict[str, Any] | None = None,
+) -> tuple[bytes, str, str]:
     """按 ``AttachmentId`` 精准下载单份附件字节。"""
     body = (
         "<m:GetAttachment>"
@@ -406,7 +426,7 @@ def _download_ews_attachment(client: httpx.Client, url: str, attachment_id: str)
         "</m:AttachmentIds>"
         "</m:GetAttachment>"
     )
-    root = _ews_post(client, url, body)
+    root = _ews_post(client, url, body, headers=headers, extensions=extensions)
     att_node = root.find(".//t:FileAttachment", _NS)
     if att_node is None:
         raise ValueError("未找到指定 EWS 附件")
@@ -460,6 +480,19 @@ class ExchangeEwsFetcher(MessageFetcher):
             mark_failed(source, err)
             raise ValueError(err)
 
+        # R2-02：同步路径必须与测连路径同口径——仅 https + 443 + 公网解析，
+        # 否则带 BasicAuth 的 EWS 客户端可能直连明文 http 或内网地址（凭证外带 / SSRF）。
+        try:
+            target = validate_ews_target(url)
+        except OutboundTargetError as exc:
+            err = blocked_target_message(exc)
+            mark_failed(source, err, duration_ms=int((time.monotonic() - started) * 1000))
+            raise ValueError(err) from exc
+
+        request_headers = {"Host": target.host_header}
+        request_extensions = {"sni_hostname": target.sni_hostname}
+        pinned_url = target.pinned_url
+
         account = source.imap_account or cred.account
         since_dt = resolve_sync_since(source, window_days)
         eager_attachments = _requires_eager_attachments(source)
@@ -472,7 +505,9 @@ class ExchangeEwsFetcher(MessageFetcher):
                 folders = _watched_folders(source)
                 custom_folder_ids: dict[str, str] = {}
                 if any(f.lower() not in _DISTINGUISHED_FOLDERS for f in folders):
-                    for info in list_ews_folders(client, url):
+                    for info in list_ews_folders(
+                        client, pinned_url, headers=request_headers, extensions=request_extensions
+                    ):
                         custom_folder_ids[info["name"]] = info["id"]
                         custom_folder_ids[info["name"].lower()] = info["id"]
 
@@ -486,9 +521,11 @@ class ExchangeEwsFetcher(MessageFetcher):
                     if prev_state and window_days is None:
                         candidate_ids, next_state = _sync_folder_item_ids(
                             client,
-                            url,
+                            pinned_url,
                             folder_xml=folder_xml,
                             sync_state=prev_state,
+                            headers=request_headers,
+                            extensions=request_extensions,
                         )
                         if next_state:
                             ews_states[folder] = next_state
@@ -497,17 +534,21 @@ class ExchangeEwsFetcher(MessageFetcher):
                         # 并刷新一次 SyncState 供后续秒级增量使用
                         candidate_ids = _find_recent_item_ids(
                             client,
-                            url,
+                            pinned_url,
                             folder_xml=folder_xml,
                             since_dt=since_dt,
+                            headers=request_headers,
+                            extensions=request_extensions,
                         )
                         if not prev_state:
                             _, init_state = _sync_folder_item_ids(
                                 client,
-                                url,
+                                pinned_url,
                                 folder_xml=folder_xml,
                                 sync_state="",
                                 max_pages=1,
+                                headers=request_headers,
+                                extensions=request_extensions,
                             )
                             if init_state:
                                 ews_states[folder] = init_state
@@ -517,7 +558,13 @@ class ExchangeEwsFetcher(MessageFetcher):
 
                     for start in range(0, len(candidate_ids), _GET_ITEM_BATCH_SIZE):
                         batch_ids = candidate_ids[start : start + _GET_ITEM_BATCH_SIZE]
-                        items = _fetch_items_batch(client, url, batch_ids)
+                        items = _fetch_items_batch(
+                            client,
+                            pinned_url,
+                            batch_ids,
+                            headers=request_headers,
+                            extensions=request_extensions,
+                        )
                         if not items:
                             continue
 
@@ -548,7 +595,11 @@ class ExchangeEwsFetcher(MessageFetcher):
                                 if should_dl:
                                     try:
                                         raw_bytes, _, _ = _download_ews_attachment(
-                                            client, url, str(att["ews_attachment_id"])
+                                            client,
+                                            pinned_url,
+                                            str(att["ews_attachment_id"]),
+                                            headers=request_headers,
+                                            extensions=request_extensions,
                                         )
                                         rel_path, _ = build_local_attachment_path(
                                             source.pk,
@@ -644,9 +695,20 @@ class ExchangeEwsFetcher(MessageFetcher):
         if cred is None:
             raise ValidationException("邮件源未配置登录凭证")
         url = resolve_ews_url(source)
+        try:
+            target = validate_ews_target(url)
+        except OutboundTargetError as exc:
+            raise ValueError(blocked_target_message(exc)) from exc
+        pinned_url, request_headers, request_extensions = ews_request_parts(target)
         account = source.imap_account or cred.account
         with _ews_client(account, cred.password) as client:
-            content, name, ct = _download_ews_attachment(client, url, ews_att_id)
+            content, name, ct = _download_ews_attachment(
+                client,
+                pinned_url,
+                ews_att_id,
+                headers=request_headers,
+                extensions=request_extensions,
+            )
 
         filename = str((target_att or {}).get("filename") or name or f"attachment_{part_index}")
         content_type = str((target_att or {}).get("content_type") or ct or "application/octet-stream")

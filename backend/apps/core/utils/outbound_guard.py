@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -115,13 +115,22 @@ def is_public_ip(value: str | IPAddress) -> bool:
     return True
 
 
-def resolve_host_ips(host: str) -> list[IPAddress]:
-    """``socket.getaddrinfo`` → 去重后的 IP 列表；解析失败抛 OSError。"""
-    infos = socket.getaddrinfo(_strip_host(host), None)
+HostResolver = Callable[[str], Sequence[str]]
+
+
+def resolve_host_ips(host: str, *, resolver: HostResolver | None = None) -> list[IPAddress]:
+    """``socket.getaddrinfo``（或注入的 ``resolver``）→ 去重后的 IP 列表；解析失败抛 OSError。
+
+    ``resolver`` 仅供调用方/单测注入 DNS 桩：返回该主机的全部 IP 字符串。
+    """
+    normalized = _strip_host(host)
+    if resolver is not None:
+        raw_values = [str(item) for item in resolver(normalized)]
+    else:
+        raw_values = [str(info[4][0]) for info in socket.getaddrinfo(normalized, None)]
     seen: set[str] = set()
     addresses: list[IPAddress] = []
-    for info in infos:
-        raw = str(info[4][0])
+    for raw in raw_values:
         addr = parse_ip(raw)
         if addr is None:
             continue
@@ -141,7 +150,7 @@ def select_pinned_ip(addresses: Sequence[IPAddress]) -> IPAddress:
     return addresses[0]
 
 
-def resolve_validated_ip(host: str) -> str | None:
+def resolve_validated_ip(host: str, *, resolver: HostResolver | None = None) -> str | None:
     """解析 host 并校验**全部**地址；返回可钉的已校验 IP 字符串，失败/非公网返回 None。
 
     ``host`` 可以是字面 IP 或域名。域名的任一 A/AAAA 记录落在非公网段即整体拒绝
@@ -154,8 +163,13 @@ def resolve_validated_ip(host: str) -> str | None:
     if literal is not None:
         return str(literal) if is_public_ip(literal) else None
     try:
-        addresses = resolve_host_ips(normalized)
-    except OSError:
+        if resolver is not None:
+            addresses = resolve_host_ips(normalized, resolver=resolver)
+        else:
+            # 保持无参调用形状：既有调用方/单测用 ``patch(..., side_effect=lambda host: ...)``
+            # 桩住 ``resolve_host_ips``，多传一个关键字会把桩打崩。
+            addresses = resolve_host_ips(normalized)
+    except (OSError, ValueError):
         return None
     if not addresses:
         return None
@@ -181,6 +195,7 @@ def validate_outbound_host(
     *,
     port: int | None = None,
     allowed_ports: frozenset[int] | None = None,
+    resolver: HostResolver | None = None,
 ) -> str:
     """校验主机（字面 IP 或域名）解析出的全部地址均公网，可选校验端口；返回可钉 IP。"""
     raw = _strip_host(host)
@@ -190,7 +205,7 @@ def validate_outbound_host(
         raise OutboundTargetError(f"目标主机格式不合法：{raw}")
     if port is not None:
         validate_port(port, allowed_ports=allowed_ports)
-    pinned = resolve_validated_ip(raw)
+    pinned = resolve_validated_ip(raw, resolver=resolver)
     if pinned is None:
         raise OutboundTargetError(f"目标主机属于内网/本机/保留地址或无法解析：{raw}")
     return pinned
@@ -246,6 +261,7 @@ def validate_outbound_url(
     *,
     schemes: Sequence[str] = ("http", "https"),
     allowed_ports: frozenset[int] | None = None,
+    resolver: HostResolver | None = None,
 ) -> ValidatedOutboundURL:
     """校验出站 URL（协议白名单 / 禁 userinfo / 端口 / 全部解析地址公网），失败抛错。"""
     raw = (url or "").strip()
@@ -271,7 +287,7 @@ def validate_outbound_url(
     if port is None:
         raise OutboundTargetError(f"无法确定端口：{scheme}")
     validate_port(port, allowed_ports=allowed_ports)
-    pinned = resolve_validated_ip(host)
+    pinned = resolve_validated_ip(host, resolver=resolver)
     if pinned is None:
         raise OutboundTargetError(f"目标地址属于内网/本机/保留段或无法解析：{host}")
     return ValidatedOutboundURL(
