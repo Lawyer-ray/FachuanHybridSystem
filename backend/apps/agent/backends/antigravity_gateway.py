@@ -50,9 +50,10 @@ key（``key_scheduler``），后端必须照着用（见 ``base.py`` 的 ``RunCo
 
 ## 红线二：key 不进 URL、不进日志
 
-URL 里只放随机 token（``uuid4().hex``），真 key 留在进程内存。日志只写 token 前缀与
-上游 origin —— 代理是**每条请求都过**的热路径，一行 ``logger.debug`` 里带上 key
-就等于把凭证写进 ``logs/api.log``。
+URL 里只放随机 token（``uuid4().hex``），真 key 留在进程内存。代理是**每条请求都过**
+的热路径，一行 ``logger.debug`` 里带上 key 就等于把凭证写进 ``logs/api.log``。
+**路由 token 同样不进日志**（安全审计 C-22）：路径里的 token 等价于上游临时凭据，
+日志/异常文本只写固定路由前缀与脱敏路径（``/r/<redacted>/...``）及上游 origin。
 
 ## 红线三：内网网关必须绕开系统代理
 
@@ -79,6 +80,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+
+from .gateway_log_redaction import safe_route_path
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +152,7 @@ def normalize_request_body(body: bytes, extra_body: dict[str, Any] | None = None
 class GatewayLease:
     """一次运行的代理租约：harness 该用的地址 + 注销用的 token。"""
 
-    #: 随机路由 token（**不是** key）。注销与日志标识都用它。
+    #: 随机路由 token（**不是** key）。只用于注销；**不得进日志**（C-22）。
     token: str
     #: 交给 harness 的 base_url（形如 ``http://127.0.0.1:<port>/r/<token>/v1``）。
     base_url: str
@@ -160,7 +163,8 @@ class _Route:
     """一条运行的路由：打哪个上游、用哪把 key。"""
 
     base_url: str
-    #: 真实 key。**不得进日志**——需要标识时只用 :attr:`token` 前缀。
+    #: 真实 key。**不得进日志**（需要标识时用 :attr:`~_Route.token` 的 SHA-256 指纹也没必要——
+    #: 日志只写脱敏后的上游路径）。
     api_key: str
     #: 本轮要补进请求体的字段（``gateway_profile.wire_fields`` 的产物）；空 = 不补。
     extra_body: dict[str, Any]
@@ -344,7 +348,14 @@ class LoopbackGateway:
             # ``_wrap_error`` 映射成 UNAVAILABLE。不接宽异常——代理不是兜底层，
             # 真正的程序 bug 应该带着堆栈冒到日志里，而不是被这里压成 502。
             await client.aclose()
-            logger.warning("antigravity loopback 转发失败 route=%s… err=%s", token[:8], type(exc).__name__)
+            # C-22：只记 method + 固定前缀/脱敏路径（不含 token）+ 异常类型；
+            # 不记 token 前缀（哪怕是 8 位也不可接受），也不把 exc 文本展开（可能带 URL）。
+            logger.warning(
+                "antigravity loopback 转发失败 method=%s route=%s err=%s",
+                request.method,
+                safe_route_path(path),
+                type(exc).__name__,
+            )
             return Response("upstream unreachable", status_code=502)
 
         passthrough = {

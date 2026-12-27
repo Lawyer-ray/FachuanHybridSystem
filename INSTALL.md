@@ -383,7 +383,8 @@ Web 与 qcluster 可按任意顺序启动；涉及异步任务时需保持 qclus
 uv run python manage.py qcluster
 
 # 终端2（backend/apiSystem；与 make run / Docker 相同的 ASGI 入口）
-uv run uvicorn apiSystem.asgi:application --host 0.0.0.0 --port 8002
+# 开发栈默认无认证：只绑本机回环。需要局域网直连时显式 --host 0.0.0.0（仅限可信网络）。
+uv run uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002
 ```
 
 ### 3.6 安装前端
@@ -614,8 +615,8 @@ uv run python manage.py collectstatic --noinput
 # 终端1
 uv run python manage.py qcluster
 
-# 终端2
-uv run python manage.py runserver 0.0.0.0:8002
+# 终端2（默认只绑本机回环；需要局域网直连时显式 0.0.0.0:8002，仅限可信网络）
+uv run python manage.py runserver 127.0.0.1:8002
 ```
 
 ## 5. AI 平台配置（多 Key 并发 / 多平台）

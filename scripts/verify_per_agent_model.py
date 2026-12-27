@@ -406,7 +406,7 @@ def _report_stale(gaps: list[str]) -> int:
     _fail("")
     _fail("重启 :8002 让改动生效后再跑本脚本：")
     _fail(
-        "  lsof -ti tcp:8002 | xargs -r kill && (cd backend && .venv/bin/python manage.py runserver 0.0.0.0:8002)"
+        "  lsof -ti tcp:8002 | xargs -r kill && (cd backend && .venv/bin/python manage.py runserver 127.0.0.1:8002)"
     )
     return EXIT_STALE
 

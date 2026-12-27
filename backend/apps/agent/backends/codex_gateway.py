@@ -24,6 +24,9 @@ codex 0.161 的 HTTP 客户端（reqwest）配置是
   （``/r/<token>/v1/responses``），token 不匹配一律 401。
 - **key 不进 URL、不进日志**：token 只是路由凭据，真正的 ``Authorization``
   由本进程按 token 查表注入。
+- **路由 token 也不进日志**（安全审计 C-22）：路径里的随机 token 等价于临时凭据，
+  ``BaseHTTPRequestHandler`` 默认的 ``log_message`` 会把含 ``/r/<token>/...`` 的
+  requestline 直接打出来；本模块只记 method + 脱敏路径 + 状态码，异常文本同样脱敏。
 - **出网不带代理**：转发用 ``urllib`` 且显式 ``ProxyHandler({})``——这是整个模块
   存在的意义，绝不能继承宿主代理。
 - **透传**：只补 ``Authorization``，请求体与响应（含 SSE 流）一律原样搬运、
@@ -42,6 +45,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, urlunsplit
+
+from .gateway_log_redaction import redact_route_token, safe_route_path
 
 logger = logging.getLogger(__name__)
 
@@ -105,9 +110,21 @@ def _split_path(path: str) -> tuple[str, str] | None:
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        # C-22：不打印基类的原始 requestline（它带 /r/<token>/...）。只记 method +
+        # 脱敏路径（丢 query）+ 状态码/字节数。
+        self.log_message(
+            "%s %s %s %s",
+            getattr(self, "command", "-") or "-",
+            safe_route_path(str(getattr(self, "path", "") or "")),
+            code,
+            size,
+        )
+
     def log_message(self, fmt: str, *args: object) -> None:
         # 默认实现往 stderr 打每条请求；这里降级到 debug，避免刷爆后端日志。
-        logger.debug("codex proxy: %s", fmt % args if args else fmt)
+        # C-22：无论调用方传了什么（requestline / 错误文本），落日志前都把路由 token 脱敏。
+        logger.debug("codex proxy: %s", redact_route_token(fmt % args if args else fmt))
 
     def _fail(self, code: int, message: str) -> None:
         body = json.dumps({"error": {"message": message}}).encode()
@@ -181,12 +198,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            logger.warning("codex proxy 转发失败：%s", exc)
+            # C-22：异常文本可能带完整 URL（含 /r/<token>/...），落日志/回包前先脱敏。
+            detail = redact_route_token(exc)
+            logger.warning("codex proxy 转发失败：%s", detail)
             if sent_headers:
                 # 响应头已发出，不能再写第二份状态行；断开连接让客户端看到截断。
                 self.close_connection = True
                 return
-            self._fail(502, f"codex proxy upstream failed: {exc}")
+            self._fail(502, f"codex proxy upstream failed: {detail}")
 
 
 class GatewayProxy:
