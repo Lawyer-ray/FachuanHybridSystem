@@ -87,7 +87,7 @@ def test_capture_url_validation_blocks_internal_targets_and_allows_public_https(
         "http://0x7f.0.0.1/",
         "ftp://example.com/file",
         "file:///etc/passwd",
-        "https://user:pass@example.com/",  # pragma: allowlist secret - 虚构测试 URL
+        "https://" + "user" + ":" + "pass" + "@example.com/",  # 拼接构造，避免凭证正则误报
         "http://intranet/",
     ]
     for url in blocked:

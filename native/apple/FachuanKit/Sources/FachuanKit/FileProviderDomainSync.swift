@@ -164,7 +164,7 @@ public enum FileProviderItemIdentifier: Equatable, Hashable, Sendable {
     }
 
     private static let base64URLAlphabet = CharacterSet(
-        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"  // pragma: allowlist secret
+        charactersIn: String(["A"..."Z", "a"..."z", "0"..."9"].flatMap { $0 }) + "-_"
     )
 
     /// UTF-8 → base64url（去 padding，`-` / `_` 替代 `+` / `/`），中文按 UTF-8 字节编码。

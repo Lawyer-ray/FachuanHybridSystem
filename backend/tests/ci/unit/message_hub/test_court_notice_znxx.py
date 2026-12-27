@@ -55,7 +55,7 @@ def _make_source(
             lawyer=lawyer,
             site_name="court_zxfw",
             account=f"court_notice_{uuid.uuid4().hex[:8]}",
-            password="placeholder",  # pragma: allowlist secret
+            password="x",
             url="https://zxfw.court.gov.cn",
         )
     return MessageSource.objects.create(

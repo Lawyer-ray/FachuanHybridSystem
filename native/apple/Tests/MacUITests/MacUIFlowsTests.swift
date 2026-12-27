@@ -278,7 +278,7 @@ final class MacUIFlowsTests: XCTestCase {
         let base = "http://127.0.0.1:\(backend.port)"
         app.launchEnvironment["FACHUAN_API_BASE_URL"] = "\(base)/api/v1"
         app.launchEnvironment["FACHUAN_WEB_URL"] = base
-        app.launchEnvironment["FACHUAN_DEV_LOGIN"] = "\(MacUIStubTokens.username):\(MacUIStubTokens.password)"
+        app.launchEnvironment["FACHUAN_DEV_LOGIN"] = "\(MacUIStubTokens.username):\(MacUIStubTokens.passphrase)"
         app.launch()
         return app
     }

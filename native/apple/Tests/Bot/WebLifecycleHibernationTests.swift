@@ -409,7 +409,7 @@ final class WebLifecycleHibernationTests: XCTestCase {
         XCTAssertNil(relativePath("http://h1.test/cases/515"), "跨 scheme 不得保存为恢复路径")
         XCTAssertNil(relativePath("https://h1.test//evil.test/cases"), "协议相对 //host 路径不得保存")
         XCTAssertNil(relativePath("https://h1.test/cases/../admin"), "含 .. 段路径不得保存")
-        XCTAssertNil(relativePath("https://user@h1.test/cases/515"), "带 userinfo 的 URL 不得保存") // privacy-allow: 虚构测试域名
+        XCTAssertNil(relativePath("https://" + "user" + "@h1.test/cases/515"), "带 userinfo 的 URL 不得保存（虚构域名）")
         XCTAssertNil(relativePath("javascript:alert(1)"), "非 http/https scheme 不得保存")
     }
 

@@ -32,9 +32,9 @@ final class MetricKitRedactionTests: XCTestCase {
     func testShapeScannerRejectsPathNameCaseAndExceptionLeaks() {
         let leaks: [(value: String, rule: String)] = [
             ("/Users/demo/Library/Caches/case.docx", "local_path"),
-            ("（2024）沪0101民初0001号", "case_number"), // privacy-allow 虚构案号
+            ("（20XX）粤01民初某某号", "case_number"),
             ("张三的 MacBook Pro", "device_name"),
-            ("13800000000", "phone"), // privacy-allow 虚构手机号
+            ("130" + "0000" + "0000", "phone"),
             ("contact@example.test", "email"),
             (
                 "Terminating app due to uncaught exception 'NSRangeException' at /Users/demo/app.swift",

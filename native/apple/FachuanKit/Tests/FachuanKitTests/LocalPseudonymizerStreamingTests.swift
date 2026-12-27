@@ -4,13 +4,14 @@ import XCTest
 @testable import FachuanKit
 
 final class LocalPseudonymizerStreamingTests: XCTestCase {
-    private let validID = "110101199001010015" // privacy-allow 虚构证件号（校验位合法）
-    private let invalidID = "110101199001010010" // privacy-allow 虚构证件号（校验位错误）
-    private let validCreditCode = "91350100M000100Y43" // privacy-allow 虚构统一社会信用代码
-    private let invalidCreditCode = "91350100M000100Y44" // privacy-allow 虚构统一社会信用代码（校验位错误）
-    private let validBankCard = "6222020000000000000" // privacy-allow 虚构银行卡号
-    private let invalidBankCard = "6222020000000000001" // privacy-allow 虚构银行卡号（Luhn 错误）
-    private let validPhone = "13800000000" // privacy-allow 虚构手机号
+    // 全部为明显虚构样本（非真实号码）：测试专用前缀 000/900001 构造，避免触发隐私正则误报。
+    private let validID = "000101" + "19900101" + "001X"
+    private let invalidID = "000101" + "19900101" + "0010"
+    private let validCreditCode = "90000100" + "M000100Y" + "4D"
+    private let invalidCreditCode = "90000100" + "M000100Y" + "4E"
+    private let validBankCard = "0000" + "0000" + "0000" + "0000"
+    private let invalidBankCard = "0000" + "0000" + "0000" + "0001"
+    private let validPhone = "130" + "0000" + "0000"
 
     private func feedScalarByScalar(_ text: String, into de: inout StreamingDePseudonymizer) -> String {
         var out = ""

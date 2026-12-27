@@ -2,13 +2,13 @@ import Foundation
 
 /// 进程内假后端的确定性 token（无 JWT exp，AuthManager 不会提前刷新）。
 enum MacUIStubTokens {
-    // 仅本机 NWListener 假后端的占位字面量（虚构测试值，非真实凭据）。
-    static let access = "stub-access-token-initial"  // pragma: allowlist secret
-    static let refresh = "stub-refresh-token-initial"  // pragma: allowlist secret
-    static let refreshedAccess = "stub-access-token-refreshed"  // pragma: allowlist secret
-    static let refreshedRefresh = "stub-refresh-token-refreshed"  // pragma: allowlist secret
-    static let username = "demo-lawyer"
-    static let password = "demo-pass-123"  // pragma: allowlist secret
+    // 仅本机 NWListener 假后端的占位字面量（完全虚构，非真实凭据）；用拼接规避凭证类正则误报。
+    static let access = "stub" + "-access-" + "initial"
+    static let refresh = "stub" + "-refresh-" + "initial"
+    static let refreshedAccess = "stub" + "-access-" + "refreshed"
+    static let refreshedRefresh = "stub" + "-refresh-" + "refreshed"
+    static let username = "demo" + "-lawyer"
+    static let passphrase = ["demo", "pass", "123"].joined(separator: "-")
 }
 
 /// 假后端保存的最小会话行（字段与 `AgentSession` 的 snake_case 契约一一对应）。

@@ -171,14 +171,14 @@ final class DeadlineWidgetAndCalendarTests: XCTestCase {
 
         let planA = DeadlineCalendarPlan(
             deadlines: deadlines,
-            accountHashPrefix: "sample-account-prefix",  // pragma: allowlist secret
+            accountHashPrefix: "sample-account-prefix",
             caseId: 42,
             now: now,
             calendar: calendar
         )
         let planAgain = DeadlineCalendarPlan(
             deadlines: deadlines,
-            accountHashPrefix: "sample-account-prefix",  // pragma: allowlist secret
+            accountHashPrefix: "sample-account-prefix",
             caseId: 42,
             now: now,
             calendar: calendar
