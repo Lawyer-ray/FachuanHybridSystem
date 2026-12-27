@@ -111,6 +111,17 @@ jobs:
             --base "${base}" \
             --head HEAD
 
+  # 确定性隐私门禁（D-BENCHMARK §2.9）。
+  #
+  # 为什么不再叫「LLM privacy review」：旧实现只在 pull_request 上注入
+  # `ANTHROPIC_API_KEY` 并执行 PR checkout 里的 `privacy_review.py`——同仓分支可改脚本
+  # 外带 secret；且 runner 没有 claude CLI、仓库也没配 secret 时直接 `exit 0`，导致该
+  # job **从未真审过任何 PR 却永远绿**（永久假绿）。
+  #
+  # 现在 PR 上跑的是 `security_guard.py --check privacy`（纯标准库、无密钥、确定性正则：
+  # 真实姓名/案名/公司/证件号/电话/案号/门牌地址），失败就是真失败；LLM 复审已移到
+  # 受信事件 workflow `privacy-review-llm.yml`（workflow_dispatch / schedule，checkout
+  # 默认分支代码、只把 diff 文本送审、不在 pull_request 上注入任何密钥）。
   privacy-review:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -121,32 +132,28 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: LLM privacy review (requires claude CLI + API key)
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: "Privacy gate (deterministic regex: names/companies/cases/IDs/phones/addresses)"
         run: |
           set -euo pipefail
-          if ! command -v claude &>/dev/null || [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-            echo "Claude CLI or API key not available, skipping LLM privacy review."
-            exit 0
-          fi
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
             # 不要加 --depth=1：同 backend-security-guard，浅拉会把 origin/main 变成浅边界，
             # base 前进后 `git merge-base` 失败并被 set -e 静默吞成 exit 1。
             git fetch origin "${GITHUB_BASE_REF}" --quiet || true
             if ! base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"; then
-              echo "::error::git merge-base HEAD origin/${GITHUB_BASE_REF} 失败，无法确定 PR 的 base 提交；拒绝静默跳过 LLM 隐私复审。"
+              echo "::error::git merge-base HEAD origin/${GITHUB_BASE_REF} 失败，无法确定 PR 的 base 提交；拒绝静默跳过隐私门禁。"
               exit 1
             fi
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
           fi
           if [ -z "${base}" ]; then
-            echo "No base commit found, skipping LLM privacy review."
-            exit 0
+            echo "::error::无法确定 base 提交，拒绝静默跳过隐私门禁（§2.9 fail-closed）。"
+            exit 1
           fi
-          python3 backend/devtools/privacy_review.py \
+          python3 backend/devtools/security_guard.py \
+            --check privacy \
+            --mode range \
             --base "${base}" \
             --head HEAD
 

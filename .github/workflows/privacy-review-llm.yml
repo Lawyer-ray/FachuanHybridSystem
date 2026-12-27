@@ -1,0 +1,99 @@
+name: privacy-review-llm
+
+# 受信事件 LLM 隐私审计（D-BENCHMARK §2.9）。
+#
+# 为什么单独一个 workflow：
+# - 旧 `backend-ci.yml` 的 `privacy-review` job 在 `pull_request` 上注入
+#   `ANTHROPIC_API_KEY` 并执行 PR checkout 里的 `backend/devtools/privacy_review.py`：
+#   同仓分支（协作者 / AI agent 推的分支）可改脚本外带 secret；且 runner 没有 claude CLI、
+#   仓库也没配 secret 时直接 `exit 0` → **从未真审过任何 PR 却永远绿**（永久假绿）。
+# - 现在 PR 上的 `privacy-review` 检查是 `privacy-review` job 的确定性正则门禁
+#   （`security_guard.py --check privacy`，无密钥）；LLM 复审搬到这里：
+#   **只在受信事件触发**（`workflow_dispatch` / 每周 `schedule`，均不在 PR 上），
+#   始终 checkout 默认分支代码（不执行 PR 里的脚本），只把 `base..head` 的 diff 文本送审。
+# - 缺 `ANTHROPIC_API_KEY` / claude CLI / 模型输出解析失败一律 fail-closed
+#   （`FACHUAN_PRIVACY_REVIEW_STRICT=1`），不再静默 `exit 0`。
+#
+# Owner 配置（仓库 Settings，代码改不到）：
+# 1. 新建 Environment `privacy-llm`，配置 Required reviewers 与 Deployment branches
+#    仅 `main`；把 `ANTHROPIC_API_KEY` 配成 **environment secret**（不是 repository
+#    secret），这样只有通过审批的受信运行才能拿到密钥。
+# 2. 未配置密钥前，本 workflow 的运行会以「缺 ANTHROPIC_API_KEY (strict mode: failing
+#    closed)」失败——这是刻意的：**没跑就不许显示绿**。
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit/ref (optional; default = default branch's first parent)"
+        required: false
+        default: ""
+      head:
+        description: "Head commit/ref (optional; default = default branch HEAD)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 3 * * 0"  # 每周日 UTC 3:00
+
+permissions:
+  contents: read
+
+concurrency:
+  group: privacy-review-llm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  llm-privacy-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: privacy-llm
+    steps:
+      - name: Checkout default branch (never PR code)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+
+      - name: Install claude CLI
+        # 固定版本：上游是移动依赖，版本漂移会改变 --output-format json 的字段形状。
+        run: npm install -g @anthropic-ai/claude-code@2.1.353
+
+      - name: LLM privacy audit (strict, fail-closed)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FACHUAN_PRIVACY_REVIEW_STRICT: "1"
+          DISPATCH_BASE: ${{ inputs.base }}
+          DISPATCH_HEAD: ${{ inputs.head }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          is_sha_or_ref() {
+            # 只允许 git ref/commit 字符，拒绝 option-like 值（--upload-pack=... 之类）
+            [[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "$1" != -* ]]
+          }
+          head="${DISPATCH_HEAD:-HEAD}"
+          base="${DISPATCH_BASE:-}"
+          if [ -n "${base}" ]; then
+            if ! is_sha_or_ref "${base}" || ! is_sha_or_ref "${head}"; then
+              echo "::error::base/head 只允许 git ref/commit 字符（字母数字 . _ / -），且不能以 - 开头"
+              exit 2
+            fi
+          else
+            # schedule / 无参 workflow_dispatch：审计默认分支最近 7 天的提交窗口
+            since="$(git rev-list --max-count=1 --before='7 days ago' HEAD || true)"
+            base="${since:-$(git rev-parse HEAD~1 2>/dev/null || true)}"
+          fi
+          if [ -z "${base}" ]; then
+            echo "::error::无法确定 base 提交（仓库只有单个提交？）；拒绝静默跳过 LLM 隐私审计。"
+            exit 1
+          fi
+          git fetch origin "${base}" --quiet 2>/dev/null || true
+          echo "LLM privacy audit range: ${base}..${head}"
+          python3 backend/devtools/privacy_review.py \
+            --base "${base}" \
+            --head "${head}"

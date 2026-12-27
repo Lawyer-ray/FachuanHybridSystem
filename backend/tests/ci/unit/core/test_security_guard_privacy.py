@@ -135,3 +135,45 @@ def test_parse_ignores_half_written_object() -> None:
 
     assert items is not None
     assert [item["id"] for item in items] == [1]
+
+
+# ── 确定性隐私门禁模式（--check privacy，D-BENCHMARK §2.9）──────────────
+
+
+def test_privacy_check_mode_flags_privacy_but_ignores_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--check privacy` 只跑隐私正则：真手机号/案号要拦，Bearer 凭证不在本模式口径内。"""
+    monkeypatch.setattr(
+        sg,
+        "_resolve_candidates",
+        lambda files, mode, base, head: ["docs/a.md", "backend/apps/x.py", "openapi.json"],
+    )
+    added_lines = {
+        "docs/a.md": [(1, "联系手机 13812345678")],  # privacy-allow 虚构测试样本
+        "backend/apps/x.py": [(2, "Authorization = 'Bearer abcdefghijklmnopqrstuvwxyz'")],
+        "openapi.json": [(3, "联系手机 13812345678")],  # privacy-allow 虚构测试样本
+    }
+    monkeypatch.setattr(sg, "_get_added_lines", lambda filepath, mode, base, head: added_lines.get(filepath, []))
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert any("docs/a.md" in err and "手机号" in err for err in errors), errors
+    assert not any("Bearer" in err for err in errors), "privacy 模式不应报凭证类（那是 sensitive 模式）"
+    assert not any("openapi.json" in err for err in errors), "生成物基线文件应按 PRIVACY_SKIP_BASENAMES 跳过"
+
+
+def test_privacy_check_mode_respects_allowlist_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """行尾带 privacy-allow 的虚构样本放行，不带标记的照样拦。"""
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["docs/a.md"])
+    monkeypatch.setattr(
+        sg,
+        "_get_added_lines",
+        lambda filepath, mode, base, head: [
+            (1, "联系手机 13812345678  # privacy-allow 虚构样本"),
+            # 运行期拼出 11 位号，源码行本身不构成手机号（否则 pre-commit 的 sensitive 钩子会拦本文件）
+            (2, "联系手机 " + "138" + "12345679"),
+        ],
+    )
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "docs/a.md:2" in errors[0], errors
