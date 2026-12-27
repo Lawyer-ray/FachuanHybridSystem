@@ -9,7 +9,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.db import DatabaseError, transaction
 
 from apps.cases.models import CaseLogAttachment
-from apps.cases.utils import validate_case_log_attachment
+from apps.cases.utils import check_case_log_attachment_content, validate_case_log_attachment
 from apps.core.exceptions import NotFoundError, ValidationException
 
 from .case_log_query_service import CaseLogQueryService
@@ -116,3 +116,6 @@ class CaseLogAttachmentService:
         ok, error = validate_case_log_attachment(name, size)
         if not ok:
             raise ValidationException("附件校验失败", errors={"file": error or "附件校验失败"})
+        # B-INJ-15：不走 `save_uploaded_file`，在入口复用同一套内容魔数校验
+        # （拒绝内容与扩展名不符；认不出的仍放行）。
+        check_case_log_attachment_content(file)

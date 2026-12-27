@@ -102,6 +102,15 @@ _RPR_ORDER = (
 )
 
 
+def _clone_xml(element: Any) -> Any:
+    """克隆 OOXML 子树：序列化后用显式安全解析器重新解析（B-INJ-20 纵深）。"""
+    from lxml import etree
+
+    from apps.core.utils.safe_xml import parse_xml
+
+    return parse_xml(etree.tostring(element))
+
+
 def _append_in_schema_order(parent: Any, element: Any) -> None:
     """按 OOXML schema 顺序把 `element` 插到 `parent` 中（顺序表见 `_PPR_ORDER` / `_RPR_ORDER`）。"""
     tag = element.tag.split("}")[-1]
@@ -536,9 +545,7 @@ class DocxFormatNormalizer:  # pragma: no cover
             new_run_el = OxmlElement("w:r")
             rPr = first_run._element.find(qn("w:rPr"))
             if rPr is not None:
-                from lxml import etree
-
-                new_run_el.append(etree.fromstring(etree.tostring(rPr)))
+                new_run_el.append(_clone_xml(rPr))
             t = OxmlElement("w:t")
             t.set(qn("xml:space"), "preserve")
             t.text = new_text
@@ -610,9 +617,9 @@ class DocxFormatNormalizer:  # pragma: no cover
         from lxml import etree
 
         for abstract in ref_abstracts:
-            doc_elm.insert(0, etree.fromstring(etree.tostring(abstract)))
+            doc_elm.insert(0, _clone_xml(abstract))
         for num in ref_nums:
-            doc_elm.append(etree.fromstring(etree.tostring(num)))
+            doc_elm.append(_clone_xml(num))
 
         # 回写 blob：若 numbering part 是裸 Part（_create_numbering_part 旧路径/兜底），
         # 保存时序列化的是 _blob 而非元素树，不回写则复制的定义不会落盘
@@ -663,12 +670,10 @@ class DocxFormatNormalizer:  # pragma: no cover
                         p._element.getparent().remove(p._element)
                     for ref_p in ref_header.paragraphs:
                         new_p = doc_header._element.makeelement(qn("w:p"), {})
-                        from lxml import etree
-
                         pPr = ref_p._element.find(qn("w:pPr"))
-                        new_p.append(etree.fromstring(etree.tostring(pPr)) if pPr is not None else OxmlElement("w:pPr"))
+                        new_p.append(_clone_xml(pPr) if pPr is not None else OxmlElement("w:pPr"))
                         for ref_run in ref_p.runs:
-                            new_p.append(etree.fromstring(etree.tostring(ref_run._element)))
+                            new_p.append(_clone_xml(ref_run._element))
                         doc_header._element.append(new_p)
             except Exception as e:
                 # S27-13：失败不能只写 debug——页眉丢了就是交付缺陷，必须 warning
@@ -724,9 +729,7 @@ class DocxFormatNormalizer:  # pragma: no cover
         para = OxmlElement("w:p")
 
         if ref_pPr is not None:
-            from lxml import etree
-
-            para.append(etree.fromstring(etree.tostring(ref_pPr)))
+            para.append(_clone_xml(ref_pPr))
         else:
             pPr = OxmlElement("w:pPr")
             jc = OxmlElement("w:jc")
@@ -736,9 +739,7 @@ class DocxFormatNormalizer:  # pragma: no cover
 
         def _make_rPr() -> Any:  # pragma: no cover
             if ref_run_fmt is not None:
-                from lxml import etree
-
-                return etree.fromstring(etree.tostring(ref_run_fmt))
+                return _clone_xml(ref_run_fmt)
             return None
 
         # fldChar begin

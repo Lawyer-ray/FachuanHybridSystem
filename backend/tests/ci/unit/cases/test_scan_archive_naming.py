@@ -10,6 +10,7 @@ import pytest
 
 from apps.cases.services.material.scan_archive_naming import (
     SAME_PAGE_MAX_DISTANCE,
+    assert_safe_filename,
     build_archive_name,
     canonical_doc_type,
     clean_doc_type,
@@ -197,6 +198,44 @@ class TestCleanDocType:
     def test_keeps_everything_else(self):
         # 只动 `_`；全角括号会被 NFKC 归一半角（与 `_nfkc` 同一口径）
         assert clean_doc_type("证据清单（2026）") == "证据清单(2026)"
+
+    def test_strips_path_separators_and_control_chars(self):
+        """B-INJ-12 纵深：路径分隔符 / 控制字符 / 连续点不得进了落盘文书名。"""
+        cleaned = clean_doc_type("../../etc/起诉状")
+        assert ".." not in cleaned and "/" not in cleaned
+        assert "/" not in clean_doc_type("a/b\\c")
+        assert "\\" not in clean_doc_type("a/b\\c")
+        assert "\n" not in clean_doc_type("起诉\n状")
+        assert ".." not in clean_doc_type("..逃逸..名")
+
+    def test_empty_after_cleaning_falls_back_to_placeholder(self):
+        assert clean_doc_type("   ///   ") == "未命名文书"
+
+
+class TestBuildArchiveNameSafety:
+    """B-INJ-12 纵深：拼接后的归档文件名必须能通过单文件名片段断言。"""
+
+    def test_sanitizes_case_name_and_ext(self):
+        name = build_archive_name(
+            ordinal=1,
+            doc_type="起诉/状",
+            case_name="张某/../案",
+            version=1,
+            date="20261106",
+            ext=".p/d.f",
+        )
+        assert "/" not in name and "\\" not in name
+        assert ".." not in name
+        assert name.endswith(".pdf")
+        assert_safe_filename(name)
+
+    def test_assert_safe_filename_rejects_unsafe(self):
+        with pytest.raises(ValueError):
+            assert_safe_filename("a/b.pdf")
+        with pytest.raises(ValueError):
+            assert_safe_filename("a..b.pdf")
+        with pytest.raises(ValueError):
+            assert_safe_filename("")
 
 
 class TestIsJunkDocument:

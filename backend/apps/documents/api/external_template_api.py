@@ -331,10 +331,8 @@ async def get_statistics(request: HttpRequest) -> dict[str, Any]:  # pragma: no 
 async def get_preview_html(request: HttpRequest, template_id: int) -> dict[str, Any]:  # pragma: no cover
     """将 docx 转为 HTML 用于预览"""
     import asyncio
-    from pathlib import Path
 
     import mammoth
-    from django.conf import settings
 
     from apps.documents.services.external_template.query_service import get_template_or_raise
 
@@ -344,7 +342,10 @@ async def get_preview_html(request: HttpRequest, template_id: int) -> dict[str, 
     # 跨律所 404、superuser 豁免。
     await _ensure_template_access(request, template_id)
     template = await sync_to_async(get_template_or_raise)(template_id)
-    abs_path = Path(settings.MEDIA_ROOT) / template.file_path
+    # B-INJ-17：file_path 是 DB 外部字符串，统一过 to_media_abs 收敛在 MEDIA_ROOT 内
+    from apps.core.services.storage_service import to_media_abs
+
+    abs_path = to_media_abs(template.file_path)
 
     def _convert() -> Any:
         with abs_path.open("rb") as f:

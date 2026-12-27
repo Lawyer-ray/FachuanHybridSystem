@@ -9,8 +9,14 @@ from apps.core.utils.path import Path
 
 class FolderPathValidator:
     def is_network_path(self, path: str) -> bool:
+        """是否为网络路径（smb:// / UNC `\\\\host\\share` / POSIX 双斜杠 `//host/share`）。
+
+        B-INJ-23：`//host/share` 在 POSIX 上 `Path(...).resolve()` 会折成
+        `/host/share`（可能恰好是本地合法目录），不识别就会被当作本地路径绑定/浏览。
+        因此统一把前导 `//` 也归为网络路径。正常绝对路径只有一个前导 `/`，不受影响。
+        """
         value = (path or "").strip()
-        return value.lower().startswith("smb://") or value.startswith("\\\\")
+        return value.lower().startswith("smb://") or value.startswith("\\\\") or value.startswith("//")
 
     def validate_folder_path(self, path: str) -> tuple[bool, str | None]:
         if not path or not path.strip():
