@@ -73,8 +73,10 @@ export const PartyCard = memo(function PartyCard({ party, selected, onToggle, on
           aria-label={`选择 ${party.name}`}
           className="size-5 flex-none cursor-pointer accent-foreground"
         />
-        <span className="min-w-0 flex-1 truncate">
-          <PartyLink id={party.id} name={party.name} className="max-w-full" />
+        {/* 姓名允许折两行（原 truncate 在 320 宽只剩 198px，20 字公司名直接被截；
+            当事人名称是全页主信息，不该读不全）。 */}
+        <span className="min-w-0 flex-1 line-clamp-2">
+          <PartyLink id={party.id} name={party.name} className="max-w-full break-words text-left" />
         </span>
         {party.duplicate_group ? (
           <StatusBadge tone="yellow" size="xs" className="flex-none" title={`重复分组：${party.duplicate_group}`}>

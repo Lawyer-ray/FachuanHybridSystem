@@ -20,10 +20,12 @@ import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.ApprovalDecideResult
 import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.CaseSlimDto
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContractListPageDto
 import top.xlaw.fachuan.core.model.FachuanJson
+import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
@@ -34,7 +36,17 @@ import top.xlaw.fachuan.core.model.SSEFrame
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.model.SkillListDto
+import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.Subtask
+import top.xlaw.fachuan.core.model.TaskCancelReceipt
+import top.xlaw.fachuan.core.model.TaskReceipt
+import top.xlaw.fachuan.core.model.TaskStatus
+import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UsageByModelRow
+import top.xlaw.fachuan.core.model.UsageDailyRow
+import top.xlaw.fachuan.core.model.UsageSummary
 import top.xlaw.fachuan.core.sms.CourtSmsSubmitResponse
 
 /**
@@ -367,6 +379,94 @@ class ApiClient(
         }
     }
 
+    // ── Tasks / background (X1 / E4) ───────────────────────────────────
+
+    /** 提交后台任务（`POST /agent/tasks`）：立即返回受理回执，agent 在后台跑。 */
+    fun submitTask(
+        message: String,
+        title: String = "",
+        caseId: Int? = null,
+        contractId: Int? = null,
+        botId: String? = null,
+    ): TaskReceipt {
+        val body = buildString {
+            append("{\"message\":\"").append(escape(message)).append("\"")
+            if (title.isNotBlank()) append(",\"title\":\"").append(escape(title)).append("\"")
+            caseId?.let { append(",\"case_id\":$it") }
+            contractId?.let { append(",\"contract_id\":$it") }
+            botId?.takeIf { it.isNotBlank() }?.let {
+                append(",\"bot_id\":\"").append(escape(it)).append("\"")
+            }
+            append("}")
+        }
+        return authorized { token -> postJson("agent/tasks", body, token, TaskReceipt.serializer()) }
+    }
+
+    /** 查询后台任务进度（`GET /agent/tasks/{session_id}`）。 */
+    fun taskStatus(sessionId: String): TaskStatus = authorized { token ->
+        getJson("agent/tasks/${encodeSegment(sessionId)}", token, TaskStatus.serializer())
+    }
+
+    /**
+     * 取消后台任务（`DELETE /agent/tasks/{session_id}`）。
+     * `success=false` 不是传输错误（例如运行中暂不支持中途终止），由调用方用 `message` 就地提示。
+     */
+    fun cancelTask(sessionId: String): TaskCancelReceipt = authorized { token ->
+        deleteJson("agent/tasks/${encodeSegment(sessionId)}", token, TaskCancelReceipt.serializer())
+    }
+
+    /** 本会话派出的子任务（`GET /agent/sessions/{session_id}/subtasks`，limit 1..50）。 */
+    fun listSubtasks(sessionId: String, limit: Int = 20): List<Subtask> = authorized { token ->
+        getList(
+            "agent/sessions/${encodeSegment(sessionId)}/subtasks?limit=${limit.coerceIn(1, 50)}",
+            token,
+            Subtask.serializer(),
+        )
+    }
+
+    /** 本会话后台仍在跑的工作清单（`GET /agent/sessions/{session_id}/background`）。 */
+    fun sessionBackground(sessionId: String): BackgroundInfo = authorized { token ->
+        getJson("agent/sessions/${encodeSegment(sessionId)}/background", token, BackgroundInfo.serializer())
+    }
+
+    // ── Usage (X5) ─────────────────────────────────────────────────────
+
+    /** 当前用户成本/耗时汇总（`GET /agent/usage?days=`）。 */
+    fun agentUsage(days: Int = 30): UsageSummary = authorized { token ->
+        getJson("agent/usage?days=$days", token, UsageSummary.serializer())
+    }
+
+    /** 按天用量趋势（`GET /agent/usage/daily?days=`）。 */
+    fun usageDaily(days: Int = 30): List<UsageDailyRow> = authorized { token ->
+        getList("agent/usage/daily?days=$days", token, UsageDailyRow.serializer())
+    }
+
+    /** 按模型用量分布（`GET /agent/usage/by-model?days=`）。 */
+    fun usageByModel(days: Int = 30): List<UsageByModelRow> = authorized { token ->
+        getList("agent/usage/by-model?days=$days", token, UsageByModelRow.serializer())
+    }
+
+    // ── @ 引用与 / 技能数据面 (X3) ─────────────────────────────────────
+
+    /** 案件绑定文件夹某层的子文件夹与文书（`GET /cases/{id}/folder-entries`）。 */
+    fun caseFolderEntries(caseId: Int, subpath: String = ""): FolderEntriesPage =
+        folderEntries("cases/$caseId/folder-entries", subpath)
+
+    /** 合同绑定文件夹某层的子文件夹与文书（`GET /contracts/{id}/folder-entries`）。 */
+    fun contractFolderEntries(contractId: Int, subpath: String = ""): FolderEntriesPage =
+        folderEntries("contracts/$contractId/folder-entries", subpath)
+
+    private fun folderEntries(path: String, subpath: String): FolderEntriesPage {
+        val query = if (subpath.isBlank()) "" else "?subpath=${encodeSegment(subpath)}"
+        return authorized { token -> getJson("$path$query", token, FolderEntriesPage.serializer()) }
+    }
+
+    /** 当前用户可见技能清单（`GET /agent/skills?scope=`，`/` 菜单用）。 */
+    fun listSkills(scope: String = "all"): List<SkillSummary> = authorized { token ->
+        val query = if (scope.isBlank()) "" else "?scope=${encodeSegment(scope)}"
+        getJson("agent/skills$query", token, SkillListDto.serializer()).skills
+    }
+
     // ── Court SMS ──────────────────────────────────────────────────────
 
     /**
@@ -434,15 +534,17 @@ class ApiClient(
         return pair.access
     }
 
-    private fun refreshBlocking() {
-        val pair = runBlocking {
-            try {
-                auth.refreshTokens()
-            } catch (_: ApiError) {
-                null
-            }
-        } ?: throw ApiError.Unauthorized
+    /**
+     * 同步刷新 token：**只**把「refresh 被拒（401 / 明确 invalid_token）」归一为 [ApiError.Unauthorized]。
+     *
+     * 网络断开 / 超时（[ApiError.Transport]）、429/5xx（[ApiError.Http]）等**不是**登录失效：
+     * 必须原样上抛，让调用方提示网络错误并保留草稿/会话，绝不能触发全局登出（真机 R2 N-05）。
+     * 旧实现在这里吞掉全部 `ApiError` 再抛 `Unauthorized`，导致「token 过期 + 断网发送」直接跳登录页。
+     */
+    private fun refreshBlocking(): TokenPair {
+        val pair = runBlocking { auth.refreshTokens() }
         if (pair.access.isEmpty()) throw ApiError.Unauthorized
+        return pair
     }
 
     private fun <T> getJson(path: String, token: String, serializer: KSerializer<T>): T {
@@ -470,6 +572,15 @@ class ApiClient(
         token: String,
         serializer: KSerializer<T>,
     ): T = decode(text = rawBody(method, path, body, token), serializer = serializer)
+
+    private fun <T> deleteJson(path: String, token: String, serializer: KSerializer<T>): T {
+        val request = Request.Builder()
+            .url("$apiBase/$path")
+            .header("Authorization", "Bearer $token")
+            .delete()
+            .build()
+        return decode(text = executeRaw(request), serializer = serializer)
+    }
 
     private fun <T> decode(text: String, serializer: KSerializer<T>): T = try {
         json.decodeFromString(serializer, text)

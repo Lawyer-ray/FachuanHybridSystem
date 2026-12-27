@@ -308,7 +308,11 @@ export function ArchiveChecklistPanel({
                     onRequestDeleteMaterial={setPendingDelete}
                     onMoveMaterial={(m, dir) => handleMoveMaterial(item.code, m, dir)}
                     onMoveMaterialToItem={(m, targetCode) => handleMoveToItem(item.code, m, targetCode)}
-                    moveTargets={visibleItems.filter((it) => it.code !== item.code).map((it) => ({ code: it.code, name: it.name }))}
+                    /* 候选取**全部** items（不是 visibleItems）：精简视图只显示模板项与已完成项，
+                       但「搬到证据目录」这类空项恰恰是常见落点——搬完那项因有了材料自动变成
+                       completed 就会出现在列表里，不会「搬完消失」。菜单是落点选择器不是当前列表
+                       的镜像，两种视图行为一致也更简单。 */
+                    moveTargets={items.filter((it) => it.code !== item.code).map((it) => ({ code: it.code, name: it.name }))}
                     onOpenItem={(code, preview) => void openSigned(archiveItemUrl(contractId, code, preview))}
                     onPreviewTemplate={(it) => {
                       if (!it.template) return

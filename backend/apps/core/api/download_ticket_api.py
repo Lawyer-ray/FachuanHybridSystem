@@ -12,9 +12,10 @@ Authorization 头**的请求就没有凭证可用了。解法是让前端先用�
 - 一次签发一张，按需取用，不做长列表（避免变成新的刷量面）；
 - 端点本身复用普通 API 限流（``AUTH`` bucket），且要求已认证。
 
-``resource`` 参数仅用于日志排障，**不参与权限判定**：真正的资源访问控制
-仍由各下载端点自己完成（票据只回答「谁在请求」，不回答「能不能访问这个
-资源」）。
+``resource`` 参数是**票据绑定的目标路径**（安全审计 A-02）：签发时归一化写入
+签名载荷，兑现时请求路径必须与之一致，跨路径/跨端点复用同一张票会被拒。它
+只回答「这张票能用于哪条路径」，不回答「能不能访问这个资源」——真正的对象级
+权限仍由各下载端点与受保护媒体视图自己的 ACL 完成。
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ router = Router(tags=["下载票据"], auth=JWTOrSessionAuth())
 
 
 class DownloadTicketIn(Schema):
-    """签发票据的入参。``resource`` 仅用于日志排障，不参与权限判定。"""
+    """签发票据的入参。``resource`` 为目标路径，票据只能用于该路径。"""
 
     resource: str = ""
 
@@ -48,8 +49,9 @@ def create_download_ticket(request: Any, payload: DownloadTicketIn) -> DownloadT
     """为当前用户签发一张短时下载票据。
 
     Query / body:
-        resource: 可选，目标资源的日志标识（如 ``media:materials/a.pdf``）。
-                  仅写入日志，不参与权限判定，长度上限 200 字符。
+        resource: 目标路径（如 ``/media/materials/a.pdf`` 或
+                  ``/api/v1/.../download``）。签发时归一化写入票据并绑定，
+                  兑现时必须命中同一路径；空值会被拒绝（无法绑定资源的票不可用）。
 
     Returns:
         ticket: 票据字符串，拼接到下载 URL 的 ``?ticket=`` 参数上；
@@ -67,11 +69,18 @@ def create_download_ticket(request: Any, payload: DownloadTicketIn) -> DownloadT
         raise PermissionDenied(message="未认证", code="UNAUTHENTICATED")
 
     resource = (payload.resource or "").strip()
-    ticket = issue_download_ticket(int(user_id), resource=resource)
+    if not resource:
+        from apps.core.exceptions import ValidationException
+
+        raise ValidationException(
+            message="下载票据必须绑定目标路径（resource 不能为空）",
+            code="DOWNLOAD_TICKET_RESOURCE_REQUIRED",
+        )
+    ticket = issue_download_ticket(int(user_id), resource=resource, method="GET")
     ttl = int(getattr(settings, "DOWNLOAD_TICKET_TTL_SECONDS", 60))
 
     logger.info(
         "download_ticket_issued",
-        extra={"user_id": int(user_id), "resource_prefix": resource.split(":", 1)[0][:40]},
+        extra={"user_id": int(user_id), "resource_prefix": resource[:40]},
     )
     return DownloadTicketOut(ticket=ticket, expires_in=ttl)

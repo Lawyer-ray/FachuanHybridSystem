@@ -54,7 +54,7 @@ export function CaseDetailHeader({
           }}
           aria-label="返回"
           title={contractId != null ? '回到所属项目' : '返回上一页'}
-          className="-ml-1 grid size-7 place-items-center rounded-ctl transition-colors hover:bg-secondary hover:text-foreground"
+          className="-ml-1 grid size-7 place-items-center rounded-ctl transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:size-11 pointer-coarse:-ml-2"
         >
           <ChevronLeft className="size-4" aria-hidden />
         </button>
@@ -105,7 +105,7 @@ export function CaseDetailHeader({
               type="button"
               onClick={onOpenActions}
               title="本案办理：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印"
-              className="h-[30px] rounded-card border border-border bg-card px-3 text-small font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
+              className="flex h-[30px] items-center rounded-card border border-border bg-card px-3 text-small font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary pointer-coarse:h-11"
             >
               办理
             </button>
@@ -114,7 +114,7 @@ export function CaseDetailHeader({
             type="button"
             onClick={onDraft}
             title="按文书类型起草一份新文书，落进本案文件夹"
-            className="h-[30px] rounded-card border border-foreground bg-foreground px-3 text-small font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85"
+            className="flex h-[30px] items-center rounded-card border border-foreground bg-foreground px-3 text-small font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 pointer-coarse:h-11"
           >
             ＋ 生成文书
           </button>
@@ -124,7 +124,7 @@ export function CaseDetailHeader({
                 type="button"
                 aria-label="更多案件操作"
                 title="更多操作"
-                className="grid size-[30px] place-items-center rounded-card border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="grid size-[30px] place-items-center rounded-card border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:size-11"
               >
                 <MoreHorizontal className="size-4" aria-hidden />
               </button>

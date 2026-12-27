@@ -89,15 +89,15 @@ describe('hasTicket', () => {
 })
 
 describe('withDownloadTicket', () => {
-  it('换取成功时拼上票据，resource 截到 200 字（后端审计字段有长度约束）', async () => {
+  it('换取成功时拼上票据，resource 截到 2000 字（与后端绑定载荷长度一致）', async () => {
     post.mockReturnValue(respond({ ticket: 't-1' }))
-    const long = '/api/v1/files/' + 'a'.repeat(300)
+    const long = '/api/v1/files/' + 'a'.repeat(2500)
     const url = await withDownloadTicket(long)
 
     // 拼上去的是**完整** path（下载地址不能截断）：截断只作用于换票请求里的
-    // resource 审计字段
+    // resource 绑定字段
     expect(url).toBe(`${long}?ticket=t-1`)
-    expect(post).toHaveBeenCalledWith('download-ticket', { json: { resource: long.slice(0, 200) } })
+    expect(post).toHaveBeenCalledWith('download-ticket', { json: { resource: long.slice(0, 2000) } })
   })
 
   it('未登录 / 接口异常时返回原始 url，不抛', async () => {

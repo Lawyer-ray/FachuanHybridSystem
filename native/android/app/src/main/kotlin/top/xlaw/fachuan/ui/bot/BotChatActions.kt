@@ -34,6 +34,13 @@ class BotChatActions(private val store: AppSessionStore, private val shellViewMo
         }
     }
 
+    /** 带拒绝理由的审批决定（2C 遗留接线：`ApprovalCard(onDecideWithReason=)` → `store.decideApproval`）。 */
+    val onApproveWithReason: (PendingApproval, Boolean, String) -> Unit = { approval, approved, reason ->
+        if (!appDebugBridge.interceptMockApproval(store, approval.approvalId, approved)) {
+            store.decideApproval(approval.approvalId, approved, reason)
+        }
+    }
+
     val onAnswerQuestion: (PendingQuestion, List<QuestionAnswerItem>, Boolean) -> Unit =
         { question, answers, skipped ->
             if (!appDebugBridge.interceptMockQuestion(store, question.questionId, skipped)) {

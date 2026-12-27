@@ -269,7 +269,7 @@ export function CaseVerifyCard({
               type="button"
               disabled={query.isFetchingNextPage}
               onClick={() => void query.fetchNextPage()}
-              className="w-full rounded-card border border-border px-2.5 py-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+              className="w-full rounded-card border border-border px-2.5 py-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60 pointer-coarse:min-h-11"
             >
               {query.isFetchingNextPage ? '加载中…' : '加载更多'}
             </button>

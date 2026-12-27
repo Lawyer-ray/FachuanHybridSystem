@@ -16,8 +16,156 @@ extension AppModel {
         let epoch = loginEpoch
         await observeTokens(epoch)
         guard epoch == loginEpoch else { return }
-        if let restored = await authManager.restoreSession() { await attach(restored, epoch: epoch) }
+        // MAC-R1 P1-2：区分三态。401/refresh 被拒 → 清凭证回登录；传输/超时/5xx →
+        // 保留 token 与缓存身份，进入离线只读壳（而不是停在登录页误报未登录）。
+        let hadStoredCredentials = await authManager.storedTokens() != nil
+        let outcome = await authManager.restoreSessionOutcome()
+        guard epoch == loginEpoch else { return }
+        switch outcome {
+        case .authenticated(let restored):
+            cancelOfflineRecovery()
+            await attach(restored, epoch: epoch)
+            if epoch == loginEpoch { setOfflineRestoreState(readOnly: false, notice: nil) }
+        case .offline(let cachedUser):
+            if let cachedUser {
+                await attach(cachedUser, epoch: epoch, offlineReadOnly: true)
+                guard epoch == loginEpoch else { return }
+                if store != nil {
+                    setOfflineRestoreState(
+                        readOnly: true,
+                        notice: "当前离线，正在显示本地加密只读缓存；联网后自动核对最新内容。"
+                    )
+                } else {
+                    setOfflineRestoreState(
+                        readOnly: false,
+                        notice: "当前离线，暂时无法进入离线只读模式；联网后会自动重试。"
+                    )
+                }
+            } else {
+                setOfflineRestoreState(
+                    readOnly: false,
+                    notice: "当前离线，尚未缓存账号身份；联网后会自动重试恢复登录。"
+                )
+            }
+            scheduleOfflineRecovery(epoch: epoch)
+        case .unauthenticated:
+            cancelOfflineRecovery()
+            setOfflineRestoreState(readOnly: false, notice: nil)
+            if hadStoredCredentials, epoch == loginEpoch { loginError = "登录已过期，请重新登录。" }
+            if epoch == loginEpoch, user != nil { detachAccount() }
+        case .accessVerificationRequired:
+            // Cloudflare Access 挑战：凭证未失效，不是登录过期；引导去 Web 完成访问验证，联网/验证后自动重试。
+            setOfflineRestoreState(readOnly: false, notice: nil)
+            if epoch == loginEpoch {
+                needsAccessVerification = true
+                loginError = nil
+            }
+            scheduleOfflineRecovery(epoch: epoch)
+        }
         if epoch == loginEpoch { isRestoring = false }
+    }
+
+    /// 离线只读壳的网络恢复监听（同一时刻只保留一个监听任务，登出/换号/在线恢复即取消）。
+    ///
+    /// 触发条件：`NetworkMonitor.interfaceOnline`（接口在线且不是 debug 强制离线）。
+    /// 接口离线时按 `offlineRecoveryPollInterval` 轮询；接口在线但服务器不可达（timeout / 5xx）时
+    /// 按指数退避重试，避免离线壳里高频打点。任务只弱持有 `AppModel`，避免离线壳被后台循环钉住。
+    func scheduleOfflineRecovery(epoch: UUID) {
+        if offlineRestoreTask != nil { return }
+        offlineRestoreGeneration &+= 1
+        let generation = offlineRestoreGeneration
+        offlineRestoreTask = Task { [weak self] in
+            var delay = self?.offlineRecoveryPollInterval ?? .milliseconds(500)
+            while !Task.isCancelled {
+                let nextDelay: Duration
+                if let self {
+                    guard self.loginEpoch == epoch else { break }
+                    let poll = self.offlineRecoveryPollInterval
+                    if self.networkMonitor.interfaceOnline {
+                        await self.retryOfflineRestore(epoch: epoch)
+                        guard !Task.isCancelled, self.loginEpoch == epoch else { break }
+                        if !self.isOfflineReadOnly, self.offlineRestoreNotice == nil { break }
+                        delay = min(delay * 2, self.offlineRecoveryMaxPollInterval)
+                        nextDelay = delay
+                    } else {
+                        delay = poll
+                        nextDelay = poll
+                    }
+                } else {
+                    return
+                }
+                try? await Task.sleep(for: nextDelay)
+            }
+            if let self, self.offlineRestoreGeneration == generation {
+                self.offlineRestoreTask = nil
+            }
+        }
+    }
+
+    func cancelOfflineRecovery() {
+        offlineRestoreGeneration &+= 1
+        offlineRestoreTask?.cancel()
+        offlineRestoreTask = nil
+    }
+
+    /// 网络恢复后的三态恢复重试：成功即退出离线只读壳并做只读核对；401 回登录；仍离线保持原样。
+    func retryOfflineRestore(epoch: UUID) async {
+        guard epoch == loginEpoch, let authManager else { return }
+        let outcome = await authManager.restoreSessionOutcome()
+        guard epoch == loginEpoch else { return }
+        switch outcome {
+        case .authenticated(let restored):
+            if user == nil {
+                // 冷启动离线且没有缓存身份：现在才拿到权威身份，走完整 attach。
+                await attach(restored, epoch: epoch)
+                if epoch == loginEpoch { setOfflineRestoreState(readOnly: false, notice: nil) }
+            } else {
+                let wasOfflineReadOnly = isOfflineReadOnly
+                adoptRestoredIdentity(restored)
+                if let pair = await authManager.storedTokens(), epoch == loginEpoch {
+                    tokens = (pair.access, pair.refresh)
+                }
+                setOfflineRestoreState(readOnly: false, notice: nil)
+                loginError = nil
+                taskMonitor?.requestRefresh()
+                await store?.refreshSessionsSilently()
+                guard epoch == loginEpoch, let store else { return }
+                if wasOfflineReadOnly {
+                    // 离线壳启动时跳过的后两端（模型选择器 / 归属选择器）在联网后补齐；
+                    // 会话列表刚以静默方式刷新过，不再重复拉。
+                    async let backends: Void = store.loadBackends()
+                    async let scopes: Void = store.loadScopeOptions()
+                    _ = await (backends, scopes)
+                }
+            }
+        case .offline(let cachedUser):
+            if let cachedUser, user == nil {
+                await attach(cachedUser, epoch: epoch, offlineReadOnly: true)
+                guard epoch == loginEpoch else { return }
+                if store != nil {
+                    setOfflineRestoreState(
+                        readOnly: true,
+                        notice: "当前离线，正在显示本地加密只读缓存；联网后自动核对最新内容。"
+                    )
+                }
+            } else if let cachedUser {
+                adoptRestoredIdentity(cachedUser)
+            }
+        case .unauthenticated:
+            setOfflineRestoreState(readOnly: false, notice: nil)
+            loginError = "登录已过期，请重新登录。"
+            if epoch == loginEpoch, user != nil { detachAccount() }
+        case .accessVerificationRequired:
+            if user == nil {
+                // 无离线壳：停在登录页引导 Web 验证；凭证保留，做完验证后下次恢复可进。
+                needsAccessVerification = true
+                loginError = nil
+                setOfflineRestoreState(readOnly: false, notice: nil)
+            } else {
+                // 离线只读壳：保留缓存可读，继续低频重试等 Web 完成验证后自动回在线。
+                needsAccessVerification = true
+            }
+        }
     }
 
     func login(username: String, password: String) async {
@@ -37,6 +185,8 @@ extension AppModel {
         guard epoch == loginEpoch else { return }
         do {
             let loggedIn = try await authManager.login(username: username, password: password)
+            cancelOfflineRecovery()
+            setOfflineRestoreState(readOnly: false, notice: nil)
             await attach(loggedIn, epoch: epoch)
         } catch {
             guard epoch == loginEpoch else { return }
@@ -211,11 +361,39 @@ extension AppModel {
             guard self.loginEpoch == epoch else { return }
             await authManager.save(tokens: TokenPair(access: access, refresh: refresh))
             guard self.loginEpoch == epoch else { return }
-            guard let me = await authManager.restoreSession() else {
+            switch await authManager.restoreSessionOutcome() {
+            case .authenticated(let me):
+                self.cancelOfflineRecovery()
+                self.setOfflineRestoreState(readOnly: false, notice: nil)
+                await self.attach(me, epoch: epoch)
+            case .offline(let cachedUser):
+                if let cachedUser {
+                    await self.attach(cachedUser, epoch: epoch, offlineReadOnly: true)
+                    guard self.loginEpoch == epoch else { return }
+                    if self.store != nil {
+                        self.setOfflineRestoreState(
+                            readOnly: true,
+                            notice: "当前离线，正在显示本地加密只读缓存；联网后自动核对最新内容。"
+                        )
+                    }
+                    self.scheduleOfflineRecovery(epoch: epoch)
+                } else if self.loginEpoch == epoch {
+                    self.setOfflineRestoreState(
+                        readOnly: false,
+                        notice: "当前离线，尚未缓存账号身份；联网后会自动重试恢复登录。"
+                    )
+                    self.scheduleOfflineRecovery(epoch: epoch)
+                }
+            case .unauthenticated:
                 if self.loginEpoch == epoch { self.loginError = "未能确认 Web 登录身份，请重新登录。" }
-                return
+            case .accessVerificationRequired:
+                if self.loginEpoch == epoch {
+                    self.needsAccessVerification = true
+                    self.loginError = nil
+                    self.setOfflineRestoreState(readOnly: false, notice: nil)
+                    self.scheduleOfflineRecovery(epoch: epoch)
+                }
             }
-            await self.attach(me, epoch: epoch)
         }
     }
 }

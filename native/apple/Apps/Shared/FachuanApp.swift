@@ -290,19 +290,33 @@ private struct AppRootView: View {
     private var webTab: some View {
         Group {
             if let apiURL = model.apiURL {
-                if model.needsAccessVerification {
-                    AccessVerificationView(
-                        site: apiURL,
-                        dataStore: model.webDataStore,
-                        session: model.session
-                    ) {
-                        model.needsAccessVerification = false
-                        model.loginError = nil
-                        if returnToLogin { selectedTab = .bot }
-                        returnToLogin = false
+                switch model.webTabConfiguration {
+                case let .blocked(issue):
+                    // AUDIT P1-7 fail-closed：Web 地址非法时不创建 WKWebView、不注入 JWT，
+                    // 避免任意 origin 拿到登录态；Bot 标签页不受影响。
+                    #if os(macOS)
+                    WebConfigurationErrorView(issue: issue, rawValue: settings.webURL) {
+                        settingsCategory = .connection
+                        showingSettings = true
                     }
-                } else {
-                    webContent(apiURL: apiURL)
+                    #else
+                    WebConfigurationErrorView(issue: issue, rawValue: settings.webURL, model: model)
+                    #endif
+                case let .ready(webURL):
+                    if model.needsAccessVerification {
+                        AccessVerificationView(
+                            site: apiURL,
+                            dataStore: model.webDataStore,
+                            session: model.session
+                        ) {
+                            model.needsAccessVerification = false
+                            model.loginError = nil
+                            if returnToLogin { selectedTab = .bot }
+                            returnToLogin = false
+                        }
+                    } else {
+                        webContent(apiURL: apiURL, webURL: webURL)
+                    }
                 }
             } else {
                 #if os(macOS)
@@ -342,15 +356,17 @@ private struct AppRootView: View {
 
     private var shouldShowPrivacyShield: Bool {
         #if os(macOS)
-        return model.isMacScreenLocked || (model.settings.lockOnInactive && scenePhase != .active)
+        // 与菜单栏工作台共用同一 App 级判据（AUDIT P1-8）：系统锁屏/睡眠/快速切换、
+        // lockOnInactive 切后台（NSApplication 活跃状态，MenuBarExtra 独立 Scene 亦适用）。
+        return model.isMacScreenLocked || model.isInactivityShielded
         #else
         return scenePhase != .active
         #endif
     }
 
-    private func webContent(apiURL: URL) -> some View {
+    private func webContent(apiURL: URL, webURL: URL) -> some View {
         WebTabView(
-            url: model.webURL,
+            url: webURL,
             apiBaseURL: apiURL,
             dataStore: model.webDataStore,
             onAccessRequired: { model.needsAccessVerification = true },
@@ -478,6 +494,36 @@ private struct AppRootView: View {
     #endif
 }
 
+/// Web 地址配置非法（AUDIT P1-7 fail-closed）：不创建 WKWebView、不注入 JWT，只说明原因与设置入口。
+/// `rawValue` 是本机设置里当前填写的地址（非凭据），便于用户对照修正。
+private struct WebConfigurationErrorView: View {
+    let issue: DeploymentURLIssue
+    let rawValue: String
+    #if os(macOS)
+    let onOpenSettings: () -> Void
+    #else
+    let model: AppModel
+    @State private var showSettings = false
+    #endif
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Web 地址配置无效", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text("为保护登录凭证，应用不会向该地址加载页面或注入登录态。\n\(issue.message)\n当前填写的地址：\(rawValue)\n请在设置 → 连接与更新中修正 Web 地址，然后重新启动应用。")
+        } actions: {
+            #if os(macOS)
+            Button("打开设置…", action: onOpenSettings)
+            #else
+            Button("打开设置…") { showSettings = true }
+                .sheet(isPresented: $showSettings) {
+                    iOSSettingsView(settings: model.settings, model: model)
+                }
+            #endif
+        }
+    }
+}
+
 /// 启动配置非法（fail-closed）：不创建网络/钥匙串依赖，只显示原因与设置入口。
 private struct StartupConfigurationErrorView: View {
     let model: AppModel
@@ -592,7 +638,8 @@ private struct FachuanMenuBarContainer: View {
             ),
             store: model.menuBarStore,
             isLoggedIn: model.user != nil,
-            isPrivacyShielded: model.isMacScreenLocked || model.biometricLock.isLocked,
+            // AUDIT P1-8：与主窗同源（系统锁屏 / 生物识别锁 / lockOnInactive 切后台）。
+            isPrivacyShielded: model.isPrivacyShielded,
             actions: actions
         )
         .task {

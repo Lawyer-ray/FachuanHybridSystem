@@ -121,6 +121,7 @@ STEP_CATEGORIES: list[dict[str, Any]] = [
                         "required": True,
                         "label": "URL",
                         "placeholder": "https://api.example.com/endpoint",
+                        "help": "仅允许公网 http/https（80/443），禁止使用 {{previous_step.*}} 模板变量；重定向上限 3 跳、响应体上限 1MB",
                     },
                     "headers": {"type": "textarea", "required": False, "label": "请求头 (JSON)"},
                     "body": {"type": "textarea", "required": False, "label": "请求体 (JSON)"},

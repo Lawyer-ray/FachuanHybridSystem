@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -438,7 +441,21 @@ private fun BotMessagesSection(
 private fun ColumnScope.BotPendingSection(store: AppSessionStore, actions: BotChatActions) {
     val approvals by store.stateSlice { it.approvals }
     val questions by store.stateSlice { it.questions }
-    if (approvals.isEmpty() && questions.isEmpty()) return
+    // 2C 遗留接线：store 侧在飞的提交集合传入卡片（防双击/跨重组保持「提交中…」禁用态）。
+    val submittingApprovalIds by store.stateSlice { it.submittingApprovalIds }
+    val submittingQuestionIds by store.stateSlice { it.submittingQuestionIds }
+    // X2 补全：通知点击打开会话后的一次性聚焦信号（nonce 自增），待办就绪时把首张卡滚入视野。
+    val focusNonce by store.stateSlice { it.pendingFocusNonce }
+    val hasPending = approvals.isNotEmpty() || questions.isNotEmpty()
+    val focusRequester = remember { BringIntoViewRequester() }
+    var lastFocusedNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(focusNonce, hasPending) {
+        if (hasPending && focusNonce > 0 && focusNonce != lastFocusedNonce) {
+            lastFocusedNonce = focusNonce
+            runCatching { focusRequester.bringIntoView() }
+        }
+    }
+    if (!hasPending) return
     Column(
         modifier = Modifier
             .weight(1f, fill = false)
@@ -447,20 +464,32 @@ private fun ColumnScope.BotPendingSection(store: AppSessionStore, actions: BotCh
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        approvals.forEach { approval ->
+        approvals.forEachIndexed { index, approval ->
             key(approval.approvalId) {
                 ApprovalCard(
                     approval = approval,
                     onDecide = { approved -> actions.onApprove(approval, approved) },
+                    // 首张卡挂 BringIntoViewRequester：通知点击定位时把它滚回可见区。
+                    modifier = if (index == 0) Modifier.bringIntoViewRequester(focusRequester) else Modifier,
+                    submittingFromStore = approval.approvalId in submittingApprovalIds,
+                    onDecideWithReason = { approved, reason ->
+                        actions.onApproveWithReason(approval, approved, reason)
+                    },
                 )
             }
         }
-        questions.forEach { question ->
+        questions.forEachIndexed { index, question ->
             key(question.questionId) {
                 QuestionCard(
                     question = question,
                     onAnswer = { items, skipped -> actions.onAnswerQuestion(question, items, skipped) },
                     onSkip = { actions.onSkipQuestion(question) },
+                    modifier = if (approvals.isEmpty() && index == 0) {
+                        Modifier.bringIntoViewRequester(focusRequester)
+                    } else {
+                        Modifier
+                    },
+                    submittingFromStore = question.questionId in submittingQuestionIds,
                 )
             }
         }

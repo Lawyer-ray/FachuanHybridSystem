@@ -94,11 +94,14 @@ object DebugMockInjector {
             statusNotice = if (!state.offline) "已开启模拟离线状态" else "已恢复模拟在线状态",
         )
 
+        // 真机 R2 N-08：clear 还需重置 contextUsage（context_high/context_critical 会直接覆盖它，
+        // 旧代码清后仍显示模拟 96% 徽标）。
         "clear" -> state.copy(
             approvals = state.approvals.filterNot { it.approvalId.startsWith(MOCK_PREFIX) },
             questions = state.questions.filterNot { it.questionId.startsWith(MOCK_PREFIX) },
             messages = state.messages.filterNot { it.id.startsWith(MOCK_PREFIX) },
             errorMessage = null,
+            contextUsage = null,
             offline = false,
             statusNotice = "已清理调试模拟状态",
         )

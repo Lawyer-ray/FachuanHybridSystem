@@ -43,7 +43,7 @@ object FachuanIcons {
     }
 
     val Refresh: ImageVector by lazy {
-        strokeIcon("Refresh") {
+        strokeIcon("Refresh", autoMirrored = true) {
             moveTo(20f, 12f)
             curveTo(20f, 16.4f, 16.4f, 20f, 12f, 20f)
             curveTo(7.6f, 20f, 4f, 16.4f, 4f, 12f)
@@ -56,7 +56,7 @@ object FachuanIcons {
     }
 
     val NewChat: ImageVector by lazy {
-        strokeIcon("NewChat") {
+        strokeIcon("NewChat", autoMirrored = true) {
             moveTo(12f, 4f)
             horizontalLineTo(6f)
             curveTo(4.9f, 4f, 4f, 4.9f, 4f, 6f)

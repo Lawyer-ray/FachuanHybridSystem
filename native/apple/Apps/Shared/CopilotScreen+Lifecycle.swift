@@ -366,7 +366,8 @@ extension CopilotScreen {
 
     var shouldShowPrivacyShield: Bool {
         #if os(macOS)
-        return model.isMacScreenLocked || (model.settings.lockOnInactive && scenePhase != .active)
+        // AUDIT P1-8：与主窗 / 菜单栏共用 `AppModel.isPrivacyShielded` 同源判据。
+        return model.isPrivacyShielded
         #else
         return scenePhase != .active
         #endif

@@ -240,7 +240,7 @@ extension SettingsView {
 
             SettingsRow(
                 title: "Web 地址",
-                description: "内嵌「Web」标签页使用的前端地址。",
+                description: "内嵌「Web」标签页使用的前端地址；只允许 https 或本机回环 http（127.0.0.1 / localhost / ::1）。",
                 showsDivider: false
             ) {
                 TextField("https://...", text: $settings.webURL)
@@ -252,8 +252,52 @@ extension SettingsView {
                     .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                            .strokeBorder(FachuanColor.border, lineWidth: 0.75)
+                            .strokeBorder(
+                                settings.webURLIssue != nil ? FachuanColor.destructive : FachuanColor.border,
+                                lineWidth: 0.75
+                            )
                     )
+            }
+
+            if let issue = settings.webURLIssue {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(FachuanColor.destructive)
+                            .accessibilityHidden(true)
+                        Text("Web 地址无效：\(issue.message)")
+                            .fachuanFont(.small, weight: .medium)
+                            .foregroundStyle(FachuanColor.destructive)
+                    }
+                    if let effective = settings.effectiveWebURLString {
+                        HStack(spacing: 10) {
+                            Text("当前仍在使用上一次有效地址：\(effective)。修改后需重启应用生效。")
+                                .fachuanFont(.meta)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                            Spacer()
+                            Button("改用当前生效地址") { settings.revertWebURLDraft() }
+                                .controlSize(.small)
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            Text("当前没有生效地址：Web 标签页已停止加载（不向该地址注入登录态）。修正并重启后生效。")
+                                .fachuanFont(.meta)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                            Spacer()
+                            Button("恢复默认地址") { settings.useDefaultWebURLDraft() }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(FachuanColor.statusRedBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
+                .padding(.bottom, 10)
+            } else {
+                Text("修改后需重启应用生效。")
+                    .fachuanFont(.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .padding(.bottom, 10)
             }
         }
 

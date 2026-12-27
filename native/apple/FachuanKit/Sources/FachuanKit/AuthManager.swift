@@ -1,10 +1,28 @@
+import CryptoKit
 import Foundation
+
+/// 冷启动恢复登录态的三态结果（MAC-R1 P1-2）。
+///
+/// - `authenticated`：`/organization/me` 已确认在线身份（或 401 刷新后重试确认），并已刷新身份缓存。
+/// - `offline`：传输/超时/服务端暂不可用等**可恢复**失败——保留 token 与身份缓存，允许进入离线只读壳。
+/// - `unauthenticated`：凭证缺失，或 refresh / `/organization/me` 被 401 拒绝——token 与身份缓存已清，回登录页。
+/// - `accessVerificationRequired`：被 Cloudflare Access 拦到登录页——凭证保留，提示用户在 Web 完成访问验证。
+public enum AuthRestoreOutcome: Equatable, Sendable {
+    case authenticated(LawyerUser)
+    case offline(cachedUser: LawyerUser?)
+    case unauthenticated
+    case accessVerificationRequired
+}
 
 /// 登录、会话恢复与 token 单飞刷新。Keychain 是凭证的落盘处（WebView 桥共用）。
 public actor AuthManager: TokenStore {
     private let store: KeychainStore
+    /// 离线恢复用的最小身份缓存（与 token 同 service、按 apiURL 独立 account；与 token 命名空间隔离）。
+    private let identityStore: KeychainStore
     private let baseURL: URL
     private let session: URLSession
+    /// 身份缓存记录的标记：避开 `TokenPair` 的 `access/refresh` 语义歧义。
+    private static let cachedIdentityMarker = "fachuan.identity.v1"
     private var refreshTask: Task<TokenPair, Error>?
     /// 刷新代际：clear/logout/login 时递增。刷新完成回来若代际已变（会话已登出/换号），
     /// 丢弃结果不落盘——否则会把已登出会话的旧 token 写回钥匙串（把登出「复活」）。
@@ -14,10 +32,24 @@ public actor AuthManager: TokenStore {
     /// token 变化通知（登录 / 刷新 / 登出）——AppModel 用它把新 token 重新注入 WebView。
     private var tokenChangeHandler: (@Sendable (TokenPair?) -> Void)?
 
-    public init(store: KeychainStore, baseURL: URL, session: URLSession = .shared) {
+    public init(
+        store: KeychainStore,
+        baseURL: URL,
+        session: URLSession = .shared,
+        identityStore: KeychainStore? = nil
+    ) {
         self.store = store
         self.baseURL = baseURL
         self.session = session
+        if let identityStore {
+            self.identityStore = identityStore
+        } else {
+            self.identityStore = KeychainStore(
+                service: store.service,
+                account: DeploymentIdentity.cachedIdentityKeychainAccount(for: baseURL),
+                useDataProtectionKeychain: store.useDataProtectionKeychain
+            )
+        }
     }
 
     // MARK: - TokenStore
@@ -29,8 +61,17 @@ public actor AuthManager: TokenStore {
     public func accessToken() async -> String? {
         guard let tokens = currentTokens() else { return nil }
         if Self.isExpired(tokens.access) {
-            guard let refreshed = try? await refreshTokens() else { return nil }
-            return refreshed.access
+            do {
+                return try await refreshTokens().access
+            } catch let error as FachuanAPIError where error == .unauthorized || error == .cancelled {
+                return nil
+            } catch is CancellationError {
+                return nil
+            } catch {
+                // 离线/超时/5xx：保留 token；把可能过期的 access 交给上层请求，
+                // 由真实传输失败（或联网后的 401 → 刷新）分类，而不是误报为未登录。
+                return tokens.access.isEmpty ? nil : tokens.access
+            }
         }
         return tokens.access
     }
@@ -44,6 +85,8 @@ public actor AuthManager: TokenStore {
         refreshTask?.cancel()
         refreshTask = nil
         persist(tokens)
+        // 新一组凭据在拿到 /organization/me 之前身份未知：先清掉旧账号的离线身份，避免错配。
+        clearCachedUser()
         tokenChangeHandler?(tokens)
     }
 
@@ -53,8 +96,20 @@ public actor AuthManager: TokenStore {
         refreshTask = nil
         memoryFallback = nil
         store.clear()
+        clearCachedUser()
         tokenChangeHandler?(nil)
     }
+
+    // MARK: - Cached identity (offline restore)
+
+    /// 读取上次在线确认过的账号身份（离线冷启动用）；没有或无效时返回 nil。
+    public func loadCachedUser() async -> LawyerUser? { cachedUserSnapshot() }
+
+    /// 写入账号身份缓存；id 缺失/非正或停用账号会清掉旧缓存（不落盘）。
+    public func saveCachedUser(_ user: LawyerUser) async { storeCachedUser(user) }
+
+    /// 当前存储的 token 原样返回（**不触发刷新/网络**）；离线只读壳构造凭据时使用。
+    public func storedTokens() async -> TokenPair? { currentTokens() }
 
     // MARK: - Session lifecycle
 
@@ -81,6 +136,7 @@ public actor AuthManager: TokenStore {
         refreshTask = nil
         let pair = TokenPair(access: response.access, refresh: response.refresh)
         persist(pair)
+        clearCachedUser()
         tokenChangeHandler?(pair)
 
         let profileEpoch = epoch
@@ -101,6 +157,7 @@ public actor AuthManager: TokenStore {
             user = LawyerUser(username: response.username ?? username)
         }
         guard profileEpoch == epoch, !Task.isCancelled else { throw CancellationError() }
+        storeCachedUser(user)
         return user
     }
 
@@ -131,17 +188,49 @@ public actor AuthManager: TokenStore {
         )
     }
 
+    /// 兼容旧接口：只在在线确认身份时返回用户；离线（`.offline`）与未登录返回 nil。
     public func restoreSession() async -> LawyerUser? {
+        if case .authenticated(let user) = await restoreSessionOutcome() { return user }
+        return nil
+    }
+
+    /// 区分三态恢复：401/refresh 被拒才清凭证并回登录；传输/超时/5xx 保留 token 与缓存身份。
+    public func restoreSessionOutcome() async -> AuthRestoreOutcome {
         let restoring = epoch
-        guard let tokens = currentTokens() else { return nil }
+        guard let tokens = currentTokens() else {
+            // 凭证已不在：清掉残留身份，避免把旧 PII 留在钥匙串里。
+            clearCachedUser()
+            return .unauthenticated
+        }
         let access: String
         if Self.isExpired(tokens.access) || tokens.access.isEmpty {
-            guard !tokens.refresh.isEmpty, let refreshed = try? await refreshTokens() else { return nil }
-            access = refreshed.access
+            guard !tokens.refresh.isEmpty else {
+                await clear()
+                return .unauthenticated
+            }
+            do {
+                access = try await refreshTokens().access
+            } catch {
+                guard epoch == restoring else { return .unauthenticated }
+                if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
+                    // refreshTokens 已清 token/身份；再 clear() 统一代际与回调通知。
+                    await clear()
+                    return .unauthenticated
+                }
+                return Self.transientRestoreOutcome(error, cachedUser: cachedUserSnapshot())
+            }
         } else {
             access = tokens.access
         }
-        guard !access.isEmpty else { return nil }
+        guard !access.isEmpty else { return .unauthenticated }
+        return await restoreProfile(access: access, restoring: restoring, allowRefreshOn401: true)
+    }
+
+    private func restoreProfile(
+        access: String,
+        restoring: Int,
+        allowRefreshOn401: Bool
+    ) async -> AuthRestoreOutcome {
         do {
             let user: LawyerUser = try await Self.sendJSON(
                 baseURL: baseURL,
@@ -151,29 +240,57 @@ public actor AuthManager: TokenStore {
                 bodyData: nil,
                 accessToken: access
             )
-            return epoch == restoring ? user : nil
+            guard epoch == restoring else { return .unauthenticated }
+            storeCachedUser(user)
+            return .authenticated(user)
         } catch let error as FachuanAPIError where error == .unauthorized {
             // 旧身份的 401 不能刷新或清除后来登录的账号。
-            guard epoch == restoring else { return nil }
-            guard let refreshed = try? await refreshTokens() else {
-                if epoch == restoring { await clear() }
-                return nil
+            guard epoch == restoring else { return .unauthenticated }
+            guard allowRefreshOn401 else {
+                await clear()
+                return .unauthenticated
             }
-            if let user: LawyerUser = try? await Self.sendJSON(
-                baseURL: baseURL,
-                session: session,
-                method: "GET",
-                path: "organization/me",
-                bodyData: nil,
-                accessToken: refreshed.access
-            ) {
-                return epoch == restoring ? user : nil
+            let refreshed: TokenPair
+            do {
+                refreshed = try await refreshTokens()
+            } catch {
+                guard epoch == restoring else { return .unauthenticated }
+                if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
+                    // refresh 被轮换/黑名单/停用拒绝：refreshTokens 已清 token/身份，这里统一代际与回调。
+                    await clear()
+                    return .unauthenticated
+                }
+                // 刷新失败是离线/超时/5xx：保留 token，不得清凭证或回登录页。
+                return Self.transientRestoreOutcome(error, cachedUser: cachedUserSnapshot())
             }
-            if epoch == restoring { await clear() }
-            return nil
+            guard epoch == restoring else { return .unauthenticated }
+            return await restoreProfile(
+                access: refreshed.access,
+                restoring: restoring,
+                allowRefreshOn401: false
+            )
         } catch {
-            return nil
+            guard epoch == restoring else { return .unauthenticated }
+            return Self.transientRestoreOutcome(error, cachedUser: cachedUserSnapshot())
         }
+    }
+
+    /// 可恢复失败（传输/超时/5xx/无法解析）→ `.offline(cachedUser)`；
+    /// 401/取消不进入离线壳；Cloudflare 访问验证要求单列（保留 token，引导 Web 验证）。
+    private static func transientRestoreOutcome(_ error: Error, cachedUser: LawyerUser?) -> AuthRestoreOutcome {
+        if error is CancellationError { return .unauthenticated }
+        if let apiError = error as? FachuanAPIError {
+            switch apiError {
+            case .unauthorized, .cancelled:
+                return .unauthenticated
+            case .accessVerificationRequired:
+                return .accessVerificationRequired
+            default:
+                return .offline(cachedUser: cachedUser)
+            }
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return .unauthenticated }
+        return .offline(cachedUser: cachedUser)
     }
 
     public func logout() async {
@@ -182,6 +299,7 @@ public actor AuthManager: TokenStore {
         refreshTask = nil
         memoryFallback = nil
         store.clear()
+        clearCachedUser()
         tokenChangeHandler?(nil)
     }
 
@@ -228,6 +346,7 @@ public actor AuthManager: TokenStore {
                     if currentTokens()?.refresh == refreshValue {
                         memoryFallback = nil
                         store.clear()
+                        clearCachedUser()
                         tokenChangeHandler?(nil)
                     }
                 }
@@ -252,6 +371,39 @@ public actor AuthManager: TokenStore {
         } catch {
             memoryFallback = tokens
         }
+    }
+
+    private func cachedUserSnapshot() -> LawyerUser? {
+        guard DeploymentIdentity(apiURL: baseURL) != nil,
+              let pair = identityStore.load(),
+              pair.refresh == Self.cachedIdentityMarker,
+              let data = Data(base64Encoded: pair.access),
+              let user = try? FachuanJSON.decoder().decode(LawyerUser.self, from: data),
+              let id = user.id, id > 0,
+              user.isActive != false else { return nil }
+        return user
+    }
+
+    private func storeCachedUser(_ user: LawyerUser) {
+        // 仅有效的持久部署可缓存身份（与 AccountNamespace.isPersistent 同口径）；无效 URL fail-closed。
+        guard DeploymentIdentity(apiURL: baseURL) != nil,
+              let id = user.id, id > 0, user.isActive != false,
+              let data = try? FachuanJSON.encoder().encode(user) else {
+            // 临时身份（id 缺失）或停用账号不得进入离线恢复；清掉旧缓存避免错配。
+            clearCachedUser()
+            return
+        }
+        let pair = TokenPair(access: data.base64EncodedString(), refresh: Self.cachedIdentityMarker)
+        do {
+            try identityStore.save(pair)
+        } catch {
+            // 身份缓存是离线增强，写失败不能阻塞登录；清掉可能过期的旧项。
+            identityStore.clear()
+        }
+    }
+
+    private func clearCachedUser() {
+        identityStore.clear()
     }
 
     // MARK: - JWT expiry
@@ -372,6 +524,20 @@ public actor AuthManager: TokenStore {
         } catch {
             throw FachuanAPIError.invalidResponse
         }
+    }
+}
+
+extension DeploymentIdentity {
+    /// 离线身份缓存的钥匙串 account：与 token 的 `tokens` / `tokens:<key>` 平行且隔离，
+    /// 生产变体归一到 `identity`；其它部署 `identity:<key>`；无效 URL fail-closed 用摘要，绝不碰共享项。
+    static func cachedIdentityKeychainAccount(for apiURL: URL) -> String {
+        guard let deployment = DeploymentIdentity(apiURL: apiURL) else {
+            let digest = SHA256.hash(data: Data(apiURL.absoluteString.utf8))
+                .map { String(format: "%02x", $0) }
+                .joined()
+            return "identity:invalid:\(digest)"
+        }
+        return deployment.isProduction ? "identity" : "identity:\(deployment.key)"
     }
 }
 

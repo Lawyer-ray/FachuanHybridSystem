@@ -154,4 +154,46 @@ class ToolCardFormatterTest {
         assertTrue(card.summary.contains("meta={1 字段}"))
         assertTrue(card.summary.contains("name=张三"))
     }
+
+    // 真机 R2 N-01：pydantic-ai 序列化的 toolArgs 是字符串 "{}" / "[]" 或空白时，
+    // 不能当摘要前缀拼出 "{} — 结果"
+    @Test
+    fun emptyObjectOrArrayStringArgHintIsTreatedAsBlank() {
+        val content = buildJsonObject {
+            put("count", 3)
+            put("items", "甲、乙、丙")
+        }.toString()
+        val emptyObject = formatToolCard("search_cases", JsonPrimitive("{}"), content)
+        assertFalse("summary 不应含 '{}' 前缀，实际=${emptyObject.summary}", emptyObject.summary.startsWith("{}"))
+        assertFalse(emptyObject.summary.contains("{} — "))
+        assertTrue(emptyObject.summary.startsWith("count=3"))
+
+        val emptyArray = formatToolCard("search_cases", JsonPrimitive("[]"), content)
+        assertFalse(emptyArray.summary.contains("[] — "))
+        assertTrue(emptyArray.summary.startsWith("count=3"))
+
+        // 空白/花括号带空格也归一
+        val spaced = formatToolCard("search_cases", JsonPrimitive("  { }  "), content)
+        assertFalse(spaced.summary.contains("{ }"))
+        assertTrue(spaced.summary.startsWith("count=3"))
+    }
+
+    @Test
+    fun emptyObjectStringArgHintWithEmptyContentProducesBlankSummary() {
+        val card = formatToolCard("list_cases", JsonPrimitive("{}"), "  ")
+        assertEquals("查询案件列表", card.action)
+        assertEquals("", card.summary)
+        assertFalse(card.hasDetail)
+    }
+
+    @Test
+    fun emptyObjectFieldValueInArgsObjectIsSkippedForHint() {
+        // 对象形态 toolArgs 的首个标量是 "{}" 时应继续找真正的标量
+        val argsObj = buildJsonObject {
+            put("meta", "{}")
+            put("query", "违约金调整")
+        }
+        val card = formatToolCard("search_cases", argsObj, "")
+        assertEquals("违约金调整", card.summary)
+    }
 }

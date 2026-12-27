@@ -17,6 +17,18 @@ export const PAGE_SIZE_OPTIONS = [20, 50, 100] as const
 export type SortColumn = 'name' | 'cases' | 'updated'
 
 /**
+ * 手机卡片页的排序下拉选项：与表格表头排序**同一份白名单**（`PartyListSort` 四个值，
+ * 与 `domain.ts` 的 `SORTS` 一样不造第五个）。表格走表头点击，卡片没有表头，
+ * 用这个下拉表达同一件事（`?sort=` 与桌面完全同源，链接互开都一致）。
+ */
+export const SORT_OPTIONS: ReadonlyArray<{ value: PartyListSort; label: string }> = [
+  { value: 'updated_desc', label: '最近更新' },
+  { value: 'updated_asc', label: '最早更新' },
+  { value: 'case_desc', label: '案件最多' },
+  { value: 'name_asc', label: '姓名 A→Z' },
+]
+
+/**
  * 可排序表头的当前态与「再点一次」的去向。
  *
  * 排序白名单（`PartyListSort`）只有 `name_asc` / `case_desc` / `updated_desc` /

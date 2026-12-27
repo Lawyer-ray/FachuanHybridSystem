@@ -40,6 +40,7 @@ import { PartyCard } from './PartyCard'
 import { PartyCreateDialog } from './PartyCreateDialog'
 import { PartyFilterBar } from './PartyFilterBar'
 import { PartyPagination } from './party-list/PartyPagination'
+import { SORT_OPTIONS } from './party-list/party-list-rules'
 import { SortableTh } from './party-list/SortableTh'
 import { PartyPreviewSheet } from './PartyPreviewSheet'
 import { PartyRow } from './PartyRow'
@@ -209,17 +210,39 @@ export function PartyListPage() {
             {/* 手机（<680px）：8 列横滚表格只能看到姓名+阵营，改卡片行（PartyCard）一次给全信息；
                 桌面仍是原表格（表头 / 排序 / sticky 不变）。两者共用同一批回调与语义。 */}
             {isNarrow ? (
-            <ul className="flex flex-col" aria-label="当事人列表">
-              {items.map((party) => (
-                <PartyCard
-                  key={party.id}
-                  party={party}
-                  selected={selection.isSelected(party.id)}
-                  onToggle={selection.toggle}
-                  onPreview={openPreview}
-                />
-              ))}
-            </ul>
+            <div className="flex flex-col">
+              {/* 卡片没有表头可点：排序用下拉表达同一份白名单（?sort= 与桌面同源，
+                  链接互开一致）。一行「排序 [最近更新 ▾]」放在卡片上方，不另占卡片行高。 */}
+              <div className="flex items-center gap-2 border-b border-border-light px-3 py-2 text-meta text-muted-foreground">
+                <label className="flex items-center gap-1.5">
+                  排序
+                  <select
+                    aria-label="排序方式"
+                    value={filter.sort}
+                    onChange={(e) => changeSort(e.target.value as PartyListSort)}
+                    className="h-8 rounded-ctl border border-border-light bg-transparent px-2 text-small text-foreground tabular-nums outline-none hover:border-border focus-visible:border-ring"
+                  >
+                    {SORT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="ml-auto tabular-nums">{total} 人</span>
+              </div>
+              <ul className="flex flex-col" aria-label="当事人列表">
+                {items.map((party) => (
+                  <PartyCard
+                    key={party.id}
+                    party={party}
+                    selected={selection.isSelected(party.id)}
+                    onToggle={selection.toggle}
+                    onPreview={openPreview}
+                  />
+                ))}
+              </ul>
+            </div>
             ) : (
             <div
               className="overflow-x-auto overscroll-x-contain"

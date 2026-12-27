@@ -151,6 +151,17 @@ class DebugToolkitTest {
         assertEquals(listOf(realMessage), state.messages)
         assertFalse(state.offline)
         assertNull(state.errorMessage)
+        // 真机 R2 N-08：clear 必须同时重置 contextUsage（清后不能仍显示模拟 88%/96% 徽标）
+        assertNull(state.contextUsage)
+    }
+
+    @Test
+    fun `mock injector clear resets critical context usage too`() {
+        var state = BotUiState()
+        state = DebugMockInjector.apply(state, "context_critical")
+        assertEquals(96, state.contextUsage?.percent)
+        state = DebugMockInjector.apply(state, "clear")
+        assertNull(state.contextUsage)
     }
 
     @Test

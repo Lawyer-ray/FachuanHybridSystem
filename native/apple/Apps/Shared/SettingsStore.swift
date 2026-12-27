@@ -136,9 +136,23 @@ final class SettingsStore {
     /// 草稿当前的校验问题（nil = 合法）。启动时若环境变量 / 历史配置非法也会在这里给出，供设置页显式展示。
     private(set) var apiBaseURLIssue: DeploymentURLIssue?
 
+    /// Web 地址草稿（设置页输入框直接绑定）。每次编辑都经 `DeploymentURLValidator` 校验：
+    /// 合法才更新 `effectiveWebURL` / `committedWebURL` 并持久化归一化值；非法只记录 `webURLIssue`，
+    /// 保留输入与上一次有效地址（与 `apiBaseURL` 同一 fail-closed 契约，绝不静默回退生产默认地址）。
     var webURL: String {
-        didSet { defaults.set(webURL, forKey: DefaultsKey.webURL) }
+        didSet { applyWebURLDraft() }
     }
+
+    /// 已校验并持久化的 Web 地址（只经 `webURL` 校验成功后更新；非法输入永远写不到这里）。
+    private(set) var committedWebURL: String {
+        didSet { defaults.set(committedWebURL, forKey: DefaultsKey.webURL) }
+    }
+
+    /// 最近一次校验通过的生效 Web 地址（`webURLValue` 的唯一来源；启动配置非法时为 nil）。
+    private(set) var effectiveWebURL: URL?
+
+    /// Web 地址草稿当前的校验问题（nil = 合法）。启动时环境变量/历史配置非法也在这里显式给出。
+    private(set) var webURLIssue: DeploymentURLIssue?
 
     /// 外观："system" / "light" / "dark"（只读自 `UserDefaults`，不读环境变量）。
     var appearance: String {
@@ -329,9 +343,24 @@ final class SettingsStore {
             self.effectiveAPIBaseURL = nil
             self.apiBaseURLIssue = issue
         }
-        self.webURL = SettingsStore.nonEmpty(environment[EnvironmentKey.webURL])
+        let rawWebURL = SettingsStore.nonEmpty(environment[EnvironmentKey.webURL])
             ?? SettingsStore.nonEmpty(storedWebURL)
             ?? SettingsStore.defaultWebURL
+        switch DeploymentURLValidator.validate(rawWebURL) {
+        case let .success(url):
+            let normalized = rawWebURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.webURL = normalized
+            self.committedWebURL = normalized
+            self.effectiveWebURL = url
+            self.webURLIssue = nil
+        case let .failure(issue):
+            // fail-closed：非法 Web 地址同样不静默回退默认（Release 即生产）：
+            // 原样保留输入并显式报错；生效地址留空，AppModel 不渲染 WebTabView / 不向任意 origin 注入 JWT。
+            self.webURL = rawWebURL
+            self.committedWebURL = rawWebURL
+            self.effectiveWebURL = nil
+            self.webURLIssue = issue
+        }
         self.appearance = SettingsStore.nonEmpty(storedAppearance) ?? SettingsStore.defaultAppearance
         self.notificationsEnabled = (defaults.object(forKey: DefaultsKey.notificationsEnabled) as? Bool) ?? true
         self.defaultBackend = storedDefaultBackend ?? ""
@@ -402,9 +431,36 @@ final class SettingsStore {
         DeploymentURLValidator.validatedURL(raw)
     }
 
-    var webURLValue: URL {
-        URL(string: webURL.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: SettingsStore.defaultWebURL)!
+    /// 兼容旧调用：等同于 `effectiveWebURL`。启动配置非法时为 nil（fail-closed，绝不回退默认/生产地址）。
+    var webURLValue: URL? { effectiveWebURL }
+
+    /// 当前生效 Web 地址的展示串（没有生效地址时为 nil）。
+    var effectiveWebURLString: String? { effectiveWebURL?.absoluteString }
+
+    /// 设置页「改用当前生效地址」按钮：有生效地址时还原为该地址，没有时回到默认地址（仅用户显式点击时执行）。
+    func revertWebURLDraft() {
+        webURL = effectiveWebURL?.absoluteString ?? SettingsStore.defaultWebURL
+    }
+
+    /// 设置页「恢复默认地址」按钮：仅用户显式点击时执行，启动路径绝不自动调用。
+    func useDefaultWebURLDraft() {
+        webURL = SettingsStore.defaultWebURL
+    }
+
+    /// 草稿校验 + 提交：合法才更新生效地址并持久化归一化值；非法只记录 `webURLIssue`，
+    /// 保留输入与上一次有效地址（不覆盖已持久化的有效值）。
+    private func applyWebURLDraft() {
+        switch DeploymentURLValidator.validate(webURL) {
+        case let .success(url):
+            webURLIssue = nil
+            effectiveWebURL = url
+            let normalized = webURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if normalized != committedWebURL {
+                committedWebURL = normalized
+            }
+        case let .failure(issue):
+            webURLIssue = issue
+        }
     }
 
     private static func normalizedWindowRestorationPolicy(_ value: String?) -> String {
@@ -503,6 +559,7 @@ final class SettingsStore {
         menuBarIdleTimeoutSeconds = MenuBarIdlePolicy.defaultTimeoutSeconds
         menuBarTheatreVideoBookmark = nil
         apiBaseURLDraft = Self.defaultAPIBaseURL
+        // Web 地址同样走 `webURL` 校验流（同步更新 effectiveWebURL / 清掉非法输入报错）。
         webURL = Self.defaultWebURL
     }
 

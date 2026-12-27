@@ -72,7 +72,7 @@ export function CaseDetailTabs({
                 e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
               }}
               className={
-                'flex-none snap-start rounded-card px-3 py-[5px] text-body whitespace-nowrap transition-colors max-[680px]:px-2.5 max-[680px]:py-1.5 ' +
+                'flex flex-none snap-start items-center rounded-card px-3 py-[5px] text-body whitespace-nowrap transition-colors pointer-coarse:min-h-11 max-[680px]:px-2.5 max-[680px]:py-1.5 ' +
                 (tab === t.key
                   ? 'bg-secondary font-[600] text-foreground'
                   : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground')
@@ -87,7 +87,7 @@ export function CaseDetailTabs({
             type="button"
             onClick={onToggleLog}
             title="记一条本案项目日志（写清日期会一并生成期限）"
-            className="ml-auto flex-none cursor-pointer rounded-card px-2.5 py-[5px] text-body whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
+            className="ml-auto flex flex-none cursor-pointer items-center rounded-card px-2.5 py-[5px] text-body whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary pointer-coarse:min-h-11"
           >
             ＋ 记日志
           </button>

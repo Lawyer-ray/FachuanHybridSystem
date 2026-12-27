@@ -29,8 +29,10 @@ import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.ApprovalDecideResult
 import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContextUsage
+import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
@@ -43,8 +45,17 @@ import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.Subtask
+import top.xlaw.fachuan.core.model.TaskCancelReceipt
+import top.xlaw.fachuan.core.model.TaskItem
+import top.xlaw.fachuan.core.model.TaskReceipt
+import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UsageByModelRow
+import top.xlaw.fachuan.core.model.UsageDailyRow
+import top.xlaw.fachuan.core.model.UsageSummary
 import top.xlaw.fachuan.core.net.ApiError
 import top.xlaw.fachuan.core.security.AesGcmCryptoProvider
 import top.xlaw.fachuan.core.state.InMemoryDraftStorage
@@ -153,7 +164,7 @@ private class FakeApi : SessionApi {
     )
 
     override fun listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?): List<AgentSession> =
-        listSessionsImpl?.invoke() ?: sessions
+        listSessionsByOriginImpl?.invoke(origin) ?: listSessionsImpl?.invoke() ?: sessions
 
     override fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession =
         createSessionImpl?.invoke(title, agentKind, scope)
@@ -256,6 +267,93 @@ private class FakeApi : SessionApi {
         return cancelToolImpl?.invoke(sessionId, toolCallId)
             ?: ToolCancelReceipt(ok = true, reason = "已请求取消", toolCallId = toolCallId)
     }
+
+    // ── 批3：任务中心 / 用量 / @引用 / 技能 ─────────────────────────
+    @Volatile
+    var listSessionsByOriginImpl: ((String?) -> List<AgentSession>)? = null
+
+    @Volatile
+    var submitTaskImpl: ((String, String, Int?, Int?, String?) -> TaskReceipt)? = null
+
+    @Volatile
+    var taskStatusImpl: ((String) -> TaskStatus)? = null
+
+    @Volatile
+    var cancelTaskImpl: ((String) -> TaskCancelReceipt)? = null
+
+    @Volatile
+    var listSubtasksImpl: ((String) -> List<Subtask>)? = null
+
+    @Volatile
+    var sessionBackgroundImpl: ((String) -> BackgroundInfo)? = null
+
+    val cancelTaskCalls = CopyOnWriteArrayList<String>()
+    val submittedTasks = CopyOnWriteArrayList<List<Any?>>()
+
+    @Volatile
+    var agentUsageImpl: ((Int) -> UsageSummary)? = null
+
+    @Volatile
+    var usageDailyImpl: ((Int) -> List<UsageDailyRow>)? = null
+
+    @Volatile
+    var usageByModelImpl: ((Int) -> List<UsageByModelRow>)? = null
+
+    @Volatile
+    var caseFolderEntriesImpl: ((Int, String) -> FolderEntriesPage)? = null
+
+    @Volatile
+    var contractFolderEntriesImpl: ((Int, String) -> FolderEntriesPage)? = null
+
+    @Volatile
+    var listSkillsImpl: ((String) -> List<SkillSummary>)? = null
+
+    val folderEntriesCalls = CopyOnWriteArrayList<Pair<String, Int>>()
+
+    override fun submitTask(
+        message: String,
+        title: String,
+        caseId: Int?,
+        contractId: Int?,
+        botId: String?,
+    ): TaskReceipt {
+        submittedTasks.add(listOf(message, title, caseId, contractId, botId))
+        return submitTaskImpl?.invoke(message, title, caseId, contractId, botId)
+            ?: TaskReceipt(sessionId = "task-sess", taskId = "tq-1", taskState = "queued", title = title)
+    }
+
+    override fun taskStatus(sessionId: String): TaskStatus =
+        taskStatusImpl?.invoke(sessionId) ?: TaskStatus(sessionId = sessionId, taskState = "running")
+
+    override fun cancelTask(sessionId: String): TaskCancelReceipt {
+        cancelTaskCalls.add(sessionId)
+        return cancelTaskImpl?.invoke(sessionId)
+            ?: TaskCancelReceipt(success = true, taskState = "cancelled", message = "已取消排队中的任务")
+    }
+
+    override fun listSubtasks(sessionId: String, limit: Int): List<Subtask> =
+        listSubtasksImpl?.invoke(sessionId) ?: emptyList()
+
+    override fun sessionBackground(sessionId: String): BackgroundInfo =
+        sessionBackgroundImpl?.invoke(sessionId) ?: BackgroundInfo(sessionId = sessionId)
+
+    override fun agentUsage(days: Int): UsageSummary = agentUsageImpl?.invoke(days) ?: UsageSummary()
+
+    override fun usageDaily(days: Int): List<UsageDailyRow> = usageDailyImpl?.invoke(days) ?: emptyList()
+
+    override fun usageByModel(days: Int): List<UsageByModelRow> = usageByModelImpl?.invoke(days) ?: emptyList()
+
+    override fun caseFolderEntries(caseId: Int, subpath: String): FolderEntriesPage {
+        folderEntriesCalls.add("case" to caseId)
+        return caseFolderEntriesImpl?.invoke(caseId, subpath) ?: FolderEntriesPage()
+    }
+
+    override fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage {
+        folderEntriesCalls.add("contract" to contractId)
+        return contractFolderEntriesImpl?.invoke(contractId, subpath) ?: FolderEntriesPage()
+    }
+
+    override fun listSkills(scope: String): List<SkillSummary> = listSkillsImpl?.invoke(scope) ?: emptyList()
 }
 
 /** 内存版 [SessionCacheDao]：语义与 Room 实现一致（按 account_id 过滤/清理/主键 (account, session[, message])）。 */
@@ -1168,11 +1266,197 @@ class StateAppSessionStoreTest {
                 store.state.value.errorMessage == null
         }
         assertEquals(listOf("sA", "sA"), api.abortCalls)
-        // 原稿已 hold，可取回
-        assertTrue(store.state.value.recoverableSends.isNotEmpty())
+        // R2 N-02：abort 已确认（409 = 已结束）→ 不再留「未确认发送」；outbox 已清。
+        assertTrue(
+            "停止确认后不得残留 recoverable: ${store.state.value.recoverableSends}",
+            store.state.value.recoverableSends.isEmpty(),
+        )
         release.countDown()
         Thread.sleep(30)
         pump()
+    }
+
+    // ── R2 N-02：停止确认后不留「未确认发送」 ───────────────────────────
+
+    @Test
+    fun stopAcknowledgedClearsRecoverableAndFailedBubbles() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+        }
+        api.abortImpl = { AbortReceipt(success = true, disposition = "aborted") }
+        assertTrue(sendText("长任务"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(message = "停止收尾") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.none { it.streaming }
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("abort 确认后不得留未确认条", state.recoverableSends.isEmpty())
+        assertTrue(
+            "停止后的助手气泡不应标失败/留重试死路: ${state.messages.map { "${it.role}:${it.failed}:${it.serverId}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("停止确认不弹错误横幅", state.errorMessage)
+        // 切会话再切回仍不复活
+        store.selectSession("sA")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    // ── R2 N-04：重试收到 duplicate_message 自动对账清残留 ──────────────
+
+    @Test
+    fun retryDuplicateMessageReconcilesClearsRecoverableAndShowsServerAnswer() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        // 首次发送失败（提问已落库，但无回答）→ 留失败气泡 + recoverable
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(sendText("我的问题"))
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 }
+        pump()
+        val snapshot = store.state.value.recoverableSends.single()
+        val firstKey = snapshot.idempotencyKey
+
+        // 服务端此时已有历史：用户行 + 同轮回答（其它客户端/迟到完成）
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
+            AgentHistoryMessage(messageId = 4, role = "assistant", content = "已有回答", agentKind = "pi"),
+        )
+        // 同键重试被服务端判 duplicate_message（仅一帧 error，无 done）
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "error",
+                        sessionId = sid,
+                        code = "duplicate_message",
+                        message = "duplicate_message",
+                    ),
+                ),
+            )
+        }
+        assertTrue(store.retryFailedSend(snapshot.id))
+        pump()
+        awaitUntil(message = "duplicate 对账完成") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.any { it.serverId == 4 }
+        }
+        pump()
+        val state = store.state.value
+        assertEquals("重试必须复用原幂等键", firstKey, api.sentMessages.last().idempotencyKey)
+        assertTrue("duplicate 后不得留未确认条: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "duplicate 后本地失败占位应被历史回答收编/移除: ${state.messages.map {
+                "${it.role}:${it.serverId}:${it.failed}:${it.content}"
+            }}",
+            state.messages.none {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.serverId == null
+            },
+        )
+        assertNull("历史已有回答时清错误横幅", state.errorMessage)
+    }
+
+    @Test
+    fun retryDuplicateMessageWithoutServerAnswerClearsRecoverableAndKeepsClearNotice() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.sendImpl = { _, _, _, _, _, _ -> throw ApiError.Transport(IOException("lost")) }
+        assertTrue(sendText("我的问题"))
+        pump()
+        awaitUntil(message = "失败保留") { store.state.value.recoverableSends.size == 1 }
+        pump()
+        val snapshot = store.state.value.recoverableSends.single()
+
+        // 历史只有已落库的用户行（如 cline 这轮没产出回答）
+        api.history["sA"] = listOf(AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"))
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "error",
+                        sessionId = sid,
+                        code = "duplicate_message",
+                        message = "duplicate_message",
+                    ),
+                ),
+            )
+        }
+        assertTrue(store.retryFailedSend(snapshot.id))
+        pump()
+        awaitUntil(message = "duplicate 对账完成") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty()
+        }
+        pump()
+        val state = store.state.value
+        assertTrue(state.recoverableSends.isEmpty())
+        assertTrue(
+            "无落库回答时不得留本地失败气泡",
+            state.messages.none {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.serverId == null
+            },
+        )
+        assertNotNull("必须给出明确告知", state.errorMessage)
+        assertTrue(
+            "告知应为已提交/核对语义: ${state.errorMessage}",
+            state.errorMessage!!.contains("已提交") || state.errorMessage!!.contains("核对"),
+        )
+        // 不留下可再触发的 recoverable，重试入口关闭
+        assertFalse(store.retryFailedSend(snapshot.id))
+    }
+
+    // ── R2 N-05：token 过期 + 断网发送不登出、保留草稿 ─────────────────
+
+    @Test
+    fun expiredTokenWithTransportFailureOnSendDoesNotLogoutAndKeepsDraft() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.editDraft { it.copy(text = "断网保留我") }
+        api.failSend = ApiError.Transport(IOException("offline"))
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "发送失败收尾") {
+            val s = store.state.value
+            !s.streaming && !s.errorMessage.isNullOrBlank()
+        }
+        pump()
+        val state = store.state.value
+        assertFalse("网络错误绝不能当登录失效登出", state.loggedOutByAuth)
+        assertEquals("alice", state.user?.username)
+        assertEquals("sA", state.currentSessionId)
+        // 原稿在 recoverableSends 里可重试/取回（stage 后编辑区为新的空稿，DR-09 口径）
+        assertEquals("断网保留我", state.recoverableSends.single().draft.text)
+        assertTrue(
+            "失败文案应为网络/发送失败语义: ${state.errorMessage}",
+            state.errorMessage!!.contains("网络") || state.errorMessage!!.contains("发送失败"),
+        )
     }
 
     // ── D-07 loadHistory 合并 ────────────────────────────────────────────
@@ -2401,5 +2685,406 @@ class StateAppSessionStoreTest {
         assertTrue(assistant.failed)
         assertTrue(assistant.thinkingDone)
         assertEquals("工具调用失败，请稍后重试", store.state.value.errorMessage)
+    }
+
+    // ── 批3：任务中心（X1） ─────────────────────────────────────────────
+
+    private fun taskSession(
+        id: String,
+        taskState: String? = "queued",
+        title: String = "任务 $id",
+        updatedAt: String = "2026-12-27T00:00:00Z",
+        taskError: String? = null,
+        scopeName: String? = null,
+        caseId: Int? = null,
+    ) = AgentSession(
+        sessionId = id,
+        title = title,
+        origin = "task",
+        taskState = taskState,
+        taskId = "tq-$id",
+        taskError = taskError,
+        updatedAt = updatedAt,
+        scopeName = scopeName,
+        caseId = caseId,
+    )
+
+    @Test
+    fun refreshTaskCenterListsTaskSessionsSortedAndEnrichesActiveWithStatus() {
+        assertNull(loginBlocking("alice"))
+        var listedOrigin: String? = "unset"
+        api.listSessionsByOriginImpl = { origin ->
+            listedOrigin = origin
+            listOf(
+                taskSession("t-done", taskState = "succeeded", updatedAt = "2026-12-26T10:00:00Z"),
+                taskSession("t-run", taskState = "queued", updatedAt = "2026-12-26T09:00:00Z"),
+                taskSession("t-fail", taskState = "failed", updatedAt = "2026-12-26T11:00:00Z", taskError = "模型超时"),
+                AgentSession(sessionId = "chat-1", title = "普通会话", origin = "chat"),
+            )
+        }
+        api.taskStatusImpl = { sid -> TaskStatus(sessionId = sid, taskId = "tq-$sid", taskState = "running") }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil(message = "任务中心加载") { store.state.value.taskItems.size == 3 && !store.state.value.taskLoading }
+        pump()
+
+        assertEquals("refreshTaskCenter 必须明确请求 origin=task", "task", listedOrigin)
+        val items = store.state.value.taskItems
+        // 普通会话被过滤；排序：运行中的 queued→补查为 running 排最前，失败次之，成功最后。
+        assertEquals(listOf("t-run", "t-fail", "t-done"), items.map { it.sessionId })
+        assertEquals(TaskItem.TaskState.Running, items.first { it.sessionId == "t-run" }.state)
+        assertEquals("模型超时", items.first { it.sessionId == "t-fail" }.failureText)
+        assertEquals(TaskItem.TaskState.Succeeded, items.first { it.sessionId == "t-done" }.state)
+        assertTrue(store.state.value.taskError == null)
+    }
+
+    @Test
+    fun refreshTaskCenterSkipsStatusCallForTerminalTasks() {
+        assertNull(loginBlocking("alice"))
+        api.listSessionsByOriginImpl = {
+            listOf(
+                taskSession("t-done", taskState = "succeeded"),
+                taskSession("t-cancel", taskState = "cancelled"),
+                taskSession("t-fail", taskState = "failed"),
+            )
+        }
+        val statusCalls = CopyOnWriteArrayList<String>()
+        api.taskStatusImpl = { sid ->
+            statusCalls.add(sid)
+            TaskStatus(sessionId = sid, taskState = "running")
+        }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil(message = "任务中心加载") { store.state.value.taskItems.size == 3 && !store.state.value.taskLoading }
+        pump()
+        assertTrue("终态任务不应再补查状态", statusCalls.isEmpty())
+    }
+
+    @Test
+    fun refreshTaskCenterSurfacesErrorAndDropsStaleEpoch() {
+        assertNull(loginBlocking("alice"))
+        api.listSessionsByOriginImpl = { throw ApiError.Transport(IOException("offline")) }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil(message = "任务中心错误") { store.state.value.taskError != null && !store.state.value.taskLoading }
+        pump()
+        assertEquals(top.xlaw.fachuan.core.net.ErrorCopy.NETWORK_FAILED, store.state.value.taskError)
+
+        // 换号后旧任务中心结果丢弃
+        api.listSessionsByOriginImpl = {
+            listOf(taskSession("alice-task"))
+        }
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.taskStatusImpl = { sid ->
+            gate.await()
+            TaskStatus(sessionId = sid, taskState = "running")
+        }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil { store.state.value.taskLoading }
+        api.listSessionsByOriginImpl = { emptyList() }
+        api.taskStatusImpl = null
+        assertNull(loginBlocking("bob"))
+        pump()
+        gate.countDown()
+        Thread.sleep(30)
+        pump()
+        assertTrue(store.state.value.taskItems.isEmpty())
+        assertEquals("bob", store.state.value.user?.username)
+    }
+
+    @Test
+    fun cancelTaskUpdatesStateEverywhereAndHonestRefusalShowsNotice() {
+        assertNull(loginBlocking("alice"))
+        api.sessions = listOf(taskSession("t-q", taskState = "queued"))
+        api.listSessionsByOriginImpl = { listOf(taskSession("t-q", taskState = "queued")) }
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "会话加载") { store.state.value.sessions.isNotEmpty() }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil(message = "任务加载") { store.state.value.taskItems.isNotEmpty() && !store.state.value.taskLoading }
+        pump()
+
+        // 1) 排队中取消成功（api.cancelTask 跑在真实 IO 线程，必须等调用被记录再断言并发去重）
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.cancelTaskImpl = {
+            release.await()
+            TaskCancelReceipt(success = true, taskState = "cancelled", message = "已取消排队中的任务")
+        }
+        store.cancelTask("t-q")
+        pump()
+        awaitUntil(message = "取消请求已发出") {
+            "t-q" in store.state.value.cancellingTaskIds && api.cancelTaskCalls.size == 1
+        }
+        // 并发重复点击只发一次
+        store.cancelTask("t-q")
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertEquals(1, api.cancelTaskCalls.size)
+        release.countDown()
+        pump()
+        awaitUntil(message = "取消失败前") { store.state.value.cancellingTaskIds.isEmpty() }
+        pump()
+        assertEquals(TaskItem.TaskState.Cancelled, store.state.value.taskItems.single().state)
+        assertEquals("cancelled", store.state.value.sessions.single().taskState)
+        assertEquals("已取消排队中的任务", store.state.value.statusNotice)
+
+        // 2) 运行中后端如实拒绝：success=false 不是异常，message 进提示、状态不变
+        api.listSessionsByOriginImpl = { listOf(taskSession("t-run2", taskState = "running")) }
+        store.refreshTaskCenter()
+        pump()
+        awaitUntil { store.state.value.taskItems.any { it.sessionId == "t-run2" } && !store.state.value.taskLoading }
+        api.cancelTaskImpl = {
+            TaskCancelReceipt(success = false, taskState = "running", message = "任务正在运行，暂不支持中途终止")
+        }
+        store.cancelTask("t-run2")
+        pump()
+        awaitUntil { store.state.value.cancellingTaskIds.isEmpty() }
+        pump()
+        assertEquals("任务正在运行，暂不支持中途终止", store.state.value.statusNotice)
+        assertEquals(TaskItem.TaskState.Running, store.state.value.taskItems.first { it.sessionId == "t-run2" }.state)
+        assertTrue("success=false 不得写 taskError 常驻横幅", store.state.value.taskError == null)
+    }
+
+    @Test
+    fun submitBackgroundTaskMergesReceiptAndRunsLoadSubtasksAndBackground() {
+        assertNull(loginBlocking("alice"))
+        api.submitTaskImpl = { _, title, caseId, contractId, botId ->
+            TaskReceipt(sessionId = "t-new", taskId = "tq-new", taskState = "queued", title = title)
+        }
+        assertTrue(store.submitBackgroundTask("把本案材料梳理一遍", SessionScope(SessionScope.Kind.Case, 515, "某案")))
+        pump()
+        awaitUntil(message = "任务提交") { store.state.value.taskItems.any { it.sessionId == "t-new" } }
+        pump()
+        val recorded = api.submittedTasks.single()
+        assertEquals(515, recorded[2])
+        assertEquals(null, recorded[3])
+        assertEquals(null, recorded[4])
+        val item = store.state.value.taskItems.single()
+        assertEquals(TaskItem.TaskState.Queued, item.state)
+        assertEquals("某案", item.scopeName)
+        assertFalse("空文本不提交", store.submitBackgroundTask("   "))
+
+        api.listSubtasksImpl = { sid ->
+            listOf(Subtask(subtaskId = "st-1", kind = "research", status = "failed", label = "查类案"))
+        }
+        store.loadSubtasks("t-new")
+        api.sessionBackgroundImpl = { sid ->
+            BackgroundInfo(sessionId = sid, running = 1, items = emptyList())
+        }
+        store.loadSessionBackground("t-new")
+        pump()
+        awaitUntil(message = "子任务/后台加载") {
+            store.state.value.subtasksBySession["t-new"]?.isNotEmpty() == true &&
+                store.state.value.backgroundBySession["t-new"]?.running == 1
+        }
+        pump()
+        assertEquals("failed", store.state.value.subtasksBySession["t-new"]?.single()?.status)
+        assertEquals(1, store.state.value.backgroundBySession["t-new"]?.running)
+    }
+
+    // ── 批3：全局待办（X2 补全） ───────────────────────────────────────
+
+    @Test
+    fun refreshGlobalPendingWorksWithoutCurrentSessionAndClearsHandledItems() {
+        assertNull(loginBlocking("alice"))
+        // 没有选任何会话：refreshPending 仍早退（不改旧语义）
+        api.pendingApprovalsImpl = {
+            listOf(
+                PendingApproval(approvalId = "ap-other", sessionId = "s-task", toolName = "t"),
+                PendingApproval(approvalId = "ap-done", sessionId = "s-task", toolName = "t"),
+            )
+        }
+        api.pendingQuestionsImpl = {
+            listOf(
+                PendingQuestion(
+                    questionId = "q-other",
+                    sessionId = "s-task",
+                    questions = listOf(QuestionSpec("x", "问")),
+                ),
+            )
+        }
+        store.refreshPending()
+        pump()
+        assertTrue("无当前会话时旧 refreshPending 不变（不写 global）", store.state.value.globalApprovals.isEmpty())
+
+        store.refreshGlobalPending()
+        pump()
+        awaitUntil(message = "全局待办加载") {
+            store.state.value.globalApprovals.size == 2 && store.state.value.globalQuestions.size == 1
+        }
+        pump()
+        assertEquals(listOf("ap-other", "ap-done"), store.state.value.globalApprovals.map { it.approvalId })
+        assertTrue("无当前会话时当前视图待办保持为空", store.state.value.approvals.isEmpty())
+
+        // 处理一个审批：全局列表与通知来源同步移除
+        api.decideImpl = { _, _, _ -> ApprovalDecideResult(success = true, approved = true) }
+        store.decideApproval("ap-done", true)
+        pump()
+        awaitUntil(message = "审批完成") { store.state.value.globalApprovals.none { it.approvalId == "ap-done" } }
+        pump()
+        assertEquals(listOf("ap-other"), store.state.value.globalApprovals.map { it.approvalId })
+    }
+
+    @Test
+    fun refreshGlobalPendingKeepsSnapshotWhenFetchFailsAndMergesIntoCurrentView() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        api.pendingApprovalsImpl = { listOf(PendingApproval(approvalId = "ap-a", sessionId = "sA", toolName = "t")) }
+        api.pendingQuestionsImpl = { emptyList() }
+        store.refreshGlobalPending()
+        pump()
+        awaitUntil(message = "全局待办加载") { store.state.value.globalApprovals.size == 1 }
+        pump()
+        assertEquals(listOf("ap-a"), store.state.value.approvals.map { it.approvalId })
+
+        // 拉取失败：保留已有全局快照（不得把未处理条目当成已消失→误撤通知）
+        api.pendingApprovalsImpl = { throw ApiError.Transport(IOException("offline")) }
+        api.pendingQuestionsImpl = { throw ApiError.Transport(IOException("offline")) }
+        store.refreshGlobalPending()
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertEquals(listOf("ap-a"), store.state.value.globalApprovals.map { it.approvalId })
+    }
+
+    // ── 批3：用量 / @引用 / 技能（X5 / X3） ──────────────────────────
+
+    @Test
+    fun loadUsageSummaryLoadsSummaryDailyAndByModel() {
+        assertNull(loginBlocking("alice"))
+        api.agentUsageImpl = { UsageSummary(runs = 5, totalTokens = 120_000, errorRuns = 1) }
+        api.usageDailyImpl = { listOf(UsageDailyRow(day = "2026-12-26", runs = 2)) }
+        api.usageByModelImpl = { listOf(UsageByModelRow(model = "kimi-2.6", runs = 2, inputTokens = 10)) }
+        store.loadUsageSummary(days = 7)
+        pump()
+        awaitUntil(message = "用量加载") { store.state.value.usageSummary != null && !store.state.value.usageLoading }
+        pump()
+        assertEquals(120_000L, store.state.value.usageSummary?.totalTokens)
+        assertEquals("2026-12-26", store.state.value.usageDaily.single().day)
+        assertEquals("kimi-2.6", store.state.value.usageByModel.single().model)
+        assertTrue(store.state.value.usageError == null)
+    }
+
+    @Test
+    fun loadUsageSummarySurfacesError() {
+        assertNull(loginBlocking("alice"))
+        api.agentUsageImpl = { throw ApiError.Http(500, "boom") }
+        store.loadUsageSummary()
+        pump()
+        awaitUntil(message = "用量错误") { store.state.value.usageError != null && !store.state.value.usageLoading }
+        pump()
+        assertEquals("请求失败（500）", store.state.value.usageError)
+    }
+
+    @Test
+    fun loadScopeFolderEntriesFollowsScopeAndClearsForChat() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(
+            session("sA", origin = "case", caseId = 515),
+            session("sC", origin = "chat"),
+        )
+        api.caseFolderEntriesImpl = { _, _ ->
+            FolderEntriesPage(
+                browsable = true,
+                folders = listOf(top.xlaw.fachuan.core.model.FolderEntryItem(name = "证据", subpath = "证据")),
+                files = listOf(top.xlaw.fachuan.core.model.FolderEntryItem(name = "起诉状.pdf", subpath = "起诉状.pdf")),
+            )
+        }
+        api.listSkillsImpl = {
+            listOf(
+                SkillSummary(key = "contract-review", name = "contract-review", title = "合同审查"),
+                SkillSummary(key = "off", name = "off", title = "停用", enabled = false),
+            )
+        }
+        store.selectSession("sA")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        store.loadScopeFolderEntries()
+        store.loadSkills()
+        pump()
+        awaitUntil(message = "文件夹条目/技能") {
+            store.state.value.folderEntries.size == 2 && store.state.value.skills.size == 1
+        }
+        pump()
+        assertEquals(listOf("folder", "document"), store.state.value.folderEntries.map { it.kind })
+        assertEquals("contract-review", store.state.value.skills.single().key)
+
+        // 切回通用对话：候选清空
+        store.selectSession("sC")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        store.loadScopeFolderEntries()
+        pump()
+        assertTrue(store.state.value.folderEntries.isEmpty())
+    }
+
+    // ── 批3：会话级后端/模型回填（D-16） ────────────────────────────────
+
+    @Test
+    fun selectSessionSyncsSessionBackendAndModelAndClearsIllegalThinking() {
+        assertNull(loginBlocking("alice"))
+        api.sessions = listOf(
+            AgentSession(
+                sessionId = "s-old",
+                title = "旧会话",
+                origin = "chat",
+                agentKind = "qoder",
+                llmModel = "qwen-max",
+            ),
+        )
+        store.refreshSessions()
+        pump()
+        awaitUntil { store.state.value.sessions.isNotEmpty() }
+        // 模拟已加载后端白名单（qoder 不支持 high）
+        store.loadBackends()
+        pump()
+        store.selectThinkingLevel("high")
+        api.listSessionsByOriginImpl = null
+
+        store.selectSession("s-old")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        val state = store.state.value
+        assertEquals("qoder", state.selectedBackend)
+        assertEquals("qwen-max", state.selectedModel)
+        // 后端选项缺失时保留原档位；有白名单且不含时清空的行为由纯逻辑兜底（见下）
+        assertEquals("high", state.selectedThinkingLevel)
+    }
+
+    @Test
+    fun selectThinkingLevelIgnoresLevelOutsideBackendWhitelist() {
+        assertNull(loginBlocking("alice"))
+        // FakeApi.fetchBackends 是固定实现，直接注入带白名单的 backends 验证 select* 的校验。
+        store.debugUpdateState {
+            it.copy(
+                backends = listOf(
+                    BackendOption(kind = "pi", available = true, thinkingLevels = listOf("off", "low", "high")),
+                ),
+                selectedBackend = "pi",
+            )
+        }
+        store.selectThinkingLevel("medium")
+        pump()
+        assertEquals("", store.state.value.selectedThinkingLevel)
+        store.selectThinkingLevel("high")
+        pump()
+        assertEquals("high", store.state.value.selectedThinkingLevel)
+        // 切后端到不在白名单内的档位被清空
+        store.debugUpdateState {
+            it.copy(
+                backends =
+                it.backends + BackendOption(kind = "dsh", available = true, thinkingLevels = listOf("low")),
+            )
+        }
+        store.selectBackend("dsh")
+        pump()
+        assertEquals("", store.state.value.selectedThinkingLevel)
     }
 }

@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
@@ -28,11 +30,15 @@ import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.ComposerDraft
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftKey
+import top.xlaw.fachuan.core.model.FachuanJson
+import top.xlaw.fachuan.core.model.FolderEntriesPage
+import top.xlaw.fachuan.core.model.FolderEntryCandidate
 import top.xlaw.fachuan.core.model.LawyerUser
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
@@ -46,9 +52,19 @@ import top.xlaw.fachuan.core.model.SendMode
 import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
+import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.Subtask
+import top.xlaw.fachuan.core.model.TaskCancelReceipt
+import top.xlaw.fachuan.core.model.TaskCenterModel
+import top.xlaw.fachuan.core.model.TaskItem
+import top.xlaw.fachuan.core.model.TaskReceipt
+import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.model.UsageByModelRow
+import top.xlaw.fachuan.core.model.UsageDailyRow
+import top.xlaw.fachuan.core.model.UsageSummary
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
 import top.xlaw.fachuan.core.net.ErrorCopy
@@ -148,6 +164,36 @@ internal interface SessionApi {
     /** 单点取消运行中的工具调用；`ok=false` 不是错误，只是就地提示。 */
     fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
         ToolCancelReceipt(ok = false, reason = "当前版本不支持取消工具调用")
+
+    // ── 任务中心（X1）：旧假实现可不覆写 ───────────────────────────────
+
+    fun submitTask(message: String, title: String, caseId: Int?, contractId: Int?, botId: String?): TaskReceipt =
+        throw UnsupportedOperationException("submitTask not implemented")
+
+    fun taskStatus(sessionId: String): TaskStatus = throw UnsupportedOperationException("taskStatus not implemented")
+
+    fun cancelTask(sessionId: String): TaskCancelReceipt =
+        throw UnsupportedOperationException("cancelTask not implemented")
+
+    fun listSubtasks(sessionId: String, limit: Int = 20): List<Subtask> = emptyList()
+
+    fun sessionBackground(sessionId: String): BackgroundInfo = BackgroundInfo(sessionId = sessionId)
+
+    // ── 用量（X5） ───────────────────────────────────────────────────
+
+    fun agentUsage(days: Int): UsageSummary = UsageSummary()
+
+    fun usageDaily(days: Int): List<UsageDailyRow> = emptyList()
+
+    fun usageByModel(days: Int): List<UsageByModelRow> = emptyList()
+
+    // ── @ 引用与 / 技能数据面（X3） ─────────────────────────────────
+
+    fun caseFolderEntries(caseId: Int, subpath: String): FolderEntriesPage = FolderEntriesPage()
+
+    fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage = FolderEntriesPage()
+
+    fun listSkills(scope: String): List<SkillSummary> = emptyList()
 }
 
 internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
@@ -227,6 +273,36 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
 
     override fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
         api.cancelTool(sessionId, toolCallId)
+
+    override fun submitTask(
+        message: String,
+        title: String,
+        caseId: Int?,
+        contractId: Int?,
+        botId: String?,
+    ): TaskReceipt = api.submitTask(message, title, caseId, contractId, botId)
+
+    override fun taskStatus(sessionId: String): TaskStatus = api.taskStatus(sessionId)
+
+    override fun cancelTask(sessionId: String): TaskCancelReceipt = api.cancelTask(sessionId)
+
+    override fun listSubtasks(sessionId: String, limit: Int): List<Subtask> = api.listSubtasks(sessionId, limit)
+
+    override fun sessionBackground(sessionId: String): BackgroundInfo = api.sessionBackground(sessionId)
+
+    override fun agentUsage(days: Int): UsageSummary = api.agentUsage(days)
+
+    override fun usageDaily(days: Int): List<UsageDailyRow> = api.usageDaily(days)
+
+    override fun usageByModel(days: Int): List<UsageByModelRow> = api.usageByModel(days)
+
+    override fun caseFolderEntries(caseId: Int, subpath: String): FolderEntriesPage =
+        api.caseFolderEntries(caseId, subpath)
+
+    override fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage =
+        api.contractFolderEntries(contractId, subpath)
+
+    override fun listSkills(scope: String): List<SkillSummary> = api.listSkills(scope)
 }
 
 /** 界面状态（单一不可变快照）。 */
@@ -271,6 +347,34 @@ data class BotUiState(
     /** 正在提交的审批 / 提问 ID（防重复提交，卡片据此禁用按钮）。 */
     val submittingApprovalIds: Set<String> = emptySet(),
     val submittingQuestionIds: Set<String> = emptySet(),
+
+    // ── 任务中心（X1）──
+    /** `origin=task` 会话派生的任务条目（状态/错误/更新时间）；不依赖当前会话。 */
+    val taskItems: List<TaskItem> = emptyList(),
+    val taskLoading: Boolean = false,
+    val taskError: String? = null,
+    /** 正在请求取消的任务会话 ID（防重复点击，取消按钮据此禁用）。 */
+    val cancellingTaskIds: Set<String> = emptySet(),
+    /** 按会话缓存的「后台还在跑什么」与子任务清单。 */
+    val backgroundBySession: Map<String, BackgroundInfo> = emptyMap(),
+    val subtasksBySession: Map<String, List<Subtask>> = emptyMap(),
+
+    // ── 全局待办（X2 补全）：不依赖当前会话，后台任务/其他会话的审批与提问也能提醒 ──
+    val globalApprovals: List<PendingApproval> = emptyList(),
+    val globalQuestions: List<PendingQuestion> = emptyList(),
+    /** 通知点击定位待办卡的一次性信号（自增 nonce；Bot 待办区消费后把首张卡滚入视野）。 */
+    val pendingFocusNonce: Int = 0,
+
+    // ── 用量（X5）──
+    val usageSummary: UsageSummary? = null,
+    val usageDaily: List<UsageDailyRow> = emptyList(),
+    val usageByModel: List<UsageByModelRow> = emptyList(),
+    val usageLoading: Boolean = false,
+    val usageError: String? = null,
+
+    // ── @ 引用 / 技能数据面（X3）──
+    val folderEntries: List<FolderEntryCandidate> = emptyList(),
+    val skills: List<SkillSummary> = emptyList(),
 )
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
@@ -802,6 +906,10 @@ class AppSessionStore internal constructor(
         val scope =
             SessionScope.fromOrigin(session?.origin, session?.caseId, session?.contractId, session?.scopeName)
                 ?: SessionScope.chat
+        // D-16：会话级后端/模型回填——旧会话记住的 agent_kind / llm_model 同步到当前选择，
+        // 否则向历史会话发消息会带着 loadBackends 默认（另一后端/模型）静默切后端。
+        // 若会话不属于当前列表或字段为空，保留现有选择。
+        if (session != null) syncSelectionFromSession(session)
         historyJob?.cancel()
         historyJob = null
         book.select(DraftKey.session(bookAccount(), sessionId, scope), scope)
@@ -840,6 +948,35 @@ class AppSessionStore internal constructor(
             _state.update { appDebugBridge.preserveDebugMocks(it, next) }
         }
         startLoadHistory(sessionId, viewKey, epoch)
+    }
+
+    /**
+     * 把会话自身记录的 `agent_kind` / `llm_model` 同步到 `selectedBackend/selectedModel`（D-16）。
+     * - 只回填非空字段；会话没有模型（未对话过）时保留当前模型。
+     * - 后端切换时按新后端的 `thinkingLevels` 白名单清理非法档位（与 Apple 同口径）。
+     */
+    private fun syncSelectionFromSession(session: AgentSession) {
+        val sessionKind = session.agentKind.trim().takeIf { it.isNotEmpty() }
+        val sessionModel = session.llmModel.trim().takeIf { it.isNotEmpty() }
+        if (sessionKind == null && sessionModel == null) return
+        _state.update { st ->
+            val nextBackend = sessionKind ?: st.selectedBackend
+            val backendChanged = nextBackend != st.selectedBackend
+            val backendOption = st.backends.firstOrNull { it.kind == nextBackend }
+            val levels = backendOption?.thinkingLevels.orEmpty()
+            val nextThinking = when {
+                levels.isEmpty() -> st.selectedThinkingLevel
+                st.selectedThinkingLevel.isEmpty() -> st.selectedThinkingLevel
+                levels.contains(st.selectedThinkingLevel) -> st.selectedThinkingLevel
+                else -> ""
+            }
+            val nextModel = sessionModel ?: if (backendChanged) backendOption?.defaultModel else st.selectedModel
+            st.copy(
+                selectedBackend = nextBackend,
+                selectedModel = nextModel,
+                selectedThinkingLevel = nextThinking,
+            )
+        }
     }
 
     private fun startLoadHistory(sessionId: String, viewKey: String, epoch: Long) {
@@ -2588,15 +2725,33 @@ class AppSessionStore internal constructor(
         }
         val nextPhase = when {
             stopRequested -> if (!stopAcknowledged) RunPhase.StopUnknown else RunPhase.Cancelled
-            failed -> RunPhase.Failed
+
+            // N-04：duplicate_message 说明该幂等键的用户消息**已落库**（上一轮已提交），
+            // 归 NeedsSync 走「核对历史」而不是 Failed（不得再留可重试的失败气泡）。
             duplicate -> RunPhase.NeedsSync
+
+            failed -> RunPhase.Failed
+
             snapshot != null && !mayHaveRun && !receivedFrame -> RunPhase.Retryable
+
             else -> RunPhase.NeedsSync
         }
         synchronized(runLock) { run.phase = nextPhase }
+        // N-02：abort 已确认/对账确认「已取消」→ 发送本身已被服务端确认（提问已落库、该轮 cancelled），
+        // 不应再算「未确认发送」：清 outbox/失败登记（recoverable 条与失败气泡随之消失）。
+        // N-04：duplicate 同理（提问已落库）→ 清 outbox/失败登记，后面把无落库对应的本地失败占位移除。
+        val duplicateConfirmed = nextPhase == RunPhase.NeedsSync && duplicate
+        val duplicateMessage = run.lastErrorText?.takeIf { it.isNotBlank() }
+            ?: "该提问已提交。请核对已有结果，不要重复发送。"
         if (book != null && draftBook === book && snapshot != null) {
-            runCatching { book.hold(snapshot.id) }
-            recordFailedBubblesLocked(run, snapshot.id, viewKey)
+            if (nextPhase == RunPhase.Cancelled || duplicateConfirmed) {
+                runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
+                runLocked { sentWireBodies.remove(snapshot.id) }
+                runLocked { failedRunBubbles.remove(snapshot.id) }
+            } else {
+                runCatching { book.hold(snapshot.id) }
+                recordFailedBubblesLocked(run, snapshot.id, viewKey)
+            }
         }
         val errorMessage: String? = when (nextPhase) {
             RunPhase.StopUnknown -> "停止未确认，请稍后重试"
@@ -2607,7 +2762,7 @@ class AppSessionStore internal constructor(
                 ?: if (run.isRegenerate) "新回答未确认，已保留原答" else "本轮未完成，请重试或核对结果"
 
             RunPhase.NeedsSync -> if (duplicate) {
-                "该提问已提交。请核对已有结果，不要重复发送。"
+                duplicateMessage
             } else if (run.isRegenerate) {
                 "新回答未确认，已保留原答"
             } else {
@@ -2626,11 +2781,27 @@ class AppSessionStore internal constructor(
                     // 免得一次误点把原回答永久藏掉。
                     settleRegenerateLocked(view, run, RegenerateOutcome.Restored)
                 }
-                settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
-                if (nextPhase == RunPhase.Cancelled) {
-                    view.errorMessage = null
-                } else if (errorMessage != null) {
-                    view.errorMessage = errorMessage
+                if (duplicateConfirmed) {
+                    // N-04 核清：duplicate_message 说明该幂等键的提问已落库（本轮未跑）。
+                    // 1) 丢掉本地重复的失败/占位助手气泡（serverId==null），免得与历史里的回答并排两条；
+                    // 2) 若历史已有本轮的落库回答 → 提示已存在并清错误横幅；
+                    //    历史没有回答（如 cline 该轮未产出）→ 保留明确告知，但不再留「重试/取回」死路。
+                    val hasServerAnswer = view.messages.any {
+                        it.localTurn == run.id && it.role == ChatRole.Assistant &&
+                            it.serverId != null && !it.superseded && it.content.isNotBlank()
+                    }
+                    view.messages = view.messages.filterNot {
+                        it.localTurn == run.id && it.role == ChatRole.Assistant && it.serverId == null
+                    }
+                    settleRunBubblesLocked(view, run, streaming = false)
+                    view.errorMessage = if (hasServerAnswer) null else errorMessage
+                } else {
+                    settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
+                    if (nextPhase == RunPhase.Cancelled) {
+                        view.errorMessage = null
+                    } else if (errorMessage != null) {
+                        view.errorMessage = errorMessage
+                    }
                 }
                 if (book != null && draftBook === book) syncDraftStateLocked(epoch, book)
                 if (viewKey == currentViewKey) projectLocked(epoch)
@@ -2680,6 +2851,10 @@ class AppSessionStore internal constructor(
                     val view = views.getOrPut(viewKey) { SessionRuntimeView() }
                     view.approvals = view.approvals.filterNot { it.approvalId == approvalId }
                     if (viewKey == currentViewKey) projectLocked(epoch)
+                }
+                // 全局待办同步移除（X2）：通知观察据此撤回对应通知。
+                _state.update { st ->
+                    st.copy(globalApprovals = st.globalApprovals.filterNot { it.approvalId == approvalId })
                 }
             } catch (e: ApiError.Unauthorized) {
                 handleAuthExpired(epoch)
@@ -2741,6 +2916,9 @@ class AppSessionStore internal constructor(
                     val view = views.getOrPut(viewKey) { SessionRuntimeView() }
                     view.questions = view.questions.filterNot { it.questionId == questionId }
                     if (viewKey == currentViewKey) projectLocked(epoch)
+                }
+                _state.update { st ->
+                    st.copy(globalQuestions = st.globalQuestions.filterNot { it.questionId == questionId })
                 }
             } catch (e: ApiError.Unauthorized) {
                 handleAuthExpired(epoch)
@@ -2857,14 +3035,80 @@ class AppSessionStore internal constructor(
     }
 
     private suspend fun refreshPendingFor(sessionId: String, epoch: Long) {
-        val (approvals, questions) = withContext(ioDispatcher) {
+        val (approvals, questions) = fetchPendingSnapshot()
+        if (epoch != accountEpoch) return
+        applyPendingSnapshot(epoch, approvals, questions, sessionId)
+    }
+
+    /**
+     * 全局待办补拉（X2 补全 / 审计 D-22）：不依赖当前会话也不要求先选会话，
+     * 把 `GET /approvals/pending` 与 `GET /questions/pending` 的全量快照落进 `globalApprovals/globalQuestions`，
+     * 同时把当前会话匹配的待办合并进会话视图（语义与 [refreshPending] 一致）。
+     * 失败静默（待办是辅助信息，不能干扰主流程）；401 维持原有处理。
+     */
+    fun refreshGlobalPending() {
+        val epoch = accountEpoch
+        storeScope.launch {
+            val sessionId = _state.value.currentSessionId
+            val (approvals, questions) = try {
+                fetchPendingSnapshot()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+                return@launch
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (epoch != accountEpoch) return@launch
+            applyPendingSnapshot(epoch, approvals, questions, sessionId)
+        }
+    }
+
+    private suspend fun fetchPendingSnapshot(): Pair<List<PendingApproval>?, List<PendingQuestion>?> =
+        withContext(ioDispatcher) {
             coroutineScope {
-                val approvalsDeferred = async { runCatching { api.pendingApprovals() }.getOrNull() }
-                val questionsDeferred = async { runCatching { api.pendingQuestions() }.getOrNull() }
+                val approvalsDeferred = async { bestEffort { api.pendingApprovals() } }
+                val questionsDeferred = async { bestEffort { api.pendingQuestions() } }
                 approvalsDeferred.await() to questionsDeferred.await()
             }
         }
+
+    private suspend fun applyPendingSnapshot(
+        epoch: Long,
+        approvals: List<PendingApproval>?,
+        questions: List<PendingQuestion>?,
+        sessionId: String?,
+    ) {
         if (epoch != accountEpoch) return
+        // 全局快照：不带会话过滤，但已处理（墓碑）的条目不复活。
+        // 拉取失败（null）不动已有全局快照，否则会误把仍待处理的条目当成已消失而撤回通知。
+        if (approvals != null || questions != null) {
+            val nextGlobalApprovals = approvals?.filterNot { item ->
+                synchronized(runLock) {
+                    pendingIndex.isHandled(item.sessionId, "approval", item.approvalId) ||
+                        pendingIndex.isHandled(null, "approval", item.approvalId)
+                }
+            }
+            val nextGlobalQuestions = questions?.filterNot { item ->
+                synchronized(runLock) {
+                    pendingIndex.isHandled(item.sessionId, "question", item.questionId) ||
+                        pendingIndex.isHandled(null, "question", item.questionId)
+                }
+            }
+            if (epoch != accountEpoch) return
+            _state.update { st ->
+                if (epoch != accountEpoch) {
+                    st
+                } else {
+                    st.copy(
+                        globalApprovals = nextGlobalApprovals ?: st.globalApprovals,
+                        globalQuestions = nextGlobalQuestions ?: st.globalQuestions,
+                    )
+                }
+            }
+        }
+        if (sessionId == null) return
         val viewKey = viewKeyForSession(sessionId)
         val freshApprovals = approvals.orEmpty()
             .filter { it.sessionId.isNullOrEmpty() || it.sessionId == sessionId }
@@ -2885,6 +3129,351 @@ class AppSessionStore internal constructor(
             view.approvals = view.approvals + freshApprovals.filterNot { it.approvalId in existingA }
             view.questions = view.questions + freshQuestions.filterNot { it.questionId in existingQ }
             if (viewKey == currentViewKey) projectLocked(epoch)
+        }
+    }
+
+    private suspend fun <T> bestEffort(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    // ── 任务中心（X1 / E4） ──────────────────────────────────────────
+
+    /**
+     * 刷新任务中心（X1）：拉 `origin=task` 会话列表 → 归一化为 [TaskItem]；
+     * 仍在活动的任务（queued/running）再逐个用 [SessionApi.taskStatus] 补一次最新状态（列表口径可能滞后）。
+     * 不依赖当前会话，切换会话/在前台时都可轮询；epoch 守卫旧账号结果丢弃。
+     */
+    fun refreshTaskCenter() {
+        val epoch = accountEpoch
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            _state.update { if (epoch != accountEpoch) it else it.copy(taskLoading = true, taskError = null) }
+            try {
+                val sessions = withContext(ioDispatcher) { api.listSessions(limit = 200, origin = "task") }
+                if (epoch != accountEpoch) return@launch
+                var items = TaskCenterModel.fromSessions(sessions)
+                items = items.map { item ->
+                    if (!item.state.isActive) {
+                        item
+                    } else {
+                        val fresh = withContext(ioDispatcher) { bestEffort { api.taskStatus(item.sessionId) } }
+                        if (fresh == null) {
+                            item
+                        } else {
+                            item.copy(
+                                taskId = fresh.taskId.ifBlank { item.taskId },
+                                state = if (fresh.taskState.isBlank()) {
+                                    item.state
+                                } else {
+                                    TaskItem.TaskState.parse(
+                                        fresh.taskState,
+                                    )
+                                },
+                                title = item.title.ifBlank { fresh.title },
+                            )
+                        }
+                    }
+                }.sortedWith(compareBy<TaskItem> { TaskCenterModel.sortRank(it) }.thenByDescending { it.updatedAt })
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(taskItems = items, taskLoading = false, taskError = null) }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: ApiError.AccessVerificationRequired) {
+                if (epoch == accountEpoch) {
+                    _state.update {
+                        it.copy(
+                            taskLoading = false,
+                            taskError = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                            needsAccessVerification = true,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == accountEpoch) {
+                    _state.update { it.copy(taskLoading = false, taskError = friendlyError(e)) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 取消后台任务（X1，`DELETE /agent/tasks/{session_id}`）：
+     * - 仅排队中的任务后端允许出队；运行中/已结束后端返回 `success=false` + 说明 → 用一次性提示如实展示；
+     * - 同一任务并发点击去重（`cancellingTaskIds`）；回执的 `task_state` 就地更新任务列表与对应会话行。
+     */
+    fun cancelTask(sessionId: String) {
+        val trimmed = sessionId.trim()
+        if (trimmed.isEmpty()) return
+        val epoch = accountEpoch
+        if (trimmed in _state.value.cancellingTaskIds) return
+        _state.update {
+            if (epoch != accountEpoch) it else it.copy(cancellingTaskIds = it.cancellingTaskIds + trimmed)
+        }
+        storeScope.launch {
+            try {
+                val receipt = withContext(ioDispatcher) { api.cancelTask(trimmed) }
+                if (epoch != accountEpoch) return@launch
+                val notice = TaskCenterModel.cancelFeedback(receipt)
+                val nextState = TaskItem.TaskState.parse(receipt.taskState).takeIf { it != TaskItem.TaskState.Unknown }
+                _state.update { st ->
+                    st.copy(
+                        taskItems = st.taskItems.map { item ->
+                            if (item.sessionId != trimmed || nextState == null) item else item.copy(state = nextState)
+                        },
+                        sessions = st.sessions.map { row ->
+                            if (row.sessionId != trimmed || nextState == null) {
+                                row
+                            } else {
+                                row.copy(taskState = nextState.wire)
+                            }
+                        },
+                        statusNotice = notice,
+                    )
+                }
+                _notices.tryEmit(notice)
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: ApiError.AccessVerificationRequired) {
+                if (epoch == accountEpoch) {
+                    _state.update {
+                        it.copy(
+                            taskError = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                            needsAccessVerification = true,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == accountEpoch) _state.update { it.copy(taskError = taskActionError(e)) }
+            } finally {
+                _state.update {
+                    if (epoch != accountEpoch) it else it.copy(cancellingTaskIds = it.cancellingTaskIds - trimmed)
+                }
+            }
+        }
+    }
+
+    /** 取消/提交任务失败的可读文案：优先取后端 `HttpError` 的 `detail`，否则通用映射。 */
+    private fun taskActionError(e: Throwable): String {
+        if (e is ApiError.Http) {
+            val detail = runCatching {
+                val root = FachuanJson.parseToJsonElement(e.body)
+                if (root is JsonObject) (root["detail"] as? JsonPrimitive)?.content else null
+            }.getOrNull()
+            if (!detail.isNullOrBlank()) return detail
+        }
+        return friendlyError(e)
+    }
+
+    /**
+     * 提交一个后台任务（X1，`POST /agent/tasks`）：立即返回受理回执，agent 在后台跑。
+     * 只走任务式运行（无 SSE），高危工具挂起等离线审批（`GET /approvals/pending`）。
+     */
+    fun submitBackgroundTask(text: String, scope: SessionScope = _state.value.scope): Boolean {
+        val message = text.trim()
+        if (message.isEmpty()) return false
+        val epoch = accountEpoch
+        val caseId = scope.refId?.takeIf { scope.kind == SessionScope.Kind.Case && it > 0 }
+        val contractId = scope.refId?.takeIf { scope.kind == SessionScope.Kind.Contract && it > 0 }
+        storeScope.launch {
+            try {
+                val receipt = withContext(ioDispatcher) {
+                    api.submitTask(
+                        message = message,
+                        title = message.take(30),
+                        caseId = caseId,
+                        contractId = contractId,
+                        botId = null,
+                    )
+                }
+                if (epoch != accountEpoch) return@launch
+                val item = TaskItem(
+                    sessionId = receipt.sessionId,
+                    taskId = receipt.taskId,
+                    title = receipt.title.ifBlank { message.take(30) },
+                    state = TaskItem.TaskState.parse(receipt.taskState),
+                    scopeName = scope.title,
+                )
+                if (item.sessionId.isNotBlank()) {
+                    _state.update { st ->
+                        st.copy(
+                            taskItems = TaskCenterModel.merge(st.taskItems, item),
+                            taskError = null,
+                            statusNotice = "已提交后台任务",
+                        )
+                    }
+                    _notices.tryEmit("已提交后台任务")
+                }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: ApiError.AccessVerificationRequired) {
+                if (epoch == accountEpoch) {
+                    _state.update {
+                        it.copy(taskError = ErrorCopy.ACCESS_VERIFICATION_REQUIRED, needsAccessVerification = true)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == accountEpoch) {
+                    _state.update { it.copy(taskError = taskActionError(e)) }
+                    _notices.tryEmit(taskActionError(e))
+                }
+            }
+        }
+        return true
+    }
+
+    /** 加载某会话派出的子任务（X1，`GET /agent/sessions/{id}/subtasks`）。 */
+    fun loadSubtasks(sessionId: String) {
+        val id = sessionId.trim()
+        if (id.isEmpty()) return
+        val epoch = accountEpoch
+        storeScope.launch {
+            try {
+                val subtasks = withContext(ioDispatcher) { api.listSubtasks(id) }
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(subtasksBySession = it.subtasksBySession + (id to subtasks)) }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 子任务清单是辅助信息，失败不打断任务中心
+            }
+        }
+    }
+
+    /** 加载某会话「后台还有什么在跑」（X1，`GET /agent/sessions/{id}/background`）。 */
+    fun loadSessionBackground(sessionId: String) {
+        val id = sessionId.trim()
+        if (id.isEmpty()) return
+        val epoch = accountEpoch
+        storeScope.launch {
+            try {
+                val background = withContext(ioDispatcher) { api.sessionBackground(id) }
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(backgroundBySession = it.backgroundBySession + (id to background)) }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 通知点击后请 Bot 待办区把首张审批/提问卡滚入视野（一次性信号，自增 nonce）。 */
+    fun requestPendingFocus() {
+        _state.update { it.copy(pendingFocusNonce = it.pendingFocusNonce + 1) }
+    }
+
+    // ── 用量（X5） ──────────────────────────────────────────────────
+
+    /** 加载用量汇总 + 近 N 天趋势 + 按模型分布（X5，`/agent/usage*`）。 */
+    fun loadUsageSummary(days: Int = 30) {
+        val epoch = accountEpoch
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            _state.update { if (epoch != accountEpoch) it else it.copy(usageLoading = true, usageError = null) }
+            try {
+                val summary = withContext(ioDispatcher) { api.agentUsage(days) }
+                if (epoch != accountEpoch) return@launch
+                val daily = withContext(ioDispatcher) { bestEffort { api.usageDaily(days) } }.orEmpty()
+                val byModel = withContext(ioDispatcher) { bestEffort { api.usageByModel(days) } }.orEmpty()
+                if (epoch != accountEpoch) return@launch
+                _state.update {
+                    it.copy(
+                        usageSummary = summary,
+                        usageDaily = daily,
+                        usageByModel = byModel,
+                        usageLoading = false,
+                        usageError = null,
+                    )
+                }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: ApiError.AccessVerificationRequired) {
+                if (epoch == accountEpoch) {
+                    _state.update {
+                        it.copy(
+                            usageLoading = false,
+                            usageError = ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
+                            needsAccessVerification = true,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch ==
+                    accountEpoch
+                ) {
+                    _state.update { it.copy(usageLoading = false, usageError = friendlyError(e)) }
+                }
+            }
+        }
+    }
+
+    // ── @ 引用 / 技能数据面（X3） ─────────────────────────────────
+
+    /**
+     * 加载当前归属（案件 / 合同）绑定文件夹第一层条目，作为 `@` 引用候选（X3 数据面）。
+     * 通用对话或还没选归属时清空候选；回包只在归属仍是同一案件/合同时才落状态。
+     */
+    fun loadScopeFolderEntries(scope: SessionScope = _state.value.scope, subpath: String = "") {
+        val epoch = accountEpoch
+        val kind = scope.kind
+        val refId = scope.refId
+        if (kind == SessionScope.Kind.Chat || refId == null || refId <= 0) {
+            _state.update { if (epoch != accountEpoch) it else it.copy(folderEntries = emptyList()) }
+            return
+        }
+        storeScope.launch {
+            try {
+                val page = withContext(ioDispatcher) {
+                    if (kind == SessionScope.Kind.Case) {
+                        api.caseFolderEntries(refId, subpath)
+                    } else {
+                        api.contractFolderEntries(refId, subpath)
+                    }
+                }
+                if (epoch != accountEpoch) return@launch
+                val current = _state.value.scope
+                if (current.kind == kind && current.refId == refId) {
+                    _state.update { it.copy(folderEntries = page.candidates()) }
+                }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 候选缺失不阻塞对话；UI 仍可用案件/合同自身作为引用目标
+            }
+        }
+    }
+
+    /** 加载 `/` 技能候选（X3 数据面，`GET /agent/skills`）：只留已启用且未被遮蔽的条目。 */
+    fun loadSkills(scope: String = "all") {
+        val epoch = accountEpoch
+        storeScope.launch {
+            try {
+                val list = withContext(ioDispatcher) { api.listSkills(scope) }
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(skills = list.filter { skill -> skill.selectable }) }
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -2915,20 +3504,32 @@ class AppSessionStore internal constructor(
     fun selectBackend(kind: String) {
         val backend = _state.value.backends.firstOrNull { it.kind == kind }
         _state.update {
+            val levels = backend?.thinkingLevels.orEmpty()
+            // 切后端时把不在新后端白名单里的思考档位清空（D-16；否则网关可能 400）。
+            val thinking = if (levels.isNotEmpty() && it.selectedThinkingLevel.isNotEmpty() &&
+                !levels.contains(it.selectedThinkingLevel)
+            ) {
+                ""
+            } else {
+                it.selectedThinkingLevel
+            }
             it.copy(
                 selectedBackend = kind,
                 selectedModel = backend?.defaultModel,
-                selectedThinkingLevel = if (backend?.thinkingLevels?.contains("") == true) {
-                    ""
-                } else {
-                    it.selectedThinkingLevel
-                },
+                selectedThinkingLevel = thinking,
             )
         }
     }
 
     fun selectModel(model: String?) = _state.update { it.copy(selectedModel = model) }
-    fun selectThinkingLevel(level: String) = _state.update { it.copy(selectedThinkingLevel = level) }
+
+    /** 思考强度：若当前后端已返回显式白名单，忽略不在白名单内的档位（D-16，与 Apple 同口径）。 */
+    fun selectThinkingLevel(level: String) {
+        val backend = _state.value.backends.firstOrNull { it.kind == _state.value.selectedBackend }
+        val levels = backend?.thinkingLevels.orEmpty()
+        if (level.isNotEmpty() && levels.isNotEmpty() && !levels.contains(level)) return
+        _state.update { it.copy(selectedThinkingLevel = level) }
+    }
 
     // ── Web 桥与导航回调（REVIEW §5） ──────────────────────────────────
 

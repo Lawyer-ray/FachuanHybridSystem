@@ -292,6 +292,21 @@ fun refreshResultJson(ok: Boolean, access: String? = null, refresh: String? = nu
 /** 生成可安全嵌入 JS 源码的 JSON 字符串字面量（含两侧引号）。 */
 fun jsStringLiteral(value: String): String = jsonQuote(value)
 
+/**
+ * 生成结算一次 `fetch('/token/refresh')` 的 JS 调用：
+ * `window.__fachuanNativeRefreshResolve("<id>", {ok,access,refresh} | {ok:false,error})`。
+ * id 与字段均经 JSON 转义；access/refresh 任一为空即视为失败（与 store 的 `WebRefreshResult` 口径一致）。
+ */
+fun refreshResolveScript(id: String, access: String?, refresh: String?, error: String? = null): String {
+    val ok = !access.isNullOrEmpty() && !refresh.isNullOrEmpty()
+    val payload = if (ok) {
+        refreshResultJson(ok = true, access = access, refresh = refresh)
+    } else {
+        refreshResultJson(ok = false, error = error ?: "refresh failed")
+    }
+    return "window.__fachuanNativeRefreshResolve(${jsStringLiteral(id)}, $payload)"
+}
+
 private fun buildDownloadHeaderJson(filename: String, mime: String, size: Int): String =
     "{\"filename\":${jsonQuote(filename)},\"mime\":${jsonQuote(mime)},\"size\":$size}"
 

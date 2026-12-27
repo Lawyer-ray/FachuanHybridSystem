@@ -13,7 +13,28 @@ protocol AppAuthentication: TokenStore {
     func login(username: String, password: String) async throws -> LawyerUser
     func register(username: String, password: String, realName: String?, phone: String?) async throws -> RegisterResponse
     func restoreSession() async -> LawyerUser?
+    func restoreSessionOutcome() async -> AuthRestoreOutcome
+    func loadCachedUser() async -> LawyerUser?
+    func saveCachedUser(_ user: LawyerUser) async
+    func storedTokens() async -> TokenPair?
     func logout() async
+}
+
+extension AppAuthentication {
+    /// 旧测试替身默认按「有 token 即已确认身份 / 无 token 未登录」映射三态。
+    func restoreSessionOutcome() async -> AuthRestoreOutcome {
+        if let user = await restoreSession() { return .authenticated(user) }
+        if let cached = await loadCachedUser() { return .offline(cachedUser: cached) }
+        return .unauthenticated
+    }
+    func loadCachedUser() async -> LawyerUser? { nil }
+    func saveCachedUser(_ user: LawyerUser) async {}
+    func storedTokens() async -> TokenPair? {
+        let access = await accessToken()
+        let refresh = await refreshToken()
+        guard let access, !access.isEmpty, let refresh, !refresh.isEmpty else { return nil }
+        return TokenPair(access: access, refresh: refresh)
+    }
 }
 
 extension AuthManager: AppAuthentication {}
@@ -87,6 +108,40 @@ final class AppSystemObserverBag: @unchecked Sendable {
     deinit { removeAll() }
 }
 
+/// 主窗与 macOS 菜单栏工作台共用的隐私遮罩纯判定（AUDIT P1-8）：任一条成立即遮罩，
+/// 两侧必须同源，防止「主窗遮了菜单栏没遮」。
+struct PrivacyShieldDecision: Equatable {
+    let deviceLocked: Bool
+    let biometricLocked: Bool
+    let lockOnInactive: Bool
+    let appInactive: Bool
+
+    var isShielded: Bool {
+        deviceLocked || biometricLocked || (lockOnInactive && appInactive)
+    }
+}
+
+/// App 活跃/非活跃 observer 的轻量持有盒（与 `AppSystemObserverBag` 分开，不参与 9 个系统通知计数）。
+final class AppActivityObserverBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [NSObjectProtocol] = []
+
+    func add(_ token: NSObjectProtocol) {
+        lock.withLock { tokens.append(token) }
+    }
+
+    func removeAll() {
+        let current = lock.withLock { () -> [NSObjectProtocol] in
+            let all = tokens
+            tokens.removeAll()
+            return all
+        }
+        for token in current { NotificationCenter.default.removeObserver(token) }
+    }
+
+    deinit { removeAll() }
+}
+
 /// 应用级模型：Bot 和 Web 共用 AuthManager。每次身份交接都先收回旧代次的读写权。
 @MainActor
 @Observable
@@ -100,7 +155,12 @@ final class AppModel {
     let apiURL: URL?
     /// 启动配置非法时暴露给界面显式报错；合法时为 nil。
     let startupConfigurationIssue: DeploymentURLIssue?
+    /// 启动配置合法且通过 `DeploymentURLValidator` 的 Web 地址；非法时仅为类型占位（默认值），
+    /// 绝不可直接用于渲染 WebTabView —— 必须经 `webTabConfiguration` 双闸判断。
     let webURL: URL
+    /// Web 地址配置非法时的原因（AUDIT P1-7 fail-closed）：非 nil 时 Web 标签页不渲染 WebView，
+    /// 避免向任意 origin 注入 JWT。Bot 标签页不受影响。
+    let webURLIssue: DeploymentURLIssue?
     let session: URLSession
     /// 当前 Web 会话的 nonPersistent 数据存储：账号交接时整体轮换，旧 store 随旧 WebView 一起丢弃。
     private(set) var webDataStore = WKWebsiteDataStore.nonPersistent()
@@ -118,6 +178,17 @@ final class AppModel {
     var signingOut: Task<Void, Never>?
     var notificationIDs: [String] = []
     var restoreStarted = false
+    /// 冷启动因传输/超时/服务端不可达进入离线只读壳时为 true（不把离线误报为登录失效）。
+    private(set) var isOfflineReadOnly = false
+    /// 离线只读壳的非阻断提示；登录/恢复在线后清零。
+    private(set) var offlineRestoreNotice: String?
+    /// 在线恢复重试（登录页或离线壳点「重新核对」/网络恢复自动触发）；同一时刻只跑一个。
+    @ObservationIgnored var offlineRestoreTask: Task<Void, Never>?
+    /// 离线恢复任务代次：取消/重建后旧任务的结束清理不得清掉新任务的引用。
+    @ObservationIgnored var offlineRestoreGeneration = 0
+    /// 离线壳等待网络恢复的轮询间隔（单测可缩短；生产 500ms 足够及时且开销可忽略）。
+    @ObservationIgnored var offlineRecoveryPollInterval: Duration = .milliseconds(500)
+    @ObservationIgnored var offlineRecoveryMaxPollInterval: Duration = .seconds(30)
     let notificationSink: any AppNotificationSink
     private(set) var monitorAccountID: String?
     var pendingRoute: (accountID: String, sessionId: String)?
@@ -191,6 +262,28 @@ final class AppModel {
         return 0
         #endif
     }
+    /// App 级非活跃状态（AUDIT P1-8）：macOS 由 `NSApplication` 活跃状态通知维护，
+    /// 主窗与菜单栏工作台共用同一判据（MenuBarExtra 是独立 Scene，其 scenePhase 不可靠）。
+    /// iOS 不在此维护，沿用现有 scenePhase 逻辑。
+    var isAppInactive = false
+    /// App 活跃/非活跃 observer 持有盒：与 `systemObservers`（9 个系统锁屏/睡眠 observer）分开计数，
+    /// 随 AppModel 释放同步移除，不留全局闭包。
+    @ObservationIgnored private let appActivityObservers = AppActivityObserverBag()
+
+    /// `lockOnInactive` 对应的切后台遮罩是否生效（主窗 / 菜单栏 / Spotlight 共用同源判定）。
+    var isInactivityShielded: Bool { settings.lockOnInactive && isAppInactive }
+
+    /// 菜单栏工作台是否应显示隐私锁层（AUDIT P1-8）：与主窗 `shieldState` 同源，
+    /// 涵盖系统锁屏/睡眠/快速用户切换、生物识别锁、`lockOnInactive` 切后台。
+    var isPrivacyShielded: Bool {
+        PrivacyShieldDecision(
+            deviceLocked: isMacScreenLocked,
+            biometricLocked: biometricLock.isLocked,
+            lockOnInactive: settings.lockOnInactive,
+            appInactive: isAppInactive
+        ).isShielded
+    }
+
     /// 仅首次 attach 尝试按 `notificationsEnabled` 请求一次本地通知授权；`detach` 复位。
     @ObservationIgnored var attemptedInitialNotificationAuthorization = false
     var currentAccount: AccountNamespace?
@@ -215,7 +308,10 @@ final class AppModel {
         apiURL = resolvedAPIURL
         startupConfigurationIssue = resolvedAPIURL == nil
             ? (settings.apiBaseURLIssue ?? .malformed) : nil
-        webURL = settings.webURLValue
+        let resolvedWebURL = settings.effectiveWebURL
+        webURLIssue = resolvedWebURL == nil ? (settings.webURLIssue ?? .malformed) : nil
+        // 仅类型占位：非法配置时绝不由 WebTabView 读取，必须经 webTabConfiguration 双闸。
+        webURL = resolvedWebURL ?? URL(string: SettingsStore.defaultWebURL)!
         self.session = session
         self.notificationSink = notificationSink ?? SystemNotificationSink()
         networkMonitor.start()
@@ -245,6 +341,7 @@ final class AppModel {
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
         #if os(macOS)
         observeSystemNotifications()
+        observeAppActivation()
         #endif
         PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
             self?.taskMonitor?.requestRefresh()
@@ -255,7 +352,50 @@ final class AppModel {
         AppGroupHandoff.purgeExpired()
     }
 
+    /// Web 标签页配置决策（AUDIT P1-7）：非法 Web 地址一律 `.blocked`，不渲染 WebView。
+    enum WebTabConfiguration: Equatable {
+        case ready(URL)
+        case blocked(DeploymentURLIssue)
+    }
+
+    var webTabConfiguration: WebTabConfiguration {
+        if let webURLIssue { return .blocked(webURLIssue) }
+        return .ready(webURL)
+    }
+
     #if os(macOS)
+    /// App 级活跃状态变化（resign/become active）：驱动主窗与菜单栏共用的 `isAppInactive`，
+    /// 并在离开前台且开启 `lockOnInactive` 时立即清空菜单栏 store 的敏感内容（AUDIT P1-8）。
+    func applyAppScenePhase(active: Bool) {
+        let inactive = !active
+        if isAppInactive != inactive { isAppInactive = inactive }
+        guard inactive, settings.lockOnInactive else { return }
+        // 与系统锁屏 `applyMacScreenLockState(true)` 同样清场：切后台即清菜单栏 store 敏感内容（
+        // 法院短信/收件箱/发票正文与详情），回前台由 MenuBarRootView.onChange(isPrivacyShielded) 重拉。
+        menuBarStore?.clearSensitiveContentForPrivacyShield()
+    }
+
+    /// 只监听 `NSApplication` 活跃状态（App 级、主窗关闭/仅菜单栏运行时仍然生效）。
+    private func observeAppActivation() {
+        let center = NotificationCenter.default
+        let resign = center.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAppScenePhase(active: false) }
+        }
+        let become = center.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAppScenePhase(active: true) }
+        }
+        appActivityObservers.add(resign)
+        appActivityObservers.add(become)
+    }
+
     /// 注册 9 个系统通知 observer；每个句柄同时登记到 `systemObservers`，`deinit` 统一移除。
     private func observeSystemNotifications() {
         let center = DistributedNotificationCenter.default()
@@ -317,7 +457,11 @@ final class AppModel {
             Task { @MainActor in
                 guard let self, self.loginEpoch == epoch else { return }
                 self.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
-                if pair == nil, self.user != nil { self.detachAccount() }
+                if pair == nil, self.user != nil {
+                    // 已登录壳（含离线只读壳）被服务端 401/refresh 拒绝清凭证：回登录页并说明原因。
+                    self.loginError = "登录已过期，请重新登录。"
+                    self.detachAccount()
+                }
             }
         }
     }
@@ -369,6 +513,9 @@ final class AppModel {
         requestedOpenTaskCenter = nil
         user = nil
         tokens = nil
+        isOfflineReadOnly = false
+        offlineRestoreNotice = nil
+        cancelOfflineRecovery()
         isLoggingIn = false
         isRestoring = false
         attemptedInitialNotificationAuthorization = false
@@ -382,7 +529,21 @@ final class AppModel {
         #endif
     }
 
-    func attach(_ identity: LawyerUser, epoch: UUID) async {
+    /// 离线恢复状态唯一写入口（`AppModel+AuthAndWeb.swift` 调用）：读状态由 UI 观察只读属性。
+    func setOfflineRestoreState(readOnly: Bool, notice: String?) {
+        isOfflineReadOnly = readOnly
+        offlineRestoreNotice = notice
+    }
+
+    /// 在线恢复确认身份后替换为权威 `LawyerUser`（不改 store / 当前选择）。
+    func adoptRestoredIdentity(_ identity: LawyerUser) {
+        user = identity
+    }
+
+    /// 装配当前账号的 Store / 监控器 / 各领域 API。
+    /// - Parameter offlineReadOnly: 冷启动因离线进入只读壳（保留 token 与缓存身份）。
+    ///   此时不触发任何刷新/网络装载（`storedTokens()` 只读钥匙串），只预热本地加密缓存。
+    func attach(_ identity: LawyerUser, epoch: UUID, offlineReadOnly: Bool = false) async {
         guard epoch == loginEpoch else { return }
         guard identity.isActive != false else {
             webLogout()
@@ -393,12 +554,27 @@ final class AppModel {
             loginError = "服务器地址配置无效，无法恢复登录。请在设置中修正 API 地址后重新启动应用。"
             return
         }
-        let access = await authManager.accessToken()
-        let refresh = await authManager.refreshToken()
+        let access: String?
+        let refresh: String?
+        if offlineReadOnly {
+            // 离线只读壳：只读已存 token，不因为 access 过期就去 refresh（避免离线二次打点与 401 清号）。
+            let stored = await authManager.storedTokens()
+            access = stored?.access
+            refresh = stored?.refresh
+        } else {
+            access = await authManager.accessToken()
+            refresh = await authManager.refreshToken()
+        }
         guard epoch == loginEpoch else { return }
         guard let access, let refresh, !access.isEmpty, !refresh.isEmpty else {
             loginError = "当前登录不可用，请重新登录。"
             return
+        }
+        // 在线 attach 成功后刷新身份缓存（离线冷启动恢复用）；id 缺失/停用会清旧缓存。
+        // 离线只读壳不再回写（identity 本就来自缓存）。
+        if !offlineReadOnly {
+            await authManager.saveCachedUser(identity)
+            guard epoch == loginEpoch else { return }
         }
         needsAccessVerification = false
         loginError = nil
@@ -422,7 +598,7 @@ final class AppModel {
         biometricLock.bindAccount(account.identifier, enabled: settings.biometricLockEnabled)
         let pushClient = APIClient(baseURL: apiURL, tokenStore: source, session: session)
         PushNotificationManager.shared.bind(registrar: LivePushDeviceRegistrar(client: pushClient))
-        if settings.notificationsEnabled {
+        if settings.notificationsEnabled, !offlineReadOnly {
             PushNotificationManager.shared.registerForRemoteNotifications()
             requestInitialNotificationAuthorizationIfNeeded()
         }
@@ -447,13 +623,19 @@ final class AppModel {
         let preferred = created.lastDraftKey
         monitor.start()
         bootstrap = Task {
-            // QUALITY §0 #4（P1-1）：三者互不依赖（backends→模型选择器 / sessions→侧栏 /
-            // scopeOptions→归属选择器），并行发起把冷启 3 个串行 RTT 压成 1 个；任一失败
-            // 不阻塞其它（loadBackends 自带错误写 errorMessage，其余静默降级，语义不变）。
-            async let backends: Void = created.loadBackends()
-            async let sessions: Void = created.loadSessions()
-            async let scopes: Void = created.loadScopeOptions()
-            _ = await (backends, sessions, scopes)
+            if offlineReadOnly {
+                // 离线只读壳：只从本地加密缓存回填会话列表（`refreshSessions(reportError: false)`），
+                // 不发注定失败的 backends / 归属请求，也不把离线错误写进 errorMessage。
+                await created.refreshSessionsSilently()
+            } else {
+                // QUALITY §0 #4（P1-1）：三者互不依赖（backends→模型选择器 / sessions→侧栏 /
+                // scopeOptions→归属选择器），并行发起把冷启 3 个串行 RTT 压成 1 个；任一失败
+                // 不阻塞其它（loadBackends 自带错误写 errorMessage，其余静默降级，语义不变）。
+                async let backends: Void = created.loadBackends()
+                async let sessions: Void = created.loadSessions()
+                async let scopes: Void = created.loadScopeOptions()
+                _ = await (backends, sessions, scopes)
+            }
             guard !Task.isCancelled, created.draftOwner == initial, created.draft.revision == 0 else { return }
             if let preferred, preferred.sessionID == nil,
                created.otherLocalDrafts.contains(where: { $0.key == preferred }) {

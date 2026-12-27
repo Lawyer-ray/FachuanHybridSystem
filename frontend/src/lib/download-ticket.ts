@@ -45,7 +45,9 @@ export function stripTicket(url: string): string {
  */
 export async function withDownloadTicket(path: string): Promise<string> {
   try {
-    const res = await api.post('download-ticket', { json: { resource: path.slice(0, 200) } }).json<{ ticket: string }>()
+    // 后端按 resource 绑定票据目标路径（A-02），截断会让长路径/带 query 的直链
+    // 对不上号；上限 2000 与后端载荷一致。
+    const res = await api.post('download-ticket', { json: { resource: path.slice(0, 2000) } }).json<{ ticket: string }>()
     return appendTicket(path, res.ticket)
   } catch {
     return path

@@ -20,6 +20,7 @@ from apps.core.security.download_tickets import (
     append_ticket,
     consume_download_ticket,
     issue_download_ticket,
+    normalize_ticket_resource,
     strip_ticket,
 )
 from apps.organization.models import LawFirm, Lawyer
@@ -129,19 +130,27 @@ class TestTicketAuthIntegration:
     404（路由未注册），测的就不是同一件事了。
     """
 
-    def _request(self, *, method: str, query: dict[str, str], user_authenticated: bool = False) -> Any:
+    def _request(
+        self,
+        *,
+        method: str,
+        query: dict[str, str],
+        user_authenticated: bool = False,
+        path: str = "/media/a.pdf",
+    ) -> Any:
         from apps.core.security.auth import JWTOrSessionAuth
 
         request = MagicMock()
         request.headers = {}
         request.method = method
         request.GET = query
+        request.path = path
         request.user.is_authenticated = user_authenticated
         return JWTOrSessionAuth()(request)
 
     def test_valid_ticket_authenticates(self) -> None:
         user = _make_lawyer("tk_user")
-        ticket = issue_download_ticket(user.id, resource="media:materials/a.pdf")
+        ticket = issue_download_ticket(user.id, resource="/media/a.pdf")
         assert self._request(method="GET", query={"ticket": ticket}) is not None
 
     def test_ticket_authentication_syncs_request_user(self) -> None:
@@ -154,11 +163,12 @@ class TestTicketAuthIntegration:
         from apps.core.security.auth import JWTOrSessionAuth
 
         user = _make_lawyer("tk_sync_user")
-        ticket = issue_download_ticket(user.id)
+        ticket = issue_download_ticket(user.id, resource="/media/a.pdf")
         request = MagicMock()
         request.headers = {}
         request.method = "GET"
         request.GET = {"ticket": ticket}
+        request.path = "/media/a.pdf"
         request.user.is_authenticated = False
 
         result = JWTOrSessionAuth()(request)
@@ -192,20 +202,20 @@ class TestTicketAuthIntegration:
         user = _make_lawyer("tk_inactive")
         user.is_active = False
         user.save(update_fields=["is_active"])
-        ticket = issue_download_ticket(user.id)
+        ticket = issue_download_ticket(user.id, resource="/media/a.pdf")
 
         assert self._request(method="GET", query={"ticket": ticket}) is None
 
     def test_ticket_for_deleted_user_rejected(self) -> None:
         user = _make_lawyer("tk_deleted")
-        ticket = issue_download_ticket(user.id)
+        ticket = issue_download_ticket(user.id, resource="/media/a.pdf")
         user.delete()
 
         assert self._request(method="GET", query={"ticket": ticket}) is None
 
     def test_ticket_replay_rejected(self) -> None:
         """同一张票第二次兑现即失效——即便 JWT 路径可用也不放行。"""
-        ticket = issue_download_ticket(_make_lawyer("tk_replay").id)
+        ticket = issue_download_ticket(_make_lawyer("tk_replay").id, resource="/media/a.pdf")
         assert self._request(method="GET", query={"ticket": ticket}) is not None
         assert self._request(method="GET", query={"ticket": ticket}) is None
 
@@ -213,3 +223,88 @@ class TestTicketAuthIntegration:
         """非安全方法不收票据：query 参数会随 URL 进访问日志。"""
         ticket = issue_download_ticket(_make_lawyer("tk_post").id)
         assert self._request(method="POST", query={"ticket": ticket}) is None
+
+    def _path_request(self, *, path: str, ticket: str, method: str = "GET") -> Any:
+        from apps.core.security.auth import JWTOrSessionAuth
+
+        request = MagicMock()
+        request.headers = {}
+        request.method = method
+        request.GET = {"ticket": ticket}
+        request.path = path
+        request.user.is_authenticated = False
+        return JWTOrSessionAuth()(request)
+
+    def test_ticket_bound_to_request_path(self) -> None:
+        """A-02：票据绑定签发时给的路径，只能用在同一条路径。"""
+        user = _make_lawyer("tk_bound_path")
+        ticket = issue_download_ticket(user.id, resource="/api/v1/download-ticket-target/download")
+        request = MagicMock()
+        request.headers = {}
+        request.method = "GET"
+        request.GET = {"ticket": ticket}
+        request.path = "/api/v1/download-ticket-target/download"
+        request.user.is_authenticated = False
+        from apps.core.security.auth import JWTOrSessionAuth
+
+        assert JWTOrSessionAuth()(request) is not None
+
+        other = issue_download_ticket(user.id, resource="/api/v1/other-path/download")
+        assert self._path_request(path="/api/v1/download-ticket-target/download", ticket=other) is None
+
+    def test_ticket_cannot_be_used_on_arbitrary_get_api(self) -> None:
+        """A-02：``?ticket=`` 只对媒体/下载/预览路径生效，普通 GET API 不接受。"""
+        user = _make_lawyer("tk_scope")
+        ticket = issue_download_ticket(user.id, resource="/api/v1/agent/sessions")
+        assert self._path_request(path="/api/v1/agent/sessions", ticket=ticket) is None
+        assert self._path_request(path="/api/v1/dashboard/stats", ticket=ticket) is None
+
+    def test_ticket_media_path_allowed(self) -> None:
+        """``/media/`` 是票据的合法落点（受保护媒体视图）。"""
+        user = _make_lawyer("tk_media_scope")
+        ticket = issue_download_ticket(user.id, resource="/media/temp/1/a.pdf")
+        assert self._path_request(path="/media/temp/1/a.pdf", ticket=ticket) is not None
+
+    def test_ticket_head_matches_get_binding(self) -> None:
+        user = _make_lawyer("tk_head")
+        ticket = issue_download_ticket(user.id, resource="/media/temp/1/a.pdf", method="GET")
+        assert self._path_request(path="/media/temp/1/a.pdf", ticket=ticket, method="HEAD") is not None
+
+
+class TestTicketBindingHelpers:
+    """resource 归一化与 (resource, method) 绑定校验（A-02）。"""
+
+    def test_normalize_accepts_absolute_url_and_query(self) -> None:
+        assert normalize_ticket_resource("http://127.0.0.1:8002/media/a.pdf?x=1") == "/media/a.pdf"
+        assert normalize_ticket_resource("/api/v1/x/download?ids=1,2") == "/api/v1/x/download"
+        assert normalize_ticket_resource("media:temp/1/a.pdf") == "/media/temp/1/a.pdf"
+        assert normalize_ticket_resource("temp/1/a.pdf") == "/temp/1/a.pdf"
+
+    def test_normalize_collapses_dot_segments_and_escapes(self) -> None:
+        assert normalize_ticket_resource("/media/%2e%2e/media/a.pdf") == "/media/a.pdf"
+        assert normalize_ticket_resource("/media/./a/../b.pdf") == "/media/b.pdf"
+
+    def test_consume_requires_matching_resource(self) -> None:
+        ticket = issue_download_ticket(7, resource="/media/temp/7/a.pdf")
+        with pytest.raises(TicketError, match="resource mismatch"):
+            consume_download_ticket(ticket, resource="/media/temp/8/a.pdf")
+
+    def test_consume_requires_matching_method(self) -> None:
+        ticket = issue_download_ticket(7, resource="/media/temp/7/a.pdf", method="GET")
+        with pytest.raises(TicketError, match="method mismatch"):
+            consume_download_ticket(ticket, resource="/media/temp/7/a.pdf", method="POST")
+
+    def test_mismatch_still_burns_single_use_ticket(self) -> None:
+        """拿泄漏票据试探错路径，第一次尝试就把票据作废，之后命中正确路径也无效。"""
+        ticket = issue_download_ticket(7, resource="/media/temp/7/a.pdf")
+        with pytest.raises(TicketError):
+            consume_download_ticket(ticket, resource="/media/temp/8/a.pdf")
+        with pytest.raises(TicketError, match="already used"):
+            consume_download_ticket(ticket, resource="/media/temp/7/a.pdf")
+
+    def test_resource_binding_required_in_consume(self) -> None:
+        """未绑定资源的旧式/手工票据在传了 resource 时一律拒绝。"""
+        payload = {"uid": 7, "jti": "legacy-no-res"}
+        ticket = signing.dumps(payload, salt=TICKET_SALT, compress=True)
+        with pytest.raises(TicketError, match="missing resource binding"):
+            consume_download_ticket(ticket, resource="/media/temp/7/a.pdf")

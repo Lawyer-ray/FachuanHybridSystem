@@ -137,7 +137,7 @@ broadcast_sync() {
         extras+=("$@")
     fi
     local raw
-    raw=$("${ADB}" -s "${serial}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" "${extras[@]}" </dev/null 2>&1 || true)
+    raw=$("${ADB}" -s "${serial}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" ${extras[@]+"${extras[@]}"} </dev/null 2>&1 || true)
     python3 - "${raw}" <<'PY'
 import re, sys
 raw = sys.argv[1]
@@ -332,7 +332,8 @@ cmd_broadcast() {
     serials=$(resolve_targets "${target}")
     for s in ${serials}; do
         local reply
-        if reply=$(broadcast_sync "${s}" "${subcmd}" "${extras[@]}"); then
+        # macOS bash 3.2 + set -u：空数组 "${extras[@]}" 会报 unbound variable，用 ${extras[@]+"${extras[@]}"} 安全展开
+        if reply=$(broadcast_sync "${s}" "${subcmd}" ${extras[@]+"${extras[@]}"}); then
             echo "[${s} ($(device_role "${s}"))] ${reply}"
         else
             echo "[${s} ($(device_role "${s}"))] 已发送 ${subcmd}（无同步回执，请确认 App 已启动）"

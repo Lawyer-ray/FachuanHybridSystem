@@ -27,7 +27,7 @@ export function LoadMorePager({
         className="mx-4 my-3 flex items-center justify-between gap-3 rounded-card bg-secondary px-2.5 py-2 text-small text-destructive"
       >
         <span>加载更多失败：{errMessage(error, '请稍后重试')}</span>
-        <button type="button" className="flex-none underline underline-offset-2" onClick={onLoadMore}>
+        <button type="button" className="flex-none underline underline-offset-2 pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={onLoadMore}>
           重试
         </button>
       </div>
@@ -40,7 +40,7 @@ export function LoadMorePager({
           type="button"
           disabled={fetching}
           onClick={onLoadMore}
-          className="w-full rounded-card border border-border px-2.5 py-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+          className="w-full rounded-card border border-border px-2.5 py-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60 pointer-coarse:min-h-11"
         >
           {fetching ? '加载中…' : '加载更多'}
         </button>

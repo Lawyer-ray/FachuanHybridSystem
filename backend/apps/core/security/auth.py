@@ -19,6 +19,54 @@ from apps.core.exceptions import PermissionDenied
 
 logger = logging.getLogger("apps.core.auth")
 
+#: 允许 ``?ticket=`` query 认证的下载/预览路径末段（安全审计 A-02）。
+#: 票据只回答「谁在请求」；它本身是短时一次性凭证，但历史实现对**任意**
+#: GET/HEAD API 都尝试兑现，泄漏票据可以拿去调任意读取端点。收窄为「媒体
+#: 直链 + 浏览器原生导航的下载/预览端点」——前端用 ``withDownloadTicket``
+#: 打开的正是这些路径；其余 GET API 必须走 Authorization 头/Session。
+_TICKET_AUTH_PATH_SEGMENTS = frozenset(
+    {
+        "download",
+        "download-all",
+        "download-normalized",
+        "download-original",
+        "download-item",
+        "preview",
+        "preview-html",
+        "folder-file",
+        "final-pdf",
+        "file",
+        "content",
+        "stream",
+        "image",
+        "thumbnail",
+        "pdf",
+        "md",
+    }
+)
+
+
+def _ticket_auth_allowed(request: Any) -> bool:
+    """该请求路径是否属于允许 ``?ticket=`` 的下载/预览面。"""
+    path = str(getattr(request, "path", "") or "")
+    if not path:
+        return False
+    media_url = str(getattr(settings, "MEDIA_URL", "/media/") or "/media/")
+    if not media_url.endswith("/"):
+        media_url += "/"
+    if path.startswith(media_url):
+        return True
+    segments = [seg for seg in path.split("/") if seg]
+    if not segments:
+        return False
+    if segments[-1].lower() in _TICKET_AUTH_PATH_SEGMENTS:
+        return True
+    # 带尾随路径参数的下载面：``/archive/download-item/{code}``、
+    # ``/image-rotation/jobs/{id}/download/{file_type}``
+    if len(segments) >= 2 and segments[-2].lower() in {"download", "download-item"}:
+        return True
+    return False
+
 
 class JWTOrSessionAuth(HttpBearer):
     """
@@ -74,13 +122,17 @@ class JWTOrSessionAuth(HttpBearer):
         #    access log / 浏览器历史 / Referer。现在 query 只接受短时一次性下载票据
         #    （apps.core.security.download_tickets），JWT 一律走 Authorization 头。
         #    POST/PUT/DELETE 的 query 参数会随 URL 进访问日志/中间代理日志，同样不收。
-        if not token and request.method in ("GET", "HEAD"):
+        if not token and request.method in ("GET", "HEAD") and _ticket_auth_allowed(request):
             ticket = request.GET.get("ticket")
             if ticket:
                 from apps.core.security.download_tickets import TicketError, consume_download_ticket
 
                 try:
-                    user_id = consume_download_ticket(ticket)
+                    user_id = consume_download_ticket(
+                        ticket,
+                        resource=str(getattr(request, "path", "") or ""),
+                        method=request.method,
+                    )
                 except TicketError:
                     user_id = None
                 if user_id is not None:
