@@ -248,9 +248,15 @@ function aiLitigationTabApp(config = {}) {
                     this.$nextTick(() => this.scrollToBottom());
                     this.focusInput();
                     break;
-                case 'error':
-                    console.error('服务端错误:', data.message);
+                case 'error': {
+                    // data.message 来自 WebSocket 对端（不可信）：去掉换行，避免伪造日志行
+                    // （CodeQL js/log-injection）。
+                    var errorText = data && data.message !== undefined && data.message !== null
+                        ? String(data.message)
+                        : '';
+                    console.error('服务端错误:', errorText.replace(/\n/g, ''));
                     break;
+                }
             }
         },
 

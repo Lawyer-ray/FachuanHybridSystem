@@ -64,10 +64,13 @@ function editorHandle() {
   return { requestSave: vi.fn(() => true), sendToPlugin: vi.fn() }
 }
 
-/** 手派插件桥消息：真实来源是 DS iframe 里 plugin.js 的 postMessage */
+/** 当前挂载的 hook：插件消息经 OfficeView 的 onPluginMessage 转发进来 */
+let currentHook: { result: { current: ReturnType<typeof useLiveRewriteApply> } } | null = null
+
+/** 手派插件桥消息：真实来源是 OfficeView 已校验过 origin 的 onPluginMessage */
 function emitBridge(data: Record<string, unknown> | null) {
   act(() => {
-    window.dispatchEvent(new MessageEvent('message', { data }))
+    currentHook?.result.current.onPluginMessage(data as never)
   })
 }
 
@@ -76,6 +79,7 @@ function mount(enabled = true) {
   const key = newKey()
   const fileUrl = newUrl()
   const hook = renderHook(() => useLiveRewriteApply({ enabled, key, fileUrl }))
+  currentHook = hook
   const handle = editorHandle()
   act(() => hook.result.current.onEditorReady(handle))
   const applier = () => registry.get(key)
@@ -85,11 +89,13 @@ function mount(enabled = true) {
 beforeEach(() => {
   vi.useFakeTimers()
   registry.clear()
+  currentHook = null
   ackCanvasSynced.mockClear()
   ackCanvasSynced.mockResolvedValue({ ok: true })
 })
 
 afterEach(() => {
+  currentHook = null
   vi.useRealTimers()
 })
 
@@ -97,6 +103,7 @@ describe('useLiveRewriteApply：握手与就绪', () => {
   it('编辑器未就绪时立刻 resolve(false)，不发命令也不等超时', async () => {
     const key = newKey()
     const hook = renderHook(() => useLiveRewriteApply({ enabled: true, key, fileUrl: newUrl() }))
+    currentHook = hook
     const live = registry.get(key)
     expect(live).toBeDefined()
 
@@ -158,6 +165,18 @@ describe('useLiveRewriteApply：握手与就绪', () => {
   it('data 为 null 时忽略而不抛（postMessage 可能是任意内容）', async () => {
     const { applier, handle, hook } = mount()
     emitBridge(null)
+    await expect(applier()!('a', 'b')).resolves.toBe(false)
+    expect(handle.sendToPlugin).not.toHaveBeenCalled()
+    hook.unmount()
+  })
+
+  it('不再自己在 window 上监听 message（入口只走 OfficeView 已校验 origin 的转发）', async () => {
+    const { applier, handle, hook } = mount()
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'fachuan-plugin', type: 'ready', supported: true },
+      }))
+    })
     await expect(applier()!('a', 'b')).resolves.toBe(false)
     expect(handle.sendToPlugin).not.toHaveBeenCalled()
     hook.unmount()
@@ -297,6 +316,7 @@ describe('useLiveRewriteApply：回执与超时', () => {
   it('enabled=false 时不注册就地通道（非 docx 文件不该走插件）', () => {
     const key = newKey()
     const hook = renderHook(() => useLiveRewriteApply({ enabled: false, key, fileUrl: newUrl() }))
+    currentHook = hook
     expect(registry.has(key)).toBe(false)
     hook.unmount()
   })

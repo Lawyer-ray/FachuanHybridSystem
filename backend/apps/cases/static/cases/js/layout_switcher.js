@@ -62,7 +62,8 @@
         wrapper.className = 'collapsible-wrapper';
         wrapper.setAttribute('data-section-id', sectionId);
 
-        // 创建头部
+        // 创建头部：静态结构走 innerHTML，标题走 textContent（title 来自页面 DOM 文本，
+        // 不能拼进 innerHTML，否则可能被解释成 HTML）。
         const header = document.createElement('div');
         header.className = 'collapsible-header';
         header.innerHTML = `
@@ -71,8 +72,10 @@
                     <polyline points="6 9 12 15 18 9"></polyline>
                 </svg>
             </span>
-            <span class="collapsible-title">${title}</span>
+            <span class="collapsible-title"></span>
         `;
+        const titleEl = header.querySelector('.collapsible-title');
+        if (titleEl) titleEl.textContent = title;
 
         // 创建内容容器
         const content = document.createElement('div');

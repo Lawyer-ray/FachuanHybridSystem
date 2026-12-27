@@ -37,6 +37,21 @@ const HTML_BREAK = /<br\b[^>]*>|<\/(?:p|div|li|tr|h[1-6])\s*>/gi
 /** 其余标签：剥掉标签本身，保留里面的文字 */
 const HTML_TAG = /<[^>]+>/g
 
+/**
+ * 反复剥标签直到不再变化：单趟 `.replace(HTML_TAG, '')` 遇到 `<scr<script>ipt>`
+ * 这类嵌套输入会重新拼出 `<script>`（CodeQL `js/incomplete-multi-character-sanitization`）。
+ * 本函数只产出纯文本、由 `<pre>` 渲染，多剥几趟不影响正常内容。
+ */
+function stripHtmlTags(text: string): string {
+  let out = text
+  let previous = ''
+  while (out !== previous) {
+    previous = out
+    out = out.replace(HTML_TAG, '')
+  }
+  return out
+}
+
 /** 实体：命名实体 + 十进制/十六进制数字实体，**一趟**解一层（不递归解 `&amp;lt;`） */
 const HTML_ENTITY = /&(nbsp|amp|lt|gt|quot|#39|#x[0-9a-f]+|#[0-9]+);/gi
 
@@ -165,9 +180,7 @@ function decodeEntity(body: string): string {
  */
 function htmlToText(text: string): string {
   if (!text.includes('<') && !text.includes('&')) return text
-  return text
-    .replace(HTML_BREAK, '\n')
-    .replace(HTML_TAG, '')
+  return stripHtmlTags(text.replace(HTML_BREAK, '\n'))
     .replace(HTML_ENTITY, (_match, body: string) => decodeEntity(body))
 }
 

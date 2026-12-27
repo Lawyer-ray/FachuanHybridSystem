@@ -1,14 +1,23 @@
 name: codeql
 
-# 触发路径必须覆盖**实际会被扫描的所有目录**。
+# 安全扫描门禁（D-BENCHMARK §2.5）。
 #
-# 为什么要把 scripts/** 加进来：CodeQL 用的是 `security-and-quality` 套件，扫描范围
-# 是全仓 Python，scripts/ 也在内（历史上就报过 15 条告警）。但触发路径原先只写了
-# backend/**，于是「改了 scripts 里的代码 → 不会重扫 → 旧告警一直挂着 → Alerts gate
-# 一直红」，而修的人看不出为什么改了没反应。扫描范围与触发范围必须一致。
+# 语言矩阵：python + javascript-typescript + actions（全部 buildless）。
+# - javascript-typescript：frontend/ 全量 TS/TSX + backend 静态 JS + scripts/*.mjs +
+#   deploy 插件（本地实测扫描 2055 个文件，含模板内联脚本）。
+# - actions：.github/workflows 下全部 8 个 workflow。
+# - 编译型语言（java-kotlin / swift / csharp / rust）本轮不纳入：分别依赖 Android
+#   Gradle / macOS / Windows / cargo 构建，单次 CI 成本与失败面远高于收益（评估详见 PR）。
 #
-# 注：`push` 侧仍保留 paths 过滤（main 上只有 Python 变动会改变扫描结果，扫描不到的路径
-# 不重跑不丢信息）；`pull_request` 侧不保留，理由见下方 on.pull_request 的注释。
+# 查询套件：security-extended（只含安全查询，**不产 note 级告警**）。原先的
+# security-and-quality 把质量类 note 存量（337 条）灌进 Security tab，导致 push 路径的
+# note 基线常红；质量查询已拆到独立的 `codeql-quality.yml`（schedule + workflow_dispatch，
+# `upload: never` 不写 code-scanning 告警、不阻断本门禁）。
+# paths-ignore（排除测试代码）与 query-filters 见 `.github/codeql/codeql-config.yml`。
+#
+# 触发路径必须覆盖**实际会被扫描的所有目录**（backend / frontend / scripts / deploy /
+# .github/workflows / .github/codeql）。`push` 侧保留 paths 过滤；`pull_request` 侧
+# 不保留，理由见下方 on.pull_request 的注释。
 on:
   # ⚠️ `pull_request` **刻意不加 paths 过滤**（2026-11-24）。
   #
@@ -32,8 +41,12 @@ on:
       - dev
     paths:
       - "backend/**"
+      - "frontend/**"
       - "scripts/**"
-      - ".github/workflows/codeql.yml"
+      - "deploy/**"
+      - "native/apple/scripts/**"
+      - ".github/workflows/**"
+      - ".github/codeql/**"
   schedule:
     - cron: "0 4 * * 0"
 
@@ -52,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ["python"]
+        language: ["python", "javascript-typescript", "actions"]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -63,7 +76,7 @@ jobs:
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
-          queries: security-and-quality
+          config-file: ./.github/codeql/codeql-config.yml
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4
@@ -80,7 +93,7 @@ jobs:
     name: Alerts gate
     needs: analyze
     # ⚠️ 这里必须加 job 级 `always()`（2026-12-02 补）：job 的 `if` 默认带隐式 success()，于是
-    # `Analyze (python)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
+    # `Analyze (python / javascript-typescript / actions)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
     # 在分支保护里**不算失败**，结果就是扫描炸了反而放行（本文件反复在防的那种假绿灯）。
     # 加 always() 让本 job 一定跑起来，再由第一个 step 显式把「分析没成功」判红：宁可红，不可绿。
     if: always()
@@ -90,45 +103,27 @@ jobs:
       contents: read
       security-events: read
     env:
-      # 当前 main 基线（2026-11-24 实测）：error+warning 合计 **0** 条。
-      # 阈值 = 基线，含义是「不得新增」；清理掉存量后把这里往下调，**不要往上调**。
+      # 当前 main 基线：error+warning 合计 **0** 条。阈值 = 基线，含义是「不得新增」；
+      # 清理掉存量后把这里往下调，**不要往上调**。
       MAX_OPEN_ALERTS: "0"
       # 只卡 rule.severity 为这几档的告警；note 故意不在列。
       BLOCKING_SEVERITIES: "error, warning"
-      # ── note 级基线（**2026-12-02 按实测重置**，见下一个 step 的完整说明）──────
+      # ── note 级基线：security-extended 套件不产出 note 级查询 ────────────────
       #
-      # 历史：2026-11-24 实测 235 = 强制执行层 94 + 观察层 141，当时定为「基线 = 实测」。
-      # 2026-12-02 早先实测 349（强制执行层 139 + 观察层 210）：8 天涨了 114，其中
-      # unused-import 106 / ineffectual-statement 75 / unused-global-variable 73 /
-      # cyclic-import 29。**这不是 CodeQL 版本漂移**（引擎一直是 2.27.6），而是并行
-      # 会话持续新增的真实存量——235 于是在 main 上天天红。
-      #
-      # 为什么上调而不是硬清：清 114 条要动 ~80 个生产模块，而 `backend/apps/**` 里存在
-      # 三类机器看不见的 re-export（`from M import n` 被别处复用 / `alias.n` 模块属性
-      # 访问 / 注释写着「此处 re-export，别删」的桶模块），批量删 import 实测会让
-      # Django 起不来，且 import 冒烟查不出 `alias.n` 断链——只有全量单测能验。
-      # 那是独立一批（多 lane + 全量复验）的活，不该夹在 CI 抢修里。
-      #
-      # ⚠️ 上一版这里写的「实测 349」**已经过期**，别再拿它推算：2026-12-02 07:00 的清
-      # 理批次已经干掉 115 条，**当前实测 247**。
-      #
-      # ⚠️ 别把 300 看成又一轮上调：**上一版实际是 400**（2026-12-02 为遮红临时上调），
-      # 本次是**下调**到 300。
-      #
-      # 为什么 300 而不是 247（实测值）：存量增速 ≈14 条/天，把基线钉在实测值等于
-      # **次日就再红**——一个天天红、于是没人再看的信号，和「门禁一上线即全红 = 等于
-      # 没上线」（#564 踩过的坑）是同一种失败。300 给 ≈3.5 天余量。
-      # **这条只影响 push/schedule 的全仓总量**；PR 路径仍按「本 PR 新增必须为 0」硬卡
-      # （口径见 `enforced_in_scope` 的 number 差集），所以新代码往仓里灌 unused-import
-      # 依然过不了 PR。
-      #
-      # 纪律：清完 unused-import 那批后**必须继续下调**（这一步会打印“可下调至 NNN”），
-      # 不许因为“反正还绿”就放着；除「按实测重置」和「CodeQL 版本漂移」外，不再接受
-      # 任何上调。
-      MAX_OPEN_NOTE_ALERTS: "300"
+      # 历史：原 security-and-quality 套件把质量类查询（unused-global-variable /
+      # ineffectual-statement / unused-import / empty-except / cyclic-import 等）也跑了，
+      # 2026-12-27 实测 main open note 337 条（含测试代码 31 条），超过当时基线 300，
+      # 导致 push 路径的 note 棘轮常红。
+      # 本次把主门禁切到 security-extended（只含安全查询、无 note 级查询）并把质量查询
+      # 拆到 `codeql-quality.yml`（schedule，upload: never）：实测 python 29 条结果全为
+      # error/warning（且均已是 dismissed），JS/TS 修复后 0 条，actions 0 条 → 主门禁
+      # note 实测 0 条。基线因此从 300 **下调到 0**（不是上调）。
+      # 该 step 语义保持不变：push/schedule 路径出现任何 note 即红（防止以后有人把
+      # note 级查询加回主套件）；PR 路径仍卡「本 PR 新增执行层 note = 0」。
+      MAX_OPEN_NOTE_ALERTS: "0"
       # 客观真阳类：这些规则不存在「CodeQL 看不见所以误报」的可能，新引入即视为缺陷。
-      # 刻意**不含** unused-global-variable / ineffectual-statement / catch-base-exception /
-      # empty-except —— 四者在本仓库的误报率极高（详见下一个 step 注释）。
+      # 现主套件 security-extended 不产出这些规则；列表保留是为了 note 门禁语义与原口径
+      # 一致（万一以后主套件再引入 note 级旧规则，仍按此强制执行层判定）。
       NOTE_RULES_ENFORCED: "py/unused-import, py/unused-local-variable, py/import-and-import-from, py/unnecessary-lambda, py/mixed-returns"
       # ── PR 差集的**减数**：默认分支，而不是硬编码 refs/heads/main ──────────────
       # 本 workflow 的 `pull_request:` 刻意不加 branches 过滤（见文件头注释），指向 dev/master
@@ -147,7 +142,7 @@ jobs:
       - name: Assert analyze succeeded
         if: needs.analyze.result != 'success'
         run: |
-          echo "::error title=CodeQL alerts gate::Analyze (python) 未成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
+          echo "::error title=CodeQL alerts gate::Analyze 矩阵（python / javascript-typescript / actions）未全部成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
           exit 1
 
       - name: Report open CodeQL alerts

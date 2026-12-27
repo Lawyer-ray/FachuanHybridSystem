@@ -248,9 +248,22 @@
         filePool.forEach(function(file, index) {
             var li = document.createElement('li');
             li.className = 'ps-file-item';
-            li.innerHTML = '<span class="ps-file-item-name" title="' + file.name + '">' + file.name + '</span>'
-                + '<span class="ps-file-item-size">' + formatSize(file.size) + '</span>'
-                + '<button type="button" class="ps-file-item-remove" data-index="' + index + '" title="移除">&times;</button>';
+            var nameSpan = document.createElement('span');
+            nameSpan.className = 'ps-file-item-name';
+            nameSpan.title = file.name;
+            nameSpan.textContent = file.name;
+            var sizeSpan = document.createElement('span');
+            sizeSpan.className = 'ps-file-item-size';
+            sizeSpan.textContent = formatSize(file.size);
+            var removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'ps-file-item-remove';
+            removeBtn.setAttribute('data-index', String(index));
+            removeBtn.title = '移除';
+            removeBtn.textContent = '×';
+            li.appendChild(nameSpan);
+            li.appendChild(sizeSpan);
+            li.appendChild(removeBtn);
             fileList.appendChild(li);
         });
 

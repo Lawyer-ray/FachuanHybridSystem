@@ -44,8 +44,8 @@ function provider(name = 'feishu') {
   return { name, display_name: '飞书', client_config: {} } as never
 }
 
-/** 派发一条扫码消息 */
-function postScan(data: unknown, origin = 'https://qr.example.com') {
+/** 派发一条扫码消息（默认 origin 与 mock 的 goto origin `https://open.feishu.cn` 一致） */
+function postScan(data: unknown, origin = 'https://open.feishu.cn') {
   const e = new MessageEvent('message', { data, origin })
   window.dispatchEvent(e)
 }
@@ -150,6 +150,18 @@ describe('SocialQrPanel：postMessage 双重校验（安全要点 1/2）', () =>
 
     window.location.href = ''
     postScan({ tmp_code: 'EVIL' })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(window.location.href).not.toContain('EVIL')
+    container.remove()
+  })
+
+  it('事件 origin 与授权页 origin 不一致时直接丢弃（不依赖 SDK 的宽松正则）', async () => {
+    installSdk()
+    const { container } = render(<SocialQrPanel provider={provider()} />)
+    await waitFor(() => expect(document.getElementById('feishu-qr-container')).toBeTruthy())
+
+    window.location.href = ''
+    postScan({ tmp_code: 'EVIL' }, 'https://attacker.example.com')
     await new Promise((r) => setTimeout(r, 50))
     expect(window.location.href).not.toContain('EVIL')
     container.remove()

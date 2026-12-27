@@ -158,6 +158,18 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
     const isValidScanMessage = (event: MessageEvent): string | null => {
       const instance = qrInstanceRef.current
       if (!instance) return null
+      // 先做一次显式 origin 比较（SDK 的 matchOrigin 是宽松正则，这里同时锁死为
+      // 授权页 origin：二维码 iframe 由 SDK 以 goto 的 origin 创建，消息只会来自该源）。
+      // 不先比较会让下列 matchOrigin 调用绕过 CodeQL js/missing-origin-check。
+      const goto = gotoRef.current
+      if (!goto) return null
+      let expectedOrigin: string
+      try {
+        expectedOrigin = new URL(goto).origin
+      } catch {
+        return null
+      }
+      if (!expectedOrigin || event.origin !== expectedOrigin) return null
       try {
         if (!instance.matchOrigin(event.origin) || !instance.matchData(event.data)) return null
       } catch {
