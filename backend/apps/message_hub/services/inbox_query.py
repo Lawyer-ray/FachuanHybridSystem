@@ -8,7 +8,7 @@ from typing import Any
 from django.db.models import Count, Q, QuerySet
 
 from apps.core.exceptions import ValidationException
-from apps.message_hub.models import InboxMessage, MessageSource
+from apps.message_hub.models import InboxMessage, MessageSource, SourceType
 
 #: 收件箱 keyset 游标的格式：``<received_at ISO 字符串>|<消息 id>``。
 #: 前端**不解析**时间，只把最后一行的 received_at 原文与 id 拼起来原样回传
@@ -87,6 +87,21 @@ def decode_inbox_cursor(raw: str) -> tuple[datetime, int]:
     return received_at, message_id
 
 
+def parse_source_type_filter(source_type: str) -> list[str]:
+    """解析逗号分隔的 ``source_type`` 筛选值并校验（非法值 400，不静默返回空集）。
+
+    允许的值与 ``SourceType`` 枚举同源（``court`` / ``court_notice`` / ``imap`` /
+    ``manual_upload`` / ``client_upload``）；去重保序。空串保持旧语义：返回空列表，
+    让 ``__in=[]`` 过滤出空结果，而不是把空串当「不过滤」。
+    """
+    types = [token.strip() for token in source_type.split(",") if token.strip()]
+    valid = set(SourceType.values)
+    invalid = [token for token in types if token not in valid]
+    if invalid:
+        raise ValidationException("source_type 无效", code="INBOX_BAD_SOURCE_TYPE")
+    return list(dict.fromkeys(types))
+
+
 def filter_inbox_messages(
     qs: QuerySet[InboxMessage],
     *,
@@ -99,15 +114,18 @@ def filter_inbox_messages(
 ) -> QuerySet[InboxMessage]:
     """收件箱列表与计数共用的一套筛选口径（两处必须同参，否则数字对不上）。
 
+    ``source_type`` 支持逗号分隔多值（如 ``court,court_notice,imap``），每项必须在
+    ``SourceType`` 枚举内；非法值抛 ``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。
+
     ``pack_status`` 为 ``todo`` / ``done`` / ``filed`` 之一时按材料包三态过滤；
     非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
     """
     if source_id is not None:
         qs = qs.filter(source_id=source_id)
     if source_type is not None:
-        # 逗号分隔多值（如 "manual_upload,client_upload"）：材料预处理桌面
-        # 同时收律师手动包与客户链接包；单值用法完全兼容
-        types = [s.strip() for s in source_type.split(",") if s.strip()]
+        # 逗号分隔多值（如 "court,court_notice,imap"）：菜单栏「全部」把一张网送达 /
+        # 站内消息与邮箱合并展示；材料预处理桌面也用它同时收手动包与客户链接包。
+        types = parse_source_type_filter(source_type)
         qs = qs.filter(source__source_type__in=types)
     if has_attachments is not None:
         qs = qs.filter(has_attachments=has_attachments)

@@ -273,6 +273,10 @@ public struct MenuBarInboxPane: View {
         let time = rowTimeText(row.receivedAt)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // MAC-20：立案退回补正（urgency_tag=filing_correction）红色高优徽标。
+                if let badge = urgencyBadge(for: row.urgencyTag) {
+                    FilingCorrectionUrgencyBadge(badge: badge)
+                }
                 Text(subject)
                     .menuBarFont(12.5, weight: row.isUnread ? .semibold : .medium)
                     .foregroundStyle(theme.fg(for: colorScheme))

@@ -73,7 +73,11 @@ class _CourtSpec:
 def _load_active_court_sources() -> list[_CourtSpec]:
     qs = (
         MessageSource.objects.select_related("credential")
-        .filter(is_enabled=True, source_type=SourceType.COURT, poll_interval_minutes__gt=0)
+        .filter(
+            is_enabled=True,
+            source_type__in=[SourceType.COURT, SourceType.COURT_NOTICE],
+            poll_interval_minutes__gt=0,
+        )
         .exclude(credential__isnull=True)
     )
     specs: list[_CourtSpec] = []

@@ -919,9 +919,9 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         XCTAssertEqual(store.inboxMessages.map(\.id), [1, 2])
         XCTAssertEqual(store.inboxCounts.unread, 1)
         var calls = await api.calls
-        XCTAssertTrue(calls.contains(.fetchInboxCounts(sourceType: "court,imap")))
+        XCTAssertTrue(calls.contains(.fetchInboxCounts(sourceType: "court,court_notice,imap")))
         XCTAssertTrue(calls.contains(.fetchInboxMessages(
-            sourceType: "court,imap", unreadOnly: false, search: nil, limit: 40, cursor: nil
+            sourceType: "court,court_notice,imap", unreadOnly: false, search: nil, limit: 40, cursor: nil
         )))
 
         // 点行：拉详情 + 自动标已读 + 拉合同匹配线索
@@ -1026,7 +1026,7 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
 
         let calls = await api.calls
         XCTAssertTrue(calls.contains(.fetchInboxMessages(
-            sourceType: "court,imap", unreadOnly: false, search: nil, limit: 40, cursor: "2026-12-24T10:00:00Z|40"
+            sourceType: "court,court_notice,imap", unreadOnly: false, search: nil, limit: 40, cursor: "2026-12-24T10:00:00Z|40"
         )))
         XCTAssertTrue(calls.contains(.syncInboxSources(days: 3)))
     }

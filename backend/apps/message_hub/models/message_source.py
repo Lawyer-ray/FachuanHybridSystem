@@ -11,6 +11,9 @@ class SourceType(models.TextChoices):
     IMAP = "imap", "IMAP 邮箱"
     MANUAL_UPLOAD = "manual_upload", "前端手动上传"
     COURT = "court", "一张网"
+    # 一张网站内消息（znxx）：立案审核 / 事项申请 / 阅卷申请 / 核实代理关系 / 沟通交流。
+    # 与 COURT（送达 + 日程 + 通知统一通道）分开建源，便于只对站内消息打立案退回补正红灯。
+    COURT_NOTICE = "court_notice", "一张网站内消息"
     CLIENT_UPLOAD = "client_upload", "客户链接上传"
 
 

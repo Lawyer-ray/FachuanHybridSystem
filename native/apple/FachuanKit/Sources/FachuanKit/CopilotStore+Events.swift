@@ -265,6 +265,11 @@ extension CopilotStore {
                     session.uiActionPath = nil
                 }
             }
+        case "device_tool_call":
+            // MAC-15：白名单解析（未知工具 fail-closed 丢弃）；确认条与回执由壳层后续接线。
+            guard let request = LocalDeviceToolRequest(event: event),
+                  run.handled.insert("device:\(request.callId)").inserted else { return }
+            session.uiActionBanner = ("本地工具待确认：\(request.tool.displayName)", "pending")
         case "ui_snapshot_request":
             guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
             Task { [weak self] in

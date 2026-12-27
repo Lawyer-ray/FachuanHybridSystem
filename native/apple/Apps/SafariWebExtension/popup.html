@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>法穿网页固证</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 14px 16px;
+        width: 320px;
+        background: Canvas;
+        color: CanvasText;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .hint {
+        margin: 0 0 10px;
+        opacity: 0.72;
+        font-size: 12px;
+      }
+      .page {
+        padding: 8px 10px;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        border-radius: 8px;
+        margin-bottom: 10px;
+        word-break: break-all;
+      }
+      .page strong {
+        display: block;
+        margin-bottom: 2px;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      button {
+        width: 100%;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        background: #1f6feb;
+        color: #fff;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .status {
+        margin-top: 10px;
+        min-height: 18px;
+        font-size: 12px;
+        word-break: break-word;
+      }
+      .ok {
+        color: #1a7f37;
+      }
+      .warn {
+        color: #b76100;
+      }
+      .err {
+        color: #cf222e;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>收进法穿本案</h1>
+    <p class="hint">仅提取清洗正文与选段；登录与上传由法穿 macOS 客户端完成（扩展内不保存 JWT）。</p>
+    <div class="page" id="page-info">
+      <strong id="page-title">正在读取当前网页…</strong>
+      <span id="page-url"></span>
+    </div>
+    <label>
+      <input type="checkbox" id="include-screenshot" checked />
+      同时抓取可视区快照
+    </label>
+    <button type="button" id="capture-btn" disabled>收进法穿本案</button>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>
