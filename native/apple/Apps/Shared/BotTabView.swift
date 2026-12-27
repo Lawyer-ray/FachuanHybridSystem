@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import FachuanKit
 import FachuanKitUI
@@ -14,6 +15,7 @@ struct BotTabView: View {
     var onOpenSettings: (() -> Void)? = nil
     @State private var secondaryStore: CopilotStore?
     @State private var secondaryUserID: String?
+    @State private var isRetryingOffline = false
 
     var body: some View {
         Group {
@@ -25,11 +27,18 @@ struct BotTabView: View {
                         resetSecondaryStore()
                     }
             } else if let activeStore = resolvedStore {
-                CopilotScreen(model: model, store: activeStore, isActive: isActive,
-                              isSecondaryWindow: isSecondaryWindow, onOpenSettings: onOpenSettings)
-                    .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
-                    // README:75：草稿仅内存（身份/存储保护不可用或副窗口）时输入区顶部提示「草稿仅本次可用」。
-                    .environment(\.draftStorageMemoryOnly, activeStore.draftsInMemoryOnly)
+                VStack(spacing: 0) {
+                    // MAC-R1 P1-2：离线只读壳顶部提示（网络恢复后 isOfflineReadOnly 清零，随观察自动消失）。
+                    if let notice = offlineNoticeCopy {
+                        OfflineNoticeBar(text: notice, isRetrying: isRetryingOffline, onRetry: retryOfflineRestore)
+                    }
+                    CopilotScreen(model: model, store: activeStore, isActive: isActive,
+                                  isSecondaryWindow: isSecondaryWindow, onOpenSettings: onOpenSettings)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
+                        // README:75：草稿仅内存（身份/存储保护不可用或副窗口）时输入区顶部提示「草稿仅本次可用」。
+                        .environment(\.draftStorageMemoryOnly, activeStore.draftsInMemoryOnly)
+                }
             } else {
                 ProgressView("正在准备会话…")
                     .onAppear { ensureSecondaryStoreIfNeeded() }
@@ -52,6 +61,26 @@ struct BotTabView: View {
         return "\(user.id ?? -1):\(user.username)"
     }
 
+    /// 离线只读提示文案；非离线只读态为 nil（顶部提示条不占位）。
+    private var offlineNoticeCopy: String? {
+        OfflineNotice.copy(isOfflineReadOnly: model.isOfflineReadOnly, notice: model.offlineRestoreNotice)
+    }
+
+    /// 手动重试恢复：先停自动重试循环，避免同一时刻两路请求并发；重试后仍未恢复则重新调度。
+    private func retryOfflineRestore() {
+        guard !isRetryingOffline else { return }
+        isRetryingOffline = true
+        let epoch = model.loginEpoch
+        Task { @MainActor in
+            model.cancelOfflineRecovery()
+            await model.retryOfflineRestore(epoch: epoch)
+            isRetryingOffline = false
+            if model.loginEpoch == epoch, model.isOfflineReadOnly || model.offlineRestoreNotice != nil {
+                model.scheduleOfflineRecovery(epoch: epoch)
+            }
+        }
+    }
+
     private var resolvedStore: CopilotStore? {
         if isSecondaryWindow {
             guard let store = secondaryStore, model.isOwnedStore(store) else { return nil }
@@ -72,6 +101,69 @@ struct BotTabView: View {
         secondaryStore?.invalidate()
         secondaryStore = model.makeSecondaryWindowStore()
         secondaryUserID = uid
+    }
+}
+
+/// 离线只读顶部提示的纯文案决策：只在离线只读壳展示；自定义 notice 优先，空/缺省回落到固定文案。
+/// 文案与 README:156（本地加密只读缓存、弱网只读）及 `AppModel+AuthAndWeb` 的离线恢复提示保持一致。
+enum OfflineNotice {
+    static let defaultCopy = "当前离线，正在显示本地加密只读缓存；联网后自动核对最新内容。"
+    static let retryTitle = "重试"
+    static let retryingTitle = "正在重试…"
+
+    static func copy(isOfflineReadOnly: Bool, notice: String?) -> String? {
+        guard isOfflineReadOnly else { return nil }
+        let trimmed = notice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? defaultCopy : trimmed
+    }
+
+    static func retryButtonTitle(isRetrying: Bool) -> String {
+        isRetrying ? retryingTitle : retryTitle
+    }
+
+    static func accessibilityLabel(isOfflineReadOnly: Bool, notice: String?) -> String? {
+        copy(isOfflineReadOnly: isOfflineReadOnly, notice: notice)
+    }
+}
+
+/// 离线只读顶部提示条：只读 `AppModel.isOfflineReadOnly` / `offlineRestoreNotice` 投影出的值，
+/// 不接触业务内容；「重试」只重新核对登录态，不会自动重发消息。
+struct OfflineNoticeBar: View {
+    let text: String
+    let isRetrying: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.xs) {
+            Image(systemName: "wifi.slash")
+                .fachuanFont(.small)
+                .accessibilityHidden(true)
+            Text(text)
+                .fachuanFont(.small)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action: onRetry) {
+                Text(OfflineNotice.retryButtonTitle(isRetrying: isRetrying))
+                    .fachuanFont(.small, weight: .medium)
+            }
+            .buttonStyle(.plain)
+            .disabled(isRetrying)
+            .accessibilityLabel("重新核对网络与登录状态")
+            .accessibilityHint("只重新确认登录态与刷新缓存，不会自动重发消息")
+            .accessibilityIdentifier("bot.offline.retry")
+        }
+        .foregroundStyle(FachuanColor.statusYellowFg)
+        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.vertical, FachuanSpacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FachuanColor.statusYellowBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(FachuanColor.borderLight).frame(height: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("bot.offline.notice")
+        .accessibilityLabel(text)
     }
 }
 
