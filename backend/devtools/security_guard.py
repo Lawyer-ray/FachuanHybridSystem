@@ -594,6 +594,30 @@ def _check_sensitive(files: list[str], mode: str, base: str | None, head: str) -
     return errors
 
 
+def _check_privacy(files: list[str], mode: str, base: str | None, head: str) -> list[str]:
+    """确定性隐私门禁（D-BENCHMARK §2.9）：只跑隐私正则，不含凭证模式。
+
+    ``backend-ci.yml`` 的 ``privacy-review`` job 在 pull_request 上跑这一模式（无密钥、
+    无需 LLM）：姓名/案名/证件号/电话/案号/公司/地址在新增行里出现即失败。
+    LLM 复审（需要 ``ANTHROPIC_API_KEY``）已移到受信事件 workflow ``privacy-review-llm``，
+    永不在 pull_request 上注入密钥。
+    """
+    errors: list[str] = []
+    for filepath in _resolve_candidates(files, mode, base, head):
+        normalized = _to_repo_relative(filepath) or filepath.replace("\\", "/")
+        if normalized.endswith((".lock", "uv.lock", "poetry.lock", "Pipfile.lock")):
+            continue
+        if Path(normalized).name in PRIVACY_SKIP_BASENAMES:
+            continue
+        for lineno, content in _get_added_lines(filepath, mode, base, head):
+            if _has_allowlist_marker(content):
+                continue
+            hit = _privacy_hit(content)
+            if hit:
+                errors.append(f"{filepath}:{lineno}: {hit}")
+    return errors
+
+
 # ---- 大模型隐私复审 ----
 
 
@@ -846,6 +870,7 @@ def main() -> None:
             "binary-ext",
             "private-path",
             "sensitive",
+            "privacy",
             "llm-privacy",
             "broad-except",
         ],
@@ -875,6 +900,8 @@ def main() -> None:
         all_errors.extend(_check_private_paths(args.files, mode, base, head))
     elif args.check == "sensitive":
         all_errors.extend(_check_sensitive(args.files, mode, base, head))
+    elif args.check == "privacy":
+        all_errors.extend(_check_privacy(args.files, mode, base, head))
     elif args.check == "llm-privacy":
         errors, notices = _check_llm_privacy(args.files, mode, base, head)
         sys.stdout.write("".join(f"{notice}\n" for notice in notices))

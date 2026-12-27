@@ -1,5 +1,8 @@
 """merge-base 浅边界守卫：security-guard / privacy-review 不再 `--depth=1` 浅拉。
 
+（D-BENCHMARK §2.9 之后 `privacy-review` 的步骤名为 `Privacy gate`，跑的是
+`security_guard.py --check privacy` 确定性门禁；参数化表已同步。）
+
 ## 为什么需要
 
 `.github/workflows/backend-ci.yml` 的 `backend-security-guard` 与 `privacy-review` 两个
@@ -37,7 +40,7 @@ _BASH = shutil.which("bash")
 
 _STEPS = (
     ("backend-security-guard", "Security guard", "backend/devtools/security_guard.py", False),
-    ("privacy-review", "LLM privacy review", "backend/devtools/privacy_review.py", True),
+    ("privacy-review", "Privacy gate", "backend/devtools/security_guard.py", False),
 )
 
 
@@ -82,7 +85,7 @@ def test_security_guard_steps_fetch_full_history_and_report_merge_base_failure(
     """两个 step 必须完整 fetch、不浅拉；merge-base 失败要打 ::error:: 而不是被 set -e 吞掉。"""
     run = _job_step(job_key, step_prefix)["run"]
     assert script_token in run, f"{job_key} 的 step 应调用 {script_token}"
-    assert need_claude == (job_key == "privacy-review")  # 参数化表与 job 语义一致（前者要 claude CLI 才不跳过）
+    assert not need_claude  # D-BENCHMARK §2.9：PR 检查不再依赖 claude CLI（LLM 复审移到受信事件 workflow）
     code = _code_lines(run)
     assert "--depth" not in code, f"{job_key} 的 step 仍有浅拉，会复现 merge-base 失败"
     assert 'git fetch origin "${GITHUB_BASE_REF}" --quiet || true' in run, (
