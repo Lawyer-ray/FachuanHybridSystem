@@ -151,6 +151,15 @@ object UiTestTags {
 
     fun messageToolToggle(messageId: String): String = "bot.message.$messageId.toolToggle"
 
+    /** 批11：同轮同栏连续多工具调用折叠组（≥2 条 Tool 消息成组；单条仍用 `messageTool`）。 */
+    fun botToolGroup(key: String): String = "bot.toolGroup.$key"
+
+    /** 批11：折叠组标题行（点击展开/收起）；展开后逐条复用 `messageTool` 锚点。 */
+    fun botToolGroupToggle(key: String): String = "bot.toolGroup.$key.toggle"
+
+    /** 批11：组内运行中步骤的「当前：<动作>（<状态>）」摘要行（仅组内有在飞工具时渲染）。 */
+    fun botToolGroupCurrent(key: String): String = "bot.toolGroup.$key.current"
+
     /** 朗读 TTS（X8）：操作栏「更多」菜单里的本地动作 id，不改变 `core.MessageActions` 枚举语义。 */
     const val MESSAGE_ACTION_TTS = "tts"
 
