@@ -5,7 +5,7 @@ import FachuanKit
 extension SessionListView {
     // MARK: - 历史对话 Header + 分组模式切换 + 筛选菜单
 
-    var historySectionHeader: some View {
+    func historySectionHeader(activeNonArchivedCount: Int) -> some View {
         HStack(spacing: 6) {
             Text("历史对话")
                 .fachuanFont(.meta, weight: .medium)
@@ -20,44 +20,12 @@ extension SessionListView {
                     .background(FachuanColor.muted, in: Capsule())
             }
             Spacer(minLength: 4)
-            groupingModeToggle
+            SessionGroupingModeToggle(mode: groupingMode, onToggle: toggleGroupingMode)
             quickFilterMenu
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 4)
-    }
-
-    private var groupingModeToggle: some View {
-        Button {
-            toggleGroupingMode()
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: groupingMode.systemImage)
-                    .font(.system(size: 10, weight: .medium))
-                    .accessibilityHidden(true)
-                Text(groupingMode.title)
-                    .fachuanFont(.micro, weight: .medium)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(
-                hoveredGroupToggle ? FachuanColor.foreground : FachuanColor.mutedForeground
-            )
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(FachuanRowButtonStyle(
-            isHovered: hoveredGroupToggle,
-            cornerRadius: FachuanRadius.ctl
-        ))
-        .onHover { hoveredGroupToggle = $0 }
-        .help(
-            groupingMode == .byProject
-                ? "当前按项目分组，点击切换为按时间分组"
-                : "当前按时间分组，点击切换为按项目分组"
-        )
-        .accessibilityLabel("切换分组方式，当前：\(groupingMode.title)")
     }
 
     private var quickFilterMenu: some View {
@@ -294,5 +262,43 @@ extension SessionListView {
         case .pending: return "没有等待你处理的会话；需要审批或确认的会话会自动出现在这里。"
         case .running: return "没有正在运行的会话；回答进行中或后台任务运行时会出现在这里。"
         }
+    }
+}
+
+// MARK: - 分组模式切换（hover 态自持，不写父 @State）
+
+private struct SessionGroupingModeToggle: View {
+    let mode: SessionGroupingMode
+    let onToggle: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 3) {
+                Image(systemName: mode.systemImage)
+                    .font(.system(size: 10, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(mode.title)
+                    .fachuanFont(.micro, weight: .medium)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(
+                isHovered ? FachuanColor.foreground : FachuanColor.mutedForeground
+            )
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FachuanRowButtonStyle(
+            isHovered: isHovered,
+            cornerRadius: FachuanRadius.ctl
+        ))
+        .onHover { isHovered = $0 }
+        .help(
+            mode == .byProject
+                ? "当前按项目分组，点击切换为按时间分组"
+                : "当前按时间分组，点击切换为按项目分组"
+        )
+        .accessibilityLabel("切换分组方式，当前：\(mode.title)")
     }
 }

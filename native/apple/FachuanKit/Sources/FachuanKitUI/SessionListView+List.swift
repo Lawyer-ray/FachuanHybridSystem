@@ -5,10 +5,10 @@ import FachuanKit
 extension SessionListView {
     // MARK: - Session List
 
-    var sessionList: some View {
+    func sessionList(_ derived: SessionListDerivedSnapshot) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                if isActiveListEmpty && !archivedSessions.isEmpty {
+                if isActiveListEmpty(in: derived) && !derived.archivedSessions.isEmpty {
                     Text("当前筛选下没有会话")
                         .fachuanFont(.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
@@ -16,15 +16,15 @@ extension SessionListView {
                         .padding(.vertical, FachuanSpacing.xs)
                 }
                 if groupingMode == .byProject {
-                    ForEach(tree) { group in
+                    ForEach(derived.tree) { group in
                         projectGroupView(group, depth: 0)
                     }
                 } else {
-                    ForEach(timeGroups) { group in
+                    ForEach(derived.timeGroups) { group in
                         timeGroupView(group)
                     }
                 }
-                archivedSection
+                archivedSection(derived.archivedSessions)
             }
             .padding(.horizontal, 8)
             .padding(.top, 2)
@@ -41,70 +41,33 @@ extension SessionListView {
 
     // MARK: - 按项目分组树
 
-    private func projectGroupView(_ group: SessionGroupNode, depth: Int) -> AnyView {
-        AnyView(projectGroupContentView(group, depth: depth))
-    }
-
-    @ViewBuilder
-    private func projectGroupContentView(_ group: SessionGroupNode, depth: Int) -> some View {
-        let isCollapsed = collapsed.contains(group.id)
-        let isCurrentGroup = isCurrentGroupNode(group)
-        let count = group.flattenedSessionCount()
-
-        SessionSidebarGroupHeader(
-            icon: groupIcon(group.kind),
-            label: group.label,
-            count: count,
+    /// 递归项目树节点：必须是具体 `View` 类型而不是 `@ViewBuilder` 递归函数
+    /// （Swift 无法推断自引用 opaque return type），也不做类型擦除包装（会抹掉 SwiftUI 差异更新）。
+    /// 悬停态由 `SessionSidebarGroupHeader` / `SessionSidebarRow` 各自持有，不再写父 `@State`。
+    private func projectGroupView(_ group: SessionGroupNode, depth: Int) -> some View {
+        SessionProjectGroupNodeView(
+            group: group,
             depth: depth,
-            isCollapsed: isCollapsed,
-            isCurrentGroup: isCurrentGroup,
-            isHovered: hoveredGroupId == group.id,
-            isKeyboardFocused: focusedGroupId == group.id,
-            trailingHint: nil
-        ) {
-            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
-                if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-            }
-        }
-        .onHover { hovering in
-            if hovering { hoveredGroupId = group.id }
-            else if hoveredGroupId == group.id { hoveredGroupId = nil }
-        }
-        #if os(macOS)
-        .focused($focusedGroupId, equals: group.id)
-        #endif
-        .contextMenu {
-            if group.kind == .contract, let refId = group.refId {
-                Button {
-                    onNewSession(SessionScope(kind: .contract, refId: refId, title: group.label))
-                } label: {
-                    Label("在此项目新建会话", systemImage: "plus.bubble")
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-            if group.kind == .caseGroup, let refId = group.refId {
-                Button {
-                    onNewSession(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
-                } label: {
-                    Label("在此子项目新建会话", systemImage: "plus.bubble")
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-        }
-
-        if !isCollapsed {
-            if !group.sessions.isEmpty {
+            collapsed: collapsed,
+            focusedGroupId: $focusedGroupId,
+            isCurrentGroup: isCurrentGroupNode,
+            onToggle: toggleGroupCollapsed,
+            onNewSession: onNewSession,
+            rows: { groupID, groupLabel, sessions, leadingIndent, showScopeTag in
                 foldedSessionRows(
-                    groupID: group.id,
-                    groupLabel: group.label,
-                    sessions: group.sessions,
-                    leadingIndent: CGFloat(depth) * 10 + 4,
-                    showScopeTag: false
+                    groupID: groupID,
+                    groupLabel: groupLabel,
+                    sessions: sessions,
+                    leadingIndent: leadingIndent,
+                    showScopeTag: showScopeTag
                 )
             }
-            ForEach(group.children) { child in
-                projectGroupView(child, depth: depth + 1)
-            }
+        )
+    }
+
+    func toggleGroupCollapsed(_ groupID: String) {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
+            if collapsed.contains(groupID) { collapsed.remove(groupID) } else { collapsed.insert(groupID) }
         }
     }
 
@@ -124,17 +87,10 @@ extension SessionListView {
             depth: 0,
             isCollapsed: isCollapsed,
             isCurrentGroup: isCurrentGroup,
-            isHovered: hoveredGroupId == group.id,
             isKeyboardFocused: focusedGroupId == group.id,
             trailingHint: nil
         ) {
-            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
-                if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-            }
-        }
-        .onHover { hovering in
-            if hovering { hoveredGroupId = group.id }
-            else if hoveredGroupId == group.id { hoveredGroupId = nil }
+            toggleGroupCollapsed(group.id)
         }
         #if os(macOS)
         .focused($focusedGroupId, equals: group.id)
@@ -154,7 +110,7 @@ extension SessionListView {
     // MARK: - 折叠组会话行（复用 limit: 8）
 
     @ViewBuilder
-    private func foldedSessionRows(
+    func foldedSessionRows(
         groupID: String,
         groupLabel: String,
         sessions: [AgentSession],
@@ -195,7 +151,7 @@ extension SessionListView {
     // MARK: - 已归档分区
 
     @ViewBuilder
-    private var archivedSection: some View {
+    private func archivedSection(_ archivedSessions: [AgentSession]) -> some View {
         if !archivedSessions.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 Rectangle()
@@ -210,17 +166,12 @@ extension SessionListView {
                     depth: 0,
                     isCollapsed: !archivedExpanded,
                     isCurrentGroup: false,
-                    isHovered: hoveredGroupId == "archived",
                     isKeyboardFocused: focusedGroupId == "archived",
                     trailingHint: "仅本机"
                 ) {
                     FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
                         archivedExpanded.toggle()
                     }
-                }
-                .onHover { hovering in
-                    if hovering { hoveredGroupId = "archived" }
-                    else if hoveredGroupId == "archived" { hoveredGroupId = nil }
                 }
                 #if os(macOS)
                 .focused($focusedGroupId, equals: "archived")
@@ -275,7 +226,6 @@ extension SessionListView {
                 session: session,
                 displayTitle: displayTitle(session),
                 isCurrent: isCurrent,
-                isHovered: hoveredSessionId == session.sessionId,
                 isKeyboardFocused: focusedRowId == session.sessionId,
                 isPinned: isPinned,
                 isArchived: isArchived,
@@ -287,10 +237,6 @@ extension SessionListView {
                 onSelect: {
                     markRead(session)
                     onSelect(session.sessionId)
-                },
-                onHoverChanged: { hovering in
-                    if hovering { hoveredSessionId = session.sessionId }
-                    else if hoveredSessionId == session.sessionId { hoveredSessionId = nil }
                 },
                 onTogglePin: {
                     updateLocalState { $0 = SessionFilter.togglingPinned(session.sessionId, in: $0) }
@@ -308,15 +254,6 @@ extension SessionListView {
     }
 
     // MARK: - Helpers
-
-    private func groupIcon(_ kind: SessionGroupNode.Kind) -> String {
-        switch kind {
-        case .chat: return "bubble.left.and.bubble.right"
-        case .contract: return "folder"
-        case .caseGroup: return "folder.fill"
-        case .task: return "clock"
-        }
-    }
 
     private func isCurrentGroupNode(_ group: SessionGroupNode) -> Bool {
         guard let currentSessionId else { return false }
@@ -341,5 +278,83 @@ extension SessionListView {
     func displayTitle(_ session: AgentSession) -> String {
         let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "新会话" : trimmed
+    }
+}
+
+// MARK: - 递归项目分组节点（具体类型递归，无类型擦除）
+
+private struct SessionProjectGroupNodeView<Rows: View>: View {
+    let group: SessionGroupNode
+    let depth: Int
+    let collapsed: Set<String>
+    var focusedGroupId: FocusState<String?>.Binding
+    let isCurrentGroup: (SessionGroupNode) -> Bool
+    let onToggle: (String) -> Void
+    let onNewSession: (SessionScope) -> Void
+    @ViewBuilder var rows: (String, String, [AgentSession], CGFloat, Bool) -> Rows
+
+    var body: some View {
+        let isCollapsed = collapsed.contains(group.id)
+
+        SessionSidebarGroupHeader(
+            icon: Self.icon(for: group.kind),
+            label: group.label,
+            count: group.flattenedSessionCount(),
+            depth: depth,
+            isCollapsed: isCollapsed,
+            isCurrentGroup: isCurrentGroup(group),
+            isKeyboardFocused: focusedGroupId.wrappedValue == group.id,
+            trailingHint: nil
+        ) {
+            onToggle(group.id)
+        }
+        #if os(macOS)
+        .focused(focusedGroupId, equals: group.id)
+        #endif
+        .contextMenu {
+            if group.kind == .contract, let refId = group.refId {
+                Button {
+                    onNewSession(SessionScope(kind: .contract, refId: refId, title: group.label))
+                } label: {
+                    Label("在此项目新建会话", systemImage: "plus.bubble")
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+            if group.kind == .caseGroup, let refId = group.refId {
+                Button {
+                    onNewSession(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
+                } label: {
+                    Label("在此子项目新建会话", systemImage: "plus.bubble")
+                        .labelStyle(.titleAndIcon)
+                }
+            }
+        }
+
+        if !isCollapsed {
+            if !group.sessions.isEmpty {
+                rows(group.id, group.label, group.sessions, CGFloat(depth) * 10 + 4, false)
+            }
+            ForEach(group.children) { child in
+                SessionProjectGroupNodeView(
+                    group: child,
+                    depth: depth + 1,
+                    collapsed: collapsed,
+                    focusedGroupId: focusedGroupId,
+                    isCurrentGroup: isCurrentGroup,
+                    onToggle: onToggle,
+                    onNewSession: onNewSession,
+                    rows: rows
+                )
+            }
+        }
+    }
+
+    private static func icon(for kind: SessionGroupNode.Kind) -> String {
+        switch kind {
+        case .chat: return "bubble.left.and.bubble.right"
+        case .contract: return "folder"
+        case .caseGroup: return "folder.fill"
+        case .task: return "clock"
+        }
     }
 }
