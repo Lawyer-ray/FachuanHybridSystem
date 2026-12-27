@@ -86,7 +86,7 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	if [ -z "$$CI_BASE" ] || ! git rev-parse "$$CI_BASE" &>/dev/null; then CI_BASE="main"; fi; \
 	CI_MERGE_BASE=$$(git merge-base HEAD "$$CI_BASE" 2>/dev/null || true); \
 	if [ -n "$$CI_MERGE_BASE" ]; then \
-		PRE_FILES=$$(git diff --name-only --diff-filter=ACMRT "$$CI_MERGE_BASE" HEAD | grep -E '^backend/' || true); \
+		PRE_FILES=$$(git diff --name-only --diff-filter=ACMRT --ignore-submodules=all "$$CI_MERGE_BASE" HEAD | grep -E '^backend/' || true); \
 		if [ -z "$$PRE_FILES" ]; then \
 			echo "  无变更文件，跳过"; \
 		else \
