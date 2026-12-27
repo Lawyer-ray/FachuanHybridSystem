@@ -8870,7 +8870,7 @@ export interface paths {
         delete?: never;
         options?: never;
         /** Stream Recording */
-        head: operations["apps_chat_records_api_chat_records_api_stream_recording"];
+        head: operations["apps_chat_records_api_chat_records_api_stream_recording_head"];
         patch?: never;
         trace?: never;
     };
@@ -19364,11 +19364,6 @@ export interface components {
              */
             invoice_status: string;
             /**
-             * 已开票金额
-             * @default 0
-             */
-            invoiced_amount: string;
-            /**
              * 备注
              * @default
              */
@@ -19385,6 +19380,11 @@ export interface components {
             updated_at: string;
             /** Invoice Status Label */
             invoice_status_label: string;
+            /**
+             * 已开票金额
+             * @default 0
+             */
+            invoiced_amount: string;
         };
         /**
          * FinalizedMaterialOut
@@ -46677,7 +46677,7 @@ export interface operations {
             };
         };
     };
-    apps_chat_records_api_chat_records_api_stream_recording: {
+    apps_chat_records_api_chat_records_api_stream_recording_head: {
         parameters: {
             query?: never;
             header?: never;
@@ -55431,4 +55431,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 126d5fc82834f744219945acad8b513144e2f77a3dcaeb38ea1e357b7560c4f1
+// openapi-json-sha256: 6fceb0e225477feecc4cb1ce4a3278f50c202b090638e76315ae8033b4595545

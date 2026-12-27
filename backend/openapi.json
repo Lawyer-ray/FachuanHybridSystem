@@ -21371,7 +21371,7 @@
         ]
       },
       "head": {
-        "operationId": "apps_chat_records_api_chat_records_api_stream_recording",
+        "operationId": "apps_chat_records_api_chat_records_api_stream_recording_head",
         "summary": "Stream Recording",
         "parameters": [
           {
@@ -44978,11 +44978,6 @@
             "title": "开票状态",
             "type": "string"
           },
-          "invoiced_amount": {
-            "default": 0,
-            "title": "已开票金额",
-            "type": "string"
-          },
           "note": {
             "anyOf": [
               {
@@ -45008,6 +45003,11 @@
           },
           "invoice_status_label": {
             "title": "Invoice Status Label",
+            "type": "string"
+          },
+          "invoiced_amount": {
+            "default": "0",
+            "title": "已开票金额",
             "type": "string"
           }
         },

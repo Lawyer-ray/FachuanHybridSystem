@@ -149,8 +149,7 @@ async def get_recording(request: Any, recording_id: str) -> Any:  # pragma: no c
     return await _fetch()
 
 
-@router.api_operation(["GET", "HEAD"], "/recordings/{recording_id}/stream")
-def stream_recording(request: Any, recording_id: str) -> Any:  # pragma: no cover
+def _stream_recording_response(request: Any, recording_id: str) -> Any:
     from django.http import HttpResponse
 
     service = _get_recording_service()
@@ -162,6 +161,29 @@ def stream_recording(request: Any, recording_id: str) -> Any:  # pragma: no cove
     video_path = recording.video.path
     content_type, _ = mimetypes.guess_type(video_path)
     return build_range_file_response(request, video_path, content_type=content_type)
+
+
+# GET / HEAD 分成两个 operation，各带唯一 operationId。原先一个
+# `api_operation(["GET", "HEAD"])` 在 OpenAPI 里生成同一 operationId 的两条操作，
+# OpenAPI 3.1 校验器报 "Operation ID ... is not unique"（DAST 契约校验抓到）——
+# 两者响应模型相同，但不能共用一个 operationId。GET 保留原 id（前端生成类型
+# 继续引用 `..._stream_recording`），HEAD 用 `..._stream_recording_head`。
+@router.get(
+    "/recordings/{recording_id}/stream",
+    operation_id="apps_chat_records_api_chat_records_api_stream_recording",
+)
+def stream_recording(request: Any, recording_id: str) -> Any:  # pragma: no cover
+    return _stream_recording_response(request, recording_id)
+
+
+@router.api_operation(
+    ["HEAD"],
+    "/recordings/{recording_id}/stream",
+    operation_id="apps_chat_records_api_chat_records_api_stream_recording_head",
+    summary="Stream Recording",
+)
+def stream_recording_head(request: Any, recording_id: str) -> Any:  # pragma: no cover
+    return _stream_recording_response(request, recording_id)
 
 
 @router.patch("/recordings/{recording_id}", response=RecordingOut)
