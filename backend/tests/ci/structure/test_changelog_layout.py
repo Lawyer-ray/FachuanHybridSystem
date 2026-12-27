@@ -157,6 +157,18 @@ _PATCH_HOLE_EXEMPT = {
     # 不追溯改历史号，也不回填伪造文件。
     ("27", "75"),
     ("27", "77"),
+    # 临时缺口（2026-12-27 第二轮并行在途互卡，全部合并后由 follow-up PR 删除本条）：
+    #   v27.79 缺 .0（PR #856 android 附件）/ .1（PR #857 mcp_server 静态门禁）以及
+    #   .5–.9（在途 PR 的占位号）；.2/.3/.4 已随 #853/#858 合入 main。
+    # 这些号已由各自分支取号、尚未合并；本条只让 main / 在途 PR 的 backend-lint 先绿。
+    ("27", "79"),
+}
+
+#: 临时豁免的**顶层次版本跳号**（minor 目录已在 main 出现，但前一个 minor 尚未合入）。
+#: 2026-12-27：v27.79.2–.4 随 PR #853/#858 合入 main，而 v27.78（PR #852 raw_redis_client）仍在途；
+#: 等 #852 合入（v27.78.0 出现）后立刻删除本表；键为 (主版本, 最新次版本字符串)。
+_SKIPPED_MINOR_EXEMPT = {
+    ("27", "79"),
 }
 
 
@@ -221,6 +233,8 @@ def test_no_skipped_minor_at_the_top() -> None:
         minors.sort()
         newest, second_newest = minors[-1], minors[-2]
         if newest > second_newest + 1:
+            if (major_version, str(newest)) in _SKIPPED_MINOR_EXEMPT:
+                continue
             missing = "、".join(f"v{major_version}.{n}" for n in range(second_newest + 1, newest))
             problems.append(f"{major_dir.name}：已有最新次版本 v{major_version}.{newest}，但 {missing} 从未存在")
 
