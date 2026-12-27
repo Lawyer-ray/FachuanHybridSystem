@@ -1,0 +1,74 @@
+name: merge-gate
+
+# W4：给「带 paths 过滤的 workflow」做 required check 的 placeholder 兜底。
+#
+# 为什么需要：GitHub 不会把「未触发的 required check」当作通过——它永远停在
+# "Expected — Waiting for status to be reported"。一旦 owner 把 `backend-ci.yml`
+# 这类带 paths 过滤的 workflow 里的 job 设为 required，纯文档 / 纯前端 PR 不会触发
+# 它，check 永远 pending，PR 合不了（enforce_admins 下连 --admin 也绕不过）。
+#
+# 做法（参考 LibreChat 的 merge-gate.yml）：每个 pull_request 上，`plan` 用 GitHub API
+# 查本次 PR head 实际启动了哪些受管 workflow；对**没启动**的那些，`placeholder` job 用
+# 同名 context 上报 success。已启动的 suite 绝不上报 placeholder（同一 context 只由
+# 一个 job 报）。查询失败会重试 3×10s，末次仍失败则 plan 失败而不是乱报 placeholder。
+#
+# 只加本文件，**不改 branch protection**：required checks 是 owner 在 GitHub Settings 配
+# 的；建议设为 required 的清单与各 workflow 的 paths 条件见
+# `.github/scripts/merge_gate.py` 头部（结构测试 `test_merge_gate_workflow.py` 核对
+# context 名与 workflow 实际 job 名逐字一致）。
+#
+# 不纳入的 workflow：android-ci / apple-ci / windows-ci 的 job 都叫 `build`（同名
+# context 在分支保护里分不清是哪一个，需先改名），linux-ci 同理；`codeql.yml` 的
+# `pull_request` 刻意不加 paths 过滤（永远自己上报 Alerts gate），不需要 placeholder。
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan path-filtered suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      contexts: ${{ steps.plan.outputs.contexts }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: List path-filtered suites that did not start
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/scripts/merge_gate.py plan
+
+  # job 名必须是裸 context——分支保护按这个字符串匹配。
+  placeholder:
+    name: "${{ matrix.context }}"
+    needs: plan
+    if: needs.plan.outputs.contexts != '' && needs.plan.outputs.contexts != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        context: ${{ fromJSON(needs.plan.outputs.contexts) }}
+    steps:
+      - name: Report the gate of a suite that path filters skipped
+        env:
+          CONTEXT: ${{ matrix.context }}
+        run: |
+          echo "No workflow reports \"$CONTEXT\" for this commit (path filters skipped its suite)."
