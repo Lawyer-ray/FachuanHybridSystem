@@ -1,0 +1,7 @@
+# swift-warning-ratchet.txt —— MAC-34 编译告警归一化集合基线。
+# 一行一条：<相对仓库根的路径>: <归一化消息>；`#` 注释与空行忽略。
+# 由 native/apple/scripts/check-swift-ratchets.py --warnings-log <log> --update-warnings-baseline 生成（排序、去重）。
+native/apple/FachuanKit/Sources/FachuanKit/TurnOutline.swift: variable 'parts' was never mutated; consider changing to 'let' constant
+native/apple/Tests/Bot/AppModelR1FixesTests.swift: weak variable 'weakModel' was never mutated; consider changing to 'let' constant
+native/apple/Tests/Bot/MacR2CopilotScreenProjectionTests.swift: variable 'orderChanged' was never mutated; consider changing to 'let' constant
+native/apple/Tests/Bot/MacR2QuickAsk2Tests.swift: no calls to throwing functions occur within 'try' expression

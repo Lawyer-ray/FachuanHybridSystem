@@ -54,6 +54,8 @@ final class SettingsStore {
         static let menuBarIdleTheatreEnabled = "fachuan.menuBarIdleTheatreEnabled"
         static let menuBarIdleTimeoutSeconds = "fachuan.menuBarIdleTimeoutSeconds"
         static let menuBarTheatreVideoBookmark = "fachuan.menuBarTheatreVideoBookmark"
+        static let screenShareStealthEnabled = "fachuan.screenShareStealthEnabled"
+        static let pasteboardHistoryOptOutEnabled = "fachuan.pasteboardHistoryOptOutEnabled"
     }
 
     // MARK: - 导出 / 重置（B09）
@@ -206,6 +208,16 @@ final class SettingsStore {
     /// macOS 全局热键 `⌥Space` 呼出悬浮速问窗。
     var globalHotKeyEnabled: Bool {
         didSet { defaults.set(globalHotKeyEnabled, forKey: DefaultsKey.globalHotKeyEnabled) }
+    }
+
+    /// MAC-19：线上会议屏幕共享隐身护盾（默认关闭）；开启后全部法穿窗口 `sharingType = .none`。
+    var screenShareStealthEnabled: Bool {
+        didSet { defaults.set(screenShareStealthEnabled, forKey: DefaultsKey.screenShareStealthEnabled) }
+    }
+
+    /// MAC-19：复制内容免记入第三方剪贴板历史（默认开启）。
+    var pasteboardHistoryOptOutEnabled: Bool {
+        didSet { defaults.set(pasteboardHistoryOptOutEnabled, forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) }
     }
 
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
@@ -381,6 +393,8 @@ final class SettingsStore {
         self.biometricLockEnabled = (defaults.object(forKey: DefaultsKey.biometricLockEnabled) as? Bool) ?? false
         self.biometricLockTimeoutMinutes = (defaults.object(forKey: DefaultsKey.biometricLockTimeoutMinutes) as? Int) ?? 5
         self.globalHotKeyEnabled = (defaults.object(forKey: DefaultsKey.globalHotKeyEnabled) as? Bool) ?? true
+        self.screenShareStealthEnabled = (defaults.object(forKey: DefaultsKey.screenShareStealthEnabled) as? Bool) ?? false
+        self.pasteboardHistoryOptOutEnabled = (defaults.object(forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) as? Bool) ?? true
         self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
         let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
         self.textScale = FachuanTextScale.clamped(
@@ -557,6 +571,8 @@ final class SettingsStore {
         biometricLockEnabled = false
         biometricLockTimeoutMinutes = 5
         globalHotKeyEnabled = true
+        screenShareStealthEnabled = false
+        pasteboardHistoryOptOutEnabled = true
         windowRestorationPolicy = Self.defaultWindowRestorationPolicy
         textScale = FachuanTextScale.defaultValue
         offlineCacheEnabled = true

@@ -233,6 +233,30 @@ extension SettingsView {
             }
         }
 
+        // MAC-19：屏幕共享隐身护盾 + 剪贴板防窃取。
+        SettingsGroup(title: "屏幕共享与剪贴板防护") {
+            SettingsRow(
+                title: "屏幕共享隐身护盾",
+                description: "线上开庭或会议共享屏幕时，把法穿全部窗口从共享与录屏画面中剔除（⌃⌥⌘H 一键开关）；系统通知横幅同步静默。"
+            ) {
+                Toggle("开启屏幕共享隐身护盾", isOn: $settings.screenShareStealthEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.screenShareStealthEnabled")
+            }
+
+            SettingsRow(
+                title: "复制内容免记入第三方剪贴板历史",
+                description: "默认开启。复制内容会写入 Concealed / Transient 隐形标记，让 Paste、Raycast、Alfred、Maccy 等剪贴板历史工具跳过；极高敏内容 60 秒后自动清空。",
+                showsDivider: false
+            ) {
+                Toggle("复制内容免记入第三方剪贴板历史", isOn: $settings.pasteboardHistoryOptOutEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.pasteboardHistoryOptOutEnabled")
+            }
+        }
+
         SettingsGroup(title: "系统索引") {
             SettingsRow(
                 title: "允许 Spotlight 索引会话标题",

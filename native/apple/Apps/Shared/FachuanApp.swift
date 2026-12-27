@@ -202,6 +202,19 @@ private struct AppRootView: View {
                 QuickAskPanelController.shared.toggle(model: model)
             }
         }
+        // MAC-19：屏幕共享隐身护盾 + 剪贴板免记入历史镜像。
+        .onChange(of: settings.screenShareStealthEnabled, initial: true) { _, enabled in
+            ScreenShareStealthController.shared.setEnabled(enabled)
+        }
+        .onChange(of: model.isPrivacyShielded, initial: true) { _, shielded in
+            ScreenShareStealthController.shared.updatePrivacyShielded(shielded)
+        }
+        .onChange(of: model.monitorAccountID, initial: true) { _, accountID in
+            ScreenShareStealthController.shared.updateSignedOut(accountID == nil)
+        }
+        .onChange(of: settings.pasteboardHistoryOptOutEnabled, initial: true) { _, enabled in
+            FachuanPasteboard.historyOptOutEnabled = enabled
+        }
         #endif
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
@@ -238,6 +251,11 @@ private struct AppRootView: View {
             NotificationCenterBridge.installTapHandler { [model] userInfo in
                 model.handleNotificationTap(userInfo: userInfo)
             }
+            #if os(macOS)
+            NotificationCenterBridge.bannerSuppressionProvider = {
+                ScreenShareStealthController.shared.isSuppressingSystemBanners
+            }
+            #endif
             if model.startupConfigurationIssue == nil {
                 await model.restore()
             }
@@ -442,6 +460,12 @@ private struct AppRootView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             if !showingSettings {
+                // MAC-19：屏幕共享隐身护盾开启时顶栏常驻琥珀色胶囊徽标。
+                if settings.screenShareStealthEnabled {
+                    ToolbarItem(placement: .primaryAction) {
+                        ScreenShareStealthBadge()
+                    }
+                }
                 // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
                 ToolbarItem(placement: .primaryAction) { Spacer() }
                 ToolbarItem(placement: .primaryAction) {

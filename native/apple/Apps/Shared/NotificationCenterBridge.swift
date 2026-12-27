@@ -86,7 +86,9 @@ final class NotificationTapDelegate: NSObject, UNUserNotificationCenterDelegate,
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        // MAC-19：屏幕共享隐身护盾生效期间抑制系统横幅（改走窗内静默轻提示）。
+        let suppressed = await MainActor.run { NotificationCenterBridge.bannerSuppressionProvider?() ?? false }
+        return suppressed ? [] : [.banner, .sound]
     }
 }
 
@@ -117,6 +119,9 @@ enum NotificationCenterBridge {
     }
 
     @MainActor static var tapHandler: (([String: String]) -> Void)?
+
+    /// MAC-19：屏幕共享隐身护盾生效期间抑制系统通知横幅（App 壳启动时登记；默认不抑制）。
+    @MainActor static var bannerSuppressionProvider: (() -> Bool)?
 }
 
 /// 应用内事件名：菜单命令（`FachuanCommands`）发出，`BotTabView` 等同进程视图监听。

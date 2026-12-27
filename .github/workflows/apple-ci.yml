@@ -35,12 +35,18 @@ jobs:
       - name: Localization catalog gate
         run: python3 native/apple/scripts/check-localization-gate.py native/apple/Apps/Shared/Localizable.xcstrings
 
+      - name: Apple API contract gate (OpenAPI + SSE ↔ Swift, MAC-33)
+        run: python3 native/apple/scripts/check-apple-api-contract.py
+
+      - name: Swift line ratchet (500-line cap + legacy watermarks, MAC-34)
+        run: python3 native/apple/scripts/check-swift-ratchets.py
+
       - name: Apple scripts unit tests (stdlib unittest)
         run: python3 -m unittest discover -s native/apple/scripts/tests -p 'test_*.py'
 
       - name: FachuanKit tests (swift test — XCTest + Swift Testing)
         working-directory: native/apple/FachuanKit
-        run: swift test
+        run: set -o pipefail; swift test 2>&1 | tee "$GITHUB_WORKSPACE/swift-test.log"
 
       - name: Generate Xcode project
         working-directory: native/apple
@@ -48,12 +54,20 @@ jobs:
 
       - name: Build macOS app (FachuanMac, Swift 6)
         working-directory: native/apple
-        run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+        run: set -o pipefail; xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-macos.log"
 
       - name: Build iOS app + Share & Widget extensions (Fachuan, Swift 6)
         working-directory: native/apple
-        run: xcodebuild -project Fachuan.xcodeproj -scheme Fachuan -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+        run: set -o pipefail; xcodebuild -project Fachuan.xcodeproj -scheme Fachuan -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-ios.log"
 
       - name: Test Bot account, biometric, cache, and draft isolation (no app host)
         working-directory: native/apple
-        run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+        run: set -o pipefail; xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-bot.log"
+
+      - name: Swift warning ratchet (normalized warning set, MAC-34)
+        run: |
+          python3 native/apple/scripts/check-swift-ratchets.py \
+            --warnings-log swift-test.log \
+            --warnings-log xcodebuild-macos.log \
+            --warnings-log xcodebuild-ios.log \
+            --warnings-log xcodebuild-bot.log

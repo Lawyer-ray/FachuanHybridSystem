@@ -1000,6 +1000,788 @@
           }
         }
       }
+    },
+    "已对屏幕共享隐身" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hidden from screen sharing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已对屏幕共享隐身"
+          }
+        }
+      }
+    },
+    "已对屏幕共享隐身：窗口已从屏幕共享与录屏中剔除（⌃⌥⌘H 可关闭）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hidden from screen sharing: windows are excluded from screen sharing and recordings (⌃⌥⌘H to turn off)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已对屏幕共享隐身：窗口已从屏幕共享与录屏中剔除（⌃⌥⌘H 可关闭）"
+          }
+        }
+      }
+    },
+    "开启屏幕共享隐身护盾" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn On Screen-Share Stealth"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启屏幕共享隐身护盾"
+          }
+        }
+      }
+    },
+    "关闭屏幕共享隐身护盾" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn Off Screen-Share Stealth"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭屏幕共享隐身护盾"
+          }
+        }
+      }
+    },
+    "屏幕共享与剪贴板防护" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Sharing & Clipboard Protection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕共享与剪贴板防护"
+          }
+        }
+      }
+    },
+    "屏幕共享隐身护盾" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen-Share Stealth Shield"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕共享隐身护盾"
+          }
+        }
+      }
+    },
+    "线上开庭或会议共享屏幕时，把法穿全部窗口从共享与录屏画面中剔除（⌃⌥⌘H 一键开关）；系统通知横幅同步静默。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclude all Fachuan windows from screen sharing and recordings during online hearings or meetings (toggle with ⌃⌥⌘H); system notification banners are silenced while active."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "线上开庭或会议共享屏幕时，把法穿全部窗口从共享与录屏画面中剔除（⌃⌥⌘H 一键开关）；系统通知横幅同步静默。"
+          }
+        }
+      }
+    },
+    "复制内容免记入第三方剪贴板历史" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep copied content out of third-party clipboard history"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制内容免记入第三方剪贴板历史"
+          }
+        }
+      }
+    },
+    "默认开启。复制内容会写入 Concealed / Transient 隐形标记，让 Paste、Raycast、Alfred、Maccy 等剪贴板历史工具跳过；极高敏内容 60 秒后自动清空。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On by default. Copied content is tagged with Concealed / Transient markers so clipboard history tools such as Paste, Raycast, Alfred, and Maccy skip it; highly sensitive items are cleared after 60 seconds."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认开启。复制内容会写入 Concealed / Transient 隐形标记，让 Paste、Raycast、Alfred、Maccy 等剪贴板历史工具跳过；极高敏内容 60 秒后自动清空。"
+          }
+        }
+      }
+    },
+    "本机尚未下载中文离线语音包，无法开启强制离线听写（不会回退上传云端）。请先在系统「听写语言」中下载中文（普通话）离线语音包后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Chinese offline speech pack is not installed, so on-device-only dictation cannot start (it never falls back to cloud upload). Download the Chinese (Mandarin) offline speech pack under System Settings > Dictation Languages and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机尚未下载中文离线语音包，无法开启强制离线听写（不会回退上传云端）。请先在系统「听写语言」中下载中文（普通话）离线语音包后重试。"
+          }
+        }
+      }
+    },
+    "本机尚未下载中文离线语音包，无法在本地转写录音。请前往系统设置 → 键盘 → 听写语言下载「中文（普通话）」离线语音包后重试；法穿不会将录音上传到云端。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Chinese offline speech pack is not installed, so the recording cannot be transcribed on this device. Go to System Settings > Keyboard > Dictation Languages to download the Chinese (Mandarin) offline speech pack and try again; Fachuan never uploads recordings to the cloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机尚未下载中文离线语音包，无法在本地转写录音。请前往系统设置 → 键盘 → 听写语言下载「中文（普通话）」离线语音包后重试；法穿不会将录音上传到云端。"
+          }
+        }
+      }
+    },
+    "仅支持 .m4a、.mp3、.wav 格式的录音文件。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only .m4a, .mp3, and .wav audio files are supported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持 .m4a、.mp3、.wav 格式的录音文件。"
+          }
+        }
+      }
+    },
+    "请在系统设置中允许法穿使用语音识别权限。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Fachuan to use Speech Recognition in System Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在系统设置中允许法穿使用语音识别权限。"
+          }
+        }
+      }
+    },
+    "当前设备语音识别服务暂不可用。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech recognition is currently unavailable on this device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前设备语音识别服务暂不可用。"
+          }
+        }
+      }
+    },
+    "无法读取所选录音文件，请重新选择。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to read the selected recording file. Please choose it again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取所选录音文件，请重新选择。"
+          }
+        }
+      }
+    },
+    "未识别到有效语音内容，请更换录音或靠近声源后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No usable speech was recognized. Try another recording or move closer to the speaker."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未识别到有效语音内容，请更换录音或靠近声源后重试。"
+          }
+        }
+      }
+    },
+    "本地离线转写失败（错误码 %lld）。本机不会将录音上传云端；请确认已下载中文离线语音包并检查录音文件后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device transcription failed (error code %lld). The recording is never uploaded to the cloud; make sure the Chinese offline speech pack is installed and check the audio file, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地离线转写失败（错误码 %lld）。本机不会将录音上传云端；请确认已下载中文离线语音包并检查录音文件后重试。"
+          }
+        }
+      }
+    },
+    "本地离线转写失败。本机不会将录音上传云端；请确认已下载中文离线语音包并检查录音文件后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device transcription failed. The recording is never uploaded to the cloud; make sure the Chinese offline speech pack is installed and check the audio file, then try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地离线转写失败。本机不会将录音上传云端；请确认已下载中文离线语音包并检查录音文件后重试。"
+          }
+        }
+      }
+    },
+    "未命名录音" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Untitled Recording"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名录音"
+          }
+        }
+      }
+    },
+    "本地离线录音转写" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-Device Recording Transcription"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地离线录音转写"
+          }
+        }
+      }
+    },
+    "客户会谈与庭后复盘录音只在本机离线转写，绝不上传云端。若提示缺少离线语音包，请到系统设置 → 键盘 → 听写语言下载「中文（普通话）」。转写初稿可先删减敏感闲聊，再填入草稿或存为本案笔记。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Client meeting and post-hearing review recordings are transcribed only on this device and never uploaded to the cloud. If the offline speech pack is missing, download Chinese (Mandarin) under System Settings > Keyboard > Dictation Languages. Edit out sensitive small talk from the draft, then fill it into the composer or save it as a case note."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户会谈与庭后复盘录音只在本机离线转写，绝不上传云端。若提示缺少离线语音包，请到系统设置 → 键盘 → 听写语言下载「中文（普通话）」。转写初稿可先删减敏感闲聊，再填入草稿或存为本案笔记。"
+          }
+        }
+      }
+    },
+    "关闭" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "把 .m4a / .mp3 / .wav 录音拖到这里" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag an .m4a / .mp3 / .wav recording here"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "把 .m4a / .mp3 / .wav 录音拖到这里"
+          }
+        }
+      }
+    },
+    "仅支持 .m4a / .mp3 / .wav 本地录音文件，录音全程在本机离线识别。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only local .m4a / .mp3 / .wav recordings are supported; all recognition runs on this device."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅支持 .m4a / .mp3 / .wav 本地录音文件，录音全程在本机离线识别。"
+          }
+        }
+      }
+    },
+    "选择录音文件" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Recording"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择录音文件"
+          }
+        }
+      }
+    },
+    "更换录音文件" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace Recording"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更换录音文件"
+          }
+        }
+      }
+    },
+    "正在本机离线转写，请稍候…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcribing on this device, please wait…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在本机离线转写，请稍候…"
+          }
+        }
+      }
+    },
+    "取消转写" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel Transcription"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消转写"
+          }
+        }
+      }
+    },
+    "知道了" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Got It"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "知道了"
+          }
+        }
+      }
+    },
+    "转写初稿（按停顿分段）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription Draft (Segmented by Pauses)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转写初稿（按停顿分段）"
+          }
+        }
+      }
+    },
+    "共 %lld 段 · 可在本机删减敏感闲聊" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld segments · Remove sensitive small talk on this device"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共 %lld 段 · 可在本机删减敏感闲聊"
+          }
+        }
+      }
+    },
+    "本地转写初稿" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On-device transcription draft"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地转写初稿"
+          }
+        }
+      }
+    },
+    "转写结果会显示在这里，可在此删减不愿留存的闲聊内容。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The transcription appears here; delete any small talk you do not want to keep."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转写结果会显示在这里，可在此删减不愿留存的闲聊内容。"
+          }
+        }
+      }
+    },
+    "初稿仅保存在本机内存，关闭前请填入草稿或存为本案笔记。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The draft stays in local memory only. Fill it into the composer or save it as a case note before closing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "初稿仅保存在本机内存，关闭前请填入草稿或存为本案笔记。"
+          }
+        }
+      }
+    },
+    "清空" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清空"
+          }
+        }
+      }
+    },
+    "填入草稿" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fill into Composer"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "填入草稿"
+          }
+        }
+      }
+    },
+    "存为本案笔记" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save as Case Note"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存为本案笔记"
+          }
+        }
+      }
+    },
+    "诉讼程序" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Civil Procedure"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "诉讼程序"
+          }
+        }
+      }
+    },
+    "合同" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contract"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "合同"
+          }
+        }
+      }
+    },
+    "侵权与债法" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torts and Obligations"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "侵权与债法"
+          }
+        }
+      }
+    },
+    "公司" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corporate"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "公司"
+          }
+        }
+      }
+    },
+    "金融财税" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finance and Tax"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "金融财税"
+          }
+        }
+      }
+    },
+    "执行保全" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enforcement and Preservation"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行保全"
+          }
+        }
+      }
+    },
+    "证据程序" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evidence Procedure"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证据程序"
+          }
+        }
+      }
+    },
+    "刑事行政" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Criminal and Administrative"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刑事行政"
+          }
+        }
+      }
+    },
+    "法律文书与通用" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Legal Documents and General"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "法律文书与通用"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

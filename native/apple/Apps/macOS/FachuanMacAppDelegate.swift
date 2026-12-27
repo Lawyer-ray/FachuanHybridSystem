@@ -34,6 +34,7 @@ final class FachuanMacAppDelegate: NSObject, NSApplicationDelegate {
     /// 后续 `applicationWillTerminate` 再调一次也安全。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         OpenEventBridge.shared.prepareForTermination()
+        ScreenShareStealthController.shared.restoreBeforeTermination()
         NSApp.servicesProvider = nil
         return .terminateNow
     }
@@ -41,6 +42,7 @@ final class FachuanMacAppDelegate: NSObject, NSApplicationDelegate {
     /// 最后一道兑底（系统强制关进程或不经 `terminate` 路径时）：幂等，已执行则立即返回。
     func applicationWillTerminate(_ notification: Notification) {
         OpenEventBridge.shared.prepareForTermination()
+        ScreenShareStealthController.shared.restoreBeforeTermination()
     }
 
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

@@ -158,6 +158,14 @@ struct FachuanCommands: Commands {
             }
             .keyboardShortcut("0", modifiers: .command)
             .disabled(FachuanTextScale.isDefault(settings.textScale))
+
+            Divider()
+
+            // MAC-19：线上会议屏幕共享隐身护盾一键开关（⌃⌥⌘H）。
+            Button(settings.screenShareStealthEnabled ? "关闭屏幕共享隐身护盾" : "开启屏幕共享隐身护盾") {
+                settings.screenShareStealthEnabled.toggle()
+            }
+            .keyboardShortcut("h", modifiers: [.control, .option, .command])
         }
     }
 

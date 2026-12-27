@@ -46,6 +46,12 @@ ci-frontend: ## 仅前端 CI（tsc + eslint + build）
 migrate-check: ## 迁移三道闸门（生成 / 已应用 / 分支冲突）——开 PR 前必须全绿
 	@bash scripts/check_migrations.sh
 
+apple-check: ## Apple 原生门禁：本地化 + 契约对账 + 行数棘轮 + 脚本单测（秒级，无需 Xcode）
+	@python3 native/apple/scripts/check-localization-gate.py native/apple/Apps/Shared/Localizable.xcstrings
+	@python3 native/apple/scripts/check-apple-api-contract.py
+	@python3 native/apple/scripts/check-swift-ratchets.py
+	@python3 -m unittest discover -s native/apple/scripts/tests -p 'test_*.py'
+
 pr-ready: ## 开 PR 前的一键自检（已知红项到期 + 迁移三道闸门 + worktree 收尾 + 护栏通电 + 分级一致性 + 快速 CI）
 	@if [ -f docs/harness/tools/check-known-reds.py ]; then \
 		echo "── 已知红项到期检查 ──"; \
@@ -59,6 +65,8 @@ pr-ready: ## 开 PR 前的一键自检（已知红项到期 + 迁移三道闸门
 	@node scripts/check-guardrails-wired.mjs
 	@echo "── 审批分级跨语言一致性 ──"
 	@node scripts/check-approval-parity.mjs
+	@echo "── Apple 原生门禁（本地化 / 契约 / 规模棘轮 / 脚本单测）──"
+	@$(MAKE) apple-check
 	@echo "── 快速 CI（ruff / mypy / tsc / eslint / build）──"
 	@FACHUAN_CHANGELOG_STRICT=1 bash scripts/ci-local.sh --quick
 	@echo "\n✅ pr-ready 全绿：可以开 PR 了（迁移已在本地库应用）"
