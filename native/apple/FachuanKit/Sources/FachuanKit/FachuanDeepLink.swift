@@ -8,6 +8,11 @@ public enum FachuanDeepLink: Equatable, Sendable {
     public static let scheme = "fachuan"
     public static let maxPathLength = 256
     public static let maxComponents = 8
+    /// `new-chat?q=` 预填上限（UTF-16 码元，仿 Claude 14,000 字符上限）；超长整条深链拒绝，不静默截断。
+    public static let maxPrefillLength = 14_000
+    /// 百分号编码后的 query 原始长度硬上限（每个 UTF-16 码元最多 9 个字节的 `%XX` 编码 + `q=` 余量），
+    /// 在解码/遍历 `queryItems` 之前挡住超长输入。
+    public static let maxQueryLength = maxPrefillLength * 9 + 64
 
     public enum Destination: Equatable, Sendable {
         case taskCenter
@@ -17,6 +22,8 @@ public enum FachuanDeepLink: Equatable, Sendable {
         case web(String)
         case wechatIntake
         case newChat
+        /// 仅 `fachuan://new-chat?q=...` 产出：非空纯文本预填草稿，由壳层写入输入框，绝不自动发送。
+        case newChatPrefill(String)
         case shareIntake(batchID: String)
     }
 
@@ -34,7 +41,22 @@ public enum FachuanDeepLink: Equatable, Sendable {
         let lowered = rawPath.lowercased()
         // 先看原始编码路径：任何编码的 `/`、`\`、`.` 都直接拒绝，避免解码后绕过段校验。
         if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%2e") { return nil }
-        guard (components.query ?? "").isEmpty, (components.fragment ?? "").isEmpty else { return nil }
+        guard (components.fragment ?? "").isEmpty else { return nil }
+
+        let host = (components.host ?? "").lowercased()
+        let rawQuery = components.percentEncodedQuery ?? ""
+        let prefill: String?
+        if rawQuery.isEmpty {
+            prefill = nil
+        } else {
+            // 仅 new-chat 放行唯一参数 `q`；其它 host 的任何 query 仍拒绝（保持原有安全边界）。
+            guard host == "new-chat", rawQuery.count <= maxQueryLength,
+                  let items = components.queryItems, items.count == 1,
+                  let item = items.first, item.name == "q", let value = item.value else { return nil }
+            guard value.utf16.count <= maxPrefillLength else { return nil }
+            // `?q=` 空串等同普通 new-chat；`?q`（无等号）在上面因 value == nil 已拒绝。
+            prefill = value.isEmpty ? nil : value
+        }
 
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count <= maxComponents else { return nil }
@@ -42,7 +64,6 @@ public enum FachuanDeepLink: Equatable, Sendable {
             guard isValidSegment(part) else { return nil }
         }
 
-        let host = (components.host ?? "").lowercased()
         switch host {
         case "task-center", "tasks":
             guard parts.isEmpty else { return nil }
@@ -65,6 +86,7 @@ public enum FachuanDeepLink: Equatable, Sendable {
             return .wechatIntake
         case "new-chat":
             guard parts.isEmpty else { return nil }
+            if let prefill { return .newChatPrefill(prefill) }
             return .newChat
         case "share-intake":
             guard parts.count == 1, let batchID = parts.first,
