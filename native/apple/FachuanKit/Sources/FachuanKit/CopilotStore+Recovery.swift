@@ -28,6 +28,7 @@ extension CopilotStore {
             guard self.runs.contains(session, run) else { return }
             await self.reconcile(session, run: run, stopUnknown: !acknowledged)
             self.runs.release(session, run)
+            self.publishActiveRunCount()
         }
     }
 
@@ -35,6 +36,7 @@ extension CopilotStore {
     func endSubscription(_ session: SessionRuntime, run: SessionRun) async {
         settleBubbles(session, run: run)
         runs.release(session, run)
+        publishActiveRunCount()
         if run.confirmedAll {
             confirmSnapshot(session, run)
             if run.missingBodies.isEmpty { completeAnswer(session, run) }
@@ -103,6 +105,7 @@ extension CopilotStore {
             session.superseded.insert(target)
         }
         run.phase = run.degraded ? .degraded : .completed
+        finalizeRunNotice(session, run, outcome: .completed)
     }
 
     func mergeHistory(_ rows: [AgentHistoryMessage], into session: SessionRuntime) {
@@ -193,6 +196,14 @@ extension CopilotStore {
             if run.duplicate { session.errorMessage = "该提问已提交。请核对已有结果，不要重复发送。" }
         }
         run.task = nil
+        switch run.phase {
+        case .cancelled, .stopUnknown:
+            finalizeRunNotice(session, run, outcome: .stopped)
+        case .retryable, .needsSync, .failed:
+            if run.submitted { finalizeRunNotice(session, run, outcome: .failed) }
+        default:
+            break
+        }
         await refreshSessions()
     }
 

@@ -71,6 +71,8 @@ public final class CopilotStore {
     public var activeStreamingSessionIDs: Set<String> { runs.activeSessionIDs }
     /// 是否仍有任一会话处于活跃流式/上传/停止中，供 `TaskMonitor` 保持活跃轮询节奏。
     public var hasActiveRuns: Bool { runs.activeCount > 0 }
+    /// 活跃 run 数（NOW-3 防睡眠判据：> 0 期间持有空闲睡眠断言）。
+    public var activeRunCount: Int { runs.activeCount }
     public var isLoadingHistory = false
     public var errorMessage: String? {
         get { runtime.errorMessage }
@@ -152,6 +154,12 @@ public final class CopilotStore {
     public var onTaskReceipt: ((AgentTaskReceipt) -> Void)?
     public var onTaskMutation: (() -> Void)?
     public var onSessionsRefreshed: (([AgentSession]) -> Void)?
+    /// NOW-2：一轮回答到达终态时回调一次（只带不透明 ID + 结果枚举，绝不带正文/提问/标题）。
+    public var onRunFinished: ((RunFinishNotice) -> Void)?
+    /// NOW-3：活跃 run 数变化（开始/结束/退登/删除），供 AppModel 维护防睡眠断言。
+    public var onActiveRunCountChanged: ((Int) -> Void)?
+    /// 已回答终态回调的 run 去重（同一 run 只回调一次）。
+    var finalizedNoticeRuns = NoticeDeduplicator(capacity: 256)
 
     /// 离线缓存展示状态（冷启动先秒开本地加密缓存，联网成功自动切回实时数据）。
     public internal(set) var isShowingCachedSessions = false
@@ -287,6 +295,8 @@ public final class CopilotStore {
     public func invalidate() {
         guard drafts.isActive else { return }
         runs.remove(where: { _ in true }, drafts: drafts)
+        publishActiveRunCount()
+        finalizedNoticeRuns.removeAll()
         for task in pendingSubmissions.values { task.cancel() }
         pendingSubmissions.removeAll()
         drafts.invalidate()
@@ -317,6 +327,20 @@ public final class CopilotStore {
         runtime.lastErrorCode = nil
         runtime.lastErrorScope = nil
         runtime.lastErrorDetail = nil
+    }
+
+    // MARK: - NOW-2/3 通知与防睡眠钩子
+
+    /// 回答终态通知唯一出口：同一 run 只回调一次。只传不透明 ID 与结果枚举。
+    func finalizeRunNotice(_ session: SessionRuntime, _ run: SessionRun, outcome: RunFinishOutcome) {
+        guard let sessionID = session.key.sessionID, !sessionID.isEmpty else { return }
+        guard finalizedNoticeRuns.insert(run.id.uuidString) else { return }
+        onRunFinished?(RunFinishNotice(sessionId: sessionID, runId: run.id, outcome: outcome))
+    }
+
+    /// 活跃 run 数变化广播（幂等；未挂监听时为 no-op）。
+    func publishActiveRunCount() {
+        onActiveRunCountChanged?(runs.activeCount)
     }
 
     static func errorMessage(for error: Error) -> String {

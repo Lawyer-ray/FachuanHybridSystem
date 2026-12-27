@@ -102,6 +102,7 @@ extension CopilotStore {
             session.messages.removeAll { previous.bubbleIDs.contains($0.id) && $0.serverId == nil }
         }
         runs.begin(run, in: session)
+        publishActiveRunCount()
         if let userID = run.userID {
             var message = Transcript.userBubble(id: userID, content: run.wire ?? OutgoingBuilder.base(snapshot))
             message.localTurn = run.id
@@ -131,6 +132,7 @@ extension CopilotStore {
                              supportsSteering: supportsSteering(agents))
         dismissError()
         runs.begin(run, in: runtime)
+        publishActiveRunCount()
         appendPlaceholder(run, lane: "", agent: agent)
         _ = launch(run, in: runtime)
     }
@@ -253,6 +255,7 @@ extension CopilotStore {
         } else { run.phase = .cancelled }
         run.task = nil
         runs.release(session, run)
+        publishActiveRunCount()
     }
 
     func cancelBeforeSubmission(_ session: SessionRuntime, _ run: SessionRun) {

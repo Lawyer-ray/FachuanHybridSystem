@@ -142,6 +142,37 @@ final class AppActivityObserverBag: @unchecked Sendable {
     deinit { removeAll() }
 }
 
+/// NOW-3 防睡眠断言出口（可注入替身，单测断言 begin/end 次数）。
+protocol SleepActivityControlling: AnyObject, Sendable {
+    func begin()
+    func end()
+}
+
+/// NOW-3 睡眠断言令牌盒：macOS 走 `ProcessInfo.beginActivity(.idleSystemSleepDisabled)`（只防空闲睡眠，
+/// 不阻止合盖/手动睡眠/退出）；iOS 无该 API（`ActivityOptions.idleSystemSleepDisabled` 仅 macOS）→ no-op。
+final class SleepActivityTokenBox: SleepActivityControlling, @unchecked Sendable {
+    #if os(macOS)
+    private var token: NSObjectProtocol?
+
+    func begin() {
+        guard token == nil else { return }
+        token = ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled],
+            reason: "法穿正在生成或上传内容"
+        )
+    }
+
+    func end() {
+        guard let token else { return }
+        self.token = nil
+        ProcessInfo.processInfo.endActivity(token)
+    }
+    #else
+    func begin() {}
+    func end() {}
+    #endif
+}
+
 /// 应用级模型：Bot 和 Web 共用 AuthManager。每次身份交接都先收回旧代次的读写权。
 @MainActor
 @Observable
@@ -190,6 +221,14 @@ final class AppModel {
     @ObservationIgnored var offlineRecoveryPollInterval: Duration = .milliseconds(500)
     @ObservationIgnored var offlineRecoveryMaxPollInterval: Duration = .seconds(30)
     let notificationSink: any AppNotificationSink
+    /// NOW-2：三类通知（回答完成 / 审批到达 / 提问到达）统一去重键（先进先出，有上限）。
+    @ObservationIgnored var noticeDedup = NoticeDeduplicator(capacity: 512)
+    /// NOW-3：每个已装配 Store 的活跃 run 数（主窗 + 独立办案窗口），总和 > 0 时持有防睡眠断言。
+    @ObservationIgnored var activeRunsByStore: [ObjectIdentifier: Int] = [:]
+    /// NOW-3：防睡眠断言状态机（macOS 调 `ProcessInfo.beginActivity`；iOS 仅计数不触系统）。
+    @ObservationIgnored let powerAssertion: PowerAssertionState
+    /// NOW-3：实际系统断言出口（默认 `SleepActivityTokenBox`；单测可注入 fake）。
+    @ObservationIgnored let sleepActivity: any SleepActivityControlling
     private(set) var monitorAccountID: String?
     var pendingRoute: (accountID: String, sessionId: String)?
     /// 窗口可见性/焦点登记：仅写入 `TaskMonitor` 的内部缓存，不参与 SwiftUI 观察。
@@ -300,7 +339,8 @@ final class AppModel {
          auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil,
          cacheStore: (any CopilotCacheStore)? = nil,
          biometricLock: BiometricLockController? = nil,
-         notificationSink: (any AppNotificationSink)? = nil) {
+         notificationSink: (any AppNotificationSink)? = nil,
+         sleepActivity: (any SleepActivityControlling)? = nil) {
         self.settings = settings
         self.biometricLock = biometricLock ?? BiometricLockController()
         self.cacheStore = cacheStore ?? EncryptedSQLiteCacheStore()
@@ -314,6 +354,12 @@ final class AppModel {
         webURL = resolvedWebURL ?? URL(string: SettingsStore.defaultWebURL)!
         self.session = session
         self.notificationSink = notificationSink ?? SystemNotificationSink()
+        let sleepBox = sleepActivity ?? SleepActivityTokenBox()
+        self.sleepActivity = sleepBox
+        self.powerAssertion = PowerAssertionState(
+            begin: { [sleepBox] in sleepBox.begin() },
+            end: { [sleepBox] in sleepBox.end() }
+        )
         networkMonitor.start()
         if let resolvedAPIURL {
             // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
@@ -443,6 +489,8 @@ final class AppModel {
         #if os(macOS)
         systemObservers.removeAll()
         #endif
+        // NOW-3：进程退出/对象销毁的兜底释放（幂等：未持有断言时 no-op）。
+        powerAssertion.release()
         // `NetworkMonitor.stop()` 是 @MainActor 方法，deinit 是 nonisolated：切回主线程停止。
         // 若已无人持有 monitor，`NWPathMonitor` 自身也有 deinit cancel 兜底。
         let monitor = networkMonitor
@@ -519,6 +567,9 @@ final class AppModel {
         isLoggingIn = false
         isRestoring = false
         attemptedInitialNotificationAuthorization = false
+        noticeDedup.removeAll()
+        activeRunsByStore = [:]
+        powerAssertion.release()
         notificationSink.withdraw(notificationIDs)
         notificationIDs = []
         biometricLock.bindAccount(nil, enabled: false)
@@ -652,13 +703,26 @@ final class AppModel {
     /// 唯一装配点：Store → TaskMonitor 回执/待办事件、监控器 → 通知闸控、恢复登录后的PendingRoute。
     func wire(store: CopilotStore, monitor: TaskMonitor, account: AccountNamespace, epoch: UUID) {
         let accountID = account.identifier
-        store.onPendingEvent = { [weak monitor] event in monitor?.observe(event) }
+        store.onPendingEvent = { [weak self, weak monitor] event in
+            monitor?.observe(event)
+            self?.notifyPendingArrived(event, accountID: accountID, epoch: epoch)
+        }
         store.onPendingSnapshot = { [weak monitor] approvals, questions in
             monitor?.observePending(approvals: approvals, questions: questions)
         }
-        store.onPendingHandled = { [weak monitor] kind, itemID, sessionID in
+        store.onPendingHandled = { [weak self, weak monitor] kind, itemID, sessionID in
             monitor?.markHandled(kind: kind, itemID: itemID, sessionID: sessionID)
+            self?.clearPendingNoticeDedupe(kind: kind, itemID: itemID, sessionID: sessionID, accountID: accountID)
         }
+        store.onRunFinished = { [weak self, weak store] notice in
+            guard let store else { return }
+            self?.notifyRunFinished(notice, from: store, accountID: accountID, epoch: epoch)
+        }
+        store.onActiveRunCountChanged = { [weak self, weak store] count in
+            guard let store else { return }
+            self?.updateActiveRuns(store: store, count: count, accountID: accountID, epoch: epoch)
+        }
+        updateActiveRuns(store: store, count: store.activeRunCount, accountID: accountID, epoch: epoch)
         store.onTaskReceipt = { [weak monitor] receipt in
             monitor?.observe(receipt: receipt)
             monitor?.requestRefresh()
