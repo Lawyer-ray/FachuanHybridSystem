@@ -63,7 +63,9 @@ class MainActivity : ComponentActivity() {
         var notifSession: String? = null
         var sharePayload: ShareIntake.SharePayload? = null
         var shareUris: List<Uri> = emptyList()
-        if (action == Intent.ACTION_VIEW) {
+        // N-R4-08：不仅认 ACTION_VIEW；`am start -a VIEW`（字面量短名，不展开）与 `-n <component> -d …`
+        // （action 被补全为 MAIN/null）也按深链处理；目的地仍由 DeepLinkHandler 的白名单校验决定。
+        if (DeepLinkHandler.isDeepLinkAction(action)) {
             val dest = DeepLinkHandler.parse(intent)
             if (dest != null) {
                 deepLink = dest

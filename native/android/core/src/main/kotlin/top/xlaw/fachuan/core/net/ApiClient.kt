@@ -22,6 +22,7 @@ import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
 import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.CaseSlimDto
+import top.xlaw.fachuan.core.model.ClearQueueReceipt
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContractListPageDto
 import top.xlaw.fachuan.core.model.FachuanJson
@@ -38,6 +39,7 @@ import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.SkillListDto
 import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.SteerReceipt
 import top.xlaw.fachuan.core.model.Subtask
 import top.xlaw.fachuan.core.model.TaskCancelReceipt
 import top.xlaw.fachuan.core.model.TaskReceipt
@@ -194,6 +196,34 @@ class ApiClient(
 
     fun abort(sessionId: String): AbortReceipt = authorized { token ->
         postJson("agent/sessions/${encodeSegment(sessionId)}/abort", "{}", token, AbortReceipt.serializer())
+    }
+
+    /**
+     * 运行中插话（`POST /agent/sessions/{id}/steer`，L2）：当前 turn 的工具调用之后、下次模型调用之前生效。
+     * 回执 `disposition`：`queued` / `handled` / `dropped` / `queue_full`；409 = 本轮刚结束。
+     */
+    fun steer(sessionId: String, message: String): SteerReceipt = authorized { token ->
+        postJson(
+            "agent/sessions/${encodeSegment(sessionId)}/steer",
+            "{\"message\":\"${escape(message)}\"}",
+            token,
+            SteerReceipt.serializer(),
+        )
+    }
+
+    /** 追加一轮（`POST /agent/sessions/{id}/follow-up`）：agent 干完当前所有活后再跑这条。 */
+    fun followUp(sessionId: String, message: String): SteerReceipt = authorized { token ->
+        postJson(
+            "agent/sessions/${encodeSegment(sessionId)}/follow-up",
+            "{\"message\":\"${escape(message)}\"}",
+            token,
+            SteerReceipt.serializer(),
+        )
+    }
+
+    /** 撤回已排队但尚未生效的插话/追加消息（`DELETE /agent/sessions/{id}/queue`，L2）。 */
+    fun clearQueue(sessionId: String): ClearQueueReceipt = authorized { token ->
+        deleteJson("agent/sessions/${encodeSegment(sessionId)}/queue", token, ClearQueueReceipt.serializer())
     }
 
     fun decideApproval(approvalId: String, approved: Boolean, reason: String = ""): ApprovalDecideResult =

@@ -32,6 +32,7 @@ import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
 import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.ChatRole
+import top.xlaw.fachuan.core.model.ClearQueueReceipt
 import top.xlaw.fachuan.core.model.ComposerDraft
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.CopilotMessage
@@ -54,6 +55,7 @@ import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.SteerReceipt
 import top.xlaw.fachuan.core.model.Subtask
 import top.xlaw.fachuan.core.model.TaskCancelReceipt
 import top.xlaw.fachuan.core.model.TaskCenterModel
@@ -81,6 +83,7 @@ import top.xlaw.fachuan.core.state.PendingIndex
 import top.xlaw.fachuan.core.state.RunPhase
 import top.xlaw.fachuan.core.state.RunRegistry
 import top.xlaw.fachuan.core.state.SessionRun
+import top.xlaw.fachuan.core.state.SteerPolicy
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
@@ -168,6 +171,16 @@ internal interface SessionApi {
     /** 单点取消运行中的工具调用；`ok=false` 不是错误，只是就地提示。 */
     fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
         ToolCancelReceipt(ok = false, reason = "当前版本不支持取消工具调用")
+
+    // ── 运行中插话 / 追问 / 撤回排队（L2）：旧假实现可不覆写 ──────────────
+
+    fun steer(sessionId: String, message: String): SteerReceipt =
+        throw UnsupportedOperationException("steer not implemented")
+
+    fun followUp(sessionId: String, message: String): SteerReceipt =
+        throw UnsupportedOperationException("followUp not implemented")
+
+    fun clearQueue(sessionId: String): ClearQueueReceipt = ClearQueueReceipt(success = false)
 
     // ── 任务中心（X1）：旧假实现可不覆写 ───────────────────────────────
 
@@ -282,6 +295,12 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
     override fun cancelTool(sessionId: String, toolCallId: String): ToolCancelReceipt =
         api.cancelTool(sessionId, toolCallId)
 
+    override fun steer(sessionId: String, message: String): SteerReceipt = api.steer(sessionId, message)
+
+    override fun followUp(sessionId: String, message: String): SteerReceipt = api.followUp(sessionId, message)
+
+    override fun clearQueue(sessionId: String): ClearQueueReceipt = api.clearQueue(sessionId)
+
     override fun submitTask(
         message: String,
         title: String,
@@ -342,6 +361,12 @@ data class BotUiState(
     val approvals: List<PendingApproval> = emptyList(),
     val questions: List<PendingQuestion> = emptyList(),
     val streaming: Boolean = false,
+
+    /** 已排队但尚未生效的插话/追问（L2；本轮结束/切会话/登出清空）。 */
+    val queuedSteers: List<String> = emptyList(),
+
+    /** 插话/追问/撤回排队请求在飞（防重入；失败也归位）。 */
+    val isSteering: Boolean = false,
     val errorMessage: String? = null,
     val statusNotice: String? = null,
     val contextUsage: ContextUsage? = null,
@@ -986,6 +1011,9 @@ class AppSessionStore internal constructor(
                 recoverableSends = book.recoverable,
                 pendingTab = "bot",
                 streaming = streaming,
+                // L2：queuedSteers 是会话级运行态，切会话清空（对齐 Apple session.queuedSteers）。
+                queuedSteers = emptyList(),
+                isSteering = false,
                 // N-R4-06：selectedAgentKinds 是跨会话保留的用户选择（对齐 Apple selectedAgents
                 // 只在 invalidate/登出清）。切会话不再清空；只在用户显式单选某个后端时退出合议。
             )
@@ -1185,6 +1213,8 @@ class AppSessionStore internal constructor(
                 lastEventId = 0,
                 streaming = isStreamingViewLocked(currentViewKey),
                 offline = false,
+                queuedSteers = emptyList(),
+                isSteering = false,
                 // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
@@ -1279,6 +1309,8 @@ class AppSessionStore internal constructor(
                             draft = book?.current,
                             recoverableSends = book?.recoverable.orEmpty(),
                             streaming = false,
+                            queuedSteers = emptyList(),
+                            isSteering = false,
                         )
                     } else {
                         _state.value.copy(
@@ -2473,7 +2505,13 @@ class AppSessionStore internal constructor(
             runUserBubbles.remove(run)
         }
         synchronized(viewLock) {
-            if (epoch == accountEpoch) projectLocked(epoch)
+            if (epoch == accountEpoch) {
+                // L2：本轮结束后清空排队条（对齐 Apple settleBubbles: session.queuedSteers = []）。
+                if (_state.value.queuedSteers.isNotEmpty() || _state.value.isSteering) {
+                    _state.update { st -> st.copy(queuedSteers = emptyList(), isSteering = false) }
+                }
+                projectLocked(epoch)
+            }
         }
     }
 
@@ -3227,6 +3265,157 @@ class AppSessionStore internal constructor(
             }
         }
         return true
+    }
+
+    // ── 运行中插话 / 追问 / 撤回排队（L2，对齐 Apple CopilotStore+Actions steer/followUp/revokeQueuedSteers）──
+
+    /**
+     * 运行中插话（`POST /agent/sessions/{id}/steer`）：当前 turn 的工具调用之后、下次模型调用前生效。
+     * 仅当流式中 + 当前会话已绑定 + 单栏且当前后端 `capabilities.steer == true` 时允许；
+     * 不写 DraftBook/outbox、不发 SSE、不建会话；成功后由 UI 清空输入框，失败保留草稿。
+     */
+    fun steer(text: String): Boolean = submitLiveControl(text, SteerPolicy.Kind.Steer)
+
+    /** 追加一轮（`POST /agent/sessions/{id}/follow-up`）：agent 干完当前所有活后再跑这条。 */
+    fun followUp(text: String): Boolean = submitLiveControl(text, SteerPolicy.Kind.FollowUp)
+
+    private fun submitLiveControl(text: String, kind: SteerPolicy.Kind): Boolean {
+        val current = _state.value
+        val sessionId = current.currentSessionId ?: return false
+        val epoch = accountEpoch
+        val message = text.trim()
+        if (message.isEmpty()) return false
+        if (current.isSteering) return false
+        if (!SteerPolicy.canSteer(
+                streaming = current.streaming,
+                currentSessionId = sessionId,
+                selectedAgentKinds = current.selectedAgentKinds,
+                selectedBackend = current.selectedBackend,
+                backends = current.backends,
+            )
+        ) {
+            return false
+        }
+        _state.update { it.copy(isSteering = true) }
+        storeScope.launch {
+            try {
+                val receipt = withContext(ioDispatcher) {
+                    if (kind == SteerPolicy.Kind.Steer) {
+                        api.steer(sessionId, message)
+                    } else {
+                        api.followUp(sessionId, message)
+                    }
+                }
+                if (epoch != accountEpoch) return@launch
+                // 迟到回执（期间切了会话/新草稿）：丢弃，避免把排队条写到别的会话。
+                if (_state.value.currentSessionId != sessionId) return@launch
+                val outcome = SteerPolicy.outcome(receipt.success, receipt.disposition)
+                when (outcome) {
+                    SteerPolicy.Outcome.Queued -> {
+                        _state.update { st ->
+                            if (st.currentSessionId != sessionId) {
+                                st.copy(isSteering = false)
+                            } else {
+                                st.copy(queuedSteers = st.queuedSteers + message, isSteering = false)
+                            }
+                        }
+                        clearAcceptedDraftText(message)
+                        SteerPolicy.successNotice(outcome)?.let { emitNotice(it) }
+                    }
+
+                    SteerPolicy.Outcome.Handled -> {
+                        _state.update { it.copy(isSteering = false) }
+                        clearAcceptedDraftText(message)
+                        SteerPolicy.successNotice(outcome)?.let { emitNotice(it) }
+                    }
+
+                    SteerPolicy.Outcome.Rejected -> {
+                        _state.update { it.copy(isSteering = false) }
+                        emitNotice(SteerPolicy.rejectedNotice(kind))
+                    }
+                }
+            } catch (e: ApiError.Http) {
+                if (e.status == 409) {
+                    if (epoch == accountEpoch) {
+                        _state.update { it.copy(isSteering = false) }
+                        emitNotice(SteerPolicy.conflictNotice(kind))
+                    }
+                } else {
+                    handleLiveControlError(epoch, e)
+                }
+            } catch (e: ApiError.Unauthorized) {
+                if (epoch == accountEpoch) _state.update { it.copy(isSteering = false) }
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleLiveControlError(epoch, e)
+            } finally {
+                if (epoch == accountEpoch && _state.value.isSteering) {
+                    _state.update { it.copy(isSteering = false) }
+                }
+            }
+        }
+        return true
+    }
+
+    /** 插话/追问确认送达后清掉编辑区里那份已送出的文本（失败不调 → 草稿保留）。 */
+    private fun clearAcceptedDraftText(message: String) {
+        val book = draftBook ?: return
+        if (book.current.text.trim() == message) {
+            editDraft { it.copy(text = "") }
+        }
+    }
+
+    private fun handleLiveControlError(epoch: Long, e: Exception) {
+        if (epoch != accountEpoch) return
+        _state.update { it.copy(isSteering = false) }
+        emitNotice(friendlyError(e))
+    }
+
+    private fun emitNotice(message: String) {
+        _notices.tryEmit(message)
+        _state.update { it.copy(statusNotice = message) }
+    }
+
+    /**
+     * 撤回已排队的插话/追问（`DELETE /agent/sessions/{id}/queue`）：
+     * 回执 `success=true` 才清空 `queuedSteers`（后端没确认不假装撤回）；失败给一次性提示。
+     */
+    fun revokeQueuedSteers() {
+        val current = _state.value
+        val sessionId = current.currentSessionId ?: return
+        if (current.queuedSteers.isEmpty() || current.isSteering) return
+        val epoch = accountEpoch
+        _state.update { it.copy(isSteering = true) }
+        storeScope.launch {
+            try {
+                val receipt = withContext(ioDispatcher) { api.clearQueue(sessionId) }
+                if (epoch != accountEpoch) return@launch
+                if (_state.value.currentSessionId != sessionId) return@launch
+                if (receipt.success) {
+                    _state.update { it.copy(queuedSteers = emptyList(), isSteering = false) }
+                    emitNotice(SteerPolicy.clearQueueNotice(receipt.messages.size))
+                } else {
+                    _state.update { it.copy(isSteering = false) }
+                    emitNotice(SteerPolicy.NOTICE_REVOKE_FAILED)
+                }
+            } catch (e: ApiError.Unauthorized) {
+                if (epoch == accountEpoch) _state.update { it.copy(isSteering = false) }
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == accountEpoch) {
+                    _state.update { it.copy(isSteering = false) }
+                    emitNotice(SteerPolicy.NOTICE_REVOKE_FAILED)
+                }
+            } finally {
+                if (epoch == accountEpoch && _state.value.isSteering) {
+                    _state.update { it.copy(isSteering = false) }
+                }
+            }
+        }
     }
 
     fun refreshPending() {

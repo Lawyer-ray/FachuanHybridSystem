@@ -93,6 +93,7 @@ import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
+import top.xlaw.fachuan.core.state.SteerPolicy
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -581,6 +582,19 @@ private fun BotComposerSection(
         ?: selectedBackend
         ?: "默认模型"
     val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
+    // L2：运行中插话/追问（仅单栏 + 当前后端 capabilities.steer == true）与排队条。
+    // 用 store 的 currentSessionId（权威值）而不是 `session?.sessionId`：首轮懒建会话/列表刷新滞后时
+    // `sessions` 里可能还查不到该会话，但流式已经开始了。
+    val currentSessionId by store.stateSlice { it.currentSessionId }
+    val queuedSteers by store.stateSlice { it.queuedSteers }
+    val isSteering by store.stateSlice { it.isSteering }
+    val canSteerNow = SteerPolicy.canSteer(
+        streaming = streaming,
+        currentSessionId = currentSessionId,
+        selectedAgentKinds = selectedAgentKinds,
+        selectedBackend = selectedBackend,
+        backends = backends,
+    )
     val modelPillLabel = remember(modelDisplay, backendDisplay, selectedThinkingLevel, selectedAgentKinds) {
         buildString {
             if (selectedAgentKinds.size > 1) {
@@ -905,6 +919,13 @@ private fun BotComposerSection(
                 )
             }
 
+            // L2：已排队但未生效的插话/追问条（可一键撤回，撤回需后端确认）。
+            QueuedSteerBar(
+                queued = queuedSteers,
+                isSteering = isSteering,
+                onRevoke = actions.onRevokeQueued,
+            )
+
             // 底部工具行：附件 + 模型/引擎胶囊 + 归属 + 圆形发送/停止按钮
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1024,6 +1045,34 @@ private fun BotComposerSection(
                     }
                 }
 
+                if (canSteerNow) {
+                    // L2：流式中且当前单栏后端支持插话 → 发送球左侧出现「插话」「追问」两个小胶囊按钮
+                    // （对齐 Apple ComposerToolbar actionCluster）；文本非空且未在飞才可点。
+                    val canSubmitLive by remember(inputState, isSteering) {
+                        derivedStateOf { inputState.text.isNotBlank() && !isSteering }
+                    }
+                    ComposerSteerButton(
+                        label = "插话",
+                        enabled = canSubmitLive,
+                        primary = true,
+                        testTag = UiTestTags.BOT_COMPOSER_STEER,
+                        onClick = {
+                            dictation.cancel()
+                            actions.onSteer()
+                        },
+                    )
+                    ComposerSteerButton(
+                        label = "追问",
+                        enabled = canSubmitLive,
+                        primary = false,
+                        testTag = UiTestTags.BOT_COMPOSER_FOLLOW_UP,
+                        onClick = {
+                            dictation.cancel()
+                            actions.onFollowUp()
+                        },
+                    )
+                }
+
                 ComposerSendButton(
                     inputState = inputState,
                     streaming = streaming,
@@ -1036,6 +1085,84 @@ private fun BotComposerSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * 排队插话/追问条（L2）：显示已排队条数与最新一条文本，右侧「撤回」调用
+ * `DELETE /agent/sessions/{id}/queue`（后端确认后才清空 `queuedSteers`）。
+ */
+@Composable
+private fun QueuedSteerBar(queued: List<String>, isSteering: Boolean, onRevoke: () -> Unit) {
+    if (queued.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, LocalFachuanColors.current.border),
+        modifier = Modifier.fillMaxWidth().testTag(UiTestTags.BOT_COMPOSER_QUEUED_BAR),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = SteerPolicy.queuedBarLabel(queued),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onRevoke,
+                enabled = !isSteering,
+                modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_QUEUED_REVOKE),
+            ) {
+                Text("撤回", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+/**
+ * 插话 / 追问小胶囊按钮（L2，流式中才出现）：颜色语义对齐 Apple `ComposerToolbar.actionCluster`：
+ * 「插话」主按钮（primary）「追问」次按钮（surfaceContainer + 描边）。
+ */
+@Composable
+private fun ComposerSteerButton(
+    label: String,
+    enabled: Boolean,
+    primary: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val semantic = LocalFachuanColors.current
+    Surface(
+        onClick = { if (enabled) onClick() },
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = if (primary) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        border = if (primary) null else BorderStroke(1.dp, semantic.border),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            color = if (enabled) {
+                if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            },
+        )
     }
 }
 
