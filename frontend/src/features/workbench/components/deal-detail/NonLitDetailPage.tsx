@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { LoadingBlock } from '@/components/shared/AsyncState'
 import { useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 
-import { DealDocLayout, type PickedFile } from './DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { DetailHeader } from './DetailHeader'
@@ -210,7 +210,7 @@ export function NonLitDetailPage() {
   }
 
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
+    <main className={DETAIL_PAGE_CLS}>
       <DetailHeader
         deal={deal}
         onOpenActions={() => setActionsOpen(true)}

@@ -12,7 +12,7 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { AddDeadlineDialog } from '../deal-detail/AddDeadlineDialog'
 import { buildDeadlines } from '../deal-detail/detail-domain'
 import { CaseActionsSheet } from '../deal-detail/CaseActionsSheet'
-import { DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
 import { LinkPreviousCaseDialog } from '../deal-detail/LinkPreviousCaseDialog'
 import { refetchContractAndCases } from '../deal-detail/refetch-contract'
 import { DetailError } from '../deal-detail/ui'
@@ -181,7 +181,7 @@ export function CaseDetailPage() {
     .map((s) => ({ id: s.id, name: s.name, proc: s.proc, done: s.done }))
 
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
+    <main className={DETAIL_PAGE_CLS}>
       <CaseDetailHeader
         c={dealCase}
         rawName={raw.name}
