@@ -241,6 +241,10 @@ extension SettingsView {
 
     private func resetSettings() {
         settings.resetToDefaults()
+        // AUDIT P3-1：macOS 设置页的「自动检查更新」绑的是 Sparkle（`AppUpdaterBridge`），
+        // 与 `settings.autoCheckUpdates` 分离；恢复默认设置时同步把 Sparkle 自动检查开关打开。
+        // `setAutomaticallyChecksForUpdates` 幂等：未配置 Sparkle 的构建只更新内存态，无副作用。
+        AppUpdaterBridge.shared.setAutomaticallyChecksForUpdates(true)
         model.applyAppearance()
         GlobalHotKeyManager.shared.configure(enabled: settings.globalHotKeyEnabled) { [model] in
             QuickAskPanelController.shared.toggle(model: model)

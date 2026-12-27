@@ -6,6 +6,12 @@ import FachuanKitUI
 import AppKit
 #endif
 
+/// 同一 AppModel 自动检查的并发去重闸门（主线程隔离，进/出成对清理）。
+@MainActor
+private enum AutoUpdateCheckGate {
+    static var inFlight: Set<ObjectIdentifier> = []
+}
+
 extension AppModel {
     // MARK: - Shell settings & notifications
 
@@ -418,6 +424,41 @@ extension AppModel {
         let feedURL = webURL.appending(path: "releases/apple-appcast.json")
         let checker = AppUpdateChecker(feedURL: feedURL, session: session)
         return await checker.check(currentVersion: currentVersion)
+    }
+
+    /// iOS 启动（登录后）自动检查更新（AUDIT P3-1）：24h 节流 + 并发去重 + 失败静默。
+    ///
+    /// - 仅在 `settings.autoCheckUpdates == true` 且从未检查或距上次已满 24h 时发起；
+    /// - 同一 AppModel 已有检查在途时直接跳过（并发/重复触发不发第二个请求）；
+    /// - 无论成功 / 失败（含 `webURLIssue` fail-closed）都写回 `settings.lastUpdateCheckAt`，
+    ///   避免每次启动重复尝试；取消（如退登/视图销毁）不计入检查，保留下次重试机会；
+    /// - 不弹错误、不写任何 UI 状态。
+    ///
+    /// macOS 由 Sparkle 自行周期检查，不调用此函数（入口在 `FachuanApp` 的 iOS 分支）。
+    /// - Parameters:
+    ///   - now: 当前时间（默认 `Date()`；测试可注入以验证 24h 边界）。
+    ///   - currentVersion: 当前短版本号（默认 `AppVersionInfo.current.shortVersion`）。
+    /// - Returns: 实际发起检查时的三态结果；未到时间 / 开关关闭 / 并发在途 / 任务取消时返回 nil。
+    @discardableResult
+    func autoCheckForUpdatesIfDue(
+        now: Date = Date(),
+        currentVersion: String = AppVersionInfo.current.shortVersion
+    ) async -> AppUpdateCheckResult? {
+        let key = ObjectIdentifier(self)
+        guard !AutoUpdateCheckGate.inFlight.contains(key) else { return nil }
+        guard AppAutoUpdatePolicy.shouldCheck(
+            now: now,
+            lastCheckAt: settings.lastUpdateCheckAt,
+            autoCheckUpdates: settings.autoCheckUpdates
+        ) else { return nil }
+        AutoUpdateCheckGate.inFlight.insert(key)
+        defer { AutoUpdateCheckGate.inFlight.remove(key) }
+
+        let result = await checkForUpdates(currentVersion: currentVersion)
+        // 任务被取消（退登 / 视图销毁）不算一次真实尝试，不写时间戳以便下次启动仍可检查。
+        guard !Task.isCancelled else { return nil }
+        settings.lastUpdateCheckAt = now
+        return result
     }
 
     func applyAppearance() {

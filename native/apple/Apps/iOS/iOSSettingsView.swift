@@ -176,6 +176,8 @@ struct iOSSettingsView: View {
         defer { isCheckingUpdate = false }
         let version = AppVersionInfo.current.shortVersion
         let result = await model.checkForUpdates(currentVersion: version)
+        // AUDIT P3-1：手动检查同样记录尝试时间（失败也记录），与自动检查共用 24h 节流口径。
+        settings.lastUpdateCheckAt = Date()
         updateStatusText = result.summaryText
     }
 

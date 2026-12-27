@@ -496,6 +496,12 @@ private struct AppRootView: View {
                 }
                 .tag(AppTab.web)
         }
+        // AUDIT P3-1：iOS 没有 Sparkle 周期检查，启动恢复登录（或首次登录成功）后按 24h 节流
+        // 自动查一次 appcast；不阻塞启动，失败静默（结果不写 UI），并发/重复触发由 AppModel 去重。
+        .task(id: model.user != nil) {
+            guard model.user != nil else { return }
+            await model.autoCheckForUpdatesIfDue()
+        }
     }
     #endif
 }
