@@ -111,6 +111,7 @@ import top.xlaw.fachuan.debug.DebugShellSnapshot
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.notify.diffPendingIds
+import top.xlaw.fachuan.notify.reconcileGlobalPending
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.bot.AdaptiveBotShell
@@ -383,8 +384,10 @@ fun ShellScreen(
             if (message.isNotBlank()) snackbarHostState.showSnackbar(message)
         }
     }
-    // 本地通知闭环（X2 / H1 / H4）：新增待办 → PendingNotifier 发脱敏高优先级通知（内部按通知 id 幂等去重）；
-    // 待办从当前会话消失（已提交/跳过）→ 撤回对应通知；切会话只换基线不撤回（见 diffPendingIds）。
+    // 本地通知闭环（X2 / H1 / H4）：新增待办 → PendingNotifier 发脱敏高优先级通知（内部按进程级 tracker 幂等去重）；
+    // 待办从当前会话消失（已提交/跳过）→ 撤回对应通知并留墓碑；切会话只换基线不撤回（见 diffPendingIds）。
+    // 当前会话视图可能残留服务端已处理旧卡（applyPendingSnapshot 只并集不裁剪），
+    // 所以会话级观察只做非权威通知（authoritative=false），全局权威快照撤回过的条目不会再弹（N-R3-03）。
     val notifiedApprovals = remember { mutableSetOf<String>() }
     val notifiedQuestions = remember { mutableSetOf<String>() }
     var notifiedAccount by remember { mutableStateOf<String?>(null) }
@@ -425,8 +428,10 @@ fun ShellScreen(
             notifiedQuestions += question.questionId
         }
     }
-    // 全局待办通知（X2 补全 / 审计 D-22）：不依赖当前会话与是否选中会话，
-    // 后台任务/其他会话的审批与提问也能弹脱敏通知；全局快照中消失（已处理）→ 撤回。
+    // 全局待办通知（X2 补全 / 审计 D-22 / N-R3-03）：不依赖当前会话与是否选中会话，
+    // 后台任务/其他会话的审批与提问也能弹脱敏通知；全局快照是服务端权威来源，
+    // 其中消失（已处理/删除）→ 撤回通知并留墓碑；对账时并入进程级 tracker 已跟踪条目，
+    // Activity 重建后 UI 的 remember 集合为空也能正确撤回。
     val notifiedGlobalApprovals = remember { mutableSetOf<String>() }
     val notifiedGlobalQuestions = remember { mutableSetOf<String>() }
     var globalNotifiedAccount by remember { mutableStateOf<String?>(null) }
@@ -445,16 +450,24 @@ fun ShellScreen(
         }
         val approvalIds = globalApprovals.map { it.approvalId }.toSet()
         val questionIds = globalQuestions.map { it.questionId }.toSet()
-        (notifiedGlobalApprovals - approvalIds).forEach { pendingNotifier.cancelApproval(it) }
-        (notifiedGlobalQuestions - questionIds).forEach { pendingNotifier.cancelQuestion(it) }
+        reconcileGlobalPending(
+            remembered = notifiedGlobalApprovals,
+            tracked = pendingNotifier.trackedApprovalIds(account),
+            freshIds = approvalIds,
+        ).toCancel.forEach { pendingNotifier.cancelApproval(it) }
+        reconcileGlobalPending(
+            remembered = notifiedGlobalQuestions,
+            tracked = pendingNotifier.trackedQuestionIds(account),
+            freshIds = questionIds,
+        ).toCancel.forEach { pendingNotifier.cancelQuestion(it) }
         notifiedGlobalApprovals.retainAll(approvalIds)
         notifiedGlobalQuestions.retainAll(questionIds)
         globalApprovals.forEach { approval ->
-            pendingNotifier.notifyApproval(approval, account)
+            pendingNotifier.notifyApproval(approval, account, authoritative = true)
             notifiedGlobalApprovals += approval.approvalId
         }
         globalQuestions.forEach { question ->
-            pendingNotifier.notifyQuestion(question, account)
+            pendingNotifier.notifyQuestion(question, account, authoritative = true)
             notifiedGlobalQuestions += question.questionId
         }
     }

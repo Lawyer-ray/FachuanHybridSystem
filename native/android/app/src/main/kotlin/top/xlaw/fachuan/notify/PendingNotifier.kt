@@ -24,54 +24,85 @@ import top.xlaw.fachuan.core.model.PendingQuestion
  * - [PendingIntent] 只携带账号与会话 id 用于点击导航，不携带动作参数，不直接审批或执行；
  * - 投递闸控依次检查：系统通知总开关 → `POST_NOTIFICATIONS` 运行时权限 → 用户设置开关
  *   （[notificationsEnabled]）→ [NotifyPolicy.shouldNotify]；旧实现把权限误当设置开关（审计 D-22 / S-06）；
- * - 本进程投递过的待办记在 [PendingNotificationTracker]：同一条目不重复提醒，审批/提问处理完后
- *   用 [cancelApproval] / [cancelQuestion] 撤回对应通知，切会话不误撤。
+ * - 本进程投递过的待办记在进程级 [PendingNotificationRegistry.tracker]：同一条目不重复提醒，
+ *   审批/提问处理完后用 [cancelApproval] / [cancelQuestion] 撤回对应通知并留下「已撤回」墓碑，
+ *   切会话/Activity 重建时残留的旧卡不会再把同一条通知重弹（N-R3-03 现象 B）；
+ *   [notifyApproval] / [notifyQuestion] 的 `authoritative = true` 只给全局权威待办快照使用，
+ *   服务端再次确认 pending 时解除墓碑抑制；
+ * - 投递前还会检查 [NotificationManager.getActiveNotifications]：通知栏已有同 tag/id 时只恢复跟踪，
+ *   不再重复 notify（避免重新响铃/弹横幅）。
  */
 class PendingNotifier(
     private val context: Context,
     private val notificationManager: NotificationManager,
+    private val tracker: PendingNotificationTracker = PendingNotificationRegistry.tracker,
     private val notificationsEnabled: () -> Boolean = { true },
 ) {
-    private val tracker = PendingNotificationTracker()
-
     init {
         NotificationChannels.ensureChannels(context)
     }
 
-    fun notifyApproval(approval: PendingApproval, accountId: String) {
+    /**
+     * 当前会话投影里看到待审批：`authoritative = false`（默认），已撤回条目会被墓碑拦截。
+     * 全局待办快照（服务端权威）请传 `authoritative = true` 以解除墓碑并允许重新提醒。
+     */
+    fun notifyApproval(approval: PendingApproval, accountId: String, authoritative: Boolean = false) {
         val sessionId = approval.sessionId.orEmpty()
         val itemId = approval.approvalId
         if (itemId.isBlank() || sessionId.isBlank() || accountId.isBlank()) return
-        if (tracker.contains(NotifyKind.Approval, itemId)) return
-        val posted = post(
+        notifyPending(
             kind = NotifyKind.Approval,
-            channelId = NotificationChannels.channelFor(NotifyKind.Approval),
             action = ACTION_APPROVAL,
             accountId = accountId,
             sessionId = sessionId,
             itemId = itemId,
+            authoritative = authoritative,
         )
-        if (posted) {
-            tracker.mark(PendingNotificationRef(NotifyKind.Approval, accountId, sessionId, itemId))
-        }
     }
 
-    fun notifyQuestion(question: PendingQuestion, accountId: String) {
+    /** 同 [notifyApproval]：`authoritative = true` 仅用于全局待办快照。 */
+    fun notifyQuestion(question: PendingQuestion, accountId: String, authoritative: Boolean = false) {
         val itemId = question.questionId
         if (itemId.isBlank() || question.sessionId.isBlank() || accountId.isBlank()) return
-        if (tracker.contains(NotifyKind.Question, itemId)) return
-        val posted = post(
+        notifyPending(
             kind = NotifyKind.Question,
-            channelId = NotificationChannels.channelFor(NotifyKind.Question),
             action = ACTION_QUESTION,
             accountId = accountId,
             sessionId = question.sessionId,
             itemId = itemId,
+            authoritative = authoritative,
         )
-        if (posted) {
-            tracker.mark(PendingNotificationRef(NotifyKind.Question, accountId, question.sessionId, itemId))
-        }
     }
+
+    private fun notifyPending(
+        kind: NotifyKind,
+        action: String,
+        accountId: String,
+        sessionId: String,
+        itemId: String,
+        authoritative: Boolean,
+    ) {
+        val ref = PendingNotificationRef(kind, accountId, sessionId, itemId)
+        if (authoritative) tracker.rearm(kind, itemId)
+        if (tracker.blocksNotify(kind, itemId)) return
+        if (hasActiveNotification(sessionId, ref.notificationKey)) {
+            // 通知栏已有同 tag/id（如进程重建后通知仍在栏里）：只恢复跟踪，不再 notify 避免再次提醒。
+            tracker.mark(ref)
+            return
+        }
+        val posted = post(
+            kind = kind,
+            channelId = NotificationChannels.channelFor(kind),
+            action = action,
+            accountId = accountId,
+            sessionId = sessionId,
+            itemId = itemId,
+        )
+        if (posted) tracker.mark(ref)
+    }
+
+    private fun hasActiveNotification(sessionId: String, notificationKey: Int): Boolean =
+        notificationManager.activeNotifications.any { it.tag == sessionId && it.id == notificationKey }
 
     fun notifyTaskDone(sessionId: String, finished: Boolean, accountId: String) {
         if (sessionId.isBlank() || accountId.isBlank()) return
@@ -120,9 +151,15 @@ class PendingNotifier(
         notificationManager.notify(COURT_SMS_NOTIFY_TAG, COURT_SMS_NOTIFY_ID, notification)
     }
 
+    /** 当前已投递并跟踪的审批 id（全局观察者对账用；可按账号过滤）。 */
+    fun trackedApprovalIds(accountId: String? = null): Set<String> = tracker.itemIds(NotifyKind.Approval, accountId)
+
+    /** 当前已投递并跟踪的提问 id（全局观察者对账用；可按账号过滤）。 */
+    fun trackedQuestionIds(accountId: String? = null): Set<String> = tracker.itemIds(NotifyKind.Question, accountId)
+
     /**
      * 审批已处理（成功提交/卡片消失）后撤回对应通知。
-     * 只撤回本进程确实投递过的条目，返回是否真的撤回了通知。
+     * 只撤回本进程确实投递过的条目，返回是否真的撤回了通知；未投递过的也会留「已撤回」墓碑。
      */
     fun cancelApproval(approvalId: String): Boolean = cancelTracked(NotifyKind.Approval, approvalId)
 
@@ -147,7 +184,11 @@ class PendingNotifier(
     }
 
     private fun cancelTracked(kind: NotifyKind, itemId: String): Boolean {
-        val ref = tracker.remove(kind, itemId) ?: return false
+        val ref = tracker.cancel(kind, itemId)
+        if (ref == null) {
+            // 即使本进程未投递过该条目（或已撤回），也留墓碑防止会话旧卡再弹。
+            return false
+        }
         notificationManager.cancel(ref.sessionId, ref.notificationKey)
         return true
     }
