@@ -373,3 +373,76 @@ class TestRevIdPerDocument:
 
         assert [i for i in self._revision_ids(para_a) if i != 900] == [901, 902]
         assert [i for i in self._revision_ids(para_b) if i != 5] == [6, 7]
+
+
+class TestRevisionIdAllocator:
+    """号段分配器：一次全树扫描定基线，之后每个号 O(1)。"""
+
+    @staticmethod
+    def _doc_with_seed(seed_id: int):
+        from docx import Document
+
+        doc = Document()
+        para = doc.add_paragraph()
+        para.add_run("第一句。")
+        para.add_run("第二句。")
+        TestRevIdPerDocument._seed_existing_revision(para, seed_id)
+        return doc, para
+
+    def test_allocator_continues_above_seeded_max_without_repeats(self):
+        from apps.contract_review.services.formatting.docx_revision_tool import RevisionIdAllocator
+
+        _doc, para = self._doc_with_seed(900)
+        allocator = RevisionIdAllocator(para._element)
+
+        ids = [allocator.take() for _ in range(4)]
+
+        assert ids == ["901", "902", "903", "904"]
+        assert len(set(ids)) == 4
+
+    def test_allocator_owns_only_its_own_document(self):
+        from apps.contract_review.services.formatting.docx_revision_tool import RevisionIdAllocator
+
+        doc_a, para_a = self._doc_with_seed(900)
+        _doc_b, para_b = self._doc_with_seed(5)
+        allocator = RevisionIdAllocator(para_a._element)
+
+        assert allocator.owns(para_a._element) is True
+        # 别的文档不属于它：调用方据此退回全量扫描，而不是拿它发号
+        assert allocator.owns(para_b._element) is False
+        assert allocator.owns(None) is False
+
+    def test_tool_scans_document_only_once_for_many_revisions(self, monkeypatch):
+        """同文档多次落笔只扫一遍全树（旧口径每个号都扫）。"""
+        from apps.contract_review.services.formatting import docx_revision_tool as module
+        from apps.contract_review.services.formatting.docx_revision_tool import DocxRevisionTool
+
+        calls: list[int] = []
+        real_scan = module._max_rev_id
+
+        def counting_scan(anchor):
+            calls.append(1)
+            return real_scan(anchor)
+
+        monkeypatch.setattr(module, "_max_rev_id", counting_scan)
+
+        doc, para = self._doc_with_seed(900)
+        tool = DocxRevisionTool()
+        assert tool.apply_revision(para, "第一句。", "开头。") is True
+        assert tool.apply_revision(para, "第二句。", "结尾。") is True
+
+        assert len(calls) == 1
+        ids = sorted(TestRevIdPerDocument._revision_ids(para))
+        assert ids == [900, 901, 902, 903, 904]
+
+    def test_allocate_rev_ids_falls_back_for_foreign_allocator(self):
+        """anchor 不在分配器管的文档里：不发错号，退回按该文档现状扫描。"""
+        from apps.contract_review.services.formatting.docx_revision_tool import RevisionIdAllocator, _allocate_rev_ids
+
+        _doc_a, para_a = self._doc_with_seed(900)
+        _doc_b, para_b = self._doc_with_seed(5)
+        allocator_a = RevisionIdAllocator(para_a._element)
+
+        assert _allocate_rev_ids(para_b._element, 2, allocator=allocator_a) == ["6", "7"]
+        # 没有分配器（如脱离文档的样例）同样一次扫描给出整段号，不重号
+        assert _allocate_rev_ids(para_b._element, 2) == ["6", "7"]
