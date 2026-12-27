@@ -4047,7 +4047,7 @@
             "description": "OK"
           }
         },
-        "description": "删除案件",
+        "description": "删除案件（硬删除）。A-11：仅管理员可删。\n\n全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型\n没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`\n（`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。",
         "tags": [
           "案件管理"
         ],
@@ -7819,6 +7819,7 @@
             "description": "OK"
           }
         },
+        "description": "删除合同（硬删除）。A-11：仅管理员或该合同主办律师可删。",
         "tags": [
           "合同管理"
         ],
@@ -22700,6 +22701,7 @@
             }
           }
         },
+        "description": "R2-11：回滚会覆盖磁盘文件——多栏并答会话必须 409，访问上下文统一走 access ctx。",
         "tags": [
           "文档工作面"
         ],
@@ -30443,7 +30445,7 @@
             }
           }
         },
-        "description": "返回仪表盘聚合统计数据。\n\n9 条独立 DB 查询的并发编排（asyncio.gather + Semaphore(4)）与读范围口径\n都在 ``DashboardService.agather_payload`` 内，本层只构造请求上下文后转发。\n\nS23-05（2026-11-23 二轮审计）：原实现由本函数 import service 模块的 9 个\n``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``\n实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；\n现在改为只依赖 service 的公开方法。",
+        "description": "返回仪表盘聚合统计数据。\n\n9 条独立 DB 查询的并发编排（asyncio.gather + Semaphore(4)）与读范围口径\n都在 ``DashboardService.agather_payload`` 内，本层只构造请求上下文后转发。\n\nS23-05（2026-11-23 二轮审计）：原实现由本函数 import service 模块的 9 个\n``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``\n实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；\n现在改为只依赖 service 的公开方法。\n\nA-10（2026-12-27 三轮审计）：``agather_payload(ctx)`` 按 ``AccessContext`` 收窄\n全部聚合口径——非管理员只看到自己可读案件/合同/收款/提醒的统计，不再拿到\n全所财务与全所计数；管理员（``is_admin``/``is_superuser``）全所口径不变。",
         "tags": [
           "仪表盘"
         ],
@@ -33864,6 +33866,82 @@
         ]
       }
     },
+    "/api/v1/agent/devices/push": {
+      "post": {
+        "operationId": "apps_agent_api_push_api_register_push_device",
+        "summary": "Register Push Device",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushDeviceAck"
+                }
+              }
+            }
+          }
+        },
+        "description": "登记 / 刷新当前用户的推送设备令牌（幂等 upsert，返回 ``{\"ok\": true}``）。",
+        "tags": [
+          "Agent 推送设备"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushDeviceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/devices/push/{token}": {
+      "delete": {
+        "operationId": "apps_agent_api_push_api_revoke_push_device",
+        "summary": "Revoke Push Device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "schema": {
+              "title": "Token",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushDeviceAck"
+                }
+              }
+            }
+          }
+        },
+        "description": "吊销当前用户的指定设备令牌（幂等：不存在也返回 2xx 与 ``{\"ok\": true}``）。",
+        "tags": [
+          "Agent 推送设备"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/qoder/auth": {
       "get": {
         "operationId": "apps_agent_api_qoder_auth_api_qoder_auth",
@@ -34658,7 +34736,7 @@
             }
           }
         },
-        "description": "恢复已删除的记忆。",
+        "description": "恢复已删除的记忆（MCP 工具未经人工审批的恢复落 pending，确认后才生效）。",
         "tags": [
           "Agent 记忆"
         ],
@@ -73202,6 +73280,42 @@
           "cancelled_runs"
         ],
         "title": "UsageByAgentOut",
+        "type": "object"
+      },
+      "PushDeviceAck": {
+        "description": "登记 / 吊销成功回执（任意 JSON 对象即可被 Apple ``EmptyAck`` 解码）。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "PushDeviceAck",
+        "type": "object"
+      },
+      "PushDeviceIn": {
+        "description": "登记推送设备请求体。\n\n- ``token``：APNs 令牌（64 位 hex）或未来 Android UnifiedPush endpoint；\n  长度 8–512，不含空白/控制字符（由服务层校验，失败返回 400）。\n- ``platform``：客户端平台标识（Apple 客户端传 ``ios`` / ``macos``，小写）。\n- ``bundle_id``：应用 Bundle ID（Apple 客户端实际发送字段名；兼容 ``bundleId``）。",
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "platform": {
+            "default": "",
+            "title": "Platform",
+            "type": "string"
+          },
+          "bundle_id": {
+            "default": "",
+            "title": "Bundle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "PushDeviceIn",
         "type": "object"
       },
       "QoderAccountOut": {

@@ -1564,7 +1564,11 @@ export interface paths {
         post?: never;
         /**
          * Delete Case
-         * @description 删除案件
+         * @description 删除案件（硬删除）。A-11：仅管理员可删。
+         *
+         *     全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型
+         *     没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`
+         *     （`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。
          */
         delete: operations["apps_cases_api_case_api_delete_case"];
         options?: never;
@@ -2803,7 +2807,10 @@ export interface paths {
         /** Update Contract */
         put: operations["apps_contracts_api_contract_api_update_contract"];
         post?: never;
-        /** Delete Contract */
+        /**
+         * Delete Contract
+         * @description 删除合同（硬删除）。A-11：仅管理员或该合同主办律师可删。
+         */
         delete: operations["apps_contracts_api_contract_api_delete_contract"];
         options?: never;
         head?: never;
@@ -9503,7 +9510,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 回滚到某一版（回滚本身可回滚） */
+        /**
+         * 回滚到某一版（回滚本身可回滚）
+         * @description R2-11：回滚会覆盖磁盘文件——多栏并答会话必须 409，访问上下文统一走 access ctx。
+         */
         post: operations["apps_doc_workspace_api_snapshot_api_restore_snapshot"];
         delete?: never;
         options?: never;
@@ -13200,6 +13210,10 @@ export interface paths {
          *     ``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``
          *     实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；
          *     现在改为只依赖 service 的公开方法。
+         *
+         *     A-10（2026-12-27 三轮审计）：``agather_payload(ctx)`` 按 ``AccessContext`` 收窄
+         *     全部聚合口径——非管理员只看到自己可读案件/合同/收款/提醒的统计，不再拿到
+         *     全所财务与全所计数；管理员（``is_admin``/``is_superuser``）全所口径不变。
          */
         get: operations["apps_core_api_dashboard_api_get_dashboard_stats"];
         put?: never;
@@ -14824,6 +14838,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/devices/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Push Device
+         * @description 登记 / 刷新当前用户的推送设备令牌（幂等 upsert，返回 ``{"ok": true}``）。
+         */
+        post: operations["apps_agent_api_push_api_register_push_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/devices/push/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Push Device
+         * @description 吊销当前用户的指定设备令牌（幂等：不存在也返回 2xx 与 ``{"ok": true}``）。
+         */
+        delete: operations["apps_agent_api_push_api_revoke_push_device"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/qoder/auth": {
         parameters: {
             query?: never;
@@ -15205,7 +15259,7 @@ export interface paths {
         put?: never;
         /**
          * Restore Memory
-         * @description 恢复已删除的记忆。
+         * @description 恢复已删除的记忆（MCP 工具未经人工审批的恢复落 pending，确认后才生效）。
          */
         post: operations["apps_agent_api_memory_api_restore_memory"];
         delete?: never;
@@ -34104,6 +34158,40 @@ export interface components {
             failed_runs: number;
             /** Cancelled Runs */
             cancelled_runs: number;
+        };
+        /**
+         * PushDeviceAck
+         * @description 登记 / 吊销成功回执（任意 JSON 对象即可被 Apple ``EmptyAck`` 解码）。
+         */
+        PushDeviceAck: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /**
+         * PushDeviceIn
+         * @description 登记推送设备请求体。
+         *
+         *     - ``token``：APNs 令牌（64 位 hex）或未来 Android UnifiedPush endpoint；
+         *       长度 8–512，不含空白/控制字符（由服务层校验，失败返回 400）。
+         *     - ``platform``：客户端平台标识（Apple 客户端传 ``ios`` / ``macos``，小写）。
+         *     - ``bundle_id``：应用 Bundle ID（Apple 客户端实际发送字段名；兼容 ``bundleId``）。
+         */
+        PushDeviceIn: {
+            /** Token */
+            token: string;
+            /**
+             * Platform
+             * @default
+             */
+            platform: string;
+            /**
+             * Bundle Id
+             * @default
+             */
+            bundle_id: string;
         };
         /**
          * QoderAccountOut
@@ -53765,6 +53853,52 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_push_api_register_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushDeviceIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceAck"];
+                };
+            };
+        };
+    };
+    apps_agent_api_push_api_revoke_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceAck"];
+                };
+            };
+        };
+    };
     apps_agent_api_qoder_auth_api_qoder_auth: {
         parameters: {
             query?: never;
@@ -55431,4 +55565,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 6fceb0e225477feecc4cb1ce4a3278f50c202b090638e76315ae8033b4595545
+// openapi-json-sha256: 473578a8a0d0904da01fd5899417db9d04e13dd972df5ecc578029c68916ae1f
