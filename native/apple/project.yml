@@ -133,6 +133,8 @@ targets:
         embed: true
       - target: FachuanMacWidgets
         embed: true
+      - target: FachuanFileProvider
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac
@@ -238,6 +240,33 @@ targets:
           CODE_SIGN_STYLE: Automatic
           CODE_SIGN_IDENTITY: Apple Development
 
+  FachuanFileProvider:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Apps/FileProviderExtension
+        excludes:
+          - Info.plist
+          - FachuanFileProvider.entitlements
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+    settings:
+      base:
+        PRODUCT_NAME: FachuanFileProvider
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac.fileprovider
+        INFOPLIST_FILE: Apps/FileProviderExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/FileProviderExtension/FachuanFileProvider.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
   FachuanBotTests:
     type: bundle.unit-test
@@ -281,6 +310,26 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "6.0"
 
+  FachuanMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Tests/MacUITests
+    dependencies:
+      - target: FachuanMac
+    settings:
+      base:
+        PRODUCT_NAME: $(TARGET_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.tests.macui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: FachuanMac
+        SWIFT_VERSION: "6.0"
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
 schemes:
   FachuanBotTests:
     build:
@@ -307,3 +356,13 @@ schemes:
       config: Debug
     archive:
       config: Release
+
+  FachuanMacUITests:
+    build:
+      targets:
+        FachuanMac: all
+        FachuanMacUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - FachuanMacUITests

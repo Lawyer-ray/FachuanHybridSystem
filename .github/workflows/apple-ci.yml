@@ -64,10 +64,37 @@ jobs:
         working-directory: native/apple
         run: set -o pipefail; xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-bot.log"
 
+      - name: Mac UI smoke tests (FachuanMacUITests, MAC-35)
+        working-directory: native/apple
+        run: |
+          set -o pipefail
+          xcodebuild -project Fachuan.xcodeproj -scheme FachuanMacUITests \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/macui-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath "$GITHUB_WORKSPACE/macui.xcresult" test \
+            2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-macui.log"
+
+      - name: Performance baseline smoke + report (PerformanceBaselineTests, perf-report.py, MAC-35)
+        working-directory: native/apple/FachuanKit
+        run: |
+          set -o pipefail
+          swift test --filter PerformanceBaselineTests 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild-perf.log"
+          # perf-report.py 消费 xcresult metrics；CI 用本地 perf-baseline.sh 采集的 xcresult 或
+          # 已有 metrics json 时才执行，缺失时打印说明并跳过（不制造红项）。
+          if [ -n "${FACHUAN_PERF_XCRESULT:-}" ] && [ -d "${FACHUAN_PERF_XCRESULT}" ]; then
+            python3 "$GITHUB_WORKSPACE/native/apple/scripts/perf-report.py" \
+              --xcresult "${FACHUAN_PERF_XCRESULT}" \
+              --markdown "$GITHUB_WORKSPACE/perf-report.md"
+          else
+            echo "perf-report.py: no FACHUAN_PERF_XCRESULT provided; PerformanceBaselineTests smoke passed."
+          fi
+
       - name: Swift warning ratchet (normalized warning set, MAC-34)
         run: |
           python3 native/apple/scripts/check-swift-ratchets.py \
             --warnings-log swift-test.log \
             --warnings-log xcodebuild-macos.log \
             --warnings-log xcodebuild-ios.log \
-            --warnings-log xcodebuild-bot.log
+            --warnings-log xcodebuild-bot.log \
+            --warnings-log xcodebuild-macui.log \
+            --warnings-log xcodebuild-perf.log
