@@ -193,6 +193,11 @@ def multi_lane_tool_exclude() -> frozenset[str]:
     （条目只做 ``^pattern$`` 匹配，``-name`` 不许与通配符混用），表达不了"除
     X 以外全都要"；``--exclude-tools`` 才是排除通道。取名口径与审批层同源
     （``approval.policy.MULTI_LANE_WRITE_TOOLS``），两处必须指向同一批工具。
+
+    注意只拼 MCP 业务工具（``mcp__fachuan__<短名>``）：pi 的 ``--tools`` 只放
+    ``mcp__fachuan__*`` + ``tool_search``，编码后端的内置执行/写工具（codex 的
+    ``codex_execute_command`` 等）不在 pi 工具面上，由审批层的
+    ``MULTI_LANE_REFUSED_TOOLS`` 直接拒绝（不弹卡）。
     """
     return frozenset(f"{tool_prefix()}{name}" for name in MULTI_LANE_WRITE_TOOLS)
 
@@ -916,8 +921,9 @@ async def stream_multi(
         #
         # 两件事必须成对做：
         # 1. 工具面摘除（pi 的 `--exclude-tools`）——模型**看不到**写类工具；
-        # 2. 审批层登记（`mark_multi_lane_session`）——dsh / openai-agents 的工具面
-        #    不走 `--exclude-tools`，它们仍能发起调用，靠审批层直接拒写兜底。
+        # 2. 审批层登记（`mark_multi_lane_session`）——dsh / openai-agents / codex 等
+        #    不走 `--exclude-tools`（codex 内置 shell 更不在 MCP 工具面），它们仍能
+        #    发起调用，靠审批层 `multi_lane_write_refusal` 直接拒写/拒执行兜底。
         lane_multi = len(agents) > 1
         lane_exclude = multi_lane_tool_exclude() if lane_multi else None
         if lane_multi:

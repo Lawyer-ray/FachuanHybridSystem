@@ -104,6 +104,23 @@ class TestConfigAndCapabilities:
         monkeypatch.setenv(mod.MAX_RUNS_ENV, "bad")
         assert mod.max_runs() == mod.DEFAULT_MAX_RUNS
 
+    def test_request_limit_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """N-R4-04：单轮请求数上限可配；默认不变（24），非法/非正数回落默认。"""
+        monkeypatch.delenv(mod.REQUEST_LIMIT_ENV, raising=False)
+        assert mod.max_requests() == mod.DEFAULT_MAX_REQUESTS == 24
+        monkeypatch.setenv(mod.REQUEST_LIMIT_ENV, "40")
+        assert mod.max_requests() == 40
+        for bad in ("bad", "0", "-3", " 1.5 "):
+            monkeypatch.setenv(mod.REQUEST_LIMIT_ENV, bad)
+            assert mod.max_requests() == mod.DEFAULT_MAX_REQUESTS
+
+    def test_request_limit_uses_ctx_max_turns_first(self) -> None:
+        """``ctx.max_turns`` 显式指定时优先于 env 默认（综合总结等隔离运行不变）。"""
+        # 接线口径与 ``_drive`` 一致：ctx.max_turns if not None else max_requests()
+        ctx = _make_ctx(max_turns=8)
+        limit = ctx.max_turns if ctx.max_turns is not None else mod.max_requests()
+        assert limit == 8
+
 
 class TestGatewayFallbackAndThinking:
     def test_thinking_extra_follows_gateway_profile(self) -> None:

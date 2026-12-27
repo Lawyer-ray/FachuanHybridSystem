@@ -5,9 +5,9 @@
 多栏并答的写降级已有两道闸门，但两道都以**工具名**为判据，各有覆盖缺口：
 
 - 工具面（pi 的 ``--exclude-tools``，见 ``services/chat/multi.py``）只对 pi 生效；
-- 审批层（``policy.multi_lane_write_refusal``）只拦 ``MULTI_LANE_WRITE_TOOLS``
-  里的名字——名字漏登记、或调用根本没经过 MCP 工具面（例如将来新增的写工具），
-  都会静默放行。
+- 审批层（``policy.multi_lane_write_refusal``）只拦 ``MULTI_LANE_REFUSED_TOOLS``
+  里的名字（MCP 写类 + 编码后端内置执行/写工具）——名字漏登记、或调用根本没经过
+  MCP 工具面（例如将来新增的写工具），都会静默放行。
 
 真正落盘的只有 REST 端点。所以在这里按**会话**兜底：请求带
 ``X-Fachuan-Session``（= 调用方是 agent）且该会话正在多栏并答 → 409，文案

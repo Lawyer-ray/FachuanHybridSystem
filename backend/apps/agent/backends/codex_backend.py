@@ -659,7 +659,19 @@ class CodexBackend:
         return handle
 
     async def _ask_human(self, ctx: RunContext, tool_name: str, tool_args: dict[str, Any], call_id: str) -> bool:
-        """走四级判定；``codex_execute_command`` / ``codex_rewrite_file`` 必然 HIGH。"""
+        """多栏拒执行 + 四级判定；``codex_execute_command`` / ``codex_rewrite_file`` 必然 HIGH。
+
+        多栏合议时 codex 的内置 shell / 打补丁工具**走审批层直接拒绝**（不弹审批卡），
+        与 MCP 写类工具同语义；这一步在 ``approval_enabled()`` 之前——否则关了审批开关
+        的部署会让多栏栏位静默执行本机命令（N-R4-07）。单栏不受影响。
+        """
+        from ..services.approval.policy import multi_lane_write_refusal
+
+        session_id = str(ctx.session.session_id)
+        refusal = multi_lane_write_refusal(session_id=session_id, tool_name=tool_name)
+        if refusal is not None:
+            logger.info("codex 多栏并答拒绝内置执行/写类工具（不弹审批卡）tool=%s session=%s", tool_name, session_id)
+            return False
         if not approval_enabled():
             return True
         from ..services.approval import request_approval

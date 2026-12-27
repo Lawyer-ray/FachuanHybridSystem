@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,6 +33,9 @@ from apps.agent.backends import registry as registry_module
 from apps.agent.models import AgentApproval, AgentSession
 from apps.agent.pi import rpc_client
 from apps.agent.services.approval.policy import (
+    MULTI_LANE_BUILTIN_WRITE_TOOLS,
+    MULTI_LANE_REFUSED_TOOLS,
+    MULTI_LANE_WRITE_REFUSAL,
     MULTI_LANE_WRITE_TOOLS,
     clear_multi_lane_session,
     is_multi_lane_session,
@@ -110,7 +114,9 @@ class TestPiArgs:
 
     def test_args_are_byte_identical_without_exclusion(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """单栏/无排除时的启动参数与引入本功能前**逐字一致**（旧列表固化在这里）。"""
-        monkeypatch.setattr(rpc_client, "resolve_extensions", lambda primary=None, **_kw: [primary or "/ext/approval-gate.ts"])
+        monkeypatch.setattr(
+            rpc_client, "resolve_extensions", lambda primary=None, **_kw: [primary or "/ext/approval-gate.ts"]
+        )
         legacy = [
             "pi",
             "--mode",
@@ -127,7 +133,9 @@ class TestPiArgs:
         assert self._session(frozenset())._build_args("pi") == legacy
 
     def test_exclusion_is_appended_after_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(rpc_client, "resolve_extensions", lambda primary=None, **_kw: [primary or "/ext/approval-gate.ts"])
+        monkeypatch.setattr(
+            rpc_client, "resolve_extensions", lambda primary=None, **_kw: [primary or "/ext/approval-gate.ts"]
+        )
         args = self._session(frozenset({"mcp__fachuan__rewrite_folder_file"}))._build_args("pi")
         index = args.index("--exclude-tools")
         assert args[index - 2 : index] == ["--tools", rpc_client.TOOL_SELECTION]
@@ -136,7 +144,9 @@ class TestPiArgs:
 
 class TestRunContextDefaults:
     def test_defaults_are_single_lane(self) -> None:
-        ctx = RunContext(run_id="r", session=None, user_id=None, prompt="p", user_token="t", model=None, tool_selection=None)
+        ctx = RunContext(
+            run_id="r", session=None, user_id=None, prompt="p", user_token="t", model=None, tool_selection=None
+        )
         assert ctx.multi_lane is False
         assert ctx.tool_exclude is None
 
@@ -232,3 +242,170 @@ class TestApprovalBackstop:
 
     def test_no_session_is_never_multi_lane(self) -> None:
         assert multi_lane_write_refusal(session_id=None, tool_name="mcp__fachuan__rewrite_folder_file") is None
+
+
+class TestBuiltinExecutionRefusal:
+    """N-R4-07：多栏合议时编码后端**内置**执行/写工具与 MCP 写类工具同语义拒掉。
+
+    codex 的 shell / 打补丁不经过 MCP 工具面（``--exclude-tools`` 摘不到），
+    改名 ``codex_execute_command`` / ``codex_rewrite_file`` 后只靠 HIGH 分级弹卡；
+    实测多栏合议里 codex 栏仍会发起本机 shell 命令并弹审批卡。审批层用
+    ``MULTI_LANE_REFUSED_TOOLS`` 直接拒绝（不弹卡），pi 的 ``--exclude-tools``
+    仍只按 MCP 全名口径（``MULTI_LANE_WRITE_TOOLS``）。
+    """
+
+    def test_builtin_names_are_disjoint_from_mcp_tools(self) -> None:
+        assert MULTI_LANE_REFUSED_TOOLS == MULTI_LANE_WRITE_TOOLS | MULTI_LANE_BUILTIN_WRITE_TOOLS
+        assert not (MULTI_LANE_WRITE_TOOLS & MULTI_LANE_BUILTIN_WRITE_TOOLS)
+        # 两条口径不要混用：内置工具名不许混进 MCP 写类名单（否则 pi 会拼出假全名）。
+        assert "codex_execute_command" in MULTI_LANE_BUILTIN_WRITE_TOOLS
+        assert "codex_rewrite_file" in MULTI_LANE_BUILTIN_WRITE_TOOLS
+        assert "codex_execute_command" not in MULTI_LANE_WRITE_TOOLS
+        assert "codex_rewrite_file" not in MULTI_LANE_WRITE_TOOLS
+        # pi 摘除清单仍只有 MCP 全名（``multi_lane_tool_exclude`` 的口径不漂）。
+        assert "mcp__fachuan__codex_execute_command" not in multi.multi_lane_tool_exclude()
+
+    @pytest.mark.django_db(transaction=True)
+    def test_codex_tools_refused_in_multi_lane_only(self) -> None:
+        mark_multi_lane_session("s-codex-multi")
+        try:
+            for name in ("codex_execute_command", "codex_rewrite_file"):
+                assert multi_lane_write_refusal(session_id="s-codex-multi", tool_name=name) == MULTI_LANE_WRITE_REFUSAL
+        finally:
+            clear_multi_lane_session("s-codex-multi")
+        # 单栏（登记已撤销）与无会话都不得拒：单栏 codex 照旧走审批卡。
+        for name in ("codex_execute_command", "codex_rewrite_file"):
+            assert multi_lane_write_refusal(session_id="s-codex-multi", tool_name=name) is None
+            assert multi_lane_write_refusal(session_id=None, tool_name=name) is None
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("tool_name", sorted(MULTI_LANE_BUILTIN_WRITE_TOOLS))
+    def test_every_builtin_exec_or_write_tool_is_refused(self, tool_name: str) -> None:
+        mark_multi_lane_session("s-builtin-multi")
+        try:
+            assert (
+                multi_lane_write_refusal(session_id="s-builtin-multi", tool_name=tool_name) == MULTI_LANE_WRITE_REFUSAL
+            )
+        finally:
+            clear_multi_lane_session("s-builtin-multi")
+        assert multi_lane_write_refusal(session_id="s-builtin-multi", tool_name=tool_name) is None
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_codex_execute_command_refused_without_approval_card(self) -> None:
+        from apps.agent.services.approval import request_approval
+
+        mark_multi_lane_session("s-codex-approval")
+        try:
+            approved, approval_id, reason = await request_approval(
+                tool_name="codex_execute_command",
+                tool_args={"command": "ls -la"},
+                user_id=None,
+                session_id="s-codex-approval",
+            )
+        finally:
+            clear_multi_lane_session("s-codex-approval")
+
+        assert approved is False
+        assert approval_id == ""
+        assert reason == MULTI_LANE_WRITE_REFUSAL
+        assert await AgentApproval.objects.acount() == 0
+
+
+class TestCodexBackendMultiLane:
+    """codex 后端审批回调在多栏合议里直接 decline，不走 request_approval。"""
+
+    @staticmethod
+    def _ctx(session_id: str = "s-codex-callback") -> RunContext:
+        return RunContext(
+            run_id=f"{session_id}:codex:1",
+            session=SimpleNamespace(session_id=session_id),
+            user_id=None,
+            prompt="p",
+            user_token="tok",
+            model=None,
+            tool_selection=None,
+            multi_lane=True,
+        )
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "params", "expected_tool"),
+        [
+            ("item/commandExecution/requestApproval", {"itemId": "c1", "command": "ls"}, "codex_execute_command"),
+            ("item/fileChange/requestApproval", {"itemId": "c2", "paths": ["a.txt"]}, "codex_rewrite_file"),
+            ("item/permissions/requestApproval", {"itemId": "c3", "permissions": {}}, "codex_execute_command"),
+        ],
+    )
+    async def test_multi_lane_builtin_requests_are_declined_without_approval(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        params: dict[str, Any],
+        expected_tool: str,
+    ) -> None:
+        from apps.agent.backends import codex_backend
+        from apps.agent.services import approval as approval_pkg
+
+        calls: list[dict[str, Any]] = []
+
+        async def _fake_request_approval(**kwargs: Any) -> tuple[bool, str, str]:
+            calls.append(kwargs)
+            raise AssertionError("多栏内置执行工具不应走到 request_approval")
+
+        monkeypatch.setattr(approval_pkg, "request_approval", _fake_request_approval)
+        mark_multi_lane_session("s-codex-callback")
+        try:
+            backend = codex_backend.CodexBackend()
+            handler = backend._make_approval_handler(self._ctx(), codex_backend._RunState())
+            result = await handler({"method": method, "params": params})
+        finally:
+            clear_multi_lane_session("s-codex-callback")
+
+        assert result == {"decision": "decline"}
+        assert calls == []
+        # 身份映射没漂：同一条协议请求换到单栏仍会以 expected_tool 走审批。
+        assert codex_backend._approval_identity(method, params)[0] == expected_tool
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_multi_lane_refusal_survives_approval_switch_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """审批开关关掉（FACHUAN_CODEX_APPROVAL=0）也不能让多栏栏位静默跑 shell。"""
+        from apps.agent.backends import codex_backend
+
+        monkeypatch.setenv(codex_backend.APPROVAL_ENV, "0")
+        mark_multi_lane_session("s-codex-callback")
+        try:
+            backend = codex_backend.CodexBackend()
+            handler = backend._make_approval_handler(self._ctx(), codex_backend._RunState())
+            result = await handler(
+                {"method": "item/commandExecution/requestApproval", "params": {"itemId": "c9", "command": "id"}}
+            )
+        finally:
+            clear_multi_lane_session("s-codex-callback")
+        assert result == {"decision": "decline"}
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_single_lane_still_goes_through_approval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.agent.backends import codex_backend
+        from apps.agent.services import approval as approval_pkg
+
+        calls: list[dict[str, Any]] = []
+
+        async def _fake_request_approval(**kwargs: Any) -> tuple[bool, str, str]:
+            calls.append(kwargs)
+            return False, "aid-1", "律师拒绝"
+
+        monkeypatch.setattr(approval_pkg, "request_approval", _fake_request_approval)
+        backend = codex_backend.CodexBackend()
+        handler = backend._make_approval_handler(self._ctx(), codex_backend._RunState())
+        result = await handler(
+            {"method": "item/commandExecution/requestApproval", "params": {"itemId": "c1", "command": "ls"}}
+        )
+
+        assert result == {"decision": "decline"}
+        assert len(calls) == 1
+        assert calls[0]["tool_name"] == "codex_execute_command"
+        assert calls[0]["session_id"] == "s-codex-callback"
