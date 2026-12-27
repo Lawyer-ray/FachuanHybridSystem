@@ -37,6 +37,7 @@ extension BotChatView {
     var messageArea: some View {
         let key = input.draft.key
         let groups = Self.messageGroups(messages)
+        let outlineTurns = TurnOutline.build(from: messages)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
         let liveTailBuffer = messages.last(where: { $0.role == .assistant && $0.streaming }).flatMap { liveStreamBuffer?($0.id) }
@@ -165,6 +166,33 @@ extension BotChatView {
                     scrollState.setAtBottom(true)
                     readingStore.setAtBottom(true, for: key)
                     scrollToLast(proxy)
+                }
+            }
+            // 轮次大纲（长会话导航）：≥2 轮才显示；点击只设 `pendingJumpMessageID`，
+            // 复用现有 `onChange` 路径滚到该轮用户提问（不动 store / 不改流式状态）。
+            .overlay(alignment: .topTrailing) {
+                if outlineTurns.count >= 2 {
+                    TurnOutlineOverlayButton(
+                        turns: outlineTurns,
+                        activePromptId: messages.last(where: { $0.role == .user })?.id
+                    ) { promptId in
+                        pendingJumpMessageID = promptId
+                    }
+                    .padding(.top, FachuanSpacing.sm)
+                    .padding(.trailing, FachuanSpacing.sm)
+                }
+            }
+            // 本轮输出速度小尾注（Web TurnStatsView 的原生等价物）：无数据时自隐藏。
+            .overlay(alignment: .bottomLeading) {
+                if !messages.isEmpty {
+                    TurnStatsFooterView(
+                        isStreaming: isStreaming,
+                        messages: messages,
+                        draftKey: key
+                    )
+                    .padding(.leading, FachuanSpacing.lg)
+                    .padding(.bottom, FachuanSpacing.sm)
+                    .allowsHitTesting(false)
                 }
             }
         }
