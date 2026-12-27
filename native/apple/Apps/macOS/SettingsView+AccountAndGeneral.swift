@@ -321,14 +321,37 @@ extension SettingsView {
 
             SettingsRow(
                 title: "手动检查更新",
-                description: updater.canCheckForUpdates ? "立即查询是否有可用新版本" : "本地开发构建未启用自动更新通道",
-                showsDivider: false
+                description: updater.canCheckForUpdates ? "立即查询是否有可用新版本" : "本地开发构建未启用自动更新通道"
             ) {
                 Button("检查新版本") {
                     updater.checkForUpdates()
                 }
                 .controlSize(.small)
                 .disabled(!updater.canCheckForUpdates)
+            }
+
+            OpenSourceLicensesRow()
+        }
+    }
+}
+
+/// 设置页「开源许可」入口：点击弹出只读许可声明 sheet（`FachuanKitUI.OpenSourceLicensesView`）。
+private struct OpenSourceLicensesRow: View {
+    @State private var showLicenses = false
+
+    var body: some View {
+        SettingsRow(
+            title: OpenSourceLicenseNotices.title,
+            description: "查看 Sparkle、MiaoYan 等第三方组件与开源许可声明",
+            showsDivider: false
+        ) {
+            Button("查看") {
+                showLicenses = true
+            }
+            .controlSize(.small)
+            .accessibilityIdentifier("settings.openSourceLicenses")
+            .sheet(isPresented: $showLicenses) {
+                OpenSourceLicensesView()
             }
         }
     }
