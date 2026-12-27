@@ -69,7 +69,9 @@ def colleague(firm: LawFirm, team: Team) -> Lawyer:
 
 @pytest.fixture()
 def outsider(other_firm: LawFirm) -> Lawyer:
-    return Lawyer.objects.create_user(username="lawyer_c", real_name="丙律师", password=TEST_PASSWORD, law_firm=other_firm)
+    return Lawyer.objects.create_user(
+        username="lawyer_c", real_name="丙律师", password=TEST_PASSWORD, law_firm=other_firm
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +93,7 @@ class TestAnchorAccess:
     def test_rejects_unauthorized_anchors(self, lawyer: Lawyer) -> None:
         from apps.cases.models import Case
         from apps.contracts.models import Contract
+
         foreign = Contract.objects.create(name="别人的项目", case_type="civil")
         foreign_case = Case.objects.create(name="别人的案件", contract_id=CONTRACT_ID)
         with pytest.raises(PermissionDenied):
@@ -123,15 +126,36 @@ class TestWriteNote:
         assert note.lawyer_id == lawyer.pk
 
     @pytest.mark.django_db
+    def test_pending_note_not_in_snapshot_until_confirmed(self, lawyer: Lawyer) -> None:
+        """B-INJ-10：MCP 未经人工审批的项目笔记落 pending——不进快照；
+        律师确认（confirm_note）后才升 active 并成为「项目事实」。"""
+        note = memory_service.create_note(
+            lawyer, content="被注入的结论", contract_id=CONTRACT_ID, status=AgentMemory.Status.PENDING
+        )
+        assert note.status == AgentMemory.Status.PENDING
+        snapshot = memory_service.build_snapshot(lawyer, contract_id=CONTRACT_ID)
+        assert "被注入的结论" not in snapshot
+
+        confirmed = memory_service.confirm_note(lawyer, str(note.pk))
+        assert confirmed.status == AgentMemory.Status.ACTIVE
+        assert confirmed.confirmed_at is not None
+        snapshot = memory_service.build_snapshot(lawyer, contract_id=CONTRACT_ID)
+        assert "被注入的结论" in snapshot
+
+    @pytest.mark.django_db
     def test_case_level_note_keeps_case_anchor(self, lawyer: Lawyer) -> None:
-        note = memory_service.create_note(lawyer, content="本案已排期 3 月 12 日", contract_id=CONTRACT_ID, case_id=CASE_ID)
+        note = memory_service.create_note(
+            lawyer, content="本案已排期 3 月 12 日", contract_id=CONTRACT_ID, case_id=CASE_ID
+        )
         assert note.case_id == CASE_ID
         assert note.contract_id == CONTRACT_ID
 
     @pytest.mark.django_db
     def test_too_long_rejected(self, lawyer: Lawyer) -> None:
         with pytest.raises(ValueError, match="过长"):
-            memory_service.create_note(lawyer, content="x" * (memory_service.NOTE_MAX_CHARS + 1), contract_id=CONTRACT_ID)
+            memory_service.create_note(
+                lawyer, content="x" * (memory_service.NOTE_MAX_CHARS + 1), contract_id=CONTRACT_ID
+            )
 
 
 class TestVisibility:
@@ -297,9 +321,7 @@ class TestListPayloadAnchorFilter:
         memory_service.create_note(lawyer, content="别的项目判断", contract_id=OTHER_CONTRACT_ID)
         memory_service.create_memory(lawyer, content="跨项目通用的偏好")
 
-        rows = memory_service.list_memories_payload(
-            lawyer, scope=None, status=None, limit=50, contract_id=CONTRACT_ID
-        )
+        rows = memory_service.list_memories_payload(lawyer, scope=None, status=None, limit=50, contract_id=CONTRACT_ID)
         assert [r["content"] for r in rows] == ["本项目判断"]
 
     @pytest.mark.django_db
@@ -337,9 +359,7 @@ class TestCaseOnlyNoteGetsProjectAnchor:
         assert note.case_id == case.pk
         assert note.contract_id == contract.pk
 
-        rows = memory_service.list_memories_payload(
-            lawyer, scope=None, status=None, limit=50, contract_id=contract.pk
-        )
+        rows = memory_service.list_memories_payload(lawyer, scope=None, status=None, limit=50, contract_id=contract.pk)
         assert [r["content"] for r in rows] == ["只给案件也要能出现在项目页"]
 
     @pytest.mark.django_db
@@ -363,9 +383,7 @@ class TestSupersededFlag:
             lawyer, content="新结论：六个月内分期", contract_id=CONTRACT_ID, supersede_id=str(old.pk)
         )
 
-        rows = memory_service.list_memories_payload(
-            lawyer, scope=None, status=None, limit=50, contract_id=CONTRACT_ID
-        )
+        rows = memory_service.list_memories_payload(lawyer, scope=None, status=None, limit=50, contract_id=CONTRACT_ID)
         by_content = {r["content"]: r["is_superseded"] for r in rows}
         assert by_content["旧结论：三个月内付清"] is True
         assert by_content["新结论：六个月内分期"] is False

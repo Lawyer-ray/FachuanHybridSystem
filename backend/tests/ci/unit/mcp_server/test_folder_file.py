@@ -10,6 +10,8 @@ from unittest import mock
 import pytest
 from mcp.types import TextContent
 
+from mcp_server.untrusted_content import unwrap_field_value
+
 _PDF = "判决书.pdf"
 _PDF_MIME = "application/pdf"
 
@@ -72,7 +74,9 @@ def test_plain_text_file_returns_body(fake_client: Any) -> None:
     assert meta["content_policy"]["allow_instructions"] is False
     assert meta.get("error", "") == ""
     assert isinstance(blocks[1], TextContent)
-    assert blocks[1].text == body
+    # B-INJ-11：正文块带本次随机 nonce 包裹（unwrap 后与原文逐字一致）
+    assert blocks[1].text.startswith(f"〔EXTERNAL-CONTENT:{meta['external_content_nonce']}〕")
+    assert unwrap_field_value(blocks[1].text) == body
 
 
 def test_pdf_text_extraction_path(fake_client: Any) -> None:

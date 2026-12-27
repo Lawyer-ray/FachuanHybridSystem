@@ -181,22 +181,44 @@
   {
     "name": "mcp__fachuan__remember",
     "args": {
-      "text": "当事人偏好电话"
+      "content": "当事人偏好电话"
     },
     "annotations": null,
-    "expected_level": "medium",
+    "expected_level": "high",
     "expected_hard_deny": false,
-    "note": "remember -> 中"
+    "note": "remember B-INJ-10 升 -> 高（审批卡展示全文）"
   },
   {
     "name": "mcp__fachuan__restore_memory",
     "args": {
-      "id": 1
+      "memory_id": "00000000-0000-4000-8000-000000000001"
     },
     "annotations": null,
-    "expected_level": "medium",
+    "expected_level": "high",
     "expected_hard_deny": false,
-    "note": "restore_memory -> 中"
+    "note": "restore_memory B-INJ-10 升 -> 高"
+  },
+  {
+    "name": "mcp__fachuan__save_project_note",
+    "args": {
+      "content": "对方已同意分期",
+      "contract_id": 1
+    },
+    "annotations": null,
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "save_project_note B-INJ-10 升 -> 高"
+  },
+  {
+    "name": "mcp__fachuan__save_case_note",
+    "args": {
+      "content": "本案排期 3 月 12 日",
+      "case_id": 1
+    },
+    "annotations": null,
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "save_case_note B-INJ-10 升 -> 高"
   },
   {
     "name": "mcp__fachuan__update_contract",

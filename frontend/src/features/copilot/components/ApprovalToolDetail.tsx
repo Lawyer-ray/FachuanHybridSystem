@@ -12,15 +12,7 @@
 
 import { ShieldAlert } from 'lucide-react'
 
-import { previewToolArgs, shortToolName } from '../domain'
-
-/**
- * `save_user_skill` 的工具短名。
- *
- * `ApprovalCard` 用同一条常量决定「同意」按钮是否被「已阅读全文」勾选锁住——
- * 两处写各自的字面量迟早漂移，而漂移的后果是卡片放行了一段没人读完的指令。
- */
-export const SAVE_USER_SKILL_TOOL = 'save_user_skill'
+import { MEMORY_WRITE_TOOLS, SAVE_USER_SKILL_TOOL, previewToolArgs, shortToolName } from '../domain'
 
 const DELETE_USER_SKILL_TOOL = 'delete_user_skill'
 const SUBMIT_SKILL_REVIEW_TOOL = 'submit_skill_for_review'
@@ -113,6 +105,63 @@ function SkillRefDetail({ action, args }: { action: string; args: Record<string,
   )
 }
 
+function MemoryWriteDetail({
+  action,
+  args,
+  acknowledged,
+  onAcknowledgedChange,
+}: {
+  action: string
+  args: Record<string, unknown>
+  acknowledged: boolean
+  onAcknowledgedChange?: (acknowledged: boolean) => void
+}) {
+  const content = textArg(args, 'content')
+  const kind = textArg(args, 'kind') || 'fact'
+  const contractId = args.contract_id
+  const caseId = args.case_id
+  const memoryId = textArg(args, 'memory_id')
+  const warning =
+    action === 'remember'
+      ? '同意后这条记忆会进入你之后所有会话的 system prompt（跨会话生效）'
+      : action === 'restore_memory'
+        ? '同意后这条已删除的记忆会恢复生效，重新进入后续会话的 system prompt'
+        : action === 'save_project_note'
+          ? '同意后这条项目结论会写入项目，同团队所有律师在对应项目会话里都会读到'
+          : '同意后这条案件结论会写入案件，同团队所有律师在对应案件会话里都会读到'
+  return (
+    <div className="mt-1.5 space-y-1">
+      {typeof contractId === 'number' || typeof contractId === 'string' ? (
+        <Field label="项目" value={`contract_id=${contractId}`} mono />
+      ) : null}
+      {typeof caseId === 'number' || typeof caseId === 'string' ? (
+        <Field label="案件" value={`case_id=${caseId}`} mono />
+      ) : null}
+      {memoryId ? <Field label="记忆" value={memoryId} mono /> : null}
+      <Field label="类型" value={kind} mono />
+      {/* 风险提示必须比参数更醒目：这段文字此后会一直进模型上下文 */}
+      <p className="flex items-start gap-1 text-meta leading-relaxed text-status-yellow-fg">
+        <ShieldAlert className="mt-px h-3 w-3 flex-none" aria-hidden />
+        {warning}
+      </p>
+      {action !== 'restore_memory' ? (
+        <div
+          data-testid="approval-memory-content"
+          className="max-h-[calc(var(--app-vh)*40)] overflow-auto break-words whitespace-pre-wrap rounded-ctl border border-border bg-background px-2 py-1.5 font-mono text-meta leading-relaxed text-foreground"
+        >
+          {content || '（内容为空）'}
+        </div>
+      ) : null}
+      {action !== 'restore_memory' ? (
+        <label className="flex cursor-pointer items-center gap-1.5 text-meta text-foreground">
+          <input type="checkbox" checked={acknowledged} onChange={(e) => onAcknowledgedChange?.(e.target.checked)} />
+          已阅读上述内容全文
+        </label>
+      ) : null}
+    </div>
+  )
+}
+
 function ArgsPreview({ args }: { args: Record<string, unknown> }) {
   const preview = previewToolArgs(args)
   if (!preview) return null
@@ -128,6 +177,11 @@ export function ApprovalToolDetail({ toolName, toolArgs, acknowledged = false, o
   }
   if (name === DELETE_USER_SKILL_TOOL || name === SUBMIT_SKILL_REVIEW_TOOL) {
     return <SkillRefDetail action={name} args={toolArgs} />
+  }
+  if ((MEMORY_WRITE_TOOLS as readonly string[]).includes(name)) {
+    return (
+      <MemoryWriteDetail action={name} args={toolArgs} acknowledged={acknowledged} onAcknowledgedChange={onAcknowledgedChange} />
+    )
   }
   return <ArgsPreview args={toolArgs} />
 }
