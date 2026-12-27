@@ -55,7 +55,9 @@ class ImagePreprocessor:
         steps: list[str] = []
 
         try:
-            img = Image.open(io.BytesIO(image_data))
+            from apps.core.utils.image_guard import open_image_checked
+
+            img = open_image_checked(image_data, context="rename-ocr-preprocess")
             original_format = img.format or "PNG"
             original_size = img.size
 
