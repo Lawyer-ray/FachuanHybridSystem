@@ -237,6 +237,73 @@ public enum FachuanSpacing {
 
 // MARK: - Dynamic color plumbing
 
+/// 动态色解析决策（纯值，可单测）：把系统外观归约为「深/浅 × 普通/高对比」四象限，
+/// 对应 `FachuanHexPair.hex(isDark:isHighContrast:)` 选出的 hex。
+/// - macOS：`NSAppearance.bestMatch(from:)` 的候选把 `accessibilityHighContrast*` 放在普通变体之前；
+///   同时参考 `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`，因为显式设置
+///   `NSApp.appearance = NSAppearance(named: .accessibilityHighContrastAqua)` 在部分系统上会折叠成普通 aqua 名。
+/// - iOS：`UITraitCollection.accessibilityContrast == .high`。
+struct FachuanContrastDecision: Equatable, Sendable {
+    let isDark: Bool
+    let isHighContrast: Bool
+
+    static func resolve(isDark: Bool, isHighContrast: Bool) -> FachuanContrastDecision {
+        FachuanContrastDecision(isDark: isDark, isHighContrast: isHighContrast)
+    }
+
+    /// iOS `UIColor` trait 映射。
+    static func iOS(userInterfaceStyleIsDark: Bool, accessibilityContrastIsHigh: Bool) -> FachuanContrastDecision {
+        resolve(isDark: userInterfaceStyleIsDark, isHighContrast: accessibilityContrastIsHigh)
+    }
+
+    #if os(macOS)
+    /// 交给 `NSAppearance.bestMatch(from:)` 的候选顺序：高对比变体必须排在普通变体之前。
+    static let macOSAppearanceCandidates: [NSAppearance.Name] = [
+        .accessibilityHighContrastDarkAqua,
+        .accessibilityHighContrastAqua,
+        .accessibilityHighContrastVibrantDark,
+        .accessibilityHighContrastVibrantLight,
+        .darkAqua,
+        .aqua,
+        .vibrantDark,
+        .vibrantLight,
+    ]
+
+    private static let highContrastNames: Set<NSAppearance.Name> = [
+        .accessibilityHighContrastAqua,
+        .accessibilityHighContrastDarkAqua,
+        .accessibilityHighContrastVibrantLight,
+        .accessibilityHighContrastVibrantDark,
+    ]
+
+    private static let darkNames: Set<NSAppearance.Name> = [
+        .darkAqua,
+        .accessibilityHighContrastDarkAqua,
+        .vibrantDark,
+        .accessibilityHighContrastVibrantDark,
+    ]
+
+    /// macOS 外观判定：优先信 `bestMatch`（系统开启 Increase Contrast 时返回 HC 变体）；
+    /// 名字集合兜底 + 原始名子串兜底（`HighContrast` / `Dark`）；`systemIncreaseContrast`
+    /// 兜底「系统已开启增强对比度，但当前 composite 外观名被折叠成 aqua/darkAqua」的情况。
+    static func macOS(
+        appearanceName: NSAppearance.Name,
+        bestMatch: NSAppearance.Name?,
+        systemIncreaseContrast: Bool
+    ) -> FachuanContrastDecision {
+        let matched = bestMatch ?? appearanceName
+        let isHighContrast = systemIncreaseContrast
+            || highContrastNames.contains(matched)
+            || highContrastNames.contains(appearanceName)
+            || appearanceName.rawValue.contains("HighContrast")
+        let isDark = darkNames.contains(matched)
+            || darkNames.contains(appearanceName)
+            || appearanceName.rawValue.contains("Dark")
+        return FachuanContrastDecision(isDark: isDark, isHighContrast: isHighContrast)
+    }
+    #endif
+}
+
 #if os(iOS)
 import UIKit
 
@@ -248,11 +315,13 @@ private func fachuanComponents(_ hex: UInt32) -> (CGFloat, CGFloat, CGFloat) {
     )
 }
 
-private func fachuanDynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-    let lightValue = fachuanComponents(light)
-    let darkValue = fachuanComponents(dark)
+private func fachuanDynamic(_ pair: FachuanHexPair) -> Color {
     return Color(uiColor: UIColor { traits in
-        let c = traits.userInterfaceStyle == .dark ? darkValue : lightValue
+        let decision = FachuanContrastDecision.iOS(
+            userInterfaceStyleIsDark: traits.userInterfaceStyle == .dark,
+            accessibilityContrastIsHigh: traits.accessibilityContrast == .high
+        )
+        let c = fachuanComponents(pair.hex(isDark: decision.isDark, isHighContrast: decision.isHighContrast))
         return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
     })
 }
@@ -267,12 +336,14 @@ private func fachuanComponents(_ hex: UInt32) -> (CGFloat, CGFloat, CGFloat) {
     )
 }
 
-private func fachuanDynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-    let lightValue = fachuanComponents(light)
-    let darkValue = fachuanComponents(dark)
+private func fachuanDynamic(_ pair: FachuanHexPair) -> Color {
     return Color(nsColor: NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let c = isDark ? darkValue : lightValue
+        let decision = FachuanContrastDecision.macOS(
+            appearanceName: appearance.name,
+            bestMatch: appearance.bestMatch(from: FachuanContrastDecision.macOSAppearanceCandidates),
+            systemIncreaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        )
+        let c = fachuanComponents(pair.hex(isDark: decision.isDark, isHighContrast: decision.isHighContrast))
         return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
     })
 }
@@ -280,11 +351,36 @@ private func fachuanDynamic(_ light: UInt32, _ dark: UInt32) -> Color {
 
 // MARK: - Contrast seam（WCAG 对比度门禁的唯一真源）
 
-/// 一枚语义色的「浅色 / 深色」hex 对。
+/// 一枚语义色的「浅色 / 深色」hex 对，外加可选的高对比度（Increase Contrast）覆盖值。
 /// 单测断言这份值、`FachuanColor` 也引用这份值，保证「测的值 == 渲染的值」。
+/// 高对比覆盖值为 nil 时沿用普通 light/dark（不改变任何普通模式色值）。
 struct FachuanHexPair: Sendable, Equatable {
     let light: UInt32
     let dark: UInt32
+    let highContrastLight: UInt32?
+    let highContrastDark: UInt32?
+
+    init(
+        light: UInt32,
+        dark: UInt32,
+        highContrastLight: UInt32? = nil,
+        highContrastDark: UInt32? = nil
+    ) {
+        self.light = light
+        self.dark = dark
+        self.highContrastLight = highContrastLight
+        self.highContrastDark = highContrastDark
+    }
+
+    /// 按「深/浅 × 普通/高对比」取 hex；高对比未覆盖时回退普通值。
+    func hex(isDark: Bool, isHighContrast: Bool = false) -> UInt32 {
+        switch (isDark, isHighContrast) {
+        case (false, false): return light
+        case (true, false): return dark
+        case (false, true): return highContrastLight ?? light
+        case (true, true): return highContrastDark ?? dark
+        }
+    }
 }
 
 /// WCAG 2.1 相对亮度 / 对比度（零依赖）。
@@ -315,46 +411,113 @@ enum WCAGContrast {
 /// 语义色 hex 表（唯一真源）。改色只改这里，`FachuanColor` 与单测自动同步。
 enum FachuanPalette {
     // 表面（克制精致的 macOS 层次：侧栏微冷灰 < 主画布纯净白 < 卡片纯白浮层）
+    // 高对比度不覆盖表面：现有表面已贴近白/黑（foreground 纯黑/纯白后 14–21:1），
+    // 避免增强对比度时出现大面积纯黑/纯白刺眼块。
     static let background = FachuanHexPair(light: 0xFCFCFD, dark: 0x17171B)
     static let card = FachuanHexPair(light: 0xFFFFFF, dark: 0x202026)
     static let muted = FachuanHexPair(light: 0xF4F4F6, dark: 0x26262D)
     static let secondary = FachuanHexPair(light: 0xF4F4F6, dark: 0x26262D)
-    static let border = FachuanHexPair(light: 0xE5E5EA, dark: 0x363640)
-    static let borderLight = FachuanHexPair(light: 0xF1F1F5, dark: 0x26262D)
+    // 高对比度：border/borderLight 从装饰发丝线升到 SC 1.4.11 非文本档（对全部 7 个表面 ≥ 3:1）
+    static let border = FachuanHexPair(
+        light: 0xE5E5EA, dark: 0x363640,
+        highContrastLight: 0x6B6B78, highContrastDark: 0x8E8E9A
+    )
+    static let borderLight = FachuanHexPair(
+        light: 0xF1F1F5, dark: 0x26262D,
+        highContrastLight: 0x7A7A86, highContrastDark: 0x7A7A86
+    )
     static let sidebar = FachuanHexPair(light: 0xF5F5F7, dark: 0x131317)
     static let sidebarHover = FachuanHexPair(light: 0xEBEBF0, dark: 0x1F1F26)
     static let sidebarActive = FachuanHexPair(light: 0xE5E5EC, dark: 0x2B2B34)
     static let userBubble = FachuanHexPair(light: 0xEFEFF5, dark: 0x272731)
-    // 前景
-    static let foreground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
-    static let cardForeground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
-    static let primary = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
+    // 前景（高对比度：纯黑/纯白，对全部 7 个表面 ≥ 14:1）
+    static let foreground = FachuanHexPair(
+        light: 0x18181B, dark: 0xECECF0,
+        highContrastLight: 0x000000, highContrastDark: 0xFFFFFF
+    )
+    static let cardForeground = FachuanHexPair(
+        light: 0x18181B, dark: 0xECECF0,
+        highContrastLight: 0x000000, highContrastDark: 0xFFFFFF
+    )
+    static let primary = FachuanHexPair(
+        light: 0x18181B, dark: 0xECECF0,
+        highContrastLight: 0x000000, highContrastDark: 0xFFFFFF
+    )
+    // primaryForeground 不设高对比覆盖：高对比 primary 为纯黑/纯白，#FFFFFF 对纯黑 21:1、#111114 对纯白 18.85:1。
     static let primaryForeground = FachuanHexPair(light: 0xFFFFFF, dark: 0x111114)
     static let white = FachuanHexPair(light: 0xFFFFFF, dark: 0xFFFFFF)
     // 对比度修正：mutedForeground 原 #71717A/#8C8C96 在 6 个底色上挂 10/14 个状态 → zinc-600/zinc-400
-    static let mutedForeground = FachuanHexPair(light: 0x52525B, dark: 0xA1A1AA)
+    // 高对比度：加深/提亮到对全部 7 个表面 ≥ 8:1（普通模式最弱 sidebarActive 仅 6.17/5.47）
+    static let mutedForeground = FachuanHexPair(
+        light: 0x52525B, dark: 0xA1A1AA,
+        highContrastLight: 0x3F3F46, highContrastDark: 0xD4D4D8
+    )
     // 对比度修正：destructive 改为「文字/描边」角色，复用既有 statusRedFg 的 red-700/red-400
-    static let destructive = FachuanHexPair(light: 0xB91C1C, dark: 0xF87171)
+    // 高对比度：red-900/red-300，对全部 7 个表面 ≥ 7:1
+    static let destructive = FachuanHexPair(
+        light: 0xB91C1C, dark: 0xF87171,
+        highContrastLight: 0x7F1D1D, highContrastDark: 0xFCA5A5
+    )
     // 新增：白字实底角色（白字对比 6.47 / 5.47），替代 destructive 兼任实底
-    static let destructiveSolid = FachuanHexPair(light: 0xB91C1C, dark: 0xC53030)
+    // 高对比度：浅色白字 10.02:1、深色白字 4.62:1，同时底块对全部深色表面 ≥ 3:1（普通深色仅 2.56:1）
+    static let destructiveSolid = FachuanHexPair(
+        light: 0xB91C1C, dark: 0xC53030,
+        highContrastLight: 0x7F1D1D, highContrastDark: 0xD63B3B
+    )
     // 新增：控件描边角色（SC 1.4.11 非文本 3:1），装饰分隔线继续用 border
-    static let borderStrong = FachuanHexPair(light: 0x7A7A86, dark: 0x7A7A86)
+    // 高对比度：对全部 7 个表面 ≥ 6:1（比普通模式的 3.38/3.31 高一档）
+    static let borderStrong = FachuanHexPair(
+        light: 0x7A7A86, dark: 0x7A7A86,
+        highContrastLight: 0x52525B, highContrastDark: 0xB4B4BF
+    )
     // 状态五色：主色 / 浅背景 / 文字档
-    static let statusGreen = FachuanHexPair(light: 0x22C55E, dark: 0x22C55E)
+    // 高对比度：主色（圆点/进度环/描边）浅色用深版、深色用亮版，对全部表面 ≥ 3:1；
+    // 浅背景色保持（与增强后的 fg 档对比 7.6–10:1）；fg 档（小字）高对比覆盖到 ≥ 7:1。
+    static let statusGreen = FachuanHexPair(
+        light: 0x22C55E, dark: 0x22C55E,
+        highContrastLight: 0x15803D, highContrastDark: 0x4ADE80
+    )
     static let statusGreenBg = FachuanHexPair(light: 0xF0FDF4, dark: 0x1C3527)
-    static let statusGreenFg = FachuanHexPair(light: 0x15803D, dark: 0x4ADE80)
-    static let statusYellow = FachuanHexPair(light: 0xEAB308, dark: 0xEAB308)
+    static let statusGreenFg = FachuanHexPair(
+        light: 0x15803D, dark: 0x4ADE80,
+        highContrastLight: 0x14532D, highContrastDark: 0x86EFAC
+    )
+    static let statusYellow = FachuanHexPair(
+        light: 0xEAB308, dark: 0xEAB308,
+        highContrastLight: 0x854D0E, highContrastDark: 0xFACC15
+    )
     static let statusYellowBg = FachuanHexPair(light: 0xFEFCE8, dark: 0x35301B)
-    static let statusYellowFg = FachuanHexPair(light: 0xA16207, dark: 0xFACC15)
-    static let statusRed = FachuanHexPair(light: 0xEF4444, dark: 0xEF4444)
+    static let statusYellowFg = FachuanHexPair(
+        light: 0xA16207, dark: 0xFACC15,
+        highContrastLight: 0x6B3A10, highContrastDark: 0xFDE047
+    )
+    static let statusRed = FachuanHexPair(
+        light: 0xEF4444, dark: 0xEF4444,
+        highContrastLight: 0xB91C1C, highContrastDark: 0xF87171
+    )
     static let statusRedBg = FachuanHexPair(light: 0xFEF2F2, dark: 0x38201F)
-    static let statusRedFg = FachuanHexPair(light: 0xB91C1C, dark: 0xF87171)
-    static let statusBlue = FachuanHexPair(light: 0x2563EB, dark: 0x2563EB)
+    static let statusRedFg = FachuanHexPair(
+        light: 0xB91C1C, dark: 0xF87171,
+        highContrastLight: 0x8F1717, highContrastDark: 0xFCA5A5
+    )
+    static let statusBlue = FachuanHexPair(
+        light: 0x2563EB, dark: 0x2563EB,
+        highContrastLight: 0x1D4ED8, highContrastDark: 0x60A5FA
+    )
     static let statusBlueBg = FachuanHexPair(light: 0xEFF6FF, dark: 0x1E2940)
-    static let statusBlueFg = FachuanHexPair(light: 0x1D4ED8, dark: 0x60A5FA)
-    static let statusPurple = FachuanHexPair(light: 0x7C3AED, dark: 0x7C3AED)
+    static let statusBlueFg = FachuanHexPair(
+        light: 0x1D4ED8, dark: 0x60A5FA,
+        highContrastLight: 0x1D3A9E, highContrastDark: 0x93C5FD
+    )
+    static let statusPurple = FachuanHexPair(
+        light: 0x7C3AED, dark: 0x7C3AED,
+        highContrastLight: 0x6D28D9, highContrastDark: 0xC084FC
+    )
     static let statusPurpleBg = FachuanHexPair(light: 0xF3E8FF, dark: 0x2C2242)
-    static let statusPurpleFg = FachuanHexPair(light: 0x6D28D9, dark: 0xC084FC)
+    static let statusPurpleFg = FachuanHexPair(
+        light: 0x6D28D9, dark: 0xC084FC,
+        highContrastLight: 0x5B21B6, highContrastDark: 0xD8B4FE
+    )
 }
 
 // MARK: - Semantic colors (亮/暗两套)
@@ -415,10 +578,6 @@ public enum FachuanColor {
     public static let statusPurple = fachuanDynamic(FachuanPalette.statusPurple)
     public static let statusPurpleBg = fachuanDynamic(FachuanPalette.statusPurpleBg)
     public static let statusPurpleFg = fachuanDynamic(FachuanPalette.statusPurpleFg)
-}
-
-private func fachuanDynamic(_ pair: FachuanHexPair) -> Color {
-    fachuanDynamic(pair.light, pair.dark)
 }
 
 // MARK: - Floating Card Surface (macOS 精细层级：双层环境影 + 发丝描边 + 暗色顶边微高光)
