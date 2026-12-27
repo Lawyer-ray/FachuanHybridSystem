@@ -9128,7 +9128,7 @@
             }
           }
         },
-        "description": "首页「待认领」卡的同步按钮：一次把款项 + 发票两类都收进来。\n\n先补扫已入库邮件（同步、快），再提交 IMAP 异步同步拉新邮件。\n两步均幂等，重复点不会产生重复记录。详见\n``apps.contracts.services.payment.pending_sync_service``。",
+        "description": "首页「待认领」卡的同步按钮：一次把款项 + 发票两类都收进来。\n\n先补扫已入库邮件（同步、快），再提交 IMAP 异步同步拉新邮件。\n两步均幂等，重复点不会产生重复记录。详见\n``apps.contracts.services.payment.pending_sync_service``。\n\n安全审计 A-08：两类扫描均为全局范围并会提交外部 IMAP 同步任务，仅管理员可触发。",
         "tags": [
           "到账待认领"
         ],
@@ -9271,7 +9271,7 @@
             }
           }
         },
-        "description": "确认归属并写入收款记录。\n\n``contract_id`` 省略即采纳系统建议；传入即人工改判。",
+        "description": "确认归属并写入收款记录。\n\n``contract_id`` 省略即采纳系统建议；传入即人工改判。\n目标合同的对象级 ACL 在服务层按当前请求的 ``AccessContext`` 统一校验\n（A-01：请求体里的 ``contract_id`` 不可信）。",
         "tags": [
           "到账待认领"
         ],
@@ -9567,7 +9567,7 @@
             }
           }
         },
-        "description": "手动补扫近 N 天邮件（幂等）。",
+        "description": "手动补扫近 N 天邮件（幂等，仅管理员，安全审计 A-08）。",
         "tags": [
           "发票待认领"
         ],
@@ -23797,7 +23797,7 @@
             }
           }
         },
-        "description": "创建文件夹模板",
+        "description": "创建文件夹模板（全局配置，仅管理员，安全审计 A-06）",
         "tags": [
           "文件夹模板"
         ],
@@ -23881,7 +23881,7 @@
             }
           }
         },
-        "description": "更新文件夹模板",
+        "description": "更新文件夹模板（全局配置，仅管理员，安全审计 A-06）",
         "tags": [
           "文件夹模板"
         ],
@@ -23929,7 +23929,7 @@
             }
           }
         },
-        "description": "删除文件夹模板(软删除)",
+        "description": "删除文件夹模板(软删除，全局配置，仅管理员，安全审计 A-06)",
         "tags": [
           "文件夹模板"
         ],
@@ -24044,7 +24044,7 @@
             }
           }
         },
-        "description": "创建替换词",
+        "description": "创建替换词（全局配置，仅管理员，安全审计 A-06）",
         "tags": [
           "替换词"
         ],
@@ -24173,7 +24173,7 @@
             }
           }
         },
-        "description": "更新替换词",
+        "description": "更新替换词（全局配置，仅管理员，安全审计 A-06）",
         "tags": [
           "替换词"
         ],
@@ -24221,7 +24221,7 @@
             }
           }
         },
-        "description": "删除替换词(软删除)",
+        "description": "删除替换词(软删除，全局配置，仅管理员，安全审计 A-06)",
         "tags": [
           "替换词"
         ],
@@ -27917,6 +27917,7 @@
             }
           }
         },
+        "description": "当前开关与消息文件是否存在（仅管理员；不返回本机路径与内部用户名）。",
         "tags": [
           "微信来件"
         ],
@@ -27944,6 +27945,7 @@
             }
           }
         },
+        "description": "触发全局微信来件扫描（部署级副作用，仅管理员，安全审计 A-05）。",
         "tags": [
           "微信来件"
         ],
@@ -28015,6 +28017,7 @@
             }
           }
         },
+        "description": "全所微信来件台账（跨客户数据，仅管理员，安全审计 A-05）。",
         "tags": [
           "微信来件"
         ],
@@ -30468,7 +30471,7 @@
             }
           }
         },
-        "description": "为当前用户签发一张短时下载票据。\n\nQuery / body:\n    resource: 可选，目标资源的日志标识（如 ``media:materials/a.pdf``）。\n              仅写入日志，不参与权限判定，长度上限 200 字符。\n\nReturns:\n    ticket: 票据字符串，拼接到下载 URL 的 ``?ticket=`` 参数上；\n    expires_in: 有效期秒数（默认 60）。",
+        "description": "为当前用户签发一张短时下载票据。\n\nQuery / body:\n    resource: 目标路径（如 ``/media/materials/a.pdf`` 或\n              ``/api/v1/.../download``）。签发时归一化写入票据并绑定，\n              兑现时必须命中同一路径；空值会被拒绝（无法绑定资源的票不可用）。\n\nReturns:\n    ticket: 票据字符串，拼接到下载 URL 的 ``?ticket=`` 参数上；\n    expires_in: 有效期秒数（默认 60）。",
         "tags": [
           "下载票据"
         ],
@@ -31709,8 +31712,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/PendingApprovalOut"
                   },
                   "title": "Response",
                   "type": "array"
@@ -33879,7 +33881,7 @@
             }
           }
         },
-        "description": "当前 qoder 登录态（只读本地凭据文件，不起进程、不联网）。",
+        "description": "当前 qoder 登录态（只读本地凭据文件，不起进程、不联网；部署级配置仅管理员可见）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33907,7 +33909,7 @@
             }
           }
         },
-        "description": "发起一次浏览器授权，返回授权链接。\n\nRaises:\n    HttpError 503: CLI 找不到 / 启动失败 / 30 秒内没给出链接（``BackendError``\n        会被 Ninja 转成 500，那样前端只能显示「服务器错误」，所以这里显式转 503）。",
+        "description": "发起一次浏览器授权，返回授权链接（部署级共享账号授权，仅管理员，安全审计 A-12）。\n\nRaises:\n    HttpError 503: CLI 找不到 / 启动失败 / 30 秒内没给出链接（``BackendError``\n        会被 Ninja 转成 500，那样前端只能显示「服务器错误」，所以这里显式转 503）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33962,7 +33964,7 @@
             }
           }
         },
-        "description": "轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404）。",
+        "description": "轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404；仅管理员，安全审计 A-12）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -69808,7 +69810,7 @@
         "type": "object"
       },
       "DownloadTicketIn": {
-        "description": "签发票据的入参。``resource`` 仅用于日志排障，不参与权限判定。",
+        "description": "签发票据的入参。``resource`` 为目标路径，票据只能用于该路径。",
         "properties": {
           "resource": {
             "default": "",
@@ -70946,6 +70948,56 @@
           "approved"
         ],
         "title": "ApprovalDecideIn",
+        "type": "object"
+      },
+      "PendingApprovalOut": {
+        "description": "离线待审（``GET /approvals/pending``）的一条审批。\n\n``needs_second_confirmation`` 与 SSE ``approval_request``（``sse_types.py``）同源：\n由已落库的 ``risk_level`` 经 ``services.approval.risk.needs_second_confirmation``\n规则算出。离线补拉原本缺这个字段，原生端只能硬编码 false、靠 ``critical`` 补偿——\n后端一旦调整二次确认策略（例如 high 也需再确认）就会漏提示。",
+        "properties": {
+          "approval_id": {
+            "title": "Approval Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "tool_args": {
+            "additionalProperties": true,
+            "title": "Tool Args",
+            "type": "object"
+          },
+          "risk_level": {
+            "title": "Risk Level",
+            "type": "string"
+          },
+          "needs_second_confirmation": {
+            "title": "Needs Second Confirmation",
+            "type": "boolean"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "waiter_dead": {
+            "title": "Waiter Dead",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approval_id",
+          "session_id",
+          "tool_name",
+          "tool_args",
+          "risk_level",
+          "needs_second_confirmation",
+          "created_at",
+          "waiter_dead"
+        ],
+        "title": "PendingApprovalOut",
         "type": "object"
       },
       "Status": {

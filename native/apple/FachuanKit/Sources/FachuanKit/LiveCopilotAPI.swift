@@ -1,5 +1,38 @@
 import Foundation
 
+/// 可选能力：建会话时携带 ``bot_id``（后端 ``SessionIn.bot_id``，P2-6）。
+///
+/// 不把四参 `createSession` 加进 `CopilotAPI` 协议本体：几十个既存 mock 只实现三参，
+/// 改协议会逼着所有替身一起改；这里用可选协议 + 下方协议扩展的运行时降级，
+/// 真客户端（`LiveCopilotAPI`）实现四参，裸 mock 回落三参（请求不带 bot_id，行为不变）。
+public protocol BotScopedSessionCreating: Sendable {
+    func createSession(
+        title: String,
+        agentKind: String?,
+        scope: SessionScope,
+        botId: String?
+    ) async throws -> AgentSession
+}
+
+public extension CopilotAPI {
+    /// 建会话并指定专业 Bot（`/agent/bots` 的 `bot_id`）；`nil`/空串 = 裸会话。
+    ///
+    /// 后端语义：传了 `bot_id` 就以 Bot 的 `agent_kind` / `model` 为准并覆盖请求里的
+    /// `agent_kind`，同时决定本轮技能清单、instructions 与审批档位；Bot 不存在/不可见时
+    /// 404（不静默回退到裸会话）。
+    func createSession(
+        title: String,
+        agentKind: String?,
+        scope: SessionScope,
+        botId: String?
+    ) async throws -> AgentSession {
+        if let scoped = self as? any BotScopedSessionCreating {
+            return try await scoped.createSession(title: title, agentKind: agentKind, scope: scope, botId: botId)
+        }
+        return try await createSession(title: title, agentKind: agentKind, scope: scope)
+    }
+}
+
 /// `CopilotAPI` 的真实实现：JSON 走 `APIClient`，发消息走 `SSEClient`。
 public struct LiveCopilotAPI: CopilotAPI {
     private let client: APIClient
@@ -34,13 +67,25 @@ public struct LiveCopilotAPI: CopilotAPI {
     }
 
     public func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
+        try await createSession(title: title, agentKind: agentKind, scope: scope, botId: nil)
+    }
+
+    public func createSession(
+        title: String,
+        agentKind: String?,
+        scope: SessionScope,
+        botId: String?
+    ) async throws -> AgentSession {
         let kind = agentKind.flatMap { $0.isEmpty ? nil : $0 }
+        // 空串不是有效 bot_id（后端 SessionOut 用空串表示裸会话）→ 不发送该键。
+        let bot = botId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = CreateSessionRequest(
             title: title,
             origin: scope.origin,
             caseId: scope.kind == .caseGroup ? scope.refId : nil,
             contractId: scope.kind == .contract ? scope.refId : nil,
-            agentKind: kind
+            agentKind: kind,
+            botId: (bot?.isEmpty ?? true) ? nil : bot
         )
         return try await client.post("agent/sessions", body: body)
     }
@@ -243,7 +288,9 @@ public struct LiveCopilotAPI: CopilotAPI {
                 toolArgs: row.toolArgs ?? [:],
                 message: "",
                 riskLevel: row.riskLevel,
-                needsSecondConfirmation: false,
+                // P2-9：离线补拉字段与 SSE `approval_request` 同源（后端由 risk_level 算）；
+                // 旧后端没有该键时 DTO 为 nil，回落 false（`ApprovalCardModel` 仍有 critical 补偿）。
+                needsSecondConfirmation: row.needsSecondConfirmation ?? false,
                 agent: nil,
                 waiterDead: row.waiterDead ?? false,
                 createdAt: row.createdAt
@@ -476,6 +523,8 @@ public struct LiveCopilotAPI: CopilotAPI {
 
 extension LiveCopilotAPI: TaskMonitorAPI {}
 
+extension LiveCopilotAPI: BotScopedSessionCreating {}
+
 // MARK: - Request DTOs
 
 private struct CreateSessionRequest: Encodable {
@@ -484,6 +533,8 @@ private struct CreateSessionRequest: Encodable {
     let caseId: Int?
     let contractId: Int?
     let agentKind: String?
+    /// 后端 `SessionIn.bot_id`（snake_case 由 `FachuanJSON.encoder()` 的 `.convertToSnakeCase` 得到）。
+    let botId: String?
 }
 
 private struct ContractListPage: Decodable {
@@ -584,6 +635,8 @@ private struct PendingApprovalDTO: Decodable {
     let toolName: String
     let toolArgs: [String: JSONValue]?
     let riskLevel: String?
+    /// P2-9：`GET /agent/approvals/pending` 的二次确认标记；旧后端无该键 → nil。
+    let needsSecondConfirmation: Bool?
     let createdAt: String?
     let waiterDead: Bool?
 }

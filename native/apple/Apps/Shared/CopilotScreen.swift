@@ -148,13 +148,26 @@ struct CopilotScreen: View {
             onSelectScope: newDraft,
             onLogout: { Task { if model.isOwnedStore(store) { await model.logout() } } },
             onSelectBot: { bot in
+                // P2-6：专业 Bot 是「下一个新会话交给谁」（与 Web `use-recipient.pick` 同口径）。
+                // `bot_id` 只在 POST /agent/sessions 建会话时生效，不能给已建会话换人：
+                // 1) 本轮流式中/建会话中不切收件人（给出提示，等本轮结束再选）；
+                // 2) 已停在某会话或选的是带业务范围的 Bot → 开新本地稿（旧会话保留在历史）；
+                // 3) 记录 `store.selectedBotId`，首轮建会话时带给后端，服务端据此落 agent/model、
+                //    注入 Bot 技能清单/instructions 并确定审批档位。
+                guard !store.isStreaming, !store.isSubmitting, !store.isCreatingSession else {
+                    store.errorMessage = "请等本轮结束再切换专业 Bot"
+                    return
+                }
                 store.selectBackend(bot.agentKind)
                 if !bot.model.isEmpty { store.selectedModel = bot.model }
-                if bot.scopeOrigin == "contract", let id = bot.scopeRefId {
-                    store.startDraft(scope: SessionScope(kind: .contract, refId: id, title: bot.scopeTitle))
-                } else if bot.scopeOrigin == "case", let id = bot.scopeRefId {
-                    store.startDraft(scope: SessionScope(kind: .caseGroup, refId: id, title: bot.scopeTitle))
+                let plan = Self.botSelectionPlan(
+                    bot: bot, currentSessionId: store.currentSessionId, selectedScope: store.selectedScope
+                )
+                if let draftScope = plan.startDraftScope {
+                    store.startDraft(scope: draftScope)
                 }
+                // 必须在 startDraft 之后写：startDraft 会把收件人槽清回「不指定」。
+                store.selectedBotId = plan.botId
             },
             onRefreshSessions: { await store.loadSessions() },
             onOpenSettings: {
@@ -461,5 +474,48 @@ struct CopilotScreen: View {
             pendingCount: statusIDs.pending.count,
             runningCount: statusIDs.running.count
         )
+    }
+}
+
+// MARK: - P2-6 专业 Bot 收件人选择计划
+
+/// 点选一条专业 Bot 后的纯决策结果（与 UI/Store 副作用解耦，供单测钉契约）。
+struct BotSelectionPlan: Equatable {
+    /// 需要新开一份本地草稿时的归属；`nil` = 当前已是可用的新对话，只换收件人。
+    /// 已建会话不能改绑 Bot（`bot_id` 只在 `POST /agent/sessions` 生效），所以这里
+    /// 要么切到 Bot 的业务范围，要么在旧会话上点选时开新稿（旧会话保留在历史）。
+    let startDraftScope: SessionScope?
+    /// 写回 `CopilotStore.selectedBotId` 的 `bot_id`（空串归一为 nil）。
+    let botId: String?
+}
+
+extension CopilotScreen {
+    /// 点选专业 Bot 的计划（纯函数）：
+    /// - 带业务范围的 Bot（contract / case）→ 切到该范围的新本地稿（与既有行为一致）；
+    /// - 全局 Bot 且当前停在某个已建会话上 → 按当前归属开新本地稿；
+    /// - 已经在新对话（`currentSessionId == nil`）且无范围 → 不重开草稿，只写收件人槽。
+    nonisolated static func botSelectionPlan(
+        bot: AgentBotSummary,
+        currentSessionId: String?,
+        selectedScope: SessionScope
+    ) -> BotSelectionPlan {
+        let trimmed = bot.botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let botId: String? = trimmed.isEmpty ? nil : trimmed
+        if bot.scopeOrigin == "contract", let id = bot.scopeRefId {
+            return BotSelectionPlan(
+                startDraftScope: SessionScope(kind: .contract, refId: id, title: bot.scopeTitle),
+                botId: botId
+            )
+        }
+        if bot.scopeOrigin == "case", let id = bot.scopeRefId {
+            return BotSelectionPlan(
+                startDraftScope: SessionScope(kind: .caseGroup, refId: id, title: bot.scopeTitle),
+                botId: botId
+            )
+        }
+        if currentSessionId != nil {
+            return BotSelectionPlan(startDraftScope: selectedScope, botId: botId)
+        }
+        return BotSelectionPlan(startDraftScope: nil, botId: botId)
     }
 }
