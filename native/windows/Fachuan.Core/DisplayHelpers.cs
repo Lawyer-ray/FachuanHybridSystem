@@ -48,6 +48,47 @@ public static class DisplayText
         return first.ToUpperInvariant();
     }
 
+    /// <summary>
+    /// Truncates to at most <paramref name="maxChars"/> UTF-16 code units without ever splitting a
+    /// surrogate pair or a grapheme cluster (combining sequence / emoji ZWJ). This is the fixed-WCHAR-
+    /// buffer-safe variant for Win32 tooltips (NOTIFYICONDATAW.szTip = 128 WCHAR,
+    /// THUMBBUTTON.szTip = 260 WCHAR): the result never exceeds the buffer limit, and a boundary
+    /// that would cut through an emoji drops that whole grapheme instead of producing a lone
+    /// surrogate (audit R1 T9). Null/empty/limit&lt;=0 returns "".
+    /// </summary>
+    public static string TruncateSafe(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || maxChars <= 0) return "";
+        if (text.Length <= maxChars) return text;
+        // ParseCombiningCharacters gives the start index of every text element; the end of element
+        // i is the start of element i+1 (or the string length). Keep elements while the cumulative
+        // UTF-16 length stays within maxChars.
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        var keep = 0;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var end = i + 1 < starts.Length ? starts[i + 1] : text.Length;
+            if (end > maxChars) break;
+            keep = end;
+        }
+        return keep == 0 ? "" : text[..keep];
+    }
+
+    /// <summary>
+    /// Truncates to at most <paramref name="maxElements"/> text elements (graphemes), keeping every
+    /// kept element whole. Unlike <see cref="TruncateSafe"/> the UTF-16 length may be up to 2x the
+    /// element count (an emoji is 2 units, a ZWJ family many more); use this for UI text where the
+    /// user counts visible characters, e.g. tool-arg JSON previews.
+    /// </summary>
+    public static string TruncateByTextElements(string? text, int maxElements)
+    {
+        if (string.IsNullOrEmpty(text) || maxElements <= 0) return "";
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        if (starts.Length <= maxElements) return text;
+        var end = maxElements < starts.Length ? starts[maxElements] : text.Length;
+        return text[..end];
+    }
+
     /// <summary>Title bar subtitle: trims, keeps <= maxChars, otherwise truncates by text elements + ellipsis.</summary>
     public static string TitleBarSubtitle(string? title, int maxChars = 24)
     {
