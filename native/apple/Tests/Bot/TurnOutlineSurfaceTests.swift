@@ -9,13 +9,33 @@ import FachuanKit
 final class TurnOutlineSurfaceTests: XCTestCase {
     // MARK: - 数据源：TurnOutline 与宿主接线
 
-    func testOutlineSurfaceUsesPromptIDAsJumpAnchorAndRequiresAtLeastTwoTurns() throws {
+    func testOutlineSurfaceUsesPromptIDAsJumpAnchorWithWebVisibilityGate() throws {
         let source = try source("FachuanKit/Sources/FachuanKitUI/BotChatView+MessageStream.swift")
         XCTAssertTrue(source.contains("TurnOutline.build(from: messages)"))
-        XCTAssertTrue(source.contains("if outlineTurns.count >= 2"), "少于 2 轮不显示大纲入口")
+        XCTAssertTrue(source.contains("TurnOutlineOverlayHost("), "入口由滚动跟踪器驱动（上翻 >60pt 且 ≥4 轮才显示，对齐 Web）")
+        XCTAssertTrue(source.contains("fallbackPromptId: messages.last(where: { $0.role == .user })?.id"))
         XCTAssertTrue(source.contains("pendingJumpMessageID = promptId"), "点击只走现有跳转路径，不动 store")
-        XCTAssertTrue(source.contains("TurnOutlineOverlayButton("))
+        XCTAssertTrue(source.contains("TurnOutlineScrollGeometryObserver(tracker: outlineTracker)"))
+        XCTAssertTrue(source.contains("TurnOutlinePromptAnchor(promptId: group.id, tracker: outlineTracker)"))
         XCTAssertTrue(source.contains("TurnStatsFooterView("))
+        XCTAssertFalse(source.contains("if outlineTurns.count >= 2"), "不再固定 ≥2 轮显示")
+    }
+
+    func testOutlineHostSourceUsesWebThresholdsAndActiveSelection() throws {
+        let source = try source("FachuanKit/Sources/FachuanKitUI/TurnOutlineView.swift")
+        XCTAssertTrue(source.contains("TurnOutlineVisibility.shouldShow("))
+        XCTAssertTrue(source.contains("TurnOutlineActiveSelection.resolve("))
+        XCTAssertTrue(source.contains("TurnOutlineOverlayButton(\n                    turns: turns,\n                    activePromptId: published.activePromptId"))
+        XCTAssertTrue(source.contains("tracker.onStateChange = nil"), "onDisappear 清回调")
+    }
+
+    func testMultiAnswerViewMountsLaneUsageChipWithDefaultNilLedger() throws {
+        let multi = try source("FachuanKit/Sources/FachuanKitUI/MultiAnswerView.swift")
+        XCTAssertTrue(multi.contains("ledger: TurnStatsLedger? = nil"), "旧 init 兼容默认 nil")
+        XCTAssertTrue(multi.contains("LaneUsageChipView("))
+        XCTAssertTrue(multi.contains("ledger.laneStats(forBubbleID: bubbleID, lane: column.agentKind)"))
+        let stream = try source("FachuanKit/Sources/FachuanKitUI/BotChatView+MessageStream.swift")
+        XCTAssertTrue(stream.contains("ledger: .shared"), "生产把共享账本传进多答栏头")
     }
 
     func testOutlineListRendersTurnNumberPreviewAndClockFromPureModel() throws {

@@ -145,6 +145,53 @@ public enum TurnOutline {
     }
 }
 
+// MARK: - 轮次大纲的显示门槛与当前轮选择（对齐 Web MessageList.tsx / TurnRail.tsx）
+
+/// 轮次大纲的显示门槛（纯逻辑）：对齐 Web `MessageList.tsx` 的
+/// `scrollTop > 60 && turns.length >= 4`——上翻超过 60pt 且至少 4 轮才显示入口。
+/// 短会话给一条竖条只是噪声；贴顶（未上翻）时不显示。
+public enum TurnOutlineVisibility {
+    /// 上翻阈值（pt）：与 Web `el.scrollTop > 60` 同值。
+    public static let scrolledUpThreshold: Double = 60
+    /// 最少轮数：与 Web `turns.length >= 4` 同值。
+    public static let minimumTurns = 4
+    /// 判当前轮的视口顶部偏移（pt）：与 Web `containerTop + 80` 同值。
+    public static let activeTopOffset: Double = 80
+
+    /// 是否已上翻超过阈值（`scrollTop > 60`，对齐 Web）。
+    public static func isScrolledUp(scrollTop: Double) -> Bool {
+        scrollTop.isFinite && scrollTop > scrolledUpThreshold
+    }
+
+    /// 是否显示轮次大纲入口。
+    public static func shouldShow(turnsCount: Int, scrolledUp: Bool) -> Bool {
+        turnsCount >= minimumTurns && scrolledUp
+    }
+}
+
+/// 当前轮高亮选择（纯逻辑）：对齐 Web `MessageList.tsx` 的滚动测法——
+/// 按文档顺序取**最后一个**已到达视口顶部 +80pt 阅读线的提问锚点；
+/// 没有任何锚点到达阅读线（或锚点尚未测量）时回退到 `fallback`（最后一条 user 消息）。
+public enum TurnOutlineActiveSelection {
+    /// - Parameters:
+    ///   - visiblePromptIds: 已到达阅读线（top <= `activeTopOffset`）的提问消息 id。
+    ///   - ordered: 当前大纲里提问 id 的文档顺序（`TurnOutline.build` 产出的顺序）。
+    ///   - fallback: 可见集为空时回退的 promptId（通常为最后一条 user 消息）。
+    public static func resolve(
+        visiblePromptIds: [String],
+        ordered: [String],
+        fallback: String? = nil
+    ) -> String? {
+        guard !visiblePromptIds.isEmpty else { return fallback }
+        let visible = Set(visiblePromptIds)
+        var resolved: String?
+        for id in ordered where visible.contains(id) {
+            resolved = id
+        }
+        return resolved ?? fallback
+    }
+}
+
 // MARK: - 本轮输出统计格式化
 
 /// 流式速度采样点（`atMs` 相对某个单调起点的毫秒数，`tokens` 为累计估算 token）。
@@ -347,6 +394,124 @@ public enum TurnStatsFormatting {
         )
     }
 
+    // MARK: 分栏用量（对齐 Web domain/usage.ts 的 laneUsage*）
+
+    /// 百分比：0.6234 → 62%（对齐 Web `formatPercent`）。
+    public static func formatPercent(_ ratio: Double) -> String {
+        guard ratio.isFinite else { return "0%" }
+        let clamped = min(max(ratio, 0), 1)
+        return "\(Int((clamped * 100).rounded()))%"
+    }
+
+    /// 四桶之和（缺的桶按 0；用于「这一栏花了多少」与「有没有东西可显示」）。
+    public static func laneUsageTotal(_ usage: LaneUsage) -> Int {
+        (usage.outputTokens ?? 0)
+            + (usage.inputTokens ?? 0)
+            + (usage.cacheReadTokens ?? 0)
+            + (usage.cacheWriteTokens ?? 0)
+    }
+
+    /// 分栏缓存命中率（0~1）；分母含 cache 读与 cache 写——只除输入会把「全命中」算成 0%。
+    public static func laneUsageCacheHitRate(_ usage: LaneUsage) -> Double? {
+        let read = usage.cacheReadTokens ?? 0
+        let denom = (usage.inputTokens ?? 0) + read + (usage.cacheWriteTokens ?? 0)
+        guard denom > 0 else { return nil }
+        return Double(read) / Double(denom)
+    }
+
+    /// 分栏生成速度（输出 token / 秒）；缺输出或缺耗时时 nil（不显示）。
+    public static func laneUsageSpeed(_ usage: LaneUsage) -> Double? {
+        guard let outputTokens = usage.outputTokens, let durationMs = usage.durationMs else { return nil }
+        return laneUsageSpeed(outputTokens: outputTokens, durationMs: durationMs)
+    }
+
+    /// 分栏实时账 → 展示形状（对齐 Web `laneUsageFromStats`：首字耗时取不到，恒 nil）。
+    public static func laneUsageFromStats(_ stats: TurnLaneStats) -> LaneUsage {
+        LaneUsage(
+            outputTokens: stats.outputTokens,
+            inputTokens: stats.inputTokens,
+            cacheReadTokens: stats.cacheReadTokens,
+            cacheWriteTokens: stats.cacheWriteTokens,
+            ttftMs: nil,
+            durationMs: stats.durationMs,
+            estimated: stats.isEstimated
+        )
+    }
+
+    /// 分栏徽标一行文字：`≈48 tok/s · 12k tok · 缓存 62%`（缺的段整段省略，估算只加一个 ≈ 前缀）。
+    /// 对齐 Web `laneUsageBadge`。
+    public static func laneUsageBadge(_ usage: LaneUsage) -> String {
+        let approx = usage.estimated ? "≈" : ""
+        var parts: [String] = []
+        if let speed = laneUsageSpeed(usage), speed > 0 {
+            parts.append("\(formatSpeed(speed)) tok/s")
+        }
+        let total = laneUsageTotal(usage)
+        if total > 0 {
+            parts.append("\(formatTokenCount(Double(total))) tok")
+        }
+        if let hit = laneUsageCacheHitRate(usage) {
+            parts.append("缓存 \(formatPercent(hit))")
+        }
+        guard !parts.isEmpty else { return "" }
+        return approx + parts.joined(separator: " · ")
+    }
+
+    /// 悬停明细（Web `title`）：模型名 + 四桶 + 首字耗时 + 总耗时（缺的段整段省略；不含金额）。
+    /// 对齐 Web `laneUsageDetail`。
+    public static func laneUsageDetail(_ usage: LaneUsage, model: String? = nil) -> String {
+        let approx = usage.estimated ? "≈" : ""
+        func bucket(_ label: String, _ value: Int?) -> String {
+            guard let value, value > 0 else { return "" }
+            return "\(label) \(approx)\(formatTokenCount(Double(value))) tok"
+        }
+        var parts: [String] = []
+        if let model, !model.isEmpty { parts.append("模型 \(model)") }
+        let buckets: [(String, Int?)] = [
+            ("输入", usage.inputTokens),
+            ("输出", usage.outputTokens),
+            ("缓存读", usage.cacheReadTokens),
+            ("缓存写", usage.cacheWriteTokens),
+        ]
+        for (label, value) in buckets {
+            let text = bucket(label, value)
+            if !text.isEmpty { parts.append(text) }
+        }
+        if let ttftMs = usage.ttftMs, ttftMs > 0 {
+            parts.append("首字 \(formatDuration(ttftMs))")
+        }
+        if let durationMs = usage.durationMs, durationMs > 0 {
+            parts.append("总耗时 \(formatDuration(durationMs))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 分栏栏头徽标的展示结果（徽标一行文字 + 悬停明细）。
+    public struct LaneUsageChipPresentation: Equatable, Sendable {
+        public let badge: String
+        public let detail: String
+
+        public init(badge: String, detail: String) {
+            self.badge = badge
+            self.detail = detail
+        }
+    }
+
+    /// 多答栏头用量徽标：数据归一后给出一行徽标文字 + 悬停明细；无数字时返回 nil（整块不渲染）。
+    /// `requireDone == true`（默认，原生多答栏头只展示完成态静态数字）时该栏未 done 也隐藏。
+    public static func laneUsageChip(
+        _ stats: TurnLaneStats,
+        model: String? = nil,
+        requireDone: Bool = true
+    ) -> LaneUsageChipPresentation? {
+        if requireDone && stats.doneAt == nil { return nil }
+        let usage = laneUsageFromStats(stats)
+        guard laneUsageTotal(usage) > 0 else { return nil }
+        let badge = laneUsageBadge(usage)
+        guard !badge.isEmpty else { return nil }
+        return LaneUsageChipPresentation(badge: badge, detail: laneUsageDetail(usage, model: model))
+    }
+
     // MARK: 固定小数位（JS `Number.prototype.toFixed` 口径）
 
     /// 模拟 JS `toFixed`：先把 Double 的精确二进制展开（`%.17g`，无 locale）转 `Decimal`，
@@ -379,6 +544,99 @@ public enum TurnStatsFormatting {
         }
         if negative && whole == "0" && fraction.allSatisfy({ $0 == "0" }) { negative = false }
         return (negative ? "-" : "") + whole + "." + fraction
+    }
+}
+
+// MARK: - 分栏用量的展示形状（对齐 Web domain/usage.ts · LaneUsage）
+
+/// 一栏用量的展示形状：实时账（`TurnLaneStats`）归一到这里，UI 只认这一个形状。
+///
+/// **字段一律可 nil = 没这个数**（缺失与 0 是两件事）：UI 遇到 nil 整段不渲染；
+/// `estimated == true` 时整行只加一个 `≈` 前缀。
+public struct LaneUsage: Equatable, Sendable {
+    /// 输出 token（生成速度的分母）。
+    public var outputTokens: Int?
+    /// 输入 token（未命中缓存部分）。
+    public var inputTokens: Int?
+    /// 缓存读 token。
+    public var cacheReadTokens: Int?
+    /// 缓存写 token。
+    public var cacheWriteTokens: Int?
+    /// 首字耗时（ms）；实时路径取不到，恒 nil（Web 同口径，不编数）。
+    public var ttftMs: Double?
+    /// 总耗时（ms）：实时 = 首字→结束（与 Web `elapsedMs` 同口径）。
+    public var durationMs: Double?
+    /// 数值来自字符启发式估算（不是 provider 上报）：UI 必须加 `≈`。
+    public var estimated: Bool
+
+    public init(
+        outputTokens: Int? = nil,
+        inputTokens: Int? = nil,
+        cacheReadTokens: Int? = nil,
+        cacheWriteTokens: Int? = nil,
+        ttftMs: Double? = nil,
+        durationMs: Double? = nil,
+        estimated: Bool = false
+    ) {
+        self.outputTokens = outputTokens
+        self.inputTokens = inputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.ttftMs = ttftMs
+        self.durationMs = durationMs
+        self.estimated = estimated
+    }
+}
+
+/// 单个 agent 栏（lane）的实时/完成统计（对照 Web `turnStatsByLane[kind]` 的 `TurnStats`）。
+///
+/// 与整轮 `TurnRunStats` 同口径，额外记四桶以支撑栏头的「总量 / 缓存命中率 / 速度」；
+/// `exactOutputTokens == nil` 表示该栏尚未收到 `usage` 事件（输出 token 是字符估算，UI 带 `≈`）。
+public struct TurnLaneStats: Equatable, Sendable {
+    public var firstDeltaAt: Date?
+    public var lastDeltaAt: Date?
+    public var doneAt: Date?
+    public var estimatedTokens: Int
+    public var exactOutputTokens: Int?
+    public var inputTokens: Int?
+    public var cacheReadTokens: Int?
+    public var cacheWriteTokens: Int?
+
+    public init(
+        firstDeltaAt: Date? = nil,
+        lastDeltaAt: Date? = nil,
+        doneAt: Date? = nil,
+        estimatedTokens: Int = 0,
+        exactOutputTokens: Int? = nil,
+        inputTokens: Int? = nil,
+        cacheReadTokens: Int? = nil,
+        cacheWriteTokens: Int? = nil
+    ) {
+        self.firstDeltaAt = firstDeltaAt
+        self.lastDeltaAt = lastDeltaAt
+        self.doneAt = doneAt
+        self.estimatedTokens = estimatedTokens
+        self.exactOutputTokens = exactOutputTokens
+        self.inputTokens = inputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+    }
+
+    /// 该栏输出 token（精确值优先，未上报时用字符启发式估算）。
+    public var outputTokens: Int { exactOutputTokens ?? estimatedTokens }
+    /// 输出 token 是否为字符估算（UI 需加 `≈`）。
+    public var isEstimated: Bool { exactOutputTokens == nil }
+    /// 该栏生成耗时（首字 → 该栏 done / 最近 delta；缺首字为 0，对齐 Web `elapsedMs`）。
+    public var durationMs: Double {
+        TurnStatsFormatting.elapsedMs(
+            firstDeltaMs: Self.ms(firstDeltaAt),
+            lastDeltaMs: Self.ms(lastDeltaAt),
+            doneMs: Self.ms(doneAt)
+        )
+    }
+
+    private static func ms(_ date: Date?) -> Double? {
+        date.map { $0.timeIntervalSince1970 * 1000 }
     }
 }
 
@@ -466,6 +724,8 @@ public final class TurnStatsLedger {
     public static let capacity = 64
 
     private var statsByTurn: [UUID: TurnRunStats] = [:]
+    /// 按 `(turnID, lane)` 记录的分栏账（lane = agent kind，多答时每栏一份；空串 = 单栏/未标注）。
+    private var laneStatsByTurn: [UUID: [String: TurnLaneStats]] = [:]
     private var order: [UUID] = []
     private var bubbleToTurn: [String: UUID] = [:]
     private var userToTurn: [String: UUID] = [:]
@@ -504,10 +764,11 @@ public final class TurnStatsLedger {
     }
 
     /// 记录正文增量（33ms 合帧后调用）：累计估算 token、首/末 delta 时间与 4 秒采样窗口。
-    public func recordDelta(turnID: UUID, chunks: [String], at date: Date = Date()) {
+    /// `lane` 非 nil 时同步写入该栏的账（累计估算、首/末 delta 时间），整轮账与分栏账各一份。
+    public func recordDelta(turnID: UUID, lane: String? = nil, chunks: [String], at date: Date = Date()) {
         guard var stats = statsByTurn[turnID] else { return }
-        let added = chunks.reduce(0) { $0 + TurnStatsFormatting.estimateTokens($1) }
         guard !chunks.isEmpty else { return }
+        let added = chunks.reduce(0) { $0 + TurnStatsFormatting.estimateTokens($1) }
         if stats.firstDeltaAt == nil { stats.firstDeltaAt = date }
         stats.lastDeltaAt = date
         stats.estimatedTokens += added
@@ -516,20 +777,101 @@ public final class TurnStatsLedger {
         samples.append(TurnStatsSample(atMs: nowMs, tokens: Double(stats.estimatedTokens)))
         stats.samples = TurnStatsFormatting.trimmedSamples(samples, nowMs: nowMs)
         statsByTurn[turnID] = stats
+        if let lane {
+            recordLaneDelta(turnID: turnID, lane: lane, chunks: chunks, at: date)
+        }
+    }
+
+    /// 只累加某一栏的分栏账（不触碰整轮账；多栏 flush 时整轮账已由 `recordDelta` 单独写入，
+    /// 这样整轮采样窗口的频次与引入分栏前逐字一致）。
+    public func recordLaneDelta(turnID: UUID, lane: String, chunks: [String], at date: Date = Date()) {
+        guard statsByTurn[turnID] != nil, !chunks.isEmpty else { return }
+        let added = chunks.reduce(0) { $0 + TurnStatsFormatting.estimateTokens($1) }
+        var laneStats = laneStatsByTurn[turnID]?[lane] ?? TurnLaneStats()
+        if laneStats.firstDeltaAt == nil { laneStats.firstDeltaAt = date }
+        laneStats.lastDeltaAt = date
+        laneStats.estimatedTokens += added
+        laneStatsByTurn[turnID, default: [:]][lane] = laneStats
     }
 
     /// 记录 `usage` 事件（精确输出 token 累加；收到即标记 exact 存在，即使只报了输入侧）。
-    public func recordUsage(turnID: UUID, output: Int, at date: Date = Date()) {
+    /// `lane` 非 nil 时同步累加该栏的四桶（input/cache 为 nil = 本次事件未上报该桶，不写 0）。
+    public func recordUsage(
+        turnID: UUID,
+        lane: String? = nil,
+        output: Int,
+        input: Int? = nil,
+        cacheRead: Int? = nil,
+        cacheWrite: Int? = nil,
+        at date: Date = Date()
+    ) {
         guard var stats = statsByTurn[turnID] else { return }
         stats.exactOutputTokens = (stats.exactOutputTokens ?? 0) + max(0, output)
         statsByTurn[turnID] = stats
+        if let lane {
+            recordLaneUsage(
+                turnID: turnID,
+                lane: lane,
+                output: output,
+                input: input,
+                cacheRead: cacheRead,
+                cacheWrite: cacheWrite,
+                at: date
+            )
+        }
     }
 
-    /// 记录一轮结束（只落第一次，后续重复调用不覆盖）。
-    public func recordDone(turnID: UUID, at date: Date = Date()) {
+    /// 只累加某一栏的 `usage` 四桶（不触碰整轮账；多栏时由调用方同时写整轮账与分栏账）。
+    public func recordLaneUsage(
+        turnID: UUID,
+        lane: String,
+        output: Int,
+        input: Int? = nil,
+        cacheRead: Int? = nil,
+        cacheWrite: Int? = nil,
+        at date: Date = Date()
+    ) {
+        guard statsByTurn[turnID] != nil else { return }
+        var laneStats = laneStatsByTurn[turnID]?[lane] ?? TurnLaneStats()
+        laneStats.exactOutputTokens = (laneStats.exactOutputTokens ?? 0) + max(0, output)
+        if let input { laneStats.inputTokens = (laneStats.inputTokens ?? 0) + max(0, input) }
+        if let cacheRead { laneStats.cacheReadTokens = (laneStats.cacheReadTokens ?? 0) + max(0, cacheRead) }
+        if let cacheWrite { laneStats.cacheWriteTokens = (laneStats.cacheWriteTokens ?? 0) + max(0, cacheWrite) }
+        laneStatsByTurn[turnID, default: [:]][lane] = laneStats
+    }
+
+    /// 记录结束（只落第一次，后续重复调用不覆盖）。
+    /// - `lane == nil`：整轮收尾（旧调用语义不变）；
+    /// - `lane != nil`：该栏 done（多答每栏各一份，先跑完的栏先落，不影响整轮 `doneAt`）。
+    public func recordDone(turnID: UUID, lane: String? = nil, at date: Date = Date()) {
+        guard statsByTurn[turnID] != nil else { return }
+        if let lane {
+            var laneStats = laneStatsByTurn[turnID]?[lane] ?? TurnLaneStats()
+            guard laneStats.doneAt == nil else { return }
+            laneStats.doneAt = date
+            laneStatsByTurn[turnID, default: [:]][lane] = laneStats
+            return
+        }
         guard var stats = statsByTurn[turnID], stats.doneAt == nil else { return }
         stats.doneAt = date
         statsByTurn[turnID] = stats
+    }
+
+    /// 按轮次与栏查该栏统计（多答栏头 `LaneUsageChip` 用）。
+    public func laneStats(turnID: UUID, lane: String) -> TurnLaneStats? {
+        laneStatsByTurn[turnID]?[lane]
+    }
+
+    /// 按气泡 id 反查所属轮次，再按栏查该栏统计（多答各栏气泡各自映射到同一轮）。
+    public func laneStats(forBubbleID id: String, lane: String) -> TurnLaneStats? {
+        guard let turnID = bubbleToTurn[id] else { return nil }
+        return laneStatsByTurn[turnID]?[lane]
+    }
+
+    /// 按用户消息 id 反查所属轮次，再按栏查该栏统计。
+    public func laneStats(forUserID id: String, lane: String) -> TurnLaneStats? {
+        guard let turnID = userToTurn[id] else { return nil }
+        return laneStatsByTurn[turnID]?[lane]
     }
 
     /// 按气泡 id 查该轮统计（多栏各气泡共享同一轮）。
@@ -555,6 +897,7 @@ public final class TurnStatsLedger {
     /// 移除一轮（会话删除/登出清退）。
     public func forget(turnID: UUID) {
         statsByTurn.removeValue(forKey: turnID)
+        laneStatsByTurn.removeValue(forKey: turnID)
         order.removeAll { $0 == turnID }
         bubbleToTurn = bubbleToTurn.filter { $0.value != turnID }
         userToTurn = userToTurn.filter { $0.value != turnID }
@@ -563,6 +906,7 @@ public final class TurnStatsLedger {
     /// 清空全部（测试隔离用）。
     func reset() {
         statsByTurn.removeAll()
+        laneStatsByTurn.removeAll()
         order.removeAll()
         bubbleToTurn.removeAll()
         userToTurn.removeAll()
@@ -572,6 +916,7 @@ public final class TurnStatsLedger {
         while order.count > Self.capacity {
             let oldest = order.removeFirst()
             statsByTurn.removeValue(forKey: oldest)
+            laneStatsByTurn.removeValue(forKey: oldest)
             bubbleToTurn = bubbleToTurn.filter { $0.value != oldest }
             userToTurn = userToTurn.filter { $0.value != oldest }
         }
