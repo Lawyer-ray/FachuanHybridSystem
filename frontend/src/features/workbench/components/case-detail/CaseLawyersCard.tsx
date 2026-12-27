@@ -22,7 +22,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
   return (
     <SectionCard title={`办案律师 · ${assignments.length}`}>
       {assignments.length === 0 ? (
-        <p className="text-small text-muted-foreground/70">还没有指派律师。</p>
+        <p className="text-small text-muted-foreground">还没有指派律师。</p>
       ) : (
         <ul className="space-y-1">
           {assignments.map((a) => (
@@ -38,7 +38,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
                   type="button"
                   disabled={remove.isPending}
                   onClick={() => remove.mutate(a.id as number)}
-                  className="ml-auto flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
+                  className="ml-auto flex-none text-meta text-muted-foreground transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
                 >
                   取消指派
                 </button>
@@ -47,7 +47,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
           ))}
         </ul>
       )}
-      <p className="mt-1.5 text-micro text-muted-foreground/60">指派/变更律师在项目页「编辑项目」里做（需管理员权限）。</p>
+      <p className="mt-1.5 text-micro text-muted-foreground">指派/变更律师在项目页「编辑项目」里做（需管理员权限）。</p>
     </SectionCard>
   )
 }

@@ -201,7 +201,7 @@ export function RailFees({
 
       {/* 节头只剩标题：写入口在下面各自那一行的行尾（收款行的 ＋ / 发票区的拖放） */}
       <div className="mb-[9px] flex items-center gap-2">
-        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">收费</h4>
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground">收费</h4>
         {(uploading || invoicesQ.isFetching) && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
       </div>
 
@@ -238,7 +238,7 @@ export function RailFees({
         }
       />
       {deal.payments.length + deal.payRecords.length === 0 ? (
-        <EmptyBlock className="justify-start px-0 py-1 text-left text-small text-muted-foreground/70">
+        <EmptyBlock className="justify-start px-0 py-1 text-left text-small text-muted-foreground">
           还没有收款记录
         </EmptyBlock>
       ) : (
@@ -292,7 +292,7 @@ export function RailFees({
       ) : invoices.length === 0 ? (
         <button
           type="button"
-          className="w-full rounded-card border border-dashed border-border py-2 text-meta text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
+          className="w-full rounded-card border border-dashed border-border py-2 text-meta text-muted-foreground transition-colors hover:border-ring/50 hover:bg-secondary/40"
           onClick={() => fileRef.current?.click()}
         >
           拖入或点击上传发票（自动识别、归档、重命名）
@@ -327,7 +327,7 @@ export function RailFees({
             )
           })}
           {unlinkedCount > 0 && (
-            <p className="mt-1 text-micro leading-[1.5] text-muted-foreground/70">
+            <p className="mt-1 text-micro leading-[1.5] text-muted-foreground">
               「未关联收款」的票不属于任何一笔到账钱，记账上还没算进「已开票」。点行内「关联」挂到对应收款即可。
             </p>
           )}

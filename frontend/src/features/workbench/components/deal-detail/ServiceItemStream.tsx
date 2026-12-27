@@ -44,7 +44,7 @@ const STATUS_LABEL: Record<ServiceItem['status'], string> = {
 const STATUS_CLS: Record<ServiceItem['status'], string> = {
   done: 'text-secondary-foreground/70',
   doing: 'text-foreground font-[700]',
-  todo: 'text-muted-foreground/60',
+  todo: 'text-muted-foreground',
 }
 
 /**
@@ -159,7 +159,7 @@ function ItemRow({
                 className={'size-3 flex-none text-muted-foreground transition-transform ' + (open ? 'rotate-90' : '')}
               />
             )}
-            <span className="min-w-0 break-words">{it.title || <span className="text-muted-foreground/70">未命名事项</span>}</span>
+            <span className="min-w-0 break-words">{it.title || <span className="text-muted-foreground">未命名事项</span>}</span>
           </div>
           {it.detail && <div className="mt-0.5 text-meta break-words text-muted-foreground">{it.detail}</div>}
         </td>
@@ -167,7 +167,7 @@ function ItemRow({
           {it.fileCount ? (
             <span className="text-small text-secondary-foreground max-[680px]:text-meta">{it.fileCount} 个文件</span>
           ) : (
-            <span className="text-meta text-muted-foreground/50">—</span>
+            <span className="text-meta text-muted-foreground">—</span>
           )}
         </td>
         <StatusCell status={it.status} />
@@ -264,7 +264,7 @@ export function ServiceItemStream({
         </span>
         {/* 全部同一状态时在这里说一次，行里就不再重复——参考 `skin.js:101`「计数在表头出现一次、
             行里不重复」。这是把状态列清空成灰点的前提：信息没有丢，只是搬到了更该在的位置 */}
-        {allDelivered && <span className="text-meta text-muted-foreground/70">全部已交付</span>}
+        {allDelivered && <span className="text-meta text-muted-foreground">全部已交付</span>}
         {/* 标题区只留选择器：目录名已在选择器里显示，再写一遍「本年度 · 3-办案」
             是同一信息说两遍；「本年度」由下方 note 的服务期范围表达更准确 */}
 
@@ -321,7 +321,7 @@ export function ServiceItemStream({
             <thead className="max-[680px]:hidden">
               {/* 表头下线 `border-border` 比行间线 `border-border/60` 重一档：
                   参考 table.chron 的做法（表头 .16 黑、行间 .08 黑），层次靠线的两档，不靠底色 */}
-              <tr className="border-b border-border text-meta text-muted-foreground/70">
+              <tr className="border-b border-border text-meta text-muted-foreground">
                 <th className="w-[116px] px-5 py-2 text-left font-[600] tracking-[0.03em]">日期</th>
                 <th className="w-[68px] py-2 text-left font-[600] tracking-[0.03em]">类型</th>
                 <th className="py-2 text-left font-[600] tracking-[0.03em]">事项</th>

@@ -61,7 +61,7 @@ export function CaseDetailHeader({
         <Link to="/projects" className="transition-colors hover:text-foreground">
           项目
         </Link>
-        <span className="text-muted-foreground/45">/</span>
+        <span className="text-muted-foreground">/</span>
         {contractId != null ? (
           <Link
             to={projectDetail(contractId)}
@@ -71,9 +71,9 @@ export function CaseDetailHeader({
             {crumbName(contractName, 24)}
           </Link>
         ) : (
-          <span className="text-muted-foreground/60">无所属项目</span>
+          <span className="text-muted-foreground">无所属项目</span>
         )}
-        <span className="text-muted-foreground/45">/</span>
+        <span className="text-muted-foreground">/</span>
         <span className="min-w-0 break-words font-[550] text-foreground">{crumbName(rawName, 18)}</span>
       </div>
 
@@ -166,7 +166,7 @@ export function CaseDetailHeader({
         {c.cause && <span>{c.cause}</span>}
         {c.target != null && c.target > 0 && <span>标的 {fmtTarget(c.target)}</span>}
         {c.preserv != null && c.preserv > 0 && <span>保全 {fmtTarget(c.preserv)}</span>}
-        {c.groupName && <span className="text-muted-foreground/70">{c.groupName}</span>}
+        {c.groupName && <span className="text-muted-foreground">{c.groupName}</span>}
       </div>
     </header>
   )
