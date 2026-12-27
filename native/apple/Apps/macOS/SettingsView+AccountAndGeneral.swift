@@ -22,10 +22,12 @@ extension SettingsView {
                 }
                 if let phone = user.phone, !phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     SettingsRow(title: "手机号", description: "账户绑定联系方式") {
-                        Text(phone)
+                        let maskedPhone = SettingsPhoneMask.mask(phone)
+                        Text(maskedPhone)
                             .fachuanFont(.body)
                             .monospacedDigit()
                             .foregroundStyle(FachuanColor.foreground)
+                            .accessibilityLabel("手机号 \(maskedPhone)")
                     }
                 }
                 SettingsRow(title: "角色", description: "工作区权限身份") {
