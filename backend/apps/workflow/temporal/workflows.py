@@ -9,6 +9,7 @@ Workflow 函数必须满足确定性约束：
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -340,6 +341,14 @@ def _eval_condition(step: dict, context: dict) -> bool:
     return False
 
 
+_HTTP_PREVIOUS_STEP_REF_RE = re.compile(r"\{\{\s*previous_step\b[^}]*\}\}")
+
+
+def http_url_has_previous_step_template(url: str) -> bool:
+    """http 步骤 URL 是否引用了 ``{{previous_step.*}}``（B-INJ-09：前序输出不可作为 URL）。"""
+    return bool(_HTTP_PREVIOUS_STEP_REF_RE.search(url or ""))
+
+
 def _build_step_args(step: dict, context: dict, case_id: int, run_id: int) -> list:
     """根据步骤定义和上下文，构建 activity 参数列表。
 
@@ -347,8 +356,6 @@ def _build_step_args(step: dict, context: dict, case_id: int, run_id: int) -> li
     - config 中的 template 变量 {{xxx}} 会从 context 中解析
     - case_id / run_id 始终可从 workflow input 获取
     """
-    import re
-
     cfg = step.get("config") or {}
     step_type = step.get("type", "activity")
 
@@ -376,9 +383,18 @@ def _build_step_args(step: dict, context: dict, case_id: int, run_id: int) -> li
         return [float(cfg.get("duration_minutes", 5))]
 
     if step_type == "http":
+        url = str(cfg.get("url", "") or "")
+        # B-INJ-09：前序 LLM/工具输出可被外部文本注入，不得作为 http 步骤 URL（否则可把请求
+        # 引导到内网/攻击者地址）；模板写入端与运行时双防线。
+        if http_url_has_previous_step_template(url):
+            raise ApplicationError(
+                f"http 步骤 url 不允许使用 {{{{previous_step.*}}}} 模板变量: {url}",
+                type="HttpUrlTemplateForbidden",
+                non_retryable=True,
+            )
         return [
             cfg.get("method", "GET"),
-            cfg.get("url", ""),
+            url,
             cfg.get("headers", ""),
             cfg.get("body", ""),
         ]
@@ -1065,8 +1081,6 @@ def _build_mcp_kwargs(step: dict, context: dict, case_id: int, run_id: int) -> d
     - config 中的 template 变量 {{xxx}} 会从 context 中解析
     - 上一个步骤的输出可通过 previous_step 引用
     """
-    import re
-
     cfg = step.get("config") or {}
     kwargs: dict[str, Any] = {"case_id": case_id}
 

@@ -15,9 +15,22 @@ from __future__ import annotations
 import ipaddress
 import socket
 from collections.abc import Sequence
+from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+#: 常用出站端口白名单（B-INJ-05 / B-INJ-09）：协议默认端口之外不放行，减少端口探测面。
+ALLOWED_HTTP_PORTS: frozenset[int] = frozenset({80, 443})
+ALLOWED_HTTPS_PORTS: frozenset[int] = frozenset({443})
+ALLOWED_IMAP_PORTS: frozenset[int] = frozenset({143, 993})
+_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+
+
+class OutboundTargetError(ValueError):
+    """出站目标未通过 SSRF 守卫校验（``ValueError`` 子类，调用方可按业务异常包装）。"""
+
 
 #: 必须拒绝的非公网网段。显式列出是为了跨 Python 版本稳定，同时兼容
 #: 只检查私有/环回/保留的历史口径；``is_global`` 再兜底没有列到的非公网段。
@@ -149,3 +162,125 @@ def resolve_validated_ip(host: str) -> str | None:
     if any(not is_public_ip(addr) for addr in addresses):
         return None
     return str(select_pinned_ip(addresses))
+
+
+def validate_port(port: int, *, allowed_ports: frozenset[int] | None = None) -> int:
+    """校验端口范围与可选出站白名单；不合法抛 :class:`OutboundTargetError`。"""
+    if isinstance(port, bool) or not isinstance(port, int):
+        raise OutboundTargetError(f"端口不合法：{port!r}")
+    if port < 1 or port > 65535:
+        raise OutboundTargetError(f"端口不合法：{port}（应在 1–65535）")
+    if allowed_ports is not None and port not in allowed_ports:
+        allowed = ", ".join(str(item) for item in sorted(allowed_ports))
+        raise OutboundTargetError(f"不允许的端口：{port}（仅允许 {allowed}）")
+    return port
+
+
+def validate_outbound_host(
+    host: str,
+    *,
+    port: int | None = None,
+    allowed_ports: frozenset[int] | None = None,
+) -> str:
+    """校验主机（字面 IP 或域名）解析出的全部地址均公网，可选校验端口；返回可钉 IP。"""
+    raw = _strip_host(host)
+    if not raw:
+        raise OutboundTargetError("目标主机为空")
+    if any(ch.isspace() or ch in "/\\@" for ch in raw):
+        raise OutboundTargetError(f"目标主机格式不合法：{raw}")
+    if port is not None:
+        validate_port(port, allowed_ports=allowed_ports)
+    pinned = resolve_validated_ip(raw)
+    if pinned is None:
+        raise OutboundTargetError(f"目标主机属于内网/本机/保留地址或无法解析：{raw}")
+    return pinned
+
+
+def _ascii_host(host: str) -> str:
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
+@dataclass(frozen=True)
+class ValidatedOutboundURL:
+    """通过 SSRF 守卫校验的 URL 及其可钉 IP 请求部件（纯数据）。"""
+
+    url: str
+    scheme: str
+    host: str
+    port: int
+    explicit_port: int | None
+    pinned_ip: str
+    path: str
+    query: str
+
+    @property
+    def sni_hostname(self) -> str:
+        """TLS SNI / 证书校验使用的主机名（ASCII/IDNA）。"""
+        return _ascii_host(self.host)
+
+    @property
+    def host_header(self) -> str:
+        """Host 请求头：保留原域名与显式非默认端口。"""
+        host = self.sni_hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if self.explicit_port is not None and self.port != _DEFAULT_PORTS.get(self.scheme):
+            host = f"{host}:{self.port}"
+        return host
+
+    @property
+    def pinned_url(self) -> str:
+        """主机替换为已校验 IP 的 URL（连接不再二次解析 DNS）。"""
+        host = f"[{self.pinned_ip}]" if ":" in self.pinned_ip else self.pinned_ip
+        netloc = f"{host}:{self.port}"
+        path = self.path or "/"
+        query = f"?{self.query}" if self.query else ""
+        return f"{self.scheme}://{netloc}{path}{query}"
+
+
+def validate_outbound_url(
+    url: str,
+    *,
+    schemes: Sequence[str] = ("http", "https"),
+    allowed_ports: frozenset[int] | None = None,
+) -> ValidatedOutboundURL:
+    """校验出站 URL（协议白名单 / 禁 userinfo / 端口 / 全部解析地址公网），失败抛错。"""
+    raw = (url or "").strip()
+    if not raw:
+        raise OutboundTargetError("URL 为空")
+    if any(ord(ch) < 0x20 or ch in " \t\r\n\\" for ch in raw):
+        raise OutboundTargetError("URL 含非法空白或控制字符")
+    try:
+        split = urlsplit(raw)
+        explicit_port = split.port
+    except ValueError as exc:
+        raise OutboundTargetError(f"URL 格式不合法：{exc}") from exc
+    scheme = split.scheme.lower()
+    allowed_schemes = tuple(item.lower() for item in schemes)
+    if scheme not in allowed_schemes:
+        raise OutboundTargetError(f"仅允许 {'/'.join(allowed_schemes)} 协议：{scheme or '空'}")
+    if split.username is not None or split.password is not None:
+        raise OutboundTargetError("URL 不得携带用户名/密码")
+    host = split.hostname
+    if not host:
+        raise OutboundTargetError("URL 缺少主机名")
+    port = explicit_port if explicit_port is not None else _DEFAULT_PORTS.get(scheme)
+    if port is None:
+        raise OutboundTargetError(f"无法确定端口：{scheme}")
+    validate_port(port, allowed_ports=allowed_ports)
+    pinned = resolve_validated_ip(host)
+    if pinned is None:
+        raise OutboundTargetError(f"目标地址属于内网/本机/保留段或无法解析：{host}")
+    return ValidatedOutboundURL(
+        url=raw,
+        scheme=scheme,
+        host=host,
+        port=port,
+        explicit_port=explicit_port,
+        pinned_ip=pinned,
+        path=split.path,
+        query=split.query,
+    )
