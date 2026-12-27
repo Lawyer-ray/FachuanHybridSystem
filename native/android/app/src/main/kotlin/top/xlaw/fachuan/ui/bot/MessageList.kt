@@ -233,6 +233,12 @@ fun MessageList(
                     index == lastAssistantIndex -> MessageActions.Position.Last
                     else -> MessageActions.Position.Middle
                 }
+                // 朗读回调稳定化（N3 性能）：lambda 按「消息 id」remember，正文用 rememberUpdatedState 读取最新值；
+                // 否则每次流式合帧重组都为每条消息新建 lambda → 行参数不稳定 → 其他消息行也被迫重组。
+                val latestMessage by rememberUpdatedState(message)
+                val onToggleTts: () -> Unit = remember(ttsController, message.id) {
+                    { ttsController.toggle(message.id, latestMessage.content) }
+                }
                 when (message.role) {
                     ChatRole.User -> UserMessageRow(
                         message = message,
@@ -244,7 +250,7 @@ fun MessageList(
                         onOpenHistoryAttachment = onOpenHistoryAttachment,
                         seeingHistoryAttachmentId = seeingHistoryAttachmentId,
                         speaking = ttsController.isSpeaking(message.id),
-                        onToggleTts = { ttsController.toggle(message.id, message.content) },
+                        onToggleTts = onToggleTts,
                     )
 
                     ChatRole.Assistant -> AssistantMessageRow(
@@ -261,7 +267,7 @@ fun MessageList(
                         citationsDraftAttachments = draftAttachments,
                         onOpenDraftAttachment = onOpenDraftAttachment,
                         speaking = ttsController.isSpeaking(message.id),
-                        onToggleTts = { ttsController.toggle(message.id, message.content) },
+                        onToggleTts = onToggleTts,
                     )
 
                     ChatRole.Tool -> ToolMessageRow(message = message, onCancelTool = onCancelTool)
@@ -306,7 +312,21 @@ private fun MessageActionBar(
     onToggleTts: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val items = remember(message, position, streaming, onRegenerate, onQuoteMessage, onCopyToNewSession) {
+    // 键只取 [MessageActions.visibleItems] 真正读取的字段（不拿整条 message）：流式每批 delta 只改 content，
+    // 只要「有无正文」不变就不必重建 items 列表。
+    val hasContent = message.content.isNotBlank()
+    val items = remember(
+        message.role,
+        message.serverId,
+        message.superseded,
+        message.streaming,
+        hasContent,
+        position,
+        streaming,
+        onRegenerate,
+        onQuoteMessage,
+        onCopyToNewSession,
+    ) {
         MessageActions.visibleItems(
             message = message,
             streaming = streaming,
@@ -509,7 +529,8 @@ private fun UserMessageRow(
                     MetaChip("$kindLabel · ${biz.title}")
                 }
                 // X4：有 attachment_id 的附件胶囊可点（下载预览）；旧数据无 id 时退回纯文本。
-                val resolved = resolveUserAttachments(message)
+                val resolved =
+                    remember(message.attachments, message.attachmentNames) { resolveUserAttachments(message) }
                 resolved.forEach { ref ->
                     val loading = ref.attachmentId.isNotBlank() && ref.attachmentId == seeingHistoryAttachmentId
                     val label = if (loading) "附件 · ${ref.name} · 下载中…" else "附件 · ${ref.name}"
@@ -698,8 +719,12 @@ private fun AssistantMessageRow(
             )
         }
 
-        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）
-        MessageProcessSummary.line(message)?.let { line ->
+        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）；按相关字段记录，
+        // 流式正文每次合帧不重建该列表。
+        val processLine = remember(message.activityLog, message.compactionNotices, message.usage) {
+            MessageProcessSummary.line(message)
+        }
+        processLine?.let { line ->
             Text(
                 text = line,
                 style = MaterialTheme.typography.labelSmall,

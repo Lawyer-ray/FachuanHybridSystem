@@ -87,6 +87,8 @@ import top.xlaw.fachuan.core.state.RunPhase
 import top.xlaw.fachuan.core.state.RunRegistry
 import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.StreamFlushPolicy
+import top.xlaw.fachuan.core.state.StreamFlushWindowTracker
 import top.xlaw.fachuan.core.state.UiActionPolicy
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
@@ -1870,6 +1872,9 @@ class AppSessionStore internal constructor(
         var myCall: Call? = null
         // 多专家合议（L1）：每栏一个缓冲，合成 delta 事件时带上 `agent`，consume 才能路由到对应栏气泡。
         val laneBuffers = HashMap<String, DeltaBuffer>()
+        // 各栏累计已写入正文/思考字符数（只增不减），用于 [StreamFlushPolicy] 自适应合帧窗口：
+        // 正文越长整篇 Markdown 重解析越贵，放宽窗口减少重解析次数；控制帧仍立即 flush，语义不变。
+        val flushWindowTracker = StreamFlushWindowTracker()
         val deltaLock = Any()
         var flushScheduled = false
         var pumpClosed = false
@@ -1912,20 +1917,23 @@ class AppSessionStore internal constructor(
         fun appendBuffered(lane: String, type: String, chunk: String) {
             val overflow: Pair<String, String>?
             var shouldSchedule = false
+            var flushWindowMs = StreamFlushPolicy.BASE_WINDOW_MS
             synchronized(deltaLock) {
                 if (pumpClosed) return
                 val buffer = laneBuffers.getOrPut(lane) { DeltaBuffer() }
                 overflow = buffer.append(type, chunk)
+                val windowMs = flushWindowTracker.recordChunk(lane, chunk.length)
                 if (!flushScheduled) {
                     flushScheduled = true
                     shouldSchedule = true
+                    flushWindowMs = windowMs
                 }
             }
             overflow?.let { applyChunks(lane, it.second, it.first) }
             if (shouldSchedule) {
                 val flushJob = storeScope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        delay(DELTA_FLUSH_MS)
+                        delay(flushWindowMs)
                         synchronized(deltaLock) { flushScheduled = false }
                         flushDeltaBuffer()
                     } catch (_: CancellationException) {
@@ -4680,7 +4688,6 @@ class AppSessionStore internal constructor(
     companion object {
         private const val HISTORY_PAGE_SIZE = 200
         private const val MAX_TOKEN_LEN = 8192
-        private const val DELTA_FLUSH_MS = 33L
         private const val DEBUG_MOCK_PREFIX = "debug-mock-"
         internal const val DUPLICATE_NO_ANSWER_TEXT =
             "本轮此前已提交，但服务端未产出回答；请重新发送新问题"

@@ -14,6 +14,8 @@ import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import dev.snipme.highlights.Highlights
 import dev.snipme.highlights.model.SyntaxThemes
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.MarkdownParser
 import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
 
 /**
@@ -57,6 +59,13 @@ fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modif
     val colors = remember(freshColors) { freshColors }
     val typography = remember(freshTypography) { freshTypography }
     val isDark = LocalFachuanIsDark.current
+    // 解析器/口味稳定化（N3 性能）：m3 `Markdown(content, …)` 的 `flavour`/`parser` 默认参数在**每次组合**都
+    // `new GFMFlavourDescriptor()` + `new MarkdownParser(flavour)`（已用 javap 核对 0.46.0 字节码），而
+    // `rememberMarkdownState(content, …, flavour, parser, …)` 会按实例比对把变化输入视为脏输入；
+    // 这里按库默认值（GFMFlavourDescriptor() + MarkdownParser(flavour)）remember 一次传下去，避免
+    // 「内容未变但父级重组」（如朗读开关、主题切换、消息列表参数变化）时被误判为新解析输入。语义与默认等价。
+    val flavour = remember { GFMFlavourDescriptor() }
+    val parser = remember(flavour) { MarkdownParser(flavour) }
     val components = remember(isDark) {
         markdownComponents(
             codeFence = { model ->
@@ -85,6 +94,8 @@ fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modif
         colors = colors,
         typography = typography,
         modifier = modifier.fillMaxWidth(),
+        flavour = flavour,
+        parser = parser,
         components = components,
     )
 }

@@ -2075,6 +2075,60 @@ class StateAppSessionStoreTest {
         assertEquals(1, store.state.value.recoverableSends.size)
     }
 
+    @Test
+    fun longStreamingContentWidensFlushWindowButControlFramesFlushImmediately() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sLong"))
+        store.selectSession("sLong")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val captured = AtomicReference<(SSEFrame) -> Unit>()
+        api.sendImpl = { _, _, _, _, onFrame, _ ->
+            captured.set(onFrame)
+            started.countDown()
+            release.await()
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "sendImpl 已启动") { started.count == 0L }
+        val onFrame = captured.get()!!
+        // 一次性灌入 4500 字：累计长度跨过 4k 门槛 → 下一批合帧窗口放宽到 80ms。
+        onFrame(
+            sseFrame(
+                null,
+                AgentStreamEvent(type = "delta", sessionId = "sLong", agent = "pi", content = "长".repeat(4_500)),
+            ),
+        )
+        scheduler.runCurrent()
+        fun assistantContent(): String =
+            store.state.value.messages.lastOrNull { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+                ?.content.orEmpty()
+        assertEquals("合帧窗口内（0ms）不应提前刷新", "", assistantContent())
+        scheduler.advanceTimeBy(50)
+        scheduler.runCurrent()
+        // 旧固定 33ms 窗口此时已经冲刷；自适应后 50ms 仍在 80ms 窗口内。
+        assertEquals("50ms 时仍应处于 80ms 自适应窗口内", "", assistantContent())
+        scheduler.advanceTimeBy(40)
+        scheduler.runCurrent()
+        assertEquals("越过 80ms 窗口后必须完整冲刷且不丢字", 4_500, assistantContent().length)
+        // 控制帧不受窗口约束：done 帧到来时立即 flush + 结算。
+        onFrame(
+            sseFrame(
+                null,
+                AgentStreamEvent(type = "delta", sessionId = "sLong", agent = "pi", content = "尾"),
+            ),
+        )
+        onFrame(sseFrame(21, doneEvent(77, sessionId = "sLong")))
+        release.countDown()
+        pump()
+        awaitUntil(message = "流式结束") {
+            !store.state.value.streaming &&
+                store.state.value.messages.any { it.serverId == 77 }
+        }
+        assertEquals(4_501, assistantContent().length)
+    }
+
     // ── C-01 账号级缓存接线（PR #801 SessionCacheRepository 新 API） ─────────
 
     @Test
