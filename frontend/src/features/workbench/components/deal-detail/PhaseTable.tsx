@@ -174,7 +174,7 @@ function PhaseRows({
         )}
       >
         <td className="h-9 pl-5 align-middle max-[900px]:pl-3">
-          <span className={cn('text-small whitespace-nowrap tabular-nums', p.startDate ? 'text-muted-foreground' : 'text-muted-foreground/55')}>
+          <span className={cn('text-small whitespace-nowrap tabular-nums', p.startDate ? 'text-muted-foreground' : 'text-muted-foreground')}>
             {p.startDate ? p.startDate.slice(5) : p.state === 'todo' ? '未开始' : '—'}
           </span>
         </td>
@@ -209,7 +209,7 @@ function PhaseRows({
                 {p.name}
               </span>
             )}
-            <span className="ml-2.5 shrink-0 text-meta whitespace-nowrap text-muted-foreground/62 tabular-nums max-[900px]:hidden">
+            <span className="ml-2.5 shrink-0 text-meta whitespace-nowrap text-muted-foreground tabular-nums max-[900px]:hidden">
               {phaseMetaText(p.folders.length, fileCount)}
             </span>
             {/* 窄屏（<900px，含手机/平板竖屏）：整列「版本」已隐藏，起草入口不能跟着没——
@@ -246,7 +246,7 @@ function PhaseRows({
           <td className="overflow-hidden">
             <span className="flex items-center">
               <span className="block shrink-0" style={{ width: indent + 18 }} />
-              <span className="text-small text-muted-foreground/60">暂无交付物</span>
+              <span className="text-small text-muted-foreground">暂无交付物</span>
             </span>
           </td>
           <td className="max-[900px]:hidden" />
@@ -276,7 +276,7 @@ function PhaseRows({
                 ) : (
                   <span
                     title="计划中的交付物，还没有文件"
-                    className="min-w-0 truncate text-small text-muted-foreground/80"
+                    className="min-w-0 truncate text-small text-muted-foreground"
                   >
                     {d.name}
                   </span>
@@ -354,7 +354,7 @@ function StateTag({ state }: { state: PhaseState }) {
     <span
       className={cn(
         'inline-flex items-center gap-[5px] text-meta font-[550]',
-        state === 'doing' ? 'font-[650] text-foreground' : state === 'todo' ? 'text-muted-foreground/55' : 'text-muted-foreground/85',
+        state === 'doing' ? 'font-[650] text-foreground' : state === 'todo' ? 'text-muted-foreground' : 'text-muted-foreground',
       )}
     >
       <span
@@ -369,7 +369,7 @@ function StateTag({ state }: { state: PhaseState }) {
 }
 
 function fileStateClass(d: PhaseDeliverable): string {
-  if (d.planned || d.state === 'todo') return 'text-muted-foreground/55'
+  if (d.planned || d.state === 'todo') return 'text-muted-foreground'
   if (d.state === 'doing') return 'font-[650] text-foreground'
-  return 'text-muted-foreground/85'
+  return 'text-muted-foreground'
 }

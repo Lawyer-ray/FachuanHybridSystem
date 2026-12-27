@@ -51,7 +51,7 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
             </span>
           </div>
           {q.data.checks.length === 0 ? (
-            <p className="text-small text-muted-foreground/75">
+            <p className="text-small text-muted-foreground">
               当前阶段暂无专项校验（就绪度按「一审起诉条件」「二审答辩条件」两套问题分流）。
             </p>
           ) : (
@@ -70,7 +70,7 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
                       {c.label}
                     </span>
                     {c.detail && <span className="ml-1.5 text-meta text-muted-foreground">{c.detail}</span>}
-                    {c.field && <span className="ml-1.5 text-micro text-muted-foreground/60">依据 {c.field}</span>}
+                    {c.field && <span className="ml-1.5 text-micro text-muted-foreground">依据 {c.field}</span>}
                   </span>
                 </li>
               ))}
@@ -138,7 +138,7 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
                     </span>
                   )}
                   {s.status === 'miss' && s.reason && (
-                    <span className="text-meta text-muted-foreground/70">{s.reason}</span>
+                    <span className="text-meta text-muted-foreground">{s.reason}</span>
                   )}
                 </li>
               )
@@ -174,7 +174,7 @@ export function ConflictCard({ caseId }: { caseId: number }) {
       }
     >
       {!data ? (
-        <p className="text-small text-muted-foreground/75">
+        <p className="text-small text-muted-foreground">
           把本案当事人与既有客户 / 在办案件比对（同名+证件号同 → 确定冲突；同名不同证件号 → 疑似，需人工复核）。
           点右上角「开始检查」。
         </p>
