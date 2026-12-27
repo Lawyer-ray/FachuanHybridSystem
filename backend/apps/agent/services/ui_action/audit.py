@@ -543,6 +543,16 @@ async def apply_receipt(call_id: str, *, outcome: str, code: str, location: str)
     ``error_code`` 只在 ``outcome="error"`` 时保留：别的结局带着 code，读表的人会把
     「中止」误读成路由故障。
     """
+    # 非审计档（safe）没有占位行：直接返回 False，不打那两条注定 0 行的条件 UPDATE
+    # （N-R7-02：真机回执曾打出 ``UPDATE ... WHERE outcome='unknown'`` 却查无此行，
+    # 因为 safe 动作按设计就不写台账）。只有 dispatch 时明确标记过的 call_id 才跳过；
+    # 没有标记（含缓存读失败）照旧走原逻辑，绝不漏更新审计行。
+    from . import ack
+
+    if ack.is_unaudited_call(call_id):
+        logger.debug("UI 动作回执跳过台账更新（非审计档无占位行）: call_id=%s", call_id)
+        return False
+
     # 延迟 import：理由见模块 docstring。
     from django.db import DatabaseError
     from django.db.models import Q
@@ -594,6 +604,13 @@ async def apply_verification(call_id: str, *, verified: bool | None, note: str =
     ``verified=None``（无法核实）是一份**合法结论**而不是「没结论」：它同样要落
     ``verify_note``，否则事后只看到一个空值，分不清「没核实过」与「核了但核不了」。
     """
+    # 非审计档没有占位行，不起这条空 UPDATE（理由同 :func:`apply_receipt`）。
+    from . import ack
+
+    if ack.is_unaudited_call(call_id):
+        logger.debug("UI 动作核实跳过台账更新（非审计档无占位行）: call_id=%s", call_id)
+        return False
+
     # 延迟 import：理由见模块 docstring。
     from django.db import DatabaseError
 

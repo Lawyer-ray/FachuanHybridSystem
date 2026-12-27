@@ -69,6 +69,12 @@ ACK_KEY_PREFIX = "agent:uiack:"
 ACK_TTL = 60
 #: ``call_id → 派发它的会话`` 的键前缀（上行回执做归属校验用，TTL 同上）。
 SESSION_KEY_PREFIX = "agent:uiack:session:"
+#: 标记「这条 call_id 是无台账的非审计档（safe）」的键前缀。
+#: 回执/核实端点靠它跳过注定 0 行的条件 UPDATE（N-R7-02）；**只有正向标记才跳过**，
+#: 没标记（含写缓存失败）一律照旧打 UPDATE——审计宁可多一次空写，不能漏更新一行。
+UNAUDITED_KEY_PREFIX = "agent:uiack:unaudited:"
+#: 非审计标记的存活时长（秒）：≥ ``audit.RECEIPT_TTL``（300s），覆盖迟到回执的窗口。
+UNAUDITED_TTL = 300
 
 #: 积压回执的存活时长（秒，与 :data:`ACK_TTL` 同寿命，理由见模块 docstring）。
 PENDING_TTL = 60.0
@@ -327,6 +333,63 @@ def dispatch_session(call_id: str) -> str | None:
         _DISPATCH_SESSIONS.pop(call_id, None)
         return None
     return session_id
+
+
+#: 非审计调用的进程内标记：``call_id -> 写入时刻``（与 :data:`_DISPATCH_SESSIONS` 同一模式）。
+#: 只有 ``publish_ui_action`` 对非审计档（safe）成功下发时才会登记。
+_UNAUDITED_CALLS: dict[str, float] = {}
+
+
+def _prune_unaudited_calls(now: float) -> None:
+    """丢掉过期的非审计标记，避免常驻进程无限长大。"""
+    for key in list(_UNAUDITED_CALLS):
+        if now - _UNAUDITED_CALLS[key] >= UNAUDITED_TTL:
+            _UNAUDITED_CALLS.pop(key, None)
+
+
+def mark_unaudited_call(call_id: str) -> None:
+    """标记这条 ``call_id`` 属于无台账的非审计档（safe）。
+
+    跨进程语义同 :func:`mark_dispatch_session`：派发在 MCP 进程、回执 POST 在 Django
+    进程，有 Redis 时必须写缓存；无 Redis 时同进程路径靠进程内副本。写缓存失败只
+    warn 不抛：:func:`is_unaudited_call` 拿不准时返回 ``False``（照旧打 UPDATE），
+    最坏只是多一次空写，绝不会漏更新审计行。
+    """
+    if not call_id:
+        return
+    now = time.monotonic()
+    _UNAUDITED_CALLS[call_id] = now
+    _prune_unaudited_calls(now)
+    if not redis_cache_enabled():
+        return
+    try:
+        _cache().set(f"{UNAUDITED_KEY_PREFIX}{call_id}", "1", UNAUDITED_TTL)
+    except _CACHE_ERRORS:
+        logger.warning("记录 UI 动作非审计标记失败（回执会多打一次空 UPDATE，不影响审计）: %s", call_id, exc_info=True)
+
+
+def is_unaudited_call(call_id: str) -> bool:
+    """这条 ``call_id`` 是否**明确**属于无台账的非审计档（safe）；拿不准一律返回 ``False``。
+
+    方向刻意是反的（没标记 = 照旧打 UPDATE）：漏写审计行的代价远高于多两次 0 行
+    UPDATE；只有 dispatch 时明确登记过「safe 不写台账」的 call_id 才跳过。
+    """
+    if not call_id:
+        return False
+    if redis_cache_enabled():
+        try:
+            if _cache().get(f"{UNAUDITED_KEY_PREFIX}{call_id}"):
+                return True
+        except _CACHE_ERRORS:
+            logger.warning("读取 UI 动作非审计标记失败（按「有占位行」照旧更新）: %s", call_id, exc_info=True)
+            return False
+    stamp = _UNAUDITED_CALLS.get(call_id)
+    if stamp is None:
+        return False
+    if time.monotonic() - stamp >= UNAUDITED_TTL:
+        _UNAUDITED_CALLS.pop(call_id, None)
+        return False
+    return True
 
 
 #: 每会话的积压：``session_id -> [(写入时刻, {call_id, action}), ...]``（最旧在前）。
