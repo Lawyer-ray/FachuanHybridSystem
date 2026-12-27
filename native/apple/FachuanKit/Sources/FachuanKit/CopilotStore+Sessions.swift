@@ -1,6 +1,74 @@
 import Foundation
+import Observation
+import ObjectiveC
+
+// MARK: - 专业 Bot 收件人槽（P2-6）
+
+/// `CopilotStore.selectedBotId` 的存储盒。
+///
+/// 为什么不直接给 `CopilotStore` 加存储属性：`CopilotStore.swift` 不在本批文件所有权内
+/// （并行 worker 正在改它），Swift 扩展又不能声明存储属性。这里用关联对象把一个小型
+/// `@Observable` 盒挂到 store 实例上：
+/// - 每个 store 一份（退登换 store 自然丢弃，不污染新账号）；
+/// - 视图读 `store.selectedBotId` 会订阅到盒的 `selectedBotId`（Observation 按对象跟踪），
+///   改值照常驱动 SwiftUI 刷新；
+/// - 语义对齐 Web `store/bot.ts`：这个槽是「下一个**新会话**交给哪条 Bot 服务」，
+///   不是给当前会话换人（`bot_id` 只在 `POST /agent/sessions` 建会话时生效）。
+@MainActor @Observable
+private final class CopilotBotSelectionBox {
+    /// 下一个新会话要带的 `bot_id`（`nil` = 裸会话，后端走部署默认）。
+    var selectedBotId: String?
+    /// 提交那一刻冻结的建会话 `bot_id`（key = `SessionRun.id`）：建会话在后台 Task 里
+    /// 才发生，用户期间切了新对话/换了 Bot，在途这一轮仍按原 Bot 建会话，不漂移。
+    @ObservationIgnored var creationBotByRun: [UUID: String] = [:]
+}
+
+@MainActor
+private var fachuanBotSelectionBoxKey: UInt8 = 0
 
 extension CopilotStore {
+    /// 当前收件人（专业 Bot）：下一个**新会话**用它建（`CreateSessionRequest.bot_id`）。
+    ///
+    /// - 在新对话里选中某个专业 Bot：`CopilotScreen.onSelectBot` 写入；
+    /// - 切到已绑定 Bot 的会话：由该会话的 `AgentSession.botId` 回填（见 `loadSelection`）；
+    /// - 新对话（`startDraft`）/ 切到裸会话：清为 `nil`——上一次的选择不跨对话继承。
+    /// 已创建的会话不能改绑 Bot（`bot_id` 只在建会话时生效）。
+    public var selectedBotId: String? {
+        get { botSelectionBox.selectedBotId }
+        set { botSelectionBox.selectedBotId = Self.normalizedBotId(newValue) }
+    }
+
+    /// 后端 `SessionOut.bot_id` 用空串表示「未绑定任何 Bot」；空串/纯空白一律归一为 `nil`。
+    static func normalizedBotId(_ raw: String?) -> String? {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 把收件人槽同步成某条会话自己的绑定（切会话 / 建会话成功后用）。
+    func syncSelectedBot(with session: AgentSession?) {
+        selectedBotId = Self.normalizedBotId(session?.botId)
+    }
+
+    /// 冻结本轮建会话的 Bot（在 `startStream` 用户点发送那一刻写入，见 `CopilotStore+Runs`）。
+    func freezeCreationBot(for runID: UUID, botId: String?) {
+        guard let botId = Self.normalizedBotId(botId) else { return }
+        botSelectionBox.creationBotByRun[runID] = botId
+    }
+
+    /// 取出并移除本轮冻结的 Bot（只消费一次，不泄漏 UUID 条目）。
+    func takeFrozenCreationBot(for runID: UUID) -> String? {
+        botSelectionBox.creationBotByRun.removeValue(forKey: runID)
+    }
+
+    private var botSelectionBox: CopilotBotSelectionBox {
+        if let existing = objc_getAssociatedObject(self, &fachuanBotSelectionBoxKey) as? CopilotBotSelectionBox {
+            return existing
+        }
+        let box = CopilotBotSelectionBox()
+        objc_setAssociatedObject(self, &fachuanBotSelectionBoxKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return box
+    }
+
     // MARK: - Sessions
 
     public func loadSessions() async { await refreshSessions(reportError: true) }
@@ -43,10 +111,12 @@ extension CopilotStore {
             if let id = currentSessionId, selection.key.kind != nil {
                 guard let scope = selectedSession?.businessScope, selection.key.matches(scope) else {
                     activate(.session(id), scope: nil)
+                    syncSelectedBot(with: byID[id])
                     errorMessage = "会话归属已变化或暂时无法确认，原稿已保留，请重新选择会话。"
                     return
                 }
                 currentScope = scope.kind == .chat ? nil : scope
+                syncSelectedBot(with: byID[id])
             }
         } catch {
             if drafts.matches(epoch), sessionsRequest == request { onTaskMutation?() }
@@ -123,6 +193,9 @@ extension CopilotStore {
         guard drafts.isActive, !sessionId.isEmpty, !deleting.contains(sessionId) else { return nil }
         if currentSessionId == sessionId, isStreaming { return nil }
         activate(.session(sessionId), scope: nil)
+        // 先按列表缓存回填收件人槽（避免切会话瞬间 bot 胶囊闪空），
+        // 历史加载确认会话后再以权威 `session.botId` 覆盖（见 `loadSelection`）。
+        syncSelectedBot(with: sessions.first { $0.sessionId == sessionId })
         let loading = selection
         isLoadingHistory = true
         return Task { await loadSelection(sessionId, loading: loading) }
@@ -196,6 +269,8 @@ extension CopilotStore {
         }
         if (selectedModel ?? "").isEmpty, !session.llmModel.isEmpty { selectedModel = session.llmModel }
         if (selectedBackend ?? "").isEmpty, !session.agentKind.isEmpty { selectedBackend = session.agentKind }
+        // P2-6：收件人槽是「会话自己的绑定」——切到哪个会话就回填它的 `bot_id`（裸会话为 nil）。
+        syncSelectedBot(with: session)
         let epoch = selection
         await loadPending()
         guard drafts.matches(epoch) else { return }
@@ -236,12 +311,17 @@ extension CopilotStore {
     public func startDraft(scope: SessionScope) {
         guard drafts.isActive else { return }
         activate(.local(UUID()), scope: scope)
+        // 新对话从「不指定 Bot」起步（对齐 Web `store/bot.ts`）：上一次选的专业 Bot
+        // 不跨对话继承；要某条 Bot 服务，在新对话里重新选（onSelectBot 会先 startDraft 再写入）。
+        selectedBotId = nil
     }
 
     public func selectLocalDraft(_ key: DraftKey) {
         guard drafts.isActive, drafts.localDrafts.contains(where: { $0.key == key }),
               let scope = localScope(for: key) else { return }
         activate(key.destination, scope: scope)
+        // 本地草稿是尚未建会话的新对话：收件人槽同样从「不指定」起步。
+        selectedBotId = nil
     }
 
     /// 显式 API 与首发共用创建闸门。界面上的「新建」只选一个独立本地稿，不预建空会话。
@@ -252,14 +332,18 @@ extension CopilotStore {
             errorMessage = "请先确认新会话归属"
             return
         }
+        // 收件人槽必须在 startDraft 之前读：startDraft 会把槽清回「不指定」。
+        let botId = selectedBotId
         if currentSessionId != nil || !selection.key.matches(target) { startDraft(scope: target) }
         guard !isCreatingSession, !isSubmitting, runtime.turn?.phase != .creationUnknown else { return }
         let epoch = selection
         do {
-            let session = try await ensureSession(epoch.key, scope: target, agentKind: agentKind)
+            let session = try await ensureSession(epoch.key, scope: target, agentKind: agentKind, botId: botId)
             guard drafts.matches(epoch), let actual = session.businessScope,
                   let key = drafts.bindLocal(epoch.key, to: session.sessionId, scope: actual) else { return }
             activate(key.destination, scope: actual.title.isEmpty ? target : actual)
+            // P2-6：会话已由服务端落定 Bot，收件人槽回填服务端权威值（服务端可能改写了 scope）。
+            syncSelectedBot(with: session)
             // 刚创建的会话没有任何历史；避免后续发送后误显「加载更早的消息」（MAC-R1-005）。
             runtime.noMoreHistory = true
         } catch {
@@ -267,12 +351,22 @@ extension CopilotStore {
         }
     }
 
-    func ensureSession(_ local: DraftKey, scope: SessionScope, agentKind: String?) async throws -> AgentSession {
+    func ensureSession(
+        _ local: DraftKey,
+        scope: SessionScope,
+        agentKind: String?,
+        botId: String? = nil
+    ) async throws -> AgentSession {
         guard drafts.isActive, local.sessionID == nil, local.matches(scope), creating.insert(local).inserted else {
             throw SendIssue("新会话正在创建，请稍候。")
         }
         defer { creating.remove(local) }
-        let session = try await api.createSession(title: "", agentKind: agentKind, scope: scope)
+        let session = try await api.createSession(
+            title: "",
+            agentKind: agentKind,
+            scope: scope,
+            botId: Self.normalizedBotId(botId)
+        )
         try Task.checkCancellation()
         guard drafts.isActive, !session.sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               session.origin == scope.origin, session.status != "archived",
@@ -309,7 +403,10 @@ extension CopilotStore {
             guard count > 0 else { throw SendIssue("未确认删除，草稿已保留。") }
             sessionsRequest = UUID()
             sessions.removeAll { $0.sessionId == sessionId }
-            if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
+            if currentSessionId == sessionId {
+                activate(.local(UUID()), scope: .chat)
+                selectedBotId = nil
+            }
             runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
             publishActiveRunCount()
             drafts.discardSession(sessionId)

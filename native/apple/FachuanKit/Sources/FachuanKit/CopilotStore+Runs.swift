@@ -97,6 +97,11 @@ extension CopilotStore {
         let session = runtime
         let previous = session.turn
         let run = SessionRun(snapshot: snapshot, previous: previous, supportsSteering: supportsSteering(snapshot.agents))
+        // P2-6：新会话首发在用户点发送这一刻冻结收件人（专业 Bot）——建会话在后台 Task 里
+        // 才发生，期间切新对话/换 Bot 不能让在途这一轮换个人建会话（对齐 `sendSnapshot` 冻结语义）。
+        if session.key.sessionID == nil {
+            freezeCreationBot(for: run.id, botId: selectedBotId)
+        }
         if let previous, previous.sendID == snapshot.id {
             // 可重试的旧占位不含正文或工具，重投不能再多出一份提问。
             session.messages.removeAll { previous.bubbleIDs.contains($0.id) && $0.serverId == nil }
@@ -147,10 +152,15 @@ extension CopilotStore {
 
     private func launch(_ run: SessionRun, in session: SessionRuntime) -> Task<Void, Never> {
         let task = Task { [weak self] in
-            guard let self, self.live(session, run) else { return }
+            guard let self else { return }
+            // 一次性取出并移除：无论本轮是否真的走到建会话（被取消/失效），都不在盒里留下 UUID 条目。
+            let creationBotId = self.takeFrozenCreationBot(for: run.id)
+            guard self.live(session, run) else { return }
             do {
                 if session.key.sessionID == nil {
-                    let created = try await self.ensureSession(session.key, scope: run.scope, agentKind: run.agents.first?.kind)
+                    let created = try await self.ensureSession(
+                        session.key, scope: run.scope, agentKind: run.agents.first?.kind, botId: creationBotId
+                    )
                     guard self.live(session, run) else { return }
                     guard let real = self.drafts.bindLocal(session.key, to: created.sessionId, scope: run.scope, sendID: run.sendID) else {
                         throw SendIssue("不能安全绑定新会话。")

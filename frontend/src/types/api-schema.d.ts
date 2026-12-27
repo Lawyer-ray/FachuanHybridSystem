@@ -3287,6 +3287,8 @@ export interface paths {
          *     先补扫已入库邮件（同步、快），再提交 IMAP 异步同步拉新邮件。
          *     两步均幂等，重复点不会产生重复记录。详见
          *     ``apps.contracts.services.payment.pending_sync_service``。
+         *
+         *     安全审计 A-08：两类扫描均为全局范围并会提交外部 IMAP 同步任务，仅管理员可触发。
          */
         post: operations["apps_contracts_api_payment_intake_api_sync_pending"];
         delete?: never;
@@ -3374,6 +3376,8 @@ export interface paths {
          * @description 确认归属并写入收款记录。
          *
          *     ``contract_id`` 省略即采纳系统建议；传入即人工改判。
+         *     目标合同的对象级 ACL 在服务层按当前请求的 ``AccessContext`` 统一校验
+         *     （A-01：请求体里的 ``contract_id`` 不可信）。
          */
         post: operations["apps_contracts_api_payment_intake_api_confirm_intake_endpoint"];
         delete?: never;
@@ -3525,7 +3529,7 @@ export interface paths {
         put?: never;
         /**
          * Rescan
-         * @description 手动补扫近 N 天邮件（幂等）。
+         * @description 手动补扫近 N 天邮件（幂等，仅管理员，安全审计 A-08）。
          */
         post: operations["apps_contracts_api_invoice_intake_api_rescan"];
         delete?: never;
@@ -9983,7 +9987,7 @@ export interface paths {
         put?: never;
         /**
          * Create Folder Template
-         * @description 创建文件夹模板
+         * @description 创建文件夹模板（全局配置，仅管理员，安全审计 A-06）
          */
         post: operations["apps_documents_api_folder_template_api_create_folder_template"];
         delete?: never;
@@ -10006,13 +10010,13 @@ export interface paths {
         get: operations["apps_documents_api_folder_template_api_get_folder_template"];
         /**
          * Update Folder Template
-         * @description 更新文件夹模板
+         * @description 更新文件夹模板（全局配置，仅管理员，安全审计 A-06）
          */
         put: operations["apps_documents_api_folder_template_api_update_folder_template"];
         post?: never;
         /**
          * Delete Folder Template
-         * @description 删除文件夹模板(软删除)
+         * @description 删除文件夹模板(软删除，全局配置，仅管理员，安全审计 A-06)
          */
         delete: operations["apps_documents_api_folder_template_api_delete_folder_template"];
         options?: never;
@@ -10058,7 +10062,7 @@ export interface paths {
         put?: never;
         /**
          * Create Placeholder
-         * @description 创建替换词
+         * @description 创建替换词（全局配置，仅管理员，安全审计 A-06）
          */
         post: operations["apps_documents_api_placeholder_api_create_placeholder"];
         delete?: never;
@@ -10104,13 +10108,13 @@ export interface paths {
         get: operations["apps_documents_api_placeholder_api_get_placeholder"];
         /**
          * Update Placeholder
-         * @description 更新替换词
+         * @description 更新替换词（全局配置，仅管理员，安全审计 A-06）
          */
         put: operations["apps_documents_api_placeholder_api_update_placeholder"];
         post?: never;
         /**
          * Delete Placeholder
-         * @description 删除替换词(软删除)
+         * @description 删除替换词(软删除，全局配置，仅管理员，安全审计 A-06)
          */
         delete: operations["apps_documents_api_placeholder_api_delete_placeholder"];
         options?: never;
@@ -11769,7 +11773,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Wechat Intake Config */
+        /**
+         * Get Wechat Intake Config
+         * @description 当前开关与消息文件是否存在（仅管理员；不返回本机路径与内部用户名）。
+         */
         get: operations["apps_wechat_intake_api_intake_api_get_wechat_intake_config"];
         put?: never;
         post?: never;
@@ -11788,7 +11795,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Scan Wechat Intake */
+        /**
+         * Scan Wechat Intake
+         * @description 触发全局微信来件扫描（部署级副作用，仅管理员，安全审计 A-05）。
+         */
         post: operations["apps_wechat_intake_api_intake_api_scan_wechat_intake"];
         delete?: never;
         options?: never;
@@ -11803,7 +11813,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Wechat Intake Records */
+        /**
+         * List Wechat Intake Records
+         * @description 全所微信来件台账（跨客户数据，仅管理员，安全审计 A-05）。
+         */
         get: operations["apps_wechat_intake_api_intake_api_list_wechat_intake_records"];
         put?: never;
         post?: never;
@@ -13211,8 +13224,9 @@ export interface paths {
          * @description 为当前用户签发一张短时下载票据。
          *
          *     Query / body:
-         *         resource: 可选，目标资源的日志标识（如 ``media:materials/a.pdf``）。
-         *                   仅写入日志，不参与权限判定，长度上限 200 字符。
+         *         resource: 目标路径（如 ``/media/materials/a.pdf`` 或
+         *                   ``/api/v1/.../download``）。签发时归一化写入票据并绑定，
+         *                   兑现时必须命中同一路径；空值会被拒绝（无法绑定资源的票不可用）。
          *
          *     Returns:
          *         ticket: 票据字符串，拼接到下载 URL 的 ``?ticket=`` 参数上；
@@ -14819,7 +14833,7 @@ export interface paths {
         };
         /**
          * Qoder Auth
-         * @description 当前 qoder 登录态（只读本地凭据文件，不起进程、不联网）。
+         * @description 当前 qoder 登录态（只读本地凭据文件，不起进程、不联网；部署级配置仅管理员可见）。
          */
         get: operations["apps_agent_api_qoder_auth_api_qoder_auth"];
         put?: never;
@@ -14841,7 +14855,7 @@ export interface paths {
         put?: never;
         /**
          * Qoder Login Start
-         * @description 发起一次浏览器授权，返回授权链接。
+         * @description 发起一次浏览器授权，返回授权链接（部署级共享账号授权，仅管理员，安全审计 A-12）。
          *
          *     Raises:
          *         HttpError 503: CLI 找不到 / 启动失败 / 30 秒内没给出链接（``BackendError``
@@ -14863,7 +14877,7 @@ export interface paths {
         };
         /**
          * Qoder Login Status
-         * @description 轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404）。
+         * @description 轮询某次授权的状态（未知 id 返回 ``state=expired``，不抛 404；仅管理员，安全审计 A-12）。
          */
         get: operations["apps_agent_api_qoder_auth_api_qoder_login_status"];
         put?: never;
@@ -32223,7 +32237,7 @@ export interface components {
         };
         /**
          * DownloadTicketIn
-         * @description 签发票据的入参。``resource`` 仅用于日志排障，不参与权限判定。
+         * @description 签发票据的入参。``resource`` 为目标路径，票据只能用于该路径。
          */
         DownloadTicketIn: {
             /**
@@ -32876,6 +32890,35 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /**
+         * PendingApprovalOut
+         * @description 离线待审（``GET /approvals/pending``）的一条审批。
+         *
+         *     ``needs_second_confirmation`` 与 SSE ``approval_request``（``sse_types.py``）同源：
+         *     由已落库的 ``risk_level`` 经 ``services.approval.risk.needs_second_confirmation``
+         *     规则算出。离线补拉原本缺这个字段，原生端只能硬编码 false、靠 ``critical`` 补偿——
+         *     后端一旦调整二次确认策略（例如 high 也需再确认）就会漏提示。
+         */
+        PendingApprovalOut: {
+            /** Approval Id */
+            approval_id: string;
+            /** Session Id */
+            session_id: string;
+            /** Tool Name */
+            tool_name: string;
+            /** Tool Args */
+            tool_args: {
+                [key: string]: unknown;
+            };
+            /** Risk Level */
+            risk_level: string;
+            /** Needs Second Confirmation */
+            needs_second_confirmation: boolean;
+            /** Created At */
+            created_at: string;
+            /** Waiter Dead */
+            waiter_dead: boolean;
         };
         /**
          * Status
@@ -52611,9 +52654,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["PendingApprovalOut"][];
                 };
             };
         };
@@ -55385,4 +55426,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 2100e76ff7ff6c4b8423a549a0286e96ee519a8099223f1325546e13ea12154e
+// openapi-json-sha256: 3c13da8f0058150ebe1b41e6eaaf41f2574b1b093d0c807e77af2c7fa7529bf8

@@ -12,17 +12,17 @@ from typing import Any
 
 from django.http import HttpResponse
 from django.utils import timezone
-from ninja import Query, Router
+from ninja import Query, Router, Schema
 
 from apps.core.http.download import build_download_response
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..models import AgentApproval
 from ..schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
-from ..services.approval import _waiter_is_alive, classify_risk, decide_approval, get_approval_for_decision
+from ..services.approval import RiskLevel, _waiter_is_alive, classify_risk, decide_approval, get_approval_for_decision
 from ..services.approval import list_approvals as list_approval_records
 from ..services.approval import list_pending_for_user as list_pending_approvals
-from ..services.approval import request_approval
+from ..services.approval import needs_second_confirmation, request_approval
 from ..services.approval.queries import approval_export_csv, list_approvals_for_export
 from ._helpers import _current_user, _user_id
 
@@ -115,8 +115,43 @@ async def submit_approval_decision(  # pragma: no cover
     return {"success": ok, "approved": payload.approved}
 
 
-@router.get("/approvals/pending", response=list[dict[str, Any]])
-async def list_pending_approvals_endpoint(request: Any) -> list[dict[str, Any]]:  # pragma: no cover
+class PendingApprovalOut(Schema):
+    """离线待审（``GET /approvals/pending``）的一条审批。
+
+    ``needs_second_confirmation`` 与 SSE ``approval_request``（``sse_types.py``）同源：
+    由已落库的 ``risk_level`` 经 ``services.approval.risk.needs_second_confirmation``
+    规则算出。离线补拉原本缺这个字段，原生端只能硬编码 false、靠 ``critical`` 补偿——
+    后端一旦调整二次确认策略（例如 high 也需再确认）就会漏提示。
+    """
+
+    approval_id: str
+    session_id: str
+    tool_name: str
+    tool_args: dict[str, Any]
+    risk_level: str
+    #: 是否要求在审批弹窗再确认一次（紧急级）；历史/非法等级按 false。
+    needs_second_confirmation: bool
+    created_at: str
+    #: P2-4：等待进程已死（心跳键过期）——前端可提示「该审批可能已失效」
+    waiter_dead: bool
+
+
+def _needs_second_confirmation(risk_level: str) -> bool:
+    """已存 ``risk_level`` 字符串 → 是否需二次确认（与 SSE 同一规则、同一函数）。
+
+    ``AgentApproval.risk_level`` 是普通 ``CharField``（历史记录可能为空串或非枚举值）；
+    解析不出等级时按 ``False``——与 ``needs_second_confirmation`` 只认 ``critical``
+    的口径一致，不让脏数据把普通卡片误标成需二次确认。
+    """
+    try:
+        level = RiskLevel((risk_level or "").strip())
+    except ValueError:
+        return False
+    return needs_second_confirmation(level)
+
+
+@router.get("/approvals/pending", response=list[PendingApprovalOut])
+async def list_pending_approvals_endpoint(request: Any) -> list[PendingApprovalOut]:  # pragma: no cover
     """当前用户**仍待处理**的审批（离线审批入口）。
 
     任务式后台运行没有 SSE 连接，高危工具会挂起等决定。用户下次打开
@@ -124,16 +159,16 @@ async def list_pending_approvals_endpoint(request: Any) -> list[dict[str, Any]]:
     """
     records = await list_pending_approvals(user_id=_user_id(request))
     return [
-        {
-            "approval_id": str(a.approval_id),
-            "session_id": str(a.session.session_id) if a.session is not None else "",
-            "tool_name": a.tool_name,
-            "tool_args": a.tool_args or {},
-            "risk_level": a.risk_level,
-            "created_at": a.created_at.isoformat(),
-            # P2-4：等待进程已死（心跳键过期）——前端可提示「该审批可能已失效」
-            "waiter_dead": not _waiter_is_alive(str(a.approval_id)),
-        }
+        PendingApprovalOut(
+            approval_id=str(a.approval_id),
+            session_id=str(a.session.session_id) if a.session is not None else "",
+            tool_name=a.tool_name,
+            tool_args=a.tool_args or {},
+            risk_level=a.risk_level,
+            needs_second_confirmation=_needs_second_confirmation(a.risk_level),
+            created_at=a.created_at.isoformat(),
+            waiter_dead=not _waiter_is_alive(str(a.approval_id)),
+        )
         for a in records
     ]
 

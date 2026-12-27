@@ -99,6 +99,22 @@ public struct ChatHeaderBar: View {
         return scope.kind != .chat
     }
 
+    /// P2-6：会话绑定的专业 Bot 名（`AgentSession.botId` ↔ `GET /agent/bots` 清单）。
+    ///
+    /// 名字查不到（清单未到 / Bot 已被删）时返回 nil：不编一个名字，chip 不显示
+    /// （与 Web `use-recipient` 的 `selectedBotName: undefined` 同口径）。会话上的
+    /// `bot_id` 是历史事实、不是外键，Bot 删了旧会话仍留着这个 id。
+    public static func boundBotName(botId: String?, bots: [AgentBotSummary]) -> String? {
+        let bound = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bound.isEmpty else { return nil }
+        let matched = bots.first { $0.botId == bound }?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (matched?.isEmpty ?? true) ? nil : matched
+    }
+
+    private var currentBotName: String? {
+        Self.boundBotName(botId: currentSession?.botId, bots: bots)
+    }
+
     private var scopeIcon: String {
         currentScope?.kind == .caseGroup ? "briefcase" : "square.stack"
     }
@@ -131,6 +147,10 @@ public struct ChatHeaderBar: View {
 
             if hasBusinessScope {
                 scopePill
+            }
+
+            if let currentBotName {
+                botPill(currentBotName)
             }
 
             if isCurrentTask,
@@ -283,6 +303,27 @@ public struct ChatHeaderBar: View {
         } else {
             label
         }
+    }
+
+    /// 当前会话绑定的专业 Bot 胶囊（只读标识：`bot_id` 只在建会话时生效，不能在此换绑）。
+    private func botPill(_ name: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "cpu")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.accentPillFg)
+                .accessibilityHidden(true)
+            Text(name)
+                .fachuanFont(.micro, weight: .medium)
+                .foregroundStyle(FachuanColor.accentPillFg)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .background(FachuanColor.accentPillBg, in: Capsule())
+        .help("本会话由专业 Bot「\(name)」服务；已建会话不能改绑，换 Bot 请先开新对话")
+        .accessibilityLabel("当前专业 Bot：\(name)")
+        .accessibilityIdentifier("bot.topBar.botChip")
     }
 
     @ViewBuilder
