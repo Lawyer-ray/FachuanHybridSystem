@@ -75,6 +75,104 @@ public static class SmoothStream
     /// <summary>True when pacing should be active (frontend SMOOTH_STREAM_MAX_LENGTH guard).</summary>
     public static bool ShouldPace(string full) => full.Length <= MaxLength;
 
+    /// <summary>Length-only pacing check for a streaming message (never materializes the text).</summary>
+    public static bool ShouldPace(CopilotMessage message) => message.ContentLength <= MaxLength;
+
+    /// <summary>
+    /// Allocation-free twin of <see cref="AdvanceCodePoints(string, int, int)"/> that walks the
+    /// message buffer through <see cref="CopilotMessage.ContentCharAt"/>.
+    /// </summary>
+    public static int AdvanceCodePoints(CopilotMessage message, int from, int count)
+    {
+        var length = message.ContentLength;
+        if (count <= 0) return Math.Min(Math.Max(0, from), length);
+        var pos = Math.Max(0, from);
+        var left = count;
+        while (left > 0 && pos < length)
+        {
+            var code = message.ContentCharAt(pos);
+            var isHigh = code >= 0xD800 && code <= 0xDBFF;
+            var next = pos + 1;
+            var paired = isHigh && next < length && message.ContentCharAt(next) >= 0xDC00 && message.ContentCharAt(next) <= 0xDFFF;
+            pos = paired ? pos + 2 : pos + 1;
+            left -= 1;
+        }
+        return pos;
+    }
+
+    /// <summary>
+    /// Allocation-free twin of <see cref="NextStreamCut(string, int)"/>: identical cut positions
+    /// (code-point safe, table rows snap to line boundaries) but reads the message buffer
+    /// directly instead of requiring the UI thread to materialize the whole answer. The text can
+    /// grow concurrently (store thread appends): out-of-range reads yield '\0' and simply cut at
+    /// the current length.
+    /// </summary>
+    public static int NextStreamCut(CopilotMessage message, int from)
+    {
+        var fullLength = message.ContentLength;
+        var start = Math.Max(0, Math.Min(from, fullLength));
+        var backlog = fullLength - start;
+        if (backlog <= 0) return fullLength;
+
+        var step = Math.Max(MinStep, (int)Math.Ceiling(backlog / (double)BacklogDivisor));
+        var cut = AdvanceCodePoints(message, start, step);
+        var liveLength = message.ContentLength;
+        if (cut >= liveLength) return liveLength;
+
+        var lineStart = message.ContentLastIndexOf('\n', Math.Max(0, cut - 1)) + 1;
+        if (!IsTableRow(message, lineStart)) return cut;
+
+        var newlineAt = message.ContentIndexOf('\n', lineStart);
+        if (newlineAt < 0) return Math.Max(start, lineStart);
+        var lineEnd = newlineAt + 1;
+        return cut <= lineEnd ? lineEnd : cut;
+    }
+
+    /// <summary>
+    /// Allocation-free twin of <see cref="NextVisible(string, string)"/>: returns the UTF-16
+    /// length the UI should render this tick. Callers then slice only that prefix with
+    /// <see cref="CopilotMessage.SnapshotPrefix"/>.
+    /// </summary>
+    public static int NextVisibleLength(CopilotMessage message, string? displayed)
+    {
+        displayed ??= "";
+        var fullLength = message.ContentLength;
+        if (fullLength > MaxLength) return fullLength;
+        if (displayed.Length == 0 || message.ContentStartsWith(displayed))
+        {
+            var backlog = fullLength - displayed.Length;
+            if (backlog > JumpBacklog) return fullLength;
+            var cut = NextStreamCut(message, displayed.Length);
+            return cut <= displayed.Length ? displayed.Length : cut;
+        }
+        return fullLength;
+    }
+
+    /// <summary>
+    /// Message-aware <see cref="NextVisible(string, string)"/>: same result as passing
+    /// <c>message.Content</c>, but a paced tick that reveals only part of the text slices just
+    /// that prefix and never materializes the full answer (audit R1 T4).
+    /// </summary>
+    public static string NextVisible(CopilotMessage message, string? displayed)
+    {
+        displayed ??= "";
+        var target = NextVisibleLength(message, displayed);
+        // target == full length covers every "show the whole text" branch (pacing off, backlog
+        // jump, rewritten snapshot), including the shrink case where full is shorter than the
+        // previously displayed text.
+        if (target >= message.ContentLength) return message.SnapshotPrefix(message.ContentLength);
+        if (target <= displayed.Length) return displayed;
+        return message.SnapshotPrefix(target);
+    }
+
+    private static bool IsTableRow(CopilotMessage message, int lineStart)
+    {
+        var length = message.ContentLength;
+        var i = lineStart;
+        while (i < length && (message.ContentCharAt(i) == ' ' || message.ContentCharAt(i) == '\t')) i++;
+        return i < length && message.ContentCharAt(i) == '|';
+    }
+
     /// <summary>
     /// Given the currently displayed prefix and the new full text, return the text
     /// the UI should render this tick. Falls back to the full text whenever the
