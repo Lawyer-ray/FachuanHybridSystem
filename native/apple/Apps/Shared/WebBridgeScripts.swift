@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import FachuanKitUI
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -122,5 +123,99 @@ enum WebBridge {
         #elseif os(macOS)
         NSWorkspace.shared.open(url)
         #endif
+    }
+
+    // MARK: - MAC-06 WebBridge v2 脚本
+
+    /// 并排工作台 documentStart 标记脚本：React 启动前写入 `window.__FACHUAN_NATIVE_SPLIT__`。
+    static func splitLayoutDocumentStartScript() -> String {
+        """
+        (function () {
+          try { window.\(NativeBridgeProtocol.splitLayoutFlag) = true; } catch (e) {}
+          try {
+            window.dispatchEvent(new CustomEvent('fachuan:native-split', { detail: { enabled: true } }));
+          } catch (e) {}
+        })();
+        """
+    }
+
+    /// 运行中切换并排态：改标记并让 `nativeBridge.ts` 立即隐藏/恢复 Web 端重复 AI 入口。
+    static func splitLayoutToggleScript(enabled: Bool) -> String {
+        let flag = NativeBridgeProtocol.splitLayoutFlag
+        let literal = enabled ? "true" : "false"
+        return """
+        (function () {
+          try { window.\(flag) = \(literal); } catch (e) {}
+          try {
+            window.dispatchEvent(new CustomEvent('fachuan:native-split', { detail: { enabled: \(literal) } }));
+          } catch (e) {}
+        })();
+        """
+    }
+
+    /// 统一安装 documentStart 用户脚本（bootstrap + 可选并排标记）；重复调用会先清空旧脚本。
+    @MainActor
+    static func installUserScripts(
+        on controller: WKUserContentController,
+        apiBaseURL: URL,
+        splitLayout: Bool
+    ) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(documentStartScript(source: bootstrapScript(apiBaseURL: apiBaseURL)))
+        if splitLayout {
+            controller.addUserScript(documentStartScript(source: splitLayoutDocumentStartScript()))
+        }
+    }
+
+    /// Native → Web v2 命令的 evaluateJavaScript 脚本。
+    /// JSON 串一律经 `jsStringLiteral` 转义后再 `JSON.parse`，避免手工拼接破坏 JS 语法。
+    static func nativeBridgeCommandScript(_ command: NativeBridgeCommand) -> String? {
+        guard let json = command.encodedJSONString() else { return nil }
+        let payloadLiteral = jsStringLiteral(json)
+        return """
+        (function() {
+          var envelope;
+          try { envelope = JSON.parse(\(payloadLiteral)); } catch (e) { return; }
+          try {
+            var bridge = window.__fachuanNativeBridge;
+            if (bridge && typeof bridge.receive === 'function') {
+              bridge.receive(envelope);
+            } else {
+              window.dispatchEvent(new CustomEvent('fachuan:native-bridge', { detail: envelope }));
+            }
+          } catch (e) {}
+        })();
+        """
+    }
+}
+
+// MARK: - v1 / v2 消息分流（WKScriptMessageHandler）
+
+/// MAC-06：`nativeAuth` handler 的 v1/v2 分流器。
+/// - 非 v2 消息（`tokenUpdate` / `logout` / `refresh`）原样交回 `WebViewCoordinator+Delegates`；
+/// - v2 信封在此先做与旧通道同源的「主框架 + 同源白名单」严格校验，再交业务分发。
+@MainActor
+final class WebBridgeMessageRouter: NSObject {
+    private weak var coordinator: WebViewCoordinator?
+
+    init(coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+        super.init()
+    }
+}
+
+extension WebBridgeMessageRouter: WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let coordinator, message.name == WebBridge.messageHandlerName else { return }
+        if let envelope = NativeBridgeEnvelope.decode(messageBody: message.body) {
+            guard message.frameInfo.isMainFrame == true,
+                  coordinator.isAllowed(origin: message.frameInfo.securityOrigin) else { return }
+            coordinator.handleNativeBridgeEnvelope(envelope)
+            return
+        }
+        coordinator.userContentController(userContentController, didReceive: message)
     }
 }

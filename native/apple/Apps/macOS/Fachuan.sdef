@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="法穿SI Copilot 脚本字典">
+    <!-- MAC-14：向 Raycast / Alfred / Hammerspoon 暴露极简只读查询与 ask / open case 动词。
+         全部命令先过隐私锁同源门禁（AppModel.user / monitorAccountID / isPrivacyShielded），
+         未登录或隐私锁激活时由 @objc 履约类写入 scriptErrorString 并返回空，不读取案件或计数。 -->
+    <suite name="Fachuan Scripting" code="Fach" description="法穿SI Copilot 的极简脚本查询与动作（受隐私锁同源门禁拦截）。">
+        <command name="ask" code="Fachaskk" description="把法律问题或待审文本带入法穿草稿（不自动发送）。">
+            <direct-parameter type="text" description="要带入法穿的提问或待审文本。"/>
+            <result type="text" description="投递结果说明。"/>
+            <cocoa class="FachuanAskScriptCommand"/>
+        </command>
+        <command name="open case" code="Fachopnc" description="在法穿中打开指定案件详情（受隐私锁同源门禁拦截）。">
+            <direct-parameter type="integer" description="案件 ID（正整数）。"/>
+            <result type="text" description="打开结果说明。"/>
+            <cocoa class="FachuanOpenCaseScriptCommand"/>
+        </command>
+        <command name="pending counts" code="Fachpcnt" description="只读查询当前待审批、未读一张网与待认领款票计数。">
+            <result type="text" description="三桶待办计数文本。"/>
+            <cocoa class="FachuanPendingCountsScriptCommand"/>
+        </command>
+        <command name="recent cases" code="Fachrcas" description="只读列出解锁态下最近可访问的案件（最多 10 条）。">
+            <result type="text" description="每行一个案件：编号与名称。"/>
+            <cocoa class="FachuanRecentCasesScriptCommand"/>
+        </command>
+    </suite>
+</dictionary>

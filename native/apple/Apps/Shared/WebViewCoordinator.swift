@@ -29,6 +29,12 @@ final class WebViewCoordinator: NSObject {
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
     let refreshHandler: () async -> (access: String, refresh: String)?
+    /// MAC-06：WebBridge v2 内存上下文与回调容器（主控可注入共享实例读取 `activeContext`）。
+    let bridgeState: WebBridgeState
+    /// MAC-06：v2 消息旁路回调（含 `.unknown` / `.invalid`，便于主控接线与排障）。
+    var onNativeBridgeEvent: ((NativeBridgeMessage) -> Void)?
+    /// MAC-06：并排工作台标记；为 true 时 documentStart 注入 `window.__FACHUAN_NATIVE_SPLIT__`。
+    var splitLayoutEnabled = false
     /// 切回 Bot 后延迟把 WebView 设为 `isHidden` 的在途任务（等 SwiftUI 的透明度过渡播完）。
     private var hideTask: Task<Void, Never>?
     /// 首次加载就绪探测的在途令牌（`#root` 有内容后才撤掉加载遮罩）。
@@ -84,7 +90,9 @@ final class WebViewCoordinator: NSObject {
         firstLoad: WebFirstLoadState,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void,
-        refreshHandler: @escaping () async -> (access: String, refresh: String)?
+        refreshHandler: @escaping () async -> (access: String, refresh: String)?,
+        bridgeState: WebBridgeState? = nil,
+        splitLayout: Bool = false
     ) {
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
@@ -97,6 +105,8 @@ final class WebViewCoordinator: NSObject {
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
         self.refreshHandler = refreshHandler
+        self.bridgeState = bridgeState ?? WebBridgeState()
+        self.splitLayoutEnabled = splitLayout
         super.init()
     }
 
@@ -124,10 +134,10 @@ final class WebViewCoordinator: NSObject {
         // 非持久化存储：注入的 token 只存在于当前 WebView 内存，不落 WebKit 磁盘。
         configuration.websiteDataStore = dataStore
         let controller = configuration.userContentController
-        controller.add(coordinator, name: WebBridge.messageHandlerName)
-        controller.addUserScript(
-            WebBridge.documentStartScript(source: WebBridge.bootstrapScript(apiBaseURL: apiBaseURL))
-        )
+        // MAC-06：v1 旧 `nativeAuth` 消息与 v2 业务语义桥都经路由代理；代理先做
+        // `isMainFrame && isAllowed(origin)` 校验，再把 v2 信封交业务分发。
+        controller.add(WebBridgeMessageRouter(coordinator: coordinator), name: WebBridge.messageHandlerName)
+        WebBridge.installUserScripts(on: controller, apiBaseURL: apiBaseURL, splitLayout: coordinator.splitLayoutEnabled)
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = coordinator
@@ -176,10 +186,14 @@ final class WebViewCoordinator: NSObject {
         tokens: (access: String, refresh: String)?,
         navigationRequest: (id: UUID, path: String)? = nil,
         retryGeneration: Int = 0,
-        webView: WKWebView
+        webView: WKWebView,
+        textScale: CGFloat? = nil,
+        splitLayout: Bool? = nil
     ) {
         self.webView = webView
         self.apiBaseURL = apiBaseURL
+        if let textScale { applyPageZoom(textScale, to: webView) }
+        if let splitLayout { setSplitLayout(splitLayout, webView: webView) }
         retryAfterRecovery(generation: retryGeneration, webView: webView)
         if self.webURL != webURL {
             // C-04：非法 Web 入口（非回环明文 http / 带 userinfo/query/fragment 等）不切换目标、
@@ -381,5 +395,61 @@ final class WebViewCoordinator: NSObject {
         webView.evaluateJavaScript(script) { _, _ in
             group.notify(queue: .main) { completion?() }
         }
+    }
+
+    // MARK: - MAC-06 WebBridge v2 双向业务语义桥
+
+    /// v2 信封分发入口（仅在路由代理校验主框架 + 同源后调用）。
+    func handleNativeBridgeEnvelope(_ envelope: NativeBridgeEnvelope) {
+        let message = NativeBridgeMessage.parse(envelope: envelope)
+        bridgeState.apply(message)
+        onNativeBridgeEvent?(message)
+    }
+
+    /// 把 Bot SSE 收到的 `ui_action` 交给已挂载 Web 执行；Web 通过 `uiActionAck` 回执。
+    @discardableResult
+    func dispatchUiAction(callId: String, action: String, payload: [String: JSONValue]) -> Bool {
+        guard let command = NativeBridgeCommand.makeDispatchUiAction(
+            callId: callId, action: action, payload: payload
+        ) else { return false }
+        return sendNativeBridgeCommand(command)
+    }
+
+    /// 向已挂载 Web 请求脱敏页面状态快照；Web 通过 `uiSnapshotReply` 回执。
+    @discardableResult
+    func requestUiSnapshot(requestId: String) -> Bool {
+        guard let command = NativeBridgeCommand.makeRequestUiSnapshot(requestId: requestId) else { return false }
+        return sendNativeBridgeCommand(command)
+    }
+
+    /// Bot 写回磁盘成功后通知并排 Web OnlyOffice 画布：`dirty` 表示磁盘已领先画布。
+    @discardableResult
+    func notifyOnlyOfficeDirty(_ event: OnlyOfficeDirtyEvent) -> Bool {
+        sendNativeBridgeCommand(.onlyOfficeDirty(event))
+    }
+
+    /// 并排态开关：更新后续 documentStart 标记，并通知当前页（Web 端据此隐藏重复 AI 入口）。
+    func setSplitLayout(_ enabled: Bool, webView: WKWebView) {
+        guard splitLayoutEnabled != enabled else { return }
+        splitLayoutEnabled = enabled
+        WebBridge.installUserScripts(
+            on: webView.configuration.userContentController,
+            apiBaseURL: apiBaseURL,
+            splitLayout: enabled
+        )
+        webView.evaluateJavaScript(WebBridge.splitLayoutToggleScript(enabled: enabled), completionHandler: nil)
+    }
+
+    /// Web 标签字号与原生 `settings.textScale` 统一（切 Tab 不再忽大忽小）。
+    func applyPageZoom(_ textScale: CGFloat, to webView: WKWebView) {
+        let zoom = FachuanTextScale.clamped(textScale)
+        guard abs(webView.pageZoom - zoom) > 0.0001 else { return }
+        webView.pageZoom = zoom
+    }
+
+    private func sendNativeBridgeCommand(_ command: NativeBridgeCommand) -> Bool {
+        guard let webView, let script = WebBridge.nativeBridgeCommandScript(command) else { return false }
+        webView.evaluateJavaScript(script, completionHandler: nil)
+        return true
     }
 }

@@ -116,6 +116,10 @@ targets:
           - Info.plist
           - FachuanMac.entitlements
           - FachuanMac.debug.entitlements
+          - Fachuan.sdef
+      - path: Apps/macOS/Fachuan.sdef
+        buildPhase: resources
+      - path: Apps/MacWidgets/MacWidgetSnapshotPublisher.swift
     dependencies:
       - package: FachuanKit
         product: FachuanKit
@@ -123,6 +127,12 @@ targets:
         product: FachuanKitUI
       - package: Sparkle
         product: Sparkle
+      - target: FachuanMacShare
+        embed: true
+      - target: FachuanMacQuickAction
+        embed: true
+      - target: FachuanMacWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac
@@ -145,6 +155,89 @@ targets:
           CODE_SIGN_IDENTITY: Apple Development
           CODE_SIGN_ENTITLEMENTS: Apps/macOS/FachuanMac.debug.entitlements
 
+  FachuanMacShare:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Apps/MacShareExtension
+        excludes:
+          - Info.plist
+          - FachuanMacShare.entitlements
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+    settings:
+      base:
+        PRODUCT_NAME: FachuanMacShare
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac.share
+        INFOPLIST_FILE: Apps/MacShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/MacShareExtension/FachuanMacShare.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
+  FachuanMacQuickAction:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Apps/MacQuickAction
+        excludes:
+          - Info.plist
+          - FachuanMacQuickAction.entitlements
+      - path: Apps/MacShareExtension/MacShareIntakeController.swift
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+    settings:
+      base:
+        PRODUCT_NAME: FachuanMacQuickAction
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac.quickaction
+        INFOPLIST_FILE: Apps/MacQuickAction/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/MacQuickAction/FachuanMacQuickAction.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
+  FachuanMacWidgets:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Apps/MacWidgets
+        excludes:
+          - Info.plist
+          - FachuanMacWidgets.entitlements
+          - MacWidgetSnapshotPublisher.swift
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+    settings:
+      base:
+        PRODUCT_NAME: FachuanMacWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac.widgets
+        INFOPLIST_FILE: Apps/MacWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/MacWidgets/FachuanMacWidgets.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
   FachuanBotTests:
     type: bundle.unit-test
@@ -163,6 +256,7 @@ targets:
       - path: Apps/Shared/CopilotScreen+CaseAndReview.swift
       - path: Apps/Shared/CopilotScreen+WriteBack.swift
       - path: Apps/Shared/FachuanAppIntents.swift
+      - path: Apps/Shared/FachuanAppIntents+Entities.swift
       - path: Apps/Shared/MetricKitObserver.swift
       - path: Apps/Shared/NotificationCenterBridge.swift
       - path: Apps/Shared/ProtectedDraftStorage.swift
@@ -172,6 +266,8 @@ targets:
       - path: Apps/Shared/SpotlightIndexer.swift
       - path: Apps/macOS/ServicesProvider.swift
       - path: Apps/macOS/QuickAskSessionController.swift
+      - path: Apps/macOS/DeadlineCalendarSyncController.swift
+      - path: Apps/MacWidgets/MacWidgetSnapshotPublisher.swift
       - path: Apps/macOS/SettingsPermissionMonitor.swift
     dependencies:
       - package: FachuanKit
