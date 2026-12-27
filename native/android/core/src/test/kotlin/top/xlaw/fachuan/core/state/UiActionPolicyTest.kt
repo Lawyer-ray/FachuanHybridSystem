@@ -71,19 +71,46 @@ class UiActionPolicyTest {
                 args("origin" to "case", "refId" to "515", "title" to "t"),
             ),
         )
-        assertNull(
-            "title 空",
+        // N-R7-01：title 不是必需项（后端 manifest 允许缺省降级为普通打开），空白/缺失都仍返回路径
+        assertEquals(
+            "title 空白仍返回路径",
+            "/cases/2",
             UiActionPolicy.targetPath(
                 "ui_copilot_open",
                 args("origin" to "case", "refId" to 2, "title" to "  "),
             ),
         )
-        assertNull(
-            "title 缺失",
+        assertEquals(
+            "title 缺失仍返回路径",
+            "/cases/2",
             UiActionPolicy.targetPath(
                 "ui_copilot_open",
                 args("origin" to "case", "refId" to 2),
             ),
+        )
+        assertEquals(
+            "唯一真实场景：模型只传 origin+refId（N-R7-01）",
+            "/cases/515",
+            UiActionPolicy.targetPath(
+                "ui_copilot_open",
+                args("origin" to "case", "refId" to 515),
+            ),
+        )
+        assertEquals(
+            "contract 缺 title 仍返回路径",
+            "/projects/9",
+            UiActionPolicy.targetPath(
+                "ui_copilot_open",
+                args("origin" to "contract", "ref_id" to 9),
+            ),
+        )
+        assertNull(
+            "完全无参数（无 origin/refId）",
+            UiActionPolicy.targetPath("ui_copilot_open", args()),
+        )
+        assertNull(
+            "无 origin 只有 refId",
+            UiActionPolicy.targetPath("ui_copilot_open", args("refId" to 2)),
         )
         assertNull("非对象参数", UiActionPolicy.targetPath("ui_copilot_open", JsonPrimitive("x")))
         assertNull("null 参数", UiActionPolicy.targetPath("ui_copilot_open", null))
@@ -110,6 +137,35 @@ class UiActionPolicyTest {
         assertEquals("", decision.detail)
         assertEquals("native", decision.observedLocation)
         assertEquals("/cases/515", decision.webPath)
+    }
+
+    @Test
+    fun decideCopilotOpenWithoutTitleOkWithWebPath() {
+        // N-R7-01：模型漏传 title 时不再降级成 aborted/unsupported，而是照常切 Web
+        val decision = UiActionPolicy.decideUiAction(
+            "ui_copilot_open",
+            args("origin" to "case", "refId" to 515),
+        )
+        assertEquals("ok", decision.outcome)
+        assertEquals("", decision.code)
+        assertEquals("", decision.detail)
+        assertEquals("native", decision.observedLocation)
+        assertEquals("/cases/515", decision.webPath)
+    }
+
+    @Test
+    fun decideCopilotOpenUnknownOriginOrNoArgsUnsupported() {
+        val unknownOrigin = UiActionPolicy.decideUiAction(
+            "ui_copilot_open",
+            args("origin" to "meeting", "refId" to 1),
+        )
+        assertEquals("aborted", unknownOrigin.outcome)
+        assertEquals("unsupported", unknownOrigin.code)
+        assertNull(unknownOrigin.webPath)
+        val empty = UiActionPolicy.decideUiAction("ui_copilot_open", args())
+        assertEquals("aborted", empty.outcome)
+        assertEquals("unsupported", empty.code)
+        assertNull(empty.webPath)
     }
 
     @Test

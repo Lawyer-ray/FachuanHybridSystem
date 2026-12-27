@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -490,9 +491,12 @@ private fun ColumnScope.BotPendingSection(store: AppSessionStore, actions: BotCh
         }
     }
     if (!hasPending) return
+    // N-R7-03：待办区不再参与 Column 的 weight 压缩（原先 weight(1f, fill=false) 与消息列表对半分剩余高度，
+    // 双栏 711dp 高度下高风险审批卡的说明文字会被压到仅约 10px）。改为固定夹在 120–320dp 的可滚动视口：
+    // 消息列表仍用 weight(1f) 吃掉剩余空间；卡片超出 320dp 时在 pending 区内滚动，不挤压卡片本身。
     Column(
         modifier = Modifier
-            .weight(1f, fill = false)
+            .heightIn(min = 120.dp, max = 320.dp)
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
