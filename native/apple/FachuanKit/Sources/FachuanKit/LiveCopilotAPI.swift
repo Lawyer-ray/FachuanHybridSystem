@@ -60,9 +60,12 @@ public struct LiveCopilotAPI: CopilotAPI {
     private let idleTimeout: TimeInterval
 
     /// SSE 空闲超时（等下一块数据，收到任何字节即重置；不是总时长）。
-    /// 后端 chat_api 每 20s 发 `: keepalive` 上线并验证后再把默认值降到 75（3.75×20s）；
-    /// 此前保持 3600，避免审批等待（300s / 900s）期间被客户端误断。
-    public static let defaultSSEIdleTimeout: TimeInterval = 3600
+    /// 后端 `chat_api.py` 已每 20s 发 `: keepalive` 注释帧（PR #869，`with_keepalive`，
+    /// 默认 20s，可由 `CHAT_SSE_KEEPALIVE_SECONDS` 覆盖）；75s 留足 3.75×20s 余量，
+    /// 审批等待（300s / 900s）与长工具调用期间靠 keepalive 保活，不再需要 3600。
+    /// 仅用于 SSE 流式请求（`sendMessage` / `regenerate`）；普通 REST 请求走 `APIClient`
+    /// 的默认超时，不受此值影响。
+    public static let defaultSSEIdleTimeout: TimeInterval = 75
 
     public init(
         baseURL: URL,
@@ -268,10 +271,10 @@ public struct LiveCopilotAPI: CopilotAPI {
             contentType: "application/json",
             accept: "text/event-stream"
         )
-        // SSE 流在审批等待（默认 300s / 紧急 900s）或长工具调用期间没有任何字节：
+        // SSE 流在审批等待（默认 300s / 紧急 900s）或长工具调用期间没有业务字节：
         // URLRequest 默认 60s 空闲超时会把连接掐断，后续 delta/done 全丢。
-        // `idleTimeout` 是空闲超时（收到任何字节即重置），默认 3600；等后端 chat_api
-        // 每 20s 发 `: keepalive` 上线后，才把 defaultSSEIdleTimeout 降到 75。
+        // `idleTimeout` 是空闲超时（收到任何字节即重置），默认 75（后端 chat_api
+        // 每 20s 发 `: keepalive` 注释帧，3.75× 余量）。
         baseRequest.timeoutInterval = idleTimeout
         let request = try await client.authorizedRequest(baseRequest)
         let tokenStore = client.tokenStore
