@@ -143,7 +143,7 @@ function PartyDetailView() {
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] max-[680px]:px-3 max-[680px]:pt-4">
       <nav className="mb-3.5 text-small text-muted-foreground">
-        <Link to={clientList()} className="transition-colors hover:text-foreground">← 当事人库</Link>
+        <Link to={clientList()} className="inline-flex items-center transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2">← 当事人库</Link>
       </nav>
 
       <header className="mb-4">
