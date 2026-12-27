@@ -249,11 +249,30 @@ final class BotAssemblyTests: XCTestCase {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(3)
+        try await waitFor(timeout: .seconds(3), condition)
+    }
+
+    private func waitFor(timeout: Duration, _ condition: @MainActor () async -> Bool) async throws {
+        let end = ContinuousClock.now + timeout
         while !(await condition()) {
             if ContinuousClock.now >= end { throw URLError(.timedOut) }
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    /// 等 SwiftUI 把最新草稿绑定经 `updateNSView` 回写到原生编辑器（`Coordinator.parent` 被整份换新）。
+    /// 固定 `Task.sleep(50ms)` 在慢 runner 上可能不够：待提交闭包（`parent.onKey` → `input.submit`）
+    /// 仍携带上一次呈现捕获的 `SendIntent.revision`，回车会被 `草稿已更改，请重新确认。` 拒绝。
+    /// 这里在 `parent.focusRequest` 打标记；它被下一次真实 `updateNSView` 整份替换即说明
+    /// 包含刚输入草稿（新 revision）的 SwiftUI 呈现已抵达原生编辑器，允许回车。
+    private func waitForComposerRefresh(
+        _ editor: NSTextView,
+        timeout: Duration = .seconds(20)
+    ) async throws {
+        let coordinator = try XCTUnwrap(editor.delegate as? ComposerNativeEditor.Coordinator)
+        let marker = UUID()
+        coordinator.parent.focusRequest = marker
+        try await waitFor(timeout: timeout) { coordinator.parent.focusRequest != marker }
     }
 
     private func ready(_ app: AppModel, session: String = "A") async throws -> CopilotStore {
@@ -1104,7 +1123,9 @@ final class BotAssemblyTests: XCTestCase {
         LiveChatRoundTripTransport.reset()
         let app = model(host: "e2e.test")
         await app.login(username: "1", password: "")
-        try await waitFor { app.store?.isScopeConfirmed == true }
+        // 端到端链路含真实 SwiftUI 首帧布局 + SSE 流；慢 runner/高负载下 3s 默认超时不够，单独放宽。
+        let waitTimeout = Duration.seconds(20)
+        try await waitFor(timeout: waitTimeout) { app.store?.isScopeConfirmed == true }
         let store = try XCTUnwrap(app.store)
         XCTAssertTrue(store.messages.isEmpty, "首页应为空态")
 
@@ -1128,18 +1149,18 @@ final class BotAssemblyTests: XCTestCase {
         }
 
         // 1) 首页居中态找到真实 NSTextView，验证默认开启后端最高思考强度，输入文字并用裸回车发送
-        try await waitFor {
+        try await waitFor(timeout: waitTimeout) {
             content.layoutSubtreeIfNeeded()
             return findTextView(in: content) != nil
         }
-        try await waitFor { !store.backends.isEmpty }
+        try await waitFor(timeout: waitTimeout) { !store.backends.isEmpty }
         XCTAssertEqual(store.selectedThinkingLevel, "high", "加载后端后应默认启用当前支持的最高思考档位")
 
         let homeEditor = try XCTUnwrap(findTextView(in: content))
         homeEditor.insertText("你好，请核对第一轮", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(store.draft.text, "你好，请核对第一轮")
-        // 给 SwiftUI 一个 runloop tick 刷新 Binding；同时在真实点击/按键前验证按钮已解锁
-        try await Task.sleep(for: .milliseconds(50))
+        // 等 SwiftUI 把最新草稿绑定回写到原生编辑器；待提交闭包携带最新 revision 再回车。
+        try await waitForComposerRefresh(homeEditor, timeout: waitTimeout)
 
         let plainReturn = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
@@ -1156,7 +1177,7 @@ final class BotAssemblyTests: XCTestCase {
         homeEditor.keyDown(with: plainReturn)
 
         do {
-            try await waitFor {
+            try await waitFor(timeout: waitTimeout) {
                 store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第一轮回复" }
             }
         } catch {
@@ -1167,18 +1188,18 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertTrue(store.draft.text.isEmpty, "首轮发送后草稿应清空")
 
         // 2) 从首页切换到活跃消息页后，再次在真实 NSTextView 输入并发送第二轮追问
-        try await waitFor {
+        try await waitFor(timeout: waitTimeout) {
             content.layoutSubtreeIfNeeded()
             return findTextView(in: content) != nil
         }
         let chatEditor = try XCTUnwrap(findTextView(in: content))
         chatEditor.insertText("继续核对第二轮", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(store.draft.text, "继续核对第二轮")
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitForComposerRefresh(chatEditor, timeout: waitTimeout)
         chatEditor.keyDown(with: plainReturn)
 
         do {
-            try await waitFor {
+            try await waitFor(timeout: waitTimeout) {
                 store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第二轮回复" }
             }
         } catch {
