@@ -151,9 +151,13 @@ public struct KeychainStore: Sendable {
     }
 
     private func save(_ data: Data, query base: [String: Any]) throws {
+        // C-16：token 用 `AfterFirstUnlockThisDeviceOnly`（后台静默推送 / BGAppRefresh 在锁屏时
+        // 经 TaskMonitor → APIClient → AuthManager.accessToken() → load() 读 token，改
+        // `WhenUnlocked` 会返回 errSecInteractionNotAllowed 导致误判未登录）。
+        // 详见 `KeychainAccessibilityPolicy`。
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: KeychainAccessibilityPolicy.token,
         ]
         let updateStatus = SecItemUpdate(
             base as CFDictionary,
@@ -164,7 +168,7 @@ public struct KeychainStore: Sendable {
         if updateStatus == errSecItemNotFound {
             var addQuery = base
             addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            addQuery[kSecAttrAccessible as String] = KeychainAccessibilityPolicy.token
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             guard addStatus == errSecSuccess else {
                 throw KeychainStoreError.unexpectedStatus(addStatus)
