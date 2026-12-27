@@ -8,14 +8,14 @@ tags:
     clearState: false
 - tapOn:
     id: "shell.newChat"
-- openLink: "fachuan-debug://nav/scope"
+- openLink: "fachuan-debug://nav/scope?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "scope.search"
 - assertVisible:
     id: "scope.item.chat"
 - tapOn:
     id: "scope.item.chat"
-- openLink: "fachuan-debug://mock/context_high"
+- openLink: "fachuan-debug://mock/context_high?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "bot.context.badge"
 - tapOn:
@@ -23,4 +23,4 @@ tags:
 - assertVisible:
     id: "bot.context.compactConfirm"
 - tapOn: "取消"
-- openLink: "fachuan-debug://mock/clear"
+- openLink: "fachuan-debug://mock/clear?token=${MAESTRO_DEBUG_TOKEN}"

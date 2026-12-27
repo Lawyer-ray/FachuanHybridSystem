@@ -112,27 +112,25 @@ resolve_targets() {
     esac
 }
 
-# 读取应用私有目录中的高危指令授权 token（绝不打印到 stdout）
+# 读取应用私有目录中的调试指令授权 token（绝不打印到 stdout）
+# 安全审计 C-02：除只读白名单外，所有 Debug 广播与 fachuan-debug:// 深链指令均需携带该 token。
 fetch_debug_token() {
     local serial="$1"
     "${ADB}" -s "${serial}" shell run-as "${PKG}" cat files/fachuan_debug_token </dev/null 2>/dev/null | tr -d '\r\n' || true
 }
 
 # 向单台设备同步发送 Ordered Broadcast 并解包 resultData（纯 JSON）
+# 自动从设备私有目录读取 token 并作为 --es token 附带，保持 `cmd` / `tap` / `dump` 等全部子命令兼容。
 broadcast_sync() {
     local serial="$1"
     local subcmd="$2"
     shift 2
     local extras=(--es cmd "${subcmd}")
-    case "${subcmd}" in
-        login|logout|set_env|env|clear_cache)
-            local tok
-            tok=$(fetch_debug_token "${serial}")
-            if [[ -n "${tok}" ]]; then
-                extras+=(--es token "${tok}")
-            fi
-            ;;
-    esac
+    local tok
+    tok=$(fetch_debug_token "${serial}")
+    if [[ -n "${tok}" ]]; then
+        extras+=(--es token "${tok}")
+    fi
     if [[ $# -gt 0 ]]; then
         extras+=("$@")
     fi
@@ -444,7 +442,14 @@ cmd_maestro() {
     serials=$(resolve_targets "${target}")
     for s in ${serials}; do
         echo "==> [${s} ($(device_role "${s}"))] 执行 Maestro: ${flow}"
-        maestro --device "${s}" test "${flow}"
+        # 安全审计 C-02：fachuan-debug:// 深链全部需要 token，回归流通过 ${MAESTRO_DEBUG_TOKEN} 注入
+        local tok args
+        tok=$(fetch_debug_token "${s}")
+        args=(--device "${s}" test)
+        if [[ -n "${tok}" ]]; then
+            args+=(-e "MAESTRO_DEBUG_TOKEN=${tok}")
+        fi
+        maestro "${args[@]}" "${flow}"
     done
 }
 

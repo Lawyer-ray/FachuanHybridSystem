@@ -60,23 +60,98 @@ class DebugToolkitTest {
     }
 
     @Test
-    fun `auth guard classifies high-risk commands and verifies tokens strictly`() {
-        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.SetEnv(preset = "lan", lanHost = "10.0.0.1")))
-        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.Login("u", "p")))
-        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.Logout))
-        assertTrue(DebugAuthGuard.isHighRisk(DebugCommand.ClearCache("all")))
+    fun `auth guard classifies every high-risk command and keeps only read-only ones token-free`() {
+        // 安全审计 C-02：写状态 / 驱动界面 / 注入内容 / 可点击指令一律高危
+        val highRisk = listOf(
+            DebugCommand.SetEnv(preset = "lan", lanHost = "10.0.0.1"),
+            DebugCommand.Login("u", "p"),
+            DebugCommand.Logout,
+            DebugCommand.ClearCache("all"),
+            DebugCommand.Nav("debug"),
+            DebugCommand.DeepLink("fachuan://case/42"),
+            DebugCommand.Share("text"),
+            DebugCommand.Theme("dark"),
+            DebugCommand.Mock("approval"),
+            DebugCommand.ExpireToken,
+            DebugCommand.Hud(true),
+            DebugCommand.WebReload,
+            DebugCommand.TapTag("approval.approve", performClick = true),
+            DebugCommand.Jank(reset = true),
+        )
+        highRisk.forEach { assertTrue("应判高危: $it", DebugAuthGuard.isHighRisk(it)) }
 
-        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.Mock("approval")))
-        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.Nav("debug")))
-        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.DumpState))
-        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.UiTree))
-        assertFalse(DebugAuthGuard.isHighRisk(DebugCommand.TapTag("bot.composer.input")))
+        // 只读白名单：仅返回状态 / 坐标 / 视口，不改变应用状态
+        val readOnly = listOf(
+            DebugCommand.DumpState,
+            DebugCommand.UiTree,
+            DebugCommand.WebProbe,
+            DebugCommand.TapTag("bot.composer.input", performClick = false),
+            DebugCommand.Jank(reset = false),
+        )
+        readOnly.forEach { assertFalse("应保持只读免 token: $it", DebugAuthGuard.isHighRisk(it)) }
 
         assertTrue(DebugAuthGuard.verifyToken("sample-debug-token-01", "sample-debug-token-01"))
         assertTrue(DebugAuthGuard.verifyToken("  sample-debug-token-01 \n", "sample-debug-token-01"))
         assertFalse(DebugAuthGuard.verifyToken(null, "sample-debug-token-01"))
         assertFalse(DebugAuthGuard.verifyToken("", "sample-debug-token-01"))
         assertFalse(DebugAuthGuard.verifyToken("wrong-token", "sample-debug-token-01"))
+    }
+
+    @Test
+    fun `external broadcast rejects high-risk commands without token and accepts with matching token`() {
+        val expected = "expected-debug-token-01"
+        val highRisk = listOf(
+            DebugCommand.TapTag("approval.approve", performClick = true),
+            DebugCommand.Mock("approval"),
+            DebugCommand.Share("draft"),
+            DebugCommand.DeepLink("fachuan://case/42"),
+            DebugCommand.ExpireToken,
+            DebugCommand.Nav("settings"),
+        )
+        highRisk.forEach { command ->
+            assertFalse(DebugAuthGuard.authorize(command, null, expected))
+            assertFalse(DebugAuthGuard.authorize(command, "wrong-token", expected))
+            assertTrue(DebugAuthGuard.authorize(command, expected, expected))
+        }
+        // 只读指令广播入口免 token
+        listOf(DebugCommand.DumpState, DebugCommand.UiTree, DebugCommand.WebProbe).forEach { command ->
+            assertTrue(DebugAuthGuard.authorize(command, null, expected))
+        }
+        // tap_tag 只有 click=true 需要 token
+        assertTrue(
+            DebugAuthGuard.authorize(DebugCommand.TapTag("bot.composer.send", performClick = false), null, expected),
+        )
+    }
+
+    @Test
+    fun `deeplink entry requires token even for commands that are read-only over broadcast`() {
+        val expected = "expected-debug-token-01"
+        val entry = DebugAuthGuard.Entry.DEEP_LINK
+        listOf(
+            DebugCommand.Nav("scope"),
+            DebugCommand.Mock("approval"),
+            DebugCommand.Mock("clear"),
+            DebugCommand.DumpState,
+            DebugCommand.TapTag("bot.composer.input", performClick = false),
+            DebugCommand.Jank(reset = false),
+        ).forEach { command ->
+            assertTrue(DebugAuthGuard.requiresToken(command, entry))
+            assertFalse(DebugAuthGuard.authorize(command, null, expected, entry))
+            assertTrue(DebugAuthGuard.authorize(command, expected, expected, entry))
+        }
+        // 广播入口仍需区分高危/只读
+        assertFalse(DebugAuthGuard.requiresToken(DebugCommand.DumpState, DebugAuthGuard.Entry.BROADCAST))
+        assertTrue(DebugAuthGuard.requiresToken(DebugCommand.Mock("approval"), DebugAuthGuard.Entry.BROADCAST))
+    }
+
+    @Test
+    fun `tap tag matching only allows exact test tag so fuzzy click cannot hit neighboring nodes`() {
+        assertEquals(0, DebugUiTreeInspector.exactTagMatchScore("approval.approve", "approval.approve"))
+        assertNull(DebugUiTreeInspector.exactTagMatchScore("approval.approve", "approval"))
+        assertNull(DebugUiTreeInspector.exactTagMatchScore("approval.approve", "app"))
+        assertNull(DebugUiTreeInspector.exactTagMatchScore("shell/approval.approve", "approval.approve"))
+        assertNull(DebugUiTreeInspector.exactTagMatchScore("", ""))
+        assertNull(DebugUiTreeInspector.exactTagMatchScore("", "approval"))
     }
 
     @Test

@@ -152,7 +152,11 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 
 ## 手机 + 平板双真机调试工具链（仅 Debug 变体）
 
-- **正式包 / 联调包共存与安全边界**：Debug 变体已配置 `applicationIdSuffix = ".debug"`（包名 `top.xlaw.fachuan.debug`，桌面名 `法穿 Debug`），可与线上正式包 `top.xlaw.fachuan` 同机共存；`fachuan-debug://` 移除 `BROWSABLE` 防浏览器跨应用劫持，高危外部指令（`set_env`/`login`/`logout`/`clear_cache`）受私有 `files/fachuan_debug_token` 鉴权保护（`dev-device.sh` 通过 `run-as` 自动附带）。
+- **正式包 / 联调包共存与安全边界（安全审计 C-02）**：Debug 变体已配置 `applicationIdSuffix = ".debug"`（包名 `top.xlaw.fachuan.debug`，桌面名 `法穿 Debug`），可与线上正式包 `top.xlaw.fachuan` 同机共存。
+  - 外部调试入口共用私有 `files/fachuan_debug_token` 鉴权（随机 16 字节 hex，写盘后收紧 0600）；`dev-device.sh` 通过 `run-as` 自动读取并以 `--es token` / `?token=` 附带，工具链无需手工操作。
+  - **广播入口** `DebugCommandReceiver` 保持 `exported=true`（adb shell uid 2000 无法命中 signature 级权限，改权限会破坏 `dev-device.sh`）；写状态 / 驱动界面 / 注入内容 / 可点击指令一律要求 token：`login`、`logout`、`set_env`、`clear_cache`、`nav`、`mock`、`share`、`deeplink`、`theme`、`hud`、`web_reload`、`expire_token`、`tap_tag(click=true)`、`jank(reset=true)`；仅只读白名单 `dump_state` / `ui_tree` / `web_probe` / `tap_tag(click=false)` / `jank(reset=false)` 免 token。`isHighRisk` 穷举全部 `DebugCommand` 变体（无 `else`），新增指令未归类会编译失败。
+  - **`fachuan-debug://` 深链入口**改由独立 `DebugDeepLinkActivity` 承接（`exported=true` + 移除 `BROWSABLE`，不挂 `MainActivity`；主入口 `handleDebugIntent` 只接受该 Activity 上下文）；该入口**全部指令**都要求 `?token=`。
+  - `tap_tag` 的进程内匹配只允许 **testTag 精确相等**（`exactTagMatchScore`，禁止前缀/子串/label 模糊匹配），避免 `approval` 误命中 `approval.approve`；按文本点击由 `dev-device.sh` 回退 `uiautomator` 完成。
 - **稳定 UI 锚点 & 进程内毫秒级点击**：根层及独立弹窗 Window 均开启 `testTagsAsResourceId = true`，并内置基于 Compose `RootForTest` / `SemanticsOwner` 的进程内树检查器（`dev-device.sh tap`/`tree`，`<20ms`，SSE 流式动画期间不卡死，未命中时自动回退 `uiautomator`）。
 - **物理隔离调试能力**：全部位于 `app/src/debug/`（`app/src/release/` 为空实现，Release APK 零调试类、零广播声明、零明文放行），支持：
   - **多入口免连线唤起**：登录页底部 Debug 入口 + 设置页「打开调试台」 + 摇一摇手机/平板唤起（未登录卡后端时也能直接切 LAN IP）。
@@ -176,7 +180,7 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 ./native/android/scripts/dev-device.sh rotate tablet land   # 平板切横屏/竖屏（port|land|auto）
 ./native/android/scripts/dev-device.sh dump all             # 同步获取双机脱敏 STATE_DUMP JSON（不清空 logcat）
 ./native/android/scripts/dev-device.sh shot all check       # 双机同步截屏 + uiautomator XML
-./native/android/scripts/dev-device.sh maestro all          # 运行 native/android/maestro/ 回归流（需 Maestro CLI）
+./native/android/scripts/dev-device.sh maestro all          # 运行 native/android/maestro/ 回归流（需 Maestro CLI；自动注入 MAESTRO_DEBUG_TOKEN 供 fachuan-debug:// 深链鉴权）
 ```
 
 

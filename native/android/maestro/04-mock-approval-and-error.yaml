@@ -6,22 +6,22 @@ tags:
 ---
 - launchApp:
     clearState: false
-- openLink: "fachuan-debug://mock/approval"
+- openLink: "fachuan-debug://mock/approval?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "approval.card.debug-mock-approval-1"
 - assertVisible:
     id: "approval.approve"
 - assertVisible:
     id: "approval.reject"
-- openLink: "fachuan-debug://mock/question"
+- openLink: "fachuan-debug://mock/question?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "question.card.debug-mock-question-1"
 - assertVisible:
     id: "question.submit"
-- openLink: "fachuan-debug://mock/stream_error"
+- openLink: "fachuan-debug://mock/stream_error?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "bot.error.banner"
-- openLink: "fachuan-debug://mock/clear"
+- openLink: "fachuan-debug://mock/clear?token=${MAESTRO_DEBUG_TOKEN}"
 - assertNotVisible:
     id: "approval.card.debug-mock-approval-1"
 - assertNotVisible:

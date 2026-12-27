@@ -16,6 +16,10 @@ import top.xlaw.fachuan.BuildConfig
  * 仅 Debug 变体广播接收器：供 `adb shell am broadcast -a <applicationId>.DEBUG --es cmd ...`
  * 同步驱动真机调试动作，并通过 Ordered Broadcast 的 `resultData` 直接把 JSON 响应回传给宿主机 stdout，
  * 无需 `adb logcat -c` 与 `sleep` 盲等。
+ *
+ * 安全边界（安全审计 C-02）：`exported=true` 是为兼容 adb shell（无应用签名，无法命中 signature 级权限）；
+ * 所有写状态 / 驱动界面 / 注入内容的指令都必须携带 `--es token <files/fachuan_debug_token>`，
+ * 只读白名单（`dump_state` / `ui_tree` / `web_probe` / `tap_tag(click=false)` / `jank(reset=false)`）免 token。
  */
 class DebugCommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -29,7 +33,7 @@ class DebugCommandReceiver : BroadcastReceiver() {
             return
         }
         val token = DebugCommandParser.extractToken(intent)
-        if (!DebugAuthGuard.authorizeExternal(context, command, token)) {
+        if (!DebugAuthGuard.authorizeExternal(context, command, token, DebugAuthGuard.Entry.BROADCAST)) {
             Log.w(TAG, "拒绝未授权的高危 Debug 指令: ${command::class.simpleName}")
             resultCode = Activity.RESULT_CANCELED
             resultData = """{"ok":false,"error":"unauthorized"}"""
