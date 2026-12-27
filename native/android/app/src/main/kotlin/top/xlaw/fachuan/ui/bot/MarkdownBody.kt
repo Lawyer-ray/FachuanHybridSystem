@@ -215,8 +215,13 @@ internal fun prepareMarkdownForDisplay(content: String, streaming: Boolean): Str
  * - 围栏内的空行不算块边界：行的首个非空白字符以 ``` 开头即翻转 `inFence`（与
  *   [stabilizeStreamingMarkdown] 的围栏奇偶判定一致，缩进围栏同样计数），`inFence == true` 时空行被
  *   忽略，因此未闭合围栏不会把前缀切在代码块中间；
- * - 没有任何围栏外空行 → `"" to content`（整段都还在增长，全部走 O(tail)）；
- * - 恒有 `first + second == content`（stable 保留原空行分隔符，不丢字符）。
+ * - 没有任何围栏外空行时降级按句末标点切分（R10 N-R10-03）：在围栏外非表格行内扫描句末标点
+ *   `。！？；｡.!?;`（ASCII `! ? .` 仅当后紧跟空白或行尾才算句末，避免 `3.14`/`v1.2` 被切）；
+ *   只保留**切点之后仍留足 `MIN_TAIL_CHARS`（120）字符**的最后一个命中（连同其后紧跟的空白）
+ *   作为 `punctBoundary`——tail 永远不小于 120 字，避免每打一个字就切导致 tail 几乎等于全文；
+ *   表格行（trim 后以 `|` 开头）与围栏内不参与句末命中；整段全是表格/无标点/不足 120 字尾段 →
+ *   `"" to content`；
+ * - 恒有 `first + second == content`（stable 保留原空行分隔符/句末后空白，不丢字符）。
  *
  * 抽取为纯函数便于 JVM 单测覆盖分段边界；视觉上 stable 末段与 tail 首段之间由各自 `Markdown`
  * 顶层的 leading block spacer 还原整篇解析间距。
@@ -226,6 +231,7 @@ internal fun splitStablePrefix(content: String, streaming: Boolean): Pair<String
     if (content.isEmpty()) return "" to ""
     var inFence = false
     var boundary = 0
+    var punctBoundary = 0
     var cursor = 0
     val length = content.length
     while (cursor < length) {
@@ -247,12 +253,40 @@ internal fun splitStablePrefix(content: String, streaming: Boolean): Pair<String
             if (!inFence) boundary = cursor
             continue
         }
-        if (content.startsWith(FENCE_PREFIX, firstNonWs) && firstNonWs + FENCE_PREFIX.length <= lineEnd) {
+        val isFenceLine = content.startsWith(FENCE_PREFIX, firstNonWs) &&
+            firstNonWs + FENCE_PREFIX.length <= lineEnd
+        if (isFenceLine) {
             inFence = !inFence
+            continue
+        }
+        // 句末标点降级切分：围栏内、表格行（trim 后以 | 开头）不参与命中。
+        if (!inFence && content[firstNonWs] != '|') {
+            var index = firstNonWs
+            while (index < lineEnd) {
+                val ch = content[index]
+                val hit = when (ch) {
+                    '。', '！', '？', '；', '｡', ';' -> true
+
+                    // ASCII 句点/叹号/问号需后跟空白或行尾才算句末，避免 3.14 / v1.2 被误切。
+                    '!', '?', '.' -> index + 1 >= lineEnd || content[index + 1].isWhitespace()
+
+                    else -> false
+                }
+                if (hit) {
+                    var afterWs = index + 1
+                    while (afterWs < length && content[afterWs].isWhitespace()) afterWs += 1
+                    // 只保留切点后仍留足 MIN_TAIL_CHARS 的命中（尾块不缩到 120 字以下）。
+                    if (afterWs < length && length - afterWs >= MIN_TAIL_CHARS) {
+                        punctBoundary = afterWs
+                    }
+                }
+                index += 1
+            }
         }
     }
-    if (boundary <= 0) return "" to content
-    return content.substring(0, boundary) to content.substring(boundary)
+    if (boundary > 0) return content.substring(0, boundary) to content.substring(boundary)
+    if (punctBoundary <= 0) return "" to content
+    return content.substring(0, punctBoundary) to content.substring(punctBoundary)
 }
 
 /**
@@ -349,5 +383,8 @@ private fun looksLikeTableSeparator(content: String, lineStart: Int, lineEnd: In
 
 private const val FENCE_PREFIX = "```"
 private const val TABLE_SEPARATOR_ROW = "| --- | --- | --- |"
+
+/** 句末标点降级切分时 tail 至少保留的字符数（R10 N-R10-03）：防止刚打一个句号就切、tail 近乎全文。 */
+internal const val MIN_TAIL_CHARS = 120
 
 private val TABLE_SEPARATOR_REGEX = Regex("""^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$""")

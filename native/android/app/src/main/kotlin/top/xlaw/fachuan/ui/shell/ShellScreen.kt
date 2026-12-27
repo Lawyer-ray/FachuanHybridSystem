@@ -102,6 +102,7 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.UiActionPolicy
 import top.xlaw.fachuan.core.state.toggleSessionArchive
 import top.xlaw.fachuan.core.state.toggleSessionPin
 import top.xlaw.fachuan.data.AppConfig
@@ -717,6 +718,10 @@ fun ShellScreen(
                     onWebReload = onWebReload,
                 )
                 HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+                // ui_action 反馈条提升到壳顶层（R10 N-R10-01）：ui_copilot_open 成功路径会同帧切到
+                // Web Tab，放在 Bot 页内会导致 running/ok 条永远看不到；提到这里后 Bot/Web 都可见。
+                UiActionBannerBar(store = store)
 
                 // 离线提示条（F-07）：store.offline 置位时在 Bot 页顶部持续展示，可手动重试
                 if (selectedTab == ShellTab.Bot && offline) {
@@ -1483,6 +1488,57 @@ private fun RenameSessionDialog(initialTitle: String, onDismiss: () -> Unit, onC
             ) { Text("取消") }
         },
     )
+}
+
+/**
+ * `ui_action` 反馈条（对齐 Apple `uiActionBannerView`；R10 N-R10-01 提升到壳顶层）：
+ * 收到动作亮「AI 正在操作：…」，回执后 ok（1.2s 消失）/ error（8s，右侧带「在 Web 标签打开」兜底按钮）。
+ * 顶层渲染保证 `ui_copilot_open` 同帧切 Web Tab 时 running/ok 条在 Web 页顶部也可见，且 Bot 页不再重复显示。
+ */
+@Composable
+private fun UiActionBannerBar(store: AppSessionStore) {
+    val banner by store.stateSlice { it.uiActionBanner }
+    val current = banner ?: return
+    val isError = current.state == UiActionPolicy.BANNER_ERROR
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag(UiTestTags.BOT_UI_ACTION_BANNER)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(10.dp),
+        color = if (isError) colors.errorContainer else colors.secondaryContainer,
+        contentColor = if (isError) colors.onErrorContainer else colors.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = UiActionPolicy.uiActionBannerText(current.action, current.state),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isError) {
+                TextButton(
+                    onClick = { store.openWebPath(current.webPath ?: "/") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(UiTestTags.BOT_UI_ACTION_OPEN_WEB),
+                ) {
+                    Text(
+                        text = "在 Web 标签打开",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Bot 页离线提示条（F-07）：store.offline 置位时持续可见，提供「重试」重新拉取会话/待办/水位。 */
