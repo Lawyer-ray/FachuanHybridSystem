@@ -199,9 +199,10 @@ final class MacR1QuickAskPrivacyTests: XCTestCase {
 
     func testFachuanAppDismissesQuickAskWhenPrivacyShieldTurnsOn() throws {
         let text = try source("Apps/Shared/FachuanApp.swift")
-        let onChange = try body(of: ".onChange(of: model.isPrivacyShielded)", in: text, length: 320)
-        XCTAssertTrue(onChange.contains("shielded"), "必须监听遮罩状态")
-        XCTAssertTrue(onChange.contains("QuickAskPanelController.shared.dismiss()"), "遮罩生效必须立即收起速问面板")
+        // 遮罩覆盖层出现（系统锁屏 / 生物识别锁 / lockOnInactive 切后台）即收起速问面板。
+        let overlay = try body(of: "private var privacyShieldOverlay: some View", in: text, length: 900)
+        XCTAssertTrue(overlay.contains("if state.isShielded {"), "必须按遮罩态分支")
+        XCTAssertTrue(overlay.contains(".onAppear { QuickAskPanelController.shared.dismiss() }"), "遮罩出现必须立即收起速问面板")
 
         // 热键回调仍走 toggle：由 toggle 内部统一判 canUseQuickAsk
         XCTAssertTrue(text.contains("QuickAskPanelController.shared.toggle(model: model)"))

@@ -193,12 +193,6 @@ private struct AppRootView: View {
         #if os(macOS)
         .onAppear { consumePendingOpenSettings() }
         .onChange(of: model.pendingOpenSettings) { _, _ in consumePendingOpenSettings() }
-        .onChange(of: model.isPrivacyShielded) { _, shielded in
-            // C-12：系统锁屏 / 生物识别锁 / lockOnInactive 切后台生效时，立即收起速问面板。
-            if shielded {
-                QuickAskPanelController.shared.dismiss()
-            }
-        }
         .onChange(of: settings.globalHotKeyEnabled) { _, enabled in
             guard !isSecondaryWindow else { return }
             GlobalHotKeyManager.shared.configure(enabled: enabled) { [model] in
@@ -356,6 +350,9 @@ private struct AppRootView: View {
             deviceLocked: model.isMacScreenLocked
         )
         if state.isShielded {
+            #if os(macOS)
+            // C-12：隐私遮罩出现（系统锁屏 / 生物识别锁 / lockOnInactive 切后台）时，
+            // 独立 NSPanel 不受根层遮罩覆盖，必须同时收起全局速问面板。
             PrivacyShieldView(state: state) {
                 if state.unlockPrompt == .manualSignIn {
                     Task { await model.logout() }
@@ -363,6 +360,16 @@ private struct AppRootView: View {
                     Task { await model.biometricLock.unlock() }
                 }
             }
+            .onAppear { QuickAskPanelController.shared.dismiss() }
+            #else
+            PrivacyShieldView(state: state) {
+                if state.unlockPrompt == .manualSignIn {
+                    Task { await model.logout() }
+                } else {
+                    Task { await model.biometricLock.unlock() }
+                }
+            }
+            #endif
         }
     }
 
