@@ -86,7 +86,8 @@ class TestCasesLimit:
             result = await case_api.list_cases(request, HttpResponse())
         # 带 offset 后切片显式写成 [offset : offset+limit]，语义与旧 qs[:200] 等价
         assert qs.slices == [slice(0, 200)]
-        assert result == []
+        # 端点已改为自己渲染 HttpResponse 直出（跳掉 Ninja 二次校验），空结果集即 "[]"
+        assert result.content == b"[]"
 
     def test_case_number_branch_respects_limit_and_offset(self, authenticated_client):
         """案号分支同样受 limit/offset 约束（b-0063-f1）：命中多条时不得全量返回。"""
