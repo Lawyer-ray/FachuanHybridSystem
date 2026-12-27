@@ -1,9 +1,12 @@
 import { useMemo, type ReactNode } from 'react'
-import { FolderPlus, Loader2 } from 'lucide-react'
+import { FolderPlus } from 'lucide-react'
 
+import { LoadingBlock } from '@/components/shared/AsyncState'
 import { errMessage } from '@/lib/errors'
 import type { FolderOwnerKind } from '../../api'
 import type { FolderEntryMutation, TreeCtx } from './folder-tree-types'
+import { FolderLayerError } from './folder-tree-ui'
+import { HeaderAction, SectionHead } from './ui'
 import { FolderNodeList } from './FolderNodeList'
 import { TreeContextMenu } from './folder-tree-menu'
 import { buildFolderMenuItems } from './folder-tree-menu-items'
@@ -27,6 +30,8 @@ export function FolderTree({
   title,
   headerActions,
   newFolderLabel = '新建文件夹',
+  newFolderAriaLabel,
+  treeLabel,
   onReviewFile,
   onOpenFile,
   selectedSubpath,
@@ -45,6 +50,13 @@ export function FolderTree({
   headerActions?: ReactNode
   /** 「新建子文件夹」按钮的文案；右栏窄，用「新建」而不是「新建文件夹」 */
   newFolderLabel?: string
+  /**
+   * 「新建」按钮的无障碍名。文案被缩写成「新建」时，读屏要能听到「新建文件夹」；
+   * 不传则退回可见文案（不带 `aria-label`，避免与文案重复播报）。
+   */
+  newFolderAriaLabel?: string
+  /** 树的读屏名字（不传则退回 `title` / 「文件夹」） */
+  treeLabel?: string
   /** 传入时文件行 hover 显「AI 审查」按钮（非诉详情页的合同回审入口） */
   onReviewFile?: (f: { subpath: string; name: string }) => void
   /**
@@ -105,48 +117,62 @@ export function FolderTree({
   // 标题行不跟着树一起滚、也不跟着加载态消失：
   // 一是「改绑定」在目录读不出来时恰恰最需要（路径绑错了就靠它救），
   // 二是加载瞬间少一行会让右栏跳一下。
-  const header = (
-    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-      {title && (
-        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
+  // 标题/动作用 ui.tsx 的 SectionHead + HeaderAction（与右栏及案件卡同一套）。
+  const newFolderAction = (
+    <HeaderAction onClick={() => state.setCreatingIn('')}>
+      <FolderPlus aria-hidden className="size-3.5 flex-none" />
+      {newFolderAriaLabel ? (
+        <>
+          {/* 文案缩写成「新建」时，读屏名仍须是完整的「新建文件夹」 */}
+          <span aria-hidden>{newFolderLabel}</span>
+          <span className="sr-only">{newFolderAriaLabel}</span>
+        </>
+      ) : (
+        newFolderLabel
       )}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
-          onClick={() => state.setCreatingIn('')}
-        >
-          <FolderPlus className="size-3.5" /> {newFolderLabel}
-        </button>
+    </HeaderAction>
+  )
+  const header = title ? (
+    <SectionHead
+      title={title}
+      action={
+        <>
+          {newFolderAction}
+          {headerActions}
+        </>
+      }
+      className="mb-1 flex-wrap gap-x-2 gap-y-1"
+    />
+  ) : (
+    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="ml-auto flex flex-wrap items-center gap-1">
+        {newFolderAction}
         {headerActions}
-      </div>
+      </span>
     </div>
   )
 
   let body: ReactNode
   if (root.isPending) {
-    body = (
-      <div className="flex items-center gap-2 py-3 text-small text-muted-foreground">
-        <Loader2 className="size-3.5 animate-spin" />
-        正在读取文件夹…
-      </div>
-    )
+    // 加载态走 LoadingBlock（role="status" + aria-live），不手写裸 spinner
+    body = <LoadingBlock size="sm" text="正在读取文件夹…" className="justify-start py-2 text-meta" />
   } else if (root.isError) {
+    // 根层与子层共用同一行（带重试）：一次临时失败不该看着像「文件夹没了」
     body = (
-      <div className="flex flex-wrap items-center gap-2 py-2 text-small text-muted-foreground/70">
-        <span>{errMessage(root.error, '文件夹读取失败')}</span>
-        {/* 没有重试的话，唯一出路是刷新整页——一次临时失败看着像「文件夹没了」 */}
-        <button
-          type="button"
-          className="cursor-pointer underline underline-offset-2 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
-          onClick={() => void root.refetch()}
-        >
-          重试
-        </button>
-      </div>
+      <FolderLayerError
+        message={errMessage(root.error, '文件夹读取失败')}
+        onRetry={() => void root.refetch()}
+      />
     )
   } else {
-    body = <FolderNodeList ctx={ctx} subpath="" actions={actions} />
+    body = (
+      <FolderNodeList
+        ctx={ctx}
+        subpath=""
+        actions={actions}
+        treeLabel={treeLabel ?? title ?? '文件夹'}
+      />
+    )
   }
 
   return (
