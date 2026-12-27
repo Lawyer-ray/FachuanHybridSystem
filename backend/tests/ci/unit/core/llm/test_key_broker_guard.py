@@ -615,8 +615,12 @@ def test_ensure_safe_binding_allows_explicit_loopback_opt_in_with_warning(
 def test_ensure_safe_binding_passes_with_token_on_any_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(broker.BROKER_TOKEN_ENV, "test-broker-token")
     monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    checked = 0
     for host in ("127.0.0.1", "0.0.0.0", "10.0.0.5"):
         broker._ensure_safe_binding(host)
+        checked += 1
+    assert checked == 3
+    assert broker.broker_token() == "test-broker-token"
 
 
 def test_main_refuses_startup_without_token_on_loopback(
