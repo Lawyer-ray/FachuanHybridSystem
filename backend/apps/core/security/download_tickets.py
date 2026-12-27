@@ -69,51 +69,51 @@ def _single_use() -> bool:
 
 
 def normalize_ticket_resource(resource: str) -> str:
-    """把票据 ``resource`` / 请求路径归一成可比较的站内路径。
+    """把票据 ``resource`` / 请求路径归一成可比较的站内路径 + 规范化 query。
 
     兼容前端传入的几种形态：``/media/x.pdf``、``http://host/media/x.pdf?x=1``、
     ``media:materials/x.pdf``（历史日志标识）、带 query 的下载直链
-    （``/api/v1/.../folder-file?subpath=...``）。query/fragment/主机名一律丢弃
-    ——绑定的是「哪个路径」，不是参数值；路径做 Unicode 解码与 ``.``/``..``
+    （``/api/v1/.../folder-file?subpath=...``）。路径做 Unicode 解码与 ``.``/``..``
     规范化，避免 ``%2e%2e`` 一类编码绕过。
+
+    安全专项 R2-09：query 不再丢弃——``folder-file?subpath=A`` 与 ``?subpath=B``
+    是不同对象，必须分别绑定。query 按 key 排序、剔除 ``ticket`` 本身后重新
+    编码，参数顺序/空值差异不影响同一资源的匹配。主机名与 fragment 仍丢弃。
     """
     raw = str(resource or "").strip()
     if not raw:
         return ""
     if raw.startswith("media:"):
         raw = "/media/" + raw[len("media:") :].lstrip("/")
-    if raw.startswith(("http://", "https://")):
-        raw = urlparse(raw).path or "/"
-    else:
-        path_part = urlparse(raw).path
-        if path_part:
-            raw = path_part
-    raw = unquote(raw)
-    if not raw.startswith("/"):
-        raw = "/" + raw
-    normalized = posixpath.normpath(raw)
+    parsed = urlparse(raw)
+    raw_path = parsed.path or ("/" if parsed.netloc else raw)
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    query.pop(TICKET_PARAM, None)
+    raw_path = unquote(raw_path)
+    if not raw_path.startswith("/"):
+        raw_path = "/" + raw_path
+    normalized = posixpath.normpath(raw_path)
     if normalized == ".":
         normalized = "/"
-    if raw.endswith("/") and not normalized.endswith("/"):
+    if raw_path.endswith("/") and not normalized.endswith("/"):
         normalized += "/"
+    if query:
+        canonical_items = sorted((str(key), str(value)) for key, values in query.items() for value in values)
+        normalized += "?" + urlencode(canonical_items)
     return normalized
 
 
 def _resource_matches(ticket_resource: str, request_resource: str) -> bool:
+    """票据资源绑定必须精确匹配（R2-09：取消长路径前缀兼容，避免一票覆盖前缀下任意子路径）。"""
     if not ticket_resource or not request_resource:
         return False
-    if ticket_resource == request_resource:
-        return True
-    # 兼容前端 ``path.slice(0, 200)`` 截断：票据签发侧也按 200 保存过旧格式
-    if len(ticket_resource) >= 200 and request_resource.startswith(ticket_resource):
-        return True
-    return False
+    return ticket_resource == request_resource
 
 
 def issue_download_ticket(user_id: int, *, resource: str = "", method: str = "GET") -> str:
     """为已认证用户签发一张绑定 ``(uid, resource, method)`` 的短时下载票据。
 
-    ``resource`` 归一化后的站内路径（最长 2000 字符）；``method`` 为兑现时应使用的
+    ``resource`` 归一化后的站内路径（含规范化 query，最长 2000 字符）；``method`` 为兑现时应使用的
     HTTP 方法（默认 GET）。票据只能用于该路径 + 该方法，跨端点/跨路径使用一律拒绝
     （安全审计 A-02）。真正的对象级权限仍由各下载端点/媒体视图自行校验。
 
@@ -123,7 +123,9 @@ def issue_download_ticket(user_id: int, *, resource: str = "", method: str = "GE
     payload: dict[str, Any] = {"uid": int(user_id), "jti": secrets.token_urlsafe(12)}
     normalized = normalize_ticket_resource(resource)
     if normalized:
-        payload["res"] = normalized[:2000]
+        if len(normalized) > 2000:
+            raise ValueError("download ticket resource too long")
+        payload["res"] = normalized
     payload["m"] = (method or "GET").upper()
     return signing.dumps(payload, salt=TICKET_SALT, compress=True)
 

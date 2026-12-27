@@ -45,7 +45,13 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup, NavigableString
 
-from apps.core.utils.outbound_guard import BLOCKED_NETS, resolve_validated_ip
+from apps.core.utils.outbound_guard import (
+    ALLOWED_HTTP_PORTS,
+    BLOCKED_NETS,
+    OutboundTargetError,
+    resolve_validated_ip,
+    validate_outbound_url,
+)
 from mcp_server.untrusted_content import content_policy, footer_for, header_for, new_nonce
 
 logger = logging.getLogger(__name__)
@@ -69,18 +75,30 @@ def _host_is_internal(host: str) -> bool:
 
 
 def _validated_hop(url: str) -> tuple[httpx.URL, str] | None:
-    """解析 URL 主机并返回 ``(httpx.URL, 已校验 IP)``；非公网/解析失败/非法 URL 返回 None。"""
+    """校验单跳 URL 并返回 ``(httpx.URL, 已校验 IP)``；不合法/非公网/端口不在白名单返回 None。
+
+    安全专项 R2-15：统一复用 ``outbound_guard.validate_outbound_url`` —— 协议白名单
+    （仅 http/https）、端口白名单（仅 80/443）、拒绝 userinfo、全部解析地址公网。
+    在此之前这里只检查解析 IP，任意端口与 ``user:pass@host`` 都能放行。
+    """
     try:
-        parsed = httpx.URL(url)
-    except httpx.InvalidURL:
+        target = validate_outbound_url(url, schemes=("http", "https"), allowed_ports=ALLOWED_HTTP_PORTS)
+        parsed = httpx.URL(target.url)
+    except (OutboundTargetError, httpx.InvalidURL, ValueError):
         return None
-    host = parsed.host
-    if not host:
-        return None
-    pinned_ip = resolve_validated_ip(host)
-    if pinned_ip is None:
-        return None
-    return parsed, pinned_ip
+    return parsed, target.pinned_ip
+
+
+def _host_header(parsed: httpx.URL) -> str:
+    """构造 Host 头：ASCII 主机名 + 显式非默认端口；绝不包含 userinfo。"""
+    if parsed.username or parsed.password:
+        raise ValueError("URL 不得携带用户名/密码")
+    raw_host = parsed.raw_host.decode("ascii")
+    default_port = 443 if parsed.scheme == "https" else 80
+    host = f"[{raw_host}]" if ":" in raw_host else raw_host
+    if parsed.port is not None and parsed.port != default_port:
+        return f"{host}:{parsed.port}"
+    return host
 
 
 def _pinned_request_parts(url: str, pinned_ip: str) -> tuple[httpx.URL, dict[str, str], dict[str, Any]]:
@@ -90,8 +108,10 @@ def _pinned_request_parts(url: str, pinned_ip: str) -> tuple[httpx.URL, dict[str
     httpx 直接连 ``pinned_ip``，证书校验与 HTTP Host 语义仍按原域名。
     """
     parsed = httpx.URL(url)
+    if parsed.username or parsed.password:
+        raise ValueError("URL 不得携带用户名/密码")
     pinned = parsed.copy_with(host=pinned_ip)
-    extra_headers = {"Host": parsed.netloc.decode("ascii")}
+    extra_headers = {"Host": _host_header(parsed)}
     extensions: dict[str, Any] = {}
     raw_host = parsed.raw_host.decode("ascii")
     if raw_host:
