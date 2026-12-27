@@ -172,8 +172,12 @@ public enum Transcript {
         if refs.body.contains("[已上传附件：") {
             var kept: [String] = []
             for line in refs.body.components(separatedBy: "\n") {
-                if let groups = match(#"^\[已上传附件：(.+?) \(attachment_id=[\w-]+\)\]$"#, in: line), let name = groups[1] {
+                if let groups = match(#"^\[已上传附件：(.+?) \(attachment_id=([\w-]+)\)\]$"#, in: line),
+                   let name = groups[1], let attachmentId = groups[2] {
+                    // attachment_id 只保留作当前会话的下载标识（后端校验归属），
+                    // 不作可复用授权；附件行本身仍从正文剥离供气泡 chip 展示。
                     message.attachmentNames.append(name)
+                    message.attachmentRefs.append(SentAttachmentRef(attachmentId: attachmentId, name: name))
                 } else { kept.append(line) }
             }
             message.content = trimNewlines(kept.joined(separator: "\n"))
@@ -245,6 +249,7 @@ public enum Transcript {
                 toolArgs: toolArgs
             )
             message.attachmentNames = user?.attachmentNames ?? []
+            message.attachmentRefs = user?.attachmentRefs ?? []
             return message
         }
     }

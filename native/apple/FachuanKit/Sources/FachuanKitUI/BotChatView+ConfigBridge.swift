@@ -89,6 +89,7 @@ extension BotChatView {
     public var onLoadOlder: (() -> Void)? { config.conversation.onLoadOlder }
     public var onCancelTask: ((String) async -> TaskCancelOutcome)? { config.conversation.onCancelTask }
     public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)? { config.conversation.onLoadFolder }
+    public var onDownloadAttachment: ((String, String) async throws -> DownloadedFolderFile)? { config.conversation.onDownloadAttachment }
     public var onInsertToDraft: ((String) -> Void)? { config.conversation.onInsertToDraft }
     public var onEditAndResend: ((CopilotMessage) -> Void)? { config.conversation.onEditAndResend }
     public var onCopyToNewSession: ((String) -> Void)? { config.conversation.onCopyToNewSession }
@@ -197,6 +198,7 @@ extension BotChatView {
         currentScope: SessionScope? = nil,
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
+        onDownloadAttachment: ((String, String) async throws -> DownloadedFolderFile)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
         onCopyToNewSession: ((String) -> Void)? = nil,
@@ -354,6 +356,7 @@ extension BotChatView {
                 onLoadOlder: onLoadOlder,
                 onCancelTask: onCancelTask,
                 onLoadFolder: onLoadFolder,
+                onDownloadAttachment: onDownloadAttachment,
                 onInsertToDraft: onInsertToDraft,
                 onEditAndResend: onEditAndResend,
                 onCopyToNewSession: onCopyToNewSession,

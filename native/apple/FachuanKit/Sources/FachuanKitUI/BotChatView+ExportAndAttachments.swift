@@ -5,6 +5,55 @@ import UniformTypeIdentifiers
 import FachuanKit
 
 extension BotChatView {
+    /// 历史附件下载结果：`id` 用于 sheet(item:) 每次点击重建预览（同文件重复点击也重新弹）。
+    struct DownloadedAttachmentPreview: Identifiable {
+        let id = UUID()
+        let file: DownloadedFolderFile
+        let name: String
+    }
+
+    /// 注入给 `MessageUserBubbleView` 环境的历史附件下载入口。
+    /// 只有同时拿到下载回调与当前会话 ID 时才可点：没有会话归属就不能拼下载路径，
+    /// 也不能把 attachment_id 拿去别的会话试。
+    var attachmentDownloadHandlerValue: AttachmentDownloadHandler? {
+        guard onDownloadAttachment != nil, let sessionId = currentSessionId, !sessionId.isEmpty else { return nil }
+        return AttachmentDownloadHandler { ref in
+            beginAttachmentDownload(ref, sessionId: sessionId)
+        }
+    }
+
+    /// 点击历史附件 chip：按当前会话 + attachment_id 下载原件，成功后弹原生预览。
+    /// 失败只写一行提示（不把响应体/文件名当日志输出）；会话在下载途中切换则丢弃结果。
+    func beginAttachmentDownload(_ ref: SentAttachmentRef, sessionId: String) {
+        guard let loader = onDownloadAttachment else { return }
+        let attachmentId = ref.attachmentId
+        guard !attachmentId.isEmpty else { return }
+        guard attachmentDownloadTask == nil else { return }
+        attachmentNotice = nil
+        let epochSession = sessionId
+        attachmentDownloadTask = Task { @MainActor in
+            defer { attachmentDownloadTask = nil }
+            do {
+                let file = try await loader(epochSession, attachmentId)
+                guard !Task.isCancelled, currentSessionId == epochSession else { return }
+                let displayName = file.filename.isEmpty ? ref.name : file.filename
+                previewAttachment = DownloadedAttachmentPreview(file: file, name: displayName)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, currentSessionId == epochSession else { return }
+                attachmentNotice = "下载附件「\(ref.name)」失败：\(AttachmentDownloadFailureText.message(for: error))"
+            }
+        }
+    }
+
+    /// 切会话/切草稿/视图消失时取消在飞下载并清预览（避免把上一个会话的附件留在新会话下）。
+    func resetAttachmentDownloadState() {
+        attachmentDownloadTask?.cancel()
+        attachmentDownloadTask = nil
+        previewAttachment = nil
+    }
+
     /// 导出前停在选择条上的请求参数（当前会话还有更早历史未加载时出现）。
     struct SessionExportPrompt: Equatable {
         var format: SessionExportFormat
@@ -391,5 +440,106 @@ extension BotChatView {
         case "txt": return "text/plain"
         default: return "application/octet-stream"
         }
+    }
+
+    #if os(iOS)
+    /// iOS 分享：把下载件写到受管预览临时目录（`PreviewTempDirectory`，0700）再弹系统分享，
+    /// 分享结束/取消后删目录；不进备份（`.completeFileProtection`）。
+    func shareDownloadedAttachment(_ file: DownloadedFolderFile) {
+        var createdDir: URL?
+        do {
+            let dir = try PreviewTempDirectory.makeDirectory()
+            createdDir = dir
+            let safeName = (file.filename as NSString).lastPathComponent
+            let target = dir.appendingPathComponent(safeName.isEmpty ? "attachment.bin" : safeName)
+            try file.data.write(to: target, options: [.atomic, .completeFileProtection])
+            let activity = UIActivityViewController(activityItems: [target], applicationActivities: nil)
+            activity.completionWithItemsHandler = { _, _, _, _ in
+                PreviewTempDirectory.remove(containing: target)
+            }
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+               let root = scene.windows.first?.rootViewController {
+                root.present(activity, animated: true)
+            }
+        } catch {
+            if let createdDir { try? FileManager.default.removeItem(at: createdDir) }
+            attachmentNotice = "无法准备分享文件，请重试。"
+        }
+    }
+    #endif
+}
+
+/// 历史附件下载失败文案：优先用后端 4xx 的 `message`/`detail`（如「文件不存在或已失效」），
+/// 其余走 `FachuanAPIError` 的统一描述（不回显响应体）。
+/// 独立于 `BotChatView`（非主线程隔离纯函数），供视图与单测直接调用。
+public enum AttachmentDownloadFailureText {
+    public static func message(for error: Error) -> String {
+        if error is CancellationError { return "已取消" }
+        if let apiError = error as? FachuanAPIError {
+            switch apiError {
+            case .http(let status, let body):
+                if let detail = serverMessage(from: body), !detail.isEmpty { return detail }
+                if status == 404 { return "文件不存在或已失效" }
+                return apiError.errorDescription ?? "下载失败"
+            default:
+                return apiError.errorDescription ?? "下载失败"
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private static func serverMessage(from body: String) -> String? {
+        guard let data = body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let message = object["message"] as? String, !message.isEmpty { return message }
+        if let detail = object["detail"] as? String, !detail.isEmpty { return detail }
+        return nil
+    }
+}
+
+/// 历史附件原生预览 sheet：顶栏文件名 + iOS「分享」/「关闭」，主体复用 `NativeFilePreviewView`
+/// （PDF / 纯文本 / 可抽取文档 / Quick Look 全覆盖；危险格式已由下载层禁内联）。
+struct DownloadedAttachmentPreviewSheet: View {
+    let item: BotChatView.DownloadedAttachmentPreview
+    let onShare: ((DownloadedFolderFile) -> Void)?
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            HStack(spacing: FachuanSpacing.xs) {
+                Image(systemName: "paperclip")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityHidden(true)
+                Text(item.name)
+                    .font(FachuanType.small.weight(.medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                #if os(iOS)
+                if let onShare {
+                    Button("分享") { onShare(item.file) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("bot.attachment.preview.share")
+                }
+                #endif
+                Button("关闭") { onClose() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("关闭附件预览")
+                    .accessibilityIdentifier("bot.attachment.preview.close")
+            }
+            NativeFilePreviewView(file: item.file)
+                #if os(macOS)
+                .frame(minHeight: 420, maxHeight: .infinity)
+                #endif
+        }
+        .padding(FachuanSpacing.md)
+        #if os(macOS)
+        .frame(minWidth: 620, minHeight: 520)
+        #endif
+        .background(FachuanColor.background)
     }
 }

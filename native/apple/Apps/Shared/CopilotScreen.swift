@@ -290,6 +290,21 @@ struct CopilotScreen: View {
                 return await cancelTaskWithReceipt(sessionId)
             },
             onLoadFolder: loadFolder,
+            onDownloadAttachment: { sessionId, attachmentId in
+                // 不新增 CopilotStore 方法（不属本任务文件所有权）：用同一份 LoginCredentials /
+                // URLSession / NetworkMonitor 组装 LiveCopilotAPI，401 单飞刷新仍走 AuthManager。
+                // 凭据已失（退登/换号）时直接拒，不借旧代次凭据发请求。
+                guard let apiURL = model.apiURL, let credentials = model.credentials else {
+                    throw FachuanAPIError.unauthorized
+                }
+                let api = LiveCopilotAPI(
+                    baseURL: apiURL,
+                    tokenStore: credentials,
+                    session: model.session,
+                    monitor: model.networkMonitor
+                )
+                return try await api.downloadAttachment(sessionId: sessionId, attachmentId: attachmentId)
+            },
             onInsertToDraft: { text in
                 guard store.selection == epoch, store.draftOwner == owner else { return }
                 switch MessageActions.planInsertToDraft(existingText: store.draft.text,

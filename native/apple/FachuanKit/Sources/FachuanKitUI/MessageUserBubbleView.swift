@@ -3,9 +3,32 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+/// 历史附件下载入口：由 `BotChatView` 顶层注入环境，把当前会话 id 与「下载→预览」
+/// 动作绑在一起；`MessageUserBubbleView` 只读环境，不改 `MessageRow` 签名。
+/// 默认 nil = 不提供下载（预览、单测与未接线宿主保持静态只读 chip 外观）。
+public struct AttachmentDownloadHandler: @unchecked Sendable {
+    public let handle: (SentAttachmentRef) -> Void
+
+    public init(handle: @escaping (SentAttachmentRef) -> Void) {
+        self.handle = handle
+    }
+}
+
+private struct AttachmentDownloadHandlerKey: EnvironmentKey {
+    static let defaultValue: AttachmentDownloadHandler? = nil
+}
+
+public extension EnvironmentValues {
+    var attachmentDownloadHandler: AttachmentDownloadHandler? {
+        get { self[AttachmentDownloadHandlerKey.self] }
+        set { self[AttachmentDownloadHandlerKey.self] = newValue }
+    }
+}
+
 struct MessageUserBubbleView: View {
     let message: CopilotMessage
     var isScrolling: (() -> Bool)? = nil
+    @Environment(\.attachmentDownloadHandler) private var attachmentDownloadHandler
 
     #if os(macOS)
     @State private var hoverBox = RowHoverBox()
@@ -87,10 +110,58 @@ struct MessageUserBubbleView: View {
             ForEach(Array(message.refs.enumerated()), id: \.offset) { _, ref in
                 chip(icon: ref.isFolder ? "folder" : "doc.text", text: ref.name, trailing: nil)
             }
-            ForEach(Array(message.attachmentNames.enumerated()), id: \.offset) { _, name in
-                chip(icon: "paperclip", text: name, trailing: nil)
+            // 历史附件 chip：有下载入口且带 attachment_id 时可点（下载→预览）；
+            // 否则保持原静态只读 chip（仅 attachmentNames 的旧构造同外观）。
+            if message.attachmentRefs.isEmpty {
+                ForEach(Array(message.attachmentNames.enumerated()), id: \.offset) { _, name in
+                    chip(icon: "paperclip", text: name, trailing: nil)
+                }
+            } else {
+                ForEach(Array(message.attachmentRefs.enumerated()), id: \.offset) { _, ref in
+                    if let attachmentDownloadHandler, !ref.attachmentId.isEmpty {
+                        Button {
+                            attachmentDownloadHandler.handle(ref)
+                        } label: {
+                            attachmentChip(ref: ref, downloadable: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("下载并预览 \(ref.name)")
+                        .accessibilityHint("下载当前会话的历史附件并打开预览")
+                        .accessibilityIdentifier("bot.attachment.download.\(ref.attachmentId)")
+                    } else {
+                        attachmentChip(ref: ref, downloadable: false)
+                    }
+                }
             }
         }
+    }
+
+    /// 附件 chip：`downloadable` 时尾部加小图标提示可点，不可点时与普通 chip 外观一致。
+    private func attachmentChip(ref: SentAttachmentRef, downloadable: Bool) -> some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: "paperclip")
+                .fachuanFont(.micro)
+                .foregroundStyle(FachuanColor.foreground)
+                .accessibilityHidden(true)
+            Text(ref.name)
+                .fachuanFont(.meta)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .lineLimit(1)
+            if downloadable {
+                Image(systemName: "arrow.down.circle")
+                    .fachuanFont(.micro)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, 3)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                .stroke(FachuanColor.border, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
     }
 
     private func chip(icon: String, text: String, trailing: String?) -> some View {

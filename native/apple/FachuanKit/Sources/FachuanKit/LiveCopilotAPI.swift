@@ -33,6 +33,26 @@ public extension CopilotAPI {
     }
 }
 
+/// 可选能力：按当前会话下载历史提问里的附件（`GET /agent/sessions/{sid}/attachments/{aid}/download`）。
+///
+/// 与 `BotScopedSessionCreating` 同一模式：不把方法塞进 `CopilotAPI` 协议本体，
+/// 既存测试 mock 不必逐个补实现；未实现该能力的替身走协议扩展默认抛出「未实现」。
+/// 历史 `attachment_id` 只作当前会话内的下载标识（后端按登录用户 + 会话归属校验，
+/// 跨会话/跨用户都会 404），不能当成可复用授权。
+public protocol SessionAttachmentDownloading: Sendable {
+    func downloadAttachment(sessionId: String, attachmentId: String) async throws -> DownloadedFolderFile
+}
+
+public extension CopilotAPI {
+    /// 下载历史提问里的附件原件（仅当前会话 + 附件下载标识）。
+    func downloadAttachment(sessionId: String, attachmentId: String) async throws -> DownloadedFolderFile {
+        if let downloading = self as? any SessionAttachmentDownloading {
+            return try await downloading.downloadAttachment(sessionId: sessionId, attachmentId: attachmentId)
+        }
+        throw FachuanAPIError.network("未实现")
+    }
+}
+
 /// `CopilotAPI` 的真实实现：JSON 走 `APIClient`，发消息走 `SSEClient`。
 public struct LiveCopilotAPI: CopilotAPI {
     private let client: APIClient
@@ -456,6 +476,38 @@ public struct LiveCopilotAPI: CopilotAPI {
         )
     }
 
+    /// 下载历史提问里的附件原件（按当前会话 + 附件下载标识）。
+    ///
+    /// - 鉴权走 `APIClient.getRaw`：自动注入 Bearer token，401 单飞刷新后重放一次，限制最大体量；
+    /// - `sessionId` / `attachmentId` 先过字符白名单（字母/数字/下划线/连字符）再拼路径，
+    ///   防止 `/`、`..`、`?`、`#`、`%` 改变请求目标；
+    /// - `Content-Disposition` 文件名优先（RFC 5987 中文名），缺失时回落 `attachment-<id>`；
+    /// - 复用 `LiveMenuBarDomainAPI.downloadedFile` 的 MIME 归一与危险格式禁内联判定。
+    public func downloadAttachment(sessionId: String, attachmentId: String) async throws -> DownloadedFolderFile {
+        let safeSession = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeAttachment = attachmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isSafeAttachmentIdentifier(safeSession), Self.isSafeAttachmentIdentifier(safeAttachment) else {
+            throw FachuanAPIError.network("附件标识无效")
+        }
+        let (data, http) = try await client.getRaw(
+            "agent/sessions/\(safeSession)/attachments/\(safeAttachment)/download"
+        )
+        return LiveMenuBarDomainAPI.downloadedFile(
+            data: data,
+            http: http,
+            fallbackFilename: "attachment-\(safeAttachment)"
+        )
+    }
+
+    /// 只允许字母/数字/下划线/连字符进入 URL 路径（与 `Transcript` 附件块正则 `[\w-]+` 同口径），
+    /// 拒绝空串、`..` 与一切路径分隔/查询/转义字符。
+    static func isSafeAttachmentIdentifier(_ raw: String) -> Bool {
+        guard !raw.isEmpty, raw.count <= 128 else { return false }
+        return raw.allSatisfy { ch in
+            ch == "-" || ch == "_" || ch.isLetter || ch.isNumber
+        }
+    }
+
     public func fetchWeChatIntakeRecords(limit: Int = 20, status: String? = nil) async throws -> WeChatIntakeRecordsPage {
         var query = ["limit": String(max(1, min(limit, 100)))]
         if let status, !status.isEmpty { query["status"] = status }
@@ -522,6 +574,8 @@ public struct LiveCopilotAPI: CopilotAPI {
 }
 
 extension LiveCopilotAPI: TaskMonitorAPI {}
+
+extension LiveCopilotAPI: SessionAttachmentDownloading {}
 
 extension LiveCopilotAPI: BotScopedSessionCreating {}
 
