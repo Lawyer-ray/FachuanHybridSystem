@@ -266,7 +266,9 @@ async def update_contract_lawyers(
 ) -> Any:  # pragma: no cover
     service = _get_domain_service()
     ctx = await sync_to_async(extract_request_context)(request)
-    await _get_access_policy().aensure_access(
+    # A-11（2026-12-27 三轮审计）：合同改派此前只有行级可读校验（协办/团队成员即可
+    # 重指派），现要求管理员；服务层同一校验做纵深防御。
+    await sync_to_async(_get_access_policy().ensure_update_lawyers_access)(
         contract_id=contract_id,
         user=ctx.user,
         org_access=ctx.org_access,
@@ -277,6 +279,9 @@ async def update_contract_lawyers(
         assignments = service.update_contract_lawyers(
             contract_id=contract_id,
             lawyer_ids=payload.lawyer_ids,
+            user=ctx.user,
+            org_access=ctx.org_access,
+            perm_open_access=ctx.perm_open_access,
         )
         return [ContractAssignmentOut.from_assignment(item).model_dump() for item in assignments]
 
@@ -285,15 +290,23 @@ async def update_contract_lawyers(
 
 @router.delete("/contracts/{contract_id}")
 async def delete_contract(request: HttpRequest, contract_id: int) -> dict[str, bool]:  # pragma: no cover
+    """删除合同（硬删除）。A-11：仅管理员或该合同主办律师可删。"""
     service = _get_domain_service()
     ctx = await sync_to_async(extract_request_context)(request)
-    await _get_access_policy().aensure_access(
+    # A-11（2026-12-27 三轮审计）：此前只做行级可读校验，任一可见律师都能硬删合同；
+    # 现收紧为「管理员或合同主办律师」（前台建项目失败回滚以主办律师身份走此入口）。
+    await sync_to_async(_get_access_policy().ensure_delete_access)(
         contract_id=contract_id,
         user=ctx.user,
         org_access=ctx.org_access,
         perm_open_access=ctx.perm_open_access,
     )
-    await sync_to_async(service.delete_contract)(contract_id)
+    await sync_to_async(service.delete_contract)(
+        contract_id,
+        user=ctx.user,
+        org_access=ctx.org_access,
+        perm_open_access=ctx.perm_open_access,
+    )
     return {"success": True}
 
 

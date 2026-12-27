@@ -311,7 +311,15 @@ async def update_case(request: HttpRequest, case_id: int, payload: CaseUpdate) -
 
 @router.delete("/cases/{case_id}")
 async def delete_case(request: HttpRequest, case_id: int) -> dict[str, bool]:  # pragma: no cover
-    """删除案件"""
+    """删除案件（硬删除）。A-11：仅管理员可删。
+
+    全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型
+    没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`
+    （`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。
+    """
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="仅管理员可删除案件", code="PERMISSION_DENIED")
     service = _get_case_mutation_facade()
     ctx = extract_request_context(request)
 

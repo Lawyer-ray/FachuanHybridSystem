@@ -60,6 +60,9 @@ class TestDelegationMethods:
         adapter.contract_service.delete_contract.return_value = None
         adapter.delete_contract(1)
         adapter.contract_service.delete_contract.assert_called_once_with(1)
+        # A-11：关键字参数透传（user/org_access/perm_open_access）
+        adapter.delete_contract(1, user=None, perm_open_access=True)
+        adapter.contract_service.delete_contract.assert_called_with(1, user=None, perm_open_access=True)
 
 
 # ── get_contract_with_details_internal ────────────────────────────────────────
