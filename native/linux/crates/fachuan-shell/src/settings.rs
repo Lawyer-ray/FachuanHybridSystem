@@ -4,13 +4,24 @@
 //!
 //! `FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL` override the persisted URLs for the
 //! running process only; the override values are never written back to disk.
+//!
+//! C-03 / C-05：默认指向生产 HTTPS 部署（`https://app.xlaw.top`），本机开发栈只在显式
+//! `FACHUAN_DEBUG_LOCAL=1` 或 Debug 构建下生效；环境变量 / 历史地址与设置页保存全部走
+//! `fachuan_core::validate_deployment_url`（仅 https 或回环 http、拒 userinfo/query/fragment）。
 
 use std::path::{Path, PathBuf};
 
+use fachuan_core::{
+    debug_local_enabled, resolve_api_base_url, resolve_web_url, validate_deployment_url,
+    DeploymentUrlIssue, LOCAL_API_BASE_URL, LOCAL_WEB_URL, PRODUCTION_API_BASE_URL,
+    PRODUCTION_WEB_URL,
+};
 use serde_json::{json, Value};
 
-pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8002/api/v1";
-pub const DEFAULT_WEB_URL: &str = "http://127.0.0.1:5090";
+/// 生产 HTTPS 默认（Release）。本机开发栈 `http://127.0.0.1:8002/api/v1` 仅在
+/// `debug_local_enabled` 为真时作默认值，见 `Settings::from_json`。
+pub const DEFAULT_API_BASE_URL: &str = PRODUCTION_API_BASE_URL;
+pub const DEFAULT_WEB_URL: &str = PRODUCTION_WEB_URL;
 pub const DEFAULT_WINDOW_WIDTH: i32 = 1280;
 pub const DEFAULT_WINDOW_HEIGHT: i32 = 840;
 pub const MIN_WINDOW_WIDTH: i32 = 640;
@@ -92,6 +103,11 @@ pub struct Settings {
     pub clean_shutdown: bool,
     pub api_base_from_env: bool,
     pub web_url_from_env: bool,
+    /// 启动时 Web 地址网关校验失败的原因（fail-closed：不创建 Web tab、不注入 token）。
+    /// 原始输入保留在 `web_url`（供设置页显示并修正）。
+    pub web_url_issue: Option<String>,
+    /// 启动时 API 地址被拒绝（环境变量 / 历史值非法被忽略）的原因，供界面显式提示。
+    pub api_base_issue: Option<String>,
     stored_api_base_url: String,
     stored_web_url: String,
 }
@@ -103,20 +119,34 @@ impl Settings {
     }
 
     fn from_json(stored: &Value) -> Self {
-        let stored_api_base_url = stored
+        Self::from_json_with_env(stored, |key| std::env::var(key).ok(), debug_local_default())
+    }
+
+    /// 纯函数入口：环境变量由调用方注入（便于单测，不依赖进程环境）。
+    fn from_json_with_env(
+        stored: &Value,
+        env: impl Fn(&str) -> Option<String>,
+        debug_local: bool,
+    ) -> Self {
+        let stored_raw_api = stored
             .get("api_base_url")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(DEFAULT_API_BASE_URL)
-            .to_string();
-        let stored_web_url = stored
+            .filter(|value| !value.is_empty());
+        let stored_raw_web = stored
             .get("web_url")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(DEFAULT_WEB_URL)
-            .to_string();
+            .filter(|value| !value.is_empty());
+        // 历史/手改的非法地址不参与默认回填：stored_* 只有通过校验才保留，否则落回默认。
+        let stored_api_base_url = stored_raw_api
+            .filter(|raw| validate_deployment_url(raw).is_ok())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_api_base_url(debug_local));
+        // Web 地址非法时保留原始输入（fail-closed，不回退默认），由 resolve_web_url 产出 issue。
+        let stored_web_url = stored_raw_web
+            .map(str::to_string)
+            .unwrap_or_else(|| default_web_url(debug_local));
         let appearance = stored
             .get("appearance")
             .and_then(Value::as_str)
@@ -155,18 +185,54 @@ impl Settings {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let env_api = std::env::var("FACHUAN_API_BASE_URL")
-            .ok()
+        let env_api = env("FACHUAN_API_BASE_URL")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let env_web = std::env::var("FACHUAN_WEB_URL")
-            .ok()
+        let env_web = env("FACHUAN_WEB_URL")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
 
+        // API 地址：合法 env > 合法历史/默认（invalid override 被忽略并报原因，绝不用于请求）。
+        let api_resolution = resolve_api_base_url(env_api.as_deref(), stored_raw_api, debug_local);
+        let api_base_issue = if api_resolution.from_env {
+            None
+        } else {
+            env_api
+                .as_deref()
+                .and_then(|raw| validate_deployment_url(raw).err())
+                .map(|issue| format!("FACHUAN_API_BASE_URL 无效（已忽略）：{}", issue.message()))
+                .or_else(|| {
+                    stored_raw_api
+                        .and_then(|raw| validate_deployment_url(raw).err())
+                        .map(|issue| {
+                            format!("已保存的服务器地址无效（已忽略）：{}", issue.message())
+                        })
+                })
+        };
+
+        // Web 地址：非法 env / 历史值 fail-closed（url=None，不建 Web tab、不注入 token）；
+        // 保留原始输入供设置页显示与修正。
+        let web_resolution = resolve_web_url(env_web.as_deref(), stored_raw_web, debug_local);
+        let web_from_env = web_resolution.url.is_some() && web_resolution.from_env;
+        let (web_url, web_url_issue) = match web_resolution.url {
+            Some(valid) => (valid, None),
+            None => (
+                env_web
+                    .clone()
+                    .or_else(|| stored_raw_web.map(str::to_string))
+                    .unwrap_or_default(),
+                Some(
+                    web_resolution
+                        .issue
+                        .map(|issue| issue.message())
+                        .unwrap_or_else(|| "Web 地址无效".to_string()),
+                ),
+            ),
+        };
+
         Self {
-            api_base_url: env_api.clone().unwrap_or_else(|| stored_api_base_url.clone()),
-            web_url: env_web.clone().unwrap_or_else(|| stored_web_url.clone()),
+            api_base_url: api_resolution.url,
+            web_url,
             appearance,
             notifications_enabled,
             default_backend,
@@ -175,8 +241,10 @@ impl Settings {
             window_maximized,
             sidebar_visible,
             clean_shutdown,
-            api_base_from_env: env_api.is_some(),
-            web_url_from_env: env_web.is_some(),
+            api_base_from_env: api_resolution.from_env,
+            web_url_from_env: web_from_env,
+            web_url_issue,
+            api_base_issue,
             stored_api_base_url,
             stored_web_url,
         }
@@ -190,26 +258,26 @@ impl Settings {
         &self.stored_web_url
     }
 
-    pub fn set_stored_api_base_url(&mut self, value: &str) {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.stored_api_base_url = trimmed.to_string();
+    /// 校验并保存 API 地址（C-05：非法输入 fail-closed，不覆盖已存值）。
+    pub fn set_stored_api_base_url(&mut self, value: &str) -> Result<(), DeploymentUrlIssue> {
+        let normalized = validate_deployment_url(value)?;
+        self.stored_api_base_url = normalized.clone();
         if !self.api_base_from_env {
-            self.api_base_url = trimmed.to_string();
+            self.api_base_url = normalized;
         }
+        self.api_base_issue = None;
+        Ok(())
     }
 
-    pub fn set_stored_web_url(&mut self, value: &str) {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.stored_web_url = trimmed.to_string();
+    /// 校验并保存 Web 地址（C-05：非法输入 fail-closed，不覆盖已存值）。
+    pub fn set_stored_web_url(&mut self, value: &str) -> Result<(), DeploymentUrlIssue> {
+        let normalized = validate_deployment_url(value)?;
+        self.stored_web_url = normalized.clone();
         if !self.web_url_from_env {
-            self.web_url = trimmed.to_string();
+            self.web_url = normalized;
         }
+        self.web_url_issue = None;
+        Ok(())
     }
 
     pub fn save(&self) {
@@ -245,6 +313,32 @@ impl Settings {
             }
         }
     }
+}
+
+/// Debug 构建或显式 `FACHUAN_DEBUG_LOCAL=1` 才默认本机开发栈；Release 默认生产 HTTPS。
+fn debug_local_default() -> bool {
+    debug_local_enabled(
+        std::env::var("FACHUAN_DEBUG_LOCAL").ok().as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
+fn default_api_base_url(debug_local: bool) -> String {
+    if debug_local {
+        LOCAL_API_BASE_URL
+    } else {
+        DEFAULT_API_BASE_URL
+    }
+    .to_string()
+}
+
+fn default_web_url(debug_local: bool) -> String {
+    if debug_local {
+        LOCAL_WEB_URL
+    } else {
+        DEFAULT_WEB_URL
+    }
+    .to_string()
 }
 
 fn read_settings_file() -> Value {
@@ -309,17 +403,21 @@ mod tests {
 
     #[test]
     fn settings_from_json_applies_clamping_and_defaults() {
-        let parsed = Settings::from_json(&json!({
-            "api_base_url": "https://demo.example.test/api/v1",
-            "web_url": "https://demo.example.test",
-            "appearance": "dark",
-            "notifications_enabled": false,
-            "default_backend": "pi",
-            "window_width": 200,
-            "window_height": 99999,
-            "window_maximized": true,
-            "sidebar_visible": false
-        }));
+        let parsed = Settings::from_json_with_env(
+            &json!({
+                "api_base_url": "https://demo.example.test/api/v1",
+                "web_url": "https://demo.example.test",
+                "appearance": "dark",
+                "notifications_enabled": false,
+                "default_backend": "pi",
+                "window_width": 200,
+                "window_height": 99999,
+                "window_maximized": true,
+                "sidebar_visible": false
+            }),
+            |_| None,
+            false,
+        );
         assert_eq!(parsed.stored_api_base_url(), "https://demo.example.test/api/v1");
         assert_eq!(parsed.stored_web_url(), "https://demo.example.test");
         assert_eq!(parsed.appearance, Appearance::Dark);
@@ -335,8 +433,111 @@ mod tests {
 
     #[test]
     fn settings_clean_shutdown_parses_false() {
-        let parsed = Settings::from_json(&json!({ "clean_shutdown": false }));
+        let parsed = Settings::from_json_with_env(&json!({ "clean_shutdown": false }), |_| None, false);
         assert!(!parsed.clean_shutdown);
+    }
+
+    #[test]
+    fn release_defaults_to_production_https_and_local_only_with_debug_local() {
+        let release =
+            Settings::from_json_with_env(&json!({}), |_| None, false);
+        assert_eq!(release.api_base_url, "https://app.xlaw.top/api/v1");
+        assert_eq!(release.web_url, "https://app.xlaw.top");
+        assert_eq!(release.stored_api_base_url(), "https://app.xlaw.top/api/v1");
+        assert_eq!(release.stored_web_url(), "https://app.xlaw.top");
+        assert!(release.api_base_issue.is_none());
+        assert!(release.web_url_issue.is_none());
+        assert!(!release.api_base_from_env);
+
+        let local = Settings::from_json_with_env(&json!({}), |_| None, true);
+        assert_eq!(local.api_base_url, "http://127.0.0.1:8002/api/v1");
+        assert_eq!(local.web_url, "http://127.0.0.1:5090");
+    }
+
+    #[test]
+    fn invalid_stored_urls_are_rejected_fail_closed() {
+        // 历史/手改的明文公网 API 地址被忽略 → 回落生产 HTTPS（绝不用于请求）。
+        let parsed = Settings::from_json_with_env(
+            &json!({
+                "api_base_url": "http://192.168.1.5:8002/api/v1",
+                "web_url": "http://attacker.example"
+            }),
+            |_| None,
+            false,
+        );
+        assert_eq!(parsed.api_base_url, "https://app.xlaw.top/api/v1");
+        assert_eq!(parsed.stored_api_base_url(), "https://app.xlaw.top/api/v1");
+        assert!(parsed.api_base_issue.is_some());
+        // Web 地址 fail-closed：保留原始输入与 issue（不建 Web tab、不注入 token）。
+        assert_eq!(parsed.web_url, "http://attacker.example");
+        assert!(parsed.web_url_issue.is_some());
+        assert_eq!(parsed.stored_web_url(), "http://attacker.example");
+    }
+
+    #[test]
+    fn invalid_env_overrides_do_not_win_over_safe_defaults() {
+        let parsed = Settings::from_json_with_env(
+            &json!({}),
+            |key| match key {
+                "FACHUAN_API_BASE_URL" => Some("http://10.0.0.5:8002/api/v1".to_string()),
+                "FACHUAN_WEB_URL" => Some("http://attacker.example".to_string()),
+                _ => None,
+            },
+            false,
+        );
+        assert_eq!(parsed.api_base_url, "https://app.xlaw.top/api/v1");
+        assert!(!parsed.api_base_from_env);
+        assert!(parsed.api_base_issue.is_some());
+        assert_eq!(parsed.web_url, "http://attacker.example");
+        assert!(parsed.web_url_issue.is_some());
+        assert!(!parsed.web_url_from_env);
+    }
+
+    #[test]
+    fn valid_env_overrides_are_used_and_never_persisted() {
+        let parsed = Settings::from_json_with_env(
+            &json!({}),
+            |key| match key {
+                "FACHUAN_API_BASE_URL" => Some("https://staging.example.test/api/v1".to_string()),
+                "FACHUAN_WEB_URL" => Some("https://staging.example.test/".to_string()),
+                _ => None,
+            },
+            false,
+        );
+        assert_eq!(parsed.api_base_url, "https://staging.example.test/api/v1");
+        assert_eq!(parsed.web_url, "https://staging.example.test");
+        assert!(parsed.api_base_from_env);
+        assert!(parsed.web_url_from_env);
+        assert!(parsed.api_base_issue.is_none());
+        assert!(parsed.web_url_issue.is_none());
+        // 不写回存储值（仍为默认）。
+        assert_eq!(parsed.stored_api_base_url(), "https://app.xlaw.top/api/v1");
+        assert_eq!(parsed.stored_web_url(), "https://app.xlaw.top");
+    }
+
+    #[test]
+    fn setters_validate_and_reject_plaintext_non_loopback() {
+        let mut settings = Settings::from_json_with_env(&json!({}), |_| None, false);
+        let before_api = settings.stored_api_base_url().to_string();
+        let before_web = settings.stored_web_url().to_string();
+
+        let api_err = settings.set_stored_api_base_url("http://192.168.1.5:8002/api/v1");
+        assert!(api_err.is_err());
+        assert_eq!(settings.stored_api_base_url(), before_api);
+        assert_eq!(settings.api_base_url, before_api);
+
+        let web_err = settings.set_stored_web_url("http://attacker.example");
+        assert!(web_err.is_err());
+        assert_eq!(settings.stored_web_url(), before_web);
+
+        // 合法 https 与回环 http 放行并归一化（去尾斜杠）。
+        assert!(settings.set_stored_api_base_url("https://api.example.test/api/v1/").is_ok());
+        assert_eq!(settings.stored_api_base_url(), "https://api.example.test/api/v1");
+        assert_eq!(settings.api_base_url, "https://api.example.test/api/v1");
+        assert!(settings.set_stored_web_url("http://127.0.0.1:5090/").is_ok());
+        assert_eq!(settings.stored_web_url(), "http://127.0.0.1:5090");
+        assert_eq!(settings.web_url, "http://127.0.0.1:5090");
+        assert!(settings.web_url_issue.is_none());
     }
 
     #[test]

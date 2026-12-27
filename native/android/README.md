@@ -190,10 +190,11 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 |---|---|---|
 | API 基地址 | `http://127.0.0.1:8002/api/v1`（模拟器可 `http://10.0.2.2:8002/api/v1`） | `https://app.xlaw.top/api/v1` |
 | Web 入口 | `http://127.0.0.1:5090`（模拟器可 `http://10.0.2.2:5090`） | `https://app.xlaw.top` |
-| 明文 HTTP | 仅 debug `network_security_config.xml` 放行 `127.0.0.1` / `10.0.2.2`（+ 显式 LAN IP） | **禁止**：`usesCleartextTraffic=false`，release 不引用 debug 配置 |
+| 明文 HTTP | debug `network_security_config.xml` 全局 `cleartextTrafficPermitted=false`，仅 `domain-config` 放行 `127.0.0.1` / `localhost` / `10.0.2.2`；`DebugEnvStore` 只允许回环/私网 http（公网明文 http 拒绝） | **禁止**：`usesCleartextTraffic=false`，release 不引用 debug 配置 |
 | 文件访问 | - | WebView `allowFileAccess=false`、`allowContentAccess=false`、`mixedContentMode=NEVER_ALLOW` |
 
 - 默认地址沿用 Apple/Linux 同源约定（`native/apple/README.md` 配置表）；REVIEW 只逐字写 Debug 允许 cleartext `127.0.0.1`/`10.0.2.2`。
+- 明文边界（C-05）：`network_security_config.xml` 只对 `127.0.0.1`/`localhost`/`10.0.2.2` 放行 cleartext，因此真机联调优先用 `adb reverse`（设备侧 127.0.0.1）；`DebugEnvStore` 允许回环/私网 http 地址输入，但非白名单主机的明文连接会被系统网络栈拦截（请改用 HTTPS 或 adb reverse）。
 - `localStorage.api_base_url` 必须写成**绝对地址且与 Web 入口同源**（开发经 Vite proxy `5090/api/v1`；**不要**让 Web 直连 8002，否则下载票据、社交登录 state cookie 跨源；lanes/webview.md §4.4）。
 - Web 桥 `allowedOriginRules` 只放 Web 入口精确 origin：`https://app.xlaw.top`；debug 加 `http://127.0.0.1:5090` / `http://10.0.2.2:5090`（REVIEW §5）。
 - 通知权限：Android 13+ 需 `POST_NOTIFICATIONS`（REVIEW §4；Phase 2 远程推送时引导）。

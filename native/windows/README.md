@@ -56,8 +56,11 @@ pwsh native/windows/scripts/package-portable.ps1 -Platform x64 -Version 1.2.0-rc
 ## 运行
 
 ```powershell
-$env:FACHUAN_API_BASE_URL = "http://127.0.0.1:8002/api/v1"   # 默认值（若未设则记住上次登录地址）
-$env:FACHUAN_WEB_URL      = "http://127.0.0.1:5090"           # 默认值
+# Release 默认连生产 HTTPS 部署（https://app.xlaw.top）。本机开发栈（http://127.0.0.1:8002/:5090）
+# 只在显式本机开发模式（FACHUAN_DEBUG_LOCAL=1 或 Debug 构建）下作为默认值。
+$env:FACHUAN_DEBUG_LOCAL  = "1"                               # 可选：显式启用本机开发栈默认值
+$env:FACHUAN_API_BASE_URL = "http://127.0.0.1:8002/api/v1"   # 可选：覆盖后端 API 地址（非回环必须 https）
+$env:FACHUAN_WEB_URL      = "http://127.0.0.1:5090"           # 可选：覆盖 Web 入口（非回环必须 https）
 $env:FACHUAN_UPDATE_MANIFEST_URL = "https://<发布域>/latest.json"  # 可选：设置页手动「检查更新」（不设则不显示该区）
 $env:FACHUAN_DEV_LOGIN    = "username:password"               # 仅 Debug 构建生效：启动自动登录（验收免手输），Release 忽略
 $env:FACHUAN_DATA_DIR     = "D:\dev\fachuan-data"          # 可选：覆盖 %LOCALAPPDATA%\top.xlaw.fachuan（隔离开发/测试数据与单实例 key）

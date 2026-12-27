@@ -20,13 +20,14 @@ public sealed partial class MainWindow : Window
     private readonly ThemeService _theme;
     private readonly DialogService _dialogs;
     private readonly NotificationService _notifications;
-    private readonly string _webUrl;
+    private readonly string? _webUrl;
     private readonly string? _updateManifestUrl;
 #if DEBUG
     private readonly string? _devLogin;
 #endif
 
     private string _apiBaseUrl;
+    private string? _startupConfigurationIssue;
     private AuthManager? _auth;
     private LiveCopilotApi? _api;
     private CopilotStore? _store;
@@ -81,21 +82,26 @@ public sealed partial class MainWindow : Window
         _dialogs = new DialogService(RootGrid);
         _notifications = new NotificationService(_settings, HandleNotificationActivation);
 
+        // C-03 / C-05：Release 默认指向生产 HTTPS 部署；本机开发栈只在显式
+        // FACHUAN_DEBUG_LOCAL=1（或 Debug 构建）下启用。环境变量 / 历史地址均走统一校验器
+        // （仅 https 或回环 http、拒 userinfo/query/fragment），非法值 fail-closed 不回退到其它 origin。
+        var debugLocal = DeploymentUrl.DebugLocalEnabled(
+            Environment.GetEnvironmentVariable("FACHUAN_DEBUG_LOCAL"), IsDebugBuild());
         var envApi = Environment.GetEnvironmentVariable("FACHUAN_API_BASE_URL");
-        _apiBaseUrl = TrimSlash(!string.IsNullOrWhiteSpace(envApi)
-            ? envApi!
-            : (!string.IsNullOrWhiteSpace(_settings.LastServerUrl)
-                ? _settings.LastServerUrl!
-                : "http://127.0.0.1:8002/api/v1"));
-        _webUrl = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL") ?? "http://127.0.0.1:5090";
-        // A plain-http web origin on a non-loopback host sends the token cookie (and the page) in
-        // cleartext. The documented LAN smoke address is http (CONTRACT.md:230), so don't force
-        // https here — only flag it in the log so deployments can see the risk.
-        if (Uri.TryCreate(_webUrl, UriKind.Absolute, out var webUri)
-            && webUri.Scheme == Uri.UriSchemeHttp
-            && !OriginPolicy.IsLoopbackHost(webUri.Host))
+        var apiResolution = DeploymentUrl.ResolveApiBaseUrl(envApi, _settings.LastServerUrl, debugLocal);
+        _apiBaseUrl = apiResolution.Url;
+        if (apiResolution.Issue != null)
         {
-            AppLogger.Warn("web", "FACHUAN_WEB_URL uses plain http on a non-loopback host; prefer https (token cookie is not Secure)");
+            AppLogger.Warn("startup", apiResolution.Issue);
+            _startupConfigurationIssue = apiResolution.Issue;
+        }
+        var envWeb = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL");
+        var webResolution = DeploymentUrl.ResolveWebUrl(envWeb, debugLocal);
+        _webUrl = webResolution.Url;
+        if (webResolution.Url == null)
+        {
+            // Web 地址非法：不创建 WebView / 不注入 token（Web 标签页显示错误说明，Bot 不受影响）。
+            AppLogger.Warn("startup", webResolution.Issue ?? "Web 地址无效");
         }
         _updateManifestUrl = Environment.GetEnvironmentVariable("FACHUAN_UPDATE_MANIFEST_URL");
 #if DEBUG
@@ -545,6 +551,10 @@ public sealed partial class MainWindow : Window
             AppLogger.RunSafe(() => ShowSettingsNoticeAsync(loadNotice), "settings");
         }
 
+        if (_startupConfigurationIssue != null)
+        {
+            AppLogger.Warn("startup", _startupConfigurationIssue);
+        }
         try
         {
             CreateBackendClients(_apiBaseUrl);
@@ -578,6 +588,11 @@ public sealed partial class MainWindow : Window
             return;
         }
         ShowLogin();
+        if (_startupConfigurationIssue != null)
+        {
+            // 环境变量 / 历史服务器地址非法时显式提示（不回显敏感信息，仅说明原因与已回退的默认值）。
+            LoginView.SetError($"{_startupConfigurationIssue}；已使用 {_apiBaseUrl}。", announcePrefix: "");
+        }
     }
 
     private async Task ShowSettingsNoticeAsync(AppSettings.SettingsLoadNotice notice)
@@ -676,7 +691,13 @@ public sealed partial class MainWindow : Window
 
     private async Task DoLoginFromFormAsync(string serverUrl, string username, string password)
     {
-        var normalized = TrimSlash(serverUrl);
+        if (!DeploymentUrl.TryValidate(serverUrl, out var normalized, out var urlError))
+        {
+            LoginView.SetError(urlError);
+            ShowLogin();
+            LoginView.FocusServer();
+            return;
+        }
         if (_auth == null || _api == null || _store == null
             || (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl))
         {
@@ -1319,7 +1340,7 @@ public sealed partial class MainWindow : Window
     }
 
     private Task ShowSettingsAsync() =>
-        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
+        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl ?? "（Web 地址配置无效，已停用）", ScheduleBotRefresh,
             // Unset env var: omit the section entirely (README documents "not shown when unset").
             checkForUpdate: _updateManifestUrl != null ? CheckForUpdatesAsync : null,
             focusFallback: FocusPrimarySurface);
@@ -1545,6 +1566,16 @@ public sealed partial class MainWindow : Window
     }
 
     private static string TrimSlash(string value) => DisplayText.TrimTrailingSlash(value);
+
+    /// <summary>True for a Debug build (local dev stack default without FACHUAN_DEBUG_LOCAL=1).</summary>
+    private static bool IsDebugBuild()
+    {
+#if DEBUG
+        return true;
+#else
+        return false;
+#endif
+    }
 
     private static string Initial(string? name) => DisplayText.Initial(name);
 

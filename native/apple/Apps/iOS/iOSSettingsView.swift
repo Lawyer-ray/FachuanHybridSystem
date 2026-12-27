@@ -42,10 +42,26 @@ struct iOSSettingsView: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    if let issue = settings.webURLIssue {
+                        Label("Web 地址无效：\(issue.message)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        if let effective = settings.effectiveWebURLString {
+                            Text("当前仍在使用上一次有效地址：\(effective)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("改用当前生效地址") { settings.revertWebURLDraft() }
+                        } else {
+                            Text("当前没有生效地址：Web 标签页已停止加载（不向该地址注入登录态）。修正并重启后生效。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("恢复默认地址") { settings.useDefaultWebURLDraft() }
+                        }
+                    }
                 } header: {
                     Text("服务器连接")
                 } footer: {
-                    Text("修改连接地址后，重新启动应用生效。不同地址的登录凭据与加密缓存相互隔离。")
+                    Text("只允许 https 或本机回环 http（127.0.0.1 / localhost / ::1）。修改连接地址后，重新启动应用生效。不同地址的登录凭据与加密缓存相互隔离。")
                 }
 
                 Section("外观") {

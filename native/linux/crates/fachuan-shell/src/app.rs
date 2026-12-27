@@ -561,6 +561,20 @@ impl UiRefs {
         drain_pending_deep_links(self);
     }
 
+    /// 启动配置告警（C-03/C-05）：环境变量/历史地址非法被忽略或 Web 地址被 fail-closed 时，
+    /// 在登录页显式提示，不静默回落。
+    fn startup_issue_message(&self) -> Option<String> {
+        let settings = self.ctx.settings.borrow();
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(issue) = settings.api_base_issue.as_deref() {
+            parts.push(format!("{issue}（已使用 {}）", settings.api_base_url));
+        }
+        if let Some(issue) = settings.web_url_issue.as_deref() {
+            parts.push(format!("Web 地址无效：{issue}"));
+        }
+        (!parts.is_empty()).then(|| parts.join("；"))
+    }
+
     fn show_login(&self, error: Option<&str>) {
         self.in_main.set(false);
         self.gate_stack.set_visible_child_name("login");
@@ -696,9 +710,26 @@ impl UiRefs {
         if self.web_tab.borrow().is_some() || self.web_holder.first_child().is_some() {
             return;
         }
-        let Ok(web_url) = url::Url::parse(&self.ctx.web_url) else {
-            let label = gtk4::Label::new(Some("FACHUAN_WEB_URL 无效"));
+        // C-05 fail-closed：启动校验失败的 Web 地址不创建 WebView、不写 token cookie，
+        // 只显示原因（与 Apple `WebConfigurationErrorView` 同口径）。
+        let web_issue = self.ctx.settings.borrow().web_url_issue.clone();
+        if let Some(issue) = web_issue {
+            let label = gtk4::Label::new(Some(&format!(
+                "Web 地址配置无效：{issue}\n请在设置 → 服务器地址中修正 Web 地址后重启。"
+            )));
             label.add_css_class("error");
+            label.set_wrap(true);
+            label.set_justify(gtk4::Justification::Center);
+            label.set_halign(Align::Center);
+            label.set_valign(Align::Center);
+            self.web_holder.append(&label);
+            return;
+        }
+        let Ok(web_url) = url::Url::parse(&self.ctx.web_url) else {
+            let label = gtk4::Label::new(Some("Web 地址配置无效：请在设置 → 服务器地址中修正 Web 地址后重启。"));
+            label.add_css_class("error");
+            label.set_wrap(true);
+            label.set_justify(gtk4::Justification::Center);
             label.set_halign(Align::Center);
             label.set_valign(Align::Center);
             self.web_holder.append(&label);
@@ -1530,7 +1561,8 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             if let Some(user) = user {
                 ui.on_authenticated(&user);
             } else {
-                ui.show_login(None);
+                let startup_issue = ui.startup_issue_message();
+                ui.show_login(startup_issue.as_deref());
             }
         }
         UiEvent::LoginDone(result) => match result {
