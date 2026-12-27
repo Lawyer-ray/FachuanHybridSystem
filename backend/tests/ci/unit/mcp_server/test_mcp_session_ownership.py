@@ -502,3 +502,70 @@ async def test_mcp_gate_rejects_foreign_session_no_approval_published(
     assert result.is_error is True
     assert fake_bus.published == [], "不得把审批卡投到他人会话的 SSE 通道"
     assert await AgentApproval.objects.filter(session=victim_session).acount() == 0
+
+
+# ──────────────────────────────────────────────────────────────────
+# R2-07：会话头唯一出口（verified → validated → client / write_patch / ask_user）
+# ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_unverified_session_header_never_reaches_client_headers() -> None:
+    """R2-07：未经过验证的原始 X-Fachuan-Session 不得透传到上游 REST。"""
+    from mcp_server.client import FachuanClient
+
+    owner = await _mk_user("mcp-client-raw-owner")
+    session = await AgentSession.objects.acreate(title="自己的会话", user=owner)
+    identity.request_user_id.set(owner.pk)
+    identity.request_session_id.set(str(session.session_id))
+
+    client = FachuanClient()
+    client._access_token = "service-token"
+    client._expires_at = 10**12
+    assert "x-fachuan-session" not in client._headers(), "未校验原始头不得透传（fail-closed）"
+
+    assert await identity.verified_session_id() == str(session.session_id)
+    assert client._headers()["x-fachuan-session"] == str(session.session_id)
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_foreign_session_header_never_reaches_client_headers() -> None:
+    """R2-07：A 的验签身份 + B 的会话头 → 透传头里不得出现 B 的 session。"""
+    from mcp_server.client import FachuanClient
+
+    attacker, victim = await _mk_user("mcp-client-attacker"), await _mk_user("mcp-client-victim")
+    victim_session = await AgentSession.objects.acreate(title="受害会话", user=victim)
+    identity.request_user_id.set(attacker.pk)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    client = FachuanClient()
+    client._access_token = "service-token"
+    client._expires_at = 10**12
+    assert await identity.verified_session_id() == ""
+    assert "x-fachuan-session" not in client._headers()
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_propose_write_patch_sends_only_verified_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-07：propose 的 session_id 只认 verified_session_id（越权/伪造 → 空串）。"""
+    from mcp_server.tools.contracts import write_patch
+
+    attacker, victim = await _mk_user("mcp-patch-attacker"), await _mk_user("mcp-patch-victim")
+    victim_session = await AgentSession.objects.acreate(title="受害会话", user=victim)
+    identity.request_user_id.set(attacker.pk)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    captured: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, **kwargs: Any) -> dict[str, Any]:
+        captured.append({"path": path, **kwargs})
+        return {"patch_id": "p1", "status": "proposed"}
+
+    monkeypatch.setattr(write_patch.client, "post", _fake_post)
+    await write_patch.propose_write_patch(subpath="a.docx", original="旧文", replacement="新文", contract_id=1)
+    assert captured[0]["json"]["session_id"] == "", "越权会话头不得写入草案行"
+    body = captured[0]["json"]
+    assert body["contract_id"] == 1
