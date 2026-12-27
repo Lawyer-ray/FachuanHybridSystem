@@ -104,6 +104,35 @@ public static class MessageActions
 {
     public static bool CanRegenerate(CopilotMessage m) => m.FinishReason is null or "ok" or "degraded";
     public static bool CanContinue(CopilotMessage m) => m.Truncated || m.FinishReason is "cancelled" or "error";
+
+    /// <summary>
+    /// True for a finished assistant bubble whose turn failed (SSE error frame / error finish) and
+    /// can be retried by re-sending the prompting user message as a fresh turn (R1 F-05).
+    /// </summary>
+    public static bool CanRetry(CopilotMessage m) =>
+        m.Role == MessageRole.Assistant && !m.Streaming
+        && (m.Failed || string.Equals(m.FinishReason, "error", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The wire text to re-send when retrying the assistant row at <paramref name="index"/>: the
+    /// nearest earlier user message. Null when the row is not retryable, has no prompting user
+    /// row, or that prompt is blank.
+    /// </summary>
+    public static string? RetryPrompt(IReadOnlyList<CopilotMessage>? messages, int index)
+    {
+        if (messages is null || index < 0 || index >= messages.Count) return null;
+        if (!CanRetry(messages[index])) return null;
+        for (var i = index - 1; i >= 0; i--)
+        {
+            var row = messages[i];
+            if (row.Role == MessageRole.User)
+            {
+                var text = (row.OutboundText ?? row.Content ?? "").Trim();
+                return text.Length == 0 ? null : text;
+            }
+        }
+        return null;
+    }
 }
 
 /// <summary>Attachment size limits shared by the Shell pickers/drop/paste paths.</summary>

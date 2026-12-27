@@ -446,6 +446,7 @@ public sealed partial class MainWindow : Window
         _webViewHost = host;
         host.LogoutFromWebRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
         host.TokenUpdateVerified = HandleVerifiedWebTokenUpdateAsync;
+        host.AcceleratorGestureRequested += HandleWebAcceleratorGesture;
         MainRoot.Children.Add(host);
         if (_auth != null) host.Configure(_auth, _apiBaseUrl, _webUrl);
         return host;
@@ -1500,9 +1501,7 @@ public sealed partial class MainWindow : Window
         };
         comma.Invoked += (_, args) =>
         {
-            if (!CanHandleWindowAccelerator()) return;
-            args.Handled = true;
-            AppLogger.RunSafe(ShowSettingsAsync, "settings");
+            if (TryHandleWindowAccelerator(WindowAccelerator.Settings)) args.Handled = true;
         };
         RootGrid.KeyboardAccelerators.Add(comma);
     }
@@ -1528,9 +1527,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelHelp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!CanHandleWindowAccelerator()) return;
-        args.Handled = true;
-        AppLogger.RunSafe(ShowShortcutTableAsync, "help");
+        if (TryHandleWindowAccelerator(WindowAccelerator.Help)) args.Handled = true;
     }
 
     private async Task ShowShortcutTableAsync()
@@ -1557,47 +1554,22 @@ public sealed partial class MainWindow : Window
 
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return; // modal dialog open: don't act behind it or swallow the key
-        if (!TryAcceptRepeatSensitiveAccelerator("new-chat"))
-        {
-            args.Handled = true;
-            return;
-        }
-        args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible && _store != null)
-        {
-            AppLogger.RunSafe(() => _store.CreateSessionAsync("", null, SessionScope.Chat()), "bot");
-        }
+        if (TryHandleWindowAccelerator(WindowAccelerator.NewChat)) args.Handled = true;
     }
 
     private void AccelFocusSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        args.Handled = true;
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        // Ctrl+K on the Web tab must switch back to Bot before focusing the collapsed sidebar.
-        if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-        // Ctrl+K must also reveal the sidebar if it was collapsed, otherwise the search box is unreachable.
-        if (_sidebarCollapsed) ToggleSidebar();
-        SidebarView.FocusSearch();
+        if (TryHandleWindowAccelerator(WindowAccelerator.FocusSearch)) args.Handled = true;
     }
 
     private void AccelMessageSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        args.Handled = true;
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        // Ctrl+Shift+F on the Web tab switches back to Bot first, like Ctrl+K does for the sidebar.
-        if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-        BotView.FocusMessageSearch();
+        if (TryHandleWindowAccelerator(WindowAccelerator.MessageSearch)) args.Handled = true;
     }
 
     private void AccelDismissError_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        args.Handled = true;
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        BotView.DismissError();
+        if (TryHandleWindowAccelerator(WindowAccelerator.DismissError)) args.Handled = true;
     }
 
     private const uint WmClose = 0x0010;
@@ -1608,14 +1580,12 @@ public sealed partial class MainWindow : Window
 
     private void AccelCloseWindow_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_closed || _exiting) return;
-        if (_dialogs.HasOpenDialog) return; // modal open: behave like every other accelerator (early-out)
-        if (!TryAcceptRepeatSensitiveAccelerator("close-window"))
-        {
-            args.Handled = true;
-            return;
-        }
-        args.Handled = true;
+        if (TryHandleWindowAccelerator(WindowAccelerator.CloseWindow)) args.Handled = true;
+    }
+
+    /// <summary>Ctrl+W / close shortcut body shared by the XAML accelerator and the Web bridge.</summary>
+    private void CloseWindowViaWmClose()
+    {
         try
         {
             // Post WM_CLOSE (same path as the X button): Window.Close() bypasses AppWindow.Closing and
@@ -1634,71 +1604,146 @@ public sealed partial class MainWindow : Window
 
     private void AccelReload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        if (!TryAcceptRepeatSensitiveAccelerator("reload"))
-        {
-            args.Handled = true;
-            return;
-        }
-        args.Handled = true;
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        if (_webViewHost is { Visibility: Visibility.Visible })
-        {
-            _webViewHost.Reload();
-        }
-        else if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
-        {
-            AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
-        }
+        if (TryHandleWindowAccelerator(WindowAccelerator.Reload)) args.Handled = true;
     }
 
     private void AccelTabBot_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible) ShowBotTab(persist: true);
+        if (TryHandleWindowAccelerator(WindowAccelerator.TabBot)) args.Handled = true;
     }
 
     private void AccelTabWeb_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+        if (TryHandleWindowAccelerator(WindowAccelerator.TabWeb)) args.Handled = true;
     }
 
     private void AccelNextTab_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
-        if (_dialogs.HasOpenDialog) return;
-        if (!TryAcceptRepeatSensitiveAccelerator("next-tab"))
-        {
-            args.Handled = true;
-            return;
-        }
-        args.Handled = true;
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        if (BotPanel.Visibility == Visibility.Visible) ShowWebTab(persist: true);
-        else ShowBotTab(persist: true);
+        if (TryHandleWindowAccelerator(WindowAccelerator.NextTab)) args.Handled = true;
     }
 
     private void AccelBack_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_dialogs.HasOpenDialog) return;
-        // Only consume Alt+Left when the Web tab is visible and has history; in the Bot composer
-        // Alt+Left is word-wise caret movement and must stay untouched.
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        if (_webViewHost is { Visibility: Visibility.Visible } && _webViewHost.GoBack())
-        {
-            args.Handled = true;
-        }
+        if (TryHandleWindowAccelerator(WindowAccelerator.Back)) args.Handled = true;
     }
 
     private void AccelSettings_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        // Settings is only meaningful after login and must not queue a second dialog behind one.
-        if (!CanHandleWindowAccelerator()) return;
-        args.Handled = true;
-        AppLogger.RunSafe(ShowSettingsAsync, "settings");
+        if (TryHandleWindowAccelerator(WindowAccelerator.Settings)) args.Handled = true;
+    }
+
+    /// <summary>
+    /// Runs one window shortcut and returns true when the caller should mark the key handled.
+    /// Shared by the XAML <c>KeyboardAccelerator</c> handlers and the WebView2 bridge
+    /// (<see cref="WebTabView.AcceleratorGestureRequested"/>, R1 F-01): WinUI 3 hosts WebView2 via a
+    /// composition controller and never raises <c>AcceleratorKeyPressed</c>, so while web content
+    /// has focus the page posts the recognized gesture and it lands here — one implementation for
+    /// both paths, so the "dialog open / login gate" guards can never drift apart.
+    /// </summary>
+    private bool TryHandleWindowAccelerator(WindowAccelerator action)
+    {
+        switch (action)
+        {
+            case WindowAccelerator.Help:
+                if (!CanHandleWindowAccelerator()) return false;
+                AppLogger.RunSafe(ShowShortcutTableAsync, "help");
+                return true;
+            case WindowAccelerator.NewChat:
+                if (_dialogs.HasOpenDialog) return false; // modal dialog open: don't act behind it or swallow the key
+                if (!TryAcceptRepeatSensitiveAccelerator("new-chat")) return true;
+                if (MainRoot.Visibility == Visibility.Visible && _store != null)
+                {
+                    AppLogger.RunSafe(() => _store.CreateSessionAsync("", null, SessionScope.Chat()), "bot");
+                }
+                return true;
+            case WindowAccelerator.FocusSearch:
+                if (_dialogs.HasOpenDialog) return false;
+                if (MainRoot.Visibility != Visibility.Visible) return true;
+                // Ctrl+K on the Web tab must switch back to Bot before focusing the collapsed sidebar.
+                if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+                // Ctrl+K must also reveal the sidebar if it was collapsed, otherwise the search box is unreachable.
+                if (_sidebarCollapsed) ToggleSidebar();
+                SidebarView.FocusSearch();
+                return true;
+            case WindowAccelerator.MessageSearch:
+                if (_dialogs.HasOpenDialog) return false;
+                if (MainRoot.Visibility != Visibility.Visible) return true;
+                // Ctrl+Shift+F on the Web tab switches back to Bot first, like Ctrl+K does for the sidebar.
+                if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+                BotView.FocusMessageSearch();
+                return true;
+            case WindowAccelerator.DismissError:
+                if (_dialogs.HasOpenDialog) return false;
+                if (MainRoot.Visibility != Visibility.Visible) return true;
+                BotView.DismissError();
+                return true;
+            case WindowAccelerator.CloseWindow:
+                if (_closed || _exiting) return false;
+                if (_dialogs.HasOpenDialog) return false; // modal open: behave like every other accelerator (early-out)
+                if (!TryAcceptRepeatSensitiveAccelerator("close-window")) return true;
+                CloseWindowViaWmClose();
+                return true;
+            case WindowAccelerator.Reload:
+                if (_dialogs.HasOpenDialog) return false;
+                if (!TryAcceptRepeatSensitiveAccelerator("reload")) return true;
+                if (MainRoot.Visibility != Visibility.Visible) return true;
+                if (_webViewHost is { Visibility: Visibility.Visible })
+                {
+                    _webViewHost.Reload();
+                }
+                else if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
+                {
+                    AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
+                }
+                return true;
+            case WindowAccelerator.TabBot:
+                if (_dialogs.HasOpenDialog) return false;
+                if (MainRoot.Visibility == Visibility.Visible) ShowBotTab(persist: true);
+                return true;
+            case WindowAccelerator.TabWeb:
+                if (_dialogs.HasOpenDialog) return false;
+                if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+                return true;
+            case WindowAccelerator.NextTab:
+                // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
+                if (_dialogs.HasOpenDialog) return false;
+                if (!TryAcceptRepeatSensitiveAccelerator("next-tab")) return true;
+                if (MainRoot.Visibility != Visibility.Visible) return true;
+                if (BotPanel.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+                else ShowBotTab(persist: true);
+                return true;
+            case WindowAccelerator.Back:
+                if (_dialogs.HasOpenDialog) return false;
+                // Only consume Alt+Left when the Web tab is visible and has history; in the Bot composer
+                // Alt+Left is word-wise caret movement and must stay untouched.
+                if (MainRoot.Visibility != Visibility.Visible) return false;
+                return _webViewHost is { Visibility: Visibility.Visible } && _webViewHost.GoBack();
+            case WindowAccelerator.Settings:
+                // Settings is only meaningful after login and must not queue a second dialog behind one.
+                if (!CanHandleWindowAccelerator()) return false;
+                AppLogger.RunSafe(ShowSettingsAsync, "settings");
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// A window-level gesture recognized inside the web page (R1 F-01): the WebView2 bridge script
+    /// posted it because XAML accelerators never fire while the web content holds focus. Ignores
+    /// gestures while the login gate or a modal dialog is up, then runs the same handler as the
+    /// XAML accelerator (including the 250ms repeat throttle).
+    /// </summary>
+    private void HandleWebAcceleratorGesture(string gesture)
+    {
+        if (_closed || MainRoot.Visibility != Visibility.Visible) return;
+        var action = WindowAccelerators.Map(gesture);
+        if (action == WindowAccelerator.None) return;
+        // Logged so R1-style real-machine verification can tell "bridge delivered" from "XAML
+        // accelerator fired" without a debugger (gesture only: no user content).
+        AppLogger.Info("key", $"web accelerator {gesture} -> {action}");
+        AppLogger.Breadcrumb("key", $"web accelerator {gesture}");
+        TryHandleWindowAccelerator(action);
     }
 
     private static string TrimSlash(string value) => DisplayText.TrimTrailingSlash(value);

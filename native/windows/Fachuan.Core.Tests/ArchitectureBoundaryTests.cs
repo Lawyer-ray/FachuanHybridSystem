@@ -157,8 +157,15 @@ public class ArchitectureBoundaryTests
     {
         var path = Path.Combine(FindRepoRoot(), "native", "windows", "Fachuan.Shell", "MainWindow.xaml.cs");
         var src = File.ReadAllText(path);
-        var idx = src.IndexOf("private void AccelCloseWindow_Invoked", StringComparison.Ordinal);
-        Assert.True(idx >= 0, "AccelCloseWindow_Invoked handler missing (Ctrl+W accelerator without handler)");
+        // The shortcut body lives in CloseWindowViaWmClose (shared by the XAML accelerator and the
+        // WebView2 bridge, R1 F-01); AccelCloseWindow_Invoked must still delegate to it.
+        var handlerIdx = src.IndexOf("private void AccelCloseWindow_Invoked", StringComparison.Ordinal);
+        Assert.True(handlerIdx >= 0, "AccelCloseWindow_Invoked handler missing (Ctrl+W accelerator without handler)");
+        var handlerEnd = src.IndexOf("\n    private ", handlerIdx + 10, StringComparison.Ordinal);
+        var handlerBody = handlerEnd > handlerIdx ? src[handlerIdx..handlerEnd] : src[handlerIdx..];
+        Assert.Contains("WindowAccelerator.CloseWindow", handlerBody);
+        var idx = src.IndexOf("private void CloseWindowViaWmClose", StringComparison.Ordinal);
+        Assert.True(idx >= 0, "CloseWindowViaWmClose helper missing (Ctrl+W accelerator without WM_CLOSE body)");
         var end = src.IndexOf("\n    private void ", idx + 10, StringComparison.Ordinal);
         var body = end > idx ? src[idx..end] : src[idx..];
         // Strip line comments so the explanatory comment mentioning Window.Close() does not trip it.
