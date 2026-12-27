@@ -49,6 +49,9 @@ public sealed partial class MainWindow : Window
     // Bound queue: multiple toast/launch activations can arrive before login finishes; keep the
     // newest few instead of silently overwriting a single slot.
     private readonly Queue<NotificationActivation> _pendingNotifications = new();
+    // Activations whose session id must be checked against the account's session list; held here
+    // until BootBotAsync finishes loading sessions (cold-start --session / toast drained by EnterMain).
+    private readonly Queue<NotificationActivation> _deferredSessionActivations = new();
     private const int MaxPendingNotifications = 4;
     private string? _approvalToastSessionId;
     private Windows.UI.ViewManagement.UISettings? _uiSettings;
@@ -442,12 +445,13 @@ public sealed partial class MainWindow : Window
         var host = new WebTabView { Visibility = Visibility.Collapsed };
         _webViewHost = host;
         host.LogoutFromWebRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
+        host.TokenUpdateVerified = HandleVerifiedWebTokenUpdateAsync;
         MainRoot.Children.Add(host);
         if (_auth != null) host.Configure(_auth, _apiBaseUrl, _webUrl);
         return host;
     }
 
-    private void CreateBackendClients(string baseUrl, bool clearDrafts = false)
+    private void CreateBackendClients(string baseUrl, bool clearDrafts = false, TokenPair? seedTokens = null)
     {
         DisposeBackendClients();
         // A logout disposes the old store first (its Dispose flushes the pending draft once more);
@@ -457,6 +461,11 @@ public sealed partial class MainWindow : Window
         _lastSidebarActiveId = null;
         _apiBaseUrl = TrimSlash(baseUrl);
         _auth = new AuthManager(_apiBaseUrl);
+        // A Web account switch already verified the candidate pair with /organization/me; seed it
+        // before the API client/store are created so the first request of the new account uses it
+        // (SaveTokensAsync persists synchronously and raises TokenChanged; no subscribers act on a
+        // non-null pair). Logout/login pass null and keep their existing flow.
+        if (seedTokens != null) _ = _auth.SaveTokensAsync(seedTokens);
         _auth.TokenChanged += OnAuthTokenChanged;
         _api = new LiveCopilotApi(_apiBaseUrl, _auth);
         _store = new CopilotStore(_api, _auth);
@@ -464,6 +473,74 @@ public sealed partial class MainWindow : Window
         _store.PumpFaulted += ex => AppLogger.Error("bot", "Stream pump faulted", ex, includeStack: true);
         _webViewHost?.Configure(_auth, _apiBaseUrl, _webUrl);
         BotView.BindStore(_store);
+    }
+
+    /// <summary>
+    /// C-11: a Web bridge tokenUpdate was verified against /organization/me. Same-account refresh
+    /// only saves the pair (no cleanup); a different account rebuilds the native clients and strips
+    /// the previous account's sessions/drafts/toasts so it can never be inherited by the new one.
+    /// </summary>
+    private Task<TokenUpdateDecision> HandleVerifiedWebTokenUpdateAsync(LawyerUser verified, TokenPair candidate)
+    {
+        if (_closed) return Task.FromResult(TokenUpdateDecision.Reject);
+        var action = AccountIdentity.DecideWebTokenUpdate(_user, verified);
+        if (action == WebTokenUpdateAction.Reject)
+        {
+            AppLogger.Warn("web", "Ignored verified tokenUpdate: no active account or inactive user");
+            return Task.FromResult(TokenUpdateDecision.Reject);
+        }
+        if (action == WebTokenUpdateAction.SameAccount)
+        {
+            // Normal refresh/rotation: keep sessions, drafts and the active turn untouched.
+            return Task.FromResult(TokenUpdateDecision.Save);
+        }
+        return Task.FromResult(SwitchAccountFromWeb(verified, candidate)
+            ? TokenUpdateDecision.Saved
+            : TokenUpdateDecision.Reject);
+    }
+
+    /// <summary>
+    /// Rebuilds the native account scope for a Web-initiated account switch (Web page already holds
+    /// the new tokens). Mirrors the native logout cleanup, but does not clear WebView cookies or
+    /// navigate away: the Web page is the source of the new login and keeps its own storage.
+    /// Drafts are not account-namespaced on Windows yet, so the previous account's archive is wiped
+    /// exactly like logout - an unsent draft from account A must not surface in account B.
+    /// </summary>
+    private bool SwitchAccountFromWeb(LawyerUser verified, TokenPair candidate)
+    {
+        try
+        {
+            AppLogger.Breadcrumb("auth", "web tokenUpdate account switch");
+            BotView.StopTimers();
+            BotView.ResetImeState();
+            SidebarView.ResetImeState();
+            _approvalToastSessionId = null;
+            _pendingNotifications.Clear();
+            _deferredSessionActivations.Clear();
+            _notifications.RemoveApprovalToast();
+            _notifications.RemoveChatToasts();
+            // The previous account's last-session pointer must never be restored into the new one.
+            if (_settings.LastSessionId != null)
+            {
+                _settings.LastSessionId = null;
+                _settings.Save();
+            }
+            CreateBackendClients(_apiBaseUrl, clearDrafts: true, seedTokens: candidate);
+            _user = verified;
+            var name = string.IsNullOrWhiteSpace(verified.RealName) ? verified.Username : verified.RealName!;
+            SidebarView.SetUser(name, Initial(name));
+            SidebarView.UpdateSessions(Array.Empty<AgentSession>(), null);
+            _sessionSubtitle = "";
+            try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
+            _thumbBar.SetTooltip(null);
+            AppLogger.RunSafe(BootBotAsync, "bot");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("auth", "Web account switch failed", ex, includeStack: true);
+            return false;
+        }
     }
 
     private void DisposeBackendClients()
@@ -779,6 +856,7 @@ public sealed partial class MainWindow : Window
             BotView.StopTimers();
             _approvalToastSessionId = null;
             _pendingNotifications.Clear();
+            _deferredSessionActivations.Clear();
             _notifications.RemoveApprovalToast();
             _notifications.RemoveChatToasts();
             // Clear the Web session and the local credentials in separate try blocks: a WebView2
@@ -961,7 +1039,16 @@ public sealed partial class MainWindow : Window
         {
             // Never leave the flag stuck true: a non-FachuanException (e.g. ObjectDisposedException
             // during logout) would otherwise disable all later preference persistence for this store.
-            if (ReferenceEquals(_store, store)) _restoringBootPrefs = false;
+            if (ReferenceEquals(_store, store))
+            {
+                _restoringBootPrefs = false;
+                // Activations held while sessions were loading (cold-start --session / toast drained
+                // by EnterMain) are checked against the now-loaded current-account session list.
+                while (!_closed && _deferredSessionActivations.Count > 0)
+                {
+                    ApplyNotificationActivation(_deferredSessionActivations.Dequeue());
+                }
+            }
         }
     }
 
@@ -1174,15 +1261,38 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (_closed) return;
+        // C-17: validate at the entry point so no downstream path can ever interpolate a malformed
+        // session id into an API path (toast payloads and --session both arrive here).
+        if (SanitizeActivationSession(activation) is not { } safe)
+        {
+            // A second-instance launch with a malformed --session still brings the window forward.
+            App.ActivateExistingWindow();
+            return;
+        }
         if (_store == null || MainRoot.Visibility != Visibility.Visible)
         {
             // Consumed after login; keep the newest few so bursts don't overwrite each other.
             if (_pendingNotifications.Count >= MaxPendingNotifications) _pendingNotifications.Dequeue();
-            _pendingNotifications.Enqueue(activation);
+            _pendingNotifications.Enqueue(safe);
             App.ActivateExistingWindow();
             return;
         }
-        ApplyNotificationActivation(activation);
+        ApplyNotificationActivation(safe);
+    }
+
+    /// <summary>
+    /// C-17: a session id from a launch flag or toast payload is only accepted when it is a strict
+    /// UUID. Invalid ids are stripped (approval activations keep their approval id) or the whole
+    /// activation is dropped for chat/session kinds that exist solely to select a session.
+    /// </summary>
+    private static NotificationActivation? SanitizeActivationSession(NotificationActivation activation)
+    {
+        if (string.IsNullOrEmpty(activation.SessionId) || LaunchArguments.IsValidSessionId(activation.SessionId))
+        {
+            return activation;
+        }
+        AppLogger.Warn("notify", $"Dropped malformed session id in activation (kind={activation.Kind})");
+        return activation.Kind is "chat" or "session" ? null : activation with { SessionId = "" };
     }
 
     /// <summary>
@@ -1194,37 +1304,62 @@ public sealed partial class MainWindow : Window
         HandleNotificationActivation(activation);
     }
 
+    /// <summary>
+    /// Selects a session from an activation only when it is a strict UUID AND belongs to the
+    /// current account's loaded session list (C-17: blocks path traversal and cross-account jumps).
+    /// </summary>
+    private bool TrySelectActivationSession(string sessionId, string category)
+    {
+        var store = _store;
+        if (store == null || !AccountIdentity.IsSelectableSession(sessionId, store.GetSessionsSnapshot()))
+        {
+            AppLogger.Breadcrumb("notify", "session activation ignored (not a current-account session)");
+            return false;
+        }
+        if (string.Equals(sessionId, store.ActiveSessionId, StringComparison.Ordinal)) return true;
+        AppLogger.RunSafe(() => store.SelectSessionAsync(sessionId), category);
+        return true;
+    }
+
     private void ApplyNotificationActivation(NotificationActivation activation)
     {
         AppLogger.Breadcrumb("notify", $"activate kind={activation.Kind}");
+        var store = _store;
+        var needsSession = !string.IsNullOrEmpty(activation.SessionId)
+            && activation.Kind is "approval" or "chat" or "session";
+        if (store != null && MainRoot.Visibility == Visibility.Visible && needsSession && _restoringBootPrefs
+            && !AccountIdentity.IsSelectableSession(activation.SessionId, store.GetSessionsSnapshot()))
+        {
+            // Cold start: sessions are still loading, so the id cannot be membership-checked yet.
+            // Retry after BootBotAsync completes instead of dropping --session or a tapped toast.
+            if (_deferredSessionActivations.Count >= MaxPendingNotifications) _deferredSessionActivations.Dequeue();
+            _deferredSessionActivations.Enqueue(activation);
+            App.ActivateExistingWindow();
+            return;
+        }
         if (activation.Kind == "approval" && activation.Action == "open-approval" && _store != null)
         {
             // The approval dialog lives in the Bot panel; bring it back even if the session already matches.
             if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-            if (!string.IsNullOrEmpty(activation.SessionId) && activation.SessionId != _store.ActiveSessionId)
+            if (!string.IsNullOrEmpty(activation.SessionId))
             {
-                var sessionId = activation.SessionId;
-                AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+                TrySelectActivationSession(activation.SessionId, "notify");
             }
             // Clicking an approval toast re-opens a dialog the user deferred earlier.
             BotView.ReopenPendingDialogs();
         }
-        else if (activation.Kind == "chat" && _store != null
-            && !string.IsNullOrEmpty(activation.SessionId)
-            && activation.SessionId != _store.ActiveSessionId)
+        else if (activation.Kind == "chat" && _store != null && !string.IsNullOrEmpty(activation.SessionId))
         {
             // A completion toast refers to a specific session: jump back to it so "已生成完成"
             // lands on the right transcript instead of whatever session is currently open.
             if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-            var sessionId = activation.SessionId;
-            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+            TrySelectActivationSession(activation.SessionId, "notify");
         }
         else if (activation.Kind == "session" && _store != null && !string.IsNullOrEmpty(activation.SessionId))
         {
             // --session <id> launch flag: open the Bot panel and select that session.
             if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-            var sessionId = activation.SessionId;
-            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "launch");
+            TrySelectActivationSession(activation.SessionId, "launch");
         }
         App.ActivateExistingWindow();
     }

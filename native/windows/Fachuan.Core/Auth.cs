@@ -463,6 +463,26 @@ public sealed class AuthManager : ITokenStore, IDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Verifies a candidate token pair from the Web bridge without persisting it or touching the
+    /// current session: GET /organization/me with the candidate access token. Returns null when
+    /// the server rejects the token (401), throws on network/HTTP failures so the caller can keep
+    /// the existing account intact. Deliberately does not refresh the candidate: rotating its
+    /// refresh token would invalidate the pair the web page is currently holding.
+    /// </summary>
+    public async Task<LawyerUser?> VerifyTokensAsync(TokenPair candidate, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(candidate.Access)) return null;
+        try
+        {
+            return await FetchMeWithAccessAsync(candidate.Access, ct);
+        }
+        catch (FachuanException e) when (e.Kind == ErrorKind.Unauthorized)
+        {
+            return null;
+        }
+    }
+
     public Task<TokenPair?> CurrentTokensAsync() => Task.FromResult(_store.Load());
 
     /// <summary>The stored refresh token, if any, without touching the network.</summary>
@@ -606,6 +626,11 @@ public sealed class AuthManager : ITokenStore, IDisposable
     private async Task<LawyerUser?> FetchMeAsync(CancellationToken ct)
     {
         var access = await AccessTokenAsync(ct);
+        return await FetchMeWithAccessAsync(access, ct);
+    }
+
+    private async Task<LawyerUser?> FetchMeWithAccessAsync(string? access, CancellationToken ct)
+    {
         using var req = new HttpRequestMessage(HttpMethod.Get, _baseUrl + "/organization/me");
         if (!string.IsNullOrEmpty(access))
         {

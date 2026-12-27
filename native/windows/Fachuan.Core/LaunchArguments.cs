@@ -11,10 +11,28 @@ public sealed record AppLaunchRequest(string? SessionId = null, string? Approval
 /// <c>--session &lt;id&gt;</c> / <c>--session=&lt;id&gt;</c> and <c>--approval &lt;id&gt;</c> / <c>--approval=&lt;id&gt;</c>.
 /// Unknown flags are ignored (never logged with values). Accepts either an already-split argv or a
 /// raw Windows command line (which includes the exe path and keeps original quotes).
+/// <c>--session</c> values are strict UUIDs because the id is interpolated into API paths
+/// (<c>agent/sessions/{id}/...</c>): allowing '/', '?', '#', '..' or control characters would let a
+/// crafted command line escape the intended endpoint (C-17).
 /// </summary>
 public static class LaunchArguments
 {
     private const int MaxIdLength = 128;
+
+    /// <summary>
+    /// Strict UUID check for a session id (canonical 8-4-4-4-12 or 32 hex, case-insensitive).
+    /// Rejects path separators, query/fragment markers, whitespace, braces and control characters.
+    /// </summary>
+    public static bool IsValidSessionId(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        if (value.Length != 36 && value.Length != 32) return false;
+        if (value.Length == 36)
+        {
+            return Guid.TryParseExact(value, "D", out _);
+        }
+        return Guid.TryParseExact(value, "N", out _);
+    }
 
     public static AppLaunchRequest Parse(IEnumerable<string>? args)
     {
@@ -41,7 +59,11 @@ public static class LaunchArguments
             if (MatchOption(t, "--session", out var inline))
             {
                 var value = inline ?? (i + 1 < tokens.Count ? tokens[++i] : null);
-                session = Clean(value) ?? session;
+                var cleaned = Clean(value);
+                // Reject the whole value when it is not a UUID instead of keeping a stale earlier
+                // flag: a malformed later --session must not silently fall back to an older id.
+                if (cleaned != null && IsValidSessionId(cleaned)) session = cleaned;
+                else if (cleaned != null) session = null;
             }
             else if (MatchOption(t, "--approval", out inline))
             {
