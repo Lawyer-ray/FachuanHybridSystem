@@ -44,7 +44,7 @@ ALLOWLIST_MARKERS = (
 #: 隐私豁免标记（用拼接避免门禁自身扫描本文件的新增行时命中标记）。
 PRIVACY_ALLOW_MARKER = "privacy" + "-allow"
 #: 凭证字面量豁免标记（detect-secrets 约定；只豁免凭证检查，不放行隐私）。
-SECRET_ALLOW_MARKERS = ("pragma: " + "allow" + "list secret", "allow" + "list secret")
+CREDENTIAL_ALLOW_MARKERS = ("pragma: " + "allow" + "list secret", "allow" + "list secret")
 
 
 #: bandit 专用的豁免记号：只供识别，**不**参与本脚本的放行判断（旧实现误把它放进
@@ -441,10 +441,10 @@ def _has_privacy_allow_marker(content: str) -> bool:
     return PRIVACY_ALLOW_MARKER in content.lower()
 
 
-def _has_secret_allow_marker(content: str) -> bool:
+def _has_credential_allow_marker(content: str) -> bool:
     """行内是否带凭证字面量豁免标记（只用于凭证检查，不放行隐私）。"""
     lowered = content.lower()
-    return any(marker in lowered for marker in SECRET_ALLOW_MARKERS)
+    return any(marker in lowered for marker in CREDENTIAL_ALLOW_MARKERS)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -482,7 +482,7 @@ def _marker_approved(
         return False
     if privacy and _has_privacy_allow_marker(content):
         return True
-    return bool(secret and _has_secret_allow_marker(content))
+    return bool(secret and _has_credential_allow_marker(content))
 
 
 def _marker_rejection_note(content: str) -> str:
@@ -490,8 +490,8 @@ def _marker_rejection_note(content: str) -> str:
     if not _has_allowlist_marker(content):
         return ""
     return (
-        f"（行内豁免标记 {PRIVACY_ALLOW_MARKER} / {SECRET_ALLOW_MARKERS[0]} 仅允许沿用 base 存量行，"
-        "新增行/新增文件不得用标记绕过）"
+        "（行内豁免标记仅允许沿用 base 版本里已存在的存量行，"
+        "新增行/新增文件不得用标记绕过；确属虚构请脱敏或改写为占位符）"
     )
 
 
@@ -506,8 +506,8 @@ def _audit_allowlisted_marker(filepath: str, lineno: int, content: str, base_lin
     kinds: list[str] = []
     if _has_privacy_allow_marker(content):
         kinds.append("privacy")
-    if _has_secret_allow_marker(content):
-        kinds.append("secret")
+    if _has_credential_allow_marker(content):
+        kinds.append("credential")
     sys.stdout.write(f"audit: 存量豁免标记放行（{'+'.join(kinds) or 'marker'}）{filepath}:{lineno}\n")
 
 
@@ -674,12 +674,12 @@ def _check_sensitive(files: list[str], mode: str, base: str | None, head: str) -
                 base_lines = _base_lines(filepath, mode, base)
                 base_loaded = True
             approved_privacy = has_marker and _marker_approved(content, base_lines, privacy=True)
-            approved_secret = has_marker and _marker_approved(content, base_lines, secret=True)
-            if has_marker and (approved_privacy or approved_secret):
+            approved_credential = has_marker and _marker_approved(content, base_lines, secret=True)
+            if has_marker and (approved_privacy or approved_credential):
                 _audit_allowlisted_marker(filepath, lineno, content, base_lines)
-            unapproved_marker = has_marker and not (approved_privacy or approved_secret)
+            unapproved_marker = has_marker and not (approved_privacy or approved_credential)
             line_flagged = False
-            if in_source_dir and not approved_secret:
+            if in_source_dir and not approved_credential:
                 if BEARER_PATTERN.search(content):
                     errors.append(
                         f"{filepath}:{lineno}: 检测到 Bearer Token 字符串，请移除{_marker_rejection_note(content)}"
