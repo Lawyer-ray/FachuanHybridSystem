@@ -33,6 +33,39 @@ final class WebViewCoordinator: NSObject {
     private var hideTask: Task<Void, Never>?
     /// 首次加载就绪探测的在途令牌（`#root` 有内容后才撤掉加载遮罩）。
     var firstLoadProbeToken: UUID?
+    /// MAC-30：活动下载任务账本；归零后通知 WebLifecycleController（有下载不休眠）。
+    private(set) var activeDownloadsCount = 0 {
+        didSet { if activeDownloadsCount != oldValue { onActiveDownloadsChanged?(activeDownloadsCount) } }
+    }
+    var onActiveDownloadsChanged: ((Int) -> Void)?
+    private var activeDownloads: [ObjectIdentifier: WKDownload] = [:]
+
+    func trackDownloadBegan(_ download: WKDownload) {
+        guard activeDownloads[ObjectIdentifier(download)] == nil else { return }
+        activeDownloads[ObjectIdentifier(download)] = download
+        activeDownloadsCount = activeDownloads.count
+    }
+
+    func trackDownloadEnded(_ download: WKDownload) {
+        guard activeDownloads.removeValue(forKey: ObjectIdentifier(download)) != nil else { return }
+        activeDownloadsCount = activeDownloads.count
+    }
+
+    /// MAC-30：休眠探针（fail-closed：无 WebView / 异常 / 非布尔一律 false，宁可不睡也不丢脏表单）。
+    func probeCanHibernate(completion: @escaping @MainActor (Bool) -> Void) {
+        guard let webView, webView.url != nil else { completion(false); return }
+        let js = """
+        (function() {
+          try {
+            if (typeof window.__fachuanCanHibernate === 'function') return !!window.__fachuanCanHibernate();
+            return !document.querySelector('input:focus, textarea:focus, [data-dirty="true"]');
+          } catch (e) { return false; }
+        })();
+        """
+        webView.evaluateJavaScript(js) { result, _ in
+            completion((result as? NSNumber)?.boolValue ?? false)
+        }
+    }
 
     /// C-04 纵深防御：只有通过 `DeploymentURLValidator`（https 或回环 http、无 userinfo/query/fragment）
     /// 的 Web 入口才允许写入 Keychain token cookie / localStorage；非法 origin 一律不注入。
@@ -232,6 +265,8 @@ final class WebViewCoordinator: NSObject {
         )
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        activeDownloads.removeAll()
+        activeDownloadsCount = 0
         hideTask?.cancel()
         hideTask = nil
         firstLoadProbeToken = nil

@@ -45,7 +45,7 @@ LINE_LIMIT = 500
 SKIP_DIR_NAMES = {".build", ".swiftpm", "DerivedData", "Pods", "Carthage", "xcuserdata", "__pycache__"}
 SKIP_DIR_SUFFIXES = (".xcodeproj", ".xcworkspace")
 NATIVE_APPLE_PREFIXES = ("FachuanKit/", "Apps/", "Tests/")
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;[^\x1b]*\x1b\\")
 WARNING_TAG_RE = re.compile(r"\[#[^\]]*\]")
 DIAG_RE = re.compile(
     r"^\s*(?P<path>[^:]+\.swift):(?P<line>\d+):(?:(?P<col>\d+):)?\s*warning:\s*(?P<message>.*)$"

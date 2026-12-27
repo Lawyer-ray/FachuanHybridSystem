@@ -46,6 +46,9 @@ public struct NativeFilePreviewView: View {
     @State var commandCounter = 0
     @State var showingGoToPage = false
     @State var localLocateToken = 0
+    /// MAC-16：扫描件端侧 Vision 透明文本层状态与后台协调器（仅 `pdfLayer == .none` 启用）。
+    @State var visionModel = PDFVisionOverlayModel()
+    @State var visionCoordinator = PDFVisionCoordinator()
 
     public init(
         file: DownloadedFolderFile,
@@ -119,6 +122,21 @@ public struct NativeFilePreviewView: View {
                 if pdfLayer == .present, !cleanedSearchSeed.isEmpty {
                     pdfSearchStatusBar
                 }
+                if pdfLayer?.usesVisionTextLayer == true, !cleanedSearchSeed.isEmpty {
+                    VisionSearchStatusBar(
+                        scannedPageCount: visionModel.scannedPageCount,
+                        totalPageCount: visionModel.totalPageCount,
+                        matchCount: visionModel.matchCount,
+                        activeMatchIndex: visionModel.activeMatchIndex,
+                        isScanning: visionModel.isSearching,
+                        onPrevious: { visionModel.previousMatch() },
+                        onNext: { visionModel.nextMatch() },
+                        onScanRemaining: {
+                            visionModel.beginBackgroundScan()
+                            Task { await visionCoordinator.scanRemainingPages() }
+                        }
+                    )
+                }
                 VStack(spacing: FachuanSpacing.xs) {
                     NativePDFRepresentable(
                         loadID: file.loadID,
@@ -138,6 +156,9 @@ public struct NativeFilePreviewView: View {
                         onPageChange: { index, total in
                             if pageCount != total { pageCount = total }
                             if currentPageIndex != index { currentPageIndex = index }
+                            if pdfLayer?.usesVisionTextLayer == true {
+                                Task { await visionCoordinator.setVisiblePage(index) }
+                            }
                         },
                         onScaleChange: { scale in
                             if abs(zoomScale - scale) > 0.0005 { zoomScale = scale }
@@ -228,8 +249,22 @@ public struct NativeFilePreviewView: View {
         .onChange(of: searchQuery) { _, _ in
             activeMatchIndex = 0
         }
+        .onChange(of: cleanedSearchSeed) { _, seed in
+            guard pdfLayer?.usesVisionTextLayer == true else { return }
+            visionModel.setQuery(seed)
+            guard !seed.isEmpty else { return }
+            visionModel.beginBackgroundScan()
+            Task { await visionCoordinator.scanRemainingPages() }
+        }
+        .onChange(of: visionModel.activeHighlight?.id) { _, _ in
+            guard let hit = visionModel.activeHighlight else { return }
+            send(.goToVisionRect(pageIndex: hit.pageIndex, normalizedRect: hit.normalizedRect))
+            Task { await visionCoordinator.setVisiblePage(hit.pageIndex) }
+        }
         .onDisappear {
             ocrTask?.cancel()
+            let coordinator = visionCoordinator
+            Task { await coordinator.cancelAll() }
             cleanupTempFile()
         }
         .sheet(isPresented: $showingGoToPage) {
@@ -263,6 +298,7 @@ public struct NativeFilePreviewView: View {
             let layer = await DocumentTextExtractor.pdfTextLayerStatus(pdfData: file.data)
             guard !Task.isCancelled, layer != pdfLayer else { return }
             pdfLayer = layer
+            if layer == .none { startVisionTextLayerIfNeeded() }
         } else if isExtractable {
             let result = await DocumentTextExtractor.extractInBackground(data: file.data, filename: file.filename)
             guard !Task.isCancelled else { return }

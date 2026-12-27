@@ -108,6 +108,9 @@ private struct AppRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
+    /// MAC-30：Web 休眠控制器（内存压力 / 非可见 5 分钟 / 无活动下载 / 无脏表单三条件齐备才休眠）。
+    /// 双端声明（iOS 恒 nil）；配置合法后在 macOS `.onChange` 里创建一次。
+    @State private var webLifecycle: WebLifecycleController?
 
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
@@ -208,6 +211,7 @@ private struct AppRootView: View {
         }
         .onChange(of: model.isPrivacyShielded, initial: true) { _, shielded in
             ScreenShareStealthController.shared.updatePrivacyShielded(shielded)
+            QuickLookLocalPreview.shared.privacyShieldChanged(isShielded: shielded)
         }
         .onChange(of: model.monitorAccountID, initial: true) { _, accountID in
             ScreenShareStealthController.shared.updateSignedOut(accountID == nil)
@@ -274,6 +278,18 @@ private struct AppRootView: View {
     }
 
     #if os(macOS)
+    /// MAC-30：配置合法后创建一次 Web 生命周期控制器；休眠时把 `hasOpenedWeb` 翻回 false，
+    /// 让 SwiftUI 销毁 WKWebView（释放 WebContent 数百 MB），内存态 webDataStore cookie 保留。
+    private func configureWebLifecycle(_ config: AppModel.WebTabConfiguration) {
+        guard case let .ready(webURL) = config, webLifecycle == nil else { return }
+        let lifecycle = WebLifecycleController(webURL: webURL)
+        lifecycle.onHibernate = {
+            model.requestedWebPath = nil
+            hasOpenedWeb = false
+        }
+        webLifecycle = lifecycle
+    }
+
     /// MAC-R1-002：消费 `⌘,` / 菜单栏工作台写入的持久打开设置请求（一次即清）。
     /// 只由主窗口消费；独立办案窗口不抢设置路由。
     private func consumePendingOpenSettings() {
@@ -431,7 +447,8 @@ private struct AppRootView: View {
                 #else
                 return selectedTab == .web
                 #endif
-            }()
+            }(),
+            lifecycle: webLifecycle
         )
     }
 
@@ -475,11 +492,24 @@ private struct AppRootView: View {
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == .web {
+                // MAC-30：休眠后重新打开 Web 时直跳休眠前业务页（同源相对路径）。
+                if let path = webLifecycle?.consumeHibernatedPath() {
+                    model.requestedWebPath = (UUID(), path)
+                }
                 hasOpenedWeb = true
                 // 只在离开 Bot 时让出焦点：隐藏的 WebView 不应继续握着第一响应者。
                 // 切回 Bot 由 BotTabView.isActive → focusComposerTrigger 显式令牌异步拉回 Composer。
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
+        }
+        .onChange(of: model.webTabConfiguration, initial: true) { _, config in
+            configureWebLifecycle(config)
+        }
+        .onChange(of: model.webDataStoreGeneration) { _, _ in
+            webLifecycle?.reset()
+        }
+        .onChange(of: settings.updateChannel, initial: true) { _, channel in
+            AppUpdaterBridge.shared.applyChannel(channel)
         }
     }
 
@@ -641,6 +671,7 @@ private struct MenuBarIconLabel: View {
         .accessibilityLabel(Text(state.summary))
         .task {
             OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
+            OpenEventBridge.shared.registerOpenSecondaryWindow { openWindow(id: "secondary-bot") }
         }
     }
 }

@@ -282,7 +282,7 @@ public struct WorkspaceView: View {
                         pageAnchor: evidenceAnchor,
                         locateRequest: locateRequest
                     )
-                    .frame(minHeight: 340)
+                    .frame(minHeight: 340).modifier(WorkspaceSpaceQuickLookModifier(file: loadedFile))
                 }
 
                 if let snapshotTimeline, anchor != nil {

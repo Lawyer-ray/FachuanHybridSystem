@@ -12,13 +12,10 @@ import UIKit
 
 struct PDFViewerCommand: Equatable {
     enum Action: Equatable {
-        case previousPage
-        case nextPage
+        case previousPage, nextPage
         case goToPage(Int)
-        case zoomIn
-        case zoomOut
-        case fitWidth
-        case actualSize
+        case goToVisionRect(pageIndex: Int, normalizedRect: CGRect)
+        case zoomIn, zoomOut, fitWidth, actualSize
     }
 
     let id: Int
@@ -304,6 +301,7 @@ struct NativePDFRepresentable {
                 case .goToPage(let index):
                     let target = PDFPageNavigator.clampedIndex(index, pageCount: document.pageCount)
                     if let page = document.page(at: target) { pdfView.go(to: page) }
+                case .goToVisionRect(let index, let rect): Self.goToVisionRect(index, rect, pdfView: pdfView)
                 case .zoomIn, .zoomOut, .fitWidth, .actualSize:
                     break
                 }
@@ -321,7 +319,7 @@ struct NativePDFRepresentable {
             case .actualSize:
                 pdfView.autoScales = false
                 pdfView.scaleFactor = range.clamp(1)
-            case .previousPage, .nextPage, .goToPage:
+            case .previousPage, .nextPage, .goToPage, .goToVisionRect:
                 break
             }
             reportPageIfNeeded(pdfView)

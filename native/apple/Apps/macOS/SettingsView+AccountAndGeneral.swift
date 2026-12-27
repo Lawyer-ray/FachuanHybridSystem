@@ -332,6 +332,21 @@ extension SettingsView {
                 .disabled(!updater.canCheckForUpdates)
             }
 
+            SettingsRow(title: "更新通道", description: "稳定版只收正式发布；先锋尝鲜可提前收到 beta 通道版本（需重新检查更新）。") {
+                Picker("更新通道", selection: Binding(
+                    get: { settings.updateChannel },
+                    set: { newValue in
+                        settings.updateChannel = newValue
+                        updater.applyChannel(newValue)
+                    }
+                )) {
+                    Text("稳定版（推荐）").tag("stable")
+                    Text("先锋尝鲜（beta）").tag("beta")
+                }
+                .labelsHidden()
+                .frame(width: 168)
+            }
+
             OpenSourceLicensesRow()
         }
     }

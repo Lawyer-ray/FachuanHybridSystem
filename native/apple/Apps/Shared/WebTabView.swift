@@ -51,6 +51,8 @@ struct WebTabView: View {
     let refreshHandler: () async -> (access: String, refresh: String)?
     var navigationRequest: (id: UUID, path: String)? = nil
     var isActive: Bool = true
+    /// MAC-30：休眠控制器（缺省 nil 保持旧行为，iOS 调用方无需改）。
+    var lifecycle: WebLifecycleController? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var recovery = WebRenderRecovery()
@@ -71,8 +73,12 @@ struct WebTabView: View {
             firstLoad: firstLoad,
             retryGeneration: recovery.retryGeneration,
             isActive: isActive,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            lifecycle: lifecycle
         )
+        .onChange(of: isActive, initial: true) { _, active in
+            lifecycle?.noteWebVisibilityChanged(isVisible: active)
+        }
         .overlay {
             if !firstLoad.isReady {
                 // 加载中的 WKWebView 是一张白纸（实测白屏一直到 React 挂出 #root，冷开 ≈370–600ms，
@@ -166,9 +172,10 @@ private struct WebContentView {
     let isActive: Bool
     /// SwiftUI 只向 View 传递 `@Environment`；`NSViewRepresentable` 拿不到环境值，所以由 `WebTabView` 显式传入。
     let reduceMotion: Bool
+    let lifecycle: WebLifecycleController?
 
     func makeCoordinator() -> WebViewCoordinator {
-        WebViewCoordinator(
+        let coordinator = WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
             onAccessRequired: onAccessRequired,
@@ -180,6 +187,16 @@ private struct WebContentView {
             onLogout: onLogout,
             refreshHandler: refreshHandler
         )
+        if let lifecycle {
+            coordinator.onActiveDownloadsChanged = { [weak lifecycle] count in
+                lifecycle?.noteDownloadsChanged(count)
+            }
+            lifecycle.currentPageURL = { [weak coordinator] in coordinator?.webView?.url }
+            lifecycle.onDirtyProbeRequest = { [weak coordinator, weak lifecycle] in
+                coordinator?.probeCanHibernate { can in lifecycle?.noteDirtyProbe(can) }
+            }
+        }
+        return coordinator
     }
 }
 
