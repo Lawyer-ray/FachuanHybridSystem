@@ -33,6 +33,7 @@ from django.db import DatabaseError
 from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
+from apps.core.utils.outbound_guard import ALLOWED_IMAP_PORTS, OutboundTargetError, validate_outbound_host
 from apps.message_hub.services.base import MessageFetcher, resolve_media_attachment_path, resolve_sync_since
 from apps.message_hub.services.imap.bodystructure import ImapBodyPart, decode_transfer_encoding, parse_bodystructure
 from apps.message_hub.services.mail_common import (
@@ -205,15 +206,43 @@ class ImapFetcher(MessageFetcher):
         ctx = ssl.create_default_context()
         errors: list[tuple[str, Exception]] = []
 
+        # R2-02：同步/附件回源与「测试连接」同口径——先过共享 outbound_guard 的端口白名单
+        # （143/993）与 DNS 全量公网校验，再钉已校验 IP 建连（TLS SNI/证书仍按原主机名），
+        # 防任意端口连内网 / 元数据端点与 DNS rebinding TOCTOU。
+        from apps.message_hub.services.mail_target_guard import (
+            blocked_target_message,
+            build_pinned_imap_connection,
+            validate_imap_target,
+        )
+
+        explicit_host = _extract_imap_host(source.imap_host)
+        if explicit_host:
+            # 显式配置的主机被安全拒绝时直接报错（不让用户误以为只是「网络不通」，
+            # 也不让兜底推导主机绕过用户明确填的配置）。
+            try:
+                validate_imap_target(explicit_host, port)
+            except OutboundTargetError as exc:
+                raise ValueError(blocked_target_message(exc)) from exc
+
         for host in hosts:
             if not _looks_like_valid_host(host):
                 continue
             try:
-                if use_ssl:
-                    conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=_CONNECT_TIMEOUT)
-                else:
-                    conn = imaplib.IMAP4(host, port, timeout=_CONNECT_TIMEOUT)
-                    conn.starttls(ssl_context=ctx)
+                pinned_ip = validate_outbound_host(host, port=port, allowed_ports=ALLOWED_IMAP_PORTS)
+            except OutboundTargetError as exc:
+                errors.append((host, exc))
+                continue
+            try:
+                conn: imaplib.IMAP4 = build_pinned_imap_connection(
+                    host,
+                    pinned_ip,
+                    port,
+                    use_ssl=use_ssl,
+                    ssl_context=ctx,
+                    timeout=_CONNECT_TIMEOUT,
+                    imap4=imaplib.IMAP4,
+                    imap4_ssl=imaplib.IMAP4_SSL,
+                )
                 if conn.sock is not None:
                     conn.sock.settimeout(_READ_TIMEOUT)
                 _send_imap_id_if_supported(conn)
@@ -232,6 +261,11 @@ class ImapFetcher(MessageFetcher):
 
         if errors:
             tried = ", ".join(host for host, _ in errors)
+            guard_errors = [err for _, err in errors if isinstance(err, OutboundTargetError)]
+            if len(guard_errors) == len(errors):
+                # 全部候选都被出站守卫拒绝：显式报安全拒绝（不吃进「连接失败」掩盖原因）。
+                last_guard = guard_errors[-1]
+                raise ValueError(blocked_target_message(last_guard)) from last_guard
             if all(isinstance(err, socket.gaierror) for _, err in errors):
                 raise ConnectionError(
                     f"IMAP 主机无法解析（已尝试: {tried}）——请检查该消息来源的 IMAP 主机名/域名是否正确"

@@ -1062,7 +1062,7 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def stream(self, method, url):
+            def stream(self, method, url, **kwargs):
                 return _Resp()
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
@@ -1088,7 +1088,7 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def stream(self, method, url):
+            def stream(self, method, url, **kwargs):
                 return _Resp()
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
@@ -1112,7 +1112,7 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def stream(self, method, url):
+            def stream(self, method, url, **kwargs):
                 raise _httpx.ConnectError("boom")
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
@@ -1126,6 +1126,7 @@ class TestDownloadImages:
         ``validate_outbound_url``（https + 公网地址，否则直接拒），而 ``cdn.test``
         这种名字解析不出来会被当成「主机名无法解析」拒掉，用例就变成在测拒绝分支。
         """
+
         class _Resp(_StreamResp):
             status_code = 200
 
@@ -1142,8 +1143,8 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def stream(self, method, url):
-                return _Resp(url.encode())
+            def stream(self, method, url, **kwargs):
+                return _Resp(str(url).encode())
 
         urls = [f"https://93.184.216.34/p{i}.jpg" for i in (1, 2)]
         imgs = [self._image("imgs/seal.jpg", url=u) for u in urls]
@@ -1174,13 +1175,105 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def stream(self, method, url):
-                return _Resp(url.encode())
+            def stream(self, method, url, **kwargs):
+                return _Resp(str(url).encode())
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
             out = engine.download_images(imgs)
         assert [i.key for i in out] == ["imgs/1.jpg", "imgs/2.jpg"]
         assert out[0].data == b"https://93.184.216.34/a.jpg"
+
+    def test_requests_are_pinned_and_ignore_env_proxy(self, monkeypatch):
+        """R2-03：下载请求钉到已校验 IP（Host/SNI 保留原域名）+ trust_env=False。"""
+        from apps.automation.services.ocr import paddleocr_api_service as mod
+
+        captured: dict[str, Any] = {}
+
+        class _Resp(_StreamResp):
+            status_code = 200
+            content = b"seal-bytes"
+
+        class _Client(_Resp):
+            def __init__(self, *a, **k):
+                captured["client_kwargs"] = k
+
+            def _hit(self, method, url, **kwargs):
+                captured["url"] = str(url)
+                captured["stream_kwargs"] = kwargs
+                return self
+
+            def stream(self, method, url, **kwargs):
+                return self._hit(method, url, **kwargs)
+
+        monkeypatch.setattr(mod.httpx, "Client", _Client)
+        img = self._image("imgs/seal.jpg", url="https://93.184.216.34/a.jpg")
+        out = self._engine().download_images([img], max_workers=1)
+
+        assert out[0].data == b"seal-bytes"
+        assert captured["client_kwargs"].get("trust_env") is False
+        assert captured["url"] == "https://93.184.216.34/a.jpg"
+        assert captured["stream_kwargs"]["headers"]["Host"] == "93.184.216.34"
+        assert captured["stream_kwargs"]["extensions"]["sni_hostname"] == "93.184.216.34"
+
+    def test_domain_url_is_pinned_to_validated_ip(self, monkeypatch):
+        from apps.automation.services.ocr import paddleocr_api_service as mod
+
+        seen: list[str] = []
+
+        class _Resp(_StreamResp):
+            status_code = 200
+            content = b"img"
+
+        class _Client(_Resp):
+            def __init__(self, *a, **k):
+                pass
+
+            def stream(self, method, url, **kwargs):
+                seen.append(str(url))
+                self.headers = kwargs.get("headers")
+                self.extensions = kwargs.get("extensions")
+                return self
+
+        monkeypatch.setattr(mod.httpx, "Client", _Client)
+        dns = [(None, None, None, "", ("93.184.216.34", 0))]
+        with patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=dns):
+            img = self._image("imgs/cdn.jpg", url="https://cdn.example.com/a.jpg")
+            out = self._engine().download_images([img], max_workers=1)
+
+        assert out[0].data == b"img"
+        assert seen == ["https://93.184.216.34/a.jpg"], "连接必须钉在已校验 IP 上"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://192.88.99.1/a.jpg",  # 6to4 中继任播（弱 is_global 曾判 True）
+            "https://[64:ff9b::7f00:1]/a.jpg",  # NAT64 内嵌 127.0.0.1
+            "https://[::ffff:127.0.0.1]/a.jpg",  # IPv4-mapped
+            "https://93.184.216.34:8443/a.jpg",  # 非 443 端口
+            "http://93.184.216.34/a.jpg",  # 非 https
+        ],
+    )
+    def test_blocked_targets_never_send_requests(self, monkeypatch, url):
+        from apps.automation.services.ocr import paddleocr_api_service as mod
+
+        called: list[str] = []
+
+        class _Client(_StreamResp):
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                called.append("entered")
+                return self
+
+            def stream(self, method, u, **kwargs):
+                called.append(str(u))
+                return self
+
+        monkeypatch.setattr(mod.httpx, "Client", _Client)
+        out = self._engine().download_images([self._image("imgs/x.jpg", url=url)], max_workers=1)
+        assert out[0].data is None
+        assert called == [], f"被守卫拒绝的 URL 不得创建请求: {url}"
 
     def test_non_public_url_and_oversized_body_are_rejected(self, monkeypatch):
         """修复前：内网 URL 被原样发 GET、超大响应整份返回；修复后两者均被拒。"""
@@ -1202,10 +1295,11 @@ class TestDownloadImages:
 
             # 同时支持修复前的 client.get 与修复后的 client.stream：修复前应是断言失败
             # （真的发出请求、真的返回字节），而不是 AttributeError。
-            def get(self, url):
+            def get(self, url, **kwargs):
                 return self._hit(url)
 
-            def stream(self, method, url):
+            def stream(self, method, url, **kwargs):
+                self.seen_request_kwargs = kwargs
                 return self._hit(url)
 
         monkeypatch.setattr(mod.httpx, "Client", _Client)
@@ -1688,6 +1782,7 @@ class TestPageOrientation:
 
         assert parsed.tables and parsed.tables[0].page_angle == 0
 
+
 class TestPdfPageAccounting:
     """未传 ``page_count`` 的 PDF：日额度要记响应里的实际页数（OCR 端点模型没有 layout_results）。"""
 
@@ -1706,6 +1801,7 @@ class TestPdfPageAccounting:
 
     def _used_pages(self, result_text: str) -> int:
         """跑一次「未传 page_count 的 PDF」识别，返回该 Key 今日已记账页数。"""
+
         def _resp(status: int, payload: dict | None = None, text: str = "") -> Any:
             return MagicMock(status_code=status, text=text, **{"json.return_value": payload or {}})
 

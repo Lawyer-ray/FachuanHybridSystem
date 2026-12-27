@@ -595,16 +595,29 @@ def _test_imap(
 
     ctx = ssl.create_default_context()
     last_err = ""
+    from apps.message_hub.services.mail_target_guard import build_pinned_imap_connection
+
     for host in hosts:
         if not _looks_like_valid_host(host):
             continue
         conn: imaplib.IMAP4 | None = None
         try:
-            if use_ssl:
-                conn = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=8)
-            else:
-                conn = imaplib.IMAP4(host, port, timeout=8)
-                conn.starttls(ssl_context=ctx)
+            # 与同步路径同口径：钉到已校验公网 IP（TLS SNI/证书校验仍按原主机名）。
+            try:
+                pinned_ip = validate_outbound_host(host, port=port, allowed_ports=ALLOWED_IMAP_PORTS)
+            except OutboundTargetError as exc:
+                last_err = f"{host}: {exc}"
+                continue
+            conn = build_pinned_imap_connection(
+                host,
+                pinned_ip,
+                port,
+                use_ssl=use_ssl,
+                ssl_context=ctx,
+                timeout=8,
+                imap4=imaplib.IMAP4,
+                imap4_ssl=imaplib.IMAP4_SSL,
+            )
             _send_imap_id_if_supported(conn)
             if not authenticate:
                 caps = sorted({str(c) for c in (getattr(conn, "capabilities", ()) or ())})
