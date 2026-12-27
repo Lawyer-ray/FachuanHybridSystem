@@ -104,7 +104,9 @@ public struct ChatHeaderBar: View {
     /// 名字查不到（清单未到 / Bot 已被删）时返回 nil：不编一个名字，chip 不显示
     /// （与 Web `use-recipient` 的 `selectedBotName: undefined` 同口径）。会话上的
     /// `bot_id` 是历史事实、不是外键，Bot 删了旧会话仍留着这个 id。
-    public static func boundBotName(botId: String?, bots: [AgentBotSummary]) -> String? {
+    /// `nonisolated`：纯字符串/值类型查表，无 UI 状态；CI 的 SwiftUI 版本把 `View` 的静态成员
+    /// 也归 `@MainActor`，不标的话单测的非隔离上下文调用会报「main actor-isolated」。
+    public nonisolated static func boundBotName(botId: String?, bots: [AgentBotSummary]) -> String? {
         let bound = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bound.isEmpty else { return nil }
         let matched = bots.first { $0.botId == bound }?.name.trimmingCharacters(in: .whitespacesAndNewlines)
