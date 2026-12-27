@@ -74,12 +74,17 @@ const GROUPS: Array<{ name: string; module: ModuleExports; exports: string[] }> 
       'dueToneLabel',
       'feeStats',
       'moneyRows',
+      'nearestDeadline',
       'railFacts',
       'railParties',
     ],
   },
   { name: 'term-domain', module: term, exports: ['canDrawTermBar', 'contractTermFilled'] },
-  { name: 'header-domain', module: header, exports: ['crumbName', 'headerMetaParts'] },
+  {
+    name: 'header-domain',
+    module: header,
+    exports: ['crumbName', 'deadlineChipClasses', 'deadlineChipView', 'headerMetaParts'],
+  },
   { name: 'filename-text', module: filename, exports: ['shortDocName', 'splitLinkText', 'stripEntryParens'] },
 ]
 

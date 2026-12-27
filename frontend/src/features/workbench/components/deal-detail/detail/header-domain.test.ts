@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { WorkbenchDeal } from '../../../types'
-import { crumbName, headerMetaParts } from './header-domain'
+import { crumbName, deadlineChipClasses, deadlineChipView, headerMetaParts } from './header-domain'
 
 function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
   return {
@@ -68,5 +68,41 @@ describe('页头', () => {
     const long = '某市公路工程质量检测有限责任公司诉广东某交通投资有限公司及第三人某混凝土公司执行异议之诉一案'
     expect(crumbName(long)).toBe('某市公路工程质量检测有限责任公司诉广…')
     expect(crumbName(long).length).toBe(19)
+  })
+
+  it('deadlineChipView：overdue/today/soon3/soon7 输出文案与读屏全名，later 与 null 不占位', () => {
+    const base = { id: 'r1', due: '2026-10-18', content: '开庭审理' }
+    expect(deadlineChipView({ ...base, days: -2, tone: 'overdue' })).toEqual({
+      tone: 'overdue',
+      days: -2,
+      text: '已逾期 2 天：开庭审理',
+      ariaLabel: '开庭审理，2026-10-18，已逾期 2 天',
+    })
+    expect(deadlineChipView({ ...base, days: 0, tone: 'today' })).toMatchObject({
+      text: '今天到期：开庭审理',
+      ariaLabel: '开庭审理，2026-10-18，今天到期',
+    })
+    expect(deadlineChipView({ ...base, days: 3, tone: 'soon3' })).toMatchObject({
+      text: '3 天后到期：开庭审理',
+      ariaLabel: '开庭审理，2026-10-18，3 天后',
+    })
+    // 正文只截断到 12 字，读屏与 title 保留完整名
+    const longContent = '提交补充代理意见书并附全部证据材料清单'
+    expect(deadlineChipView({ ...base, content: longContent, days: 5, tone: 'soon7' })).toMatchObject({
+      text: '5 天后到期：提交补充代理意见书并附全…',
+      ariaLabel: `${longContent}，2026-10-18，5 天后`,
+    })
+    expect(deadlineChipView({ ...base, days: 9, tone: 'later' })).toBeNull()
+    expect(deadlineChipView(null)).toBeNull()
+  })
+
+  it('deadlineChipClasses：颜色 + 形状双通道，overdue 虚线圈红、today/soon3 实点、soon7 空心环中性', () => {
+    expect(deadlineChipClasses('overdue').box).toContain('text-status-red-fg')
+    expect(deadlineChipClasses('overdue').dot).toContain('border-dashed')
+    expect(deadlineChipClasses('today').box).toContain('text-status-red-fg')
+    expect(deadlineChipClasses('today').dot).toBe('bg-status-red')
+    expect(deadlineChipClasses('soon3').box).toContain('text-status-yellow-fg')
+    expect(deadlineChipClasses('soon7').box).toContain('text-muted-foreground')
+    expect(deadlineChipClasses('soon7').dot).toContain('border-muted-foreground')
   })
 })

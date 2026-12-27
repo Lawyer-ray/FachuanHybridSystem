@@ -93,7 +93,8 @@ export function DetailRail({
   return (
     <aside aria-label="项目档案" className="flex flex-col gap-[18px]">
       {/* 卡 1：时间与人物（期限 / 当事人 / 联系人 / 律师） */}
-      <Card>
+      {/* `id` 是页头「最近期限」chip 的滚动落点：卡 1 的第一节就是期限，落到卡顶即期限节顶 */}
+      <Card id="rail-deadlines">
         <RailSection
           title="期限"
           action={
