@@ -14,15 +14,15 @@ class StreamFlushPolicyTest {
 
     @Test
     fun mediumContentWidensWindow() {
-        assertEquals(50L, StreamFlushPolicy.deltaFlushWindowMs(1_000))
-        assertEquals(50L, StreamFlushPolicy.deltaFlushWindowMs(2_500))
-        assertEquals(50L, StreamFlushPolicy.deltaFlushWindowMs(3_999))
+        assertEquals(70L, StreamFlushPolicy.deltaFlushWindowMs(1_000))
+        assertEquals(70L, StreamFlushPolicy.deltaFlushWindowMs(2_500))
+        assertEquals(70L, StreamFlushPolicy.deltaFlushWindowMs(3_999))
     }
 
     @Test
     fun longContentUsesWidestWindow() {
-        assertEquals(80L, StreamFlushPolicy.deltaFlushWindowMs(4_000))
-        assertEquals(80L, StreamFlushPolicy.deltaFlushWindowMs(20_000))
+        assertEquals(120L, StreamFlushPolicy.deltaFlushWindowMs(4_000))
+        assertEquals(120L, StreamFlushPolicy.deltaFlushWindowMs(20_000))
     }
 
     @Test
@@ -37,7 +37,7 @@ class StreamFlushPolicyTest {
         for (length in samples) {
             val current = StreamFlushPolicy.deltaFlushWindowMs(length)
             assertTrue("window must not shrink at length=$length", current >= previous)
-            assertTrue("window must stay within [33, 80]", current in 33L..80L)
+            assertTrue("window must stay within [33, 120]", current in 33L..120L)
             previous = current
         }
     }
@@ -58,11 +58,11 @@ class StreamFlushPolicyTest {
         assertEquals(900, tracker.laneLength(""))
         // 跨过 1k 门槛 → 中等窗口
         window = tracker.recordChunk("", 200)
-        assertEquals(50L, window)
+        assertEquals(70L, window)
         assertEquals(1_100, tracker.laneLength(""))
         // 跨过 4k 门槛 → 最宽窗口
         window = tracker.recordChunk("", 3_000)
-        assertEquals(80L, window)
+        assertEquals(120L, window)
         // 另一栏独立计数
         assertEquals(33L, tracker.recordChunk("agent-b", 100))
         assertEquals(100, tracker.laneLength("agent-b"))

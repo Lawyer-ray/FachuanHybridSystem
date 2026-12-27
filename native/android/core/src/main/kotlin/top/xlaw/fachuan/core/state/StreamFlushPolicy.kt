@@ -9,7 +9,8 @@ package top.xlaw.fachuan.core.state
  * 频率对长文来说远超视觉可感知粒度。
  *
  * 策略：短正文保持 33ms（约 30fps，首字出字延迟最低）；正文跨过 1k / 4k 字后逐级放宽合帧窗口，
- * 把长文的整篇重解析次数降到 20fps / 12.5fps，但**语义完全不变**：
+ * 把长文的整篇重解析次数降到约 14fps / 8.3fps。R9 真机纯正文高速流实测 `bot/2P/SSE` 仍占掉帧
+ * 96–99%，配合 `MarkdownBody` 的已完成块缓存后进一步放宽长文合帧，但**语义完全不变**：
  * - 所有 delta 最终仍按顺序消费（`DeltaBuffer` 单次上限 512 字超限即提前冲刷，不丢字）；
  * - 控制帧（tool_call/tool_result/done/error/usage 等）仍由 `executeSend` 立即 `flushDeltaBuffer()`，
  *   不等待窗口；
@@ -25,17 +26,17 @@ object StreamFlushPolicy {
     /** 正文 ≥ 4k 字时使用最宽窗口。 */
     const val LONG_CONTENT_LIMIT: Int = 4_000
 
-    /** 1k–4k 字的中等窗口（约 20fps）。 */
-    const val MEDIUM_WINDOW_MS: Long = 50L
+    /** 1k–4k 字的中等窗口（约 14fps）。 */
+    const val MEDIUM_WINDOW_MS: Long = 70L
 
-    /** ≥4k 字的最宽窗口（约 12.5fps）。 */
-    const val LONG_WINDOW_MS: Long = 80L
+    /** ≥4k 字的最宽窗口（约 8.3fps）。 */
+    const val LONG_WINDOW_MS: Long = 120L
 
     /**
      * 按当前正文长度（含本批待冲刷字符）选择合帧窗口（毫秒）：
      * - `contentLength < 1_000` → [BASE_WINDOW_MS]（33ms）
-     * - `1_000 <= contentLength < 4_000` → [MEDIUM_WINDOW_MS]（50ms）
-     * - `contentLength >= 4_000` → [LONG_WINDOW_MS]（80ms）
+     * - `1_000 <= contentLength < 4_000` → [MEDIUM_WINDOW_MS]（70ms）
+     * - `contentLength >= 4_000` → [LONG_WINDOW_MS]（120ms）
      *
      * 负数按短正文处理（防御非法输入）。单调不减，保证窗口不会随长度增长反而缩短。
      */

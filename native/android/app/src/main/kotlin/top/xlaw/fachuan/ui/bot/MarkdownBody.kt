@@ -1,10 +1,13 @@
 package top.xlaw.fachuan.ui.bot
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.mikepenz.markdown.compose.components.MarkdownComponents
 import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeBlock
 import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeFence
@@ -12,8 +15,14 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.elements.MarkdownCheckBox
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.MarkdownColors
+import com.mikepenz.markdown.model.MarkdownTypography
+import com.mikepenz.markdown.model.ReferenceLinkHandler
+import com.mikepenz.markdown.model.ReferenceLinkHandlerImpl
+import com.mikepenz.markdown.model.parseMarkdown
 import dev.snipme.highlights.Highlights
 import dev.snipme.highlights.model.SyntaxThemes
+import org.intellij.markdown.flavours.MarkdownFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
 import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
@@ -45,15 +54,25 @@ import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
  * `components` 用 `remember` 缓存，避免每次重组新建 `MarkdownComponents` 导致 `Markdown`
  * 强跳过失效。
  *
- * 性能：`stabilizeStreamingMarkdown` 的结果按 `content/streaming` 记忆化；`markdownColor()` /
+ * 性能（N3）：`stabilizeStreamingMarkdown` 的结果按 `content/streaming` 记忆化；`markdownColor()` /
  * `markdownTypography()` 本身是 `@Composable`（读取 `MaterialTheme` 以便深浅色切换时自动重组），
  * 这里读一次后再按内容值记忆化，保证传入 `Markdown` 的是稳定实例（父级因其他状态重组时不被判脏）。
+ *
+ * 性能（R9 专项）：真机纯正文高速流 `bot/2P/SSE` 占掉帧 96–99%，根因是每批 delta 都让整篇
+ * `Markdown(content)` 重新解析、重建所有段落的 `AnnotatedString` 并重排。流式路径改为
+ * **已完成块缓存 + 尾部局部解析**（[splitStablePrefix]）：
+ * - 最后一条围栏外空行之前是「已完成块」`stable`：内容只在段落/代码块闭合时才变化，用
+ *   `key(stable)` 固定子树身份，配合全部 `remember` 的稳定参数让 Compose 直接跳过整棵子树，
+ *   不重解析、不重建 `AnnotatedString`、不重排；
+ * - 空行之后是「尾块」`tail`：走原有 `prepareMarkdownForDisplay(tail, streaming = true)` 补齐
+ *   未闭合围栏/表格分隔行后单独解析，复杂度 O(tail) 而非 O(content)；
+ * - 流式结束（`streaming = false`）走原有整篇 `Markdown(content)` 一次性渲染，语义与既有行为一致
+ *   （拆分只改变流式期间的解析粒度，`stable + tail == content`，视觉拼接与整篇解析等价）。
+ * 两块都调用同一 `remember` 的 `markdownComponents` / `parseMarkdown`（同步解析，避免库内
+ * `Markdown(content)` 异步解析每次切 block 先回 `Loading` 空白帧再出字的闪烁）。
  */
 @Composable
 fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modifier) {
-    val prepared = remember(content, streaming) {
-        prepareMarkdownForDisplay(content, streaming)
-    }
     val freshColors = markdownColor()
     val freshTypography = markdownTypography()
     val colors = remember(freshColors) { freshColors }
@@ -66,6 +85,7 @@ fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modif
     // 「内容未变但父级重组」（如朗读开关、主题切换、消息列表参数变化）时被误判为新解析输入。语义与默认等价。
     val flavour = remember { GFMFlavourDescriptor() }
     val parser = remember(flavour) { MarkdownParser(flavour) }
+    val referenceLinkHandler = remember { ReferenceLinkHandlerImpl() }
     val components = remember(isDark) {
         markdownComponents(
             codeFence = { model ->
@@ -89,13 +109,87 @@ fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modif
             checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
         )
     }
+    if (!streaming) {
+        Markdown(
+            content = content,
+            colors = colors,
+            typography = typography,
+            modifier = modifier.fillMaxWidth(),
+            flavour = flavour,
+            parser = parser,
+            components = components,
+        )
+        return
+    }
+    // 流式路径（R9）：已完成块缓存 + 尾部局部解析，块间空行由两块各自渲染的 EOL/leading block spacer
+    // 拼出与整篇解析一致的垂直间距（稳定前缀末尾的 `\n\n` 保留在 stable 内，tail 起始元素仍带自己
+    // 的 leading spacer，与整篇 AST 的节点序列一致）。
+    val (stable, tail) = remember(content) { splitStablePrefix(content, streaming = true) }
+    val preparedTail = remember(tail) { prepareMarkdownForDisplay(tail, streaming = true) }
+    val blockModifier = remember { Modifier.fillMaxWidth() }
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (stable.isNotEmpty()) {
+            key(stable) {
+                ParsedMarkdownBlock(
+                    content = stable,
+                    colors = colors,
+                    typography = typography,
+                    modifier = blockModifier,
+                    flavour = flavour,
+                    parser = parser,
+                    components = components,
+                    referenceLinkHandler = referenceLinkHandler,
+                )
+            }
+        }
+        if (preparedTail.isNotEmpty()) {
+            ParsedMarkdownBlock(
+                content = preparedTail,
+                colors = colors,
+                typography = typography,
+                modifier = blockModifier,
+                flavour = flavour,
+                parser = parser,
+                components = components,
+                referenceLinkHandler = referenceLinkHandler,
+            )
+        }
+    }
+}
+
+/**
+ * 同步解析一块 Markdown 并渲染（R9 专项）。
+ *
+ * 用 `parseMarkdown`（`MarkdownStateImpl.parseBlocking` 的公开纯函数）在 `remember(content, …)` 内同步
+ * 产出 `State.Success`，再交给 `Markdown(state = …)`：解析 8k 字符在本机 JVM 约 0.08ms（尾块几十字
+ * 为微秒级），只在该块内容实际变化时发生；避免 `Markdown(content)` 异步解析时每换一块都先回
+ * `State.Loading` 渲染空白帧再出字。参数全部来自 `MarkdownBody` 的 `remember`，配合 `key(stable)` 让
+ * 未变化块被 Compose 强跳过，完全不进入解析/`AnnotatedString` 构建/文本重排。
+ */
+@Composable
+private fun ParsedMarkdownBlock(
+    content: String,
+    colors: MarkdownColors,
+    typography: MarkdownTypography,
+    modifier: Modifier,
+    flavour: MarkdownFlavourDescriptor,
+    parser: MarkdownParser,
+    components: MarkdownComponents,
+    referenceLinkHandler: ReferenceLinkHandler,
+) {
+    val parsed = remember(content, flavour, parser, referenceLinkHandler) {
+        parseMarkdown(
+            content = content,
+            flavour = flavour,
+            parser = parser,
+            referenceLinkHandler = referenceLinkHandler,
+        )
+    }
     Markdown(
-        content = prepared,
+        state = parsed,
         colors = colors,
         typography = typography,
-        modifier = modifier.fillMaxWidth(),
-        flavour = flavour,
-        parser = parser,
+        modifier = modifier,
         components = components,
     )
 }
@@ -110,6 +204,56 @@ private fun highlightThemeBuilder(isDark: Boolean): Highlights.Builder =
  */
 internal fun prepareMarkdownForDisplay(content: String, streaming: Boolean): String =
     if (streaming) stabilizeStreamingMarkdown(content) else content
+
+/**
+ * 流式 Markdown 分块纯函数（R9 专项）：把「已完成的块级前缀」与「仍在增长的尾块」拆开。
+ *
+ * 规则：
+ * - `streaming == false`：返回 `content to ""`（非流式走整篇渲染路径）；
+ * - `streaming == true`：按空行（仅含空白字符的行，含 CRLF/CR 行尾）切块，返回**最后一个围栏外空行**
+ *   结束处之前（含该空行）的前缀作为 stable、之后为 tail；
+ * - 围栏内的空行不算块边界：行的首个非空白字符以 ``` 开头即翻转 `inFence`（与
+ *   [stabilizeStreamingMarkdown] 的围栏奇偶判定一致，缩进围栏同样计数），`inFence == true` 时空行被
+ *   忽略，因此未闭合围栏不会把前缀切在代码块中间；
+ * - 没有任何围栏外空行 → `"" to content`（整段都还在增长，全部走 O(tail)）；
+ * - 恒有 `first + second == content`（stable 保留原空行分隔符，不丢字符）。
+ *
+ * 抽取为纯函数便于 JVM 单测覆盖分段边界；视觉上 stable 末段与 tail 首段之间由各自 `Markdown`
+ * 顶层的 leading block spacer 还原整篇解析间距。
+ */
+internal fun splitStablePrefix(content: String, streaming: Boolean): Pair<String, String> {
+    if (!streaming) return content to ""
+    if (content.isEmpty()) return "" to ""
+    var inFence = false
+    var boundary = 0
+    var cursor = 0
+    val length = content.length
+    while (cursor < length) {
+        val lineStart = cursor
+        var lineEnd = cursor
+        while (lineEnd < length) {
+            val ch = content[lineEnd]
+            if (ch == '\n' || ch == '\r') break
+            lineEnd += 1
+        }
+        cursor = when {
+            lineEnd >= length -> length
+            content[lineEnd] == '\r' && lineEnd + 1 < length && content[lineEnd + 1] == '\n' -> lineEnd + 2
+            else -> lineEnd + 1
+        }
+        var firstNonWs = lineStart
+        while (firstNonWs < lineEnd && content[firstNonWs].isWhitespace()) firstNonWs += 1
+        if (firstNonWs >= lineEnd) {
+            if (!inFence) boundary = cursor
+            continue
+        }
+        if (content.startsWith(FENCE_PREFIX, firstNonWs) && firstNonWs + FENCE_PREFIX.length <= lineEnd) {
+            inFence = !inFence
+        }
+    }
+    if (boundary <= 0) return "" to content
+    return content.substring(0, boundary) to content.substring(boundary)
+}
 
 /**
  * 流式 Markdown 稳定化（纯函数，对齐 lanes/backend-contract.md §12 PIT-009）：

@@ -2098,7 +2098,7 @@ class StateAppSessionStoreTest {
         pump()
         awaitUntil(message = "sendImpl 已启动") { started.count == 0L }
         val onFrame = captured.get()!!
-        // 一次性灌入 4500 字：累计长度跨过 4k 门槛 → 下一批合帧窗口放宽到 80ms。
+        // 一次性灌入 4500 字：累计长度跨过 4k 门槛 → 下一批合帧窗口放宽到 120ms。
         onFrame(
             sseFrame(
                 null,
@@ -2112,11 +2112,14 @@ class StateAppSessionStoreTest {
         assertEquals("合帧窗口内（0ms）不应提前刷新", "", assistantContent())
         scheduler.advanceTimeBy(50)
         scheduler.runCurrent()
-        // 旧固定 33ms 窗口此时已经冲刷；自适应后 50ms 仍在 80ms 窗口内。
-        assertEquals("50ms 时仍应处于 80ms 自适应窗口内", "", assistantContent())
+        // 旧固定 33ms 窗口此时已经冲刷；自适应后 50ms 仍在 120ms 窗口内。
+        assertEquals("50ms 时仍应处于 120ms 自适应窗口内", "", assistantContent())
         scheduler.advanceTimeBy(40)
         scheduler.runCurrent()
-        assertEquals("越过 80ms 窗口后必须完整冲刷且不丢字", 4_500, assistantContent().length)
+        assertEquals("90ms 时仍应处于 120ms 自适应窗口内", "", assistantContent())
+        scheduler.advanceTimeBy(40)
+        scheduler.runCurrent()
+        assertEquals("越过 120ms 窗口后必须完整冲刷且不丢字", 4_500, assistantContent().length)
         // 控制帧不受窗口约束：done 帧到来时立即 flush + 结算。
         onFrame(
             sseFrame(
