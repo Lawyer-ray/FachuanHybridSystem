@@ -442,9 +442,14 @@ impl WebTab {
                             .map(|value| value.to_ascii_lowercase().contains("attachment"))
                             .unwrap_or(false);
                         // Only download explicit attachments or MIME types WebKit
-                        // cannot display inline. Do NOT force-download subframes
-                        // (e.g. embedded OnlyOffice / PDF preview iframes).
-                        if !response_decision.is_mime_type_supported() || is_attachment {
+                        // cannot display inline, and only for the main frame's main
+                        // resource. Do NOT force-download subframes (e.g. embedded
+                        // OnlyOffice / PDF preview iframes).
+                        if response_policy_should_download(
+                            response_decision.is_main_frame_main_resource(),
+                            response_decision.is_mime_type_supported(),
+                            is_attachment,
+                        ) {
                             decision.download();
                             return true;
                         }
@@ -1086,6 +1091,20 @@ fn should_show_error_page(event: webkit6::LoadEvent, cancelled_or_interrupted: b
     event == webkit6::LoadEvent::Started && !cancelled_or_interrupted
 }
 
+/// Response 策略判定：只有主框架主资源才允许走「显式附件 / WebKit 不支持的内联 MIME → 下载」，
+/// 子帧（OnlyOffice / PDF 预览 iframe 等）与子资源一律 `use_()` 内嵌渲染（审计 P1-5）。
+///
+/// 返回 `true` 表示应当 `decision.download()`（调用方负责执行）；`false` 表示 `decision.use_()`。
+/// `is_main_frame_main_resource` 由 WebKitGTK `ResponsePolicyDecision` 给出；`is_attachment`
+/// 来自 `Content-Disposition`；`mime_supported` 来自 `is_mime_type_supported()`。
+fn response_policy_should_download(
+    is_main_frame_main_resource: bool,
+    mime_supported: bool,
+    is_attachment: bool,
+) -> bool {
+    is_main_frame_main_resource && (!mime_supported || is_attachment)
+}
+
 /// 桥消息必须携带当前主文档的 per-document nonce（UX-208）。
 fn bridge_nonce_matches(expected: &str, body: &serde_json::Value) -> bool {
     !expected.is_empty()
@@ -1285,8 +1304,9 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 mod tests {
     use super::{
         bridge_nonce_accepted, bridge_nonce_matches, cookie_delete_spec, escape_html,
-        is_error_page_uri, logout_should_keep_cookie, pick_download_dir, should_show_error_page,
-        WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES, LOGOUT_COOKIE_KEEP_ALLOWLIST,
+        is_error_page_uri, logout_should_keep_cookie, pick_download_dir,
+        response_policy_should_download, should_show_error_page, WebsiteDataTypes,
+        LOGOUT_CLEAR_DATA_TYPES, LOGOUT_COOKIE_KEEP_ALLOWLIST,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1325,6 +1345,24 @@ mod tests {
         assert!(is_error_page_uri("fachuan://error/reset"));
         assert!(!is_error_page_uri("fachuan://errorfoo"));
         assert!(!is_error_page_uri("https://example.test/"));
+    }
+
+    /// Response 策略：只有主框架主资源才可能触发下载；子帧/子资源即使 MIME 不支持或有
+    /// attachment 头也一律 use_() 内嵌渲染（审计 P1-5，注释与实现一致）。
+    #[test]
+    fn response_policy_downloads_only_main_frame_main_resource() {
+        // 主框架主资源：显式 attachment 或 WebKit 不支持的 MIME 才下载。
+        assert!(response_policy_should_download(true, false, false));
+        assert!(response_policy_should_download(true, true, true));
+        assert!(response_policy_should_download(true, false, true));
+        // 主框架主资源 + 可内联 MIME + 非 attachment → 不下载（正常渲染页面）。
+        assert!(!response_policy_should_download(true, true, false));
+
+        // 子帧（OnlyOffice / PDF iframe）：任何组合都不下载。
+        assert!(!response_policy_should_download(false, false, false));
+        assert!(!response_policy_should_download(false, true, true));
+        assert!(!response_policy_should_download(false, false, true));
+        assert!(!response_policy_should_download(false, true, false));
     }
 
     /// 主框架开始加载且不是非故障中断 → 出错误页；其余一律不出（UX-209b）。

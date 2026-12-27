@@ -1066,9 +1066,11 @@ impl MessageList {
             {
                 let on_regenerate = self.callbacks.on_regenerate.clone();
                 let message = message.clone();
-                let popover = popover.clone();
+                let popover = popover.downgrade();
                 Box::new(move || {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     on_regenerate(message.clone());
                 })
             },
@@ -1085,9 +1087,11 @@ impl MessageList {
                 {
                     let on_continue = self.callbacks.on_continue.clone();
                     let message = message.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     Box::new(move || {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_continue(message.clone());
                     })
                 },
@@ -1098,9 +1102,11 @@ impl MessageList {
             {
                 let text = message.content.clone();
                 let on_notice = self.callbacks.on_notice.clone();
-                let popover = popover.clone();
+                let popover = popover.downgrade();
                 Box::new(move || {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     copy_to_clipboard(&text);
                     on_notice("已复制 Markdown".to_string());
                 })
@@ -1111,9 +1117,11 @@ impl MessageList {
             {
                 let text = fachuan_core::plain_text::MarkdownPlainText::render(&message.content);
                 let on_notice = self.callbacks.on_notice.clone();
-                let popover = popover.clone();
+                let popover = popover.downgrade();
                 Box::new(move || {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     copy_to_clipboard(&text);
                     on_notice("已复制纯文本".to_string());
                 })
@@ -1124,9 +1132,11 @@ impl MessageList {
             {
                 let on_edit = self.callbacks.on_edit_resend.clone();
                 let message = message.clone();
-                let popover = popover.clone();
+                let popover = popover.downgrade();
                 Box::new(move || {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     on_edit(message.clone());
                 })
             },
@@ -1136,9 +1146,11 @@ impl MessageList {
             {
                 let on_new = self.callbacks.on_copy_new_session.clone();
                 let message = message.clone();
-                let popover = popover.clone();
+                let popover = popover.downgrade();
                 Box::new(move || {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     on_new(message.clone());
                 })
             },
@@ -2111,9 +2123,12 @@ pub fn popup_menu_at(
         if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
             inner.set_xalign(0.0);
         }
-        let popover_ref = popover.clone();
+        // 弱引用：闭包挂在按钮上，按钮是 popover 子树 → 强持有 popover 会成环（审计 P2-1）。
+        let popover_ref = popover.downgrade();
         button.connect_clicked(move |_| {
-            popover_ref.popdown();
+            if let Some(popover) = popover_ref.upgrade() {
+                popover.popdown();
+            }
             action();
         });
         menu.append(&button);
