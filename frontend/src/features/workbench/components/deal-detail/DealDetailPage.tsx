@@ -24,7 +24,7 @@ import { DetailRail } from './DetailRail'
 import { CaseActionsSheet } from './CaseActionsSheet'
 import { DealDetailDialogs } from './DealDetailDialogs'
 import { ContractFileOverlays } from './ContractFileOverlays'
-import { DealDocLayout } from './DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
@@ -244,7 +244,7 @@ export function DealDetailPage() {
     return <DetailError error={d.error ?? '委托不存在'} onRetry={() => d.refetch()} />
   }
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
+    <main className={DETAIL_PAGE_CLS}>
       <DetailHeader
         deal={deal}
         /* 画了进度条（chain）或程序图（multi）时，阶段已在顶部/卡头说过，页头不再重复 */
@@ -295,9 +295,11 @@ export function DealDetailPage() {
           />
         }
       >
-        {/* 单案/零案限宽 880px：超宽屏 1fr 会拉到 1300px+，而单案卡只有一行段头 + 四行
-            文件夹，拉满后大半张卡是空白。多案瀑布流自己分两列、并排文档让宽给画布。 */}
-        <div className={'min-w-0 ' + (ordered.length <= 1 && !docSideBySide ? 'max-w-[880px]' : '')}>
+        {/* 左列占满 `DETAIL_PAGE_CLS` / `COLUMNS_CLS` 给出的主列（1680 封顶时约 1220）：
+            此前单案在这里又加了一层 `max-w-[880px]`，而右栏仍贴到容器最右，中间就
+            出现 400–800px 的纯白空洞（本次修复的根因之一）。列宽统一由外层 container
+            决定，卡内不再二次限宽；多案瀑布流在 `min-[1900px]` 仍自己分两列。 */}
+        <div className="min-w-0">
           {d.casesError ? (
             /* 案件列表错不能当空列表：律师会读成「本案没有程序」 */
             <ErrorBlock
