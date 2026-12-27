@@ -84,7 +84,7 @@ export function FinanceFieldsSection({
         <label className="flex flex-col gap-1">
           <span className="text-small font-[600] text-secondary-foreground">收费方式</span>
           <select
-            className="h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+            className="h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] pointer-coarse:h-11"
             value={form.feeMode}
             onChange={(e) => onChange({ feeMode: e.target.value })}
           >
@@ -133,7 +133,7 @@ export function FinanceFieldsSection({
               size="xs"
               disabled={drafting}
               onClick={() => void handleDraft()}
-              className="ml-auto"
+              className="ml-auto pointer-coarse:min-h-11"
             >
               {drafting ? <Loader2 className="animate-spin" /> : <Sparkles />}
               AI 起草

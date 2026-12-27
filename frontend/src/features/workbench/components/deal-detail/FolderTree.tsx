@@ -113,7 +113,7 @@ export function FolderTree({
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <button
           type="button"
-          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground"
+          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
           onClick={() => state.setCreatingIn('')}
         >
           <FolderPlus className="size-3.5" /> {newFolderLabel}
@@ -138,7 +138,7 @@ export function FolderTree({
         {/* 没有重试的话，唯一出路是刷新整页——一次临时失败看着像「文件夹没了」 */}
         <button
           type="button"
-          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+          className="cursor-pointer underline underline-offset-2 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
           onClick={() => void root.refetch()}
         >
           重试

@@ -114,7 +114,7 @@ export function BasicInfoCard({
               setError(null)
               setEditing(true)
             }}
-            className="text-meta text-muted-foreground transition-colors hover:text-foreground"
+            className="text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
           >
             编辑
           </button>

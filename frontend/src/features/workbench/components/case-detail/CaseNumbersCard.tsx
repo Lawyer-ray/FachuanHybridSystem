@@ -52,7 +52,7 @@ export function CaseNumbersCard({ raw, caseId, onChanged }: { raw: CaseListItem;
                   type="button"
                   disabled={del.isPending}
                   onClick={() => del.mutate(n.id as number)}
-                  className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                  className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
                 >
                   删除
                 </button>

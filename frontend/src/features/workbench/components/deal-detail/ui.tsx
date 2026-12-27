@@ -236,7 +236,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
 /** 右栏文字小动作（＋ 新增） */
 export function RailAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={onClick}>
+    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:px-2" onClick={onClick}>
       {children}
     </button>
   )
@@ -247,7 +247,7 @@ export function CopyText({ text, label = '复制', onCopy }: { text: string; lab
   return (
     <button
       type="button"
-      className="flex-none px-0.5 text-micro text-muted-foreground/70 transition-colors hover:text-foreground"
+      className="flex-none px-0.5 text-micro text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
       onClick={() => onCopy(text)}
     >
       {label}

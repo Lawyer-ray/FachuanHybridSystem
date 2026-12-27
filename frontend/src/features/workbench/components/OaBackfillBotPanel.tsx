@@ -292,7 +292,7 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
         type="button"
         variant="ghost"
         size="sm"
-        className="relative text-muted-foreground"
+        className="relative text-muted-foreground pointer-coarse:min-w-11"
         aria-label="OA 案号回填机器人"
         onClick={() => setOpen(true)}
       >

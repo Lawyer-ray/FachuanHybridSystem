@@ -29,7 +29,7 @@ function Field({
 }
 
 const selectCls =
-  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]'
+  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] pointer-coarse:h-11'
 
 /**
  * 基本信息 + 代理阶段。
@@ -123,7 +123,7 @@ export function BasicFieldsSection({
         </Field>
       </div>
 
-      <label className="flex items-center gap-2 text-small text-secondary-foreground">
+      <label className="flex items-center gap-2 text-small text-secondary-foreground pointer-coarse:min-h-11">
         <input
           type="checkbox"
           className="size-4 accent-foreground"
@@ -141,7 +141,7 @@ export function BasicFieldsSection({
             {stageOptions.map((s) => (
               <label
                 key={s.code}
-                className="flex items-center gap-1.5 text-small text-secondary-foreground"
+                className="flex items-center gap-1.5 text-small text-secondary-foreground pointer-coarse:min-h-11"
               >
                 <input
                   type="checkbox"
