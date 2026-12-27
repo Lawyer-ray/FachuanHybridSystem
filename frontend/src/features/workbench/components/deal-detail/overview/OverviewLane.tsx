@@ -102,14 +102,14 @@ function LaneLabel({
       {lane.chain && (
         // 允许两行：六七个阶段的线，`劳动仲裁 → 一审 → 二审 → 申请再审 → 再审一审 → 执行`
         // 一行装不下，只给一行会把后半段截掉——而「走到哪」正是这条线要回答的事
-        <span className="line-clamp-2 min-w-0 text-micro leading-[1.4] text-muted-foreground/85 tabular-nums">
+        <span className="line-clamp-2 min-w-0 text-micro leading-[1.4] text-muted-foreground tabular-nums">
           {lane.chain}
         </span>
       )}
       {lane.side && (
         // 支线只标一次来处：`承接 一审`——读者要的是「它从哪分出来的」，不是源案全名
         <span
-          className="flex min-w-0 items-center gap-1 text-micro text-muted-foreground/80"
+          className="flex min-w-0 items-center gap-1 text-micro text-muted-foreground"
           title={'承接：' + lane.side.fromName}
         >
           <CornerDownRight className="size-[9px] flex-none" strokeWidth={2.5} />
@@ -117,7 +117,7 @@ function LaneLabel({
         </span>
       )}
       {lane.amount && (
-        <span className="min-w-0 truncate text-micro font-[600] text-muted-foreground/70 tabular-nums">
+        <span className="min-w-0 truncate text-micro font-[600] text-muted-foreground tabular-nums">
           {lane.amount}
         </span>
       )}
@@ -140,7 +140,7 @@ function LaneLabel({
       aria-expanded={!closed}
       onClick={onToggle}
       title={(closed ? '展开 ' : '收起 ') + lane.title}
-      className="flex min-w-0 cursor-pointer items-start gap-1 py-2.5 pr-3 pl-1 text-left"
+      className="flex min-w-0 cursor-pointer items-start gap-1 py-2.5 pr-3 pl-1 text-left pointer-coarse:min-h-11"
     >
       <ChevronRight
         className={

@@ -102,6 +102,10 @@ describe('EvidenceCasePanel', () => {
     expect(screen.queryByRole('table')).toBeNull()
     expect(detailMock).not.toHaveBeenCalled()
     expect(auditMock).not.toHaveBeenCalled()
+    // 不再是死胡同：给出去后台创建清单的可点入口（带案件过滤参数）
+    const link = screen.getByRole('link', { name: /去后台创建清单/ })
+    expect(link.getAttribute('href')).toContain('/admin/evidence/evidencelistproxy/?case__id__exact=1')
+    expect(link.getAttribute('target')).toBe('_blank')
   })
 
   it('展开体检横幅点一条发现：对应行选中并打开抽屉', async () => {

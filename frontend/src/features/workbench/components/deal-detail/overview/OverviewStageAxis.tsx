@@ -19,7 +19,7 @@ export function OverviewStageAxis({ columns }: { columns: StageColumn[] }) {
       className="grid items-end border-b border-border pb-1.5"
       style={{ gridTemplateColumns: gridTemplate(columns.length) }}
     >
-      <div className="pb-0.5 text-micro font-[650] tracking-[0.07em] text-muted-foreground/70">
+      <div className="pb-0.5 text-micro font-[650] tracking-[0.07em] text-muted-foreground">
         案组 · 程序线
       </div>
       {columns.map((col, i) => (

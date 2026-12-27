@@ -26,9 +26,10 @@ export function DetailHeader({
   /**
    * 合同勾选的**全部**代理阶段（按程序序）+ 各自状态。
    *
-   * 只在顶部不画进度条时传（single / none / multi 都传）：单案时进度条整块隐藏，
+   * 只在顶部既不画进度条也不画程序图时传（single / none）：单案时进度条整块隐藏，
    * 「这个委托约定了哪些程序」就只剩这里能看见——那是律师在编辑页亲手选的，
-   * 不能因为「一个案就一个阶段」而消失。画了进度条时传 undefined，避免同一事实说两遍。
+   * 不能因为「一个案就一个阶段」而消失。画了进度条（chain）或程序图（multi）时传
+   * undefined，避免同一事实在页头、泳道列头、案件卡头三处重复。
    */
   stageChips?: Array<{ stage: string; state: StepState }>
   /**
@@ -107,14 +108,14 @@ export function DetailHeader({
           />
           {stageChips && stageChips.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
-              <span className="text-meta tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
+              <span className="text-meta tracking-[0.04em] text-muted-foreground">代理阶段</span>
               {stageChips.map((c) => (
                 <span
                   key={c.stage}
                   title={c.state === 'todo' ? '未启动' : c.state === 'done' ? '已结' : '在办'}
                   className={
                     'inline-flex items-center gap-[5px] rounded-ctl border border-border-light px-1.5 py-[1px] ' +
-                    (c.state === 'todo' ? 'text-muted-foreground/70' : 'font-[600] text-secondary-foreground')
+                    (c.state === 'todo' ? 'text-muted-foreground' : 'font-[600] text-secondary-foreground')
                   }
                 >
                   <StateDot state={c.state} size={7} />

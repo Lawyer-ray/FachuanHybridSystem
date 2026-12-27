@@ -28,9 +28,11 @@ function entry(over: Partial<TimelineEntry> = {}): TimelineEntry {
 }
 
 describe('CaseLogTimeline：案件日志时间轴', () => {
-  it('没有日志时给空态，不画脊线', () => {
+  it('没有日志时给空态 + 可操作引导，不画脊线', () => {
     render(<CaseLogTimeline entries={[]} onOpenAttachment={vi.fn()} />)
     expect(screen.getByText('还没有项目日志')).toBeTruthy()
+    // 空态不只一句灰字：告诉律师去哪写第一笔（卡头「＋ 记日志」）
+    expect(screen.getByText(/点上方「＋ 记日志」/)).toBeTruthy()
   })
 
   it('正文里的长 URL 切成「查看链接」，纯文本段照常显示', () => {
