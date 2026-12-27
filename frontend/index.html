@@ -7,6 +7,23 @@
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/fachuan.svg" type="image/svg+xml" sizes="any" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <!-- 首屏防闪：在首帧绘制前按 localStorage 的 fachuan:theme（light/dark/system）
+         挂好 .dark。与 src/lib/theme.ts 里的 THEME_STORAGE_KEY 保持一致。
+         内联在 head 里是唯一能在 CSS/JS 加载前生效的位置；挂错类名只影响一帧颜色，无副作用。 -->
+    <script>
+      ;(function () {
+        try {
+          var m = localStorage.getItem('fachuan:theme')
+          var dark =
+            m === 'dark' ||
+            ((!m || m === 'system') &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches)
+          if (dark) document.documentElement.classList.add('dark')
+          document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

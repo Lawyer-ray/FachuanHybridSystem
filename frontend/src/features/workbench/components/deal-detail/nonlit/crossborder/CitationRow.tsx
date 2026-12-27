@@ -154,7 +154,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
             <span className="font-medium text-foreground">逐要件判定</span>
             {typeof row.result.agreement === 'number' ? (
               <>
-                <span className="text-border">·</span>
+                <span className="text-muted-foreground/45">·</span>
                 <span className="tabular-nums">一致度 {Math.round(row.result.agreement * 100)}%</span>
               </>
             ) : null}
@@ -184,7 +184,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
             <span>
               {row.result.law_title} · Section {row.result.section_number}
             </span>
-            <span className="text-border">·</span>
+            <span className="text-muted-foreground/45">·</span>
             <span>BARLC 返回原文</span>
             {row.result.source_url ? (
               <a
@@ -219,9 +219,9 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
         <div className="mt-2 rounded-card border border-border-light bg-background px-2.5 py-2">
           <div className="mb-1 flex items-center gap-1.5 text-micro text-muted-foreground">
             <span className="font-medium text-foreground">MCP 调用过程</span>
-            <span className="text-border">·</span>
+            <span className="text-muted-foreground/45">·</span>
             <span>asean_law_verify</span>
-            <span className="text-border">·</span>
+            <span className="text-muted-foreground/45">·</span>
             <span className="tabular-nums">{row.result.total_ms ?? row.ms} ms</span>
           </div>
           <TraceList trace={row.result.trace} />

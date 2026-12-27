@@ -140,7 +140,7 @@ export function PackGrid({
         {packs.length === 0 && tab === 'todo' && (
           <EmptyBlock
             className={cn(
-              'rounded-panel border border-dashed border-zinc-300 py-16 text-body text-secondary-foreground',
+              'rounded-panel border border-dashed border-border py-16 text-body text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -153,7 +153,7 @@ export function PackGrid({
              共享件只管居中与灰字 */
           <EmptyBlock
             className={cn(
-              'rounded-panel border border-dashed border-zinc-300 py-16 text-body text-secondary-foreground',
+              'rounded-panel border border-dashed border-border py-16 text-body text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -248,13 +248,13 @@ const PackRow = memo(function PackRow({
           <span className="flex-none tabular-nums">{time}</span>
           {pack.pages > 0 && (
             <>
-              <span className="h-[3px] w-[3px] flex-none rounded-full bg-zinc-300" />
+              <span className="h-[3px] w-[3px] flex-none rounded-full bg-border" />
               <span className="flex-none tabular-nums">{pack.pages} 页</span>
             </>
           )}
           {(kinds.length > 0 || restUnclassified > 0) && (
             <>
-              <span className="h-[3px] w-[3px] flex-none rounded-full bg-zinc-300" />
+              <span className="h-[3px] w-[3px] flex-none rounded-full bg-border" />
               <span className="min-w-0 truncate">
                 {kinds.join(' · ')}
                 {restUnclassified > 0 && `${kinds.length > 0 ? ' · ' : ''}+${restUnclassified} 份未归类`}

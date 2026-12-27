@@ -95,7 +95,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
             {deal.parties.client}
             {deal.parties.other && (
               <>
-                <span className="mx-1.5 text-micro text-border">vs</span>
+                <span className="mx-1.5 text-micro text-muted-foreground/45">vs</span>
                 {deal.parties.other}
               </>
             )}

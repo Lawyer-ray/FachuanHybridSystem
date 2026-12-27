@@ -11,10 +11,12 @@ import { setupWebVitals } from '@/lib/web-vitals'
 import { errMessage, isCapacityRejection, SessionExpiredError } from '@/lib/errors'
 import { setQueryCacheCleaner } from '@/lib/api'
 import { installViewportHeightSync } from '@/lib/viewport-height'
+import { installThemeSync } from '@/lib/theme'
 import './index.css'
 
 setupGlobalErrorLogging()
 installViewportHeightSync()
+installThemeSync()
 void setupWebVitals()
 useAuth.getState().init()
 

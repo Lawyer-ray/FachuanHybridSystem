@@ -261,7 +261,7 @@ export function MetaLine({ parts, className = '' }: { parts: MetaPart[]; classNa
     <div className={className}>
       {parts.map((p, i) => (
         <span key={(p.k ?? '') + p.v} className="whitespace-nowrap max-[680px]:whitespace-normal">
-          {i > 0 && <span className="mx-[7px] text-border">·</span>}
+          {i > 0 && <span className="mx-[7px] text-muted-foreground/45">·</span>}
           {p.k && <span>{p.k} </span>}
           {p.strong ? <b className="font-[620] text-secondary-foreground">{p.v}</b> : p.v}
         </span>

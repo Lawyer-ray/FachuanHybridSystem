@@ -25,7 +25,7 @@ export function SelectionBar({
       <button
         type="button"
         onClick={onApply}
-        className="rounded-card bg-zinc-900 px-3 py-1.5 text-small font-medium text-white hover:bg-zinc-700"
+        className="rounded-card bg-foreground px-3 py-1.5 text-small font-medium text-background hover:opacity-85"
       >
         {cross ? '合并为一份材料' : '独立成一份材料'}
       </button>

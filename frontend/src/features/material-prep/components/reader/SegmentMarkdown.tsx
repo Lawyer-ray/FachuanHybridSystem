@@ -191,7 +191,7 @@ export function SegmentMarkdown({
       <div className="flex flex-col gap-1">
         {/* 没有正文恰恰是最该说清「要复核什么」的情况：律师连读的地方都没有 */}
         <SegmentQualityHint review={reviewHintOf(seg)} />
-        <div className="flex items-start gap-1.5 rounded-panel border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-meta leading-relaxed text-muted-foreground">
+        <div className="flex items-start gap-1.5 rounded-panel border border-border bg-secondary/40 px-2.5 py-1.5 text-meta leading-relaxed text-muted-foreground">
           <FileCode2 className="mt-0.5 h-3 w-3 flex-none opacity-60" aria-hidden />
           <span>该段没有 Markdown 正文（本地 OCR 或人工拆分不产出正文重建）</span>
         </div>

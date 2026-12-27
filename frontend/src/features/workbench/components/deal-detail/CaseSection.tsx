@@ -278,7 +278,7 @@ export function CaseSection({
         // 字号降到 10.5、色彩降到 /60，需要的人找得到，不需要的人不会被它打断阅读
         <div className="pr-5 pt-1.5 text-micro text-muted-foreground/60 max-[680px]:pr-3.5">
           未关联前序案件
-          <span className="mx-1 text-border">·</span>
+          <span className="mx-1 text-muted-foreground/45">·</span>
           <button
             type="button"
             onClick={() => onLinkPrevious(c)}

@@ -262,7 +262,7 @@ export function Rail({
           <button
             type="button"
             onClick={mergeSelected}
-            className="ml-auto rounded-card bg-foreground px-2 py-1 text-small font-medium text-background hover:bg-zinc-700"
+            className="ml-auto rounded-card bg-foreground px-2 py-1 text-small font-medium text-background hover:opacity-85"
           >
             合并为一份
           </button>
@@ -303,7 +303,7 @@ export function Rail({
                     title="改源文件名字"
                     aria-label="改源文件名字"
                     onClick={() => onRenameMat(mi)}
-                    className="tap-expand grid h-5 w-5 flex-none place-items-center rounded text-zinc-300 opacity-0 transition group-hover:opacity-100 hover:bg-card hover:text-foreground [@media(hover:none)]:opacity-100"
+                    className="tap-expand grid h-5 w-5 flex-none place-items-center rounded text-muted-foreground/50 opacity-0 transition group-hover:opacity-100 hover:bg-card hover:text-foreground [@media(hover:none)]:opacity-100"
                   >
                     <PencilLine className="h-3.5 w-3.5" />
                   </button>
@@ -314,7 +314,7 @@ export function Rail({
                 <ContextMenuItem onSelect={() => onRenameMat(mi)}>重命名源文件</ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
-            <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-zinc-200 pl-2.5">
+            <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-border pl-2.5">
               {segs.map((si) => (
                 <RailSegRow key={draft.segs[si]!.id} {...rowProps(si)} />
               ))}
@@ -330,7 +330,7 @@ export function Rail({
             <span className="min-w-0 flex-1 truncate">跨源合并</span>
             <span className="text-meta tabular-nums text-muted-foreground">{cross.length} 份</span>
           </div>
-          <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-zinc-200 pl-2.5">
+          <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-border pl-2.5">
             {cross.map((si) => (
               <RailSegRow key={draft.segs[si]!.id} {...rowProps(si)} crossGroup />
             ))}

@@ -21,10 +21,29 @@
   --line: #e5e2da;
   --line-strong: #cdc9bd;
   --accent: #9a7824;
+  --fc-error: #b3261e;
+}
+
+/* 深色主题下的登录/绑定画布：同一套暖灰阶反向（纸 → 墨）。
+   对比度：ink≈15:1、ink-2≈8.6:1、ink-3≈4.6:1（都过 AA）；黄铜提亮到 #c9a24a。
+   只在 `.dark` 下覆写这 8 个变量，login-*.css 其余规则一行不动。 */
+.dark .fc-auth,
+.dark .fc-qr,
+.dark .fc-redirect {
+  color-scheme: dark;
+  --paper: #17150f;
+  --paper-soft: #1f1c15;
+  --ink: #f4f1e8;
+  --ink-2: #c9c3b0;
+  --ink-3: #9b9482;
+  --line: #2e2a20;
+  --line-strong: #423d30;
+  --accent: #c9a24a;
+  --fc-error: #f87171;
 }
 
 .fc-auth {
-  color-scheme: light;
+  color-scheme: light; /* 深色由 .dark .fc-auth 覆盖（见下） */
   min-height: calc(var(--app-vh)*100);
   display: flex;
   justify-content: center;
@@ -38,7 +57,7 @@
 
 .fc-auth ::selection {
   /* 不做品牌色染色：系统默认淡蓝选中态更中性（用户反馈黄底发脏） */
-  background: rgba(23, 21, 15, 0.12);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 /* ---------- 单栏骨架：垂直居中，窄屏贴边 ---------- */

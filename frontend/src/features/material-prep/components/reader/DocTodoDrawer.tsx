@@ -158,7 +158,7 @@ function DocTodoRow({
     <li
       data-doc-todo
       data-reviewed={reviewed ? 'true' : undefined}
-      className="rounded-panel border border-zinc-200 bg-card px-2.5 py-2"
+      className="rounded-panel border border-border bg-card px-2.5 py-2"
     >
       <div className="flex items-baseline gap-1.5 text-small leading-relaxed">
         <span

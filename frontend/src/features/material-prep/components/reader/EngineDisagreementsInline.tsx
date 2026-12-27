@@ -186,7 +186,7 @@ function InlineRow({
       title="双击定位到原页并画出两个引擎的框"
       className={cn(
         'cursor-pointer rounded-panel border px-2 py-1.5 transition-colors',
-        checked ? 'border-zinc-200 bg-card opacity-50' : 'border-status-yellow bg-status-yellow-bg/40',
+        checked ? 'border-border bg-card opacity-50' : 'border-status-yellow bg-status-yellow-bg/40',
         'hover:border-status-yellow',
       )}
     >

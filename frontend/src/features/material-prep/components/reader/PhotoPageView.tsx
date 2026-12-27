@@ -63,7 +63,7 @@ export function PhotoPageView({
   }
   if (!url) {
     return (
-      <div className="grid h-56 place-items-center bg-zinc-50 text-small text-muted-foreground">
+      <div className="grid h-56 place-items-center bg-muted text-small text-muted-foreground">
         <ImageIcon className="h-6 w-6" />
       </div>
     )

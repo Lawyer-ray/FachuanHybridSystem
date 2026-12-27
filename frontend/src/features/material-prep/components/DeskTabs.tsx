@@ -118,7 +118,7 @@ export function DeskTabs({
           </div>
         )}
 
-        <span className="mx-2 hidden h-[18px] w-px bg-zinc-300 sm:block" />
+        <span className="mx-2 hidden h-[18px] w-px bg-border sm:block" />
         <span className="hidden text-meta text-muted-foreground sm:inline">全部材料都靠手划，机器不猜</span>
       </div>
       {/* 窄屏把动作组放到下一行并允许折行：三个动作（回传件待核对 / 客户链接 /

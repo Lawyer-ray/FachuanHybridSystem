@@ -61,7 +61,7 @@ export function CaseDetailHeader({
         <Link to="/projects" className="transition-colors hover:text-foreground">
           项目
         </Link>
-        <span className="text-border">/</span>
+        <span className="text-muted-foreground/45">/</span>
         {contractId != null ? (
           <Link
             to={projectDetail(contractId)}
@@ -73,7 +73,7 @@ export function CaseDetailHeader({
         ) : (
           <span className="text-muted-foreground/60">无所属项目</span>
         )}
-        <span className="text-border">/</span>
+        <span className="text-muted-foreground/45">/</span>
         <span className="min-w-0 break-words font-[550] text-foreground">{crumbName(rawName, 18)}</span>
       </div>
 
