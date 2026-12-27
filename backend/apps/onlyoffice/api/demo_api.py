@@ -133,10 +133,13 @@ def _collect_evidence(docx: Path) -> list[DemoEvidenceItem]:
         logger.warning("演示合同不是可解析的 docx: %s", docx, exc_info=True)
         return []
 
+    from apps.core.utils.safe_xml import parse_xml
+
     items: list[DemoEvidenceItem] = []
     try:
         revision_kinds: tuple[tuple[str, EvidenceKind], ...] = ((_W_INS, "ins"), (_W_DEL, "del"))
-        document_root = etree.fromstring(document_xml)
+        # B-INJ-20 纵深：显式关闭实体解析 / 网络访问 / huge_tree
+        document_root = parse_xml(document_xml)
         for tag, kind in revision_kinds:
             for node in document_root.iter(tag):
                 items.append(
@@ -148,7 +151,7 @@ def _collect_evidence(docx: Path) -> list[DemoEvidenceItem]:
                     )
                 )
         if comments_xml:
-            comments_root = etree.fromstring(comments_xml)
+            comments_root = parse_xml(comments_xml)
             for node in comments_root.iter(_W_COMMENT):
                 items.append(
                     DemoEvidenceItem(

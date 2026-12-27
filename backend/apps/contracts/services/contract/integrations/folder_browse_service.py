@@ -12,8 +12,9 @@ from typing import Any
 
 from apps.contracts.models import ContractFolderBinding
 from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.filesystem.bound_folder_browse import BoundFolderBrowseService
+from apps.core.filesystem.path_validator import FolderPathValidator
 
 logger = logging.getLogger("apps.contracts")
 
@@ -52,6 +53,9 @@ class ContractFolderBrowseService(BoundFolderBrowseService):
             # Path("").resolve() 是进程 CWD，空路径必须按不可达拒绝
             logger.warning("contract_folder_browse_root_empty", extra={"contract_id": owner_id})
             raise NotFoundError(message="绑定文件夹不可达，请检查路径", code="FOLDER_ROOT_MISSING")
+        # B-INJ-23：网络路径（smb:// / UNC / `//host/share`）不支持在线浏览
+        if FolderPathValidator().is_network_path(raw_path):
+            raise ValidationException(message="网络路径不支持在线浏览", code="FOLDER_NETWORK_PATH_UNSUPPORTED")
         root = Path(raw_path).expanduser().resolve()
         if not root.exists() or not root.is_dir():
             logger.warning("contract_folder_browse_root_missing", extra={"contract_id": owner_id, "root": str(root)})

@@ -246,6 +246,25 @@ _DOC_TYPE_ALIAS_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
 #: 代理合同」→「诉讼仲裁案件专项代理合同」）。
 _FILENAME_FILLER_RE = re.compile(r"[_]+")
 
+#: 作为单个文件名片段时的危险字符：路径分隔符、Windows 非法字符与控制字符。
+#: 这些字符出现在 `doc_type` / `case_name` 里时不能原样落盘（B-INJ-12 纵深）：
+#: 即使调用方已经做过目录收敛，文件名里带 `/` 或 `..` 仍可能在后续路径拼接中逃逸。
+_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
+_DOT_RUN_RE = re.compile(r"\.{2,}")
+
+
+def _safe_filename_component(text: str) -> str:
+    """把任意文本收成可安全作为单个文件名片段的字符串（NFKC 归一）。
+
+    - 路径分隔符 / Windows 非法字符 / 控制字符 → `_`（后续由调用方决定是否抹掉）；
+    - 连续点折叠为单点（消除 `..` 语义），并去掉首尾空白与点；
+    - 其余字符原样保留（文书名是律师认材料的唯一凭据，不做额外改写）。
+    """
+    value = _nfkc(text)
+    value = _UNSAFE_FILENAME_CHARS_RE.sub("_", value)
+    value = _DOT_RUN_RE.sub(".", value)
+    return value.strip(" .")
+
 
 def canonical_doc_type(doc_type: str) -> str:
     """抽出文书名里能区分身份的那部分（去掉抬头式通用词，并把同义叫法归一）。"""
@@ -259,12 +278,14 @@ def canonical_doc_type(doc_type: str) -> str:
 
 
 def clean_doc_type(doc_type: str) -> str:
-    """落盘用的文书名：去掉 `sanitize_upload_filename` 换出来的下划线。
+    """落盘用的文书名：去掉 `sanitize_upload_filename` 换出来的下划线，并拦截路径字符。
 
-    只动 `_` 这一个字符（它在本仓库的卷宗命名里从不出现，纯粹是清洗副产物）；
+    只动 `_` 与路径分隔符 / 控制字符 / 连续点（B-INJ-12 纵深）：
     其余字符一律原样保留——文书名是律师认材料的唯一凭据，不能为了好看改写。
+    清洗后仍为空时回退「未命名文书」，避免拼出 `1-（案名）...` 这种空名字。
     """
-    return _FILENAME_FILLER_RE.sub("", _nfkc(doc_type))
+    cleaned = _FILENAME_FILLER_RE.sub("", _safe_filename_component(doc_type)).strip(" .")
+    return cleaned or "未命名文书"
 
 
 class TargetName(NamedTuple):
@@ -377,7 +398,24 @@ def build_archive_name(
         raise ValueError(f"版本必须从 1 开始：{version}")
     if not (len(date) == 8 and date.isdigit()):
         raise ValueError(f"日期必须是 8 位 YYYYMMDD：{date!r}")
-    return f"{ordinal}{ORDINAL_SEP}{doc_type}{PAREN_OPEN}{case_name}{PAREN_CLOSE}V{version}_{date}.{ext.lstrip('.')}"
+    # B-INJ-12 纵深：doc_type / case_name / ext 都是外部可影响文本，落盘前统一成
+    # 单文件名片段（拦 `/` `\` 控制字符与 `..`），再断言最终名字本身不含路径分隔符。
+    safe_doc_type = _safe_filename_component(doc_type)
+    safe_case_name = _safe_filename_component(case_name)
+    safe_ext = re.sub(r"[^A-Za-z0-9]", "", _nfkc(ext).lstrip("."))
+    filename = (
+        f"{ordinal}{ORDINAL_SEP}{safe_doc_type}{PAREN_OPEN}{safe_case_name}{PAREN_CLOSE}V{version}_{date}.{safe_ext}"
+    )
+    assert_safe_filename(filename)
+    return filename
+
+
+def assert_safe_filename(filename: str) -> None:
+    """断言文件名是单个安全片段（不含路径分隔符 / NUL / `..`）。"""
+    if not filename or filename in {".", ".."} or ".." in filename:
+        raise ValueError(f"文件名包含非法片段：{filename!r}")
+    if any(ch in filename for ch in ("/", "\\", "\x00")):
+        raise ValueError(f"文件名包含路径分隔符：{filename!r}")
 
 
 def resolve_subdir(available_subdirs: Sequence[str], material_type: str) -> str | None:
