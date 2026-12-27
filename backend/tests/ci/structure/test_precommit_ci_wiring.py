@@ -115,8 +115,17 @@ def test_config_paths_are_repo_root_relative() -> None:
             )
 
 
+_GITLINK_BASE = "1" * 40
+_GITLINK_CHANGED = "2" * 40
+
+
 def _run_workflow_precommit_step(
-    tmp_repo: Path, working_directory: str, run_script: str
+    tmp_repo: Path,
+    working_directory: str,
+    run_script: str,
+    *,
+    change_gitlink: bool = False,
+    change_python: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """在临时 git 仓库里执行 workflow 的 pre-commit step（uv 换成记录参数的桩）。"""
     git = shutil.which("git")
@@ -137,6 +146,7 @@ def _run_workflow_precommit_step(
         "PRE_COMMIT_ALLOW_NO_CONFIG": "1",
     }
     env.pop("PRE_COMMIT", None)
+    tmp_repo.mkdir(parents=True, exist_ok=True)
     subprocess.run([git, "init", "-q"], cwd=tmp_repo, check=True, env=env)
     # 明确指定 core.hooksPath 为空目录：不继承全局/模板钩子，测试只测 workflow 的 shell
     (tmp_repo / "_no_hooks").mkdir()
@@ -144,11 +154,29 @@ def _run_workflow_precommit_step(
     (tmp_repo / "backend" / "apps").mkdir(parents=True)
     (tmp_repo / "backend" / "apps" / "demo.py").write_text("VALUE = 1\n", encoding="utf-8")
     subprocess.run([git, "add", "."], cwd=tmp_repo, check=True, env=env)
+    # base 里先放一个 backend/plugins 子模块 gitlink（mode 160000，与真实仓同型）；
+    # 子模块不初始化，只靠 index 的 gitlink 条目就能让 git diff 输出 backend/plugins。
+    subprocess.run(
+        [git, "update-index", "--add", "--cacheinfo", f"160000,{_GITLINK_BASE},backend/plugins"],
+        cwd=tmp_repo,
+        check=True,
+        env=env,
+    )
     subprocess.run([git, "commit", "-qm", "base"], cwd=tmp_repo, check=True, env=env)
     base = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=tmp_repo, text=True, env=env).strip()
 
-    (tmp_repo / "backend" / "apps" / "demo.py").write_text("VALUE = 2\n", encoding="utf-8")
-    subprocess.run([git, "commit", "-qam", "change"], cwd=tmp_repo, check=True, env=env)
+    if change_python:
+        (tmp_repo / "backend" / "apps" / "demo.py").write_text("VALUE = 2\n", encoding="utf-8")
+        subprocess.run([git, "add", "backend/apps/demo.py"], cwd=tmp_repo, check=True, env=env)
+    if change_gitlink:
+        subprocess.run(
+            [git, "update-index", "--add", "--cacheinfo", f"160000,{_GITLINK_CHANGED},backend/plugins"],
+            cwd=tmp_repo,
+            check=True,
+            env=env,
+        )
+    if change_python or change_gitlink:
+        subprocess.run([git, "commit", "-qm", "change"], cwd=tmp_repo, check=True, env=env)
 
     # uv 桩：只模拟 `uv run pre-commit run ...`。按 pre-commit 的路径算术
     # （abspath 相对于 cwd，然后 relpath 到仓根）验证每个 --files 入参在 cwd 下真实存在；
@@ -169,6 +197,7 @@ def _run_workflow_precommit_step(
         "    for f in files:\n"
         "        if not os.path.isfile(os.path.abspath(f)):\n"
         "            print(f'stub: --files path does not exist from cwd: {f}', file=sys.stderr); sys.exit(1)\n"
+        "    print('stub: files=' + ','.join(files))\n"
         "print('stub: ok')\n",
         encoding="utf-8",
     )
@@ -197,6 +226,9 @@ def test_workflow_precommit_step_passes_existing_paths(tmp_path: Path) -> None:
     assert "sed 's|^backend/||'" in run_script, (
         "backend-lint 的 cwd=backend，git diff 的 backend/ 前缀必须剥掉（否则 --files 全部不存在、hook 全 Skipped）"
     )
+    assert "--ignore-submodules=all" in run_script, (
+        "changed-files 管道必须忽略子模块 gitlink（backend/plugins，mode 160000）；否则 sed 后变 plugins → -f 断言红"
+    )
     assert '[ ! -f "${file}" ]' in run_script or '[ ! -f "$file" ]' in run_script, (
         "必须保留逐文件存在性断言，防止路径前缀错配再次静默跳过"
     )
@@ -208,6 +240,55 @@ def test_workflow_precommit_step_passes_existing_paths(tmp_path: Path) -> None:
     result = _run_workflow_precommit_step(tmp_path, working_directory, run_script)
     assert result.returncode == 0, f"workflow pre-commit step 失败：\nstdout={result.stdout}\nstderr={result.stderr}"
     assert "stub: ok" in result.stdout, f"uv 桩没有收到 pre-commit 调用：\n{result.stdout}\n{result.stderr}"
+
+
+def test_workflow_precommit_step_skips_submodule_gitlink_only(tmp_path: Path) -> None:
+    """回归（#799/#823）：diff 只有 backend/plugins gitlink 时不能再报 `入参不存在：plugins`。
+
+    真实事故：PR #799 / #823 只改 `backend/plugins` 子模块指针（两段式 PR 第二段）。
+    `git diff --name-only --diff-filter=ACMRT` 把 gitlink（mode 160000）当文件输出
+    `backend/plugins` → grep 留下 → sed 成 `plugins` → `[ -f plugins ]` 为假 → step 退 1：
+    `::error::pre-commit 入参不存在：plugins（cwd=.../backend；...）`。
+    修法 `--ignore-submodules=all` 后 diff 为空 → 走 `No changed backend files.` 正常退出。
+    """
+    step, working_directory = _backend_lint_precommit_step()
+    run_script = step["run"]
+    result = _run_workflow_precommit_step(
+        tmp_path, working_directory, run_script, change_gitlink=True, change_python=False
+    )
+    assert result.returncode == 0, f"gitlink-only 变更不该失败：\nstdout={result.stdout}\nstderr={result.stderr}"
+    assert "pre-commit 入参不存在" not in result.stdout + result.stderr
+    assert "No changed backend files." in result.stdout, f"应走 skip 分支：\n{result.stdout}\n{result.stderr}"
+    assert "stub: ok" not in result.stdout, "gitlink 不是普通文件，不应调用 pre-commit"
+
+
+def test_workflow_precommit_step_passes_only_real_files_with_gitlink(tmp_path: Path) -> None:
+    """gitlink + 真实 .py 同时变更：只把 .py 传给 pre-commit（plugins 不得入参）。"""
+    step, working_directory = _backend_lint_precommit_step()
+    run_script = step["run"]
+    result = _run_workflow_precommit_step(
+        tmp_path, working_directory, run_script, change_gitlink=True, change_python=True
+    )
+    assert result.returncode == 0, f"gitlink+py 应成功：\nstdout={result.stdout}\nstderr={result.stderr}"
+    assert "stub: files=apps/demo.py" in result.stdout, f"--files 只应有真实 .py：\n{result.stdout}\n{result.stderr}"
+    assert "plugins" not in result.stdout, f"gitlink 不应进入 --files：\n{result.stdout}"
+
+
+def test_old_gitlink_pipeline_reproduces_the_failure(tmp_path: Path) -> None:
+    """旧写法（不加 --ignore-submodules=all）在同一个临时仓库里必须真复现 `入参不存在：plugins`。
+
+    护栏自证：把修复退回去（去掉 --ignore-submodules=all）必须变红，否者这个测试什么都没钉住。
+    """
+    step, working_directory = _backend_lint_precommit_step()
+    old_script = step["run"].replace(" --ignore-submodules=all", "")
+    assert old_script != step["run"], "step 里必须包含 --ignore-submodules=all 供本测试退回验证"
+    result = _run_workflow_precommit_step(
+        tmp_path, working_directory, old_script, change_gitlink=True, change_python=False
+    )
+    assert result.returncode != 0, f"旧写法必须红，否则回归测试没钉住 gitlink 误判：\n{result.stdout}\n{result.stderr}"
+    assert "pre-commit 入参不存在：plugins" in result.stdout + result.stderr, (
+        f"旧写法应报 `入参不存在：plugins`：\n{result.stdout}\n{result.stderr}"
+    )
 
 
 def test_workflow_triggers_include_precommit_config() -> None:
@@ -232,6 +313,9 @@ def test_ci_local_and_makefile_use_root_relative_paths() -> None:
     # 这里是在仓库根跑，不能再 sed 掉 backend/ 前缀（否则变成 apps/... 找不到文件）
     assert "sed 's|^backend/||'" not in block, "ci-local 第 4 步在仓根运行，不应剥 backend/ 前缀"
     assert '[ -e "$ROOT_DIR/$_f" ]' in block, "ci-local 必须保留入参存在性断言"
+    assert "--ignore-submodules=all" in block, (
+        "ci-local 第 4 步的 changed-files 管道必须忽略 gitlink（backend/plugins 会被当成不存在的文件）"
+    )
 
     makefile = (REPO_ROOT / "backend" / "Makefile").read_text(encoding="utf-8")
     assert "FACHUAN_PRE_COMMIT_RANGE_BASE" in makefile
@@ -239,6 +323,9 @@ def test_ci_local_and_makefile_use_root_relative_paths() -> None:
     assert "git rev-parse --show-toplevel" in makefile
     # `PRE_FILES=... | sed 's|^backend/||'` 的旧写法会把根相对路径剥坏
     assert "grep -E '^backend/' | sed 's|^backend/||' || true); \\\n\t\tif [ -z \"$$PRE_FILES\" ]" not in makefile
+    assert "PRE_FILES=$$(git diff --name-only --diff-filter=ACMRT --ignore-submodules=all" in makefile, (
+        "backend/Makefile 的 PRE_FILES 必须忽略子模块 gitlink（否则 plugins 传进 --files / 存在性断言红）"
+    )
 
 
 def test_guardrails_wired_points_at_root_config() -> None:

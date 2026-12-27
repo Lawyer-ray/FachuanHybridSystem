@@ -373,9 +373,11 @@ if [ "$RUN_BACKEND" = true ]; then
     skip "pre-commit（无 .pre-commit-config.yaml）"
   elif [ -n "$BASE_MERGE" ]; then
     pre_files=()
+    # --ignore-submodules=all：gitlink（backend/plugins，mode 160000）不是普通文件，
+    # 混进 --files 会在存在性断言处报「入参在仓根下不存在：backend/plugins」。
     while IFS= read -r _file; do
       [ -n "$_file" ] && pre_files+=("$_file")
-    done < <(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD | grep -E '^backend/' || true)
+    done < <(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT --ignore-submodules=all "$BASE_MERGE" HEAD | grep -E '^backend/' || true)
     if [ ${#pre_files[@]} -eq 0 ]; then
       skip "pre-commit（无变更文件）"
     else

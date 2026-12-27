@@ -207,10 +207,12 @@ jobs:
           fi
           # 本 job 的 cwd 是 backend/（defaults.run.working-directory），而 git diff
           # 输出仓根相对路径：必须像下面 ruff 步骤一样去掉 `backend/` 前缀。
+          # --ignore-submodules=all：子模块 gitlink（backend/plugins，mode 160000）不是
+          # 普通文件；不忽略会被 sed 成 `plugins` → 下面 -f 断言直接红（#799/#823）。
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/' | sed 's|^backend/||' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT --ignore-submodules=all "${BASE}" HEAD | grep -E '^backend/' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed backend files."
             exit 0
