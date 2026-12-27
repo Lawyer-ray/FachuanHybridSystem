@@ -26,7 +26,7 @@ export function FolderLayerError({
       <span>{message}</span>
       <button
         type="button"
-        className="cursor-pointer underline underline-offset-2 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-2"
+        className="cursor-pointer underline underline-offset-2 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none pointer-coarse:min-h-11 pointer-coarse:px-2"
         onClick={onRetry}
       >
         重试

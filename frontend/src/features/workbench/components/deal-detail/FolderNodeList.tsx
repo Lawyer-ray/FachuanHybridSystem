@@ -117,9 +117,10 @@ export function FolderNodeList({
 }
 
 /**
- * 文件夹行的子项数。后端合同端点带 `file_count`，直接用；案件端点暂无该字段，
- * 就只读订阅子层缓存（`enabled: false`，不会为折叠目录额外发请求）——展开过一次
- * 后即显示。拿不到就不显示，不编 0。
+ * 文件夹行的子项数。合同与案件两个端点都带 `file_count`（该目录下一层文件数），
+ * 直接用；若旧缓存里没有该字段（升级前返回的数据），只读订阅子层缓存
+ * （`enabled: false`，不会为折叠目录额外发请求）——展开过一次后即显示。
+ * 拿不到就不显示，不编 0。
  */
 function useChildCount(ctx: TreeCtx, folder: { subpath: string; file_count?: number }) {
   const cached = useQuery({

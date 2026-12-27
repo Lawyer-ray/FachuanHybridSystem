@@ -958,6 +958,24 @@ describe('FolderTree：文件夹行语义（P477 B）', () => {
     container.remove()
   })
 
+  it('折叠目录的子项数直接读后端 file_count，不为折叠目录额外发请求', async () => {
+    apiMock.listFolderEntries.mockResolvedValue({
+      ...entries(),
+      folders: [{ name: 'dir', subpath: 'dir', file_count: 4 }],
+    })
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+
+    // 目录是折叠的（没展开），子项数仍旧可见（后端字段来自案件/合同两个端点）
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    expect(within(row).getByText('4 项')).toBeTruthy()
+    expect(row.getAttribute('aria-label')).toBe('dir，4 项')
+    // 只有根层那一次请求：没有为折叠目录再打子层
+    expect(apiMock.listFolderEntries).toHaveBeenCalledTimes(1)
+    container.remove()
+  })
+
   it('子层读取失败：给原错误 + 重试（与根层同一套小行）', async () => {
     let fail = true
     apiMock.listFolderEntries.mockImplementation(async (_k, _id, sp: string) => {
