@@ -1,6 +1,7 @@
 package top.xlaw.fachuan.ui.shell
 
 import top.xlaw.fachuan.core.model.AgentSession
+import top.xlaw.fachuan.core.state.organizeSessions
 
 /**
  * 会话抽屉纯客户端搜索过滤（对齐真机深测 F-10「≥170 条会话没有搜索/筛选」）。
@@ -19,5 +20,24 @@ fun filterSessionsByQuery(sessions: List<AgentSession>, query: String): List<Age
         tokens.all { token -> title.contains(token) || scopeName.contains(token) }
     }
 }
+
+/**
+ * 搜索 + 置顶/归档组织（L4）：先按标题/归属过滤，再置顶在前、归档隐藏/置底。
+ * 具体排序与 [top.xlaw.fachuan.core.state.organizeSessions] 一致。
+ */
+fun filterAndOrganizeSessions(
+    sessions: List<AgentSession>,
+    query: String,
+    pinnedIds: Set<String>,
+    archivedIds: Set<String>,
+    showArchived: Boolean,
+    keepId: String? = null,
+): List<AgentSession> = organizeSessions(
+    sessions = filterSessionsByQuery(sessions, query),
+    pinnedIds = pinnedIds,
+    archivedIds = archivedIds,
+    showArchived = showArchived,
+    keepId = keepId,
+)
 
 private val WHITESPACE_REGEX = Regex("""\s+""")

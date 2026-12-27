@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import top.xlaw.fachuan.core.state.decodeSessionIdList
+import top.xlaw.fachuan.core.state.encodeSessionIdList
 import java.io.IOException
 
 /**
@@ -48,6 +50,10 @@ data class AppSettings(
     val courtSmsLastScanAtMs: Long = 0L,
     /** 可选：4 位手机号尾号，供无私有插件后端过一张网送达核验。 */
     val courtSmsPhoneTail4: String = "",
+    /** 置顶会话 id（L4 客户端侧本地元数据；与归档互斥，默认空）。 */
+    val pinnedSessionIds: List<String> = emptyList(),
+    /** 已归档会话 id（L4 客户端侧本地元数据；默认空，抽屉默认隐藏）。 */
+    val archivedSessionIds: List<String> = emptyList(),
 )
 
 /**
@@ -152,6 +158,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         courtSmsLastSystemId = this[Keys.courtSmsLastSystemId] ?: 0L,
         courtSmsLastScanAtMs = this[Keys.courtSmsLastScanAtMs] ?: 0L,
         courtSmsPhoneTail4 = this[Keys.courtSmsPhoneTail4] ?: "",
+        pinnedSessionIds = decodeSessionIdList(this[Keys.pinnedSessionIds]),
+        archivedSessionIds = decodeSessionIdList(this[Keys.archivedSessionIds]),
     )
 
     private fun MutablePreferences.write(settings: AppSettings) {
@@ -167,6 +175,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         this[Keys.courtSmsLastSystemId] = settings.courtSmsLastSystemId
         this[Keys.courtSmsLastScanAtMs] = settings.courtSmsLastScanAtMs
         this[Keys.courtSmsPhoneTail4] = settings.courtSmsPhoneTail4
+        this[Keys.pinnedSessionIds] = encodeSessionIdList(settings.pinnedSessionIds)
+        this[Keys.archivedSessionIds] = encodeSessionIdList(settings.archivedSessionIds)
     }
 
     private fun <T> MutablePreferences.putOrRemove(key: Preferences.Key<T>, value: T?) {
@@ -190,6 +200,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val courtSmsLastSystemId = longPreferencesKey("court_sms_last_system_id")
         val courtSmsLastScanAtMs = longPreferencesKey("court_sms_last_scan_at_ms")
         val courtSmsPhoneTail4 = stringPreferencesKey("court_sms_phone_tail4")
+        val pinnedSessionIds = stringPreferencesKey("pinned_session_ids")
+        val archivedSessionIds = stringPreferencesKey("archived_session_ids")
     }
 
     companion object {

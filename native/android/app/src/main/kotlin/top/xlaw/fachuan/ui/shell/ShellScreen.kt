@@ -102,6 +102,8 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.toggleSessionArchive
+import top.xlaw.fachuan.core.state.toggleSessionPin
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.DefaultsSync
 import top.xlaw.fachuan.data.settings.ModelSelectionSnapshot
@@ -1096,8 +1098,24 @@ private fun ShellDrawerContent(
     val query by remember(searchState) {
         derivedStateOf { searchState.text.toString().trim() }
     }
-    val filteredSessions by remember(sessions) {
-        derivedStateOf { filterSessionsByQuery(sessions, query) }
+    val settingsStore: SettingsStore = koinInject()
+    val settings by settingsStore.flow.collectAsStateWithLifecycle(initialValue = settingsStore.latest)
+    val scope = rememberCoroutineScope()
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val pinnedIds = remember(settings.pinnedSessionIds) { settings.pinnedSessionIds.toSet() }
+    val archivedIds = remember(settings.archivedSessionIds) { settings.archivedSessionIds.toSet() }
+    val archivedCount = remember(sessions, archivedIds) { sessions.count { it.sessionId in archivedIds } }
+    val filteredSessions by remember(sessions, query, pinnedIds, archivedIds, showArchived, currentSessionId) {
+        derivedStateOf {
+            filterAndOrganizeSessions(
+                sessions = sessions,
+                query = query,
+                pinnedIds = pinnedIds,
+                archivedIds = archivedIds,
+                showArchived = showArchived,
+                keepId = currentSessionId,
+            )
+        }
     }
     val listState = rememberLazyListState()
 
@@ -1157,6 +1175,19 @@ private fun ShellDrawerContent(
                 .testTag(UiTestTags.SHELL_SESSION_SEARCH),
             textStyle = MaterialTheme.typography.bodySmall,
         )
+        TextButton(
+            onClick = { showArchived = !showArchived },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(UiTestTags.SHELL_SHOW_ARCHIVED),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+        ) {
+            Text(
+                text = if (showArchived) "隐藏已归档 ($archivedCount)" else "显示已归档 ($archivedCount)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
         LazyColumn(
@@ -1169,12 +1200,43 @@ private fun ShellDrawerContent(
                 key = { it.sessionId },
                 contentType = { "session-row" },
             ) { session ->
+                val sessionId = session.sessionId
                 SessionRowItem(
                     session = session,
-                    selected = session.sessionId == currentSessionId,
-                    onSelect = { onSelect(session.sessionId) },
+                    selected = sessionId == currentSessionId,
+                    pinned = sessionId in pinnedIds,
+                    archived = sessionId in archivedIds,
+                    onSelect = { onSelect(sessionId) },
                     onRename = { onRename(session) },
                     onDelete = { onDelete(session) },
+                    onTogglePin = {
+                        scope.launch {
+                            settingsStore.update { current ->
+                                val next =
+                                    toggleSessionPin(current.pinnedSessionIds, current.archivedSessionIds, sessionId)
+                                current.copy(
+                                    pinnedSessionIds = next.pinnedIds,
+                                    archivedSessionIds = next.archivedIds,
+                                )
+                            }
+                        }
+                    },
+                    onToggleArchive = {
+                        scope.launch {
+                            settingsStore.update { current ->
+                                val next =
+                                    toggleSessionArchive(
+                                        current.pinnedSessionIds,
+                                        current.archivedSessionIds,
+                                        sessionId,
+                                    )
+                                current.copy(
+                                    pinnedSessionIds = next.pinnedIds,
+                                    archivedSessionIds = next.archivedIds,
+                                )
+                            }
+                        }
+                    },
                 )
             }
             if (filteredSessions.isEmpty() && query.isNotEmpty()) {
@@ -1255,9 +1317,13 @@ private fun ShellDrawerContent(
 private fun SessionRowItem(
     session: AgentSession,
     selected: Boolean,
+    pinned: Boolean = false,
+    archived: Boolean = false,
     onSelect: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onToggleArchive: () -> Unit = {},
 ) {
     val semantic = LocalFachuanColors.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1265,6 +1331,8 @@ private fun SessionRowItem(
     val rowDescription = buildString {
         append(titleText)
         session.scopeName?.takeIf { it.isNotBlank() }?.let { append("，").append(it) }
+        if (pinned) append("，已置顶")
+        if (archived) append("，已归档")
     }
 
     Surface(
@@ -1285,15 +1353,38 @@ private fun SessionRowItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (pinned) {
+                        Text(
+                            text = "★",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag(UiTestTags.SHELL_SESSION_PINNED_MARK),
+                        )
+                    }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (archived) {
+                        Text(
+                            text = "已归档",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .testTag(UiTestTags.SHELL_SESSION_ARCHIVED_BADGE),
+                        )
+                    }
+                }
                 session.scopeName?.takeIf { it.isNotBlank() }?.let { scopeName ->
                     Text(
                         text = scopeName,
@@ -1323,6 +1414,22 @@ private fun SessionRowItem(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text(if (pinned) "取消置顶" else "置顶") },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_PIN),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (archived) "取消归档" else "归档") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleArchive()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_ARCHIVE),
+                    )
                     DropdownMenuItem(
                         text = { Text("重命名") },
                         onClick = {
