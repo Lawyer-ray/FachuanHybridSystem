@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,14 +61,28 @@ import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import top.xlaw.fachuan.ui.theme.ThemePolicy
 
 /**
- * 设置面板：通知开关与权限入口、只读服务地址、关于版本。
+ * 设置面板：外观（含动态取色）、通知开关与权限入口、只读服务地址、关于版本。
  *
  * - 通知开关持久化到 [SettingsStore]；打开且尚未授权时请求 `POST_NOTIFICATIONS`（Android 13+）；
  * - 未授权时提示当前状态，并可跳转系统应用详情页手动授权；
+ * - 外观三选一 + 动态取色开关（Android 12+ 可用，默认关闭以保持品牌色）；
  * - 服务地址与版本号只读展示。
  */
+internal const val SETTINGS_DYNAMIC_COLOR_SWITCH_TAG = "settings.appearance.dynamicColor"
+
+/** 动态取色开关是否可用（纯函数，供 JVM 单测）：仅 Android 12 / API 31+。 */
+internal fun isDynamicColorAvailable(sdkInt: Int): Boolean = ThemePolicy.isDynamicColorSupported(sdkInt)
+
+/** 动态取色开关的说明文案（纯函数，供 JVM 单测）。 */
+internal fun dynamicColorDescription(supported: Boolean): String = if (supported) {
+    "使用系统壁纸取色替换 Material 组件配色，品牌紫与状态色保持不变"
+} else {
+    "需要 Android 12+，当前系统不支持动态取色"
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
@@ -122,6 +137,13 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                 current = AppearanceMode.from(settings.appearance),
                 onPick = { mode ->
                     scope.launch { settingsStore.update { it.copy(appearance = mode.wire) } }
+                },
+            )
+            DynamicColorRow(
+                supported = isDynamicColorAvailable(Build.VERSION.SDK_INT),
+                checked = settings.dynamicColor,
+                onCheckedChange = { enabled ->
+                    scope.launch { settingsStore.update { it.copy(dynamicColor = enabled) } }
                 },
             )
 
@@ -234,6 +256,39 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
 
             appDebugBridge.SettingsDebugSection(onCloseSettings = onDismiss)
         }
+    }
+}
+
+/** 动态取色开关：Android 12+ 可切换；低版本保留入口但禁用并说明。 */
+@Composable
+private fun DynamicColorRow(supported: Boolean, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "使用系统动态取色（Android 12+）",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (supported) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Switch(
+                checked = supported && checked,
+                enabled = supported,
+                modifier = Modifier.testTag(SETTINGS_DYNAMIC_COLOR_SWITCH_TAG),
+                onCheckedChange = onCheckedChange,
+            )
+        }
+        Text(
+            text = dynamicColorDescription(supported),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

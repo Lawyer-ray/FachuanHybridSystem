@@ -121,6 +121,19 @@ class ThemeAndMotionTest {
         assertTrue(MotionPolicy.isReducedMotion(Float.NaN))
     }
 
+    @Test
+    fun usesSnapWhenReducedMotionOrZeroBaseDuration() {
+        // 「移除动画」/非法缩放/基准时长非正 → snap()，不播 tween
+        assertTrue(MotionPolicy.usesSnap(160, 0f))
+        assertTrue(MotionPolicy.usesSnap(160, -1f))
+        assertTrue(MotionPolicy.usesSnap(160, Float.NaN))
+        assertTrue(MotionPolicy.usesSnap(0, 1f))
+        assertTrue(MotionPolicy.usesSnap(-10, 1f))
+        // 正常缩放 → 仍走 tween
+        assertFalse(MotionPolicy.usesSnap(160, 1f))
+        assertFalse(MotionPolicy.usesSnap(160, 0.5f))
+    }
+
     // ── 动态取色门禁 ─────────────────────────────────────────────────────
 
     @Test
@@ -129,6 +142,14 @@ class ThemeAndMotionTest {
         assertFalse(ThemePolicy.shouldUseDynamicColor(requested = true, sdkInt = 30))
         assertTrue(ThemePolicy.shouldUseDynamicColor(requested = true, sdkInt = 31))
         assertTrue(ThemePolicy.shouldUseDynamicColor(requested = true, sdkInt = 36))
+    }
+
+    @Test
+    fun dynamicColorSupportMatchesApi31Boundary() {
+        assertFalse(ThemePolicy.isDynamicColorSupported(26))
+        assertFalse(ThemePolicy.isDynamicColorSupported(30))
+        assertTrue(ThemePolicy.isDynamicColorSupported(31))
+        assertTrue(ThemePolicy.isDynamicColorSupported(34))
     }
 
     // ── 图标 autoMirrored ────────────────────────────────────────────────

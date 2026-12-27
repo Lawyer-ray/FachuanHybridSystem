@@ -3,6 +3,7 @@ package top.xlaw.fachuan.ui
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,17 +69,27 @@ fun FachuanRoot(
     incoming: MutableState<IncomingIntent?> = remember { mutableStateOf(null) },
     onInjectIncoming: (Intent) -> Unit = {},
 ) {
-    // 外观覆盖（跟随系统/浅色/深色）与法院短信开关在根层读一次；只订阅这两个字段的切片，
+    // 外观覆盖（跟随系统/浅色/深色）、动态取色与法院短信开关在根层读一次；只订阅这三个字段的切片，
     // 法院短信扫描游标（courtSmsLastSystemId/LastScanAtMs）每 15 分钟刷新时不触发根层重组。
     val settingsStore: SettingsStore = koinInject()
     val settingsSlice by remember(settingsStore) {
         settingsStore.flow
-            .map { settings -> settings.appearance to settings.courtSmsSyncEnabled }
+            .map { settings ->
+                Triple(settings.appearance, settings.courtSmsSyncEnabled, settings.dynamicColor)
+            }
             .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = AppSettings().appearance to AppSettings().courtSmsSyncEnabled)
+    }.collectAsStateWithLifecycle(
+        initialValue = Triple(
+            AppSettings().appearance,
+            AppSettings().courtSmsSyncEnabled,
+            AppSettings().dynamicColor,
+        ),
+    )
     val systemDark = isSystemInDarkTheme()
     val darkTheme = AppearanceMode.from(settingsSlice.first).isDark(systemDark)
-    FachuanTheme(darkTheme = darkTheme) {
+    // 动态取色仅 API 31+ 且用户在设置里显式打开时生效（ThemePolicy 内部再校验一次 SDK）。
+    val dynamicColor = settingsSlice.third && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    FachuanTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
         val store: AppSessionStore = koinInject()
         val context = LocalContext.current
         val user by store.stateSlice { it.user }

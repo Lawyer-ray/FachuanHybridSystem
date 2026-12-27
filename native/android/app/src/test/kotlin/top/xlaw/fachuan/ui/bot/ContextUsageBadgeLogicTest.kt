@@ -1,6 +1,7 @@
 package top.xlaw.fachuan.ui.bot
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.xlaw.fachuan.core.model.ContextUsage
 
@@ -47,5 +48,41 @@ class ContextUsageBadgeLogicTest {
         assertEquals(ContextUsageLevel.Warning, contextUsageLevel(89))
         assertEquals(ContextUsageLevel.Normal, contextUsageLevel(69))
         assertEquals(ContextUsageLevel.Normal, contextUsageLevel(null))
+    }
+
+    // ── 弹窗用量明细（X5 小步）────────────────────────────────────────────
+
+    @Test
+    fun tokenCountIsGroupedByThousands() {
+        assertEquals("0", formatTokenCount(0))
+        assertEquals("999", formatTokenCount(999))
+        assertEquals("1,000", formatTokenCount(1_000))
+        assertEquals("176,000", formatTokenCount(176_000))
+        assertEquals("1,000,000", formatTokenCount(1_000_000))
+        assertEquals("-1,234", formatTokenCount(-1_234))
+    }
+
+    @Test
+    fun detailLinesShowUsedTotalRemainingAndPercent() {
+        val lines = contextDetailLines(ContextUsage(used = 176_000, total = 200_000))
+        assertEquals(
+            listOf(
+                "已用：176,000 tokens",
+                "总窗口：200,000 tokens",
+                "剩余：24,000 tokens",
+                "占用：88%",
+            ),
+            lines,
+        )
+    }
+
+    @Test
+    fun detailLinesUseDashWhenStatsMissingAndClampNegativeRemaining() {
+        val missing = contextDetailLines(ContextUsage(used = null, total = null))
+        assertEquals(listOf("已用：— tokens", "总窗口：— tokens", "占用：—"), missing)
+        // used > total 时剩余不得为负
+        val over = contextDetailLines(ContextUsage(used = 150, total = 100))
+        assertTrue(over.contains("剩余：0 tokens"))
+        assertTrue(over.contains("占用：150%"))
     }
 }

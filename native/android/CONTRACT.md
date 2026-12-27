@@ -10,7 +10,7 @@
 > 本文件是施工契约摘要；与 REVIEW 冲突时一律以 REVIEW 为准。原始证据在 `docs/analysis/android-research-2026-12-24/lanes/`（下称 `lanes/*`）。
 > 标 **【推断】** 的条目 = REVIEW 未明写、由直证与三端先例推导的工程约定，评审可否决。
 >
-> **状态（2026-12-24）**：Phase 0 骨架已落盘（Gradle 工程 + `:core`/`:app` + Room3/Koin/Nav3/Adaptive + `android-ci.yml`），本文件随骨架更新。
+> **状态（2026-12-27）**：Phase 0/1 完成，Phase 2/3 客户端核心完成，Phase 4 追平 Apple 进行中（批 1–4 已落地消息操作栏/重生成/引用/失败闭环/任务中心/通知闭环/离线/朗读 TTS/动态取色/降低动效等，详见文末 §10「Android 现状」）；架构实现相对本文早期规划有数处收敛（自写 `AdaptiveBotShell` 取代 `NavigationSuiteScaffold` + `ListDetailSceneStrategy`、Room 升到 v4 账号隔离），均已在 §10 注明；**业务契约不变量（§2–§6）不变**。
 
 ## 1. 目录与 lane 文件边界（Phase 0–4）
 
@@ -27,11 +27,14 @@ native/android/
 │       security/(CryptoProvider 接口, AccountNamespace, DeepLink)
 ├── app/                                     # Android + Compose
 │   └── di/(Koin AppModule/NetworkModule/DataModule/ViewModelModule)
-│       data/(KeystoreCryptoProvider, EncryptedFileStore, Room3 DB/DAO[字段加密], DataStore, CookieJar←CookieManager)
-│       auth/(AuthManager 单飞+epoch, TokenStore, WebTokenBridge)
-│       push/(FachuanPushService, PushPayloadParser, PushNotifier)
-│       ui/shell/(NavigationSuiteScaffold, ListDetailSceneStrategy 适配层, Bot↔Web 保活)
-│       ui/bot/ ui/web/ ui/settings/ deeplink/
+│       data/(KeystoreCryptoProvider, TokenStoreKeystore, EncryptedDraftStorage, Room v4 DB/DAO[字段加密+account_id], DataStore, CookieJar←CookieManager)
+│       auth/(AuthManager 单飞+epoch, WebTokenBridge)  ·  core/auth/(AuthManager 纯逻辑)
+│       notify/(PendingNotifier, NotificationChannels, PendingNotificationTracker)
+│       push/(FachuanPushService, PushPayload)
+│       ui/shell/(ShellScreen: 顶栏 Bot|Web 胶囊 + ModalNavigationDrawer + Bot↔Web 保活)
+│       ui/bot/(BotChatScreen, MessageList, ShellAdaptive.kt[AdaptiveBotShell], ApprovalQuestionCards, ContextUsageBadge, MessageTts*)
+│       ui/tasks/(TaskCenterScreen)  ui/web/  ui/settings/(SettingsSheet)  ui/theme/(Theme.kt, Motion.kt, ThemePolicy.kt, ColorContrast.kt)
+│       sms/(CourtSms*)  share/(ShareIntake)  deeplink/(DeepLinkHandler)
 └── art/ic_launcher-playstore.png
 ```
 
@@ -88,6 +91,20 @@ native/android/
 | 归属候选 | `GET /contracts/contracts?page_size=200&slim=true` · `GET /cases/cases?slim=true&limit=200` | 新建会话 / 引用材料的项目与案件下拉 |
 
 **后续（第一期不做，端点已存在）**：regenerate、steer/follow-up/queue、tasks、skills、usage、bots、folder-*、search、ui-action-results、memory/reviews/synthesis/wechat-intake（REVIEW §3；lanes/backend-contract.md §2.4）。
+
+**已接入（Android 现状，2026-12-27）**：上段「后续」中下列端点已由 `core/net/ApiClient.kt` 调用（其余仍未接入）：
+
+| 用途 | 方法与路径（前缀 `/api/v1`） | 调用方 / 说明 |
+|---|---|---|
+| 重生成 / 继续写 | `POST /agent/sessions/{id}/regenerate`（SSE） | `ApiClient.regenerate` → `AppSessionStore` → 消息操作栏（`from_message_id` + `mode`） |
+| 单点取消工具 | `POST /agent/sessions/{id}/tools/{tool_call_id}/cancel` | `ApiClient.cancelTool` → 工具调用卡 |
+| 后台任务 | `POST /agent/tasks` · `GET/DELETE /agent/tasks/{session_id}` · `GET /agent/sessions/{id}/subtasks` · `GET /agent/sessions/{id}/background` | `ApiClient.submitTask/taskStatus/cancelTask/listSubtasks/sessionBackground` → 任务中心（X1） |
+| 用量 | `GET /agent/usage?days=` · `GET /agent/usage/daily?days=` · `GET /agent/usage/by-model?days=` | `ApiClient.agentUsage/usageDaily/usageByModel` → 任务中心用量卡（X5） |
+| 技能清单 | `GET /agent/skills?scope=` | `ApiClient.listSkills` → `/` 技能菜单数据面（X3） |
+| 绑定文件夹 | `GET /cases/{id}/folder-entries` · `GET /contracts/{id}/folder-entries` | `ApiClient.caseFolderEntries/contractFolderEntries` → `@` 引用数据面（X3） |
+| 法院短信上报 | `POST /automation/court-sms` | `ApiClient.submitCourtSms` → `sms/CourtSmsSyncEngine`（设备转发通道，非插件） |
+
+仍未接入（仅记「后续」）：steer/follow-up/queue、bots、search、ui-action-results（`ui_action` / `ui_snapshot_request` 目前只在 `StreamAccumulator` 本地记录，不发回执网络请求）、folder-file 写入类、memory/reviews/synthesis/wechat-intake。
 
 ### 2.2 SSE 帧格式与事件
 
@@ -179,13 +196,13 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 
 | 档位 | 导航 / 容器 | Bot Tab | Web Tab |
 |---|---|---|---|
-| Compact `<600` | 底部 `NavigationBar` | 单栏（列表 → 详情覆盖） | 全宽 WebView |
-| Medium `600–840` 且高 ≥480 | 左侧 `NavigationRail` | 单栏（可 opt-in 双栏） | WebView + rail |
-| Expanded `840–1200` | rail + 两栏 | `ListDetailSceneStrategy`：左会话列表 + 右对话 | WebView |
-| Large / XL `≥1200 / ≥1600` | rail（或 expanded rail）+ 两栏 + 可选支持栏 | 两栏 + 可选 `SupportingPaneSceneStrategy` | WebView（居中限宽或全宽） |
+| Compact `<600` | `ModalNavigationDrawer` + `UnifiedTopBar` | 单栏（抽屉会话列表 → 主画布） | 全宽 WebView |
+| Medium `600–840` 且高 ≥480 | 同上（当前实现仍单栏） | 单栏 | WebView |
+| Expanded `840–1200` 且高 ≥480 | `AdaptiveBotShell`（`isTwoPane` + `Row` 自写双栏） | 左会话抽屉（宽 32%）+ 右对话 | WebView |
+| Large / XL `≥1200 / ≥1600` | 同上（两栏） | 两栏 | WebView |
 | 高度 Compact `<480` | 禁双栏 | 单栏 | 单栏 |
 
-- 主入口 API：`currentWindowAdaptiveInfoV2()`（旧 `currentWindowAdaptiveInfo()` 已 deprecated）；`WindowSizeClass.isWidthAtLeastBreakpoint(...)`；`NavigationSuiteScaffold`；`ListDetailSceneStrategy` / `SupportingPaneSceneStrategy`（REVIEW §2.2）。
+- 主入口 API：`currentWindowAdaptiveInfoV2()`（旧 `currentWindowAdaptiveInfo()` 已 deprecated）；`WindowSizeClass.isWidthAtLeastBreakpoint(...)`；**当前实现**：`ui/bot/ShellAdaptive.kt` 的 `AdaptiveBotShell(widthSizeClass, heightSizeClass, drawer, content)` + `isTwoPane()`（宽度 ≥840dp 且高度 ≥480dp 时 `Row` 自写双栏；否则单栏走 `ModalNavigationDrawer`），不再使用 `NavigationSuiteScaffold` / `ListDetailSceneStrategy`。Material3 Adaptive 仅用于 `currentWindowAdaptiveInfoV2()` 读窗口尺寸档。
 - `@ExperimentalMaterial3AdaptiveApi`（`ListDetailPaneScaffold` 等 1.3.0 仍标）只能封装在 `ui/shell/` 的 1–2 个适配文件内（REVIEW §2.2；lanes/adaptive.md §2.3）。
 - 输入框：`TextFieldState` + `rememberTextFieldState()` 放 ViewModel；组词期间（`composition != null`）不改写文本；`imePadding()` + `WindowInsets.isImeVisible` + IME 高度差滚动（REVIEW §4）。
 - edge-to-edge：`WindowCompat.enableEdgeToEdge(window)`（core 1.20.0，须在 `setContent` 前）；Manifest `android:windowSoftInputMode="adjustResize"`；不写 `windowOptOutEdgeToEdgeEnforcement`。
@@ -290,7 +307,7 @@ SDK            compileSdk 37.1 · targetSdk 36 · minSdk 26 · Build Tools 36.0.
 |---|---|---|
 | **0 骨架 & 编译 Gate** | Gradle 工程（终版锁定表）、`:core`+`:app` 骨架（含真实 Koin 4.2.2 模块 + Room 3.0.3 `@Entity/@Dao/@Database` + Nav3 `@Serializable` 路由 + `CryptoProvider` 接口）、`android-ci.yml`、`.gitignore`、`CONTRACT.md`/`README.md` | `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug spotlessCheck` 绿；手机 + 平板 AVD 看到登录页并实测旋转/分屏下 `currentWindowAdaptiveInfoV2()` 重组 |
 | **1 Core + Auth** | 宽容 DTO、`SseParser` + 17 类事件 fixtures、`StreamAccumulator`（按 `agent`+`run_id` 分流）、`Transcript`、`OutgoingBuilder`、`DraftBook`、`AuthManager` 单飞、`Retry-After`；`KeystoreCryptoProvider` + 加密草稿；登录、会话列表、历史分页、`TextFieldState` Composer、流式收发、停止、审批/提问卡片、附件 | `:core:test` 与 `:app:testDebugUnitTest` 全绿；手机 + 平板 AVD 跑通「登录→发消息→工具→审批→完成→重进恢复草稿」 |
-| **2 自适应 + 系统集成 + 推送** | Nav3 + `NavigationSuiteScaffold` + `ListDetailSceneStrategy`、V2 自适应、edge-to-edge/IME、`ImeAutoScroller`、Roborazzi 截图、`fachuan://`、`ACTION_SEND`、本地通知、`PdfRenderer` 预览、设置页、Room3 字段级加密缓存；**远程推送（connector 3.3.6 + 后端 Ninja 设备表/API + 修正挂点 + `needs_second_confirmation` 补全）** | 折叠/旋转/分屏/深浅色切换不丢状态；分享 PDF 进法穿；截图基线；本机 ntfy 联调收到脱敏推送（单测断言无 PII） |
+| **2 自适应 + 系统集成 + 推送** | Nav3 + `AdaptiveBotShell`（`isTwoPane` + `Row` 自写双栏，取代早期计划的 `NavigationSuiteScaffold`/`ListDetailSceneStrategy`）、V2 自适应、edge-to-edge/IME、Roborazzi 截图、`fachuan://`、`ACTION_SEND`、本地通知、`PdfRenderer` 预览、设置页、Room v4 字段级加密缓存（`account_id` 账号命名空间）；**远程推送（connector 3.3.6 + 后端 Ninja 设备表/API + 修正挂点 + `needs_second_confirmation` 补全）** | 折叠/旋转/分屏/深浅色切换不丢状态；分享 PDF 进法穿；截图基线；本机 ntfy 联调收到脱敏推送（单测断言无 PII） |
 | **3 Web Tab** | 双通道桥（`nativeAuth` STRING + `nativeDownload` 单帧 ArrayBuffer）、主帧守卫 + token 单飞 patch + `ScriptHandler` 串行管理、前端统一下载收口到 `saveBlob`、上传/下载、`setSupportMultipleWindows(true)` + `onCreateWindow`、外链 Custom Tabs、CF Access 独立 Activity、`WebViewFeature` fail-closed、`onRenderProcessGone` | Web 登录态与 Bot 同步；401 刷新不互踢；OnlyOffice iframe 无异常；办案文书/导出/附件全部可下载；退出清干净 |
 | **4 追平 Apple** | 多栏（≤5）+ 3 并发槽、steer/follow-up/queue、regenerate、后台任务/TaskCenter、技能/用量/Bot 切换、文件夹树/引用/`folder-file`、搜索、`ui_action` 回执、生物识别锁、Baseline Profiles、`androidx.pdf` 评估 | 对照 `native/apple/CONTRACT.md` 逐项打勾 |
 
@@ -302,13 +319,30 @@ SDK            compileSdk 37.1 · targetSdk 36 · minSdk 26 · Build Tools 36.0.
 
 ## 9. CI 与工程硬约束（REVIEW §7）
 
-- `.github/workflows/android-ci.yml`：paths `native/android/**` + 自身；concurrency + cancel；`timeout-minutes: 30`；`runs-on: ubuntu-24.04`；`actions/checkout@v7`、`actions/setup-java@v6`（JDK 17 zulu）、`gradle/actions/setup-gradle@v6`；**不装 setup-android**（runner 预装 Android SDK，`ANDROID_HOME=/usr/local/lib/android/sdk`）；一条命令：
+- `.github/workflows/android-ci.yml`：paths `native/android/**` + 自身；concurrency + cancel；`timeout-minutes: 45`；`runs-on: ubuntu-24.04`；`actions/checkout@v7`、`actions/setup-java@v6`（JDK 17 zulu）、`gradle/actions/setup-gradle@v6`；**不装 setup-android**（runner 预装 Android SDK，`ANDROID_HOME=/usr/local/lib/android/sdk`）；一条命令：
 
   ```bash
-  ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :app:verifyRoborazziDebug spotlessCheck
+  ./gradlew :core:test :app:testDebugUnitTest :app:recordRoborazziDebug :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease spotlessCheck --stacktrace
   ```
+
+  注：CI 用 `:app:recordRoborazziDebug` 记录截图并作为 artifact 上传（基线图不入库）；`:baselineprofile` / `:macrobenchmark` 需真机或模拟器，不进 CI。
 
 - **签名 / 分发**（REVIEW §1、§7）：纯开源 → 不产 `.aab`、不上架、不备案；**keystore 永不入库**（`*.jks`/`*.keystore`/`keystore.properties`/`keystore/` 进 `.gitignore`）；可选 GitHub Releases 签名 APK。
 - **图标**：改 `scripts/generate_brand_icons.py` 增加 adaptive 前景/单色 5 密度（108/162/216/324/432px）+ legacy 48/72/96/144/192 + Play 512；静态 `mipmap-anydpi-v26/ic_launcher.xml`（含 monochrome 层）；根 `.gitignore` 补 PNG 白名单。
 - **`native/android/.gitignore`**：忽略 `.gradle/ .kotlin/ captures/ .cxx/ .externalNativeBuild/ *.iml local.properties *.apk *.aab *.idsig *.ap_ *.dex keystore.properties keystore/ *.jks *.keystore *.p12`（lanes/build-ci.md §9.2）。
 - **本机（已就绪，2026-12-24）**：`~/Library/Android/sdk` 7.2GB（cmdline-tools 24.0.0 + platform-tools 37.0.3 + platforms android-37.1/36 + build-tools 36.0.0/37.0.0 + emulator 37.3.10 + system-images android-36 手机/平板 arm64）；AVD `fachuan_phone`（Pixel 8，API 36，WebView 133）与 `fachuan_tablet`（Medium Tablet，2560×1600@320）；Android Studio 2026.2.3.7；JDK 17.0.18。
+
+## 10. Android 现状（2026-12-27 同步）
+
+只记录与早期规划/本文已过期口径不一致的**实现现状**；业务契约不变量（§2–§6）不变。
+
+- **架构**：`ui/shell/ShellScreen.kt` 是唯一壳（统一超紧凑顶栏 Bot|Web 分段胶囊 + `ModalNavigationDrawer` + Bot/Web 同 `Box` 保活 160ms 淡入），双栏由 `ui/bot/ShellAdaptive.kt` 的 `AdaptiveBotShell`（`isTwoPane` + `Row`）实现，**不再使用** `NavigationSuiteScaffold` / `ListDetailSceneStrategy` / `SupportingPaneSceneStrategy`；Material3 Adaptive 仅用 `currentWindowAdaptiveInfoV2()` 读档。
+- **导航**：Navigation 3（`NavDisplay` + `rememberNavBackStack` + SaveableStateHolder/ViewModelStore 两个 decorator），路由 `LoginRoute` / `ShellRoute` / `TaskCenterRoute`（`ui/Routes.kt`）。
+- **Room**：`androidx.room3` 已到 **schema v4**（`FachuanDatabase.kt` + `FachuanMigrations.kt`：v2 字段级加密缓存 → v3 `court_sms_queue` → v4 `cached_sessions`/`cached_messages` 加 `account_id` 账号命名空间列并进入主键，`MIGRATION_1_2/2_3/3_4` 全在，真实 SQLite 迁移测试 `FachuanMigration3To4Test`）。
+- **版本现状**（`gradle/libs.versions.toml`）：AGP 9.4.1 · Gradle 9.8.0 · **JDK 17**（`jvmTarget = JVM_17`，`settings.gradle.kts` 校验 JDK ≥17）· Kotlin 2.5.0 · KSP 2.3.16 · Compose BOM 2026.12.00（Compose 1.13.1）· Koin 4.2.2 · Room 3.0.3 · Nav3 1.2.2 · Adaptive 1.3.0 · OkHttp 5.5.1 · compileSdk 37.1 / targetSdk 36 / **minSdk 26**。
+- **模块**：`:core`（纯 Kotlin/JVM）+ `:app`（Android + Compose）+ `:baselineprofile`（Baseline Profile 生成器）+ `:macrobenchmark`（冷启/帧耗时基准）；后两者需真机/模拟器，不进 CI。
+- **测试与门禁**：`./gradlew :core:test :app:testDebugUnitTest :app:recordRoborazziDebug :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease spotlessCheck`（CI 同款，`.github/workflows/android-ci.yml`）。当前实测：`:core:test` 269 用例、`:app:testDebugUnitTest` 348 用例（含 Roborazzi 截图记录），lintDebug 21 warning / lintRelease 15 warning、0 error，spotlessCheck 绿；数字随 PR 变化，以 CI 为准。`baselineprofile`/`macrobenchmark` 需设备，手工运行。
+- **JDK 17 vs JDK 21 限制**：Robolectric 4.18.1 在 JDK 17 下最高支持 SDK 35（SDK 36 需 Java 21），因此 Robolectric 测试统一 `@Config(sdk = [35])`；`multiplatform-markdown-renderer-m3:0.46.0` 为 Java 21 字节码，JDK 17 的 Robolectric 沙箱加载不了 `MarkdownBody`（截图夹具的助手消息只带 `thinking` 不带 `content`）。JDK 21 迁移前不改变此约束。
+- **已实现的 Android 特有功能**（相对 Apple/Linux 契约的客户端落点）：消息操作栏（复制 Markdown/纯文本、引用到输入框、复制到新会话、重新生成、继续写）、失败闭环（可重试发送/取回编辑）、任务中心（提交/进度/取消/子任务/后台工作/近 30 天用量）、全局待办聚合与通知闭环（审批/提问/任务终态/流式完成的脱敏本地通知，渠道 `fachuan_pending_v2` HIGH、`fachuan_tasks`/`fachuan_stream` LOW；通知点击先验账号+会话归属，待办卡 `BringIntoViewRequester` 滚动定位）、Bot 页离线提示条（F-07）与断网恢复自动刷新、朗读 TTS（`MessageTtsController`/`MessageTtsPolicy`）、语音听写（`SpeechDictationController`）、上下文水位弹窗（用/总/剩余/占比 + 压缩确认）、设置页（外观三选一 + 动态取色开关 Android 12+ 默认关 + 对话默认值 + 法院短信自动收集/权限体检 + 调试台入口）。
+- **主题与动效**：`ui/theme/Theme.kt`（品牌语义色 `FachuanSemanticColors` 固定不随动态色变，仅 M3 `ColorScheme` 在 API 31+ 且 `SettingsStore.dynamicColor=true` 时换 `dynamic*ColorScheme`；`interactiveBorder` 为输入胶囊/选中态描边令牌，非文本对比度 ≥3:1）、`Motion.kt`（`motionTweenSpec(baseMillis)` 读 `Settings.Global.ANIMATOR_DURATION_SCALE`，「移除动画」时 `snap()`；`ShellScreen` Web Tab 160ms 淡入已接入）。
+- **已知待接线（需其它文件所有权配合）**：`BotChatScreen` 输入胶囊仍用 `semantic.border`，尚未换成 `semantic.interactiveBorder`；`BotUiState` 仅透传 `ContextUsage`（used/total），`SessionStats` 的 input/output/cacheRead/cacheWrite 尚未存入 store，上下文弹窗暂不能展示 4 类分批 token 与缓存命中率。

@@ -5,7 +5,8 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,9 +24,9 @@ import androidx.compose.ui.platform.LocalContext
  * 不可动画的 alpha 渐变需要在调用方用本文件的 helper 把时长归零（避免「淡入 160ms」在
  * 无障碍「移除动画」下仍然生效）。
  *
- * 纯函数 [motionDurationMillis] / [isReducedMotion] 可在 JVM 单测直接断言（见 `MotionPolicyTest`）；
- * `ShellScreen` 的 Web Tab 160ms 淡入（`animateFloatAsState`）不在本批文件所有权内，
- * 后续接线只需改成 `animationSpec = motionTweenSpec(160, label = "webTabAlpha")`。
+ * 纯函数 [MotionPolicy.durationMillis] / [MotionPolicy.isReducedMotion] 可在 JVM 单测直接断言
+ * （见 `ThemeAndMotionTest`）；`ShellScreen` 的 Web Tab 160ms 淡入已接 `motionTweenSpec(160)`，
+ * 系统「移除动画」时 duration=0 直接到终态。
  */
 internal object MotionPolicy {
     /**
@@ -40,6 +41,9 @@ internal object MotionPolicy {
 
     /** 系统是否处于「移除动画」状态。 */
     fun isReducedMotion(scale: Float): Boolean = !scale.isFinite() || scale <= 0f
+
+    /** 给定基准时长与缩放是否应直接跳到终态（`snap()`），不再播放 tween。 */
+    fun usesSnap(baseMillis: Int, scale: Float): Boolean = durationMillis(baseMillis, scale) <= 0
 }
 
 /** 当前系统的动画时长缩放（读 `Settings.Global.ANIMATOR_DURATION_SCALE`，失败回落 1.0）。 */
@@ -71,12 +75,13 @@ fun rememberMotionDurationScale(): Float {
     return scale
 }
 
-/** 生成遵循系统动画缩放的 tween（「移除动画」时 duration=0，直接到终态）。 */
+/** 生成遵循系统动画缩放的动画规格（「移除动画」时返回 [snap]，直接到终态；否则按缩放后的 tween）。 */
 @Composable
-fun motionTweenSpec(baseMillis: Int): TweenSpec<Float> {
+fun motionTweenSpec(baseMillis: Int): AnimationSpec<Float> {
     val scale = rememberMotionDurationScale()
     return remember(scale, baseMillis) {
-        tween(durationMillis = MotionPolicy.durationMillis(baseMillis, scale))
+        val millis = MotionPolicy.durationMillis(baseMillis, scale)
+        if (millis <= 0) snap() else tween(durationMillis = millis)
     }
 }
 

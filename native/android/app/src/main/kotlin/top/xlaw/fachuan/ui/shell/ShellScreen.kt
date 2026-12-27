@@ -962,10 +962,11 @@ private fun WebTabContent(
     val access = remember(tokenVersion) { store.currentAccessToken() }
     val refresh = remember(tokenVersion) { store.currentRefreshToken() }
 
-    // 动画读值下沉到 Web 层内部：切 Tab 的 160ms 淡入淡出只重组这里，不影响整个壳
+    // 动画读值下沉到 Web 层内部：切 Tab 的 160ms 淡入淡出只重组这里，不影响整个壳；
+    // motionTweenSpec 遵循系统「移除动画」（ANIMATOR_DURATION_SCALE=0 时 duration=0 直达终态）。
     val webAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        animationSpec = top.xlaw.fachuan.ui.theme.motionTweenSpec(160),
         label = "webTabAlpha",
     )
 

@@ -175,6 +175,8 @@ fun FachuanTheme(
             controller.isAppearanceLightNavigationBars = !darkTheme
         }
     }
+    // 品牌语义色（sidebar / 品牌紫 / 状态色三档 / interactiveBorder）始终固定为跨端同源色板，
+    // 即使 dynamicColor=true 也不随壁纸改写；动态取色只影响 Material 组件的 M3 ColorScheme。
     val semantic = if (darkTheme) DarkSemantic else LightSemantic
     val context = LocalContext.current
     val colorScheme = resolveColorScheme(context, darkTheme, dynamicColor)

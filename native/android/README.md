@@ -7,7 +7,7 @@
 契约细节（端点表、SSE、Core 不变量、自适应、桥协议、推送、版本矩阵）见 [`CONTRACT.md`](./CONTRACT.md)；
 唯一权威口径是 `docs/analysis/android-research-2026-12-24/REVIEW.md`（下称 REVIEW）。
 
-**状态（2026-12-26）**：Phase 0/1 完成，Phase 2/3 客户端核心完成（见下表）；`:core:test` / `:app:testDebugUnitTest` / `:app:recordRoborazziDebug` / `:app:assembleDebug` / `:app:lintDebug` / `:app:assembleRelease` / `:app:lintRelease` / `spotlessCheck` 本机实测绿（`:core:test` 194 用例、`:app:testDebugUnitTest` 219 用例含 14 条 Compose UI/Roborazzi 用例；lintDebug 21 warning / lintRelease 15 warning，0 error，abortOnError 只拦 error）；**未连真后端联调**。
+**状态（2026-12-27）**：Phase 0/1 完成，Phase 2/3 客户端核心完成，Phase 4 追平 Apple 进行中（见下表与「已落地能力」）；`:core:test` / `:app:testDebugUnitTest` / `:app:recordRoborazziDebug` / `:app:assembleDebug` / `:app:lintDebug` / `:app:assembleRelease` / `:app:lintRelease` / `spotlessCheck` 门禁全绿（`:core:test` 269 用例 / `:app:testDebugUnitTest` 348 用例，含 Roborazzi 截图用例；测试数随 PR 变化，以 CI 为准；lintDebug 21 warning / lintRelease 15 warning，0 error，abortOnError 只拦 error）。真机深测 R1/R2 已执行（报告位于 worktree 分析目录 `docs/analysis/android-bot-deeptest-2026-12-26/ROUND1.md` / `ROUND2.md`，不入库），R1/R2 发现的高优缺陷已随批 2/3/4 修复。
 
 ## 环境要求
 
@@ -25,21 +25,24 @@
 ```
 ┌──────────────────────────── :app（Android + Compose）────────────────────────────┐
 │ MainActivity（单 Activity；configChanges 见 CONTRACT §4.3）                        │
-│  ├─ ui/shell   NavigationSuiteScaffold + ListDetailSceneStrategy 适配层           │
-│  ├─ ui/bot     Compose 会话页（TextFieldState、流式消息、审批/提问卡片、附件）       │
+│  ├─ ui/shell   ShellScreen（顶栏 Bot|Web 分段胶囊、ModalNavigationDrawer、Bot↔Web 保活）│
+│  │             + ui/bot/ShellAdaptive.kt 的 AdaptiveBotShell（isTwoPane + Row 自写双栏）  │
+│  ├─ ui/bot     Compose 会话页（TextFieldState、流式消息、审批/提问卡片、附件、消息操作栏、朗读 TTS）│
+│  ├─ ui/tasks   任务中心（X1：提交/进度/取消/子任务/后台/用量卡）                       │
 │  ├─ ui/web     WebView + nativeAuth / nativeDownload 双桥 + CF Access 独立 Activity │
+│  ├─ ui/theme   FachuanTheme（品牌语义色 + M3 ColorScheme、动态取色 API 31+、降低动效 helper）│
 │  ├─ auth       AuthManager（单飞 + epoch）、TokenStore、WebTokenBridge             │
-│  ├─ data       Room3（字段级 Keystore AES-GCM）、EncryptedFileStore、DataStore、CookieJar │
-│  ├─ push       FachuanPushService（UnifiedPush connector 3.3.6，Phase 2）          │
-│  └─ di         Koin 4.2.2（AppModule / NetworkModule / DataModule / ViewModelModule）│
+│  ├─ data       Room v4（字段级 Keystore AES-GCM + account_id 账号命名空间）、EncryptedDraftStorage、DataStore、CookieJar │
+│  ├─ push       FachuanPushService（UnifiedPush connector 3.3.6；后端登记挂点见 CONTRACT §6）│
+│  └─ di         Koin 4.2.2（AppModule / DataModule，纯 Kotlin DSL）                   │
 └───────────────────────────────────────┬──────────────────────────────────────────┘
                                         │ 单向依赖（:app → :core）
 ┌───────────────────────────────────────▼──────────────────────────────────────────┐
 │ :core（纯 Kotlin/JVM，零 Android / 零 Koin，`./gradlew :core:test` 秒级）           │
-│  model/ auth/ net/(SseParser) stream/(StreamAccumulator, Transcript,             │
-│  OutgoingBuilder, SmoothStream) state/(DraftBook, RunRegistry,                    │
-│  TaskMonitor/PendingIndex) markdown/ security/(CryptoProvider, AccountNamespace,  │
-│  DeepLink)                                                                        │
+│  model/ auth/ net/(SseParser, ApiClient) stream/(StreamAccumulator, Transcript,   │
+│  OutgoingBuilder, SmoothStream) state/(DraftBook, RunRegistry, MessageActions,    │
+│  TaskMonitor/PendingIndex, TaskCenterModel) markdown/                             │
+│  security/(CryptoProvider, AccountNamespace, DeepLink)                            │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -57,8 +60,11 @@ native/android/
 │   ├── build.gradle.kts / proguard-rules.pro
 │   └── src/main/
 │       ├── AndroidManifest.xml               # 权限最小化、allowBackup=false、fachuan:// intent-filter
-│       ├── kotlin/top/xlaw/fachuan/{di,data,auth,push,ui/shell,ui/bot,ui/web,ui/settings,deeplink}/
+│       ├── kotlin/top/xlaw/fachuan/{di,data,auth,push,sms,share,deeplink,ui/...}/
+│       │   └─ ui/{shell,bot,tasks,web,settings,pdf,auth,theme}/
 │       └── res/{values,mipmap-anydpi-v26,drawable,xml}/ + debug/res/xml/network_security_config.xml
+├── baselineprofile/                          # Baseline Profile 生成器（需真机/模拟器，不进 CI）
+├── macrobenchmark/                           # 冷启/帧耗时基准（需真机/模拟器，不进 CI）
 └── art/ic_launcher-playstore.png             # 图标脚本产出（见「图标生成」）
 ```
 
@@ -98,15 +104,28 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 
 > 模拟器/设备联调本地栈：`adb reverse tcp:8002 tcp:8002`、`adb reverse tcp:5090 tcp:5090` 后，设备上直接用 `127.0.0.1`（首选；lanes/webview.md §5）。
 
+## 已落地能力（2026-12-27）
+
+只列已合并进 `main` 的能力（不夸大；细节与文件归属见 changelog `v27.74.*`）：
+
+- **Bot 会话页**：流式回复（`StreamAccumulator`）、思考折叠、工具调用卡（可单点取消）、审批/提问卡片（含二次确认防抖）、消息操作栏（复制 Markdown/纯文本、引用到输入框、复制到新会话、重新生成、继续写）、失败闭环（失败气泡重试/取回编辑）、@ 引用/技能菜单数据面、语音听写入口、朗读 TTS、Markdown/代码块渲染、附件上传（≤20MB 白名单）与 PDF 预览；
+- **会话与任务**：会话抽屉（新建/切换/重命名/删除/搜索）、任务中心（提交后台任务/进度/取消/子任务/会话后台工作）、全局待办聚合与 `fachuan://task-center` 真导航、通知点击定位待办卡；
+- **通知与离线**：审批/提问/任务终态/流式完成的脱敏本地通知（渠道分级，点击先做账号+会话归属校验）、Bot 页离线提示条（F-07）、断网恢复自动刷新；
+- **设置与主题**：外观三选一（跟随系统/浅色/深色）+ 动态取色开关（Android 12+，默认关闭保持品牌色，`SettingsStore.dynamicColor`，2026-12-27 新增）、对话默认值（模型/思考强度）回填、法院短信自动收集与权限体检、调试台入口；
+- **上下文与用量**：上下文水位徽标（`<1%` 文案、双色阈值、点击弹窗展示已用/总窗口/剩余/占用 + 压缩上下文；分批 token 明细待 store 透传 `SessionStats` 后补）、任务中心「近 30 天用量」汇总（`/agent/usage*`）；
+- **跨端与系统**：深链白名单（session/case/contract/web/task-center/new-chat）、`ACTION_SEND` 分享进草稿、Web Tab 双通道桥（`nativeAuth` / `nativeDownload`、CF Access 验证独立 Activity、160ms 淡入遵循系统「移除动画」）、Room v4 字段级加密 + `account_id` 账号命名空间；
+- **动效与无障碍**：`motionTweenSpec` / `rememberReducedMotion`（`ANIMATOR_DURATION_SCALE=0` 时 `snap()`）、`interactiveBorder` 非文本对比度 ≥3:1 令牌、WCAG 对比度单测、主要触控目标 48dp；
+- **双栏自适应**：`AdaptiveBotShell`（`isTwoPane` + `Row` 自写双栏，宽度 ≥840dp 且高度 ≥480dp），窄屏走 `ModalNavigationDrawer` 单栏。
+
 ## 测试与门禁
 
 ### 分层
 
 | 层 | 位置 | 运行方式 | 说明 |
 |---|---|---|---|
-| `:core` 纯 JVM 单测 | `core/src/test/kotlin/**` | `./gradlew :core:test` | 194 用例（含 2 个环境变量门控的 `LiveBackendSmokeTest` 跳过），秒级，无 Android/无 Koin |
-| `:app` 纯 JVM 单测 | `app/src/test/kotlin/**` 现有 28 个文件（含 1 个 Compose/Roborazzi 测试文件） | `./gradlew :app:testDebugUnitTest` | 205 个纯 JVM 用例 + 14 个 Compose UI/Roborazzi 用例 = 219 用例；`WebBridgeCodec`、`MarkdownStreaming`、`DebugToolkit`、`AnswerItems`、`ShareRules`、`PendingNotifierLogic`、`PdfScale`、`Adaptive`、`IncomingRouter`、`PushPayloadParser`、`ShellTab`、`WebViewCookieJar`、`CourtSmsRepository`、`FachuanMigration3To4`（真实 SQLite）等 |
-| Compose UI + Roborazzi 截图 | `app/src/test/kotlin/top/xlaw/fachuan/ui/bot/BotComposeScreenshotTest.kt` | `./gradlew :app:testDebugUnitTest`（断言）/ `:app:recordRoborazziDebug`（截图） | 14 用例：`MessageList` 空态/用户+思考+工具卡（深/浅色）、`ApprovalCard` 普通/高风险（深/浅色）+ 二次确认防抖、`QuestionCard`、`ContextUsageBadge` 正常/警告/告警/未知四态（深/浅色）+ 压缩确认、思考折叠展开/收起 |
+| `:core` 纯 JVM 单测 | `core/src/test/kotlin/**` | `./gradlew :core:test` | 269 用例（含 2 个环境变量门控的 `LiveBackendSmokeTest` 跳过），秒级，无 Android/无 Koin（2026-12-27 实测；数字随 PR 变化，以 CI 为准） |
+| `:app` 纯 JVM 单测 | `app/src/test/kotlin/**` 现有 39 个文件（含 1 个 Compose/Roborazzi 测试文件） | `./gradlew :app:testDebugUnitTest` | 348 用例（含 Compose UI 断言与 Roborazzi 截图记录；2026-12-27 实测，随 PR 变化以 CI 为准）；`WebBridgeCodec`、`MarkdownStreaming`、`DebugToolkit`、`AnswerItems`、`ShareRules`、`PendingNotifierLogic`、`PdfScale`、`Adaptive`、`IncomingRouter`、`PushPayloadParser`、`ShellTab`、`WebViewCookieJar`、`CourtSmsRepository`、`FachuanMigration3To4`（真实 SQLite）、`ApiClientTaskUsageSkillsTest`、`TaskCenterModelTest`、`StateAppSessionStoreTest` 等 |
+| Compose UI + Roborazzi 截图 | `app/src/test/kotlin/top/xlaw/fachuan/ui/bot/BotComposeScreenshotTest.kt` | `./gradlew :app:testDebugUnitTest`（断言）/ `:app:recordRoborazziDebug`（截图） | 13 用例：`MessageList` 空态/用户+思考+工具卡（深/浅色）、`ApprovalCard` 普通/高风险（深/浅色）+ 二次确认防抖、`QuestionCard`、`ContextUsageBadge` 正常/警告/告警/未知四态（深/浅色）+ 压缩确认、思考折叠展开/收起 |
 | Maestro 回归流 | `maestro/01-*.yaml` … `06-bot-chat-smoke.yaml` | `scripts/dev-device.sh maestro all`（需真机/模拟器 + Maestro CLI） | 真机 UI 流程；`06` 为主链路冒烟（登录→发送→SSE 流→完成，需测试账号环境变量 `MAESTRO_USERNAME`/`MAESTRO_PASSWORD`），**待真机验证** |
 | Baseline Profile | `baselineprofile/src/main/kotlin/**/BaselineProfileGenerator.kt` | `./gradlew :baselineprofile:generateBaselineProfile` | 冷启登录首屏；**需真机/模拟器生成**，结果回写 `app/src/release/generated/baselineProfiles/`（当前仓库未生成，release 内 `assets/dexopt/baseline.prof` 仅来自库自带 profile） |
 | Macrobenchmark | `macrobenchmark/src/main/kotlin/**/StartupBenchmark.kt` | `./gradlew :macrobenchmark:connectedBenchmarkAndroidTest` | `StartupTimingMetric`（`StartupMode.COLD`，`CompilationMode.Partial` / `None` 对照）+ `FrameTimingMetric`；**需真机/模拟器** |
@@ -203,8 +222,8 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 
 | 阶段 | 状态（2026-12-24） | 说明 |
 |---|---|---|
-| **Phase 0 骨架 & 编译 Gate** | **已完成** | Gradle 工程（终版锁定表）+ `:core`/`:app` 骨架（Koin 4.2.2 + Room3 3.0.3 + Nav3 1.2.2 + Adaptive 1.3.0 + `CryptoProvider`）+ `android-ci.yml` + `.gitignore`；五条门禁本机实测绿；手机/平板 AVD 旋转/分屏待验收 |
+| **Phase 0 骨架 & 编译 Gate** | **已完成** | Gradle 工程（终版锁定表）+ `:core`/`:app` 骨架（Koin 4.2.2 + Room 3.0.3 + Nav3 1.2.2 + Adaptive 1.3.0 + `CryptoProvider`）+ `android-ci.yml` + `.gitignore`；门禁本机实测绿；手机/平板 AVD 旋转/分屏待验收 |
 | Phase 1 Core + Auth | **已完成（骨架版）** | 宽容 DTO、SseParser、17 类事件、StreamAccumulator、DraftBook、OutgoingBuilder、Transcript、AuthManager 单飞、ApiClient、TokenStoreKeystore、EncryptedDraftStorage、Room v2 字段级加密缓存、SettingsStore、AppSessionStore、BotChatScreen/ApprovalQuestionCards/MarkdownBody、SessionDrawer/Shell、Keystore 凭证；未连真后端联调（需后端运行） |
-| Phase 2 自适应 + 系统集成 + 推送 | **客户端完成（缺后端）** | AdaptiveBotShell 双栏、deeplink（DeepLinkHandler + IncomingRouter）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、PDF 预览（PdfRenderer/PdfPreviewScreen）、Room3 字段级加密缓存、**远程推送客户端**（UnifiedPush connector 3.3.6 + FachuanPushService + PushPayload + PushRegistry）；缺后端设备表/推送 API 与挂点（需另开、涉及 migrate）、ListDetailSceneStrategy |
+| Phase 2 自适应 + 系统集成 + 推送 | **客户端完成（缺后端）** | AdaptiveBotShell 双栏（`isTwoPane` + `Row` 自写，不再是 `NavigationSuiteScaffold`/`ListDetailSceneStrategy`）、deeplink（DeepLinkHandler + IncomingRouter）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、PDF 预览（PdfRenderer/PdfPreviewScreen）、Room v4 字段级加密缓存（`account_id` 账号命名空间）、**远程推送客户端**（UnifiedPush connector 3.3.6 + FachuanPushService + PushPayload + PushRegistry）；缺后端设备表/推送 API 与挂点（需另开、涉及 migrate） |
 | Phase 3 Web Tab | **核心已完成** | 双通道桥（WebBridgeCodec/WebBridgeController/FachuanWebTab：主帧守卫、token 注入、fetch 单飞、原生下载单帧信封、onCreateWindow/CustomTabs、onShowFileChooser、onRenderProcessGone 重建、WebViewFeature fail-closed、安全设置）+ **前端 saveBlob 收口到 window.nativeDownload**（AttachmentDownload/export/preservation-renewal 统一，普通浏览器保持原行为）；缺 CF Access 独立 Activity |
 | Phase 4 追平 Apple | 进行中 | 多栏 ≤5 + 3 并发槽、steer/follow-up/queue、regenerate、任务中心、技能/用量/Bot 切换、搜索、生物识别锁；**测试基建已落地**：Roborazzi 截图 + Compose UI 测试 + CI `assembleRelease`/`lintRelease` 门禁 + `:baselineprofile`/`:macrobenchmark` 模块骨架（生成需设备）

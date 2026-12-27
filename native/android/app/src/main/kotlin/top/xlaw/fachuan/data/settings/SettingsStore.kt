@@ -34,6 +34,12 @@ data class AppSettings(
     val defaultThinkingLevel: String = "",
     /** 外观："system"（跟随系统）/ "light" / "dark"（对齐 Apple `SettingsStore.appearance`）。 */
     val appearance: String = "system",
+    /**
+     * 是否使用系统动态取色（Material You，Android 12 / API 31+）。
+     * 默认关闭以保持与 Apple/macOS 同源的品牌色；仅替换 M3 `ColorScheme`，
+     * `FachuanSemanticColors` 品牌语义色不随壁纸变化（见 `Theme.kt`）。
+     */
+    val dynamicColor: Boolean = false,
     /** 法院短信自动扫描上报总开关（默认关闭，用户主动授权开启）。 */
     val courtSmsSyncEnabled: Boolean = false,
     /** 收件箱增量扫描游标（已扫描到的最大系统短信 `_id`）。 */
@@ -141,6 +147,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         defaultModel = this[Keys.defaultModel],
         defaultThinkingLevel = this[Keys.defaultThinkingLevel] ?: "",
         appearance = this[Keys.appearance] ?: "system",
+        dynamicColor = this[Keys.dynamicColor] ?: false,
         courtSmsSyncEnabled = this[Keys.courtSmsSyncEnabled] ?: false,
         courtSmsLastSystemId = this[Keys.courtSmsLastSystemId] ?: 0L,
         courtSmsLastScanAtMs = this[Keys.courtSmsLastScanAtMs] ?: 0L,
@@ -155,6 +162,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         putOrRemove(Keys.defaultModel, settings.defaultModel)
         this[Keys.defaultThinkingLevel] = settings.defaultThinkingLevel
         this[Keys.appearance] = settings.appearance
+        this[Keys.dynamicColor] = settings.dynamicColor
         this[Keys.courtSmsSyncEnabled] = settings.courtSmsSyncEnabled
         this[Keys.courtSmsLastSystemId] = settings.courtSmsLastSystemId
         this[Keys.courtSmsLastScanAtMs] = settings.courtSmsLastScanAtMs
@@ -177,6 +185,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val defaultModel = stringPreferencesKey("default_model")
         val defaultThinkingLevel = stringPreferencesKey("default_thinking_level")
         val appearance = stringPreferencesKey("appearance")
+        val dynamicColor = booleanPreferencesKey("dynamic_color")
         val courtSmsSyncEnabled = booleanPreferencesKey("court_sms_sync_enabled")
         val courtSmsLastSystemId = longPreferencesKey("court_sms_last_system_id")
         val courtSmsLastScanAtMs = longPreferencesKey("court_sms_last_scan_at_ms")
