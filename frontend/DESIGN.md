@@ -81,6 +81,9 @@ WCAG AA 的 4.5:1；而这三个色原本是对应 `amber-700 / emerald-700 / re
 `#a16207 / #15803d / #b91c1c`（4.63 / 4.60 / 6.47:1），暗色下反向提亮。
 blue / purple 主色本身 5.17 / 5.70:1 已达标，不设 `-fg`，避免多出一档没必要的分叉。
 
+发丝线令牌 `border-light`：浅色 `#f4f4f5`、暗色 `oklch(0.31 0.015 270)`（与 `--card` 对比
+≥1.3:1；此前暗色与 card 同为 0.22，所有 `border-t border-border-light` 节间线在深色下消失）。
+
 **规则**
 
 1. **禁止** `text-red-600` / `bg-emerald-50` / `text-amber-700` 这类调色板直取。

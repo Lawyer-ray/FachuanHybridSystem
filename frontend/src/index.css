@@ -262,7 +262,10 @@
   --sidebar-ring: #ffffff;
 
   /* v4 语义变量 */
-  --border-light: oklch(0.22 0.015 270);
+  /* 暗色发丝线：原值 oklch(0.22) 与 --card 同值（对比 1.00:1），所有
+     `border-t border-border-light` 节间线/当事人上发丝线在深色下直接消失。
+     提到 0.31（与 --border 0.32 留一档）：对 card(0.22) 实算 1.32:1 ≥ 1.3。 */
+  --border-light: oklch(0.31 0.015 270);
 
   /* 状态徽章色 */
   --status-green: #22c55e;

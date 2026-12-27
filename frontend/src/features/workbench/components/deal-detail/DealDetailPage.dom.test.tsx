@@ -665,7 +665,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(screen.queryByText('收到上诉状')).toBeNull() // 默认不在日志视图
 
     const sec2 = document.getElementById('case-2')!
-    fireEvent.click(within(sec2).getByRole('button', { name: '日志' }))
+    fireEvent.click(within(sec2).getByRole('tab', { name: '日志' }))
     await screen.findByText('收到上诉状')
   })
 
@@ -689,7 +689,7 @@ describe('DealDetailPage 程序链与案件节', () => {
       return el
     })
 
-    fireEvent.click(within(sec1).getByRole('button', { name: '文件夹' }))
+    fireEvent.click(within(sec1).getByRole('tab', { name: '文件夹' }))
     // 未绑定 → 一句说明 + 唯一的绑定入口
     expect(within(sec1).getByText(/这个案件还没绑定文件夹/)).toBeTruthy()
     fireEvent.click(within(sec1).getByRole('button', { name: /绑定文件夹/ }))
