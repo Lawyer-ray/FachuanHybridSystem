@@ -16,7 +16,9 @@ max），不是用户级——两名律师同开同一文档是同一个 DS 协�
 
 from __future__ import annotations
 
+import io
 import logging
+import zipfile
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid5
@@ -26,6 +28,16 @@ from django.db import transaction
 from django.db.models import F, Max
 from django.utils import timezone
 
+from apps.core.http.safe_outbound import (
+    OutboundGuardError,
+    ValidatedTarget,
+    download_bytes,
+    effective_port,
+    parse_outbound_url,
+    resolve_pinned_host,
+)
+
+from ..config import get_config
 from ..models import EditorSession
 from .signing import make_document_key
 
@@ -33,6 +45,29 @@ logger = logging.getLogger(__name__)
 
 # DS 侧文档体积上限（docx 编辑版不会更大；防御异常回调塞大文件）
 _MAX_SAVE_BYTES = 100 * 1024 * 1024
+
+#: 允许的 OOXML 主体包内路径：只有 ZIP 里真含其中之一才算编辑后的 Office 文档。
+_OOXML_MAIN_PARTS = (
+    "word/document.xml",
+    "xl/workbook.xml",
+    "ppt/presentation.xml",
+)
+
+#: 允许的响应 Content-Type（DS 可能回 OOXML 具体类型或 octet-stream/缺省）。
+_ALLOWED_CONTENT_TYPES = frozenset(
+    {
+        "",
+        "application/octet-stream",
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.presentation",
+    }
+)
 
 # 从路径派生会话 id 的命名空间（固定值，改了会与存量会话对不上）
 _SESSION_NS = UUID("6f1b0c2e-7a41-5d8e-9b3c-2f4a6d8e0c11")
@@ -272,13 +307,132 @@ def load_session_by_key(key: str) -> EditorSession | None:
     )
 
 
+#: 回环别名：开发环境 DOCSERVER_URL 常写 `127.0.0.1:9980`，DS 回调日志里的 url
+#: 却是 `http://localhost:9980/cache/...`（DS 侧 LOCAL_SERVER_HOST 默认 localhost）。
+#: 仅当配置主机本身就是回环字面量时，才把三种回环写法视作同一目标（端口仍须
+#: 与配置一致，避免借同主机其他端口打后端 API）。
+_LOOPBACK_ALIASES = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _allowed_download_targets() -> set[tuple[str, int]]:
+    """保存回调下载允许的 ``(host, port)`` 集合。
+
+    白名单来源：管理员配置的 DOCSERVER_URL 主机 + 可选 CALLBACK_ALLOWED_HOSTS。
+    只放行精确 ``(host, port)``：只看 host 不看端口会被 `http://127.0.0.1:8002/`
+    绕过（DS 在 9980，后端 API 在同机 8002）。CALLBACK_ALLOWED_HOSTS 条目可写
+    `host:port`（精确）或裸 ``host``（按 http 80 / https 443 处理）。
+
+    为什么白名单主机允许内网/回环：DS 在容器/本机运行，回调 `url` 只能指向它
+    自己；配置了白名单就不存在「任意内网/公网 URL 随便下载」的 SSRF 面（B-INJ-07）。
+    """
+    cfg = get_config()
+    targets: set[tuple[str, int]] = set()
+    raw_urls = [cfg.docserver_url, *(cfg.callback_allowed_hosts or ())]
+    for raw in raw_urls:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        if "://" in text:
+            try:
+                parsed = httpx.URL(text)
+            except httpx.InvalidURL:
+                continue
+            host = (parsed.host or "").lower()
+            if not host:
+                continue
+            port = effective_port(parsed)
+            targets.add((host, port))
+            if host in _LOOPBACK_ALIASES:
+                for alias in _LOOPBACK_ALIASES:
+                    targets.add((alias, port))
+        else:
+            # 无 scheme 的条目（host / host:port / [ipv6]:port）：显式端口只放行该端口；
+            # 裸 host 同时放行 http 80 与 https 443。
+            entry = text.lower()
+            explicit_port = _split_explicit_port(entry)
+            try:
+                parsed = httpx.URL(f"http://{entry}")
+            except httpx.InvalidURL:
+                continue
+            host = (parsed.host or "").lower()
+            if not host:
+                continue
+            if explicit_port is not None:
+                targets.add((host, explicit_port))
+            else:
+                targets.add((host, 80))
+                targets.add((host, 443))
+    return targets
+
+
+def _split_explicit_port(entry: str) -> int | None:
+    """无 scheme 的 host 条目里显式写的端口（`host:port` / `[ipv6]:port`）；无则 None。"""
+    if entry.startswith("["):
+        _, sep, tail = entry.partition("]:")
+        return int(tail) if sep and tail.isdigit() else None
+    host_part, sep, port_part = entry.rpartition(":")
+    if sep and host_part and ":" not in host_part and port_part.isdigit():
+        return int(port_part)
+    return None
+
+
+def _validate_callback_target(url: str) -> ValidatedTarget:
+    """保存回调下载的逐跳校验器：仅 http(s) + ``(host, port)`` 在 DS 白名单内，并钉 IP。
+
+    白名单主机多为内网/回环，所以不套公网 IP 限制；但仍必须解析成功并返回可钉
+    的 IP（``resolve_pinned_host(require_public=False)``），不允许把解析留给 httpx
+    二次进行。重定向的每一跳都会重新过本函数。
+    """
+    parsed = parse_outbound_url(url, schemes=("http", "https"))
+    host = (parsed.host or "").lower()
+    port = effective_port(parsed)
+    allowed = _allowed_download_targets()
+    if not allowed or (host, port) not in allowed:
+        raise OutboundGuardError(f"保存回调 URL 不在 OnlyOffice 白名单内，已拒绝: {host}:{port}")
+    pinned_ip = resolve_pinned_host(host, require_public=False)
+    return ValidatedTarget(url=parsed, host=host, pinned_ip=pinned_ip)
+
+
+def _is_valid_ooxml_response(data: bytes, content_type: str) -> bool:
+    """响应头和字节是否像编辑后的 Office 文档（防 SSRF 拉到任意内容覆盖原件）。
+
+    1. Content-Type 不能是 HTML/JSON 等富文本/可执行类型；
+    2. 字节必须 PK\\x03\\x04 开头；
+    3. 是合法 ZIP 且包含 OOXML 主文档部件（word/document.xml / xl/workbook.xml /
+       ppt/presentation.xml）——只靠 PK 头会被任意 ZIP 冒充。
+    """
+    base_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if base_type not in _ALLOWED_CONTENT_TYPES:
+        return False
+    if not data.startswith(b"PK\x03\x04"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            names = set(zf.namelist())
+    except (zipfile.BadZipFile, ValueError):
+        return False
+    return any(part in names for part in _OOXML_MAIN_PARTS)
+
+
 def _download_edited_docx(url: str) -> bytes:
-    """拉取 DS 给的编辑后文档。DS 在内网容器，必须绕过系统代理（trust_env=False）。"""
-    resp = httpx.get(url, trust_env=False, timeout=_DOWNLOAD_TIMEOUT, follow_redirects=True)
-    resp.raise_for_status()
-    if len(resp.content) > _MAX_SAVE_BYTES:
-        raise ValueError(f"编辑产物超过大小上限: {len(resp.content)} bytes")
-    return resp.content
+    """拉取 DS 给的编辑后文档（B-INJ-07：白名单 + 钉 IP + 逐跳校验 + 内容校验）。
+
+    DS 在内网容器，必须绕过系统代理（``trust_env=False``）；不跟随自动重定向
+    （``follow_redirects=False``），由 ``safe_outbound`` 手动逐跳对每一跳重新
+    做白名单校验与钉 IP，并强制 ``_MAX_SAVE_BYTES`` 上限。下载完再校验
+    Content-Type 与 OOXML 主体（PK 头 + Office 主文档部件），拒绝非文档响应。
+    """
+    with httpx.Client(timeout=_DOWNLOAD_TIMEOUT, follow_redirects=False, trust_env=False) as client:
+        _final_url, headers, data = download_bytes(
+            client,
+            url,
+            validate=_validate_callback_target,
+            max_bytes=_MAX_SAVE_BYTES,
+            timeout=_DOWNLOAD_TIMEOUT,
+        )
+    if not _is_valid_ooxml_response(data, headers.get("content-type", "")):
+        raise ValueError("OnlyOffice 保存回调返回的不是有效 OOXML 文档，已拒绝写入原件")
+    return data
 
 
 def stale_canvas_reason(session: EditorSession) -> str:
@@ -392,6 +546,13 @@ def handle_save_callback(session: EditorSession, url: str, status: int) -> bool:
                     "updated_at",
                 ]
             )
+    except OutboundGuardError as exc:
+        logger.warning(
+            "OnlyOffice 保存回调下载被出站守卫拒绝（DS 会重试）: key=%s reason=%s",
+            session.document_key,
+            exc,
+        )
+        return False
     except Exception:
         logger.warning("OnlyOffice 保存回写失败（DS 会重试）: key=%s", session.document_key, exc_info=True)
         # 内存对象可能已被钩子改了一半（如另存失败前已清意图），

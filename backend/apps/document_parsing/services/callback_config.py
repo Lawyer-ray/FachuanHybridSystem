@@ -75,3 +75,15 @@ def mineru_callback_uid() -> str:
 def textin_callback_secret() -> str:
     """Textin 回调签名密钥（未配置返回空串）。"""
     return _setting("TEXTIN_CALLBACK_SECRET")
+
+
+def result_download_allowed_hosts() -> tuple[str, ...]:
+    """云解析结果下载的可选域名白名单（``DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS``，逗号分隔）。
+
+    空 = 不额外限制域名（仍强制 https + 公网 IP）；非空时只允许命中条目的主机。
+    条目支持精确域名与 ``*.example.com`` 通配子域。
+    """
+    raw = _setting("DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS")
+    if not raw:
+        return ()
+    return tuple(part.strip().lower() for part in raw.replace("\n", ",").split(",") if part.strip())

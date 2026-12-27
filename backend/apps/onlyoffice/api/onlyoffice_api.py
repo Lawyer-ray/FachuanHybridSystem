@@ -98,10 +98,12 @@ async def get_editor_config(  # pragma: no cover
 
     cfg = await aget_config()
     if not cfg.enabled:
-        return EditorConfigOut(
-            enabled=False,
-            reason="OnlyOffice 未配置（需 ONLYOFFICE_DOCSERVER_URL / ONLYOFFICE_INTERNAL_URL / ONLYOFFICE_JWT_SECRET）",
+        reason = (
+            "OnlyOffice JWT_SECRET 为空或不足 32 字节，已拒绝启用（请配置 ≥32 字节的随机密钥）"
+            if cfg.configured
+            else "OnlyOffice 未配置（需 ONLYOFFICE_DOCSERVER_URL / ONLYOFFICE_INTERNAL_URL / ONLYOFFICE_JWT_SECRET）"
         )
+        return EditorConfigOut(enabled=False, reason=reason)
     if not document_type_of(file_name):
         return EditorConfigOut(enabled=False, reason="该格式暂不支持在线预览")
 

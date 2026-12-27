@@ -24,7 +24,7 @@ from typing import Any, cast
 import httpx
 import xparse_client as xc
 
-from apps.core.http.httpx_clients import get_sync_http_client
+from apps.core.http.safe_outbound import OutboundGuardError, ValidatedTarget, download_to_path, validate_public_target
 from apps.core.models import DocumentParseProvider
 from apps.core.services.document_parse_provider_service import ParseProviderService
 from apps.document_parsing.exceptions import (
@@ -73,6 +73,8 @@ class TextinBackend:
     HTTP_TIMEOUT = 30  # 单次 HTTP 请求超时（秒）
     RESULT_DOWNLOAD_TIMEOUT = 60  # 结果文件下载超时（秒）
     RESULT_DOWNLOAD_ATTEMPTS = 3
+    #: 结果 JSON 下载字节上限（流式累计，超限即刻中止；B-INJ-08）。
+    RESULT_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024
 
     # PDF 解析模式（Textin 引擎参数，透传为 config.config.engine_params.parse_mode）
     # 'scan' = 把 PDF 当图片做整页 OCR；'auto' = 电子档直接抽取文字层。
@@ -505,28 +507,51 @@ class TextinBackend:
             )
             time.sleep(self.POLL_INTERVAL)
 
+    def _validate_result_target(self, url: str) -> ValidatedTarget:
+        """结果 URL 出站校验：仅 https + 全部解析地址为公网 IP（B-INJ-08）。
+
+        可选域名白名单 ``DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS`` 在公网 IP 校验
+        之上再加一层「只允许已知云平台域名」（空 = 不限制域名）。
+        """
+        from apps.document_parsing.services.callback_config import result_download_allowed_hosts
+
+        return validate_public_target(url, schemes=("https",), allowed_hosts=result_download_allowed_hosts())
+
     def _download_result_json(self, result_url: str) -> dict[str, Any]:
-        """流式下载结果 JSON 到临时文件后解析（8192 块写盘，不整包入内存）。
+        """安全流式下载结果 JSON 到临时文件后解析（不整包入内存；B-INJ-08）。
+
+        安全约束：只允许 https + 公网 IP（钉 IP）；每跳重定向重新校验；流式
+        累计字节超 ``RESULT_DOWNLOAD_MAX_BYTES`` 即刻中止并清理半截文件。
+        出站校验失败/超限不重试（重试只会撞同一目标）。
+
+        注意：本下载不走共享 ``get_sync_http_client()``（它 ``follow_redirects=True``
+        无法逐跳校验），按调用新建带 ``follow_redirects=False`` 的 httpx.Client（
+        尊重环境代理，保留既有出网行为）。
 
         Raises:
             httpx.HTTPError: 下载失败（重试耗尽）
             ValueError: JSON 解析失败
         """
-        client = get_sync_http_client()
         for attempt in range(1, self.RESULT_DOWNLOAD_ATTEMPTS + 1):
             try:
                 with tempfile.TemporaryDirectory() as tmp_dir:
                     result_path = Path(tmp_dir) / "result.json"
-                    with client.stream("GET", result_url, timeout=self.RESULT_DOWNLOAD_TIMEOUT) as response:
-                        response.raise_for_status()
-                        with open(result_path, "wb") as f:
-                            for chunk in response.iter_bytes(8192):
-                                f.write(chunk)
+                    with httpx.Client(timeout=self.RESULT_DOWNLOAD_TIMEOUT, follow_redirects=False) as client:
+                        download_to_path(
+                            client,
+                            result_url,
+                            result_path,
+                            validate=self._validate_result_target,
+                            max_bytes=self.RESULT_DOWNLOAD_MAX_BYTES,
+                            timeout=self.RESULT_DOWNLOAD_TIMEOUT,
+                        )
                     with open(result_path, encoding="utf-8") as f:
                         payload = json.load(f)
                     if not isinstance(payload, dict):
                         raise ValueError(f"结果不是 JSON 对象: {type(payload).__name__}")
                     return cast("dict[str, Any]", payload)
+            except OutboundGuardError:
+                raise
             except httpx.HTTPError:
                 if attempt == self.RESULT_DOWNLOAD_ATTEMPTS:
                     raise
@@ -560,6 +585,8 @@ class TextinBackend:
             result_data = self._download_result_json(job_result.result_url)
         except httpx.HTTPError as e:
             raise TextinAPIError(f"下载结果文件失败: {e}") from e
+        except OutboundGuardError as e:
+            raise TextinAPIError(f"结果地址未通过出站安全校验或下载超限，已拒绝: {e}") from e
         except ValueError as e:
             raise TextinAPIError(f"解析结果 JSON 失败: {e}") from e
 

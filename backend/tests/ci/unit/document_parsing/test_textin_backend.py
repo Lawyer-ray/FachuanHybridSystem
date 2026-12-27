@@ -74,15 +74,20 @@ def _make_stream_response(payload: bytes = b"", status_code: int = 200) -> Magic
 
 @contextmanager
 def _patch_result_json(payload: Any, *, status_code: int = 200):
-    """patch httpx 工厂客户端：``_download_result_json`` 流式拿到给定 JSON/字节。
+    """patch httpx.Client：``_download_result_json`` 流式拿到给定 JSON/字节。
 
+    B-INJ-08 后结果下载不再走共享 ``get_sync_http_client``（它 ``follow_redirects=True``），
+    而是按调用新建 ``httpx.Client(follow_redirects=False)`` + ``safe_outbound`` 逐跳校验。
     ``payload`` 为 dict 时序列化为 JSON 字节；为 bytes 时原样产出（用于
     非法 JSON 用例）。
     """
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8") if isinstance(payload, dict) else payload
     client = MagicMock()
     client.stream.return_value.__enter__.return_value = _make_stream_response(raw, status_code=status_code)
-    with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=client):
+    client_cm = MagicMock()
+    client_cm.__enter__.return_value = client
+    client_cm.__exit__.return_value = False
+    with patch(f"{_PATCH_PREFIX}.httpx.Client", return_value=client_cm):
         yield client
 
 
@@ -475,9 +480,12 @@ class TestParseResult:
 
         client = MagicMock()
         client.stream.side_effect = httpx.ConnectError("refused")
+        client_cm = MagicMock()
+        client_cm.__enter__.return_value = client
+        client_cm.__exit__.return_value = False
         with (
             patch(f"{_PATCH_PREFIX}.time.sleep"),
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=client),
+            patch(f"{_PATCH_PREFIX}.httpx.Client", return_value=client_cm),
         ):
             with pytest.raises(TextinAPIError, match="下载结果文件失败"):
                 backend._parse_result(job_result)
@@ -627,9 +635,12 @@ class TestParseDocument:
         stream_client.stream.return_value.__enter__.return_value = _make_stream_response(
             json.dumps(result_data, ensure_ascii=False).encode("utf-8")
         )
+        stream_client_cm = MagicMock()
+        stream_client_cm.__enter__.return_value = stream_client
+        stream_client_cm.__exit__.return_value = False
         with (
             patch(f"{_PATCH_PREFIX}.time.sleep"),
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=stream_client),
+            patch(f"{_PATCH_PREFIX}.httpx.Client", return_value=stream_client_cm),
         ):
             result = backend.parse_document(str(pdf), return_markdown=True)
 

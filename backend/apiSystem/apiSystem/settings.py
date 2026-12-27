@@ -593,6 +593,11 @@ MINERU_CALLBACK_UID = (os.environ.get("MINERU_CALLBACK_UID", "") or "").strip()
 # 未配置时不启用 Textin 回调（保持轮询），见 textin_backend.py 的说明。
 TEXTIN_CALLBACK_SECRET = (os.environ.get("TEXTIN_CALLBACK_SECRET", "") or "").strip()
 
+# MinerU / Textin 回调结果下载（zip_url / result_url）的可选域名白名单（B-INJ-08）。
+# 逗号分隔；空 = 不额外限制域名（仍强制 https + 全部解析地址为公网 IP）。非空时只允许
+# 命中条目的主机（支持精确域名与 *.example.com 通配子域）。
+DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS = (os.environ.get("DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS", "") or "").strip()
+
 # ============================================================
 # CORS 配置
 # ============================================================
