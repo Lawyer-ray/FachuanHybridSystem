@@ -169,9 +169,7 @@ final class SettingsStore {
     var textScale: CGFloat {
         didSet {
             let normalized = FachuanTextScale.clamped(textScale)
-            if normalized != textScale {
-                textScale = normalized
-            }
+            if normalized != textScale { textScale = normalized }
             defaults.set(Double(normalized), forKey: DefaultsKey.textScale)
         }
     }
@@ -217,10 +215,7 @@ final class SettingsStore {
 
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
     var windowRestorationPolicy: String {
-        didSet {
-            defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy)
-            applyWindowRestorationPolicy()
-        }
+        didSet { defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy); applyWindowRestorationPolicy() }
     }
 
     /// 本地加密 SQLite 只读离线缓存（冷启动秒开、弱网/法庭离线查阅）。
@@ -241,11 +236,8 @@ final class SettingsStore {
     /// 上次发起更新检查的时间（失败也记录）；nil = 从未检查（设置页显示「从未」）。
     var lastUpdateCheckAt: Date? {
         didSet {
-            if let lastUpdateCheckAt {
-                defaults.set(lastUpdateCheckAt, forKey: DefaultsKey.lastUpdateCheckAt)
-            } else {
-                defaults.removeObject(forKey: DefaultsKey.lastUpdateCheckAt)
-            }
+            if let lastUpdateCheckAt { defaults.set(lastUpdateCheckAt, forKey: DefaultsKey.lastUpdateCheckAt) }
+            else { defaults.removeObject(forKey: DefaultsKey.lastUpdateCheckAt) }
         }
     }
 
@@ -258,9 +250,7 @@ final class SettingsStore {
     var menuBarFlavor: String {
         didSet {
             let normalized = SettingsStore.normalizedMenuBarFlavor(menuBarFlavor)
-            if normalized != menuBarFlavor {
-                menuBarFlavor = normalized
-            }
+            if normalized != menuBarFlavor { menuBarFlavor = normalized }
             defaults.set(normalized, forKey: DefaultsKey.menuBarFlavor)
         }
     }
@@ -279,9 +269,7 @@ final class SettingsStore {
     var menuBarIdleTimeoutSeconds: Int {
         didSet {
             let clamped = MenuBarIdlePolicy.clampedTimeout(menuBarIdleTimeoutSeconds)
-            if clamped != menuBarIdleTimeoutSeconds {
-                menuBarIdleTimeoutSeconds = clamped
-            }
+            if clamped != menuBarIdleTimeoutSeconds { menuBarIdleTimeoutSeconds = clamped }
             defaults.set(clamped, forKey: DefaultsKey.menuBarIdleTimeoutSeconds)
         }
     }
@@ -289,11 +277,8 @@ final class SettingsStore {
     /// 用户自选的本地休憩剧场循环视频 Security-Scoped Bookmark；nil 时移除键。
     var menuBarTheatreVideoBookmark: Data? {
         didSet {
-            if let menuBarTheatreVideoBookmark {
-                defaults.set(menuBarTheatreVideoBookmark, forKey: DefaultsKey.menuBarTheatreVideoBookmark)
-            } else {
-                defaults.removeObject(forKey: DefaultsKey.menuBarTheatreVideoBookmark)
-            }
+            if let menuBarTheatreVideoBookmark { defaults.set(menuBarTheatreVideoBookmark, forKey: DefaultsKey.menuBarTheatreVideoBookmark) }
+            else { defaults.removeObject(forKey: DefaultsKey.menuBarTheatreVideoBookmark) }
         }
     }
 

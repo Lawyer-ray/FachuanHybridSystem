@@ -25,13 +25,7 @@ struct FachuanApp: App {
         NotificationCenterBridge.installSystemDelegate()
         OpenEventBridge.shared.register(model: model)
         #if os(macOS)
-        WindowTabbingCoordinator.shared.configure()
-        FachuanServiceAccess.canUseQuickAsk = { [weak model] in model?.canUseQuickAsk == true }
-        FachuanServiceAccess.isPrivacyShielded = { [weak model] in model?.isPrivacyShielded ?? true }
-        FachuanServiceAccess.deliver = { [weak model] kind, text in
-            guard let model else { return }
-            QuickAskPanelController.shared.presentService(kind, text: text, model: model)
-        }
+        fachuanInstallMacServiceBridge(model: model)
         #endif
     }
 
@@ -117,10 +111,7 @@ private struct AppRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
-    /// MAC-30：Web 休眠控制器（内存压力 / 非可见 5 分钟 / 无活动下载 / 无脏表单三条件齐备才休眠）。
-    /// 双端声明（iOS 恒 nil）；配置合法后在 macOS `.onChange` 里创建一次。
-    @State private var webLifecycle: WebLifecycleController?
-
+    @State private var webLifecycleGlue = FachuanWebLifecycleGlue()
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
     @State private var hasOpenedWeb = false
@@ -195,15 +186,6 @@ private struct AppRootView: View {
             let autoSend = (note.userInfo?["autoSend"] as? Bool) ?? false
             model.ingestEcosystemPrompt(text, autoSend: autoSend)
         }
-        #if os(macOS)
-        .onReceive(NotificationCenter.default.publisher(for: .fachuanQuickAskService)) { note in
-            guard !isSecondaryWindow,
-                  let raw = note.userInfo?["kind"] as? String,
-                  let kind = QuickAskServiceKind(rawValue: raw),
-                  let text = note.userInfo?["text"] as? String else { return }
-            QuickAskPanelController.shared.presentService(kind, text: text, model: model)
-        }
-        #endif
         .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenterFromEcosystem)) { _ in
             guard !isSecondaryWindow else { return }
             model.requestedTab = (UUID(), true)
@@ -223,22 +205,14 @@ private struct AppRootView: View {
                 QuickAskPanelController.shared.toggle(model: model)
             }
         }
-        // MAC-19：屏幕共享隐身护盾 + 剪贴板免记入历史镜像。
-        .onChange(of: settings.screenShareStealthEnabled, initial: true) { _, enabled in
-            ScreenShareStealthController.shared.setEnabled(enabled)
-        }
-        .onChange(of: model.isPrivacyShielded, initial: true) { _, shielded in
-            ScreenShareStealthController.shared.updatePrivacyShielded(shielded)
-            QuickLookLocalPreview.shared.privacyShieldChanged(isShielded: shielded)
-            CourtroomPresenterController.shared.privacyShieldChanged(isShielded: shielded)
-        }
-        .onChange(of: model.monitorAccountID, initial: true) { _, accountID in
-            ScreenShareStealthController.shared.updateSignedOut(accountID == nil)
-        }
-        .onChange(of: settings.pasteboardHistoryOptOutEnabled, initial: true) { _, enabled in
-            FachuanPasteboard.historyOptOutEnabled = enabled
-        }
         #endif
+        .fachuanMacShellGlue(settings: settings, model: model, glue: webLifecycleGlue, isSecondaryWindow: isSecondaryWindow,
+            onHibernate: {
+                #if os(macOS)
+                model.requestedWebPath = nil; hasOpenedWeb = false
+                #endif
+            }
+        )
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
             #if os(macOS)
@@ -274,11 +248,6 @@ private struct AppRootView: View {
             NotificationCenterBridge.installTapHandler { [model] userInfo in
                 model.handleNotificationTap(userInfo: userInfo)
             }
-            #if os(macOS)
-            NotificationCenterBridge.bannerSuppressionProvider = {
-                ScreenShareStealthController.shared.isSuppressingSystemBanners
-            }
-            #endif
             if model.startupConfigurationIssue == nil {
                 await model.restore()
             }
@@ -297,18 +266,6 @@ private struct AppRootView: View {
     }
 
     #if os(macOS)
-    /// MAC-30：配置合法后创建一次 Web 生命周期控制器；休眠时把 `hasOpenedWeb` 翻回 false，
-    /// 让 SwiftUI 销毁 WKWebView（释放 WebContent 数百 MB），内存态 webDataStore cookie 保留。
-    private func configureWebLifecycle(_ config: AppModel.WebTabConfiguration) {
-        guard case let .ready(webURL) = config, webLifecycle == nil else { return }
-        let lifecycle = WebLifecycleController(webURL: webURL)
-        lifecycle.onHibernate = {
-            model.requestedWebPath = nil
-            hasOpenedWeb = false
-        }
-        webLifecycle = lifecycle
-    }
-
     /// MAC-R1-002：消费 `⌘,` / 菜单栏工作台写入的持久打开设置请求（一次即清）。
     /// 只由主窗口消费；独立办案窗口不抢设置路由。
     private func consumePendingOpenSettings() {
@@ -467,7 +424,7 @@ private struct AppRootView: View {
                 return selectedTab == .web
                 #endif
             }(),
-            lifecycle: webLifecycle
+            lifecycle: webLifecycleGlue.lifecycle
         )
     }
 
@@ -511,24 +468,12 @@ private struct AppRootView: View {
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == .web {
-                // MAC-30：休眠后重新打开 Web 时直跳休眠前业务页（同源相对路径）。
-                if let path = webLifecycle?.consumeHibernatedPath() {
-                    model.requestedWebPath = (UUID(), path)
-                }
+                if let path = webLifecycleGlue.consumeHibernatedPath() { model.requestedWebPath = (UUID(), path) }
                 hasOpenedWeb = true
                 // 只在离开 Bot 时让出焦点：隐藏的 WebView 不应继续握着第一响应者。
                 // 切回 Bot 由 BotTabView.isActive → focusComposerTrigger 显式令牌异步拉回 Composer。
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
-        }
-        .onChange(of: model.webTabConfiguration, initial: true) { _, config in
-            configureWebLifecycle(config)
-        }
-        .onChange(of: model.webDataStoreGeneration) { _, _ in
-            webLifecycle?.reset()
-        }
-        .onChange(of: settings.updateChannel, initial: true) { _, channel in
-            AppUpdaterBridge.shared.applyChannel(channel)
         }
     }
 
@@ -594,15 +539,6 @@ private struct AppRootView: View {
     }
     #endif
 }
-
-#if os(macOS)
-/// 菜单栏工作台「打开设置」：写持久请求标记，由主窗口 `consumePendingOpenSettings` 消费一次。
-/// （MAC-R1-002：主窗口可能尚未建好，禁用同步 NotificationCenter.post。）
-@MainActor
-func fachuanRequestOpenSettingsFromMenuBar(model: AppModel) {
-    model.requestOpenSettings()
-}
-#endif
 
 /// Web 地址配置非法（AUDIT P1-7 fail-closed）：不创建 WKWebView、不注入 JWT，只说明原因与设置入口。
 /// `rawValue` 是本机设置里当前填写的地址（非凭据），便于用户对照修正。
