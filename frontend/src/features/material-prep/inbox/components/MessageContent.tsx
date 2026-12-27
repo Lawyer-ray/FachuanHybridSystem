@@ -133,7 +133,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                 <button
                   type="button"
                   onClick={() => preview.open({ messageId: detail.id, subject: detail.subject, attachments, index })}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
                   aria-label="预览附件"
                   title="预览（应用内）"
                 >
@@ -143,7 +143,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                   type="button"
                   onClick={() => void open.run(att.part_index, 'preview')}
                   disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:w-11"
                   aria-label="在新窗口打开附件"
                   title="新窗口打开（可打印/批注）"
                 >
@@ -157,7 +157,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                   type="button"
                   onClick={() => void open.run(att.part_index, 'download')}
                   disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:w-11"
                   aria-label="下载附件"
                   title="下载"
                 >
