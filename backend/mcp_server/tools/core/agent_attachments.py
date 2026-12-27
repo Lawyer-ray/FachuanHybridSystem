@@ -202,7 +202,7 @@ def _read_file_via_source(
     notices: list[str] = []
 
     def _pages_path(
-        *, text: str, total_pages: int | None, page_texts: list[str] | None
+        *, text: str, total_pages: int | None, page_texts: dict[int, str] | None
     ) -> list[TextContent | ImageContent]:
         """三个页图出口的共用尾巴：选页 → 记 notice → 渲染成 content blocks。
 

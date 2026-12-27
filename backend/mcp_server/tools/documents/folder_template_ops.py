@@ -20,11 +20,16 @@ def get_folder_template(template_id: int) -> dict[str, Any]:
 
 def create_folder_template(
     name: Annotated[str, Field(description="模板名称")],
-    template_type: Annotated[_FolderTemplateTypeL | None, Field(description="contract 合同/case 案件/archive 归档")] = None,
+    template_type: Annotated[
+        _FolderTemplateTypeL | None, Field(description="contract 合同/case 案件/archive 归档")
+    ] = None,
     case_types: Annotated[list[_FolderCaseTypeL] | None, Field(description="适用案件类型列表(all=通用)")] = None,
     case_stages: Annotated[list[str] | None, Field(description="适用案件阶段列表(英文键,见 CaseStage 18 值)")] = None,
     contract_types: Annotated[list[str] | None, Field(description="适用合同类型列表")] = None,
-    structure: Annotated[dict[str, Any] | None, Field(description="目录结构树(节点含 name/children 等;结构复杂时建议先 get_folder_template 参考现有样例)")] = None,
+    structure: Annotated[
+        dict[str, Any] | None,
+        Field(description="目录结构树(节点含 name/children 等;结构复杂时建议先 get_folder_template 参考现有样例)"),
+    ] = None,
     is_default: Annotated[bool | None, Field(description="是否默认模板")] = None,
     is_active: Annotated[bool | None, Field(description="是否启用")] = None,
 ) -> dict[str, Any]:

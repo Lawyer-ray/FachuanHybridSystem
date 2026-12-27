@@ -7,15 +7,10 @@ check: lint typecheck ## 运行所有检查
 # GitHub CI 镜像检查（与 .github/workflows/backend-ci.yml 同步）
 # ============================================================
 
-# Mypy 门禁文件列表（与远端 CI curated gate / strict gate / extra gate 同步）
-MYPY_CURATED_GATE = \
-	apps/core/services/wiring.py \
-	apps/core/protocols/common/__init__.py \
-	apps/core/dto/auth.py \
-	apps/core/infrastructure/throttling.py \
-	apps/core/exceptions/handlers.py \
-	apiSystem/apiSystem/api.py \
-	mcp_server
+# Mypy 门禁文件列表：唯一来源 devtools/mypy_curated_gate.txt
+# （CI curated gate / Makefile / scripts/ci-local.sh 三处都读同一份，
+# 结构测试 tests/ci/structure/test_static_scope_mcp_server.py 防漂移）
+MYPY_CURATED_GATE = $(shell grep -Ev '^[[:space:]]*(\#|$$)' $(dir $(lastword $(MAKEFILE_LIST)))devtools/mypy_curated_gate.txt)
 
 MYPY_STRICT_GATE = \
 	$(MYPY_CURATED_GATE) \
@@ -55,7 +50,7 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	if [ -n "$$forbidden_binary" ]; then echo "  ❌ 发现禁止追踪的二进制文件:"; echo "$$forbidden_binary"; exit 1; fi
 	@echo "  ✅ 通过"
 	@echo "🔧 [3/13] Python 编译检查 (compileall)..."
-	@$(PYTHON) -m compileall -q apps apiSystem
+	@$(PYTHON) -m compileall -q apps apiSystem mcp_server
 	@echo "🔍 [4/13] Ruff (changed files)..."
 	@CHANGED=$$(bash devtools/changed_files.sh); \
 	if [ -z "$$CHANGED" ]; then \
@@ -63,8 +58,8 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	else \
 		$(PYTHON) -m ruff check $$CHANGED --config ruff.toml; \
 	fi
-	@echo "🔍 [5/13] Ruff (core + apiSystem)..."
-	@$(PYTHON) -m ruff check apps/core apiSystem --config ruff.toml
+	@echo "🔍 [5/13] Ruff (core + apiSystem + mcp_server)..."
+	@$(PYTHON) -m ruff check apps/core apiSystem mcp_server --config ruff.toml
 	@echo "🔍 [6/13] Mypy (changed files)..."
 	@CHANGED=$$(bash devtools/changed_files.sh); \
 	if [ -z "$$CHANGED" ]; then \
@@ -74,8 +69,8 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	fi
 	@echo "🔍 [7/13] Mypy (curated gate)..."
 	@PYTHONPATH=apiSystem:. $(PYTHON) -m mypy --config-file=mypy.ini --follow-imports=silent $(MYPY_CURATED_GATE)
-	@echo "🔍 [7b/13] Mypy (apps 全量门，2026-10-03 清零后新增，基线 0 错)..."
-	@PYTHONPATH=apiSystem:. $(PYTHON) -m mypy --config-file=mypy.ini apps
+	@echo "🔍 [7b/13] Mypy (apps + mcp_server 全量门，基线 0 错)..."
+	@PYTHONPATH=apiSystem:. $(PYTHON) -m mypy --config-file=mypy.ini apps mcp_server
 	@echo "🧪 [8/13] 结构测试 (structure smoke)..."
 	$(TEST_ENV) $(PYTEST) tests/ci/structure/ -q --no-header --no-cov $(ARGS)
 	@echo "🧪 [9/13] 单元测试 (unit)..."
@@ -85,7 +80,7 @@ ci-check: ## 完整镜像 GitHub CI backend job（推送前必跑，覆盖远端
 	@echo "🔐 [11/13] 依赖安全审计 (pip-audit)..."
 	@$(PYTHON) -m pip_audit --ignore-vuln CVE-2026-3219 --ignore-vuln CVE-2026-6357 --ignore-vuln CVE-2026-42304
 	@echo "🛡️ [12/13] 静态安全扫描 (bandit)..."
-	@$(PYTHON) -m bandit -r apps -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*"
+	@$(PYTHON) -m bandit -r apps mcp_server -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*"
 	@echo "📎 [13/13] Pre-commit hooks (changed files)..."
 	@CI_BASE=$$(git rev-parse --abbrev-ref @{u} 2>/dev/null | sed 's|origin/||' || true); \
 	if [ -z "$$CI_BASE" ] || ! git rev-parse "$$CI_BASE" &>/dev/null; then CI_BASE="main"; fi; \
@@ -318,8 +313,8 @@ RUFF_RATCHET_PATHS = \
 lint-ratchet: ## 代码检查（仅棘轮路径）
 	$(PYTHON) -m ruff check $(RUFF_RATCHET_PATHS) --config ruff.toml
 
-lint: ## 全量代码检查 apps/
-	$(PYTHON) -m ruff check apps --config ruff.toml
+lint: ## 全量代码检查 apps/ + mcp_server/
+	$(PYTHON) -m ruff check apps mcp_server --config ruff.toml
 
 lint-full: lint ## 全量代码检查（lint 别名）
 
@@ -327,10 +322,10 @@ format: ## 格式化代码（black 已退役，统一 ruff format；line-length=
 	# *.md 在 ruff.toml 的 extend-exclude 里排除了：ruff format 会把 README 里的 ```python
 	# 代码块当源码重排（把对齐示例压成单空格），而 CI / pre-commit 的 ruff-format
 	# 钩子只作用于 \.py$。若不排除，make format 会持续把文档改坏而 CI 却看不见。
-	$(PYTHON) -m ruff format apps --config ruff.toml
+	$(PYTHON) -m ruff format apps mcp_server --config ruff.toml
 	# isort 参数必须与 .pre-commit-config.yaml 的 isort 钩子完全一致（--profile=black --line-length=120），
 	# 否则两条链路对同一个 import 块的排序结论不同，会遇到「本地 format 完 pre-commit 又改回去」。
-	$(PYTHON) -m isort apps --profile=black --line-length=120
+	$(PYTHON) -m isort apps mcp_server --profile=black --line-length=120
 
 typecheck-ratchet: ## 类型检查（仅棘轮路径）
 	PYTHONPATH=apiSystem:. $(PYTHON) -m mypy \
@@ -360,8 +355,8 @@ typecheck-ratchet: ## 类型检查（仅棘轮路径）
 		--follow-imports=silent \
 		--config-file mypy.ini
 
-typecheck: ## 全量类型检查 apps/
-	PYTHONPATH=apiSystem:. $(PYTHON) -m mypy apps --config-file mypy.ini
+typecheck: ## 全量类型检查 apps/ + mcp_server/
+	PYTHONPATH=apiSystem:. $(PYTHON) -m mypy apps mcp_server --config-file mypy.ini
 
 typecheck-full: typecheck ## 全量类型检查（typecheck 别名）
 

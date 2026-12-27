@@ -30,7 +30,12 @@ def get_credential(credential_id: int) -> dict[str, Any]:
 
 def create_credential(
     lawyer_id: Annotated[int, Field(description="关联律师 ID", ge=1)],
-    site_name: Annotated[str, Field(description="站点/系统**注册名**,必须与目标系统完全一致(如 一张网/威科先行/wkxx/163邮箱);OA 站点以 list_oa_configs 的 oa_system_name 为准,勿猜")],
+    site_name: Annotated[
+        str,
+        Field(
+            description="站点/系统**注册名**,必须与目标系统完全一致(如 一张网/威科先行/wkxx/163邮箱);OA 站点以 list_oa_configs 的 oa_system_name 为准,勿猜"
+        ),
+    ],
     account: Annotated[str, Field(description="登录账号")],
     password: Annotated[str, Field(description="登录密码")],
     url: Annotated[str | None, Field(description="站点地址(可选)")] = None,

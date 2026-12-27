@@ -14,7 +14,9 @@ def list_contacts(
     case_id: Annotated[int | None, Field(description="按案件筛选")] = None,
     stage: Annotated[str | None, Field(description="按诉讼阶段筛选(如 一审/二审/执行)")] = None,
     limit: Annotated[int, Field(description="最多返回条数(默认 50)", ge=1)] = 50,
-    offset: Annotated[int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)] = 0,
+    offset: Annotated[
+        int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)
+    ] = 0,
 ) -> dict[str, Any]:
     """获取案件联系人列表，可按案件ID和阶段筛选。
 
@@ -39,7 +41,9 @@ def create_contact(
     case_id: Annotated[int, Field(description="关联案件 ID", ge=1)],
     name: Annotated[str, Field(description="联系人姓名")],
     role: Annotated[str, Field(description="角色——法官/书记员/对方代理人/鉴定人等自由文本")],
-    authority_id: Annotated[int | None, Field(description="所属法院/机构 ID(可经 search_contacts 的 court 筛选或法院列表工具查)", ge=1)] = None,
+    authority_id: Annotated[
+        int | None, Field(description="所属法院/机构 ID(可经 search_contacts 的 court 筛选或法院列表工具查)", ge=1)
+    ] = None,
     phone: Annotated[str | None, Field(description="联系电话")] = None,
     address: Annotated[str | None, Field(description="地址")] = None,
     stage: Annotated[str | None, Field(description="诉讼阶段(如一审/二审/执行)")] = None,
@@ -95,7 +99,10 @@ def get_contact(contact_id: int) -> dict[str, Any]:
 
 def update_contact(
     contact_id: Annotated[int, Field(description="联系人 ID", ge=1)],
-    fields: Annotated[dict[str, Any] | None, Field(description='要修改的字段字典,如 {"phone": "...", "note": "..."}(键同 create_contact 参数,只传需要改的)')] = None,
+    fields: Annotated[
+        dict[str, Any] | None,
+        Field(description='要修改的字段字典,如 {"phone": "...", "note": "..."}(键同 create_contact 参数,只传需要改的)'),
+    ] = None,
 ) -> dict[str, Any]:
     """更新联系人信息。只传需要修改的字段。"""
     return client.put(f"/contacts/contacts/{contact_id}", json=fields or {})  # type: ignore[no-any-return]

@@ -16,10 +16,14 @@ _DocCaseTypeL = Literal["civil", "administrative", "criminal", "execution", "ban
 
 
 def list_document_templates(
-    template_type: Annotated[_DocTemplateTypeL | None, Field(description="过滤:contract 合同/case 案件/archive 归档模板")] = None,
+    template_type: Annotated[
+        _DocTemplateTypeL | None, Field(description="过滤:contract 合同/case 案件/archive 归档模板")
+    ] = None,
     case_type: Annotated[_DocCaseTypeL | None, Field(description="过滤案件类型(all=通用)")] = None,
     is_active: Annotated[bool | None, Field(description="过滤启用状态")] = None,
-    limit: Annotated[int, Field(description="返回条数上限(模板条目 ~1.2KB/条,默认 15 留在 20KB 截断线内)", ge=1, le=100)] = 15,
+    limit: Annotated[
+        int, Field(description="返回条数上限(模板条目 ~1.2KB/条,默认 15 留在 20KB 截断线内)", ge=1, le=100)
+    ] = 15,
 ) -> dict[str, Any]:
     """获取文件模板列表，支持按类型/案件类型/启用状态过滤。
     模板条目含字段配置,实测 ~1.2KB/条,默认截前 15 条留在 pi 20KB 截断线内
@@ -47,13 +51,20 @@ def get_document_template(template_id: int) -> dict[str, Any]:
 
 def create_document_template(
     name: Annotated[str, Field(description="模板名称")],
-    template_type: Annotated[_DocTemplateTypeL, Field(description="contract 合同文件模板/case 案件文件模板/archive 归档文件模板")],
+    template_type: Annotated[
+        _DocTemplateTypeL, Field(description="contract 合同文件模板/case 案件文件模板/archive 归档文件模板")
+    ],
     contract_sub_type: Annotated[str | None, Field(description="合同子类型(template_type=contract 时生效)")] = None,
     case_sub_type: Annotated[str | None, Field(description="案件子类型(template_type=case 时生效)")] = None,
     archive_sub_type: Annotated[str | None, Field(description="归档子类型(template_type=archive 时生效)")] = None,
-    file_path: Annotated[str | None, Field(description="模板 docx 的存储路径——正文来自文件不是内联文本;新模板先落文件再登记,缺省则暂无正文")] = None,
+    file_path: Annotated[
+        str | None,
+        Field(description="模板 docx 的存储路径——正文来自文件不是内联文本;新模板先落文件再登记,缺省则暂无正文"),
+    ] = None,
     case_types: Annotated[list[_DocCaseTypeL] | None, Field(description="适用案件类型列表(all=通用)")] = None,
-    case_stages: Annotated[list[str] | None, Field(description="适用案件阶段列表(英文键,如 first_trial/second_trial;见 CaseStage 18 值)")] = None,
+    case_stages: Annotated[
+        list[str] | None, Field(description="适用案件阶段列表(英文键,如 first_trial/second_trial;见 CaseStage 18 值)")
+    ] = None,
     contract_types: Annotated[list[str] | None, Field(description="适用合同子类型列表")] = None,
     is_active: Annotated[bool, Field(description="是否启用(默认 True)")] = True,
 ) -> dict[str, Any]:

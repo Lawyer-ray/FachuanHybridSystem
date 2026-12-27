@@ -45,7 +45,9 @@ def list_contracts(
         _CaseTypeL | None,
         Field(description="按案件类型筛选(civil/criminal/administrative/labor/intl/special/advisor)"),
     ] = None,
-    status: Annotated[_ContractStatusL | None, Field(description="按合同状态筛选(unsigned 未签约/active 在办/archived 已归档)")] = None,
+    status: Annotated[
+        _ContractStatusL | None, Field(description="按合同状态筛选(unsigned 未签约/active 在办/archived 已归档)")
+    ] = None,
     search: Annotated[str | None, Field(description="按合同名称模糊搜索")] = None,
     fee_mode: Annotated[
         _FeeModeL | None,
@@ -54,8 +56,13 @@ def list_contracts(
     is_filed: Annotated[bool | None, Field(description="按是否已建档筛选")] = None,
     page: Annotated[int, Field(description="页码,从 1 开始(本工具用 page 翻页,不用 offset)", ge=1)] = 1,
     page_size: Annotated[int, Field(description="每页条数(默认 20,上限 200)", ge=1, le=200)] = 20,
-    fields: Annotated[list[str] | None, Field(description="只返回这些字段(如 [\"id\",\"name\",\"status\",\"fixed_amount\"]);不传用默认 17 字段投影")] = None,
-    full: Annotated[bool, Field(description="True 返回完整结构(含全部嵌套,体量大),仅在需要当事人/收款明细时用")] = False,
+    fields: Annotated[
+        list[str] | None,
+        Field(description='只返回这些字段(如 ["id","name","status","fixed_amount"]);不传用默认 17 字段投影'),
+    ] = None,
+    full: Annotated[
+        bool, Field(description="True 返回完整结构(含全部嵌套,体量大),仅在需要当事人/收款明细时用")
+    ] = False,
 ) -> dict[str, Any]:
     """查询合同列表（服务端分页）。
 
@@ -109,11 +116,17 @@ def create_contract(
     name: Annotated[str, Field(description="合同名称")],
     case_type: Annotated[
         _CaseTypeL,
-        Field(description="案件类型(英文键):civil 民商事 / criminal 刑事 / administrative 行政 / labor 劳动仲裁 / intl 商事仲裁 / special 专项服务 / advisor 常法顾问"),
+        Field(
+            description="案件类型(英文键):civil 民商事 / criminal 刑事 / administrative 行政 / labor 劳动仲裁 / intl 商事仲裁 / special 专项服务 / advisor 常法顾问"
+        ),
     ],
     lawyer_ids: Annotated[list[int], Field(description="律师 ID 列表,第一个为主办律师")],
-    status: Annotated[_ContractStatusL | None, Field(description="合同状态(unsigned 未签约/active 在办/archived 已归档),新建一般留空")] = None,
-    fixed_amount: Annotated[float | None, Field(description="固定代理费金额;FIXED/SEMI_RISK 模式必填(>0)", gt=0)] = None,
+    status: Annotated[
+        _ContractStatusL | None, Field(description="合同状态(unsigned 未签约/active 在办/archived 已归档),新建一般留空")
+    ] = None,
+    fixed_amount: Annotated[
+        float | None, Field(description="固定代理费金额;FIXED/SEMI_RISK 模式必填(>0)", gt=0)
+    ] = None,
     fee_mode: Annotated[
         _FeeModeL | None,
         Field(
@@ -140,7 +153,12 @@ def create_contract(
     specified_date: Annotated[str | None, Field(description="关键日期,YYYY-MM-DD")] = None,
     start_date: Annotated[str | None, Field(description="起始日期,YYYY-MM-DD")] = None,
     end_date: Annotated[str | None, Field(description="结案日期,YYYY-MM-DD")] = None,
-    parties: Annotated[list[dict[str, Any]] | None, Field(description="当事人列表(每项含身份与客户信息);合同当事人是后续立案、文书生成的数据源,缺省则合同下无当事人")] = None,
+    parties: Annotated[
+        list[dict[str, Any]] | None,
+        Field(
+            description="当事人列表(每项含身份与客户信息);合同当事人是后续立案、文书生成的数据源,缺省则合同下无当事人"
+        ),
+    ] = None,
     payments: Annotated[list[dict[str, Any]] | None, Field(description="收款记录列表,创建时一并写入")] = None,
     confirm_finance: Annotated[bool, Field(description="是否确认财务变动(与 payments 一起决定是否落财务)")] = False,
 ) -> dict[str, Any]:

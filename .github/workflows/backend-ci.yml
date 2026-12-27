@@ -189,7 +189,8 @@ jobs:
           fi
 
       - name: Compile Python
-        run: uv run python -m compileall -q apps apiSystem
+        # mcp_server 与 apps/apiSystem 同级，属于运行时源码（D-BENCHMARK §2.6）
+        run: uv run python -m compileall -q apps apiSystem mcp_server
 
       - name: Pre-commit (changed files)
         env:
@@ -237,15 +238,15 @@ jobs:
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/apps/.*\.py$' | sed 's|^backend/||' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/(apps|mcp_server)/.*\.py$' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "No changed backend/apps/*.py files."
+            echo "No changed backend app/mcp_server/*.py files."
             exit 0
           fi
           uv run ruff check "${files[@]}" --config ruff.toml
 
-      - name: Lint (ruff, core + apiSystem)
-        run: uv run ruff check apps/core apiSystem --config ruff.toml
+      - name: Lint (ruff, core + apiSystem + mcp_server)
+        run: uv run ruff check apps/core apiSystem mcp_server --config ruff.toml
 
       - name: Cache mypy
         # mypy 三道门里 full-scan 每次冷启动要全量扫描 40+ app，缓存 .mypy_cache
@@ -274,32 +275,27 @@ jobs:
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/apps/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/(apps|mcp_server)/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "No changed backend/apps/*.py files."
+            echo "No changed backend app/mcp_server/*.py files."
             exit 0
           fi
           uv run mypy --config-file=mypy.ini --follow-imports=silent "${files[@]}"
 
       - name: Type check (mypy, curated gate)
+        # 列表唯一来源 backend/devtools/mypy_curated_gate.txt（与 Makefile / ci-local 共用，
+        # 结构测试 tests/ci/structure/test_static_scope_mcp_server.py 防三处漂移）。
         env:
           PYTHONPATH: "apiSystem:."
           DJANGO_DEBUG: "1"
         run: |
-          uv run mypy --config-file=mypy.ini --follow-imports=silent \
-            apps/core/services/wiring.py \
-            apps/core/protocols/common/__init__.py \
-            apps/core/dto/auth.py \
-            apps/core/infrastructure/throttling.py \
-            apps/core/exceptions/handlers.py \
-            apps/core/security/auth.py \
-            apps/core/infrastructure/cache.py \
-            apps/core/middleware/request_id.py \
-            apps/core/middleware/security.py \
-            apps/organization/services/auth/auth_service.py \
-            apps/organization/services/access/organization_access_policy.py \
-            apps/automation/services/wiring.py \
-            apiSystem/apiSystem/api.py
+          set -euo pipefail
+          mapfile -t files < <(grep -Ev '^[[:space:]]*(#|$)' devtools/mypy_curated_gate.txt)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::devtools/mypy_curated_gate.txt 为空（curated gate 未给任何文件）"
+            exit 1
+          fi
+          uv run mypy --config-file=mypy.ini --follow-imports=silent "${files[@]}"
 
       - name: Type check (mypy, full-scan ratchet)
         # 全量 apps 扫描的存量错误棘轮：只许降不许升。
@@ -321,7 +317,7 @@ jobs:
           # 在 mypy 自己崩掉时（INTERNAL ERROR / django-stubs 插件实例化失败 / uv sync 失效）
           # 把 stderr 丢掉、grep 得 0，于是 `0 <= BASELINE` 直接绿——门禁是**开环**的，
           # 类型检查死了也没人知道。改为：先抓全部输出，识别崩溃特征即判红，再数错误。
-          out=$(uv run mypy --config-file=mypy.ini apps --no-pretty --no-error-summary 2>&1 || true)
+          out=$(uv run mypy --config-file=mypy.ini apps mcp_server --no-pretty --no-error-summary 2>&1 || true)
           if printf '%s\n' "$out" | grep -qE "INTERNAL ERROR|Error constructing plugin instance|Traceback \\(most recent call last\\)"; then
             echo "::error::mypy 执行失败（这不是「0 错」）：$(printf '%s' "$out" | head -5)"
             exit 1
@@ -409,7 +405,8 @@ jobs:
 
       - name: Static security scan (bandit)
         # 2026-10-03：-lll 存量清零后升级为 -ll（MEDIUM 以上全拦）
-        run: uv run bandit -r apps -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*"
+        # 2026-12-27（D-BENCHMARK §2.6）：mcp_server 与 apps 同级纳入（实测 0 条 MEDIUM+）
+        run: uv run bandit -r apps mcp_server -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*"
 
   # 真跑测试 + 冒烟：需要 postgres，保留 services:。
   # 静态检查已拆到 backend-lint / backend-security-scan（见上），这里只留必须连库的步骤。

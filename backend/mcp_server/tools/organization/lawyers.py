@@ -12,8 +12,18 @@ from mcp_server.tool_shaping import list_result
 
 
 def list_lawyers(
-    search: Annotated[str | None, Field(description="姓名/用户名关键词;不传返回全部(按权限可见范围)。REST 不支持按团队过滤——按团队找人先查团队拿成员名单")] = None,
-    slim: Annotated[bool, Field(description="True 只回 id/姓名/电话/执业证(模型选人够用);False 回全量 DTO(含文件签名 URL 与律所嵌套,500 人律所几百 KB)")] = True,
+    search: Annotated[
+        str | None,
+        Field(
+            description="姓名/用户名关键词;不传返回全部(按权限可见范围)。REST 不支持按团队过滤——按团队找人先查团队拿成员名单"
+        ),
+    ] = None,
+    slim: Annotated[
+        bool,
+        Field(
+            description="True 只回 id/姓名/电话/执业证(模型选人够用);False 回全量 DTO(含文件签名 URL 与律所嵌套,500 人律所几百 KB)"
+        ),
+    ] = True,
 ) -> dict[str, Any]:
     """按姓名/用户名搜索律师。返回律师 ID、姓名、电话、执业证号等，用于指派律师时选择。
 

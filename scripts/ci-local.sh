@@ -273,7 +273,7 @@ if [ "$RUN_BACKEND" = true ]; then
 
   # [3] Compile Python（对齐 backend job 的 Compile Python step）
   header "3/22" "Python 编译检查 (compileall)"
-  if $BACKEND_PYTHON -m compileall -q apps apiSystem 2>&1; then
+  if $BACKEND_PYTHON -m compileall -q apps apiSystem mcp_server 2>&1; then
     pass "compileall"
   else
     fail "compileall"
@@ -401,7 +401,7 @@ if [ "$RUN_BACKEND" = true ]; then
   header "5/22" "Ruff 检查 (changed files)"
   if [ -n "$BASE_MERGE" ]; then
     ruff_changed=$(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD \
-      | grep -E '^backend/apps/.*\.py$' | sed 's|^backend/||' || true)
+      | grep -E '^backend/(apps|mcp_server)/.*\.py$' | sed 's|^backend/||' || true)
     if [ -z "$ruff_changed" ]; then
       skip "ruff-changed（无变更文件）"
     else
@@ -416,9 +416,9 @@ if [ "$RUN_BACKEND" = true ]; then
     skip "ruff-changed（无基准 commit）"
   fi
 
-  # [6] Ruff full（对齐 backend-ruff-full job + backend job 的 core + apiSystem step）
-  header "6/22" "Ruff 检查 (core + apiSystem 全量)"
-  if $BACKEND_PYTHON -m ruff check apps/core apiSystem --config ruff.toml 2>&1; then
+  # [6] Ruff full（对齐 backend-ruff-full job + backend job 的 core + apiSystem + mcp_server step）
+  header "6/22" "Ruff 检查 (core + apiSystem + mcp_server 全量)"
+  if $BACKEND_PYTHON -m ruff check apps/core apiSystem mcp_server --config ruff.toml 2>&1; then
     pass "ruff-full"
   else
     fail "ruff-full"
@@ -428,7 +428,7 @@ if [ "$RUN_BACKEND" = true ]; then
   header "7/22" "Mypy 检查 (changed files)"
   if [ -n "$BASE_MERGE" ]; then
     mypy_changed=$(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD \
-      | grep -E '^backend/apps/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
+      | grep -E '^backend/(apps|mcp_server)/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
     if [ -z "$mypy_changed" ]; then
       skip "mypy-changed（无变更文件）"
     else
@@ -443,20 +443,19 @@ if [ "$RUN_BACKEND" = true ]; then
     skip "mypy-changed（无基准 commit）"
   fi
 
-  # [8] Mypy curated gate + apps 全量门（对齐 backend job 的 curated gate + full-scan ratchet step）
+  # [8] Mypy curated gate + apps + mcp_server 全量门（对齐 backend job 的 curated gate + full-scan ratchet step）
   # 2026-10-03：apps 全量错误清零后追加全量硬门禁（本地实测 0 错 / 2312 文件 / ~48s）。
-  # curated 保留作快速反馈（含 apps 外的 apiSystem/apiSystem/api.py）。
-  header "8/22" "Mypy 检查 (curated gate + apps 全量)"
-  MYPY_CURATED=(
-    apps/core/services/wiring.py
-    apps/core/protocols/common/__init__.py
-    apps/core/dto/auth.py
-    apps/core/infrastructure/throttling.py
-    apps/core/exceptions/handlers.py
-    apiSystem/apiSystem/api.py
-  )
-  if PYTHONPATH=apiSystem:. $BACKEND_PYTHON -m mypy --config-file=mypy.ini --follow-imports=silent "${MYPY_CURATED[@]}" 2>&1 \
-    && PYTHONPATH=apiSystem:. $BACKEND_PYTHON -m mypy --config-file=mypy.ini apps 2>&1; then
+  # curated 保留作快速反馈（含 apps 外的 apiSystem/apiSystem/api.py 与 mcp_server）。
+  # 列表唯一来源 backend/devtools/mypy_curated_gate.txt（与 CI / backend/Makefile 共用）。
+  header "8/22" "Mypy 检查 (curated gate + apps + mcp_server 全量)"
+  MYPY_CURATED=()
+  while IFS= read -r _line; do
+    [ -n "$_line" ] && MYPY_CURATED+=("$_line")
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$BACKEND_DIR/devtools/mypy_curated_gate.txt" || true)
+  if [ ${#MYPY_CURATED[@]} -eq 0 ]; then
+    fail "mypy-curated+full（devtools/mypy_curated_gate.txt 为空）"
+  elif PYTHONPATH=apiSystem:. $BACKEND_PYTHON -m mypy --config-file=mypy.ini --follow-imports=silent "${MYPY_CURATED[@]}" 2>&1 \
+    && PYTHONPATH=apiSystem:. $BACKEND_PYTHON -m mypy --config-file=mypy.ini apps mcp_server 2>&1; then
     pass "mypy-curated+full"
   else
     fail "mypy-curated+full"
@@ -571,8 +570,9 @@ if [ "$RUN_BACKEND" = true ]; then
 
   # [15] Bandit（对齐 backend job 的 Static security scan step）
   # 2026-10-03：-lll 存量清零后升级为 -ll（MEDIUM 以上全拦）
+  # 2026-12-27（D-BENCHMARK §2.6）：mcp_server 与 apps 同级纳入
   header "15/22" "静态安全扫描 (bandit)"
-  if $BACKEND_PYTHON -m bandit -r apps -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*" 2>&1; then
+  if $BACKEND_PYTHON -m bandit -r apps mcp_server -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*" 2>&1; then
     pass "bandit"
   else
     fail "bandit"
