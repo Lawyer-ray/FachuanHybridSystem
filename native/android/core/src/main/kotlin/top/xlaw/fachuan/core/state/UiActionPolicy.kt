@@ -34,15 +34,18 @@ object UiActionPolicy {
 
     /**
      * `ui_copilot_open` 的站内目标路径：`origin=case` → `/cases/{refId}`，`origin=contract` → `/projects/{refId}`。
-     * 要求 `refId > 0` 且 `title` 非空（与 Apple 同口径）；其它动作/字段缺失返回 null。
+     *
+     * 对齐后端 `ui_action/manifest.py`：「三项（origin/refId/title）都可省：不带参数=普通打开；三项齐全=业务内
+     * 会话，缺一个自行降级为普通打开」。原生端不维护业务内会话，因此 `title` 只是可选装饰字段——缺失或空白
+     * 时仍按 `origin + refId` 直接打开对应 Web 页面（N-R7-01）；只有 `origin` 未知或 `refId` 非法（<=0/缺失/
+     * 非数字）才返回 null。
      */
     fun targetPath(action: String, arguments: JsonElement?): String? {
         if (action != ACTION_COPILOT_OPEN) return null
         val fields = arguments as? JsonObject ?: return null
         val origin = fields["origin"].stringValue() ?: return null
         val refId = fields["refId"].intValue() ?: fields["ref_id"].intValue() ?: return null
-        val title = fields["title"].stringValue() ?: return null
-        if (refId <= 0 || title.trim().isEmpty()) return null
+        if (refId <= 0) return null
         val raw = when (origin) {
             "case" -> "/cases/$refId"
             "contract" -> "/projects/$refId"
