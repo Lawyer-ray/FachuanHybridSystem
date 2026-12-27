@@ -183,6 +183,14 @@ extension AppModel {
         case .newChat:
             requestedTab = (UUID(), true)
             store?.startDraft(scope: .chat)
+        case .newChatPrefill(let prefill):
+            // 外部深链只带入纯文本草稿，绝不自动发送；先开新本地稿，旧稿留在本地稿列表不覆盖。
+            requestedTab = (UUID(), true)
+            guard let store else { return }
+            store.startDraft(scope: .chat)
+            if !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                store.setDraftText(prefill, for: store.draftOwner)
+            }
         case .shareIntake(let batchID):
             guard let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
             requestedTab = (UUID(), true)

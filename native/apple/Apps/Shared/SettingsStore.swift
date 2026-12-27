@@ -48,6 +48,7 @@ final class SettingsStore {
         static let lastUpdateCheckAt = "fachuan.lastUpdateCheckAt"
         static let windowRestorationPolicy = "fachuan.windowRestorationPolicy"
         static let textScale = "fachuan.textScale"
+        static let showMenuBarExtra = "fachuan.showMenuBarExtra"
         static let menuBarFlavor = "fachuan.menuBarFlavor"
         static let menuBarLastTailDigits = "fachuan.menuBarLastTailDigits"
         static let menuBarIdleTheatreEnabled = "fachuan.menuBarIdleTheatreEnabled"
@@ -57,7 +58,7 @@ final class SettingsStore {
 
     // MARK: - 导出 / 重置（B09）
 
-    /// 可导出的非敏感设备偏好键（12/15）。
+    /// 可导出的非敏感设备偏好键（13/16）。
     enum PortableKey: String, CaseIterable, Sendable {
         case appearance
         case notificationsEnabled
@@ -71,6 +72,7 @@ final class SettingsStore {
         case autoCheckUpdates
         case windowRestorationPolicy
         case textScale
+        case showMenuBarExtra
     }
 
     /// 隐私边界：这 3 个键可能暴露内网地址 / 部署标识，导出时只记数量、不写值（仅计数用）。
@@ -240,6 +242,11 @@ final class SettingsStore {
         }
     }
 
+    /// 是否在系统菜单栏显示法穿图标（MenuBarExtra `isInserted`，默认开）。关闭后仍可通过 Dock / ⌥Space 速问主窗使用。
+    var showMenuBarExtra: Bool {
+        didSet { defaults.set(showMenuBarExtra, forKey: DefaultsKey.showMenuBarExtra) }
+    }
+
     /// 菜单栏主按钮点缀色风味："hyrule"（默认）/ "jade" / "ruins"；非法值归一为 hyrule。
     var menuBarFlavor: String {
         didSet {
@@ -383,6 +390,7 @@ final class SettingsStore {
         self.spotlightIndexingEnabled = (defaults.object(forKey: DefaultsKey.spotlightIndexingEnabled) as? Bool) ?? false
         self.autoCheckUpdates = (defaults.object(forKey: DefaultsKey.autoCheckUpdates) as? Bool) ?? true
         self.lastUpdateCheckAt = defaults.object(forKey: DefaultsKey.lastUpdateCheckAt) as? Date
+        self.showMenuBarExtra = (defaults.object(forKey: DefaultsKey.showMenuBarExtra) as? Bool) ?? true
         self.menuBarFlavor = SettingsStore.normalizedMenuBarFlavor(storedMenuBarFlavor)
         self.menuBarLastTailDigits = defaults.string(forKey: DefaultsKey.menuBarLastTailDigits) ?? ""
         self.menuBarIdleTheatreEnabled = (defaults.object(forKey: DefaultsKey.menuBarIdleTheatreEnabled) as? Bool) ?? true
@@ -494,7 +502,7 @@ final class SettingsStore {
 
     // MARK: - 导出 / 重置（B09）
 
-    /// 导出非敏感设备偏好（JSON）。只包含 `PortableKey` 的 12 个键；
+    /// 导出非敏感设备偏好（JSON）。只包含 `PortableKey` 的 13 个键；
     /// 连接地址 / 默认后端（`excludedPortableKeys`）只写数量、不写值；
     /// 不包含登录凭据、离线缓存、草稿，也不写设备名 / 用户名。
     func exportPortableSettings(
@@ -517,6 +525,7 @@ final class SettingsStore {
             case .autoCheckUpdates: settings[key.rawValue] = .bool(autoCheckUpdates)
             case .windowRestorationPolicy: settings[key.rawValue] = .string(windowRestorationPolicy)
             case .textScale: settings[key.rawValue] = .double(Double(textScale))
+            case .showMenuBarExtra: settings[key.rawValue] = .bool(showMenuBarExtra)
             }
         }
         let payload = PortableSettings(
@@ -532,7 +541,7 @@ final class SettingsStore {
         return try encoder.encode(payload)
     }
 
-    /// 把 20 个设备偏好恢复为默认值。不清凭据、离线缓存、草稿；
+    /// 把 21 个设备偏好恢复为默认值。不清凭据、离线缓存、草稿；
     /// 连接地址走 `apiBaseURLDraft` 校验流（同步更新生效地址、清掉非法输入报错），恢复后需重启生效；
     /// Spotlight 索引由设置页现有 `.onChange` 重新同步。
     func resetToDefaults() {
@@ -553,6 +562,7 @@ final class SettingsStore {
         offlineCacheEnabled = true
         spotlightIndexingEnabled = false
         autoCheckUpdates = true
+        showMenuBarExtra = true
         menuBarFlavor = MenuBarFlavor.hyrule.rawValue
         menuBarLastTailDigits = ""
         menuBarIdleTheatreEnabled = true

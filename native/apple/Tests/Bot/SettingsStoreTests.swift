@@ -191,7 +191,7 @@ final class SettingsStoreTests: XCTestCase {
         let payload = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
         XCTAssertEqual(payload.excludedKeyCount, 3)
         XCTAssertEqual(Set(payload.settings.keys), Set(SettingsStore.PortableKey.allCases.map(\.rawValue)))
-        XCTAssertEqual(SettingsStore.PortableKey.allCases.count, 12)
+        XCTAssertEqual(SettingsStore.PortableKey.allCases.count, 13)
         XCTAssertEqual(payload.settings["appearance"], .string("dark"))
         XCTAssertEqual(payload.settings["windowRestorationPolicy"], .string("system"))
         XCTAssertEqual(payload.settings["textScale"], .double(1.2))
@@ -215,6 +215,7 @@ final class SettingsStoreTests: XCTestCase {
         settings.spotlightIndexingEnabled = true
         settings.autoCheckUpdates = false
         settings.textScale = 1.3
+        settings.showMenuBarExtra = false
         settings.menuBarFlavor = "jade"
         settings.menuBarLastTailDigits = "4821"
         settings.menuBarIdleTheatreEnabled = false
@@ -242,6 +243,7 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.apiBaseURL, SettingsStore.defaultAPIBaseURL)
         XCTAssertEqual(settings.apiBaseURLValue?.absoluteString, SettingsStore.defaultAPIBaseURL)
         XCTAssertEqual(settings.webURL, SettingsStore.defaultWebURL)
+        XCTAssertTrue(settings.showMenuBarExtra)
         XCTAssertEqual(settings.menuBarFlavor, "hyrule")
         XCTAssertEqual(settings.menuBarLastTailDigits, "")
         XCTAssertTrue(settings.menuBarIdleTheatreEnabled)
@@ -273,6 +275,30 @@ final class SettingsStoreTests: XCTestCase {
         let data = try encoder.encode(payload)
         let decoded = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
         XCTAssertEqual(decoded, payload)
+    }
+
+    // MARK: - 菜单栏图标显隐（NOW-1）
+
+    func testShowMenuBarExtraDefaultsTruePersistsAndExports() throws {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertTrue(settings.showMenuBarExtra, "默认在菜单栏显示图标（兼容旧版本无此键）")
+        XCTAssertNil(defaults.object(forKey: "fachuan.showMenuBarExtra"), "首次启动不写脏 key")
+
+        settings.showMenuBarExtra = false
+        XCTAssertFalse(defaults.bool(forKey: "fachuan.showMenuBarExtra"))
+        XCTAssertFalse(SettingsStore(defaults: defaults, environment: [:]).showMenuBarExtra, "重启后保持隐藏偏好")
+
+        let data = try settings.exportPortableSettings(appVersion: "1.0", platform: "macOS")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
+        XCTAssertEqual(payload.settings["showMenuBarExtra"], .bool(false))
+        XCTAssertEqual(SettingsStore.PortableKey.allCases.count, 13)
+
+        let corrupt = suite()
+        corrupt.set("not-a-bool", forKey: "fachuan.showMenuBarExtra")
+        XCTAssertTrue(SettingsStore(defaults: corrupt, environment: [:]).showMenuBarExtra, "非法存储值回落默认 true")
     }
 
     // MARK: - 菜单栏偏好

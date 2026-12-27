@@ -29,6 +29,8 @@ struct FachuanApp: App {
     @SceneBuilder
     var body: some Scene {
         #if os(macOS)
+        // 在 body 里直接读一次设置，注册 Observation 依赖：设置页开关变化时立即重建 Scene 生效。
+        let showMenuBarExtra = settings.showMenuBarExtra
         // MAC-R1-003：`.commands` 只能挂一次。SwiftUI 会合并所有 Scene 的命令集，
         // 在 `mainWindow` 与 `secondary-bot` 各挂一份相同的 `FachuanCommands`
         // 会让编辑/显示菜单项成对重复。命令集挂在 `mainWindow`（Scene 声明随 App 常驻，
@@ -43,7 +45,11 @@ struct FachuanApp: App {
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
 
-        MenuBarExtra {
+        // NOW-1：用户可在设置里隐藏菜单栏图标（关闭即由系统移除，重开恢复；⌥Space / 主窗不受影响）。
+        MenuBarExtra(isInserted: Binding(
+            get: { showMenuBarExtra },
+            set: { settings.showMenuBarExtra = $0 }
+        )) {
             FachuanMenuBarContainer(model: model, settings: settings)
                 .fachuanTextScale(settings.textScale)
         } label: {

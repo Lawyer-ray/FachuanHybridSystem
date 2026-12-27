@@ -24,6 +24,15 @@ extension SettingsView {
 
         SettingsGroup(title: "菜单栏工作台") {
             SettingsRow(
+                title: "显示菜单栏图标",
+                description: "关闭后可从菜单栏移除法穿图标，仍可通过 Dock、⌥Space 悬浮速问或主窗口使用。"
+            ) {
+                Toggle("显示菜单栏图标", isOn: $settings.showMenuBarExtra)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            SettingsRow(
                 title: "主按钮点缀色",
                 description: "菜单栏工作台主按钮与选中态的点缀色风味。"
             ) {
