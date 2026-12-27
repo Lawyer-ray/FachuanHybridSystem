@@ -29,14 +29,26 @@ export {
   wouldCycle,
 } from './detail/chain-domain'
 
-export type { MetaPart, PartyGroup, TimelineEntry } from './detail/case-section-domain'
-export { caseMetaParts, legalStatusGroups, timelineEntries } from './detail/case-section-domain'
+export type { CaseSectionView, MetaPart, PartyGroup, TimelineEntry } from './detail/case-section-domain'
+export {
+  CASE_SECTION_VIEW_KEY_PREFIX,
+  caseMetaParts,
+  caseSectionViewKey,
+  legalStatusGroups,
+  parseCaseSectionView,
+  readCaseSectionView,
+  timelineEntries,
+  writeCaseSectionView,
+} from './detail/case-section-domain'
 
-export type { Deadline } from './detail/rail-domain'
+export type { Deadline, DueTone } from './detail/rail-domain'
 export {
   buildDeadlines,
   contactGroups,
+  dueDays,
   dueLabel,
+  dueTone,
+  dueToneLabel,
   feeStats,
   moneyRows,
   railFacts,

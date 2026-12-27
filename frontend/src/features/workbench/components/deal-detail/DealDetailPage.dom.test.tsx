@@ -870,11 +870,35 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(items[0]).toMatch(/补充代理意见递交/)
     expect(items[0]).toMatch(/^材料/)
     expect(items).toHaveLength(3)
-    expect(within(list).getByText(/· 今天/)).toBeTruthy()
+    // 期限行换成带 aria-label 的统一状态图形：今天到期可被读屏念出来，「· 今天」口径改说「今天到期」
+    expect(within(list).getByRole('img', { name: '今天到期' })).toBeTruthy()
+    expect(within(list).getByText(/今天到期/)).toBeTruthy()
+    expect(within(list).getAllByRole('img', { name: '10 天后' })).toHaveLength(2)
     expect(screen.queryByText('已完成的不该出现')).toBeNull()
     expect(screen.queryByText('昨天的已过期')).toBeNull()
     expect(remindersMock).toHaveBeenCalledWith(1)
     expect(remindersMock).toHaveBeenCalledWith(2)
+  })
+
+  it('期限空态不是纯小字：有「＋ 新增期限」按钮，一点就开新增期限弹窗', async () => {
+    getContractMock.mockResolvedValueOnce(makeContract({ reminders: [] }))
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1, logs: [] })])
+    remindersMock.mockImplementation(async () => [])
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(screen.getByText('新增期限')).toBeTruthy()
+  })
+
+  it('合同未勾代理阶段且无案件：空态带「去编辑代理阶段」链接指向项目编辑页', async () => {
+    getContractMock.mockResolvedValueOnce(makeContract({ representation_stages: [] }))
+    casesMock.mockResolvedValueOnce([])
+    setupUi()
+    expect(await screen.findByText('合同没有勾选代理阶段，也还没有立案的程序')).toBeTruthy()
+    const link = screen.getByRole('link', { name: '去编辑代理阶段' })
+    expect(link.getAttribute('href')).toBe('/projects/7/edit')
   })
 
   it('法院联系人按机构分组、律师带证号、涉案与收费取链上标的与合同费用', async () => {

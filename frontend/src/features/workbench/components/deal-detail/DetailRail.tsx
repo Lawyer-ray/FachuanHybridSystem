@@ -4,12 +4,12 @@ import { EmptyBlock } from '@/components/shared/AsyncState'
 import { copyText } from '@/lib/clipboard'
 import type { DealContact, DealTeamMember, WorkbenchDeal } from '../../types'
 import type { Deadline } from './detail-domain'
-import { dueLabel } from './detail-domain'
+import { dueDays, dueLabel, dueTone, dueToneLabel } from './detail-domain'
 import { RailFacts, RailParties, RailSupps } from './RailArchive'
 import { RailFees } from './RailFees'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { ContractFolderSection } from './ContractFolderSection'
-import { Card, CopyText, RailAction, RailSection } from './ui'
+import { Card, CopyText, DueGlyph, RailAction, RailSection } from './ui'
 
 /**
  * 右栏合同卡：期限（未来预警，红色只给「今天」）· 当事人 · 法院联系人 · 律师 ·
@@ -102,38 +102,50 @@ export function DetailRail({
         >
           {deadlines.length === 0 ? (
             /* 节内空态：共享件的居中内边距在 320px 右栏里太高，压成一行小字 */
-            <EmptyBlock className="justify-start px-0 py-0 text-left text-small text-muted-foreground/70">
+            <EmptyBlock
+              className="justify-start px-0 py-0 text-left text-small text-muted-foreground"
+              action={<RailAction onClick={onAddDue}>＋ 新增期限</RailAction>}
+            >
               暂无未来期限
             </EmptyBlock>
           ) : (
-            deadlines.map((d) => (
-              <div key={d.key} className="grid grid-cols-[14px_1fr] py-1.5">
-                <span className="relative">
-                  <span
-                    className={
-                      'absolute top-[6px] rounded-full ' + (d.today ? 'left-[2.5px] size-[8px] bg-status-red' : 'left-[3px] size-[7px] bg-border')
-                    }
-                  />
-                </span>
-                <span className="min-w-0 pl-[7px]">
-                  <span className={'block text-small leading-[1.5] ' + (d.today ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')}>
-                    {d.typeLabel && (
-                      <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
-                        {d.typeLabel}
-                      </span>
-                    )}
-                    {d.content}
+            deadlines.map((d) => {
+              const tone = dueTone(d.due, today)
+              const toneLabel = dueToneLabel(tone, dueDays(d.due, today) ?? d.daysLeft)
+              const urgent = tone === 'today' || tone === 'overdue'
+              return (
+                <div key={d.key} className="grid grid-cols-[14px_1fr] py-1.5">
+                  <span className="relative">
+                    <DueGlyph tone={tone} label={toneLabel} className="absolute top-[6px] left-[3px]" />
                   </span>
-                  {/* 窄屏允许折行：到期文案 + 范围标签都是 nowrap 时，在 320–360 的
-                      宽度里会顶出卡片边缘 */}
-                  <span className="mt-px block text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums max-[680px]:whitespace-normal">
-                    {dueLabel(d.due, today)}
-                    {d.today ? ' · 今天' : ''}
-                    <b className="ml-2 font-[620] text-muted-foreground">{d.scope}</b>
+                  <span className="min-w-0 pl-[7px]">
+                    <span className={'block text-small leading-[1.5] ' + (urgent ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')}>
+                      {d.typeLabel && (
+                        <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
+                          {d.typeLabel}
+                        </span>
+                      )}
+                      {d.content}
+                    </span>
+                    {/* 窄屏允许折行：到期文案 + 范围标签都是 nowrap 时，在 320–360 的
+                        宽度里会顶出卡片边缘 */}
+                    <span
+                      className={
+                        'mt-px block text-meta whitespace-nowrap tabular-nums max-[680px]:whitespace-normal ' +
+                        (urgent
+                          ? 'text-status-red-fg'
+                          : tone === 'soon3'
+                            ? 'text-status-yellow-fg'
+                            : 'text-muted-foreground')
+                      }
+                    >
+                      {dueLabel(d.due, today)} · {toneLabel}
+                      <b className="ml-2 font-[620] text-muted-foreground">{d.scope}</b>
+                    </span>
                   </span>
-                </span>
-              </div>
-            ))
+                </div>
+              )
+            })
           )}
         </RailSection>
 
@@ -143,7 +155,7 @@ export function DetailRail({
           <RailSection title="法院联系人">
             {contactGroups.map((g) => (
               <div key={g.group}>
-                <div className="mt-2 mb-[3px] text-meta font-[650] text-muted-foreground/80 first:mt-0">{g.group}</div>
+                <div className="mt-2 mb-[3px] text-meta font-[650] text-muted-foreground first:mt-0">{g.group}</div>
                 {g.rows.map((r, i) => (
                   <div key={r.name + i}>
                     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-[3.5px] text-small">
@@ -156,7 +168,7 @@ export function DetailRail({
                         </span>
                       )}
                     </div>
-                    {r.address && <div className="pb-1 text-meta leading-[1.6] break-words text-muted-foreground/80">{r.address}</div>}
+                    {r.address && <div className="pb-1 text-meta leading-[1.6] break-words text-muted-foreground">{r.address}</div>}
                   </div>
                 ))}
               </div>
