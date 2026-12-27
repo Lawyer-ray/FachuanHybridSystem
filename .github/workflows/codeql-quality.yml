@@ -36,12 +36,12 @@ jobs:
         language: ["python", "javascript-typescript"]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Initialize CodeQL (code-quality)
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # `queries` 输入会覆盖 config-file 里的 queries（无 `+` 前缀），
@@ -50,7 +50,7 @@ jobs:
           queries: code-quality
 
       - name: Analyze (code-quality, 不上传告警)
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}/quality"
           # 关键：只跑查询、不写 code-scanning（不上传 SARIF），不碰 Security tab 存量，
