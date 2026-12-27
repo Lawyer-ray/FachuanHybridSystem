@@ -157,6 +157,9 @@ final class SpotlightIndexer {
     private var pendingSync: PendingSync?
     private var scheduledSyncTask: Task<Void, Never>?
     private var operationTail: Task<Void, Never>?
+    /// 关闭态幂等：默认关闭时每次会话刷新都会调用 `sync(enabled: false)`，
+    /// 不能每次都排一次整库 `deleteAll`；仅在进入关闭态后清一次，重新启用后复位。
+    private var disabledStateCleared = false
 
     /// 生产默认构造：命名索引 + 旧默认索引迁移。
     convenience init() {
@@ -197,9 +200,10 @@ final class SpotlightIndexer {
     /// 会话列表刷新 / 设置开关 / 解锁恢复时调用。防抖合并多次刷新，按 diff 增量写索引。
     func sync(sessions: [AgentSession], accountID: String, enabled: Bool) {
         guard enabled else {
-            clearAll()
+            clearForDisabledIfNeeded()
             return
         }
+        disabledStateCleared = false
         // 锁屏/遮罩期间绝不写回索引，等 resume 再同步
         guard !maskedAccounts.contains(accountID) else { return }
 
@@ -235,8 +239,16 @@ final class SpotlightIndexer {
         }
     }
 
+    /// Spotlight 关闭态幂等：首次进入关闭态（或刚由开启切回关闭）清一次整库，后续刷新直接跳过。
+    private func clearForDisabledIfNeeded() {
+        guard !disabledStateCleared else { return }
+        clearAll()
+    }
+
     /// 退登 / 关闭开关：取消在途同步，等在途操作结束后清空整份索引。
     func clearAll() {
+        // 同步置位：同一刷新周期内连续调用 `sync(enabled: false)` 不会重复排队 deleteAll。
+        disabledStateCleared = true
         pendingSync = nil
         scheduledSyncTask?.cancel()
         scheduledSyncTask = nil
@@ -252,6 +264,8 @@ final class SpotlightIndexer {
             if cleared {
                 FachuanLog.record(.spotlight_cleared, level: .info)
             } else {
+                // 失败时复位：下次会话刷新（或下次关闭态同步）重试清理，避免残留索引无法自愈。
+                self.disabledStateCleared = false
                 FachuanLog.record(.spotlight_clear_failed, level: .warning)
             }
         }
@@ -435,16 +449,21 @@ final class SpotlightIndexer {
         sessions: [AgentSession],
         accountID: String
     ) -> (fingerprints: [String: Fingerprint], titles: [String: String]) {
-        let sorted = sessions.sorted { lhs, rhs in
-            // 先按解析后的时间比，解析失败再回退 ISO 字符串字典序；同时间用 sessionId 兜底。
-            if let left = parseDate(lhs.updatedAt), let right = parseDate(rhs.updatedAt), left != right {
-                return left > right
+        guard !sessions.isEmpty else { return (fingerprints: [:], titles: [:]) }
+        // 预解析一次时间戳，避免排序比较器里 O(n log n) 次重复解析（空列表在上面直接短路）。
+        let sorted = sessions
+            .map { (session: $0, date: parseDate($0.updatedAt)) }
+            .sorted { lhs, rhs in
+                // 先按解析后的时间比，解析失败再回退 ISO 字符串字典序；同时间用 sessionId 兜底。
+                if let left = lhs.date, let right = rhs.date, left != right {
+                    return left > right
+                }
+                if lhs.session.updatedAt != rhs.session.updatedAt {
+                    return lhs.session.updatedAt > rhs.session.updatedAt
+                }
+                return lhs.session.sessionId < rhs.session.sessionId
             }
-            if lhs.updatedAt != rhs.updatedAt {
-                return lhs.updatedAt > rhs.updatedAt
-            }
-            return lhs.sessionId < rhs.sessionId
-        }
+            .map { $0.session }
         var fingerprints: [String: Fingerprint] = [:]
         var titles: [String: String] = [:]
         for session in sorted {
@@ -479,22 +498,11 @@ final class SpotlightIndexer {
         )
     }
 
+    /// 复用 `SessionFilter.parseTimestamp` 的零分配 ISO-8601 快速解析：覆盖带/不带小数秒、
+    /// `T`/空格分隔、`Z`/`±HH[:]MM` 偏移与无时区 UTC 回退，避免每次调用新建
+    /// `ISO8601DateFormatter` / `DateFormatter`。
     static func parseDate(_ raw: String) -> Date? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: trimmed) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: trimmed) { return date }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: trimmed) { return date }
-        }
-        return nil
+        SessionFilter.parseTimestamp(raw)
     }
 
     static func identifier(accountID: String, sessionID: String) -> String {
