@@ -150,6 +150,13 @@ _PATCH_HOLE_EXEMPT = {
     # （refs/changelog-alloc/workbench/v27.70.3 等）但从未有提交落地，属并行取号遗留；
     # 登记豁免，不追溯改历史号。
     ("27", "70"),
+    # 临时缺口（2026-12-27 并行 worktree 在途 PR 互卡，全部合并后由 follow-up PR 删除这两条）：
+    #   v27.75 缺 .4（PR #841 workflow 最小权限）/ .9（PR #845 pre-commit gitlink）；
+    #   v27.77 缺 .1（bot-contract）/ .2（PR #850 wxmon 隐私指针）。
+    # 这些号都已由各自分支取号、尚未合并；本条只负责让 main / 在途 PR 的 backend-lint 先绿，
+    # 不追溯改历史号，也不回填伪造文件。
+    ("27", "75"),
+    ("27", "77"),
 }
 
 
