@@ -180,16 +180,14 @@ def _find_existing(
     canonical_url: str,
     content_sha256: str,
 ) -> CapturedSource | None:
-    return (
-        CapturedSource.objects.filter(
-            lawyer_id=lawyer_id,
-            case_id=case_id,
-            canonical_url=canonical_url,
-            content_sha256=content_sha256,
-        )
-        .order_by("id")
-        .first()
+    queryset = CapturedSource.objects.filter(
+        lawyer_id=lawyer_id,
+        canonical_url=canonical_url,
+        content_sha256=content_sha256,
     )
+    # case_id 为 None 时用 isnull 查询（django-stubs 不接受把 None 直接传给 FK filter）。
+    queryset = queryset.filter(case_id=case_id) if case_id is not None else queryset.filter(case_id__isnull=True)
+    return queryset.order_by("id").first()
 
 
 def media_archive_relative_path(lawyer_id: int, content_sha256: str) -> str:
