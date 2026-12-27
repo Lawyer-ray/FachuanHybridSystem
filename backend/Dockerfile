@@ -3,7 +3,7 @@
 #   docker buildx imagetools inspect python:3.12-slim
 # 取新的 `Digest:` 替换下一行并改版本注记（dependabot 的 docker ecosystem 也会提 PR）。
 # 对应上游版本：python 3.12.16 / debian trixie-slim（2026-12-19 构建）。
-FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # 默认使用官方 PyPI，镜像构建时可通过 --build-arg 覆盖为国内源
 ARG UV_INDEX_URL=https://pypi.org/simple/
