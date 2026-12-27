@@ -4,7 +4,7 @@ import logging
 from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from ninja import Router
 
 from apps.contracts.schemas import (
@@ -34,9 +34,10 @@ router.add_router("", contract_log_router, tags=["项目事项日志"])
 # 也不构建对应嵌套 DTO。此前 slim 只是 from_orm 全量构建后 data.pop()，DB/DTO 成本没省。
 #
 # 口径开关（2026-11-27 实测纠正两处注释漂移）：slim **不是**「响应里不含该键」。
-# `_serialize_contract` 走 model_dump(by_alias=True)、不带 exclude_unset，所以每个键都
-# 算「已 set」，端点上的 exclude_unset=True 无键可剔——实测首行 34 个键里
-# finalized_materials 就是 []。slim 省的是 DB 取数与 DTO 构建，不是响应键。
+# `_serialize_contract` 走 model_dump(by_alias=True)、不带 exclude_unset，每个键都在——
+# 实测首行 34 个键里 finalized_materials 就是 []。列表端点现在直出序列化结果
+# （见 _render_json），不再经过 Ninja 的 re-validation，端点上的 exclude_unset=True
+# 只剩 OpenAPI 声明作用，无键可剔。slim 省的是 DB 取数与 DTO 构建，不是响应键。
 # 消费方不要依赖「键不存在」来判 slim（前端 types.ts 的同名注释已同步改）。
 _SLIM_EXCLUDED_FIELDS = frozenset({"finalized_materials", "client_payment_records"})
 
@@ -65,6 +66,20 @@ def _serialize_contract(contract: Any, *, slim: bool = False) -> dict:
     return ContractOut.from_orm(source).model_dump(by_alias=True)
 
 
+def _render_json(request: HttpRequest, payload: Any) -> str:
+    """把已序列化的 payload 渲染成 JSON 文本，供端点直接塞进 HttpResponse。
+
+    必须走站点渲染器 UTF8JSONRenderer（apiSystem/api.py:41）——它就是 Ninja 默认路径
+    用的那一个：ensure_ascii=False（中文不转义）+ default=str + 紧凑分隔符，并且挂着
+    insight 响应采集钩子。自己拼 json.dumps 少任何一项都会让响应体与 Ninja 路径
+    不再逐字节一致（或丢掉 ActivityEvent）。
+    与 apps/cases/api/case_api.py 的同名 helper 同源。
+    """
+    from apiSystem.api import UTF8JSONRenderer
+
+    return UTF8JSONRenderer().render(request, payload, response_status=200)
+
+
 def _get_contract_service() -> Any:
     from apps.contracts.services.contract.wiring import get_contract_service
 
@@ -86,6 +101,7 @@ def _get_access_policy() -> Any:
 @router.get("/contracts", response=ContractListPageOut, by_alias=True, exclude_unset=True)
 async def list_contracts(  # pragma: no cover
     request: HttpRequest,
+    response: HttpResponse,
     case_type: str | None = None,
     case_group: Literal["litigation", "nonlitigation"] | None = None,
     status: str | None = None,
@@ -97,7 +113,7 @@ async def list_contracts(  # pragma: no cover
     include_facets: bool = True,
     page: int = 1,
     page_size: int = 50,
-) -> Any:
+) -> HttpResponse:
     """
     获取合同列表（服务端分页 + 全库 facets 计数），返回
     {items, total, page, page_size, status_counts, cat_counts, fee_counts}；
@@ -116,13 +132,18 @@ async def list_contracts(  # pragma: no cover
       材料预处理识别出「这份合同属于哪个委托」时用它——客户送审的合同
       由客户与第三方签订，无案号、无 OA 编号，当事人名称是唯一可靠锚点。
 
+    响应体直出：`ContractListPageOut` 是单一类，但端点返回的是 dict（非 BaseModel 实例），
+    Ninja 的快路径（ninja/operation.py:426-447）仍走不到，会对 items 里每行已序列化的
+    dict 再做一遍 model_validate + model_dump；这里直接渲染成 HttpResponse 跳掉它
+    （operation.py:384 对 HttpResponse 原样放行）。`response=` 声明不变，OpenAPI 形状不变。
+
     Requirements: 6.1, 6.2, 6.3
     """
     service = _get_domain_service()
     ctx = await sync_to_async(extract_request_context)(request)
     ps = max(1, min(page_size, 500))
 
-    def _do() -> Any:
+    def _do() -> HttpResponse:
         data = service.list_contracts_page(
             page=max(1, page),
             page_size=ps,
@@ -139,7 +160,7 @@ async def list_contracts(  # pragma: no cover
             party=party,
             include_facets=include_facets,
         )
-        return {
+        payload = {
             "items": [_serialize_contract(c, slim=slim) for c in data["items"]],
             "total": data["total"],
             "page": max(1, page),
@@ -148,6 +169,10 @@ async def list_contracts(  # pragma: no cover
             "cat_counts": data["cat_counts"],
             "fee_counts": data["fee_counts"],
         }
+        # response 是 Ninja 注入的 temporal response（已是 200 + JSON content_type），
+        # 填好 content 后返回即被 operation.py:384 原样放行。
+        response.content = _render_json(request, payload)
+        return response
 
     return await sync_to_async(_do)()
 
