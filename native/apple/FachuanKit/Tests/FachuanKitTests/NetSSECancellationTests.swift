@@ -2,7 +2,7 @@ import XCTest
 @testable import FachuanKit
 
 /// PR-7 回归：SSE 取消底层 URLSessionDataTask、非 2xx 错误体 2048 上限取消、
-/// 401 重放顺序、`idleTimeout` 透传与默认值（后端 keepalive 上线前保持 3600）。
+/// 401 重放顺序、`idleTimeout` 透传与默认值（后端 20s keepalive 上线后默认 75s）。
 final class NetSSECancellationTests: XCTestCase {
     override func tearDown() {
         NetMockURLProtocol.reset()
@@ -150,10 +150,10 @@ final class NetSSECancellationTests: XCTestCase {
 
     // MARK: - idleTimeout 透传与默认值
 
-    func testDefaultSSEIdleTimeoutStays3600UntilBackendKeepaliveShips() {
-        // 前置：后端 chat_api.py 的 20s `: keepalive` 尚未上线（`rg -n keepalive backend/apps/agent` 0 命中）。
-        // 审批等待 300s / 紧急 900s 期间无字节，默认值降到 75 会误断；keepalive 上线并验证前保持 3600。
-        XCTAssertEqual(LiveCopilotAPI.defaultSSEIdleTimeout, 3600)
+    func testDefaultSSEIdleTimeoutIs75AfterBackendKeepalive() {
+        // 后端 chat_api.py 已每 20s 发 `: keepalive` 注释帧（PR #869，`with_keepalive`），
+        // 审批等待（300s / 900s）与长工具调用期间靠它保活；75s = 3.75×20s，留足网络抖动余量。
+        XCTAssertEqual(LiveCopilotAPI.defaultSSEIdleTimeout, 75)
     }
 
     func testInjectedIdleTimeoutReachesSendMessageAndRegenerateRequests() async throws {
@@ -197,6 +197,69 @@ final class NetSSECancellationTests: XCTestCase {
             agents: [],
             idempotencyKey: "idem-default"
         ) {}
-        XCTAssertEqual(try XCTUnwrap(recorder.requests.last?.timeout), 3600, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(recorder.requests.last?.timeout), 75, accuracy: 0.0001)
+    }
+
+    // MARK: - 默认 75s 只作用于 SSE，不误伤普通 REST 请求
+
+    func testDefaultIdleTimeoutReachesSSERequestsWithoutChangingRESTTimeout() async throws {
+        let recorder = NetRequestRecorder()
+        NetMockURLProtocol.install { request in
+            recorder.record(request)
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/messages") || path.hasSuffix("/regenerate") {
+                return .sse([Data("data: {\"type\":\"done\",\"session_id\":\"s-1\"}\n\n".utf8)])
+            }
+            return .json(
+                #"{"session_id":"s-1","title":"","status":"idle","llm_model":"kimi-2.6","agent_kind":"pi","origin":"chat","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"#
+            )
+        }
+        let api = LiveCopilotAPI(
+            baseURL: URL(string: "https://example.test/api/v1")!,
+            tokenStore: NetMockTokenStore(access: "token-1"),
+            session: NetMockURLProtocol.makeSession()
+        )
+
+        for try await _ in try await api.sendMessage(
+            sessionId: "s-1",
+            message: "hi",
+            agents: [],
+            idempotencyKey: "idem-default-sse"
+        ) {}
+        XCTAssertEqual(
+            try XCTUnwrap(recorder.requests.last?.timeout), 75, accuracy: 0.0001,
+            "默认 sendMessage SSE 请求必须携带 75s 空闲超时"
+        )
+
+        for try await _ in try await api.regenerate(
+            sessionId: "s-1",
+            fromMessageId: 3,
+            mode: .regenerate,
+            agent: nil
+        ) {}
+        XCTAssertEqual(
+            try XCTUnwrap(recorder.requests.last?.timeout), 75, accuracy: 0.0001,
+            "默认 regenerate SSE 请求必须携带 75s 空闲超时"
+        )
+
+        _ = try await api.createSession(title: "普通请求", agentKind: nil, scope: .chat)
+        let restTimeout = try XCTUnwrap(recorder.requests.last?.timeout)
+        XCTAssertNotEqual(restTimeout, 75, "普通 REST 请求不被 SSE idleTimeout 影响")
+        XCTAssertEqual(restTimeout, 60, accuracy: 0.0001, "普通 REST 请求保持 URLRequest 默认 60s 超时")
+    }
+
+    func testKeepaliveCommentFrameIsIgnoredAndDoesNotBreakFollowingDelta() async throws {
+        let payload = ": keepalive\n\ndata: {\"type\":\"delta\",\"content\":\"ok\"}\n\n: keepalive\n\n"
+        NetMockURLProtocol.install { _ in
+            .sse([Data(payload.utf8)])
+        }
+
+        var frames: [SSEFrame] = []
+        for try await frame in makeSSEClient().stream(request: makeRequest()) {
+            frames.append(frame)
+        }
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertEqual(frames[0].event.type, "delta")
+        XCTAssertEqual(frames[0].event.content, "ok")
     }
 }
