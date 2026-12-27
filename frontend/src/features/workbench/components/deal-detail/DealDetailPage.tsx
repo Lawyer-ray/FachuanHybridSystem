@@ -144,6 +144,8 @@ export function DealDetailPage() {
   /**
    * 页头的代理阶段 chip：直接取**未被 trimPlan 裁剪**的计划——
    * 页头回答「合同约定了哪些程序」，进度条回答「走到哪了」，两件事。
+   * 只在顶部既不画进度条也不画程序图时传（single / none）；multi 的泳道图已有
+   * 阶段列头、卡头也有阶段名，页头再来一排 chip 就是三遍。
    */
   const stageChips = useMemo(() => plan.map((p) => ({ stage: p.stage, state: p.state })), [plan])
   /**
@@ -209,7 +211,12 @@ export function DealDetailPage() {
   useDealCopilotContext(deal, '委托详情')
 
   const jump = useCallback((caseId: number) => {
-    document.getElementById('case-' + caseId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    // 减少动态偏好下用即时滚动：smooth 是装饰，不是信息
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    document.getElementById('case-' + caseId)?.scrollIntoView({
+      behavior: reduce ? 'auto' : 'smooth',
+      block: 'start',
+    })
     setHl(caseId)
   }, [])
 
@@ -240,7 +247,8 @@ export function DealDetailPage() {
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
       <DetailHeader
         deal={deal}
-        stageChips={showStepper ? undefined : stageChips}
+        /* 画了进度条（chain）或程序图（multi）时，阶段已在顶部/卡头说过，页头不再重复 */
+        stageChips={showStepper || showOverview ? undefined : stageChips}
         onOpenActions={() => setActionsFor({ id: null, label: '' })}
       />
 
@@ -287,7 +295,9 @@ export function DealDetailPage() {
           />
         }
       >
-        <div className="min-w-0">
+        {/* 单案/零案限宽 880px：超宽屏 1fr 会拉到 1300px+，而单案卡只有一行段头 + 四行
+            文件夹，拉满后大半张卡是空白。多案瀑布流自己分两列、并排文档让宽给画布。 */}
+        <div className={'min-w-0 ' + (ordered.length <= 1 && !docSideBySide ? 'max-w-[880px]' : '')}>
           {d.casesError ? (
             /* 案件列表错不能当空列表：律师会读成「本案没有程序」 */
             <ErrorBlock

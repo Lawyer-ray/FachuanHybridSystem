@@ -25,8 +25,11 @@ export function CaseLogTimeline({
 }) {
   if (entries.length === 0) {
     return (
-      <EmptyBlock className="justify-start px-0 py-2 text-left text-small text-muted-foreground/70">
-        还没有项目日志
+      <EmptyBlock className="items-start justify-start px-0 py-2 text-left text-small text-muted-foreground">
+        <span className="text-body text-secondary-foreground">还没有项目日志</span>
+        <span className="mt-1 block text-meta text-muted-foreground">
+          点上方「＋ 记日志」记第一笔；带日期的日志会画在时间线上。
+        </span>
       </EmptyBlock>
     )
   }
@@ -74,7 +77,7 @@ export function CaseLogTimeline({
               {/* 署名在正文块内、句尾之后：落款读在句末。另起一行会把每条日志拉高 18px，
                   还在时间轴上再铺一层灰——一屏六条就是六行灰字 */}
               {(e.who || e.n > 1) && (
-                <span className="ml-1.5 text-meta font-[400] whitespace-nowrap text-muted-foreground/70 tabular-nums">
+                <span className="ml-1.5 text-meta font-[400] whitespace-nowrap text-muted-foreground tabular-nums">
                   {e.who}
                   {e.n > 1 && <MergedTimes dates={e.dates} />}
                 </span>
@@ -134,7 +137,7 @@ function MergedTimes({ dates }: { dates: string[] }) {
         ×{dates.length}
       </button>
       {open && (
-        <span className="mt-0.5 block text-meta text-muted-foreground/70">各次：{dates.join('、')}</span>
+        <span className="mt-0.5 block text-meta text-muted-foreground">各次：{dates.join('、')}</span>
       )}
     </span>
   )

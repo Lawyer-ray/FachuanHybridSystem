@@ -507,6 +507,18 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(todos.map((el) => el.textContent)).toEqual(['二审', '执行'])
   })
 
+  it('多案程序图（multi）：页头不再重复代理阶段 chip（泳道列头与卡头已经说过）', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
+    ])
+    setupUi()
+    await screen.findByText('2 个案件')
+    // 单案时页头必须摆出的那一排，在 multi 里收起：否则「代理阶段」同一屏三处
+    expect(screen.queryByText('代理阶段')).toBeNull()
+    expect(screen.queryByTitle('未启动')).toBeNull()
+  })
+
   it('系列案形态（4 案互不相干）：树里一案一行（单案的线不套两层），点行滚到该案', async () => {
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, name: '刘某某诉某电器公司民间借贷纠纷', cause_of_action: '民间借贷纠纷', start_date: '2025-08-31' }),
@@ -836,6 +848,15 @@ describe('DealDetailPage 程序链与案件节', () => {
     const jump = await screen.findByTitle('跳到 二审')
     jump.click()
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.calls[0]?.[0]).toMatchObject({ behavior: 'smooth' })
+  })
+
+  it('prefers-reduced-motion: reduce 时跳转用即时滚动（auto）而不是 smooth', async () => {
+    media.set('(prefers-reduced-motion: reduce)', true)
+    setupUi()
+    const jump = await screen.findByTitle('跳到 二审')
+    jump.click()
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.calls[0]?.[0]).toMatchObject({ behavior: 'auto' })
   })
 })
 

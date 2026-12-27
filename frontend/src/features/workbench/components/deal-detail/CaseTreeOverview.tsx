@@ -51,13 +51,13 @@ export function CaseTreeOverview({ cases, onJump }: { cases: DealCase[]; onJump:
   return (
     <Card className="mb-[18px] max-[680px]:overflow-hidden">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-[13px] pb-1.5 max-[680px]:px-3.5">
-        <span className="text-micro font-[650] tracking-[0.07em] text-muted-foreground/70">诉讼程序图</span>
+        <span className="text-micro font-[650] tracking-[0.07em] text-muted-foreground">诉讼程序图</span>
         <span className="text-body font-[620] tabular-nums">{cases.length} 个案件</span>
         <span className="text-small text-muted-foreground tabular-nums">
           {cases.length - done} 在办 · {done} 已结
         </span>
         {/* 图例：色点语义必须写出来，否则读者只能猜 7px 的实心/空心哪个是结了的 */}
-        <span className="ml-auto flex items-center gap-3 text-micro text-muted-foreground/80">
+        <span className="ml-auto flex items-center gap-3 text-micro text-muted-foreground">
           <span className="flex items-center gap-1">
             <StateDot state="cur" size={7} />
             在办
@@ -101,7 +101,7 @@ export function CaseTreeOverview({ cases, onJump }: { cases: DealCase[]; onJump:
               <p key={w.caseId} className="text-meta leading-[1.5] text-muted-foreground">
                 <b className="font-[620] text-secondary-foreground">程序序待核</b>
                 {'：' + w.stage + '的前提是生效裁判，但这条线的前序「' + w.blockerStage + '」仍在办'}
-                <span className="text-muted-foreground/70">{' — ' + w.blockerName}</span>
+                <span className="text-muted-foreground">{' — ' + w.blockerName}</span>
               </p>
             ))}
           </div>

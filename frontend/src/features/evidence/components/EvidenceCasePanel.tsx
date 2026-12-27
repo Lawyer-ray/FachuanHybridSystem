@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { Button } from '@/components/ui/button'
+import { getApiBaseUrl } from '@/lib/api'
 import { groupFindingsByItem } from '../domain'
 import { useEvidenceAudit } from '../hooks/use-evidence-audit'
 import { useEvidenceList } from '../hooks/use-evidence-list'
@@ -35,9 +36,20 @@ export function EvidenceCasePanel({ caseId }: { caseId: number }) {
   }
   if (lists.length === 0) {
     return (
-      <EmptyBlock>
-        本案还没有证据清单
-        <div className="mt-1 text-meta text-muted-foreground/70">请在后台创建清单，或等后续版本在前端新建</div>
+      <EmptyBlock
+        className="py-6"
+        action={
+          <Button variant="outline" size="sm" asChild>
+            <a href={evidenceAdminUrl(caseId)} target="_blank" rel="noreferrer">
+              去后台创建清单 ↗
+            </a>
+          </Button>
+        }
+      >
+        <div className="text-body text-secondary-foreground">本案还没有证据清单</div>
+        <div className="mt-1 text-meta text-muted-foreground">
+          证据清单在后台按案件建立，建好后这里会自动列出明细与体检结果。
+        </div>
       </EmptyBlock>
     )
   }
@@ -48,6 +60,19 @@ export function EvidenceCasePanel({ caseId }: { caseId: number }) {
       {activeListId === null ? null : <EvidenceListPane key={activeListId} caseId={caseId} listId={activeListId} />}
     </div>
   )
+}
+
+/**
+ * 后台「证据清单」列表地址：admin 与 api 同源，由 API base 去掉 `/api/v1` 推导
+ * （与 material-prep 收件箱的法院短信后台入口同一个口径）。`case__id__exact` 是
+ * Django admin `list_filter=("case", …)` 的标准过滤参数，直接把律师送到本案清单。
+ * 注意：本地 dev 的 vite proxy 只转发 `/api` 与 `/media`，`/admin/` 在 dev 下会落到
+ * SPA 兜底（同收件箱那个入口的已知现状）；生产同源部署由 nginx 转发。
+ */
+function evidenceAdminUrl(caseId: number): string {
+  const apiBase = getApiBaseUrl()
+  const root = apiBase.endsWith('/api/v1') ? apiBase.slice(0, -'/api/v1'.length) : apiBase
+  return `${root}/admin/evidence/evidencelistproxy/?case__id__exact=${caseId}`
 }
 
 /** 单张清单：明细 + 体检 + 抽屉。清单一切换就整体重挂（抽屉与选中行随之清空） */
