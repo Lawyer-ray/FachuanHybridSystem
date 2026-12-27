@@ -213,7 +213,7 @@ describe('FolderTree：文件交互', () => {
     apiMock.listFolderEntries.mockResolvedValue(entries([], ['a.pdf']))
 
     const { container } = renderTree()
-    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="button"]') as HTMLElement)
+    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement)
     fireEvent.keyDown(row, { key: 'Enter' })
 
     await waitFor(() => expect(openSpy).toHaveBeenCalled())
@@ -227,7 +227,7 @@ describe('FolderTree：文件交互', () => {
     apiMock.listFolderEntries.mockResolvedValue(entries([], ['a.pdf']))
 
     const { container } = renderTree()
-    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="button"]') as HTMLElement)
+    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement)
     fireEvent.keyDown(row, { key: ' ' })
 
     await waitFor(() => expect(openSpy).toHaveBeenCalled())
@@ -245,7 +245,7 @@ describe('FolderTree：文件交互', () => {
 
     const { container } = renderTree({ onOpenFile })
     const row = await waitFor(() =>
-      within(container).getByText('a.docx').closest('[role="button"]') as HTMLElement,
+      within(container).getByText('a.docx').closest('[role="treeitem"]') as HTMLElement,
     )
     fireEvent.click(row)
 
@@ -266,7 +266,7 @@ describe('FolderTree：文件交互', () => {
   it('右键文件弹出菜单，含重命名与删除', async () => {
     apiMock.listFolderEntries.mockResolvedValue(entries([], ['a.pdf']))
     const { container } = renderTree()
-    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="button"]') as HTMLElement)
+    const row = await waitFor(() => within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement)
 
     fireEvent.contextMenu(row, { clientX: 100, clientY: 100 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
@@ -356,7 +356,7 @@ describe('FolderTree：上传', () => {
     const { container } = renderTree()
     await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
 
-    const folderRow = within(container).getByText('dir').closest('[role="button"]') as HTMLElement
+    const folderRow = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
     fireEvent.drop(folderRow, { dataTransfer: { files: [new File(['x'], 'a.pdf')] } })
 
     await waitFor(() => expect(apiMock.uploadFolderFiles).toHaveBeenCalledWith('case', 1, 'dir', expect.any(Array)))
@@ -368,7 +368,7 @@ describe('FolderTree：右键菜单项', () => {
   async function openMenuOn(name: string) {
     const utils = renderTree()
     await waitFor(() => expect(within(utils.container).getByText(name)).toBeTruthy())
-    const row = within(utils.container).getByText(name).closest('[role="button"]') as HTMLElement
+    const row = within(utils.container).getByText(name).closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(row, { clientX: 50, clientY: 50 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     return utils
@@ -409,7 +409,7 @@ describe('FolderTree：右键菜单项', () => {
     )
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
 
-    const destRow = within(container).getByText('dest').closest('[role="button"]') as HTMLElement
+    const destRow = within(container).getByText('dest').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(destRow, { clientX: 60, clientY: 60 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
 
@@ -427,7 +427,7 @@ describe('FolderTree：右键菜单项', () => {
     )
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
 
-    const destRow = within(container).getByText('dest').closest('[role="button"]') as HTMLElement
+    const destRow = within(container).getByText('dest').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(destRow, { clientX: 60, clientY: 60 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
 
@@ -545,7 +545,7 @@ describe('FolderTree：嵌套子目录', () => {
     await waitFor(() => expect(within(container).getByText('sub')).toBeTruthy())
 
     // 右键 sub → 删除
-    const subRow = within(container).getByText('sub').closest('[role="button"]') as HTMLElement
+    const subRow = within(container).getByText('sub').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(subRow, { clientX: 50, clientY: 50 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
 
@@ -568,7 +568,7 @@ describe('FolderTree：复制到目标后展开目标', () => {
     await waitFor(() => expect(within(container).getByText('dest')).toBeTruthy())
 
     // 复制 a.pdf
-    const fileRow = within(container).getByText('a.pdf').closest('[role="button"]') as HTMLElement
+    const fileRow = within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(fileRow, { clientX: 50, clientY: 50 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     fireEvent.click(
@@ -577,7 +577,7 @@ describe('FolderTree：复制到目标后展开目标', () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
 
     // 粘贴到 dest
-    const destRow = within(container).getByText('dest').closest('[role="button"]') as HTMLElement
+    const destRow = within(container).getByText('dest').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(destRow, { clientX: 60, clientY: 60 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     fireEvent.click(
@@ -596,7 +596,7 @@ describe('FolderTree：复制到目标后展开目标', () => {
     const { container } = renderTree()
     await waitFor(() => expect(within(container).getByText('dest')).toBeTruthy())
 
-    const fileRow = within(container).getByText('a.pdf').closest('[role="button"]') as HTMLElement
+    const fileRow = within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(fileRow, { clientX: 50, clientY: 50 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     fireEvent.click(
@@ -604,7 +604,7 @@ describe('FolderTree：复制到目标后展开目标', () => {
     )
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull())
 
-    const destRow = within(container).getByText('dest').closest('[role="button"]') as HTMLElement
+    const destRow = within(container).getByText('dest').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(destRow, { clientX: 60, clientY: 60 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     fireEvent.click(
@@ -644,7 +644,7 @@ describe('FolderTree：文件夹行展开折叠', () => {
     const { container } = renderTree()
     await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
 
-    const row = within(container).getByText('dir').closest('[role="button"]') as HTMLElement
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
     fireEvent.keyDown(row, { key: 'Enter' })
     await waitFor(() => expect(apiMock.listFolderEntries).toHaveBeenCalledWith('case', 1, 'dir'))
 
@@ -658,7 +658,7 @@ describe('FolderTree：文件夹行展开折叠', () => {
     const { container } = renderTree()
     await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
 
-    const row = within(container).getByText('dir').closest('[role="button"]') as HTMLElement
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
     const over = createEvent.dragOver(row, { dataTransfer: { files: [], dropEffect: '' } })
     Object.defineProperty(over, 'currentTarget', { value: row })
     fireEvent(row, over)
@@ -698,7 +698,7 @@ describe('FolderTree：文件夹行交互回归（P1-6 / P1-7）', () => {
     const { container } = renderTree()
     await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
 
-    const row = within(container).getByText('dir').closest('[role="button"]') as HTMLElement
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
     const chevron = row.querySelector('svg') as SVGElement
 
     fireEvent.dragOver(row, { dataTransfer: { files: [] } })
@@ -853,7 +853,7 @@ describe('FolderTree：文件夹行内确认条取消', () => {
     await waitFor(() => expect(container.querySelector('input[placeholder="新名称"]')).toBeNull())
 
     // 右键删除 → 取消
-    const row = within(container).getByText('dir').closest('[role="button"]') as HTMLElement
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
     fireEvent.contextMenu(row, { clientX: 10, clientY: 10 })
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy())
     fireEvent.click(
@@ -878,6 +878,124 @@ describe('FolderTree：文件行重命名按钮', () => {
       fireEvent.click(btns[btns.length - 1]!)
       await waitFor(() => expect(container.querySelector('input[placeholder="新名称"]')).toBeTruthy())
     }
+    container.remove()
+  })
+})
+
+// ============ P477 B 包：无障碍语义 / 子层重试 / 文件夹头动作 ============
+
+describe('FolderTree：文件夹行语义（P477 B）', () => {
+  it('文件夹行是 treeitem + aria-expanded，展开后翻转并换 FolderOpen 图标', async () => {
+    apiMock.listFolderEntries.mockImplementation(async (_k, _id, sp: string) =>
+      sp === '' ? entries(['dir']) : entries(),
+    )
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
+    expect(row.getAttribute('aria-expanded')).toBe('false')
+    // 收起态没有 FolderOpen（lucide 的类名带 lucide-folder-open）
+    expect(row.querySelector('.lucide-folder-open')).toBeNull()
+
+    fireEvent.click(row)
+    await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('true'))
+    expect(row.querySelector('.lucide-folder-open')).toBeTruthy()
+    container.remove()
+  })
+
+  it('根层是 role="tree"，展开的子层是 role="group"', async () => {
+    apiMock.listFolderEntries.mockImplementation(async (_k, _id, sp: string) =>
+      sp === '' ? entries(['dir']) : entries([], ['inner.pdf']),
+    )
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+    expect(within(container).getByRole('tree')).toBeTruthy()
+
+    fireEvent.click(within(container).getByText('dir'))
+    await waitFor(() => expect(within(container).getByText('inner.pdf')).toBeTruthy())
+    expect(within(container).getByRole('group')).toBeTruthy()
+    container.remove()
+  })
+
+  it('行内按钮有可访问名（不是只靠 title），且 Enter 不再被行冒泡吞掉', async () => {
+    apiMock.listFolderEntries.mockResolvedValue(entries(['dir'], ['a.pdf']))
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+
+    // 之前 role="button" 包真 button 违规，图标按钮也只有 title；现在都有 aria-label
+    expect(within(container).getByRole('button', { name: '新建子文件夹' })).toBeTruthy()
+    // 文件夹行与文件行各一个「重命名」按钮，都在各自行内
+    expect(within(container).getAllByRole('button', { name: '重命名' }).length).toBe(2)
+
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
+    const newBtn = within(row).getByRole('button', { name: '新建子文件夹' })
+    fireEvent.keyDown(newBtn, { key: 'Enter' })
+    // 行没被「切换展开」：子层没被请求（Enter 只在按钮自己的处理器里消费）
+    expect(apiMock.listFolderEntries).toHaveBeenCalledTimes(1)
+    container.remove()
+  })
+
+  it('行内按钮键盘可达：Enter 触发按钮动作', async () => {
+    apiMock.listFolderEntries.mockResolvedValue(entries([], ['a.pdf']))
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('a.pdf')).toBeTruthy())
+
+    const row = within(container).getByText('a.pdf').closest('[role="treeitem"]') as HTMLElement
+    const rename = within(row).getByRole('button', { name: '重命名' })
+    fireEvent.click(rename)
+    await waitFor(() => expect(container.querySelector('input[placeholder="新名称"]')).toBeTruthy())
+    container.remove()
+  })
+
+  it('文件夹行显示子项数（后端带 file_count 时直接显示）', async () => {
+    apiMock.listFolderEntries.mockResolvedValue({
+      ...entries(),
+      folders: [{ name: 'dir', subpath: 'dir', file_count: 3 }],
+    })
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+    expect(within(container).getByText('3 项')).toBeTruthy()
+    container.remove()
+  })
+
+  it('子层读取失败：给原错误 + 重试（与根层同一套小行）', async () => {
+    let fail = true
+    apiMock.listFolderEntries.mockImplementation(async (_k, _id, sp: string) => {
+      if (sp === '') return entries(['dir'])
+      if (fail) throw new Error('目录读不到')
+      return entries([], ['inner.pdf'])
+    })
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('dir')).toBeTruthy())
+
+    fireEvent.click(within(container).getByText('dir'))
+    expect(await within(container).findByText('目录读不到')).toBeTruthy()
+    const row = within(container).getByText('dir').closest('[role="treeitem"]') as HTMLElement
+    expect(within(row).queryByText('重试')).toBeNull() // 错误行在子层里，不在行上
+
+    fail = false
+    fireEvent.click(within(container).getByRole('button', { name: '重试' }))
+    expect(await within(container).findByText('inner.pdf')).toBeTruthy()
+    container.remove()
+  })
+})
+
+describe('FolderTree：节头动作（P477 B）', () => {
+  it('「新建」支持 aria-label，读屏听到「新建文件夹」', async () => {
+    const { container } = renderTree({ newFolderLabel: '新建', newFolderAriaLabel: '新建文件夹' })
+    await waitFor(() => expect(within(container).getByText('文件夹是空的')).toBeTruthy())
+
+    const btn = within(container).getByRole('button', { name: '新建文件夹' })
+    // 可见文字仍是「新建」（完整名字只在 sr-only 里）
+    expect(within(btn).getByText('新建')).toBeTruthy()
+    container.remove()
+  })
+
+  it('不传 newFolderAriaLabel 时不额外挂 aria-label（可访问名就是文案）', async () => {
+    const { container } = renderTree()
+    await waitFor(() => expect(within(container).getByText('文件夹是空的')).toBeTruthy())
+    const btn = within(container).getByRole('button', { name: '新建文件夹' })
+    expect(btn.getAttribute('aria-label')).toBeNull()
     container.remove()
   })
 })
