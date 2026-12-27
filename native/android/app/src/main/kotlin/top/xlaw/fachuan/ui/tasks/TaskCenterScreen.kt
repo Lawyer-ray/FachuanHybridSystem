@@ -107,6 +107,33 @@ fun usageTokenLabel(tokens: Long): String = when {
     else -> String.format(Locale.US, "%,d", tokens)
 }
 
+/**
+ * 任务状态展示文案（纯函数，N-R3-04）：`TaskItem` 只暴露归一化后的 `TaskState` 枚举，
+ * 无法区分「历史上 `task_state` 为空」与「真正的未知值」，因此展示层把 `Unknown` 统一
+ * 改文案为「未记录状态」（不再显「未知状态」），不删除、仍可点开查看会话。
+ */
+fun taskStatusLabel(state: TaskItem.TaskState): String = when (state) {
+    TaskItem.TaskState.Unknown -> "未记录状态"
+    else -> state.label
+}
+
+/** 任务展示排序档位（纯函数，N-R3-04）：活动 → 失败 → 已完成 → 已取消 → 未记录状态（Unknown 统一置底）。 */
+fun taskDisplayRank(state: TaskItem.TaskState): Int = when (state) {
+    TaskItem.TaskState.Running -> 0
+    TaskItem.TaskState.Queued -> 1
+    TaskItem.TaskState.Failed -> 2
+    TaskItem.TaskState.Succeeded -> 3
+    TaskItem.TaskState.Cancelled -> 4
+    TaskItem.TaskState.Unknown -> 5
+}
+
+/**
+ * 任务列表展示排序（纯函数，N-R3-04）：未知/空状态的历史任务（`task_state` 为空的历史数据归为 `Unknown`）
+ * 一律置底，同档按更新时间倒序；不删除条目（点开仍可查看会话）。
+ */
+fun orderTasksForDisplay(items: List<TaskItem>): List<TaskItem> =
+    items.sortedWith(compareBy<TaskItem> { taskDisplayRank(it.state) }.thenByDescending { it.updatedAt })
+
 /** 任务状态点的语义色（纯函数；色彩 token 来自主题，不硬编码）。 */
 @Composable
 private fun taskStatusColor(state: TaskItem.TaskState): Color {
@@ -130,6 +157,7 @@ fun TaskCenterScreen(store: AppSessionStore, onBack: () -> Unit, onOpenSession: 
     val usageByModel by store.stateSlice { it.usageByModel }
     val usageLoading by store.stateSlice { it.usageLoading }
     val semantic = LocalFachuanColors.current
+    val orderedItems = remember(items) { orderTasksForDisplay(items) }
 
     LaunchedEffect(Unit) {
         store.refreshTaskCenter()
@@ -277,7 +305,7 @@ fun TaskCenterScreen(store: AppSessionStore, onBack: () -> Unit, onOpenSession: 
                     }
                 }
             } else {
-                items(items = items, key = { it.sessionId }, contentType = { "task-row" }) { item ->
+                items(items = orderedItems, key = { it.sessionId }, contentType = { "task-row" }) { item ->
                     TaskRow(
                         item = item,
                         cancelling = item.sessionId in cancelling,
@@ -304,7 +332,7 @@ private fun TaskRow(item: TaskItem, cancelling: Boolean, onOpen: () -> Unit, onC
             .testTag(TaskCenterTags.row(item.sessionId))
             .clickable(onClick = onOpen)
             .semantics(mergeDescendants = true) {
-                contentDescription = "${item.title.ifBlank { "未命名任务" }}，${item.state.label}"
+                contentDescription = "${item.title.ifBlank { "未命名任务" }}，${taskStatusLabel(item.state)}"
             },
     ) {
         Column(
@@ -331,7 +359,7 @@ private fun TaskRow(item: TaskItem, cancelling: Boolean, onOpen: () -> Unit, onC
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = item.state.label,
+                    text = taskStatusLabel(item.state),
                     style = MaterialTheme.typography.labelMedium,
                     color = dotColor,
                 )
