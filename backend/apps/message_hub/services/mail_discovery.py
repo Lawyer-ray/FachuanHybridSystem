@@ -13,6 +13,17 @@ from typing import Any
 import httpx
 
 from apps.core.exceptions import ValidationException
+from apps.core.utils.outbound_guard import (
+    ALLOWED_HTTPS_PORTS,
+    ALLOWED_IMAP_PORTS,
+    OutboundTargetError,
+    is_public_ip,
+    parse_ip,
+    resolve_host_ips,
+    validate_outbound_host,
+    validate_outbound_url,
+    validate_port,
+)
 from apps.message_hub.models import MailProtocol, MessageSource
 from apps.message_hub.services.ews.ews_fetcher import list_ews_folders, resolve_ews_url
 from apps.message_hub.services.imap.imap_fetcher import (
@@ -158,12 +169,29 @@ _MX_PROVIDER_RULES: tuple[tuple[str, dict[str, Any]], ...] = (
 _LIST_MAILBOX_RE = re.compile(r'\((?P<flags>[^)]*)\)\s+"(?P<delim>[^"]*)"\s+(?P<name>.+)$')
 
 
+def _blocked_target_message(exc: OutboundTargetError) -> str:
+    return f"目标地址未通过出站安全校验（仅允许公网地址与标准邮件端口）：{exc}"
+
+
 def _probe_exchange_ews(host: str) -> tuple[bool, str]:
-    """快速探测目标主机是否开放 Exchange EWS（仅读 HTTP 401/WWW-Authenticate，不传凭证）。"""
+    """快速探测目标主机是否开放 Exchange EWS（仅读 HTTP 401/WWW-Authenticate，不传凭证）。
+
+    B-INJ-05：目标主机必须通过共享 outbound_guard 的 DNS 全量公网校验与 HTTPS 443 端口白名单，
+    请求钉在已校验 IP 上（Host/SNI 保留原主机名），防 DNS rebinding 与内网探测。
+    """
     url = f"https://{host}/EWS/Exchange.asmx"
     try:
+        target = validate_outbound_url(url, schemes=("https",), allowed_ports=ALLOWED_HTTPS_PORTS)
+    except OutboundTargetError as exc:
+        logger.info("跳过 Exchange EWS 探测：目标未通过出站安全校验 host=%s reason=%s", host, exc)
+        return False, ""
+    try:
         with httpx.Client(timeout=3.0, verify=True, trust_env=False, follow_redirects=False) as client:
-            resp = client.get(url)
+            resp = client.get(
+                target.pinned_url,
+                headers={"Host": target.host_header},
+                extensions={"sni_hostname": target.sni_hostname},
+            )
             if resp.status_code == 401:
                 auth_header = (resp.headers.get("www-authenticate") or "").lower()
                 server = (resp.headers.get("server") or "").lower()
@@ -182,8 +210,14 @@ def _resolve_dns_srv(domain: str) -> tuple[str, int] | None:
         answers = dns.resolver.resolve(f"_imaps._tcp.{domain}", "SRV", lifetime=2.5)
         best = sorted(answers, key=lambda r: (r.priority, -r.weight))[0]
         target = str(best.target).rstrip(".").lower()
+        port = int(best.port)
         if target and _looks_like_valid_host(target):
-            return target, int(best.port)
+            # B-INJ-05：SRV 目标与端口同样必须公网 + IMAP 端口白名单，否则忽略该 SRV 记录
+            try:
+                validate_outbound_host(target, port=port, allowed_ports=ALLOWED_IMAP_PORTS)
+            except OutboundTargetError:
+                return None
+            return target, port
     except (ImportError, OSError, ValueError, RuntimeError):
         pass
     return None
@@ -198,6 +232,28 @@ def _resolve_dns_mx(domain: str) -> list[str]:
         return [str(r.exchange).rstrip(".").lower() for r in sorted(answers, key=lambda r: r.preference)]
     except (ImportError, OSError, ValueError, RuntimeError):
         return []
+
+
+def _validate_discover_domain(domain: str) -> None:
+    """discover 入口的域名公网校验（B-INJ-05）：内网 IP / 解析到私网的域名直接拒绝。"""
+    literal = parse_ip(domain)
+    if literal is not None:
+        if not is_public_ip(literal):
+            raise ValidationException(
+                f"邮箱域名未通过出站安全校验：{domain} 属于内网/本机/保留地址",
+                code="MAIL_DISCOVER_TARGET_BLOCKED",
+            )
+        return
+    try:
+        addresses = resolve_host_ips(domain)
+    except OSError:
+        return
+    blocked = [str(addr) for addr in addresses if not is_public_ip(addr)]
+    if blocked:
+        raise ValidationException(
+            f"邮箱域名未通过出站安全校验：{domain} 解析到非公网地址 {', '.join(blocked[:3])}",
+            code="MAIL_DISCOVER_TARGET_BLOCKED",
+        )
 
 
 def discover_mail_config(email_or_host: str) -> dict[str, Any]:
@@ -218,6 +274,12 @@ def discover_mail_config(email_or_host: str) -> dict[str, Any]:
         preset["domain"] = domain
         preset["ews_available"] = False
         return preset
+
+    # B-INJ-05：未命中预设的域名先做公网校验（字面 IP 或解析出的任一地址在非公网段即拒绝），
+    # 再允许触发 MX/SRV/EWS 探测——防止任意登录用户用 discover 探测内网主机与元数据端点。
+    # 纯 MX 域（无 A/AAAA 记录）不在此处拒绝：后续候选主机/端口还会逐个过出站守卫，
+    # 不在 discover 阶段误伤只有 MX 记录的企业域。
+    _validate_discover_domain(domain)
 
     # 2. 查 MX 记录识别托管企业邮
     mx_hosts = _resolve_dns_mx(domain)
@@ -294,27 +356,58 @@ def test_source_connection(
     imap_account: str | None = None,
     ews_url: str | None = None,
 ) -> dict[str, Any]:
-    """测试已有消息来源的邮箱连通性、延迟、协议能力与可用文件夹列表（不修改任何邮件状态）。"""
+    """测试已有消息来源的邮箱连通性、延迟、协议能力与可用文件夹列表（不修改任何邮件状态）。
+
+    B-INJ-05：
+    - 所有出站目标（EWS URL / IMAP 主机+端口）必须通过共享 outbound_guard 校验；
+    - 前端「保存前测试连接」会把表单草稿（可能未保存的 imap_host / ews_url）原样回传，
+      因此请求覆盖目标时必须保持可用：只要请求覆盖的主机/EWS 地址与已保存配置不一致，
+      本次测试**不带任何已保存密码**（只做无凭证的连通性探测，并清楚告知未验证登录），
+      避免把 ``cred.password``（EWS Basic Auth / IMAP LOGIN）发往请求方可改写的地址；
+      目标与已保存配置一致时仍用已保存凭证做完整登录测试。
+    """
     cred = source.credential
     if cred is None:
         raise ValidationException("该来源尚未绑定账号凭证，无法测试连接", code="MAIL_NO_CREDENTIAL")
 
     protocol = (mail_protocol or source.mail_protocol or MailProtocol.IMAP).strip().lower()
     account = (imap_account if imap_account is not None else source.imap_account) or cred.account
-    host_cfg = imap_host if imap_host is not None else source.imap_host
+    saved_host = (getattr(source, "imap_host", "") or "").strip()
+    saved_ews = (getattr(source, "ews_url", "") or "").strip()
+    host_cfg = (imap_host or "").strip() if imap_host is not None else saved_host
+    ews_cfg = (ews_url or "").strip() if ews_url is not None else saved_ews
     port = int(imap_port if imap_port is not None else (source.imap_port or IMAP_PORT))
     use_ssl = bool(imap_use_ssl if imap_use_ssl is not None else source.imap_use_ssl)
-    ews_cfg = ews_url if ews_url is not None else source.ews_url
+
+    # 请求覆盖了连接目标（与已保存配置不同）→ 禁止携带已保存密码。
+    allow_credentials = True
+    if imap_host is not None and host_cfg != saved_host:
+        allow_credentials = False
+    if protocol in (MailProtocol.EWS, MailProtocol.AUTO) and ews_url is not None and ews_cfg != saved_ews:
+        allow_credentials = False
+    credential_password = cred.password if allow_credentials else ""
 
     started = time.monotonic()
 
     # EWS 或 AUTO 优先尝试 EWS
     if protocol in (MailProtocol.EWS, MailProtocol.AUTO):
-        effective_ews = ews_cfg.strip() or _infer_ews_url(host_cfg, cred.url or cred.site_name)
+        effective_ews = ews_cfg or _infer_ews_url(host_cfg, cred.url or cred.site_name)
         if effective_ews:
-            ews_res = _test_ews(effective_ews, account, cred.password, started)
-            if ews_res["ok"] or protocol == MailProtocol.EWS:
-                return ews_res
+            try:
+                ews_res = _test_ews(
+                    effective_ews,
+                    account,
+                    credential_password,
+                    started,
+                    authenticate=allow_credentials,
+                )
+            except ValidationException:
+                # 显式 EWS 来源：直接把安全拒绝上抛；AUTO 来源回落到 IMAP（IMAP 目标同样过守卫）
+                if protocol == MailProtocol.EWS:
+                    raise
+            else:
+                if ews_res["ok"] or protocol == MailProtocol.EWS:
+                    return ews_res
 
     return _test_imap(
         host_cfg=host_cfg,
@@ -322,8 +415,9 @@ def test_source_connection(
         port=port,
         use_ssl=use_ssl,
         account=account,
-        password=cred.password,
+        password=credential_password,
         started=started,
+        authenticate=allow_credentials,
     )
 
 
@@ -336,12 +430,32 @@ def _infer_ews_url(host_cfg: str, fallback_url: str) -> str:
     return resolve_ews_url(_Shim())  # type: ignore[arg-type]
 
 
-def _test_ews(url: str, account: str, password: str, started: float) -> dict[str, Any]:
+def _test_ews(
+    url: str,
+    account: str,
+    password: str,
+    started: float,
+    *,
+    authenticate: bool = True,
+) -> dict[str, Any]:
+    # B-INJ-05：EWS 地址只允许 https + 443 + 公网解析（禁私网/环回/链路本地/元数据/保留段），
+    # 校验失败直接拒绝（不创建带 Basic 凭证的客户端、不发请求）；请求钉在已校验 IP 上。
+    try:
+        target = validate_outbound_url(url, schemes=("https",), allowed_ports=ALLOWED_HTTPS_PORTS)
+    except OutboundTargetError as exc:
+        raise ValidationException(_blocked_target_message(exc), code="MAIL_TEST_TARGET_BLOCKED") from exc
+    if not authenticate:
+        return _probe_ews_without_credentials(url, target, started)
     try:
         from apps.message_hub.services.ews.ews_fetcher import _ews_client
 
         with _ews_client(account, password) as client:
-            folders = list_ews_folders(client, url)
+            folders = list_ews_folders(
+                client,
+                target.pinned_url,
+                headers={"Host": target.host_header},
+                extensions={"sni_hostname": target.sni_hostname},
+            )
         latency_ms = int((time.monotonic() - started) * 1000)
         inbox_count = next(
             (
@@ -381,6 +495,51 @@ def _test_ews(url: str, account: str, password: str, started: float) -> dict[str
         }
 
 
+def _probe_ews_without_credentials(url: str, target: Any, started: float) -> dict[str, Any]:
+    """请求覆盖了未保存的 EWS 地址时的无凭证探测（不发 Basic Auth，只确认主机可达）。"""
+    try:
+        with httpx.Client(timeout=8.0, verify=True, trust_env=False, follow_redirects=False) as client:
+            resp = client.get(
+                target.pinned_url,
+                headers={"Host": target.host_header},
+                extensions={"sni_hostname": target.sni_hostname},
+            )
+        latency_ms = int((time.monotonic() - started) * 1000)
+        reachable = resp.status_code < 500
+        return {
+            "ok": reachable,
+            "protocol_used": MailProtocol.EWS,
+            "host": url,
+            "latency_ms": latency_ms,
+            "capabilities": ["EWS"] if reachable else [],
+            "supports_idle": False,
+            "supports_ews": reachable,
+            "folders": [],
+            "inbox_count": None,
+            "message": (
+                f"EWS 地址可达（HTTP {resp.status_code}，未携带已保存密码；请保存连接设置后再验证账号密码）"
+                if reachable
+                else f"EWS 地址返回 HTTP {resp.status_code}"
+            ),
+            "hint": "测试连接覆盖了尚未保存的 EWS 地址，为防密码外带本次未发送登录凭证；保存后再测即可验证账号密码。",
+        }
+    except (httpx.HTTPError, OSError) as exc:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "ok": False,
+            "protocol_used": MailProtocol.EWS,
+            "host": url,
+            "latency_ms": latency_ms,
+            "capabilities": [],
+            "supports_idle": False,
+            "supports_ews": False,
+            "folders": [],
+            "inbox_count": None,
+            "message": str(exc),
+            "hint": "请确认 EWS 地址可访问；保存连接设置后再测试以验证账号密码。",
+        }
+
+
 def _test_imap(
     *,
     host_cfg: str,
@@ -390,7 +549,13 @@ def _test_imap(
     account: str,
     password: str,
     started: float,
+    authenticate: bool = True,
 ) -> dict[str, Any]:
+    try:
+        validate_port(port, allowed_ports=ALLOWED_IMAP_PORTS)
+    except OutboundTargetError as exc:
+        raise ValidationException(_blocked_target_message(exc), code="MAIL_TEST_TARGET_BLOCKED") from exc
+
     hosts = _build_imap_host_candidates(host_cfg, fallback_url)
     if not hosts:
         return {
@@ -407,6 +572,27 @@ def _test_imap(
             "hint": "请填写邮箱服务器地址或先点击「自动识别」。",
         }
 
+    # B-INJ-05：IMAP 主机逐个做 DNS 全量公网校验（任一候选为私网/环回/保留段/不可解析即跳过）；
+    # 显式配置的主机被安全拒绝时直接报错，不让用户误以为只是网络不通。
+    safe_hosts: list[str] = []
+    first_block_reason = ""
+    for host in hosts:
+        if not _looks_like_valid_host(host):
+            continue
+        try:
+            validate_outbound_host(host, port=port, allowed_ports=ALLOWED_IMAP_PORTS)
+        except OutboundTargetError as exc:
+            if not first_block_reason:
+                first_block_reason = str(exc)
+            continue
+        safe_hosts.append(host)
+    if not safe_hosts:
+        raise ValidationException(
+            _blocked_target_message(OutboundTargetError(first_block_reason or "无可用的公网 IMAP 主机")),
+            code="MAIL_TEST_TARGET_BLOCKED",
+        )
+    hosts = safe_hosts
+
     ctx = ssl.create_default_context()
     last_err = ""
     for host in hosts:
@@ -420,6 +606,22 @@ def _test_imap(
                 conn = imaplib.IMAP4(host, port, timeout=8)
                 conn.starttls(ssl_context=ctx)
             _send_imap_id_if_supported(conn)
+            if not authenticate:
+                caps = sorted({str(c) for c in (getattr(conn, "capabilities", ()) or ())})
+                latency_ms = int((time.monotonic() - started) * 1000)
+                return {
+                    "ok": True,
+                    "protocol_used": MailProtocol.IMAP,
+                    "host": host,
+                    "latency_ms": latency_ms,
+                    "capabilities": caps,
+                    "supports_idle": False,
+                    "supports_ews": False,
+                    "folders": [],
+                    "inbox_count": None,
+                    "message": f"IMAP 服务器可达（{host}:{port}，{latency_ms} ms，未携带已保存密码）",
+                    "hint": "测试连接覆盖了尚未保存的主机配置，为防密码外带本次未发送登录凭证；保存后再测即可验证账号密码。",
+                }
             conn.login(account, password)
 
             caps = sorted({str(c) for c in (getattr(conn, "capabilities", ()) or ())})

@@ -481,25 +481,172 @@ async def generic_llm_call(system_prompt: str, user_prompt: str) -> dict:
     return {"result": result}
 
 
+#: 工作流 http 步骤（B-INJ-09）的安全边界：响应体上限 1MB、最多 3 次重定向、单次 30s 超时。
+WORKFLOW_HTTP_MAX_RESPONSE_BYTES = 1024 * 1024
+WORKFLOW_HTTP_MAX_REDIRECTS = 3
+WORKFLOW_HTTP_TIMEOUT_SECONDS = 30.0
+WORKFLOW_HTTP_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+async def _read_workflow_http_body_limited(resp: Any, limit: int) -> tuple[bytes, bool]:
+    """流式读取 aiohttp 响应体，超过 ``limit`` 字节立即中止（返回已读片段 + truncated=True）。"""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        total += len(chunk)
+        if total > limit:
+            return b"".join(chunks), True
+        chunks.append(chunk)
+    return b"".join(chunks), False
+
+
+def _decode_workflow_http_body(body: bytes, headers: Any) -> str:
+    """按 Content-Type charset 解码响应体，缺省 UTF-8（容错替换，不让脏字节抬崩步骤）。"""
+    import re
+
+    charset = "utf-8"
+    try:
+        raw_ct = headers.get("Content-Type", "") if headers is not None else ""
+    except (AttributeError, TypeError):
+        raw_ct = ""
+    if isinstance(raw_ct, str):
+        m = re.search(r"charset=([A-Za-z0-9._-]+)", raw_ct, re.IGNORECASE)
+        if m:
+            charset = m.group(1)
+    try:
+        return body.decode(charset, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
+def _workflow_http_header_value(headers: Any, name: str) -> str:
+    """从 aiohttp headers（或其 mock）安全取单个字符串头，不把 mock coroutine 当真值。"""
+    try:
+        value = headers.get(name, "") if headers is not None else ""
+    except (AttributeError, TypeError):
+        return ""
+    if not isinstance(value, str):
+        value = headers.get(name.lower(), "") if headers is not None else ""
+    return value if isinstance(value, str) else ""
+
+
 @activity.defn
 async def generic_http_request(method: str, url: str, headers: str = "", body: str = "") -> dict:
-    """通用 HTTP 请求 activity"""
+    """通用 HTTP 请求 activity（B-INJ-09：SSRF 守卫 + 手动逐跳校验重定向 + 响应体上限 + 超时）。
+
+    安全约束：
+    - 每跳 URL 必须通过共享 ``outbound_guard``（仅 http/https、80/443 端口、禁 userinfo、
+      DNS 解析出的全部地址公网）；请求钉在已校验 IP 上（Host 头/TLS SNI 保留原域名），
+      消除校验与连接之间的 DNS rebinding 窗口；
+    - ``allow_redirects=False``，3xx 手动跟跳且每跳重新校验（绝不允许 302 → 内网）；
+    - 响应体流式读取，超过 1MB 非重试失败；
+    - 单次请求超时 30s。
+    """
+    from urllib.parse import urljoin
+
     import aiohttp
+    from temporalio.exceptions import ApplicationError
 
-    async with aiohttp.ClientSession() as session:
-        kwargs: dict = {"url": url}
-        if headers:
-            kwargs["headers"] = json.loads(headers)
-        if body:
-            kwargs["json"] = json.loads(body)
+    from apps.core.utils.outbound_guard import ALLOWED_HTTP_PORTS, OutboundTargetError, validate_outbound_url
 
-        async with session.request(method, **kwargs) as resp:
-            text = await resp.text()
-            try:
-                data = json.loads(text)
-            except json.JSONDecodeError:
-                data = text
-            return {"status_code": resp.status, "data": data}
+    try:
+        target = validate_outbound_url(url, schemes=("http", "https"), allowed_ports=ALLOWED_HTTP_PORTS)
+    except OutboundTargetError as exc:
+        raise ApplicationError(
+            f"HTTP 步骤目标地址被出站安全策略拒绝：{exc}",
+            type="OutboundTargetBlocked",
+            non_retryable=True,
+        ) from exc
+
+    request_headers: dict[str, str] = {}
+    if headers:
+        loaded_headers = json.loads(headers)
+        if not isinstance(loaded_headers, dict):
+            raise ApplicationError(
+                "HTTP 步骤 headers 必须为 JSON 对象",
+                type="InvalidHttpStepConfig",
+                non_retryable=True,
+            )
+        request_headers = {str(key): str(value) for key, value in loaded_headers.items()}
+    request_json: Any = None
+    if body:
+        request_json = json.loads(body)
+
+    current_method = (method or "GET").upper()
+    current_target = target
+    timeout = aiohttp.ClientTimeout(total=WORKFLOW_HTTP_TIMEOUT_SECONDS)
+
+    # 禁止调用方 headers 覆盖我们钉住的 Host（Host/SNI 必须跟已校验的主机名一致）
+    safe_headers = {key: value for key, value in request_headers.items() if key.lower() != "host"}
+
+    async with aiohttp.ClientSession(trust_env=False) as session:
+        for hop in range(WORKFLOW_HTTP_MAX_REDIRECTS + 1):
+            kwargs: dict[str, Any] = {
+                "url": current_target.pinned_url,
+                "headers": {**safe_headers, "Host": current_target.host_header},
+                "allow_redirects": False,
+                "server_hostname": current_target.sni_hostname,
+                "timeout": timeout,
+            }
+            if request_json is not None:
+                kwargs["json"] = request_json
+
+            async with session.request(current_method, **kwargs) as resp:
+                status = int(resp.status)
+                if status in WORKFLOW_HTTP_REDIRECT_STATUSES:
+                    location = _workflow_http_header_value(getattr(resp, "headers", None), "Location")
+                    if not location:
+                        raise ApplicationError(
+                            f"HTTP 步骤收到 {status} 重定向但缺少 Location 头",
+                            type="InvalidHttpRedirect",
+                            non_retryable=True,
+                        )
+                    if hop >= WORKFLOW_HTTP_MAX_REDIRECTS:
+                        raise ApplicationError(
+                            f"HTTP 步骤重定向超过 {WORKFLOW_HTTP_MAX_REDIRECTS} 跳，已停止跟随",
+                            type="TooManyRedirects",
+                            non_retryable=True,
+                        )
+                    next_url = urljoin(current_target.url, location)
+                    try:
+                        current_target = validate_outbound_url(
+                            next_url,
+                            schemes=("http", "https"),
+                            allowed_ports=ALLOWED_HTTP_PORTS,
+                        )
+                    except OutboundTargetError as exc:
+                        raise ApplicationError(
+                            f"HTTP 步骤重定向目标被出站安全策略拒绝：{exc}",
+                            type="OutboundTargetBlocked",
+                            non_retryable=True,
+                        ) from exc
+                    if status == 303 or (status in (301, 302) and current_method not in ("GET", "HEAD")):
+                        current_method = "GET"
+                        request_json = None
+                    continue
+
+                declared_length = _workflow_http_header_value(getattr(resp, "headers", None), "Content-Length")
+                if declared_length.isdigit() and int(declared_length) > WORKFLOW_HTTP_MAX_RESPONSE_BYTES:
+                    raise ApplicationError(
+                        f"HTTP 步骤响应体超过上限 {WORKFLOW_HTTP_MAX_RESPONSE_BYTES} 字节（Content-Length={declared_length}）",
+                        type="HttpResponseTooLarge",
+                        non_retryable=True,
+                    )
+                body_bytes, truncated = await _read_workflow_http_body_limited(resp, WORKFLOW_HTTP_MAX_RESPONSE_BYTES)
+                if truncated:
+                    raise ApplicationError(
+                        f"HTTP 步骤响应体超过上限 {WORKFLOW_HTTP_MAX_RESPONSE_BYTES} 字节，已中止读取",
+                        type="HttpResponseTooLarge",
+                        non_retryable=True,
+                    )
+                text = _decode_workflow_http_body(body_bytes, getattr(resp, "headers", None))
+                try:
+                    data: Any = json.loads(text)
+                except json.JSONDecodeError:
+                    data = text
+                return {"status_code": status, "data": data}
+
+    raise ApplicationError("HTTP 步骤未获得响应", type="HttpStepNoResponse", non_retryable=True)
 
 
 # ⚠️ 已下线（安全审计 A-01）——勿再注册到 Temporal Worker。

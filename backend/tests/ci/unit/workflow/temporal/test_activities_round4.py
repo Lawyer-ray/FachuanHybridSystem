@@ -411,9 +411,17 @@ class TestGenericDelayAsync:
 class TestGenericHttpRequestNonJson:
     @pytest.mark.asyncio
     async def test_non_json_text_response(self):
+        class _AsyncBody:
+            def iter_chunked(self, _size: int):
+                async def _gen():
+                    yield b"<html>OK</html>"
+
+                return _gen()
+
         mock_resp = AsyncMock()
-        mock_resp.text = AsyncMock(return_value="<html>OK</html>")
         mock_resp.status = 200
+        mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
+        mock_resp.content = _AsyncBody()
 
         class _FakeCM:
             def __init__(self, val):
@@ -436,9 +444,14 @@ class TestGenericHttpRequestNonJson:
                 pass
 
         mock_aiohttp = MagicMock()
+        mock_aiohttp.ClientTimeout.return_value = object()
         mock_aiohttp.ClientSession.return_value = _FakeSession()
+        public_dns = [(None, None, None, "", ("93.184.216.34", 0))]
 
-        with patch.dict("sys.modules", {"aiohttp": mock_aiohttp}):
+        with (
+            patch.dict("sys.modules", {"aiohttp": mock_aiohttp}),
+            patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=public_dns),
+        ):
             from apps.workflow.temporal.activities import generic_http_request
 
             result = await _fn(generic_http_request)("GET", "https://example.com")
