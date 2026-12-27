@@ -28,8 +28,10 @@ import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.ApprovalDecideResult
 import top.xlaw.fachuan.core.model.AttachmentReceipt
+import top.xlaw.fachuan.core.model.BackendCapabilities
 import top.xlaw.fachuan.core.model.BackendOption
 import top.xlaw.fachuan.core.model.BackgroundInfo
+import top.xlaw.fachuan.core.model.ClearQueueReceipt
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.FolderEntriesPage
@@ -46,6 +48,7 @@ import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.SkillSummary
+import top.xlaw.fachuan.core.model.SteerReceipt
 import top.xlaw.fachuan.core.model.Subtask
 import top.xlaw.fachuan.core.model.TaskCancelReceipt
 import top.xlaw.fachuan.core.model.TaskItem
@@ -193,8 +196,11 @@ private class FakeApi : SessionApi {
     override fun fetchHistory(sessionId: String, limit: Int, beforeId: Int?): List<AgentHistoryMessage> =
         historyImpl?.invoke(sessionId, limit, beforeId) ?: history[sessionId].orEmpty()
 
+    @Volatile
+    var backends: List<BackendOption>? = null
+
     override fun fetchBackends(): List<BackendOption> =
-        listOf(BackendOption(kind = "pi", available = true, defaultModel = "m1"))
+        backends ?: listOf(BackendOption(kind = "pi", available = true, defaultModel = "m1"))
 
     override fun sessionStats(sessionId: String): SessionStats = statsImpl?.invoke(sessionId) ?: SessionStats()
 
@@ -267,6 +273,36 @@ private class FakeApi : SessionApi {
         cancelToolCalls.add(sessionId to toolCallId)
         return cancelToolImpl?.invoke(sessionId, toolCallId)
             ?: ToolCancelReceipt(ok = true, reason = "已请求取消", toolCallId = toolCallId)
+    }
+
+    // ── 批5：运行中插话 / 追问 / 撤回排队（L2）─────────────────────────
+
+    @Volatile
+    var steerImpl: ((String, String) -> SteerReceipt)? = null
+
+    @Volatile
+    var followUpImpl: ((String, String) -> SteerReceipt)? = null
+
+    @Volatile
+    var clearQueueImpl: ((String) -> ClearQueueReceipt)? = null
+
+    val steerCalls = CopyOnWriteArrayList<Pair<String, String>>()
+    val followUpCalls = CopyOnWriteArrayList<Pair<String, String>>()
+    val clearQueueCalls = CopyOnWriteArrayList<String>()
+
+    override fun steer(sessionId: String, message: String): SteerReceipt {
+        steerCalls.add(sessionId to message)
+        return steerImpl?.invoke(sessionId, message) ?: SteerReceipt(success = true, disposition = "queued")
+    }
+
+    override fun followUp(sessionId: String, message: String): SteerReceipt {
+        followUpCalls.add(sessionId to message)
+        return followUpImpl?.invoke(sessionId, message) ?: SteerReceipt(success = true, disposition = "queued")
+    }
+
+    override fun clearQueue(sessionId: String): ClearQueueReceipt {
+        clearQueueCalls.add(sessionId)
+        return clearQueueImpl?.invoke(sessionId) ?: ClearQueueReceipt(success = true, messages = listOf("x"))
     }
 
     // ── 批3：任务中心 / 用量 / @引用 / 技能 ─────────────────────────
@@ -3796,5 +3832,274 @@ class StateAppSessionStoreTest {
         assertEquals("att-99", ref.attachmentId)
         assertEquals("证据.pdf", ref.name)
         assertEquals(listOf("证据.pdf"), userBubble.attachmentNames)
+    }
+
+    // ── 批5：L2 运行中插话 / 追问 / 撤回排队 ─────────────────────────────
+
+    private fun steerableBackends(): List<BackendOption> = listOf(
+        BackendOption(
+            kind = "pi",
+            label = "Pi",
+            available = true,
+            defaultModel = "m1",
+            capabilities = BackendCapabilities(streaming = true, steer = true),
+        ),
+        BackendOption(
+            kind = "antigravity",
+            label = "Antigravity",
+            available = true,
+            defaultModel = "m2",
+            capabilities = BackendCapabilities(streaming = true, steer = false),
+        ),
+    )
+
+    /** 进入可插话的流式中态：登录 → 选会话 → 载入支持 steer 的后端 → 发送并卡在 SSE 回调。 */
+    private fun startStreamingForSteer(): java.util.concurrent.CountDownLatch {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            release.await()
+            // 放行后发 done：本轮确认结束 → finalizeRun → unregisterRun（清 queuedSteers）。
+            onFrame(sseFrame(901, doneEvent(901, sessionId = sid)))
+        }
+        assertTrue(sendText("开始长任务"))
+        pump()
+        awaitUntil(message = "进入流式中") {
+            api.sentMessages.isNotEmpty() && store.state.value.streaming &&
+                store.state.value.currentSessionId == "sA"
+        }
+        return release
+    }
+
+    @Test
+    fun steerQueuedAppendsQueuedSteerEmitsNoticeAndClearsAcceptedDraftText() {
+        val release = startStreamingForSteer()
+        store.editDraft { it.copy(text = "先看违约条款") }
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("先看违约条款"))
+        pump()
+        awaitUntil(message = "queued 回执") { store.state.value.queuedSteers == listOf("先看违约条款") }
+        pump()
+        assertEquals(listOf("sA" to "先看违约条款"), api.steerCalls)
+        assertEquals("已排队，本轮结束后送达", store.state.value.statusNotice)
+        assertFalse("请求已归位", store.state.value.isSteering)
+        assertEquals("成功送达后编辑区文本被清空", "", store.state.value.draft?.text)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun steerHandledEmitsHandledNoticeAndDoesNotAddQueued() {
+        val release = startStreamingForSteer()
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "handled") }
+        assertTrue(store.steer("插入当前回答"))
+        pump()
+        awaitUntil(message = "handled 回执") { store.state.value.statusNotice == "已插入当前回答" }
+        pump()
+        assertTrue(store.state.value.queuedSteers.isEmpty())
+        assertFalse(store.state.value.isSteering)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun followUpCallsFollowUpEndpointAndQueuesLikeQueued() {
+        val release = startStreamingForSteer()
+        api.followUpImpl = { _, _ -> SteerReceipt(success = true, disposition = "follow_up") }
+        assertTrue(store.followUp("干完再跑这条"))
+        pump()
+        awaitUntil(message = "follow_up 回执") { store.state.value.queuedSteers == listOf("干完再跑这条") }
+        pump()
+        assertEquals(listOf("sA" to "干完再跑这条"), api.followUpCalls)
+        assertTrue("follow_up 也必须走 follow-up 端点，不调 steer", api.steerCalls.isEmpty())
+        assertEquals("已排队，本轮结束后送达", store.state.value.statusNotice)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun steer409ConflictShowsEndedNoticeAndKeepsDraft() {
+        val release = startStreamingForSteer()
+        store.editDraft { it.copy(text = "迟到的插话") }
+        api.steerImpl = { _, _ -> throw ApiError.Http(409, "no running") }
+        assertTrue(store.steer("迟到的插话"))
+        pump()
+        awaitUntil(message = "409 文案") { store.state.value.statusNotice == "本轮对话已结束，插话未送达" }
+        pump()
+        assertTrue(store.state.value.queuedSteers.isEmpty())
+        assertFalse(store.state.value.isSteering)
+        assertEquals("409 失败保留草稿", "迟到的插话", store.state.value.draft?.text)
+        // UI 不清空输入框：store.steer 返回 true 仅表示已发起，草稿内容由 store 保留
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun steerDroppedDispositionIsRejectedWithDraftKept() {
+        val release = startStreamingForSteer()
+        store.editDraft { it.copy(text = "未被接受") }
+        api.steerImpl = { _, _ -> SteerReceipt(success = false, disposition = "queue_full") }
+        assertTrue(store.steer("未被接受"))
+        pump()
+        awaitUntil(message = "拒绝文案") { store.state.value.statusNotice == "插话未被接受，草稿已保留。" }
+        pump()
+        assertTrue(store.state.value.queuedSteers.isEmpty())
+        assertEquals("未被接受", store.state.value.draft?.text)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun steerNotAllowedWhenNotStreamingOrMultiCouncilOrSteerCapabilityFalse() {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+
+        // 非流式：不可插话（不发请求）
+        assertFalse("非流式不可插话", store.steer("x"))
+        assertTrue(api.steerCalls.isEmpty())
+
+        val release = startStreamingForSteer()
+        // 当前后端 capabilities.steer=false：不可插话
+        store.selectBackend("antigravity")
+        assertFalse("steer=false 的后端不可插话", store.steer("x"))
+        assertTrue(api.steerCalls.isEmpty())
+        // 回到支持插话的后端
+        store.selectBackend("pi")
+        // 多专家合议（selectedAgentKinds 非空）：即使主栏 steer=true 也不可插话
+        store.toggleAgentKind("antigravity")
+        assertTrue(store.state.value.selectedAgentKinds.isNotEmpty())
+        assertFalse("多栏合议不可插话", store.steer("x"))
+        assertFalse("多栏合议不可追问", store.followUp("x"))
+        assertTrue(api.steerCalls.isEmpty() && api.followUpCalls.isEmpty())
+        store.clearAgentKinds()
+        // 空文本 / 空白：不发请求
+        assertFalse(store.steer("   "))
+        assertTrue(api.steerCalls.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun revokeQueuedSteersClearsOnlyOnSuccessAndNotifiesFailure() {
+        val release = startStreamingForSteer()
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("第一条"))
+        pump()
+        awaitUntil(message = "入队") { store.state.value.queuedSteers == listOf("第一条") }
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("第二条"))
+        pump()
+        awaitUntil(message = "两条入队") { store.state.value.queuedSteers.size == 2 }
+
+        // 失败：不清空 queuedSteers，给提示
+        api.clearQueueImpl = { ClearQueueReceipt(success = false, messages = emptyList()) }
+        store.revokeQueuedSteers()
+        pump()
+        awaitUntil(message = "撤回失败提示") { store.state.value.statusNotice == "撤回排队消息失败，请稍后重试" }
+        pump()
+        assertEquals(2, store.state.value.queuedSteers.size)
+        assertFalse(store.state.value.isSteering)
+
+        // 成功：清空并提示撤回条数
+        api.clearQueueImpl = { ClearQueueReceipt(success = true, messages = listOf("第一条", "第二条")) }
+        store.revokeQueuedSteers()
+        pump()
+        awaitUntil(message = "撤回成功") {
+            store.state.value.queuedSteers.isEmpty() &&
+                store.state.value.statusNotice == "已撤回 2 条排队消息"
+        }
+        pump()
+        assertEquals(listOf("sA", "sA"), api.clearQueueCalls)
+        assertFalse(store.state.value.isSteering)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun queuedSteersClearedOnSessionSwitchNewDraftAndRunEnd() {
+        val release = startStreamingForSteer()
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("排队中"))
+        pump()
+        awaitUntil(message = "入队") { store.state.value.queuedSteers == listOf("排队中") }
+
+        // 切会话：清空
+        api.sessions = listOf(session("sA"), session("sB"))
+        store.refreshSessions()
+        pump()
+        awaitUntil(message = "双会话") { store.state.value.sessions.size == 2 }
+        store.selectSession("sB")
+        pump()
+        assertTrue("切会话清空 queuedSteers", store.state.value.queuedSteers.isEmpty())
+
+        // 回到 sA（仍在流式）再插话，然后「新对话」也清空
+        store.selectSession("sA")
+        pump()
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        awaitUntil(message = "sA 流式中") { store.state.value.streaming }
+        assertTrue(store.steer("再排队"))
+        pump()
+        awaitUntil(message = "再入队") { store.state.value.queuedSteers == listOf("再排队") }
+        store.newLocalDraft()
+        pump()
+        assertTrue("新对话清空 queuedSteers", store.state.value.queuedSteers.isEmpty())
+
+        // 回到 sA，再排队，然后本轮结束（unregisterRun）→ 清空
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 流式中2") { store.state.value.streaming }
+        assertTrue(store.steer("本轮末尾"))
+        pump()
+        awaitUntil(message = "入队3") { store.state.value.queuedSteers == listOf("本轮末尾") }
+        release.countDown()
+        awaitUntil(message = "流式结束") { !store.state.value.streaming }
+        pump()
+        assertTrue("本轮结束后清空 queuedSteers: ${store.state.value.queuedSteers}", store.state.value.queuedSteers.isEmpty())
+    }
+
+    @Test
+    fun steerClearsQueuedOnLogoutAndRejectsReentryWhileInFlight() {
+        val release = startStreamingForSteer()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.steerImpl = { _, _ ->
+            gate.await()
+            SteerReceipt(success = true, disposition = "queued")
+        }
+        assertTrue(store.steer("在飞"))
+        pump()
+        awaitUntil(message = "请求已发出且在飞") { store.state.value.isSteering && api.steerCalls.size == 1 }
+        assertFalse("在飞期间防重入", store.steer("第二次"))
+        assertEquals(1, api.steerCalls.size)
+        gate.countDown()
+        pump()
+        awaitUntil(message = "归位") { !store.state.value.isSteering && store.state.value.queuedSteers == listOf("在飞") }
+
+        // 登出清空
+        store.logout()
+        pump()
+        assertTrue(store.state.value.queuedSteers.isEmpty())
+        assertFalse(store.state.value.isSteering)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
     }
 }

@@ -51,6 +51,12 @@ object UiTestTags {
     const val BOT_COMPOSER_ATTACH = "bot.composer.attach"
     const val BOT_COMPOSER_MIC = "bot.composer.mic"
     const val BOT_COMPOSER_STATUS = "bot.composer.status"
+
+    // 运行中插话 / 追问 / 排队条（L2）
+    const val BOT_COMPOSER_STEER = "bot.composer.steer"
+    const val BOT_COMPOSER_FOLLOW_UP = "bot.composer.follow_up"
+    const val BOT_COMPOSER_QUEUED_BAR = "bot.composer.queued_bar"
+    const val BOT_COMPOSER_QUEUED_REVOKE = "bot.composer.queued_revoke"
     const val BOT_MODEL_PILL = "bot.composer.model"
     const val BOT_SCOPE_PILL = "bot.composer.scope"
     const val BOT_COMPOSER_ATTACH_MENU = "bot.composer.attach.menu"

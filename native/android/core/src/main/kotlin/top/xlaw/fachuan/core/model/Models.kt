@@ -251,6 +251,18 @@ data class AttachmentReceipt(
 @Serializable
 data class AbortReceipt(val success: Boolean = false, val disposition: String = "")
 
+/**
+ * 运行中插话 / 追问的回执（`POST /agent/sessions/{id}/steer` 与 `.../follow-up`，L2）。
+ * `disposition`：`queued` / `follow_up`（已排队，本轮结束后送达）、`handled`（已插入当前回答）、
+ * `dropped` / `queue_full`（未送达）。后端回执 `success` 与 disposition 同源（见 `chat_api._steer_out`）。
+ */
+@Serializable
+data class SteerReceipt(val success: Boolean = false, val disposition: String = "")
+
+/** `DELETE /agent/sessions/{id}/queue` 的回执：撤回的排队消息文本列表（L2）。 */
+@Serializable
+data class ClearQueueReceipt(val success: Boolean = false, val messages: List<String> = emptyList())
+
 @Serializable
 data class RatingReceipt(@SerialName("message_id") val messageId: Int = 0, val rating: String = "")
 

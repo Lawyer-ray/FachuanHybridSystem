@@ -34,6 +34,17 @@ class DeepLinkTest {
     }
 
     @Test
+    fun taskCenterAliasesOnlyAcceptBareHost() {
+        // N-R4-08：`fachuan://task-center` 与 `fachuan://tasks` 是任务中心入口；带子路径或 query 一律拒绝。
+        assertEquals(DeepLink.Destination.TaskCenter, DeepLink.parse("fachuan://task-center"))
+        assertEquals(DeepLink.Destination.TaskCenter, DeepLink.parse("FACHUAN://Task-Center"))
+        assertEquals(DeepLink.Destination.TaskCenter, DeepLink.parse("fachuan://tasks"))
+        assertNull(DeepLink.parse("fachuan://task-center/extra"))
+        assertNull(DeepLink.parse("fachuan://task-center?x=1"))
+        assertNull(DeepLink.parse("fachuan://tasks/1"))
+    }
+
+    @Test
     fun validatesSegments() {
         assertTrue(DeepLink.isValidSegment("abc-123_~"))
         assertFalse(DeepLink.isValidSegment(".."))

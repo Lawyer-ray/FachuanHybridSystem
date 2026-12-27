@@ -28,6 +28,31 @@ class BotChatActions(private val store: AppSessionStore, private val shellViewMo
 
     val onStop: () -> Unit = { store.stop() }
 
+    /** 运行中插话（L2）：把当前输入交给 `store.steer`；成功后清空输入框（失败保留草稿）。 */
+    val onSteer: () -> Unit = {
+        shellViewModel.flushToDraft { text ->
+            store.editDraft { it.copy(text = text) }
+        }
+        val text = shellViewModel.input.text.toString()
+        if (store.steer(text)) {
+            shellViewModel.resetInput()
+        }
+    }
+
+    /** 追问（L2）：本轮干完后作为下一轮跑；成功后清空输入框。 */
+    val onFollowUp: () -> Unit = {
+        shellViewModel.flushToDraft { text ->
+            store.editDraft { it.copy(text = text) }
+        }
+        val text = shellViewModel.input.text.toString()
+        if (store.followUp(text)) {
+            shellViewModel.resetInput()
+        }
+    }
+
+    /** 撤回已排队的插话/追问（L2）。 */
+    val onRevokeQueued: () -> Unit = { store.revokeQueuedSteers() }
+
     val onApprove: (PendingApproval, Boolean) -> Unit = { approval, approved ->
         if (!appDebugBridge.interceptMockApproval(store, approval.approvalId, approved)) {
             store.decideApproval(approval.approvalId, approved)
