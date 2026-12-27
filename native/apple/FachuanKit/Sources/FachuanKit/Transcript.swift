@@ -162,13 +162,17 @@ public enum Transcript {
     // MARK: - History mapping
 
     /// 实时气泡和历史回放走同一个解析器。选段可以在锚点前，旧历史也可能把选段放在正文后。
-    static func userBubble(id: String, content: String) -> CopilotMessage {
+    ///
+    /// `createdAt` 默认 nil（历史调用保持旧行为）：实时发送的调用点传 `Date()`，
+    /// 否则轮次大纲 popover 的 `TurnOutlineItem.at` 恒 nil、行右侧没有 HH:mm（R2-007）。
+    static func userBubble(id: String, content: String, createdAt: Date? = nil) -> CopilotMessage {
         let quote = splitQuoteBlock(content)
         let page = splitPageHintLine(quote.body)
         let business = splitBizHintLine(page.body)
         let refs = splitRefBlocks(business.body)
-        var message = CopilotMessage(id: id, role: .user, content: refs.body, refs: refs.refs,
-                                     quote: quote.quote, pageHint: page.pageHint, bizHint: business.bizHint)
+        var message = CopilotMessage(id: id, role: .user, content: refs.body, createdAt: createdAt,
+                                     refs: refs.refs, quote: quote.quote,
+                                     pageHint: page.pageHint, bizHint: business.bizHint)
         if refs.body.contains("[已上传附件：") {
             var kept: [String] = []
             for line in refs.body.components(separatedBy: "\n") {

@@ -109,7 +109,9 @@ extension CopilotStore {
         runs.begin(run, in: session)
         publishActiveRunCount()
         if let userID = run.userID {
-            var message = Transcript.userBubble(id: userID, content: run.wire ?? OutgoingBuilder.base(snapshot))
+            // R2-007：实时 user 气泡显式带创建时刻，轮次大纲 popover 行才能显示 HH:mm。
+            var message = Transcript.userBubble(id: userID, content: run.wire ?? OutgoingBuilder.base(snapshot),
+                                                createdAt: Date())
             message.localTurn = run.id
             session.messages.append(message)
         }
@@ -169,6 +171,7 @@ extension CopilotStore {
                     // MAC-R1-005：新会话首次绑定即知没有任何更早历史；首轮 done 后助手气泡带
                     // serverId 时 `hasOlderHistory` 才不会误真（旧逻辑 noMoreHistory 默认 false）。
                     session.noMoreHistory = true
+                    self.setServerHasOlderHistory(false, for: session.key)
                 }
                 let stream = try await self.openStream(run, in: session)
                 for try await frame in stream {
@@ -236,7 +239,10 @@ extension CopilotStore {
               let index = session.messages.firstIndex(where: { $0.id == userID }) else {
             throw SendIssue("本轮提问未就绪。")
         }
-        var user = Transcript.userBubble(id: userID, content: wire)
+        // 保留首次入列时盖的 createdAt（附件上传/wire 重编码不改变提问时刻）；
+        // 旧 run 没盖过时间（如升级前恢复的未确认稿）则以提交时刻补齐。
+        let createdAt = session.messages[index].createdAt ?? Date()
+        var user = Transcript.userBubble(id: userID, content: wire, createdAt: createdAt)
         user.localTurn = run.id
         session.messages[index] = user
         run.phase = .submitting
