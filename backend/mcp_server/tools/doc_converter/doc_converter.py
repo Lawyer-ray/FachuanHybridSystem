@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_safe_path
 
 #: 转换任务 ID 为 UUID（后端各端点声明 ``job_id: UUID``）。job_id 直接拼进
 #: URL 路径，若放行 ``../../contracts/123`` 之类的值，httpx 会把路径归一化为
@@ -61,4 +62,6 @@ def save_to_directory(job_id: str, target_dir: str) -> dict[str, Any]:
         target_dir: 目标目录绝对路径（后端 ``SaveToDirIn.target_dir`` 必填）。
     """
     _require_job_id(job_id)
-    return client.post(f"/doc-converter/jobs/{job_id}/save-to-dir", json={"target_dir": target_dir})  # type: ignore[no-any-return]
+    # B-INJ-14：MCP 侧先拒路径穿越 / 网络路径 / 控制字符再发请求。
+    safe_target_dir = require_safe_path(target_dir, "target_dir", require_absolute=True)
+    return client.post(f"/doc-converter/jobs/{job_id}/save-to-dir", json={"target_dir": safe_target_dir})  # type: ignore[no-any-return]

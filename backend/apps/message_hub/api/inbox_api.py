@@ -586,9 +586,11 @@ def ocr_recognize(request: HttpRequest) -> OcrResultOut:  # pragma: no cover
 
     width = height = 0
     try:
-        from PIL import Image
+        # B-INJ-21：先做像素上限预检再 convert("RGB")（PIL 只在 >2×MAX 才抛炸弹错）
+        from apps.core.utils.image_guard import open_image_checked
 
-        img = Image.open(io.BytesIO(data)).convert("RGB")
+        with open_image_checked(data, context="inbox-ocr") as _img:
+            img = _img.convert("RGB")
         width, height = img.size
     except Exception:
         width = height = 0
