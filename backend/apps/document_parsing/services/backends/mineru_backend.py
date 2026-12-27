@@ -20,7 +20,8 @@ from uuid import uuid4
 import httpx
 
 from apps.core.exceptions import ValidationException
-from apps.core.filesystem.filesystem_service import ensure_zip_within_limits
+from apps.core.filesystem.filesystem_service import ensure_zip_members_within, ensure_zip_within_limits
+from apps.core.http.safe_outbound import OutboundGuardError, ValidatedTarget, download_to_path, validate_public_target
 from apps.core.services.document_parse_provider_service import ParseProviderService
 from apps.document_parsing.exceptions import MineruAPIError, ParsingTimeoutError
 from apps.document_parsing.protocols.document_parser_protocol import (
@@ -250,6 +251,9 @@ class MineruBackend:
     POLL_MAX_CONSECUTIVE_ERRORS = 8
 
     RESULT_DOWNLOAD_ATTEMPTS = 3
+
+    #: 结果 ZIP 下载字节上限（流式累计，超限即刻中止；B-INJ-08）。
+    RESULT_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024
 
     # 文件上传专用的**每阶段最小超时**（秒）。
     #
@@ -778,8 +782,23 @@ class MineruBackend:
                     ) from e
                 time.sleep(self.POLL_INTERVAL)
 
+    def _validate_result_target(self, url: str) -> ValidatedTarget:
+        """结果 URL 出站校验：仅 https + 全部解析地址为公网 IP（B-INJ-08）。
+
+        可选域名白名单 ``DOCUMENT_PARSE_RESULT_ALLOWED_HOSTS``（逗号分隔，空 =
+        不限制域名）在公网 IP 校验之上再加一层「只允许已知云平台域名」。
+        """
+        from apps.document_parsing.services.callback_config import result_download_allowed_hosts
+
+        return validate_public_target(url, schemes=("https",), allowed_hosts=result_download_allowed_hosts())
+
     def _download_result_zip(self, zip_url: str, zip_path: Path) -> None:
-        """流式下载结果 ZIP 到 ``zip_path``（8192 块写盘，不整包入内存）。
+        """安全流式下载结果 ZIP 到 ``zip_path``（不整包入内存；B-INJ-08）。
+
+        安全约束：只允许 https + 公网 IP（钉 IP 防 DNS rebinding）；
+        ``follow_redirects=False`` 由 ``safe_outbound`` 手动逐跳重新校验；流式
+        累计字节超过 ``RESULT_DOWNLOAD_MAX_BYTES`` 即刻中止并清理半截文件。
+        出站校验失败/超限不重试（重试只会撞同一目标）。
 
         重试策略（沿用既有行为）：
         - **偶数轮 ``trust_env=False`` 直连，奇数轮按环境默认（可能走代理）**：
@@ -795,14 +814,20 @@ class MineruBackend:
             trust_env = attempt % 2 == 0
             try:
                 with httpx.Client(
-                    timeout=max(self.timeout, 60), follow_redirects=True, trust_env=trust_env
+                    timeout=max(self.timeout, 60), follow_redirects=False, trust_env=trust_env
                 ) as download_client:
-                    with download_client.stream("GET", zip_url) as response:
-                        response.raise_for_status()
-                        with open(zip_path, "wb") as f:
-                            for chunk in response.iter_bytes(8192):
-                                f.write(chunk)
+                    download_to_path(
+                        download_client,
+                        zip_url,
+                        zip_path,
+                        validate=self._validate_result_target,
+                        max_bytes=self.RESULT_DOWNLOAD_MAX_BYTES,
+                        timeout=max(self.timeout, 60),
+                    )
                 return
+            except OutboundGuardError:
+                # 目标被出站守卫拒绝/超限：重试无意义，原样上抛
+                raise
             except httpx.HTTPError:
                 if attempt == self.RESULT_DOWNLOAD_ATTEMPTS:
                     raise
@@ -843,6 +868,11 @@ class MineruBackend:
                         ensure_zip_within_limits(zf)
                     except ValidationException as exc:
                         raise MineruAPIError(f"结果 ZIP 超出安全解压上限，已拒绝: {exc.message}") from exc
+                    # Zip Slip 防护（B-INJ-08）：解压前逐个成员校验目标落在 tmp_dir 内
+                    try:
+                        ensure_zip_members_within(zf, tmp_dir)
+                    except ValidationException as exc:
+                        raise MineruAPIError(f"结果 ZIP 未通过安全解压校验，已拒绝: {exc.message}") from exc
                     zf.extractall(tmp_dir)
 
                 # 查找关键文件
@@ -921,6 +951,8 @@ class MineruBackend:
                     )
                 )
 
+        except OutboundGuardError as e:
+            raise MineruAPIError(f"结果地址未通过出站安全校验或下载超限，已拒绝: {e}") from e
         except zipfile.BadZipFile as e:
             raise MineruAPIError(f"结果 ZIP 文件损坏: {e}") from e
         except Exception as e:

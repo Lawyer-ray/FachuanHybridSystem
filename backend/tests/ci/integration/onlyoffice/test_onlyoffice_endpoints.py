@@ -238,9 +238,10 @@ class TestEditorConfigEndpoint:
 
     def test_rejects_other_users_file_path(self, cfg_ready: Any, task_with_result: Any) -> None:
         """签发端必须判对象级权限（b-0244-f1）：修复前他人路径返回 200 并写下会话行。"""
+        from ninja_jwt.tokens import RefreshToken
+
         from apps.onlyoffice.models import EditorSession
         from apps.testing.factories import LawyerFactory
-        from ninja_jwt.tokens import RefreshToken
 
         other = LawyerFactory(username="oo_outsider")
         c = Client()
@@ -413,6 +414,17 @@ class TestSaveCallback:
             content_type="application/json",
         )
 
+    @staticmethod
+    def _valid_docx_bytes() -> bytes:
+        """最小合法 OOXML 字节：PK 头 + 含 word/document.xml（B-INJ-07 内容校验）。"""
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("word/document.xml", "<w:document/>")
+        return buf.getvalue()
+
     def test_save_persists_edited_doc_and_rotates_key(self, session_ctx: Any, monkeypatch: Any, settings: Any) -> None:
         """status=6：下载编辑产物 → 替换任务产物（旧文件留档）→ key 轮换。"""
         from pathlib import Path
@@ -422,18 +434,13 @@ class TestSaveCallback:
         task = session_ctx["task"]
         old_output = task.output_file
         old_abs = Path(settings.MEDIA_ROOT) / old_output
+        docx_bytes = self._valid_docx_bytes()
 
-        def _fake_get(url: str, **kwargs: Any) -> Any:
+        def _fake_download(url: str, **_kwargs: Any) -> bytes:
             assert url == "http://ds.local/cache/edited.docx"
-            assert kwargs.get("trust_env") is False, "内网 DS 地址必须绕过系统代理"
+            return docx_bytes
 
-            class _Resp:
-                content = b"PK\x03\x04edited-by-lawyer"
-                raise_for_status = lambda self: None  # noqa: E731
-
-            return _Resp()
-
-        monkeypatch.setattr("apps.onlyoffice.services.callback_service.httpx.get", _fake_get)
+        monkeypatch.setattr("apps.onlyoffice.services.callback_service._download_edited_docx", _fake_download)
 
         r = self._post_callback(
             {
@@ -452,7 +459,7 @@ class TestSaveCallback:
         assert old_abs.exists()
         # 新产物可读
         new_abs = Path(settings.MEDIA_ROOT) / task.output_file
-        assert new_abs.read_bytes() == b"PK\x03\x04edited-by-lawyer"
+        assert new_abs.read_bytes() == docx_bytes
         # key 轮换：saved_version+1 后算出新 key，下次打开 DS 取新内容
         session = EditorSession.objects.get(task_id=task.id, user=session_ctx["user"])
         assert session.saved_version == 1
@@ -465,7 +472,7 @@ class TestSaveCallback:
         def _boom(url: str, **kwargs: Any) -> Any:
             raise RuntimeError("ds unavailable")
 
-        monkeypatch.setattr("apps.onlyoffice.services.callback_service.httpx.get", _boom)
+        monkeypatch.setattr("apps.onlyoffice.services.callback_service._download_edited_docx", _boom)
         r = self._post_callback({"key": session_ctx["key"], "status": 2, "url": "http://ds.local/x.docx"})
         assert r.json() == {"error": 1}
         task = session_ctx["task"]
