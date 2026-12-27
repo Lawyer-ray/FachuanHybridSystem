@@ -38,7 +38,7 @@ export function LawyersCard({ raw, onChanged }: { raw: CaseListItem; onChanged: 
                   type="button"
                   disabled={remove.isPending}
                   onClick={() => remove.mutate(a.id as number)}
-                  className="ml-auto flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                  className="ml-auto flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
                 >
                   取消指派
                 </button>

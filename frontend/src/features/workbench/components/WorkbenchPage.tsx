@@ -91,7 +91,7 @@ export function WorkbenchPage() {
               手机窄屏通过 ml-auto 贴到标题首行右侧，FilterBar 用 order-last 落到次行整宽。 */}
           <div className="flex flex-none items-center gap-1 max-[760px]:ml-auto">
             <OaBackfillBotPanel defaultOpen={searchParams.get('oaBot') === '1'} />
-            <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
+            <Button asChild variant="ghost" size="sm" className="text-muted-foreground pointer-coarse:min-w-11">
               <Link to={clientList()}>
                 <Users aria-hidden />
                 <span className="hidden sm:inline">当事人库</span>

@@ -25,7 +25,7 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
         <button
           type="button"
           onClick={() => void q.refetch()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
+          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
         >
           <RefreshCw className={q.isFetching ? 'size-3 animate-spin' : 'size-3'} aria-hidden /> 刷新
         </button>
@@ -36,7 +36,7 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
       ) : q.isError ? (
         <div className="text-small text-muted-foreground">
           就绪度读取失败：{errMessage(q.error, '请稍后重试')}
-          <button type="button" className="ml-2 underline" onClick={() => void q.refetch()}>
+          <button type="button" className="ml-2 underline pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={() => void q.refetch()}>
             重试
           </button>
         </div>
@@ -97,7 +97,7 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
         <button
           type="button"
           onClick={() => void q.refetch()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
+          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
         >
           <RefreshCw className={q.isFetching ? 'size-3 animate-spin' : 'size-3'} aria-hidden /> 刷新
         </button>
@@ -108,7 +108,7 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
       ) : q.isError ? (
         <div className="text-small text-muted-foreground">
           材料齐备度读取失败：{errMessage(q.error, '请稍后重试')}
-          <button type="button" className="ml-2 underline" onClick={() => void q.refetch()}>
+          <button type="button" className="ml-2 underline pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={() => void q.refetch()}>
             重试
           </button>
         </div>
@@ -166,7 +166,7 @@ export function ConflictCard({ caseId }: { caseId: number }) {
           type="button"
           disabled={m.isPending}
           onClick={() => m.mutate()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
         >
           {m.isPending && <Loader2 className="size-3 animate-spin" aria-hidden />}
           {m.isPending ? '正在比对…' : data ? '重新检查' : '开始检查'}

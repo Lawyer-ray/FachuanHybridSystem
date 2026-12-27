@@ -97,7 +97,7 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
                 </span>
                 <select
                   aria-label={`${p.client_detail?.name || '当事人'} 的诉讼地位`}
-                  className="ml-auto h-7 flex-none rounded-ctl border border-border-light bg-transparent px-1.5 text-meta outline-none"
+                  className="ml-auto h-7 flex-none rounded-ctl border border-border-light bg-transparent px-1.5 text-meta outline-none pointer-coarse:h-11"
                   value={code}
                   disabled={changeStatus.isPending || p.id == null}
                   onChange={(e) => {
@@ -117,7 +117,7 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
                     type="button"
                     disabled={remove.isPending}
                     onClick={() => remove.mutate(p.id as number)}
-                    className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                    className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
                   >
                     移除
                   </button>
