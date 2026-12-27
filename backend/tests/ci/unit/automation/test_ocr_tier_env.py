@@ -137,7 +137,10 @@ class TestGetOcrEnginePerTier:
             def __init__(self, params: dict[str, Any] | None = None) -> None:
                 built.append(dict(params or {}))
 
-        monkeypatch.setattr(rapidocr, "RapidOCR", _FakeRapidOCR)
+        # 直接写模块 __dict__：rapidocr.__getattr__("RapidOCR") 会懒导入 rapidocr.main → omegaconf/ruamel，
+        # 整套 unit 跑时曾因 yaml constructor 被其他测试污染而抛 ConstructorError；
+        # 写 __dict__ 让 `from rapidocr import RapidOCR` 直接命中替身，不触发懒导入。
+        monkeypatch.setitem(rapidocr.__dict__, "RapidOCR", _FakeRapidOCR)
         with caplog.at_level(logging.INFO, logger=ocr_service.logger.name):
             for tier in (OCR_TIER_V5_SERVER, OCR_TIER_V5_MOBILE, OCR_TIER_V6_SMALL):
                 ocr_service._build_ocr_engine(resolve_ocr_tier(tier))
