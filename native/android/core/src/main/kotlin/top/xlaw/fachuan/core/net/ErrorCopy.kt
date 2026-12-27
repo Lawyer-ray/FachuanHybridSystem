@@ -17,6 +17,9 @@ object ErrorCopy {
     const val LOGIN_EXPIRED = "登录已失效，请重新登录"
     const val ACCESS_VERIFICATION_REQUIRED = "请先完成 Cloudflare 访问验证，再返回操作"
     const val NETWORK_FAILED = "网络连接失败，请稍后重试"
+
+    /** 创建会话前（Creating）网络不可用：明确告知网络原因并说明草稿已保留，不误导为「未确认会话是否已创建」。 */
+    const val NETWORK_FAILED_DRAFT_KEPT = "$NETWORK_FAILED，草稿已保留"
     const val RATE_LIMITED = "请求过于频繁，请稍后重试"
 
     /** 登录接口错误（`token/pair` 的 401 就是凭据错误，不当成「登录失效」）。 */
