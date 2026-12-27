@@ -8010,6 +8010,10 @@ export interface paths {
          *
          *     ``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归
          *     ``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
+         *
+         *     ``source_type``：逗号分隔多值，每项必须是在册 ``SourceType``（菜单栏「一张网」
+         *     统一口径传 ``court,court_notice,imap`` 或 ``court,court_notice``）；非法值抛
+         *     ``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。
          */
         get: operations["apps_message_hub_api_inbox_api_list_messages"];
         put?: never;
@@ -14051,6 +14055,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/device-tool-results/{call_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Device Tool Result
+         * @description 客户端回传一次端侧白名单工具的执行结果（仅会话所有者）。
+         *
+         *     ``success=False`` 不是失败：等待方可能已经超时（律师确认慢了一步），结果仍记在
+         *     缓存里但模型已按「没拿到」继续——前端不要把它弹成失败重试。
+         */
+        post: operations["apps_agent_api_device_tool_api_submit_device_tool_result"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/review/options": {
         parameters: {
             query?: never;
@@ -15295,6 +15322,40 @@ export interface paths {
         };
         /** 查询当前律师近 N 小时事件汇总 */
         get: operations["apps_insight_api_get_activity_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 保存网页一键固证快照（幂等去重） */
+        post: operations["apps_insight_api_create_capture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/nudges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前律师的主动态势提醒（纯规则、零 LLM） */
+        get: operations["apps_insight_api_list_nudges"];
         put?: never;
         post?: never;
         delete?: never;
@@ -25512,6 +25573,11 @@ export interface components {
             read_at?: string | null;
             /** Converted Message Id */
             converted_message_id?: number | null;
+            /**
+             * Urgency Tag
+             * @default
+             */
+            urgency_tag: string;
             /** Upload Link Id */
             upload_link_id?: number | null;
             /**
@@ -25650,6 +25716,11 @@ export interface components {
             read_at?: string | null;
             /** Converted Message Id */
             converted_message_id?: number | null;
+            /**
+             * Urgency Tag
+             * @default
+             */
+            urgency_tag: string;
             /** Upload Link Id */
             upload_link_id?: number | null;
             /**
@@ -33115,6 +33186,38 @@ export interface components {
             };
         };
         /**
+         * DeviceToolResultIn
+         * @description 客户端回传的一次本地白名单工具执行结果（``POST /agent/device-tool-results/{call_id}``）。
+         *
+         *     ``status`` 用 ``Literal`` 而不是自由字符串：它是等待方（工具返回值）的分支输入，
+         *     ``ok`` 才允许对律师说「已完成」。``output`` 接受字符串或 JSON 结构，服务端按
+         *     :func:`_normalize_output` 统一脱敏并截断。``call_id`` 在 body 里可选（路径是权威值），
+         *     但两者都给且不一致时端点直接拒收。
+         */
+        DeviceToolResultIn: {
+            /**
+             * Call Id
+             * @default
+             */
+            call_id: string;
+            /** Tool Name */
+            tool_name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "error" | "denied";
+            /** Output */
+            output?: string | {
+                [key: string]: unknown;
+            } | unknown[] | null;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+        };
+        /**
          * ReviewOptions
          * @description 触发评审前前端要问的可选项（契约 §C1）。
          */
@@ -34607,6 +34710,121 @@ export interface components {
             };
             /** Active Case Ids */
             active_case_ids: number[];
+        };
+        /** CapturedSourceOut */
+        CapturedSourceOut: {
+            /** Id */
+            id: number;
+            /** Case Id */
+            case_id: number | null;
+            /** Contract Id */
+            contract_id: number | null;
+            /** Canonical Url */
+            canonical_url: string;
+            /** Page Title */
+            page_title: string;
+            /** Site Name */
+            site_name: string;
+            /** Selected Excerpt */
+            selected_excerpt: string;
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Screenshot File */
+            screenshot_file: string;
+            /** Status */
+            status: string;
+            /** Captured At */
+            captured_at: string;
+            /** Deduplicated */
+            deduplicated: boolean;
+            /** Archive Path */
+            archive_path: string;
+            /** Archived To Case Folder */
+            archived_to_case_folder: boolean;
+        };
+        /**
+         * CapturedSourceIn
+         * @description 网页一键固证入参（清洗正文 + 元数据）。
+         */
+        CapturedSourceIn: {
+            /**
+             * Case Id
+             * @description 关联案件 ID
+             */
+            case_id?: number | null;
+            /**
+             * Contract Id
+             * @description 关联合同 ID
+             */
+            contract_id?: number | null;
+            /**
+             * Canonical Url
+             * @description 页面规范链接（仅 http/https，拒绝内网/回环/保留地址）
+             */
+            canonical_url: string;
+            /**
+             * Page Title
+             * @description 页面标题
+             * @default
+             */
+            page_title: string;
+            /**
+             * Site Name
+             * @description 站点名称
+             * @default
+             */
+            site_name: string;
+            /**
+             * Selected Excerpt
+             * @description 用户选中文本
+             * @default
+             */
+            selected_excerpt: string;
+            /**
+             * Content Markdown
+             * @description 清洗后的正文 Markdown（上限约 200KB）
+             * @default
+             */
+            content_markdown: string;
+            /**
+             * Screenshot File
+             * @description 可选可视区快照图路径
+             * @default
+             */
+            screenshot_file: string;
+            /**
+             * Status
+             * @description complete=正文完整；degraded=降级（无正文但必须保留 URL/标题/选段）
+             * @default complete
+             * @enum {string}
+             */
+            status: "complete" | "degraded";
+        };
+        /** NudgeListOut */
+        NudgeListOut: {
+            /** Items */
+            items: components["schemas"]["NudgeOut"][];
+            /** Count */
+            count: number;
+        };
+        /** NudgeOut */
+        NudgeOut: {
+            /** Nudge Dedupe Key */
+            nudge_dedupe_key: string;
+            /** Category */
+            category: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+            /** Action Label */
+            action_label: string;
+            /** Case Id */
+            case_id?: number | null;
+            /** Created At */
+            created_at: string;
         };
         /** JobSubmitOut */
         JobSubmitOut: {
@@ -52937,6 +53155,30 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_device_tool_api_submit_device_tool_result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceToolResultIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_agent_api_review_api_review_options: {
         parameters: {
             query?: never;
@@ -54397,6 +54639,50 @@ export interface operations {
             };
         };
     };
+    apps_insight_api_create_capture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CapturedSourceIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapturedSourceOut"];
+                };
+            };
+        };
+    };
+    apps_insight_api_list_nudges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NudgeListOut"];
+                };
+            };
+        };
+    };
     apps_doc_converter_api_doc_converter_api_list_conversion_jobs: {
         parameters: {
             query?: {
@@ -55565,4 +55851,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 473578a8a0d0904da01fd5899417db9d04e13dd972df5ecc578029c68916ae1f
+// openapi-json-sha256: a7d0e195078a99285bcc633fcac7be1cba77502138b10baf0f8c6e0ee05d79bd
