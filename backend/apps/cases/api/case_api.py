@@ -20,7 +20,7 @@ get/create/update 不使用 response= 注解（与 contracts 端点保持一致�
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest, HttpResponse
@@ -62,7 +62,7 @@ def _render_json(request: HttpRequest, payload: Any) -> str:
     """
     from apiSystem.api import UTF8JSONRenderer
 
-    return UTF8JSONRenderer().render(request, payload, response_status=200)
+    return cast(str, UTF8JSONRenderer().render(request, payload, response_status=200))
 
 
 def _get_case_service() -> CaseService:

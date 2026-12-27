@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest, HttpResponse
@@ -77,7 +77,7 @@ def _render_json(request: HttpRequest, payload: Any) -> str:
     """
     from apiSystem.api import UTF8JSONRenderer
 
-    return UTF8JSONRenderer().render(request, payload, response_status=200)
+    return cast(str, UTF8JSONRenderer().render(request, payload, response_status=200))
 
 
 def _get_contract_service() -> Any:
