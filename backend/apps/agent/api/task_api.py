@@ -54,6 +54,7 @@ async def submit_task(request: Any, payload: TaskIn) -> Any:  # pragma: no cover
         agent_kind=binding.kind if binding else "",
         llm_model=binding.model if binding else "",
         bot_id=bot_id or None,
+        user=_current_user(request),
     )
     # 入队并在 service 层回写 task_id（API 层不碰 ORM）
     task_id = await submit_task_async(

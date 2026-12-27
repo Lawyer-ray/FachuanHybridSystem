@@ -462,6 +462,7 @@ async def create_session(request: Any, payload: SessionIn) -> SessionOut:  # pra
         agent_kind=agent_kind,
         llm_model=bot_model,
         bot_id=bot_id or None,
+        user=_current_user(request),
     )
     return _to_out(session)
 
@@ -485,6 +486,7 @@ async def list_sessions(  # pragma: no cover
     """
     sessions = await list_session_records(
         user_id=_user_id(request),
+        user=_current_user(request),
         limit=limit,
         origin=origin,
         case_id=case_id,

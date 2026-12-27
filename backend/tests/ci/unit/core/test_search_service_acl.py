@@ -5,13 +5,17 @@
 2. search_clients 按 client.view_client 功能级权限过滤；电话原样出参（2026-10 撤除打码）+ 我方/对方 side
 3. search_court_sms 按案件 ACL 过滤，公共短信全员可见
 4. search_contacts 非管理员返回空
-5. resolve_request_org_access：JWT 场景 org_access 缺失时补算
+5. search_inbox 复核 inbox_access 口径：手动上传归上传人、外部拉取归凭证属主、
+   无凭证无上传人仅管理员可见（A-07）
+6. resolve_request_org_access：JWT 场景 org_access 缺失时补算
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 from django.test import RequestFactory
@@ -29,6 +33,7 @@ from apps.core.services.search_service import (
     search_contacts,
     search_contracts,
     search_court_sms,
+    search_inbox,
 )
 from apps.testing.factories import CaseFactory, ContractFactory, LawyerFactory
 
@@ -45,6 +50,41 @@ def _make_contract_with_assignment(lawyer: Any, name: str):
     contract = ContractFactory(name=name)
     ContractAssignment.objects.create(contract=contract, lawyer=lawyer)
     return contract
+
+
+def _make_inbox_message(
+    *,
+    subject: str,
+    sender: str = "",
+    uploaded_by: Any = None,
+    credential_lawyer: Any = None,
+) -> Any:
+    """建一条收件箱消息（手动上传无凭证；外部拉取可带凭证属主）。"""
+    from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+    from apps.organization.models import AccountCredential
+
+    credential = None
+    if credential_lawyer is not None:
+        credential = AccountCredential.objects.create(
+            lawyer=credential_lawyer,
+            site_name="测试邮箱",
+            account=f"acct-{credential_lawyer.pk}",
+            password="x",
+        )
+    source = MessageSource.objects.create(
+        source_type=SourceType.IMAP if credential is not None else SourceType.MANUAL_UPLOAD,
+        display_name=f"测试来源-{uuid4().hex[:6]}",
+        credential=credential,
+        sync_since=timezone.now(),
+    )
+    return InboxMessage.objects.create(
+        source=source,
+        message_id=f"msg-{uuid4().hex[:8]}",
+        subject=subject,
+        sender=sender,
+        received_at=timezone.now(),
+        uploaded_by=uploaded_by,
+    )
 
 
 def _make_sms(case: Any = None, content: str = "【法院】短信内容") -> CourtSMS:
@@ -200,6 +240,95 @@ class TestCourtSmsSearchAcl:
 
         results = search_court_sms("鉴定通知", 10, user=None, org_access=None)
         assert [r.id for r in results] == [public.id]
+
+
+class TestInboxSearchDelegatesToAccessPolicy:
+    """非 DB 定向：搜索层必须复用 inbox_access.visible_messages_qs，不再自己拼归属条件。"""
+
+    def test_uses_visible_messages_qs_and_keeps_keyword_filter(self) -> None:
+        class _FakeQs:
+            def __init__(self) -> None:
+                self.filtered = None
+
+            def filter(self, q: Any) -> _FakeQs:
+                self.filtered = q
+                return self
+
+            def __getitem__(self, item: Any) -> list[Any]:
+                return [
+                    SimpleNamespace(id=1, subject="测试主题", sender="发件人甲"),
+                    SimpleNamespace(id=2, subject="测试主题二", sender=""),
+                ]
+
+        fake_qs = _FakeQs()
+        user = SimpleNamespace(id=7, is_authenticated=True)
+        with patch("apps.message_hub.services.inbox_access.visible_messages_qs", return_value=fake_qs) as visible_mock:
+            results = search_inbox("测试主题", 10, user=user)
+
+        visible_mock.assert_called_once_with(user)
+        assert fake_qs.filtered is not None
+        assert [r.id for r in results] == [1, 2]
+        assert results[0].title == "测试主题"
+        assert results[0].subtitle == "发件人甲"
+        assert results[1].subtitle == ""
+
+    def test_none_user_returns_empty_without_touching_policy(self) -> None:
+        with patch("apps.message_hub.services.inbox_access.visible_messages_qs") as visible_mock:
+            assert search_inbox("任何", 10, user=None) == []
+        visible_mock.assert_not_called()
+
+
+class TestInboxSearchAcl:
+    """A-07：全局搜索收件箱必须按 inbox_access 口径做行级归属过滤。"""
+
+    @pytest.mark.django_db
+    def test_cross_user_manual_upload_not_visible(self) -> None:
+        uploader = LawyerFactory()
+        other = LawyerFactory()
+        _make_inbox_message(subject="机密材料包主题", uploaded_by=uploader)
+
+        assert search_inbox("机密材料包", 10, user=other) == []
+
+    @pytest.mark.django_db
+    def test_uploader_and_admin_can_see_manual_upload(self) -> None:
+        uploader = LawyerFactory()
+        msg = _make_inbox_message(subject="上传人可见材料包", uploaded_by=uploader)
+        admin = LawyerFactory(is_admin=True)
+        superuser = LawyerFactory(is_admin=True, is_superuser=True)
+
+        assert [r.id for r in search_inbox("上传人可见", 10, user=uploader)] == [msg.id]
+        assert [r.id for r in search_inbox("上传人可见", 10, user=admin)] == [msg.id]
+        assert [r.id for r in search_inbox("上传人可见", 10, user=superuser)] == [msg.id]
+
+    @pytest.mark.django_db
+    def test_is_staff_alone_is_not_admin(self) -> None:
+        """管理员判定用 is_admin_user（is_admin/is_superuser），不能把 is_staff 当管理员。"""
+        uploader = LawyerFactory()
+        _make_inbox_message(subject="仅上传人可见", uploaded_by=uploader)
+        staff_only = LawyerFactory(is_staff=True, is_admin=False)
+
+        assert search_inbox("仅上传人可见", 10, user=staff_only) == []
+
+    @pytest.mark.django_db
+    def test_external_message_scoped_to_credential_owner(self) -> None:
+        owner = LawyerFactory()
+        other = LawyerFactory()
+        msg = _make_inbox_message(subject="法院送达主题", credential_lawyer=owner)
+
+        assert [r.id for r in search_inbox("法院送达", 10, user=owner)] == [msg.id]
+        assert search_inbox("法院送达", 10, user=other) == []
+        admin = LawyerFactory(is_admin=True)
+        assert [r.id for r in search_inbox("法院送达", 10, user=admin)] == [msg.id]
+
+    @pytest.mark.django_db
+    def test_credentialless_orphan_only_admin(self) -> None:
+        """无凭证且无上传人的历史数据 fail-closed：普通用户搜不到，管理员可见。"""
+        msg = _make_inbox_message(subject="历史孤儿材料包")
+        lawyer = LawyerFactory()
+        admin = LawyerFactory(is_admin=True)
+
+        assert search_inbox("历史孤儿", 10, user=lawyer) == []
+        assert [r.id for r in search_inbox("历史孤儿", 10, user=admin)] == [msg.id]
 
 
 class TestContactsSearchAdminOnly:
