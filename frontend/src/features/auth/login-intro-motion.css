@@ -299,3 +299,64 @@
     }
   }
 }
+
+/* ============================================================
+   手机短版开场（.fc-intro--compact，<760px，~1.2s）
+   JS 侧 INTRO_COMPACT_READY_MS=1000 / UNMOUNT_MS=1400 与这里的时间轴同步。
+   只留三笔：「法穿」淡入上浮（0–0.5s）→ 黄铜线展开（0.15–0.65s）→ SI Copilot
+   落定（0.3–0.8s）；随后整层淡出（fc-intro-out 0.45s，由 settling 相位驱动）。
+   减少动效偏好下 JS 直接判 none，不会渲染这层。
+   ============================================================ */
+@media (prefers-reduced-motion: no-preference) {
+  /* 覆盖完整片的 stage 飞出（6.85s 才开始）与 char 炸出（3.6s 才开始）：
+     短版内所有元素只跑自己的紧凑动画，不受旧时间轴影响。 */
+  .fc-intro--compact .fc-intro__stage {
+    animation: none;
+    transform-origin: center;
+  }
+  .fc-intro--compact .fc-intro__char {
+    animation: fc-compact-char 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .fc-intro--compact .fc-intro__char--2 {
+    animation-delay: 0.06s;
+  }
+  .fc-intro--compact .fc-intro__rule {
+    animation: fc-compact-rule 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.15s both;
+  }
+  .fc-intro--compact .fc-intro__meta {
+    animation: fc-compact-meta 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.3s both;
+  }
+}
+
+@keyframes fc-compact-char {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fc-compact-rule {
+  from {
+    opacity: 0;
+    transform: scaleX(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes fc-compact-meta {
+  from {
+    opacity: 0;
+    letter-spacing: 0.4em;
+  }
+  to {
+    opacity: 1;
+    letter-spacing: 0.22em;
+  }
+}

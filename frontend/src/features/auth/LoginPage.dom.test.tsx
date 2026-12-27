@@ -38,6 +38,10 @@ vi.mock('./components/SocialRedirectGroup', () => ({
 vi.mock('./login.css', () => ({}))
 
 let mediaDesktop = true
+// 开场形态判定 (LoginPage.introKind) 读 matchMedia('(max-width: 759.98px)') 与
+// prefers-reduced-motion；jsdom 无实现，这里显式给两个可切开关。
+let mediaMobile = false
+let mediaReducedMotion = false
 
 import { LoginPage } from './LoginPage'
 
@@ -58,12 +62,16 @@ function provider(name: string, loginMode?: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   mediaDesktop = true
-  // introSkipped 还会看「减少动态效果」偏好；jsdom 无实现，显式给 false
+  mediaMobile = false
+  mediaReducedMotion = false
+  // jsdom 无 matchMedia：按 introKind 的查询给对应 matches（其余一律 false）
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     configurable: true,
     value: (query: string) => ({
-      matches: false,
+      matches:
+        (query.includes('max-width: 759.98px') && mediaMobile) ||
+        (query.includes('prefers-reduced-motion: reduce') && mediaReducedMotion),
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -85,10 +93,31 @@ describe('LoginPage：开场动画播放策略', () => {
     expect(document.querySelector('.fc-intro')).toBeNull()
   })
 
-  it('未播放过：渲染开场覆盖层', async () => {
+  it('未播放过（桌面）：渲染完整开场覆盖层，不带 compact 修饰', async () => {
     hasPlayedMock.mockReturnValue(false)
     renderPage()
     await waitFor(() => expect(document.querySelector('.fc-intro')).toBeTruthy())
+    expect(document.querySelector('.fc-intro--compact')).toBeNull()
+  })
+
+  it('未播放过（手机 <760px）：渲染短版开场（fc-intro--compact）', async () => {
+    hasPlayedMock.mockReturnValue(false)
+    mediaMobile = true
+    mediaDesktop = false
+    renderPage()
+    await waitFor(() => expect(document.querySelector('.fc-intro--compact')).toBeTruthy())
+    // 短版只留三笔：法/穿 两字 + 黄铜线 + SI Copilot；不渲染粒子层与短语
+    expect(document.querySelectorAll('.fc-intro--compact .fc-intro__char')).toHaveLength(2)
+    expect(document.querySelector('.fc-intro--compact .fc-intro__phrase')).toBeNull()
+    expect(document.querySelector('.fc-intro--compact .fc-intro__dot')).toBeNull()
+  })
+
+  it('prefers-reduced-motion：手机/桌面都不播开场，直接进表单', async () => {
+    hasPlayedMock.mockReturnValue(false)
+    mediaReducedMotion = true
+    renderPage()
+    await waitFor(() => expect(screen.getByText('欢迎回来')).toBeTruthy())
+    expect(document.querySelector('.fc-intro')).toBeNull()
   })
 })
 
