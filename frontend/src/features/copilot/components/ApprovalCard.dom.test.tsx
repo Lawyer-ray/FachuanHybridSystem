@@ -348,3 +348,46 @@ describe('ApprovalCard：技能写工具（delete / submit）展示 key 与后�
     expect(sub.container.textContent).toContain('审批通过前不生效')
   })
 })
+
+
+describe('ApprovalCard：记忆/项目笔记写工具（B-INJ-10）全文展示与已读解锁', () => {
+  const longNote = `对方已同意分三期支付，底线 80 万；${'补充理由。'.repeat(30)}【结尾】`
+
+  it('remember 展示内容全文；未勾「已阅读」时「同意」不可点', () => {
+    const { container } = render(
+      <ApprovalCard approval={approval({ toolName: 'mcp__fachuan__remember', toolArgs: { content: longNote, kind: 'preference' } })} />,
+    )
+    const content = container.querySelector('[data-testid="approval-memory-content"]')
+    expect(content?.textContent).toBe(longNote)
+    expect(container.textContent).toContain('跨会话生效')
+    expect(approveButton().disabled).toBe(true)
+    fireEvent.click(approveButton())
+    expect(storeMock.decide).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByLabelText('已阅读上述内容全文'))
+    expect(approveButton().disabled).toBe(false)
+    fireEvent.click(approveButton())
+    expect(storeMock.decide).toHaveBeenCalledWith('a1', true)
+  })
+
+  it('save_project_note / save_case_note 展示锚点与同团队可见提示', () => {
+    const proj = render(
+      <ApprovalCard approval={approval({ toolName: 'mcp__fachuan__save_project_note', toolArgs: { content: '争点是时效', contract_id: 88 } })} />,
+    )
+    expect(proj.container.textContent).toContain('contract_id=88')
+    expect(proj.container.textContent).toContain('同团队所有律师')
+    const cas = render(
+      <ApprovalCard approval={approval({ toolName: 'mcp__fachuan__save_case_note', toolArgs: { content: '本案证人反复', case_id: 9 } })} />,
+    )
+    expect(cas.container.textContent).toContain('case_id=9')
+    expect(cas.container.textContent).toContain('本案')
+  })
+
+  it('restore_memory 展示 memory_id 且不要求勾选已读（无正文可读）', () => {
+    const { container } = render(
+      <ApprovalCard approval={approval({ toolName: 'mcp__fachuan__restore_memory', toolArgs: { memory_id: 'm-9' } })} />,
+    )
+    expect(container.textContent).toContain('m-9')
+    expect(container.textContent).toContain('恢复生效')
+    expect(approveButton().disabled).toBe(false)
+  })
+})

@@ -55,7 +55,10 @@ REQUIRED_NAMES: tuple[str, ...] = (
     "mcp__fachuan__file_lawsuit",  # file_ 递交
     "mcp__fachuan__batch_create_cases",  # batch_ 批量写
     "mcp__fachuan__parse_document",  # 精确圈定的写前缀
-    "mcp__fachuan__remember",  # 记忆写
+    "mcp__fachuan__remember",  # 记忆写（B-INJ-10 起为 HIGH）
+    "mcp__fachuan__restore_memory",  # 恢复记忆（B-INJ-10 起为 HIGH）
+    "mcp__fachuan__save_project_note",  # 项目笔记（B-INJ-10 起为 HIGH）
+    "mcp__fachuan__save_case_note",  # 案件笔记（B-INJ-10 起为 HIGH）
     "mcp__fachuan__recall_memory",  # 记忆读
     "mcp__fachuan__rewrite_folder_file",  # 2026-11 升级成高危
     "mcp__skill__delete_x",  # 非 fachuan 命名空间

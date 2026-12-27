@@ -72,6 +72,17 @@ RUN_HEADER = "x-fachuan-run-id"
 #: ``${FACHUAN_RUN_ID}`` 展开，值由 ``services/chat/env.py`` 注入）。
 RUN_ID_ENV = "FACHUAN_RUN_ID"
 
+#: MCP 工具调用来源标记头（B-INJ-10）：共享 MCP 每次调 REST 都带
+#: ``x-fachuan-mcp-tool: 1``，REST 据此区分「agent 经 MCP 工具写」与
+#: 「律师在页面手动保存」。模型不能通过工具参数伪造 HTTP 头，所以它把
+#: `remember` / `save_project_note` 等持久化写入收敛为「未经人工审批先 pending」。
+TOOL_ORIGIN_HEADER = "x-fachuan-mcp-tool"
+
+#: MCP → REST 的内部头：本次工具调用已经过人工审批（值为 ``"1"``）。
+#: 审批卡已把内容全文展示给律师、他点同意后才由审批闸门置位；REST 的
+#: 记忆/笔记写入口据此把「审批通过」视为「确认」（可直接 active）。
+TOOL_APPROVAL_HEADER = "x-fachuan-tool-approved"
+
 #: 工具面分层请求头（MCP server 读它决定 ``tools/list`` 返回多少工具）。
 #:
 #: ## 为什么分层要落成请求头

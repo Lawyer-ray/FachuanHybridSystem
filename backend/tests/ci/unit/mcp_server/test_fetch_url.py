@@ -126,7 +126,10 @@ class TestSuccess:
         assert result["truncated"] is True
         # chars 含包裹标注头尾；正文本体被截到 500 字
         body = result["text"]
-        assert "外部网页抓取内容" in body and body.endswith("〔外部网页内容结束〕")
+        nonce = result["external_content_nonce"]
+        assert "外部网页抓取内容" in body
+        # B-INJ-11：尾标带本次随机 nonce，正文无法提前伪造固定关闭标记
+        assert body.endswith(f"〔EXTERNAL-CONTENT:{nonce} 结束〕")
         assert result["chars"] == len(body)
         inner = body.split("〕\n", 1)[1].rsplit("\n〔", 1)[0]
         assert len(inner) == 500
@@ -306,7 +309,7 @@ class TestByteBudgetTruncation:
         assert result["ok"] is True
         assert result["truncated"] is True
         assert len(result["text"].encode("utf-8")) <= _module()._BYTE_BUDGET
-        assert result["text"].endswith("〔外部网页内容结束〕")
+        assert result["text"].endswith(f"〔EXTERNAL-CONTENT:{result['external_content_nonce']} 结束〕")
 
     def test_english_over_budget_clamped(self, fake_http: Any) -> None:
         html = "<html><body><article>" + "word " * 10000 + "</article></body></html>"
@@ -316,7 +319,7 @@ class TestByteBudgetTruncation:
 
         assert result["truncated"] is True
         assert len(result["text"].encode("utf-8")) <= _module()._BYTE_BUDGET
-        assert result["text"].endswith("〔外部网页内容结束〕")
+        assert result["text"].endswith(f"〔EXTERNAL-CONTENT:{result['external_content_nonce']} 结束〕")
 
     def test_short_page_not_clamped(self, fake_http: Any) -> None:
         html = "<html><body><article>" + "短页正文。" * 40 + "</article></body></html>"
@@ -325,7 +328,7 @@ class TestByteBudgetTruncation:
         result = _module().fetch_url("https://example.com/a")
 
         assert result["truncated"] is False
-        assert result["text"].endswith("〔外部网页内容结束〕")
+        assert result["text"].endswith(f"〔EXTERNAL-CONTENT:{result['external_content_nonce']} 结束〕")
 
     def test_multibyte_boundary_decodes_safely(self, fake_http: Any) -> None:
         """字节截断点落在多字节字符中间时，解码丢弃残缺字符而非报错。"""
@@ -533,7 +536,7 @@ class TestPdfSupport:
         assert "JUDGMENT PAGE ONE" in result["text"]
         # PDF 与网页同一注入攻击面——同一层包裹标注
         assert "外部 PDF 文档抓取内容" in result["text"]
-        assert result["text"].rstrip().endswith("〔外部网页内容结束〕")
+        assert result["text"].rstrip().endswith(f"〔EXTERNAL-CONTENT:{result['external_content_nonce']} 结束〕")
 
     def test_pdf_windowing_and_next_index(self, fake_http: Any) -> None:
         pdf = _pdf_bytes(["LONGDOC CONTENT. " * 800])
@@ -908,7 +911,9 @@ class TestSSRFProtection:
     def test_intranet_hostname_blocked(self) -> None:
         """域名解析出内网 IP 同样拦截（按解析结果而非字面判断）。"""
         mod = _module()
-        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("10.2.3.4", 0))]):
+        with mock.patch.object(
+            _guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("10.2.3.4", 0))]
+        ):
             result = mod.fetch_url("http://intranet.lawfirm.internal/x")
         assert result["ok"] is False
         assert result["reason"] == "blocked_target"
@@ -924,7 +929,9 @@ class TestSSRFProtection:
     def test_public_hostname_allowed_to_proceed(self, fake_http: Any) -> None:
         """公网域名放行到 HTTP 层（不被 SSRF 检查拦）。"""
         mod = _module()
-        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
+        with mock.patch.object(
+            _guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]
+        ):
             _set_response(fake_http, _response(200, "<html><body>" + "正文" * 200 + "</body></html>"))
             result = mod.fetch_url("https://example.com/article")
         assert result.get("reason") != "blocked_target"
@@ -932,7 +939,9 @@ class TestSSRFProtection:
     def test_redirect_to_internal_blocked_mid_hop(self, fake_http: Any) -> None:
         """公网 302 → 内网:第二跳必须被拦,而不是自动跟随。"""
         mod = _module()
-        with mock.patch.object(_guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]):
+        with mock.patch.object(
+            _guard_module().socket, "getaddrinfo", return_value=[(None, None, None, "", ("93.184.216.34", 0))]
+        ):
             redirect = httpx.Response(
                 302,
                 headers={"location": "http://127.0.0.1:8002/admin/"},
@@ -1280,9 +1289,7 @@ class TestPublishDate:
         """没有 meta 的政务页：正文头部的「发布时间：2026-01-12」可以兜底。"""
         html = (
             "<html><body><article>"
-            "来源：陕西省人社厅 发布时间：2026-01-12　浏览：12 次\n"
-            + "正文。" * 100
-            + "</article></body></html>"
+            "来源：陕西省人社厅 发布时间：2026-01-12　浏览：12 次\n" + "正文。" * 100 + "</article></body></html>"
         )
         _set_response(fake_http, _response(200, html))
 
