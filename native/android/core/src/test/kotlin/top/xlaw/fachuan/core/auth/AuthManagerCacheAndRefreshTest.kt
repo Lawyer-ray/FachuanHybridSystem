@@ -15,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.security.CryptoUnavailableException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -405,6 +406,37 @@ class AuthManagerCacheAndRefreshTest {
         val afterClear = runCatching { auth.refreshTokens() }.exceptionOrNull()
         assertTrue(afterClear is ApiError.Unauthorized)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun lockedDeviceKeyUnavailableIsNotCachedAsLoggedOutAndRecoversWithoutRestart() {
+        // C-16：设备未解锁时 Keystore 拒绝解密，TokenStore 抛 CryptoUnavailableException；
+        // AuthManager 本次返回 null，但不能把 tokensLoaded 永久置 true（否则解锁后仍判未登录）。
+        val locked = AtomicInteger(1)
+        val store = object : TokenStore {
+            val loads = AtomicInteger(0)
+            override fun load(): TokenPair? {
+                loads.incrementAndGet()
+                if (locked.get() == 1) throw CryptoUnavailableException("device locked")
+                return TokenPair("access-after-unlock", "refresh-after-unlock")
+            }
+
+            override fun save(tokens: TokenPair) = Unit
+            override fun clear() = Unit
+        }
+        val auth = AuthManager(store, "http://127.0.0.1:1/api/v1")
+        assertNull(auth.currentTokens())
+        assertEquals(1, store.loads.get())
+        // 仍未解锁：再次调用仍尝试读盘（不复用错误的负缓存）
+        assertNull(auth.currentTokens())
+        assertEquals(2, store.loads.get())
+        // 解锁后同一 AuthManager 实例直接恢复凭证
+        locked.set(0)
+        assertEquals("refresh-after-unlock", auth.currentTokens()?.refresh)
+        assertEquals(3, store.loads.get())
+        // 恢复后仍保持正常的内存缓存（不再反复读盘）
+        assertEquals("refresh-after-unlock", auth.currentTokens()?.refresh)
+        assertEquals(3, store.loads.get())
     }
 
     @Test

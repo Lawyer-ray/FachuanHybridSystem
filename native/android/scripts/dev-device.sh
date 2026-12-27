@@ -7,11 +7,11 @@
 #   reverse [phone|tablet|all|<id>]   同时打通 adb reverse tcp:8002 与 tcp:5090
 #   deploy  [phone|tablet|all|<id>]   单次 assembleDebug 并行安装 + 拉起 App（--no-build 跳过编译）
 #   mirror                            启动双窗 scrcpy（手机左窗、平板右窗，保持亮屏）
-#   wifi    [target] [--lan]          一键开启无线 ADB（tcpip 5555）并可选自动切 LAN 环境
+#   wifi    [target] --enable-wireless [--lan] 显式确认后开启无线 ADB（tcpip 5555，默认拒绝执行，C-23）
 #   cmd     <target> <cmd> [k=v ...]  向指定设备/双机同步发 Debug 广播指令并打印同步 JSON 回执
 #   tap     <target> <id-or-text>     进程内 Compose 语义树毫秒级点击（未命中时自动回退 uiautomator）
 #   tree    [target]                  进程内毫秒级导出当前可见 Compose UiTestTags 树 JSON
-#   cdp     [target]                  一键转发双机 WebView DevTools 端口（phone:9222 / tablet:9223）
+#   cdp     [target] --allow-cdp      显式确认后转发双机 WebView DevTools 端口（phone:9222 / tablet:9223，C-23）
 #   webprobe [target]                 同步获取双机 WebView 真实视口（不清空 logcat，无 sleep 盲等）
 #   record  <target> [secs] [label]   真机录屏拉回 tmp/android-shots/（可选 --frames 抽帧）
 #   jank    [target] [reset]          输出/重置实时状态分桶掉帧 + gfxinfo P50/P90/P95/P99
@@ -261,12 +261,34 @@ host_lan_ip() {
 cmd_wifi() {
     local target="all"
     local apply_lan=0
+    local opt_in=0
+    local disable_wireless=0
     for arg in "$@"; do
         case "${arg}" in
             --lan) apply_lan=1 ;;
+            --enable-wireless) opt_in=1 ;;
+            --disable-wireless) disable_wireless=1 ;;
             *) target="${arg}" ;;
         esac
     done
+    # 安全审计 C-23：tcpip 5555 会让整个设备的 adb 口暴露在 Wi-Fi 网络上（同一局域网任意主机可连），
+    # 不再「一键默认执行」；必须显式传 --enable-wireless 确认（关闭无线 ADB 的 --disable-wireless 无需确认）。
+    if [[ "${opt_in}" -ne 1 && "${disable_wireless}" -ne 1 ]]; then
+        echo "[拒绝] wifi 会让设备 adb 端口对局域网开放（tcpip 5555），存在被同网主机接管的风险。" >&2
+        echo "       确认你需要无线调试后，显式执行：$0 wifi ${target} --enable-wireless" >&2
+        exit 1
+    fi
+    if [[ "${disable_wireless}" -eq 1 ]]; then
+        local serials s
+        serials=$(resolve_targets "${target}")
+        for s in ${serials}; do
+            "${ADB}" -s "${s}" usb </dev/null >/dev/null || true
+            echo "[OK] [${s} ($(device_role "${s}"))] 已关闭无线 ADB（usb 模式）"
+        done
+        return 0
+    fi
+    echo "[告警] 即将开启无线 ADB (tcpip 5555)：同一 Wi-Fi 下任何主机都可能连接本设备；" >&2
+    echo "       调试结束后请运行 '$0 wifi ${target} --disable-wireless' 或直接关机/切换网络收紧。" >&2
     local serials s host_ip
     serials=$(resolve_targets "${target}")
     host_ip=$(host_lan_ip)
@@ -548,7 +570,23 @@ PY
 }
 
 cmd_cdp() {
-    local target="${1:-all}"
+    local target="all"
+    local opt_in=0
+    for arg in "$@"; do
+        case "${arg}" in
+            --allow-cdp) opt_in=1 ;;
+            *) target="${arg}" ;;
+        esac
+    done
+    # 安全审计 C-23：WebView CDP 能读取页面全部 token/cookie/存储，且 App 内只有显式开启
+    # 调试台「WebView 远程调试」才会开 devtools_remote；必须显式确认后才转发。
+    if [[ "${opt_in}" -ne 1 ]]; then
+        echo "[拒绝] WebView CDP 可读取页面 token/cookie，存在凭证暴露风险。" >&2
+        echo "       先在调试台诊断页开启「WebView 远程调试（CDP）」并重启 App，再显式执行：$0 cdp ${target} --allow-cdp" >&2
+        exit 1
+    fi
+    echo "[告警] 即将转发 WebView DevTools 端口：任何能访问本机 9222/9223 的进程都能读取页面 token/cookie。" >&2
+    echo "       调试结束后请执行 adb forward --remove-all 并关闭调试台开关、重启 App。" >&2
     local serials s
     serials=$(resolve_targets "${target}")
     local next_extra_port=9224
@@ -561,6 +599,10 @@ cmd_cdp() {
             continue
         fi
         socket="webview_devtools_remote_${pid}"
+        if ! "${ADB}" -s "${s}" shell "cat /proc/net/unix" </dev/null 2>/dev/null | grep -q "${socket}"; then
+            echo "[WARN] [${s} (${role})] 未发现 @${socket}：WebView 远程调试未开启（需在调试台显式打开并重启 App）" >&2
+            continue
+        fi
         case "${role}" in
             phone) port=9222 ;;
             tablet) port=9223 ;;

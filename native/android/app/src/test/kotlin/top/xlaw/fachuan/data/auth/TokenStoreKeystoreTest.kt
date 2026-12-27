@@ -12,6 +12,7 @@ import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.security.AesGcmCryptoProvider
 import top.xlaw.fachuan.core.security.CryptoException
 import top.xlaw.fachuan.core.security.CryptoProvider
+import top.xlaw.fachuan.core.security.CryptoUnavailableException
 
 /**
  * [TokenStoreKeystore] 单测（纯 JVM 文件 + 内存 AES-GCM 替身，不触碰 AndroidKeyStore）：
@@ -82,5 +83,26 @@ class TokenStoreKeystoreTest {
     fun missingFileReturnsNull() {
         val dir = temp.newFolder("files")
         assertNull(TokenStoreKeystore(dir, crypto()).load())
+    }
+
+    @Test
+    fun loadRethrowsCryptoUnavailableSoCallerDoesNotTreatLockedDeviceAsLoggedOut() {
+        val dir = temp.newFolder("files")
+        val store = TokenStoreKeystore(dir, crypto())
+        store.save(TokenPair("a", "r"))
+        val locked = TokenStoreKeystore(
+            dir,
+            object : CryptoProvider {
+                override fun encrypt(plaintext: String): String = error("unused")
+                override fun decrypt(ciphertext: String): String = throw CryptoUnavailableException("device locked")
+            },
+        )
+        assertThrows(CryptoUnavailableException::class.java) { locked.load() }
+        // 真正损坏的密文仍按 load 契约返回 null（不抛异常）
+        assertNull(
+            TokenStoreKeystore(dir, crypto()).also {
+                dir.resolve(TokenStoreKeystore.FILE_NAME).writeText("bad")
+            }.load(),
+        )
     }
 }

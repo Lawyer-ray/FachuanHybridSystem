@@ -157,6 +157,10 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
   - **广播入口** `DebugCommandReceiver` 保持 `exported=true`（adb shell uid 2000 无法命中 signature 级权限，改权限会破坏 `dev-device.sh`）；写状态 / 驱动界面 / 注入内容 / 可点击指令一律要求 token：`login`、`logout`、`set_env`、`clear_cache`、`nav`、`mock`、`share`、`deeplink`、`theme`、`hud`、`web_reload`、`expire_token`、`tap_tag(click=true)`、`jank(reset=true)`；仅只读白名单 `dump_state` / `ui_tree` / `web_probe` / `tap_tag(click=false)` / `jank(reset=false)` 免 token。`isHighRisk` 穷举全部 `DebugCommand` 变体（无 `else`），新增指令未归类会编译失败。
   - **`fachuan-debug://` 深链入口**改由独立 `DebugDeepLinkActivity` 承接（`exported=true` + 移除 `BROWSABLE`，不挂 `MainActivity`；主入口 `handleDebugIntent` 只接受该 Activity 上下文）；该入口**全部指令**都要求 `?token=`。
   - `tap_tag` 的进程内匹配只允许 **testTag 精确相等**（`exactTagMatchScore`，禁止前缀/子串/label 模糊匹配），避免 `approval` 误命中 `approval.approve`；按文本点击由 `dev-device.sh` 回退 `uiautomator` 完成。
+  - **C-23 WebView 调试与无线 ADB 默认关**：`setWebContentsDebuggingEnabled` 改为 `BuildConfig.DEBUG && 调试台显式开关`（默认 false，Release 恒 false；诊断页「WebView 远程调试（CDP）」开关，重启生效）；`dev-device.sh cdp` 必须带 `--allow-cdp`、`wifi` 开启 `tcpip 5555` 必须带 `--enable-wireless`（`--disable-wireless` 可随时关闭），否则脚本直接拒绝并打印告警。
+  - **C-18 popup WebView 安全基线**：`onCreateWindow` 新建的 popup 也走统一的 `configureWebSettings`（禁 file/content access、`MIXED_CONTENT_NEVER_ALLOW`、第三方 cookie 关、SafeBrowsing、多窗口开关），不再依赖系统默认设置。
+  - **C-15 Debug 包禁止连生产域**：Debug 包移除 `prod`/`release` 预设与「线上 app.xlaw.top」快捷按钮；`DebugEnvStore.validateOverride` / `saveOverride` / `resolveOverride` / `set_env` 广播一律拒绝 `app.xlaw.top`，历史遗留的生产域覆写启动时回落 Debug 默认（`127.0.0.1`）。
+  - **C-16 Keystore 密钥绑定设备解锁状态**：API 28+ 新建密钥别名 `fachuan.field.v2` 设置 `setUnlockedDeviceRequired(true)`；旧密文（版本字节 `1`）继续用历史别名 `fachuan.field.v1` 解密、新写入一律用 `v2`（下次保存自然迁移），设备未解锁时抛 `CryptoUnavailableException`（`AuthManager` 不把它当作登录失效，解锁后恢复）。`setUserAuthenticationRequired(true)` 暂不启用（影响后台刷新/法院短信 WorkManager，遗留评估）。
 - **稳定 UI 锚点 & 进程内毫秒级点击**：根层及独立弹窗 Window 均开启 `testTagsAsResourceId = true`，并内置基于 Compose `RootForTest` / `SemanticsOwner` 的进程内树检查器（`dev-device.sh tap`/`tree`，`<20ms`，SSE 流式动画期间不卡死，未命中时自动回退 `uiautomator`）。
 - **物理隔离调试能力**：全部位于 `app/src/debug/`（`app/src/release/` 为空实现，Release APK 零调试类、零广播声明、零明文放行），支持：
   - **多入口免连线唤起**：登录页底部 Debug 入口 + 设置页「打开调试台」 + 摇一摇手机/平板唤起（未登录卡后端时也能直接切 LAN IP）。
@@ -168,12 +172,12 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 ./native/android/scripts/dev-device.sh list                 # 查看手机/平板角色、dp、WebView 版本
 ./native/android/scripts/dev-device.sh deploy               # 单次编译并双机并行安装 + adb reverse + 启动
 ./native/android/scripts/dev-device.sh mirror               # 启动双窗 scrcpy（需 brew install scrcpy）
-./native/android/scripts/dev-device.sh wifi all --lan       # 一键开启无线 ADB（tcpip 5555）并可选自动切 LAN 环境
+./native/android/scripts/dev-device.sh wifi all --enable-wireless --lan # 显式确认后开启无线 ADB（tcpip 5555，默认拒绝，C-23）
 ./native/android/scripts/dev-device.sh cmd all hud true     # 双机开启顶部实时双栏/dp HUD（含 adb reverse 断连告警）
 ./native/android/scripts/dev-device.sh cmd all mock approval # 双机注入模拟审批卡（冷启不丢，点击本地闭环，clear 清理）
 ./native/android/scripts/dev-device.sh tap tablet bot.composer.input # 进程内 Compose 语义树毫秒级点击（流式期不卡）
 ./native/android/scripts/dev-device.sh tree tablet          # 毫秒级导出当前界面可见 UiTestTags 树 JSON
-./native/android/scripts/dev-device.sh cdp all               # 转发双机 WebView DevTools (phone:9222 / tablet:9223)
+./native/android/scripts/dev-device.sh cdp all --allow-cdp   # 显式确认后转发双机 WebView DevTools（需先在调试台开启 WebView 远程调试并重启 App，C-23）
 ./native/android/scripts/dev-device.sh webprobe all          # 同步获取双机 WebView 真实视口/--app-vh/dark/path
 ./native/android/scripts/dev-device.sh jank all              # 输出实时状态分桶 FrameMetrics + gfxinfo P50/P90/P95/P99
 ./native/android/scripts/dev-device.sh record phone 8 drawer --frames # 录屏拉回并可选抽帧

@@ -70,9 +70,11 @@ fun DebugSheet(
     hudVisible: Boolean,
     shakeEnabled: Boolean,
     strictDiskEnabled: Boolean,
+    webViewRemoteDebugEnabled: Boolean = false,
     onToggleHud: (Boolean) -> Unit,
     onToggleShake: (Boolean) -> Unit,
     onToggleStrictDisk: (Boolean) -> Unit,
+    onToggleWebViewRemoteDebug: (Boolean) -> Unit = {},
     onDispatch: (DebugCommand) -> Unit,
     onBuildDiagnosticJson: () -> String,
     onDismiss: () -> Unit,
@@ -241,8 +243,10 @@ fun DebugSheet(
                     jankSummary = jankSummary,
                     shakeEnabled = shakeEnabled,
                     strictDiskEnabled = strictDiskEnabled,
+                    webViewRemoteDebugEnabled = webViewRemoteDebugEnabled,
                     onToggleShake = onToggleShake,
                     onToggleStrictDisk = onToggleStrictDisk,
+                    onToggleWebViewRemoteDebug = onToggleWebViewRemoteDebug,
                     onResetJank = {
                         DebugJankTracker.reset()
                         feedback = "已重置实时掉帧统计"
@@ -361,11 +365,12 @@ private fun EnvironmentTab(currentConfig: AppConfig, onApplyEnv: (String, String
             apiInput = DebugEnvStore.EMULATOR_API
             webInput = DebugEnvStore.EMULATOR_WEB
         }
-        ActionChip("线上 app.xlaw.top") {
-            apiInput = DebugEnvStore.PROD_API
-            webInput = DebugEnvStore.PROD_WEB
-        }
     }
+    Text(
+        "Debug 包禁止连接生产域（线上 app.xlaw.top 请用 Release 包），仅允许本机/模拟器/局域网私网地址。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -649,8 +654,10 @@ private fun DiagnosticsTab(
     jankSummary: DebugJankSummary,
     shakeEnabled: Boolean,
     strictDiskEnabled: Boolean,
+    webViewRemoteDebugEnabled: Boolean,
     onToggleShake: (Boolean) -> Unit,
     onToggleStrictDisk: (Boolean) -> Unit,
+    onToggleWebViewRemoteDebug: (Boolean) -> Unit,
     onResetJank: () -> Unit,
     onClearCache: (String, String) -> Unit,
     onCopySnapshot: () -> Unit,
@@ -710,6 +717,21 @@ private fun DiagnosticsTab(
     ) {
         Text("StrictMode 主线程磁盘读日志", style = MaterialTheme.typography.bodySmall)
         Switch(checked = strictDiskEnabled, onCheckedChange = onToggleStrictDisk)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("WebView 远程调试（CDP）", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "默认关。开启后 WebView 可被本机 adb 附着并读取页面 token（C-23），重启 App 后生效。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = webViewRemoteDebugEnabled, onCheckedChange = onToggleWebViewRemoteDebug)
     }
 
     Text(
