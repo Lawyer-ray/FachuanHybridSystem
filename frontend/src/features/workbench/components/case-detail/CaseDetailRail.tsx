@@ -1,12 +1,13 @@
 import { toast } from 'sonner'
 
+import { EmptyBlock } from '@/components/shared/AsyncState'
 import { PartyLink } from '@/features/party'
 import { copyText } from '@/lib/clipboard'
 
 import type { ReminderOut } from '../../types'
 import type { Deadline } from '../deal-detail/detail-domain'
-import { dueLabel } from '../deal-detail/detail-domain'
-import { CopyText, KV, RailAction, RailSection } from '../deal-detail/ui'
+import { dueDays, dueLabel, dueTone, dueToneLabel } from '../deal-detail/detail-domain'
+import { CopyText, DueGlyph, KV, RailAction, RailSection } from '../deal-detail/ui'
 import type { CaseDetailLawyer, LinkedPartyGroup } from './domain'
 import { caseFacts } from './domain'
 import type { CaseListItem } from '../../types'
@@ -49,42 +50,55 @@ export function CaseDetailRail({
         action={onAddDue ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined}
       >
         {deadlines.length === 0 ? (
-          <div className="text-small text-muted-foreground/70">暂无未来期限</div>
+          <EmptyBlock
+            className="justify-start px-0 py-0 text-left text-small text-muted-foreground"
+            action={onAddDue ? <RailAction onClick={onAddDue}>＋ 新增期限</RailAction> : undefined}
+          >
+            暂无未来期限
+          </EmptyBlock>
         ) : (
-          deadlines.map((d) => (
-            <div key={d.key} className="grid grid-cols-[14px_1fr] py-1.5">
-              <span className="relative">
-                <span
-                  className={
-                    'absolute top-[6px] rounded-full ' +
-                    (d.today ? 'left-[2.5px] size-[8px] bg-status-red' : 'left-[3px] size-[7px] bg-border')
-                  }
-                />
-              </span>
-              <span className="min-w-0 pl-[7px]">
-                <span
-                  className={
-                    'block text-small leading-[1.5] ' +
-                    (d.today ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')
-                  }
-                >
-                  {d.typeLabel && (
-                    <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
-                      {d.typeLabel}
-                    </span>
-                  )}
-                  {d.content}
+          deadlines.map((d) => {
+            const tone = dueTone(d.due, today)
+            const toneLabel = dueToneLabel(tone, dueDays(d.due, today) ?? d.daysLeft)
+            const urgent = tone === 'today' || tone === 'overdue'
+            return (
+              <div key={d.key} className="grid grid-cols-[14px_1fr] py-1.5">
+                <span className="relative">
+                  <DueGlyph tone={tone} label={toneLabel} className="absolute top-[6px] left-[3px]" />
                 </span>
-                <span className="mt-px block text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums max-[680px]:whitespace-normal">
-                  {dueLabel(d.due, today)}
-                  {d.today ? ' · 今天' : ''}
+                <span className="min-w-0 pl-[7px]">
+                  <span
+                    className={
+                      'block text-small leading-[1.5] ' +
+                      (urgent ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')
+                    }
+                  >
+                    {d.typeLabel && (
+                      <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
+                        {d.typeLabel}
+                      </span>
+                    )}
+                    {d.content}
+                  </span>
+                  <span
+                    className={
+                      'mt-px block text-meta whitespace-nowrap tabular-nums max-[680px]:whitespace-normal ' +
+                      (urgent
+                        ? 'text-status-red-fg'
+                        : tone === 'soon3'
+                          ? 'text-status-yellow-fg'
+                          : 'text-muted-foreground')
+                    }
+                  >
+                    {dueLabel(d.due, today)} · {toneLabel}
+                  </span>
                 </span>
-              </span>
-            </div>
-          ))
+              </div>
+            )
+          })
         )}
         {reminders.some((r) => r.is_completed) && (
-          <div className="mt-1 text-micro text-muted-foreground/70">
+          <div className="mt-1 text-micro text-muted-foreground">
             已完成 {reminders.filter((r) => r.is_completed).length} 条（不在期限栏显示）
           </div>
         )}
@@ -147,11 +161,11 @@ export function CaseDetailRail({
                 )}
               </div>
               {(r.authority_name || r.address) && (
-                <div className="text-meta leading-[1.6] break-words text-muted-foreground/80">
+                <div className="text-meta leading-[1.6] break-words text-muted-foreground">
                   {[r.authority_name, r.address].filter(Boolean).join(' · ')}
                 </div>
               )}
-              {r.note && <div className="text-meta text-muted-foreground/70">{r.note}</div>}
+              {r.note && <div className="text-meta text-muted-foreground">{r.note}</div>}
             </div>
           ))}
         </RailSection>

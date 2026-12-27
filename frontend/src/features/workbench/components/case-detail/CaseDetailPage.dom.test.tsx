@@ -421,4 +421,35 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     expect(screen.getAllByText('我方').length).toBeGreaterThan(0)
     expect(screen.getAllByText('对方').length).toBeGreaterThan(0)
   })
+
+  it('右栏期限行的状态图形带 role=img + 中文 aria-label；空态给「＋ 新增期限」按钮', async () => {
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const d = new Date()
+    d.setDate(d.getDate() + 3)
+    const threeDaysLater = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    api.listRemindersByCase.mockResolvedValue([
+      {
+        id: 90,
+        case: 11,
+        reminder_type: 'hearing',
+        reminder_type_label: '开庭',
+        content: '开庭审理',
+        due_at: threeDaysLater + 'T09:00:00+08:00',
+        is_completed: false,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      } as never,
+    ])
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByRole('img', { name: '3 天后' })).toBeTruthy()
+  })
+
+  it('期限空态（无任何提醒）带「＋ 新增期限」入口，点开新增期限弹窗', async () => {
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+  })
 })

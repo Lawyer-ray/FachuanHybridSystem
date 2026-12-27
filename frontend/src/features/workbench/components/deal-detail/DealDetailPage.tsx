@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useParams } from 'react-router'
 
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
+import { projectEdit } from '@/app/paths'
 import { CaseVerifyCard } from '@/features/material-prep'
 
 import {
@@ -30,7 +31,7 @@ import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
-import { Card, ChainDot, DetailError } from './ui'
+import { ActionButton, Card, ChainDot, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
 import type { DealCase } from '../../types'
 
@@ -310,7 +311,10 @@ export function DealDetailPage() {
             />
           ) : plan.length === 0 ? (
             <Card>
-              <EmptyBlock className="px-5 py-8 text-body text-muted-foreground">
+              <EmptyBlock
+                className="px-5 py-8 text-body text-muted-foreground"
+                action={<ActionButton to={projectEdit(deal.id)} sm>去编辑代理阶段</ActionButton>}
+              >
                 合同没有勾选代理阶段，也还没有立案的程序
               </EmptyBlock>
             </Card>

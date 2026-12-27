@@ -4,7 +4,10 @@ import type { ContractReminder, DealCase, ReminderOut, WorkbenchDeal } from '../
 import {
   buildDeadlines,
   contactGroups,
+  dueDays,
   dueLabel,
+  dueTone,
+  dueToneLabel,
   feeStats,
   moneyRows,
   railFacts,
@@ -147,6 +150,36 @@ describe('右栏', () => {
   it('dueLabel：同年月-日、跨年全日期', () => {
     expect(dueLabel('2026-10-20', TODAY)).toBe('10-20')
     expect(dueLabel('2028-01-05', TODAY)).toBe('2028-01-05')
+  })
+
+  it('dueTone：今天 / 3 天内 / 7 天内 / 逾期 / 远未来五档，标签说人话', () => {
+    expect(dueTone('2026-10-18', TODAY)).toBe('today')
+    expect(dueTone('2026-10-18', '2026-10-18')).toBe('today')
+    expect(dueToneLabel('today', 0)).toBe('今天到期')
+
+    expect(dueTone('2026-10-19', TODAY)).toBe('soon3')
+    expect(dueTone('2026-10-21', TODAY)).toBe('soon3')
+    expect(dueTone('2026-10-22', TODAY)).toBe('soon7')
+    expect(dueTone('2026-10-25', TODAY)).toBe('soon7')
+    expect(dueTone('2026-10-26', TODAY)).toBe('later')
+    expect(dueTone('2027-01-05', TODAY)).toBe('later')
+    expect(dueToneLabel('soon3', 3)).toBe('3 天后')
+    expect(dueToneLabel('soon7', 7)).toBe('7 天后')
+    expect(dueToneLabel('later', 44)).toBe('44 天后')
+
+    expect(dueTone('2026-10-15', TODAY)).toBe('overdue')
+    expect(dueTone('2026-10-17', TODAY)).toBe('overdue')
+    expect(dueToneLabel('overdue', -3)).toBe('已逾期 3 天')
+  })
+
+  it('dueTone：坏日期 / 非法 today 回落 later（不抛错、不标红）', () => {
+    expect(dueTone('abc-def-ghi', TODAY)).toBe('later')
+    expect(dueTone('', TODAY)).toBe('later')
+    expect(dueTone('2026-13-40', TODAY)).toBe('later')
+    expect(dueTone('2026-10-18', 'not-a-date')).toBe('later')
+    expect(dueTone('2026-10-18', new Date('invalid'))).toBe('later')
+    expect(dueDays('2026-10-18', '2026-10-18')).toBe(0)
+    expect(dueDays('2026-10-18', 'bad')).toBeNull()
   })
 
   it('contactGroups：按机构分组，缺机构回落案件审理机构再回落程序名', () => {

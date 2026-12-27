@@ -70,6 +70,60 @@ export function dueLabel(due: string, today: Date): string {
   return due.slice(0, 4) === String(today.getFullYear()) ? due.slice(5) : due
 }
 
+/**
+ * 右栏期限行的紧迫度分档（纯函数，DetailRail / CaseDetailRail 共用）。
+ *
+ * 此前右栏只分「今天 / 非今天」两档，且靠 7/8px 手写圆点 + 颜色表意，读屏器念不出
+ * 任何信息。这里按客观天数分五档，标签直接读给用户听：
+ *
+ * - `overdue`：已过期（历史期限通常被 buildDeadlines 剔除，这里兜住直传数据）
+ * - `today`：今天到期
+ * - `soon3`：1–3 天内
+ * - `soon7`：4–7 天内
+ * - `later`：8 天以后（含日期解析失败 / 脏数据的兜底，不抛错）
+ */
+export type DueTone = 'overdue' | 'today' | 'soon3' | 'soon7' | 'later'
+
+/** 把 `Date` 或 `YYYY-MM-DD` 归一成本地零点 `Date`；解析失败返回 null */
+function normalizeToday(today: Date | string): Date | null {
+  if (today instanceof Date) {
+    if (Number.isNaN(today.getTime())) return null
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(today.trim())
+  if (!m) return null
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  return new Date(y, mo - 1, d)
+}
+
+/** 距今天数（负 = 已逾期）；`due` 或 `today` 不合法返回 null */
+export function dueDays(due: string, today: Date | string): number | null {
+  const base = normalizeToday(today)
+  if (!base) return null
+  return daysFromToday(due, base)
+}
+
+/** 按日期差把期限分档；坏日期回落 `later`（不抛错、不让脏数据标红） */
+export function dueTone(due: string, today: Date | string): DueTone {
+  const days = dueDays(due, today)
+  if (days == null) return 'later'
+  if (days < 0) return 'overdue'
+  if (days === 0) return 'today'
+  if (days <= 3) return 'soon3'
+  if (days <= 7) return 'soon7'
+  return 'later'
+}
+
+/** 中文读屏 / 可见文案：已逾期 N 天 / 今天到期 / N 天后 */
+export function dueToneLabel(tone: DueTone, days: number): string {
+  if (tone === 'overdue') return `已逾期 ${Math.max(0, -days)} 天`
+  if (tone === 'today') return '今天到期'
+  return `${Math.max(0, days)} 天后`
+}
+
 /** 法院联系人按机构分组；没填机构的归到该案审理机构，再退到程序名 */
 export function contactGroups(ordered: DealCase[]): Array<{ group: string; rows: DealContact[] }> {
   const groups: Array<{ group: string; rows: DealContact[] }> = []
