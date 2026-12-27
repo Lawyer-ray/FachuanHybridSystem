@@ -18,6 +18,7 @@ from apps.core.http.download import build_download_response
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..models import AgentApproval
+from ..pi.approval_token import verify_approval_token
 from ..schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
 from ..services.approval import RiskLevel, _waiter_is_alive, classify_risk, decide_approval, get_approval_for_decision
 from ..services.approval import list_approvals as list_approval_records
@@ -31,16 +32,31 @@ logger = logging.getLogger(__name__)
 router = Router(tags=["Agent 审批"], auth=JWTOrSessionAuth())
 
 
-def _internal_token_ok(request: Any) -> bool:
-    """extension 回调的服务间鉴权。
+def _internal_token_ok(
+    request: Any,
+    *,
+    user_id: int | None = None,
+    session_id: str | None = None,
+    run_id: str = "",
+) -> bool:
+    """extension 回调鉴权：会话级审批 token 优先，兼容共享密钥。
 
-    - 配置了 ``FACHUAN_INTERNAL_TOKEN``：常数时间比对（防时序侧信道）。
-    - 未配置：**仅 DEBUG 开发态放行**并告警；非 DEBUG 一律拒绝（fail-closed）。
-      extension 没有用户会话，这个 token 是该端点唯一的鉴权手段。
+    两条通路（A-13）：
+
+    - **会话级短期 token**（``FACHUAN_APPROVAL_TOKEN``，正常路径）：由
+      :mod:`apps.agent.pi.approval_token` 按本次 session/user/run 铸造，服务端校验
+      签名、时效与绑定字段完全一致才放行——令牌外泄也只能替这一场会话发审批。
+    - **共享密钥**（``FACHUAN_INTERNAL_TOKEN``，向后兼容旧 extension/运维脚本）：
+      常数时间比对。新部署不再把它注入 pi 子进程（见 ``services/chat/env.py``）。
+    - 两者均未配置：**仅 DEBUG 开发态放行**并告警；非 DEBUG 一律拒绝（fail-closed）。
     """
-    expected = os.environ.get("FACHUAN_INTERNAL_TOKEN", "").strip()
     headers = getattr(request, "headers", None)
-    provided = headers.get("X-Internal-Token", "") if headers is not None else ""
+    provided = str(headers.get("X-Internal-Token", "") if headers is not None else "").strip()
+    expected = os.environ.get("FACHUAN_INTERNAL_TOKEN", "").strip()
+    if expected and provided and hmac.compare_digest(provided.encode(), expected.encode()):
+        return True
+    if verify_approval_token(provided, session_id=session_id, user_id=user_id, run_id=run_id):
+        return True
     if not expected:
         from django.conf import settings as dj_settings
 
@@ -49,7 +65,7 @@ def _internal_token_ok(request: Any) -> bool:
             return True
         logger.error("生产环境未配置 FACHUAN_INTERNAL_TOKEN，审批回调已拒绝")
         return False
-    return hmac.compare_digest(str(provided).encode(), expected.encode())
+    return False
 
 
 def _may_decide(user: Any, record: AgentApproval) -> bool:
@@ -66,7 +82,12 @@ async def pi_approval_request(request: Any, payload: PiApprovalIn) -> Any:  # pr
 
     鉴权：``X-Internal-Token`` 头（extension 没有用户会话，不走 JWT）。
     """
-    if not _internal_token_ok(request):
+    if not _internal_token_ok(
+        request,
+        user_id=payload.user_id or None,
+        session_id=payload.session_id or None,
+        run_id=payload.run_id,
+    ):
         return PiApprovalOut(approved=False, reason="鉴权失败")
 
     level = classify_risk(payload.tool, payload.args)

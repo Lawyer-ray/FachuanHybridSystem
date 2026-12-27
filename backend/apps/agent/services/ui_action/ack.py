@@ -274,13 +274,31 @@ async def wait(call_id: str, timeout: float) -> dict[str, Any] | None:
             return remote
 
 
+#: 无共享缓存时的进程内归属映射：``call_id -> (写入时刻, session_id)``。
+#: 有 Redis 时仍以缓存为准（跨 worker 唯一真相）；无 Redis 时只能服务同进程
+#: 派发→回执路径，跨进程拿不到映射由 API 层 fail-closed 拒绝，绝不跳过归属校验。
+_DISPATCH_SESSIONS: dict[str, tuple[float, str]] = {}
+
+
+def _prune_dispatch_sessions(now: float) -> None:
+    """丢掉过期的进程内归属（TTL 与回执同寿命），避免常驻进程无限长大。"""
+    for key in list(_DISPATCH_SESSIONS):
+        stamp, _session_id = _DISPATCH_SESSIONS[key]
+        if now - stamp >= ACK_TTL:
+            _DISPATCH_SESSIONS.pop(key, None)
+
+
 def mark_dispatch_session(call_id: str, session_id: str) -> None:
     """记下 ``call_id`` 是**哪个会话**派发的，供上行回执做归属校验。
 
-    只写 Redis（TTL 与回执同寿命）：派发在 MCP 进程、回执 POST 在 Django 进程，
-    归属信息必须跨进程。没有共享缓存时不保留进程内副本——那种部署下回执本来就
-    到不了等待方（见模块 docstring），多一份本地真相只会让人查错方向。
+    有共享缓存（Redis）时写 Redis（派发在 MCP 进程、回执 POST 在 Django 进程，
+    必须跨进程）；同时保留一份进程内副本，供无共享缓存的单进程部署/测试使用。
+    无共享缓存时跨进程仍拿不到映射，API 层会 fail-closed 拒绝（绝不跳过校验）。
     """
+    if not call_id:
+        return
+    _DISPATCH_SESSIONS[call_id] = (time.monotonic(), session_id)
+    _prune_dispatch_sessions(time.monotonic())
     if not redis_cache_enabled():
         return
     try:
@@ -291,14 +309,24 @@ def mark_dispatch_session(call_id: str, session_id: str) -> None:
 
 def dispatch_session(call_id: str) -> str | None:
     """``mark_dispatch_session`` 写下的会话 id；过期或没记过返回 ``None``。"""
-    if not redis_cache_enabled() or not call_id:
+    if not call_id:
         return None
-    try:
-        raw = _cache().get(f"{SESSION_KEY_PREFIX}{call_id}")
-    except _CACHE_ERRORS:
-        logger.warning("读取 UI 动作归属失败（上行回执将按「无法校验」处理）: %s", call_id, exc_info=True)
+    if redis_cache_enabled():
+        try:
+            raw = _cache().get(f"{SESSION_KEY_PREFIX}{call_id}")
+        except _CACHE_ERRORS:
+            logger.warning("读取 UI 动作归属失败（上行回执将按「无法校验」处理）: %s", call_id, exc_info=True)
+            raw = None
+        if raw:
+            return str(raw)
+    row = _DISPATCH_SESSIONS.get(call_id)
+    if row is None:
         return None
-    return str(raw) if raw else None
+    stamp, session_id = row
+    if time.monotonic() - stamp >= ACK_TTL:
+        _DISPATCH_SESSIONS.pop(call_id, None)
+        return None
+    return session_id
 
 
 #: 每会话的积压：``session_id -> [(写入时刻, {call_id, action}), ...]``（最旧在前）。

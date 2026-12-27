@@ -50,15 +50,16 @@ async def _rejection_reason(user: Any, request_id: str, *, what: str, window_sec
     口径与提问的 ``question_api._may_answer`` 一致——只有会话所有者能替这个会话的
     请求说话（应答会被模型当成事实转述给律师，别人能替你作证就等于没有事实）。
 
-    拿不到归属信息时**不一律拒绝**：没有共享缓存（Redis）时映射本来就写不进去，
-    而那种部署下应答也永远到不了等待方（派发在 MCP 进程、应答在 Django 进程），
-    伪造它什么也影响不到——所以只留 warning，不把功能整个锁死。
+    拿不到归属信息一律拒绝（fail-closed），包括**没有共享缓存**（Redis）的部署：
+    那种部署下跨进程回执本来就到不了等待方，但同进程/单进程路径仍可通过
+    :func:`ack.mark_dispatch_session` 的进程内映射完成校验；凭空伪造的
+    ``request_id`` 不能因为部署形态就跳过归属校验。
     """
     session_id = ack.dispatch_session(request_id)
     if session_id is None:
         if not redis_cache_enabled():
-            logger.warning("无共享缓存，跳过%s的归属校验 request_id=%s user=%s", what, request_id, user.pk)
-            return None
+            logger.warning("无共享缓存且无进程内归属，拒绝%s request_id=%s user=%s", what, request_id, user.pk)
+            return f"无法校验这份{what}的归属（请求 id 未知或已过期）"
         # 窗口外或凭空编的 request_id：两者对调用方是同一件事（窗口已经关了）。
         logger.warning("%s的 request_id 未知或已过期 request_id=%s user=%s", what, request_id, user.pk)
         return f"请求 id 未知或已过期（{window_seconds} 秒窗口）"
