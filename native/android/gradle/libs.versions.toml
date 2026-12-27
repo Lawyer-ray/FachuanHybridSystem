@@ -1,6 +1,6 @@
 [versions]
 # 构建链（评审终稿锁定，REVIEW §2.1）
-agp = "9.4.1"
+agp = "9.5.3"
 kotlin = "2.5.0"
 ksp = "2.3.16"
 spotless = "8.12.0"
