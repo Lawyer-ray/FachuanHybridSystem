@@ -52,6 +52,9 @@ class SettingsStoreTest {
         assertEquals("system", settings.appearance)
         // 动态取色默认关闭：保持与 Apple/macOS 同源的品牌色
         assertFalse(settings.dynamicColor)
+        // L4：置顶/归档默认空，保持旧版本 AppSettings 向后兼容
+        assertEquals(emptyList<String>(), settings.pinnedSessionIds)
+        assertEquals(emptyList<String>(), settings.archivedSessionIds)
     }
 
     @Test
@@ -130,6 +133,40 @@ class SettingsStoreTest {
         } finally {
             secondScope.cancel()
         }
+    }
+
+    @Test
+    fun pinnedAndArchivedSessionIdsRoundTripAndDedupe() = runBlocking {
+        store.update {
+            it.copy(
+                pinnedSessionIds = listOf("s1", "s2", "s1"),
+                archivedSessionIds = listOf("s3"),
+            )
+        }
+        val settings = store.flow.first()
+        assertEquals(listOf("s1", "s2"), settings.pinnedSessionIds)
+        assertEquals(listOf("s3"), settings.archivedSessionIds)
+        assertEquals(listOf("s1", "s2"), store.latest.pinnedSessionIds)
+        assertEquals(listOf("s3"), SettingsMirror.latest.archivedSessionIds)
+
+        // 落盘到磁盘再打开仍是同样的列表
+        val copy = File(temp.root, "org-reopened.preferences_pb")
+        settingsFile.copyTo(copy, overwrite = true)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val reopened = SettingsStore(PreferenceDataStoreFactory.create(scope = secondScope) { copy })
+            val reloaded = reopened.flow.first()
+            assertEquals(listOf("s1", "s2"), reloaded.pinnedSessionIds)
+            assertEquals(listOf("s3"), reloaded.archivedSessionIds)
+        } finally {
+            secondScope.cancel()
+        }
+
+        // 清空后又回到默认空列表
+        store.update { it.copy(pinnedSessionIds = emptyList(), archivedSessionIds = emptyList()) }
+        val cleared = store.flow.first()
+        assertEquals(emptyList<String>(), cleared.pinnedSessionIds)
+        assertEquals(emptyList<String>(), cleared.archivedSessionIds)
     }
 
     @Test
