@@ -176,6 +176,11 @@ extension CopilotStore {
             run.inputTokens += usage.input
             run.cacheReadTokens += usage.cacheRead
             run.cacheWriteTokens += usage.cacheWrite
+            TurnStatsLedger.shared.recordUsage(turnID: run.id, output: usage.output)
+        }
+        // 最后一栏 done 收口即本轮生成结束（多栏时等全部栏关闭）。
+        if event.type == "done", run.closedAll {
+            TurnStatsLedger.shared.recordDone(turnID: run.id)
         }
         if !replay { handleUIFrame(event, session: session, run: run) }
         if !replay, event.type == "approval_request", let approval = session.approvals.last(where: { $0.approvalId == event.approvalId }) {
@@ -290,6 +295,9 @@ extension CopilotStore {
         run.pendingThinking.removeAll(keepingCapacity: true)
         run.pendingDeltas.removeAll(keepingCapacity: true)
         run.lastTextFlush = ContinuousClock.now
+        if !deltas.isEmpty {
+            TurnStatsLedger.shared.recordDelta(turnID: run.id, chunks: Array(deltas.values))
+        }
         let publishToUI = !(session === runtime && isScrollInteracting)
         let bubbleIDs = Set(thinking.keys).union(deltas.keys)
         for bubbleID in bubbleIDs {
