@@ -50,6 +50,14 @@ const QR_TAB: LoginMethod = { id: QR_METHOD_ID, kind: 'embedded_qr', label: '扫
 /** 开场动画时间轴（与 login.css 里 fc-intro 系列的 delay 保持同步） */
 const INTRO_READY_MS = 7100
 const INTRO_UNMOUNT_MS = 7900
+/**
+ * 手机短版开场（<760px）：不再是 7.9s 的完整宇宙片，而是 **~1.2s 的品牌速写**
+ * （纸面淡入 + 「法穿」大字 + 细黄铜线 + 「SI Copilot」落定），随后淡出。
+ * 满足「手机也想看到品牌开场」的诉求，又不把登录表单挡在 8 秒之后。
+ * 与 `login-intro-motion.css` 里 `.fc-intro--compact` 的时间轴同步。
+ */
+const INTRO_COMPACT_READY_MS = 1000
+const INTRO_COMPACT_UNMOUNT_MS = 1400
 
 /** 螺旋卷入的主演粒子：极径/初始角/卷入角均按黄金角确定性推导（重渲染不闪） */
 const INTRO_DOTS = Array.from({ length: 30 }, (_, i) => ({
@@ -79,23 +87,25 @@ const INTRO_EJECTA = Array.from({ length: 12 }, (_, i) => {
 const INTRO_PHRASE = ['SUPER', 'INTELLIGENCE']
 
 /**
- * 是否跳过开场：已播放过（localStorage 记忆）、「减少动态效果」偏好，或**手机视口**，
- * 任一命中即跳。
+ * 开场形态：`full`（桌面 ≥760px，7.9s 完整片）/ `compact`（手机 <760px，~1.2s 品牌速写）/
+ * `none`（已播放过，或系统「减少动态效果」偏好 → 直接进表单）。
  *
- * 为什么手机直接跳过：开场片长 7.9s，整块盖住登录表单（覆盖层 z-20，不可点）；
- * 320 宽屏上逐字母短语还会被裁只剩「S」。大量用户从通知/分享链接冷启直接落到
- * `/login`，7.9s 的空白等待对手机是纯伤害。桌面（≥760px）保留品牌开场。
+ * 为什么手机改成短版而不是继续跳过：完整片 7.9s 会把登录表单盖住太久（320 宽下
+ * 逐字母短语还会被裁），但完全不播品牌开场又丢了「打开就是法穿」的落点。短版只留
+ * 三笔——「法穿」/ 黄铜细线 / SI Copilot——1.2s 内完成并淡出，表单马上可点。
+ * 减少动效（prefers-reduced-motion: reduce）仍然无条件 `none`（无障碍硬要求）。
  */
-function introSkipped(): boolean {
-  if (typeof window === 'undefined') return true
-  if (hasPlayedIntro()) return true
+type IntroKind = 'full' | 'compact' | 'none'
+
+function introKind(): IntroKind {
+  if (typeof window === 'undefined') return 'none'
+  if (hasPlayedIntro()) return 'none'
   try {
-    return (
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-      window.matchMedia('(max-width: 759.98px)').matches
-    )
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'none'
+    if (window.matchMedia('(max-width: 759.98px)').matches) return 'compact'
+    return 'full'
   } catch {
-    return true
+    return 'none'
   }
 }
 
@@ -107,26 +117,30 @@ export function LoginPage() {
   const postLoginPath = usePostLoginPath()
   const [activeId, setActiveId] = useState(PASSWORD_METHOD_ID)
   const [activeQrId, setActiveQrId] = useState('')
-  const [phase, setPhase] = useState<IntroPhase>(() => (introSkipped() ? 'done' : 'intro'))
+  const [intro] = useState<IntroKind>(() => introKind())
+  const [phase, setPhase] = useState<IntroPhase>(() => (intro === 'none' ? 'done' : 'intro'))
   // 手机没有「用另一台设备扫自己屏幕」的物理条件，扫码标签与面板只在桌面出现
   const isDesktop = useMediaQuery('(min-width: 760px)')
+
+  const readyMs = intro === 'compact' ? INTRO_COMPACT_READY_MS : INTRO_READY_MS
+  const unmountMs = intro === 'compact' ? INTRO_COMPACT_UNMOUNT_MS : INTRO_UNMOUNT_MS
 
   useEffect(() => {
     // 相位链：intro→settling（表单登台+覆盖层淡出）→done（卸载覆盖层）。
     // 每个相位只设自己的下一个定时器——曾把两个定时器都设在 intro 相位，
     // phase 变化触发 cleanup 时卸载定时器被误清，覆盖层永远停在「淡出未卸载」。
     if (phase === 'intro') {
-      // 开播即落记忆标记：即便中途离开页面，下次也不再重复近 8 秒的等待
+      // 开播即落记忆标记：即便中途离开页面，下次也不再重复同一段开场
       markIntroPlayed()
-      const ready = setTimeout(() => setPhase('settling'), INTRO_READY_MS)
+      const ready = setTimeout(() => setPhase('settling'), readyMs)
       return () => clearTimeout(ready)
     }
     if (phase === 'settling') {
-      const unmount = setTimeout(() => setPhase('done'), INTRO_UNMOUNT_MS - INTRO_READY_MS)
+      const unmount = setTimeout(() => setPhase('done'), unmountMs - readyMs)
       return () => clearTimeout(unmount)
     }
     return undefined
-  }, [phase])
+  }, [phase, readyMs, unmountMs])
 
   // 已启用的登录方式由后端下发；走 react-query 带缓存（此前手写 effect，
   // 每次进登录页都重新请求且无失败痕迹）。拉不到就只留账密，不影响登录。
@@ -151,7 +165,25 @@ export function LoginPage() {
 
   return (
     <div className={`fc-auth${phase !== 'intro' ? ' fc-auth--ready' : ''}`}>
-      {phase !== 'done' && (
+      {phase !== 'done' && intro === 'compact' && (
+        // 手机短版开场（~1.2s）：只留「法穿」+ 黄铜线 + SI Copilot 三笔。
+        // 复用 fc-intro 的基础样式（fixed 覆盖 + 纸面底 + 淡出类），额外挂 compact 修饰。
+        <div
+          aria-hidden
+          data-intro="compact"
+          className={`fc-intro fc-intro--compact${phase === 'settling' ? ' fc-intro--out' : ''}`}
+        >
+          <div className="fc-intro__stage">
+            <div className="fc-intro__word">
+              <span className="fc-intro__char">法</span>
+              <span className="fc-intro__char fc-intro__char--2">穿</span>
+            </div>
+            <span className="fc-intro__rule" />
+            <span className="fc-intro__meta">SI Copilot</span>
+          </div>
+        </div>
+      )}
+      {phase !== 'done' && intro === 'full' && (
         <div aria-hidden className={`fc-intro${phase === 'settling' ? ' fc-intro--out' : ''}`}>
           {/* 深空背景粒子：氛围层，点火前淡出 */}
           <div className="fc-intro__bg">

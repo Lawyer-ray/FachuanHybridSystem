@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Loader2 } from 'lucide-react'
+import { KeyRound, Loader2, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -208,22 +208,36 @@ export function PasskeySection() {
                     .join(' · ')}
                 </div>
               </div>
-              {/* 320 宽下：信息行吃掉剩余宽（109px），两枚按钮折到第二行右对齐，
-                  而不是把 rp_id/注册时间挤成 2–3 个字的竖列。 */}
+              {/* 320 宽下：信息行独占一行，按钮折第二行右对齐；<360px 时两枚按钮
+                  压成 44×44 纯图标（aria-label/title 保留），给信息多让出 ~70px，
+                  副行不再折三行。360+ 与桌面仍是「重命名 / 删除」文字按钮。 */}
               <span className="ml-auto flex flex-none items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
+                  aria-label="重命名"
+                  title="重命名通行密钥"
+                  className="max-[359px]:w-11 max-[359px]:px-0"
                   onClick={() => {
                     setRenamingId(row.id)
                     setDraftName(row.name)
                   }}
                 >
-                  重命名
+                  <Pencil className="hidden size-3.5 max-[359px]:block" aria-hidden />
+                  <span className="max-[359px]:hidden">重命名</span>
                 </Button>
-                <Button type="button" variant="outline" size="sm" onClick={() => setDeleteTarget(row)}>
-                  删除
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="删除"
+                  title="删除通行密钥"
+                  className="max-[359px]:w-11 max-[359px]:px-0"
+                  onClick={() => setDeleteTarget(row)}
+                >
+                  <Trash2 className="hidden size-3.5 max-[359px]:block" aria-hidden />
+                  <span className="max-[359px]:hidden">删除</span>
                 </Button>
               </span>
             </div>
