@@ -20,8 +20,11 @@ class FrameSelectionService:
         if hash_size <= 0:
             return ""
 
-        img = Image.open(io.BytesIO(image_bytes))
-        img = img.convert("L")
+        # B-INJ-21：先做像素上限预检（PIL 只在 >2×MAX 才抛炸弹错）
+        from apps.core.utils.image_guard import open_image_checked
+
+        with open_image_checked(image_bytes, context="frame-dhash") as opened:
+            img = opened.convert("L")
         img = img.resize((hash_size + 1, hash_size), _LANCZOS)
         pixels = list(img.getdata())
 
@@ -64,8 +67,11 @@ class FrameSelectionService:
         if size <= 0:
             return b""
 
-        img = Image.open(io.BytesIO(image_bytes))
-        img = img.convert("L")
+        # B-INJ-21：先做像素上限预检
+        from apps.core.utils.image_guard import open_image_checked
+
+        with open_image_checked(image_bytes, context="frame-thumb") as opened:
+            img: Image.Image = opened.convert("L")
         w, h = img.size
         if w <= 0 or h <= 0:
             return b""
@@ -76,7 +82,7 @@ class FrameSelectionService:
         img = img.crop((0, top, w, bottom))
 
         img = img.resize((size, size), _LANCZOS)
-        return img.tobytes()
+        return bytes(img.tobytes())
 
     def mean_abs_diff(self, a: bytes, b: bytes) -> float | None:
         if not a or not b:
@@ -120,7 +126,10 @@ class FrameSelectionService:
     ) -> tuple[bytes, int]:
         if not image_bytes:
             return (b"", 0)
-        img = Image.open(io.BytesIO(image_bytes))
+        # B-INJ-21：先做像素上限预检
+        from apps.core.utils.image_guard import open_image_checked
+
+        img = open_image_checked(image_bytes, context="frame-crop")
         w, h = img.size
         if w <= 0 or h <= 0:
             return (b"", 0)

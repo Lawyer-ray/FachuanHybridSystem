@@ -103,3 +103,37 @@ def require_positive_int(value: Any, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{label} 必须是正整数，收到：{value!r}")
     return value
+
+
+def require_safe_path(value: str, label: str, *, require_absolute: bool = False) -> str:
+    """MCP 路径参数的纵深校验（B-INJ-14）：拒路径穿越 / 网络路径 / 控制字符。
+
+    后端 REST 已有各自的 MEDIA_ROOT / 浏览根 / 管理员校验，这里是 MCP 侧的
+    早期纵深：工具参数由模型生成（可能被提示注入），在发请求前先把明显恶意
+    的路径形态拒掉，给出明确的参数错误而不是依赖上游。
+
+    拒绝形态：
+    - 空值 / 非字符串；
+    - 含 NUL 或其他控制字符（换行/制表符）；
+    - 反斜杠路径（统一要 POSIX 风格，避免 Windows 风格绕过）；
+    - 任一路径段为 `..`（`.` 不拦，由后端归一）；
+    - 网络路径前缀：`smb://`、`\\`、`//`（UNC，可能触发系统凭据挂载）；
+    - ``require_absolute=True`` 时要求以 ``/`` 开头（`source_path` / `target_dir` /
+      `folder_path` 这类后端只认绝对路径的参数）。
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} 不能为空")
+    raw = value.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"{label} 不能包含控制字符")
+    if "\\" in raw:
+        raise ValueError(f"{label} 必须使用正斜杠路径，收到：{raw!r}")
+    lowered = raw.lower()
+    if lowered.startswith("smb://") or raw.startswith("//"):
+        raise ValueError(f"{label} 不支持网络路径：{raw!r}")
+    segments = raw.split("/")
+    if any(segment == ".." for segment in segments):
+        raise ValueError(f"{label} 不允许路径穿越（..）：{raw!r}")
+    if require_absolute and not raw.startswith("/"):
+        raise ValueError(f"{label} 必须为绝对路径：{raw!r}")
+    return raw

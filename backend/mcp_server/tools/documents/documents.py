@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_safe_path
 from mcp_server.tool_shaping import list_result
 
 #: 与 apps/documents/models/choices 的 TextChoices 逐值对账(门禁 test_schema_param_descriptions)。
@@ -95,7 +96,8 @@ def create_document_template(
     if archive_sub_type:
         payload["archive_sub_type"] = archive_sub_type
     if file_path:
-        payload["file_path"] = file_path
+        # B-INJ-14：MCP 侧先拒路径穿越 / 网络路径 / 控制字符再发请求。
+        payload["file_path"] = require_safe_path(file_path, "file_path")
     if case_types is not None:
         payload["case_types"] = case_types
     if case_stages is not None:

@@ -6,7 +6,7 @@ import base64
 from typing import Any
 
 from mcp_server.client import client
-from mcp_server.path_guard import require_uuid
+from mcp_server.path_guard import require_safe_path, require_uuid
 
 
 def create_pdf_split_job(
@@ -25,7 +25,8 @@ def create_pdf_split_job(
     }
     if source_path.strip():
         # 二选一，source_path 优先：卷宗已在服务器上时不必把几百 MB 搬进 base64
-        data["source_path"] = source_path.strip()
+        # B-INJ-14：MCP 侧先拒路径穿越 / 网络路径 / 控制字符再发请求（后端另有管理员闸门）。
+        data["source_path"] = require_safe_path(source_path, "source_path", require_absolute=True)
         return client.post("/pdf-splitting/jobs", data=data)  # type: ignore[no-any-return]
     file_bytes = base64.b64decode(file_base64)
     return client.upload(  # type: ignore[no-any-return]

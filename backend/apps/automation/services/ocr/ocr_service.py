@@ -779,7 +779,13 @@ class OCRService:
     def _extract_text_local(self, image_bytes: bytes) -> OCRTextResult:
         """本地 RapidOCR 提取文字（带清洗和排序）"""
         try:
-            img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            # B-INJ-21：先做像素上限预检再 convert("RGB")（保留模块级 Image.open，
+            # 不破坏既有 patch("...ocr_service.Image") 口径）
+            from apps.core.utils.image_guard import check_image_pixels
+
+            _raw_img = Image.open(io.BytesIO(image_bytes))
+            check_image_pixels(_raw_img, context="ocr")
+            img = _raw_img.convert("RGB")
             result = self._run_local_engine(img)
 
             txts = self._to_list(getattr(result, "txts", None))

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import os
 import shutil
 import subprocess
 import tempfile
@@ -237,8 +238,19 @@ def _expand_with_bsdtar(tpath: Path, archive_name: str, tmp_dir: Path) -> list[_
     extract_dir = tmp_dir / "out"
     extract_dir.mkdir()
     try:
+        # B-INJ-13 纵深：`--no-same-permissions` 不把压缩包里的 mode 位（如 setuid）
+        # 带到解压产物上；libarchive 默认不跟随符号链接，但仍会创建链接本身，
+        # 所以解压后还要逐项检查符号/硬链接（见下）。
         proc = subprocess.run(  # 二进制路径来自 which、参数固定，无 shell 注入面
-            [binary, "-xf", str(tpath), "-C", str(extract_dir), "--no-same-owner"],
+            [
+                binary,
+                "-xf",
+                str(tpath),
+                "-C",
+                str(extract_dir),
+                "--no-same-owner",
+                "--no-same-permissions",
+            ],
             capture_output=True,
             timeout=120,
             check=False,
@@ -255,7 +267,21 @@ def _expand_with_bsdtar(tpath: Path, archive_name: str, tmp_dir: Path) -> list[_
         return []  # pragma: no cover
 
     root = extract_dir
-    # 只收普通文件：跳过符号链接（防链接跳出临时目录）
+    # B-INJ-13 纵深：先拒任何符号链接 / 硬链接（多余 nlink 的普通文件），不静默跳过——
+    # 存在链接就意味着压缩包可能是恶意构造，直接拒整包更清楚。`os.walk(followlinks=False)`
+    # 不进入链接指向的目录；硬链接在 rar/7z 里并不常见，出现即可疑。
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        for name in (*dirnames, *filenames):
+            entry = base / name
+            if entry.is_symlink():
+                _reject(f"{archive_name} 内包含符号链接（不允许），已拒绝解压")
+            try:
+                if entry.is_file() and entry.stat(follow_symlinks=False).st_nlink > 1:
+                    _reject(f"{archive_name} 内包含硬链接（不允许），已拒绝解压")
+            except OSError:
+                continue
+    # 只收普通文件（链接已在上一步拒掉；这里保留 not is_symlink 作纵深）
     files = sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
     if len(files) > MAX_ENTRIES:
         _reject(f"{archive_name} 内文件数超过上限（{len(files)} > {MAX_ENTRIES}）")
