@@ -775,9 +775,10 @@ impl WebTab {
         }
     }
 
-    /// Clear cookies, localStorage tokens, WebView site data and the loaded page on logout.
+    /// Clear all cookies, localStorage tokens, WebView site data and the loaded page on logout.
     pub fn clear_browser_state(&self) {
         write_cookies(&self.session, &self.web_url, None);
+        self.clear_all_cookies();
         let script = build_localstorage_script(None, &self.api_base);
         self.webview.evaluate_javascript(
             &script,
@@ -798,16 +799,17 @@ impl WebTab {
         self.reloaded_after_crash.set(false);
     }
 
-    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存与服务注册（UX-207）。
+    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存、
+    /// 服务注册与 cookie（UX-207 / C-06）。
     ///
     /// 只动 `self.session`：它是 `new_ephemeral()` 建的临时会话，仅本 WebTab 的两个
     /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
     /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
     ///
-    /// 定向清而非 `all()`：数据掩码见 [`LOGOUT_CLEAR_DATA_TYPES`]（UX-207c/207d）。
-    /// **保留 `COOKIES`**，以保留同会话 `verify_view` 上的
-    /// Cloudflare Access `CF_Authorization`（同进程重登不必重走 Access 验证）；
-    /// 本站 token cookie 已由 `write_cookies(..., None)` 逐域清掉。
+    /// 数据掩码见 [`LOGOUT_CLEAR_DATA_TYPES`]：**包含 `COOKIES`**，清除会话内全部
+    /// 同源与域 cookie（Django `sessionid` / `csrftoken`、社交登录态、Cloudflare Access
+    /// `CF_Authorization` 等）；另由 [`Self::clear_all_cookies`] 按枚举到的精确
+    /// domain+path+name 显式删除兜底（C-06）。
     /// `DEVICE_ID_HASH_SALT` / `HSTS_CACHE` / `ITP` 有意保留（与登出清理目标无关）。
     /// `SERVICE_WORKER_CACHES` / `WEBSQL_DATABASES` 在 webkit6 0.6.1 的
     /// `WebsiteDataTypes` 里不存在（WebKitGTK 2.40+ 已移除），故省略。
@@ -825,6 +827,47 @@ impl WebTab {
                 }
             },
         );
+    }
+
+    /// 登出时枚举并删除该 `NetworkSession` 下的全部 cookie（C-06）。
+    ///
+    /// 只删 `fachuan_access` / `fachuan_refresh` 两个显式名字不够：Web 页同源登录过的
+    /// Django `sessionid`、`csrftoken`、社交登录/通行钥回调写入的 cookie，以及
+    /// Cloudflare Access 的 `CF_Authorization` 都留在临时会话的 cookie jar 里；下一个
+    /// 登录账号的页面会自动带上它们（后端 `JWTOrSessionAuth` 在无 Bearer 时会回退
+    /// Session 认证）。这里按 `CookieManager` 枚举到的**真实 domain + path + name**
+    /// 逐个 `delete_cookie`，覆盖 host-only 与 `.domain` 两种形式；`clear_website_data()`
+    /// 的 `COOKIES` 掩码再兜底扫一遍。`CF_Authorization` 同样删除：它绑定上一账号在
+    /// Access 侧的身份，跨账号保留就是授权残留，需要时下个账号重新走 Access 验证。
+    fn clear_all_cookies(&self) {
+        let Some(manager) = self.session.cookie_manager() else {
+            return;
+        };
+        let manager_for_delete = manager.clone();
+        manager.all_cookies(None::<&webkit6::gio::Cancellable>, move |result| {
+            let cookies = match result {
+                Ok(cookies) => cookies,
+                Err(error) => {
+                    tracing::warn!(%error, "登出清理：枚举会话 cookie 失败");
+                    return;
+                }
+            };
+            for mut cookie in cookies {
+                let Some((name, domain, _path)) = cookie_delete_spec(
+                    cookie.name().as_deref(),
+                    cookie.domain().as_deref(),
+                    cookie.path().as_deref(),
+                ) else {
+                    continue;
+                };
+                if logout_should_keep_cookie(&name, &domain) {
+                    continue;
+                }
+                // 直接删枚举到的那枚 cookie（WebKit 要求 delete_cookie 用 get_cookies /
+                // get_all_cookies 返回的对象），domain/path/secure 原样带走。
+                manager_for_delete.delete_cookie(&cookie, None::<&webkit6::gio::Cancellable>, |_| {});
+            }
+        });
     }
 
     /// 重新加载当前 Web 页（窗口级 Ctrl + R）。
@@ -1089,15 +1132,50 @@ fn open_externally(uri: &str) {
     launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
 }
 
-/// 登出清理的站点数据类型掩码：定向清存储/缓存/服务工作线程，**不含 COOKIES**
-/// （保留同会话 `verify_view` 上的 Cloudflare Access cookie，UX-207c/207d）。
+/// 登出清理的站点数据类型掩码：存储/缓存/服务工作线程 **与 COOKIES**（C-06）。
+///
+/// 登出后不保留任何 Web 页凭据：`CF_Authorization` 绑定上一账号在 Cloudflare Access
+/// 侧的身份，跨账号复用属会话残留；需要时由下个账号重新走 Access 验证。
+/// `DEVICE_ID_HASH_SALT` / `HSTS_CACHE` / `ITP` 有意保留（与登出清理目标无关）。
 const LOGOUT_CLEAR_DATA_TYPES: WebsiteDataTypes = WebsiteDataTypes::LOCAL_STORAGE
     .union(WebsiteDataTypes::INDEXEDDB_DATABASES)
     .union(WebsiteDataTypes::SESSION_STORAGE)
     .union(WebsiteDataTypes::DOM_CACHE)
     .union(WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS)
     .union(WebsiteDataTypes::MEMORY_CACHE)
-    .union(WebsiteDataTypes::DISK_CACHE);
+    .union(WebsiteDataTypes::DISK_CACHE)
+    .union(WebsiteDataTypes::COOKIES);
+
+/// 登出时保留的 cookie 白名单 `(name, domain)`：**为空**（C-06）。
+///
+/// `CF_Authorization` 不在此列：它绑定上一账号在 Access 侧的身份，跨账号保留等于授权残留。
+const LOGOUT_COOKIE_KEEP_ALLOWLIST: &[(&str, &str)] = &[];
+
+/// 登出是否保留某个 cookie（默认全部删除，只有显式登记的 `(name, domain)` 例外）。
+fn logout_should_keep_cookie(name: &str, domain: &str) -> bool {
+    let name = name.trim();
+    let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    LOGOUT_COOKIE_KEEP_ALLOWLIST.iter().any(|(kept_name, kept_domain)| {
+        *kept_name == name
+            && kept_domain.trim_start_matches('.').to_ascii_lowercase() == domain
+    })
+}
+
+/// 把 `CookieManager` 枚举到的 cookie 规格化成 `delete_cookie` 需要的
+/// `(name, domain, path)`；空名/空域返回 `None`，路径缺省按 `/`（C-06）。
+fn cookie_delete_spec(
+    name: Option<&str>,
+    domain: Option<&str>,
+    path: Option<&str>,
+) -> Option<(String, String, String)> {
+    let name = name.map(str::trim).filter(|value| !value.is_empty())?;
+    let domain = domain.map(str::trim).filter(|value| !value.is_empty())?;
+    let path = path
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("/");
+    Some((name.to_string(), domain.to_string(), path.to_string()))
+}
 
 /// 纯函数挑选下载目录：XDG 下载目录非空则优先，否则 `$HOME/Downloads`，
 /// 两路都拿不到返回 `None`（供 `download_dir` 与环境读取解耦后可测）。
@@ -1167,8 +1245,9 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 #[cfg(test)]
 mod tests {
     use super::{
-        bridge_nonce_accepted, bridge_nonce_matches, escape_html, is_error_page_uri,
-        pick_download_dir, should_show_error_page, WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES,
+        bridge_nonce_accepted, bridge_nonce_matches, cookie_delete_spec, escape_html,
+        is_error_page_uri, logout_should_keep_cookie, pick_download_dir, should_show_error_page,
+        WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES, LOGOUT_COOKIE_KEEP_ALLOWLIST,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1290,13 +1369,62 @@ mod tests {
         );
     }
 
-    /// 登出清理掩码必须保留 COOKIES 且覆盖会话存储（UX-207d）。
+    /// 登出清理掩码必须包含 COOKIES 且覆盖会话存储，但不扩成 ALL（UX-207d / C-06）。
     #[test]
-    fn logout_clear_mask_keeps_cookies_and_covers_session_storage() {
-        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::COOKIES));
+    fn logout_clear_mask_includes_cookies_and_covers_session_storage() {
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::COOKIES));
         assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::SESSION_STORAGE));
         assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::LOCAL_STORAGE));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::INDEXEDDB_DATABASES));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS));
+        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::DEVICE_ID_HASH_SALT));
+        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::HSTS_CACHE));
+        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::ITP));
         assert!(LOGOUT_CLEAR_DATA_TYPES != WebsiteDataTypes::ALL);
+    }
+
+    /// 登出删除规格必须覆盖 host-only 与 `.domain` cookie（sessionid / csrftoken / CF）（C-06）。
+    #[test]
+    fn logout_cookie_delete_spec_covers_host_only_and_domain_cookies() {
+        assert_eq!(
+            cookie_delete_spec(Some("sessionid"), Some(".app.xlaw.top"), Some("/")),
+            Some((
+                "sessionid".to_string(),
+                ".app.xlaw.top".to_string(),
+                "/".to_string()
+            ))
+        );
+        assert_eq!(
+            cookie_delete_spec(Some("csrftoken"), Some("app.xlaw.top"), None),
+            Some((
+                "csrftoken".to_string(),
+                "app.xlaw.top".to_string(),
+                "/".to_string()
+            ))
+        );
+        assert_eq!(
+            cookie_delete_spec(Some("CF_Authorization"), Some("app.xlaw.top"), Some("/api")),
+            Some((
+                "CF_Authorization".to_string(),
+                "app.xlaw.top".to_string(),
+                "/api".to_string()
+            ))
+        );
+        // 缺名 / 缺域无法定位要删的 cookie，不能拿空值去误删。
+        assert_eq!(cookie_delete_spec(None, Some("app.xlaw.top"), Some("/")), None);
+        assert_eq!(cookie_delete_spec(Some("sessionid"), None, Some("/")), None);
+        assert_eq!(cookie_delete_spec(Some("  "), Some(".app.xlaw.top"), Some("/")), None);
+    }
+
+    /// 登出不保留任何 cookie：`CF_Authorization` 不享受白名单，跨账号必须失效（C-06）。
+    #[test]
+    fn logout_does_not_keep_any_cookie_including_cloudflare_access() {
+        assert!(LOGOUT_COOKIE_KEEP_ALLOWLIST.is_empty());
+        assert!(!logout_should_keep_cookie("CF_Authorization", "app.xlaw.top"));
+        assert!(!logout_should_keep_cookie("CF_Authorization", ".app.xlaw.top"));
+        assert!(!logout_should_keep_cookie("sessionid", ".app.xlaw.top"));
+        assert!(!logout_should_keep_cookie("csrftoken", "app.xlaw.top"));
+        assert!(!logout_should_keep_cookie("fachuan_access", "app.xlaw.top"));
     }
 
     /// 错误页详情必须转义：`<`/`&` 等字符不能原样拼进 HTML（UX-209）。
