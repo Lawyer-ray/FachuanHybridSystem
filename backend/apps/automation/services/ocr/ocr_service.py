@@ -282,9 +282,14 @@ def _get_ocr_provider() -> str:  # pragma: no cover
 
 
 def _decode_image_size(image_bytes: bytes) -> tuple[int, int]:
-    """PIL 解码图片宽高；失败按 1000×1000 兜底（与 Vision 千分比框同量纲）。"""
+    """PIL 解码图片宽高；失败按 1000×1000 兜底（与 Vision 千分比框同量纲）。
+
+    R2-12：改用 ``open_image_checked``（40M 像素上限），与其余图片路径统一口径。
+    """
+    from apps.core.utils.image_guard import open_image_checked
+
     try:
-        with Image.open(io.BytesIO(image_bytes)) as img:
+        with open_image_checked(image_bytes, context="ocr-vision-size") as img:
             width, height = img.size
     except (OSError, ValueError, TypeError, Image.DecompressionBombError):
         return _VISION_BBOX_SCALE, _VISION_BBOX_SCALE
