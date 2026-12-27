@@ -429,8 +429,10 @@ def _record_undelivered(live_state: Any, exc: BaseException) -> None:
     if isinstance(exc, BackendError):
         exc.detail.update(detail)
         return
-    with contextlib.suppress(AttributeError):
-        exc._backend_error_detail = detail
+    # 非 BackendError（如 SDK 的 ToolRetriesExceeded）：先挂在异常对象上，由 ``_stream``
+    # wrap 成 BackendError 时透传（setattr 而非属性赋值：mypy 不允许给 BaseException 添属性）。
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(exc, "_backend_error_detail", detail)  # noqa: B010
 
 
 def _merge_usage(acc: dict[str, int], frame: dict[str, Any] | None) -> None:
