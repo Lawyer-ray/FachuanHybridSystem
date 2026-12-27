@@ -51,11 +51,13 @@ def lookup_approval_policy(*, user_id: int | None, tool_name: str) -> str | None
 # 审批层看到「多栏 + 写类工具」直接拒绝，**不弹审批卡**（弹卡等于让人批准
 # 一件结构性错误的事），并回一句可执行的话让模型改走 patch 草案。
 
-#: 多栏并答时禁止直接调用的写类工具（短名）。新增写文件的工具必须同时加进
+#: 多栏并答时禁止直接调用的 MCP 写类工具（短名）。新增写文件的工具必须同时加进
 #: 这里：漏加等于"多栏又能互相覆盖"，而这条路径没有别的地方会拦。
 #: 名单按「**真实写盘**」列，不按风险等级列：下面标 MEDIUM / LOW 的那几个
 #: 默认不会进审批层（
 #: 低/中风险直接放行），但多栏时照样会改同一批文件。
+#: 只放 MCP 业务工具（短名）：pi 的 ``--exclude-tools`` 与 pydantic-ai 的工具面
+#: 过滤都以「``mcp__fachuan__<短名>``」拼全名，且测试断言这里的名字都在 MCP 注册表。
 MULTI_LANE_WRITE_TOOLS: frozenset[str] = frozenset(
     {
         # 主写工具（rewrite_folder_file 与 apply_file_write_patches）
@@ -80,6 +82,40 @@ MULTI_LANE_WRITE_TOOLS: frozenset[str] = frozenset(
         "download_full_preservation_package",
     }
 )
+
+#: 编码后端**内置**的执行命令 / 写盘工具短名（不经 MCP 工具面，也不在
+#: ``MULTI_LANE_WRITE_TOOLS`` 里）。这些是各后端把自家 shell / 文件工具送进审批回调时
+#: 用的名字：
+#: - codex：``codex_execute_command`` / ``codex_rewrite_file``（见
+#:   ``codex_backend._approval_identity``——名字刻意命中 ``execute_`` / ``rewrite_``）；
+#: - claude-agent / qoder：内置 ``Bash`` / ``Write`` / ``Edit`` / ``MultiEdit`` /
+#:   ``NotebookEdit``（``tools=[]`` 已关，列在这里是防工具面回归时静默放行）；
+#: - antigravity：内置 ``run_command`` / ``create_file`` / ``edit_file`` /
+#:   ``invoke_subagent`` / ``run_workflow``（``enabled_tools=[]`` 已关，同防回归）。
+#: 多栏并答时它们与 MCP 写类工具**同语义**：审批层直接拒绝、不弹审批卡。N-R4-07
+#: 实测：漏掉 codex 这两个名字时，codex 栏会在多栏合议里发本机 shell 命令并弹卡，
+#: 只靠 HIGH 分级兜底。
+MULTI_LANE_BUILTIN_WRITE_TOOLS: frozenset[str] = frozenset(
+    {
+        "codex_execute_command",
+        "codex_rewrite_file",
+        "Bash",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "run_command",
+        "create_file",
+        "edit_file",
+        "invoke_subagent",
+        "run_workflow",
+    }
+)
+
+#: 多栏审批层的**完整拒绝名单** = MCP 写类工具 ∪ 编码后端内置执行/写工具。
+#: ``multi_lane_write_refusal`` 只看这一份；工具面摘除（pi / pydantic-ai）仍按
+#: ``MULTI_LANE_WRITE_TOOLS``（MCP 全名口径），两者不要混用。
+MULTI_LANE_REFUSED_TOOLS: frozenset[str] = MULTI_LANE_WRITE_TOOLS | MULTI_LANE_BUILTIN_WRITE_TOOLS
 
 #: 多栏会话登记键前缀。用**计数**而不是布尔：同一会话并发两轮时，先收尾的
 #: 那一轮不能把仍在跑的多栏轮误判成单栏（宁可多拒一次，不可少拒一次）。
@@ -151,12 +187,16 @@ def is_multi_lane_session(session_id: str | None) -> bool:
 
 
 def multi_lane_write_refusal(*, session_id: str | None, tool_name: str) -> str | None:
-    """多栏在跑时，写类工具的直接调用 → 拒绝文案（``None`` = 放行）。
+    """多栏在跑时，写类/执行类工具的直接调用 → 拒绝文案（``None`` = 放行）。
+
+    覆盖两层名单：MCP 写类工具（``MULTI_LANE_WRITE_TOOLS``）与编码后端内置
+    执行/写工具（``MULTI_LANE_BUILTIN_WRITE_TOOLS``，如 codex 的
+    ``codex_execute_command`` / ``codex_rewrite_file``）。
 
     放在**分级与用户策略之前**：`allow` 策略也不能给「三栏同时改同一份文件」
-    开绿灯——那是结构性冲突，不是偏好问题。
+    或「多栏合议里跑本机 shell」开绿灯——那是结构性冲突，不是偏好问题。
     """
-    if short_tool_name(tool_name) not in MULTI_LANE_WRITE_TOOLS:
+    if short_tool_name(tool_name) not in MULTI_LANE_REFUSED_TOOLS:
         return None
     if not is_multi_lane_session(session_id):
         return None

@@ -110,6 +110,9 @@ APPROVAL_ENV = "FACHUAN_PYDANTIC_AI_APPROVAL"
 #: 默认单轮最大模型请求数（未指定 ``ctx.max_turns`` 时的防失控上限）。
 DEFAULT_MAX_REQUESTS = 24
 
+#: 单轮最大模型请求数的环境变量覆盖（未指定 ``ctx.max_turns`` 时生效）。
+REQUEST_LIMIT_ENV = "FACHUAN_PYDANTIC_AI_REQUEST_LIMIT"
+
 #: 等事件队列的 tick 上限（秒）。超时 ``yield None`` 让编排层排空审批事件总线。
 TICK_TIMEOUT_SECONDS = 0.2
 
@@ -141,6 +144,28 @@ def approval_enabled() -> bool:
     """审批闸门是否启用（默认开）。"""
     raw = os.environ.get(APPROVAL_ENV, "1").strip().lower()
     return raw not in {"0", "false", "no", "off"}
+
+
+def max_requests() -> int:
+    """单轮最大模型请求数（默认 :data:`DEFAULT_MAX_REQUESTS`）。
+
+    ``ctx.max_turns`` 未指定时使用。即使非法 / 非正数也不当「不限」：0 会静默变成
+    无上限，所以非法值 warning 后回落默认（同 ``pydantic_ai_gateway.max_step_attempts``）。
+    案件目录 @ 引用后一轮可能连调 30+ 次工具，需要更高上限时用这个环境变量调大，
+    不改默认值（默认 24 与 claude-agent / qoder 的 ``MAX_TURNS`` 保持一致）。
+    """
+    raw = os.environ.get(REQUEST_LIMIT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_MAX_REQUESTS
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("请求上限配置无法解析（%s=%r），使用默认 %d", REQUEST_LIMIT_ENV, raw, DEFAULT_MAX_REQUESTS)
+        return DEFAULT_MAX_REQUESTS
+    if value <= 0:
+        logger.warning("请求上限必须为正整数（%s=%r），使用默认 %d", REQUEST_LIMIT_ENV, raw, DEFAULT_MAX_REQUESTS)
+        return DEFAULT_MAX_REQUESTS
+    return value
 
 
 def backend_capabilities() -> BackendCapabilities:
@@ -743,7 +768,7 @@ class PydanticAiBackend:
                 raw_prompt=ctx.prompt,
                 isolated=ctx.isolated,
             )
-            request_limit = ctx.max_turns if ctx.max_turns is not None else DEFAULT_MAX_REQUESTS
+            request_limit = ctx.max_turns if ctx.max_turns is not None else max_requests()
             usage_limits = UsageLimits(request_limit=request_limit)
 
             # 隔离运行（综合裁判）与多栏并答（multi_lane=True，与其它后端共享同一 session_id）
@@ -962,6 +987,7 @@ __all__ = [
     "MAX_RUNS_ENV",
     "MAX_TOOL_RESULT_CHARS_ENV",
     "PydanticAiBackend",
+    "REQUEST_LIMIT_ENV",
     "PydanticAiHandle",
     "PydanticAiRunResult",
     "TOOL_SEARCH_ENV",
@@ -973,6 +999,7 @@ __all__ = [
     "guard_tool_text",
     "is_available",
     "is_direct_tool",
+    "max_requests",
     "max_runs",
     "thinking_extra",
     "tool_search_enabled",
