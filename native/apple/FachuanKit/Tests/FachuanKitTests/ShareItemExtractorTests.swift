@@ -15,7 +15,8 @@ final class ShareItemExtractorTests: XCTestCase {
         provider.suggestedName = "../evil.pdf"
         let data = Data("%PDF-1.4 sample".utf8)
         provider.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
-            completion(data, nil)
+            // 部分 SDK 将 completion 标注为 @MainActor：统一回主 actor 调用（跨 SDK 兼容）。
+            Task { @MainActor in completion(data, nil) }
             return nil
         }
 
@@ -39,7 +40,7 @@ final class ShareItemExtractorTests: XCTestCase {
         let provider = NSItemProvider()
         provider.suggestedName = "示例甲公司.pdf"
         provider.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
-            completion(oversize, nil)
+            Task { @MainActor in completion(oversize, nil) }
             return nil
         }
         let payload = await ShareItemExtractor.extract(from: [provider])
@@ -69,7 +70,7 @@ final class ShareItemExtractorTests: XCTestCase {
             forTypeIdentifier: docxType.identifier,
             visibility: .all
         ) { completion in
-            completion(docxData, nil)
+            Task { @MainActor in completion(docxData, nil) }
             return nil
         }
         let payload = await ShareItemExtractor.extract(from: [provider])

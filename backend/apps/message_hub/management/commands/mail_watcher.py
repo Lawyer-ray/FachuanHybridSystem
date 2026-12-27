@@ -348,14 +348,16 @@ async def _watch_court_source(
 ) -> None:
     """一张网常驻协程：18 分钟无感 token_refresh 保活 + 轻频并发变更探测。"""
     try:
+        # isort 在有无 plugins 子模块的检出下对 plugins 的 first-party 归类不同，锁死本块格式。
+        # isort: off
         import httpx
-
         from plugins.message_hub.services.court.court_session import (
             _store_token,
             _try_refresh_token_async,
             aprobe_court_changes,
             court_pooled_aclient,
         )
+        # isort: on
     except ImportError:
         logger.info("未安装 plugins.message_hub，跳过一张网常驻监听: source=%s", spec.source_id)
         return
