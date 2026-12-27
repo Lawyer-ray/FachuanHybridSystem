@@ -40,6 +40,13 @@ BROKER_HOST="${FACHUAN_KEY_BROKER_HOST:-$(_read_env_val FACHUAN_KEY_BROKER_HOST)
 BROKER_HOST="${BROKER_HOST:-127.0.0.1}"
 BROKER_PORT="${FACHUAN_KEY_BROKER_PORT:-$(_read_env_val FACHUAN_KEY_BROKER_PORT)}"
 BROKER_PORT="${BROKER_PORT:-8012}"
+# C-08：Broker 默认强制鉴权（回环地址同样要求令牌）；只有显式 ALLOW_UNAUTH=1 才允许无令牌。
+BROKER_TOKEN="${FACHUAN_KEY_BROKER_TOKEN:-$(_read_env_val FACHUAN_KEY_BROKER_TOKEN)}"
+if [[ -z "${BROKER_TOKEN}" ]]; then
+  BROKER_TOKEN="${FACHUAN_PI_GATEWAY_KEY:-$(_read_env_val FACHUAN_PI_GATEWAY_KEY)}"
+fi
+BROKER_ALLOW_UNAUTH="${FACHUAN_KEY_BROKER_ALLOW_UNAUTH:-$(_read_env_val FACHUAN_KEY_BROKER_ALLOW_UNAUTH)}"
+BROKER_ALLOW_UNAUTH="$(printf '%s' "${BROKER_ALLOW_UNAUTH}" | tr '[:upper:]' '[:lower:]')"
 
 LOG_DIR="${FACHUAN_KEY_BROKER_LOG_DIR:-/tmp}"
 LOG_FILE="${LOG_DIR%/}/fachuan-key-broker-${BROKER_PORT}.log"
@@ -59,6 +66,13 @@ cmd_health() {
 cmd_status() {
   say "endpoint  : http://${BROKER_HOST}:${BROKER_PORT}/v1"
   say "log       : ${LOG_FILE}"
+  if [[ -n "${BROKER_TOKEN}" ]]; then
+    say "鉴权      : 令牌已配置（${FACHUAN_KEY_BROKER_TOKEN:+env}${FACHUAN_KEY_BROKER_TOKEN:-.env}）"
+  elif [[ "${BROKER_ALLOW_UNAUTH}" == "1" || "${BROKER_ALLOW_UNAUTH}" == "true" || "${BROKER_ALLOW_UNAUTH}" == "yes" || "${BROKER_ALLOW_UNAUTH}" == "on" ]]; then
+    say "鉴权      : ⚠ 无鉴权（显式 FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1，仅限本机临时调试）"
+  else
+    say "鉴权      : ✗ 未配置 FACHUAN_KEY_BROKER_TOKEN（Broker 将拒绝启动）"
+  fi
   local pids
   pids="$(listener_pids)"
   if [[ -z "${pids}" ]]; then
@@ -109,6 +123,9 @@ cmd_start() {
     say "端口 :${BROKER_PORT} 已有 Key Broker 运行，跳过启动（如需重启请用 restart）"
     cmd_status
     return 0
+  fi
+  if [[ -z "${BROKER_TOKEN}" ]] && [[ "${BROKER_ALLOW_UNAUTH}" != "1" && "${BROKER_ALLOW_UNAUTH}" != "true" && "${BROKER_ALLOW_UNAUTH}" != "yes" && "${BROKER_ALLOW_UNAUTH}" != "on" ]]; then
+    die "未配置 FACHUAN_KEY_BROKER_TOKEN（回环监听同样必填，C-08）。请在 backend/.env 写入令牌（如 openssl rand -hex 32）后重试；仅本机临时调试可显式设 FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1（启动日志会告警）。"
   fi
   mkdir -p "$(dirname "${LOG_FILE}")"
   (

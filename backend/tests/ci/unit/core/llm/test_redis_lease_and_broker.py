@@ -666,7 +666,9 @@ class TestCentralKeyBrokerASGI:
             return [provider]
 
         upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_upstream_handler))
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream_client, auth_token="")
+        app = broker.create_broker_app(
+            provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
+        )
 
         async def _run() -> None:
             transport = httpx.ASGITransport(app=app)
@@ -679,9 +681,7 @@ class TestCentralKeyBrokerASGI:
         asyncio.run(_run())
         assert calls == 1, "400 客户端错不该换 Key 重放"
 
-    def test_returns_429_when_all_slots_busy(
-        self, fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_returns_429_when_all_slots_busy(self, fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(WAIT_SECONDS_ENV, "0")
         # 光设池的 ``FACHUAN_KEY_WAIT_SECONDS`` 到不了这条路径：Broker 用**自己的**预算
         # （``broker_request_wait_seconds()``，默认 20s）显式传给 ``aacquire_slot(timeout=...)``。
@@ -698,10 +698,10 @@ class TestCentralKeyBrokerASGI:
         async def _load() -> list[OpenAIProviderConfig]:
             return [provider]
 
-        upstream_client = httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _r: pytest.fail("满槽时不应发往上游"))
+        upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: pytest.fail("满槽时不应发往上游")))
+        app = broker.create_broker_app(
+            provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
         )
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream_client, auth_token="")
 
         async def _run() -> None:
             transport = httpx.ASGITransport(app=app)

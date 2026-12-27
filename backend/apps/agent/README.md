@@ -686,8 +686,10 @@ POST /tasks {message, title?, case_id?}
   pi（`pi/model_config.py`）、gateway_cache 覆盖的 codex / antigravity / claude / cline / opencode / qoder
   （`backends/gateway_cache.py`）、dsh（`backends/dsh_config.py`）的 `base_url` **全部**改指 Broker，
   子进程只拿到 Broker 令牌，不再持有上游明文 Key。
-- **令牌**：`FACHUAN_KEY_BROKER_TOKEN`。Broker 监听非回环地址时**必须有它**，否则拒绝启动；
-  回环地址不配也能起（loopback-open），生产建议配。
+- **令牌**：`FACHUAN_KEY_BROKER_TOKEN`。**无论回环还是非回环监听都必须配**，否则 Broker 拒绝启动
+  （回环是主机级共享、同机任意进程都能白用上游 Key，C-08）；各 Agent 进程拿同一令牌当 apiKey。
+  仅本机临时调试可显式 `FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1` 允许「回环 + 无令牌」启动（启动日志 WARNING，
+  非回环地址即使设 1 也拒绝）。
 - **占槽与换 Key 都在 Broker 侧**：每次 HTTP 请求在 Redis ZSET 上原子占槽（与 Django 服务通道、
   MCP 检索共用同一组 `llm:lease:*` 键），长流式响应后台心跳续租，429/5xx（尚未向客户端吐正文时）
   透明换下一把健康 Key；客户端 4xx 原样透传、不冷却也不重放。

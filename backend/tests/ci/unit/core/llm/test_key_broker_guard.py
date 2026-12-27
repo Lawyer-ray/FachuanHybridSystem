@@ -47,6 +47,9 @@ def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
         broker.BROKER_OVERLOAD_WAIT_ENV,
         broker.BROKER_REQUEST_WAIT_ENV,
         broker.BROKER_WORKERS_ENV,
+        broker.BROKER_TOKEN_ENV,
+        broker.BROKER_ALLOW_UNAUTH_ENV,
+        "FACHUAN_PI_GATEWAY_KEY",
         WAIT_SECONDS_ENV,
         STRICT_LIMIT_ENV,
     ):
@@ -190,7 +193,7 @@ def test_inflight_guard_rejects_with_429_broker_overloaded(
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE_BODY)
 
         upstream = _upstream_client(_handler)
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         async with _asgi_client(app) as client:
             # 0.2s 后放行「已进护栏」的那两个，让 gather 能收尾
             asyncio.get_running_loop().call_later(0.2, gate.set)
@@ -229,7 +232,7 @@ def test_request_wait_budget_caps_slot_wait(fake_redis: _FakeRedisEval, monkeypa
 
     async def _run() -> None:
         upstream = _upstream_client(lambda _r: pytest.fail("满载时不应发往上游"))
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         started = time.monotonic()
         async with _asgi_client(app) as client:
             resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
@@ -272,7 +275,7 @@ def test_disconnect_before_response_start_still_releases_lease(fake_redis: _Fake
             return resp
 
         upstream = _upstream_client(_handler)
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         body = json.dumps({"model": "kimi-2.6"}).encode()
         sent: list[dict[str, Any]] = []
         receive_calls = 0
@@ -315,7 +318,7 @@ def test_upstream_transport_error_releases_lease(fake_redis: _FakeRedisEval) -> 
             raise httpx.ReadError("client went away mid-flight")
 
         upstream = _upstream_client(_handler)
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         async with _asgi_client(app) as client:
             resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
         await upstream.aclose()
@@ -353,7 +356,7 @@ def test_key_failover_uses_distinct_keys_and_settles_to_zero(fake_redis: _FakeRe
 
     async def _run() -> None:
         upstream = _upstream_client(_handler)
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         async with _asgi_client(app) as client:
             resp = await client.post(
                 "/v1/chat/completions",
@@ -402,8 +405,9 @@ def test_main_hands_uvicorn_import_string_only_for_multiple_workers(
 
     monkeypatch.setattr(uvicorn, "run", _fake_run)
     monkeypatch.setenv(broker.BROKER_WORKERS_ENV, workers)
-    monkeypatch.setenv(broker.BROKER_HOST_ENV, "127.0.0.1")  # 回环地址不需要鉴权令牌
-    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.setenv(broker.BROKER_HOST_ENV, "127.0.0.1")
+    # C-08：回环同样必须有令牌（或显式 allow-unauth）；这里走正常带令牌路径。
+    monkeypatch.setenv(broker.BROKER_TOKEN_ENV, "test-broker-token")
 
     broker.main()
 
@@ -474,7 +478,7 @@ def test_keyless_provider_passthrough_stays_lease_free(fake_redis: _FakeRedisEva
 
     async def _run() -> None:
         upstream = _upstream_client(_handler)
-        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
         async with _asgi_client(app) as client:
             resp = await client.post("/v1/models", json={"model": "local-vllm"})
             assert resp.status_code == 200
@@ -483,3 +487,145 @@ def test_keyless_provider_passthrough_stays_lease_free(fake_redis: _FakeRedisEva
 
     asyncio.run(_run())
     assert seen_auth == [None], "keyless 透传不能凭空塞 authorization 头"
+
+
+# ─── 7. C-08：默认强制鉴权（回环也不开无鉴权口）────────────────────────────────
+
+
+def test_missing_token_rejects_status_and_proxy_by_default(fake_redis: _FakeRedisEval) -> None:
+    """没有令牌且未显式 opt-in：/broker/status 与 /v1/* 一律 401（C-08）。"""
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(lambda _r: pytest.fail("无令牌不应发往上游"))
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(app) as client:
+            status = await client.get("/broker/status")
+            assert status.status_code == 401
+            assert status.json()["error"]["code"] == "authentication_error"
+            proxied = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+            assert proxied.status_code == 401
+            assert proxied.json()["error"]["code"] == "authentication_error"
+            # 带任意令牌仍是 401（预期的令牌为空，无法匹配）
+            wrong = await client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer anything"},
+                json={"model": "kimi-2.6"},
+            )
+            assert wrong.status_code == 401
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_allow_unauth_opt_in_permits_requests_only_when_explicit(fake_redis: _FakeRedisEval) -> None:
+    """显式 allow_unauth=True（或 env=1）才放行无令牌请求；env 未设时仍 401。"""
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+        )
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
+        async with _asgi_client(app) as client:
+            assert (await client.get("/broker/status")).status_code == 200
+            assert (await client.post("/v1/models", json={"model": "kimi-2.6"})).status_code == 200
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_allow_unauth_env_opt_in_and_token_still_wins(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1`` 时无令牌放行；配了令牌则仍要求令牌。"""
+    monkeypatch.setenv(broker.BROKER_ALLOW_UNAUTH_ENV, "1")
+    assert broker.broker_allow_unauth() is True
+
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+        )
+        open_app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(open_app) as client:
+            assert (await client.get("/broker/status")).status_code == 200
+        token_app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="tok")
+        async with _asgi_client(token_app) as client:
+            assert (await client.get("/broker/status")).status_code == 401
+            assert (await client.get("/broker/status", headers={"Authorization": "Bearer tok"})).status_code == 200
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1", True),
+        ("true", True),
+        ("YES", True),
+        ("on", True),
+        ("", False),
+        ("0", False),
+        ("false", False),
+        ("random", False),
+    ],
+)
+def test_broker_allow_unauth_env_parsing(raw: str, expected: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(broker.BROKER_ALLOW_UNAUTH_ENV, raw)
+    assert broker.broker_allow_unauth() is expected
+
+
+def test_ensure_safe_binding_requires_token_even_on_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """回环监听同样必须配令牌；未配且未显式 opt-in → 拒绝启动（C-08）。"""
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    for host in ("127.0.0.1", "localhost", "::1"):
+        with pytest.raises(RuntimeError, match=broker.BROKER_TOKEN_ENV):
+            broker._ensure_safe_binding(host)
+
+
+def test_ensure_safe_binding_allows_explicit_loopback_opt_in_with_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """显式 ``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1`` + 回环 → 放行且打 WARNING；非回环仍拒绝。"""
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    monkeypatch.setenv(broker.BROKER_ALLOW_UNAUTH_ENV, "1")
+    with caplog.at_level("WARNING", logger=broker.logger.name):
+        broker._ensure_safe_binding("127.0.0.1")
+    assert any("无鉴权启动" in record.getMessage() for record in caplog.records)
+    # 非回环地址即使 opt-in 也绝不放行无鉴权启动
+    with pytest.raises(RuntimeError, match="非回环"):
+        broker._ensure_safe_binding("0.0.0.0")
+
+
+def test_ensure_safe_binding_passes_with_token_on_any_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(broker.BROKER_TOKEN_ENV, "test-broker-token")
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    for host in ("127.0.0.1", "0.0.0.0", "10.0.0.5"):
+        broker._ensure_safe_binding(host)
+
+
+def test_main_refuses_startup_without_token_on_loopback(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: _FakeRedisEval
+) -> None:
+    """``main()`` 在回环 + 无 token + 无 opt-in 时必须抛错，不能静默起成无鉴权服务。"""
+    monkeypatch.setenv(broker.BROKER_HOST_ENV, "127.0.0.1")
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=broker.BROKER_TOKEN_ENV):
+        broker.main()
