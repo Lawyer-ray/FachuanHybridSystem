@@ -66,7 +66,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .permissions:
             return ["权限", "授权", "系统设置", "通知", "热键", "麦克风", "语音", "听写", "permission", "microphone", "speech"]
         case .connection:
-            return ["连接", "网络", "服务器", "API", "Web", "地址", "URL", "版本", "更新", "Sparkle", "connection", "update", "version"]
+            return ["连接", "网络", "服务器", "API", "Web", "地址", "URL", "版本", "更新", "Sparkle", "开源许可", "许可", "依赖", "connection", "update", "version", "license"]
         case .data:
             return ["数据", "缓存", "SQLite", "离线", "清除", "导出", "诊断", "日志", "脱敏", "备份", "重置", "恢复默认", "cache", "diagnostic", "reset", "export"]
         }

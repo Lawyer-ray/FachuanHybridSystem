@@ -52,6 +52,10 @@
 	<string>用于将口述案情与审查指令转为文字输入法穿 Bot。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于语音听写输入案件问题与审查要求。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网内的法穿服务或本地联调环境（如本机或内网部署的后端）。</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 法穿（Fachuan）</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
