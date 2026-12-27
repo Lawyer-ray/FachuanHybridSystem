@@ -109,22 +109,21 @@ def search_inbox(
     """收件箱检索。
 
     S23-01（2026-11-23 二轮审计）：原实现没有任何归属过滤 —— 任意登录律师都能在
-    全局搜索里搜到**他人邮箱**的主题与发件人。现在按「凭证属主」收敛：
-    能看到自己凭证下的邮件；没有凭证归属的（全所共享来源）保持全员可见；
-    管理员不过滤（保持排障能力）。
+    全局搜索里搜到**他人邮箱**的主题与发件人。
+
+    A-07（2026-12-27 三轮审计）：旧实现按「凭证属主」收敛且放行无凭证来源，漏掉了
+    手动上传 / 客户链接上传（``uploaded_by`` 归属）的材料包；无凭证且无上传人的
+    历史数据也不该全员可见。现统一复用 ``inbox_access.visible_messages_qs``：
+    手动上传归上传人本人、外部拉取归来源凭证属主；无凭证且无上传人的历史数据
+    仅管理员可见（fail-closed）；管理员（``is_admin_user``，非 ``is_staff``）不过滤。
     """
-    from apps.core.security.admin_access import is_admin_user
-    from apps.message_hub.models import InboxMessage
+    from apps.message_hub.services.inbox_access import visible_messages_qs
 
     # 未认证调用方默认拒绝（与 contracts/contacts 对 None 返回空同口径）
     if user is None:
         return []
 
-    qs: QuerySet = InboxMessage.objects.filter(Q(subject__icontains=q) | Q(sender__icontains=q)).order_by(
-        "-received_at"
-    )
-    if not is_admin_user(user):
-        qs = qs.filter(Q(source__credential__lawyer=user) | Q(source__credential__isnull=True) | Q(source__isnull=True))
+    qs: QuerySet = visible_messages_qs(user).filter(Q(subject__icontains=q) | Q(sender__icontains=q))
     qs = qs[:limit]
     return [
         SearchResultItem(

@@ -7,13 +7,20 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from django.apps import apps as django_apps
+from django.conf import settings
 from django.db.models import Q, QuerySet
 
 from ..backends.defaults import default_agent_kind
 from ..models import AgentMessage, AgentSession, AgentSubtask
 from .bot_service import parse_bot_id
+
+#: ``create_session(user=...)`` 的哨兵：调用方不传 ``user`` 表示内部调用（子任务 /
+#: fork / 存量回填），沿用已校验过的父会话范围；API 层显式传当前用户（即使为
+#: ``None``）即开启归属校验，``None`` 同样 fail-closed。
+_UNSET: Any = object()
 
 
 def _scoped(user_id: int | None) -> QuerySet[AgentSession]:
@@ -67,6 +74,29 @@ async def resolve_contract_id(*, case_id: int | None, contract_id: int | None) -
     return await sync_to_async(contract_id_for_case, thread_sensitive=True)(case_id)
 
 
+async def ensure_session_scope_accessible(
+    *, user: Any, case_id: int | None = None, contract_id: int | None = None
+) -> None:
+    """建会话前校验 ``case_id`` / ``contract_id`` 指向当前用户可见的真实实体。
+
+    A-09（2026-12-27 三轮审计）：此前建会话可绑定任意 ``case_id`` / ``contract_id``，
+    随后列表接口的 ``annotate_scope_names`` 又把范围名原样注水回去，等于任意登录
+    律师填一个别人的 id 就能读到跨案件/合同名称。复用 ``bot_service`` 的单范围校验
+    （与 cases / contracts 行级 ACL 同口径）：不存在或无权一律 400“不存在或无权
+    访问”，不泄露存在性。
+    """
+    if case_id is None and contract_id is None:
+        return
+    # 延迟导入：``bot_service`` 顶部不反向依赖本模块，但测试会 monkeypatch 其校验函数，
+    # 这里按模块属性查找以保证与 resolve_for_session 使用同一实现。
+    from .bot_service import _ensure_scope_accessible
+
+    if case_id is not None:
+        await _ensure_scope_accessible("case", case_id, user=user)
+    if contract_id is not None:
+        await _ensure_scope_accessible("contract", contract_id, user=user)
+
+
 async def create_session(
     *,
     title: str,
@@ -77,6 +107,7 @@ async def create_session(
     agent_kind: str = "",
     llm_model: str = "",
     bot_id: str | None = None,
+    user: Any = _UNSET,
 ) -> AgentSession:
     """新建会话。
 
@@ -95,7 +126,13 @@ async def create_session(
 
     ``contract_id`` 在案件会话里由 :func:`resolve_contract_id` 从案件反查补上，
     不依赖客户端多传一个字段（旧客户端也自动受益）。
+
+    A-09：显式传 ``user``（API 层总是传入当前请求用户，无身份传 None）时，写入前
+    校验 ``case_id`` / ``contract_id`` 的归属；不传（内部调用：子任务 / fork / 存量
+    回填）时保持原行为，因为它们沿用已校验过的父会话范围。
     """
+    if user is not _UNSET:
+        await ensure_session_scope_accessible(user=user, case_id=case_id, contract_id=contract_id)
     return await AgentSession.objects.acreate(
         title=title,
         user_id=user_id,
@@ -117,6 +154,7 @@ async def list_sessions(
     origin: str | None = None,
     case_id: int | None = None,
     contract_id: int | None = None,
+    user: Any = None,
 ) -> list[AgentSession]:
     """列出该用户的会话（最近的在前）。
 
@@ -144,7 +182,14 @@ async def list_sessions(
     if contract_id is not None:
         queryset = queryset.filter(contract_id=contract_id)
     sessions = [session async for session in queryset[: _bounded(limit)]]
-    return await annotate_scope_names(sessions)
+    has_scope = any(s.case_id or s.contract_id for s in sessions)
+    if has_scope and user is None and user_id is not None:
+        # 未由 API 层传入用户时按 user_id 解析（与 annotate_scope_titles 同口径），
+        # 交给 annotate_scope_names 做行级 ACL；解析不到就按无身份 fail-closed。
+        from django.contrib.auth import get_user_model
+
+        user = await get_user_model().objects.filter(pk=user_id, is_active=True).afirst()
+    return await annotate_scope_names(sessions, user=user)
 
 
 async def list_subtasks(*, session: AgentSession, limit: int = 20) -> list[AgentSubtask]:
@@ -160,7 +205,7 @@ async def list_subtasks(*, session: AgentSession, limit: int = 20) -> list[Agent
     return [subtask async for subtask in queryset[: _bounded(limit, 50)]]
 
 
-async def annotate_scope_names(sessions: list[AgentSession]) -> list[AgentSession]:
+async def annotate_scope_names(sessions: list[AgentSession], *, user: Any = None) -> list[AgentSession]:
     """给会话批量挂上业务范围名（``scope_name`` 透传属性，供列表分组展示）。
 
     - 案件会话：``Case.name``；
@@ -169,10 +214,17 @@ async def annotate_scope_names(sessions: list[AgentSession]) -> list[AgentSessio
       ``Contract.name``，实体已删回退 ``案件/合同 #id``；
     - 通用/任务会话：空串（前端不分组）。
 
+    A-09（2026-12-27 三轮审计）：案件 / 合同名称必须过与 cases / contracts API
+    同口径的行级 ACL（``user``）。无权与不存在回退同一句「案件/合同 #id」，
+    不构成存在性探针；无身份时 fail-closed（全部回退 #id）。
+
     跨域模型经 ``apps.get_model`` 延迟解析（agent 不静态依赖 cases/contracts，
     与 folder_refs 的单向依赖口径一致）；两个 ``pk__in`` 批量查询，无 N+1。
     """
+    from asgiref.sync import sync_to_async
     from django.apps import apps as django_apps
+
+    from .bot_service import _org_access_for
 
     case_ids = {s.case_id for s in sessions if s.case_id}
     contract_ids = {s.contract_id for s in sessions if s.contract_id}
@@ -181,27 +233,46 @@ async def annotate_scope_names(sessions: list[AgentSession]) -> list[AgentSessio
 
     Case = django_apps.get_model("cases", "Case")
     Contract = django_apps.get_model("contracts", "Contract")
+    org_access = await sync_to_async(_org_access_for, thread_sensitive=True)(user)
+    perm_open_access = bool(getattr(settings, "PERM_OPEN_ACCESS", False))
 
     case_names: dict[int, str] = {}
     if case_ids:
-        async for cid, name in Case.objects.filter(pk__in=case_ids).values_list("id", "name"):
-            case_names[cid] = name
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        visible_cases = CaseAccessPolicy().filter_queryset(
+            Case.objects.filter(pk__in=case_ids),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+        case_names = {int(case_id): name async for case_id, name in visible_cases.values_list("id", "name")}
 
     contract_names: dict[int, str] = {}
     principal_names: dict[int, str] = {}
     if contract_ids:
-        async for cid, name in Contract.objects.filter(pk__in=contract_ids).values_list("id", "name"):
-            contract_names[cid] = name
-        # 每合同取第一个委托人客户名（order_by 保证确定序，setdefault 先到先得）
-        ContractParty = django_apps.get_model("contracts", "ContractParty")
-        principals = (
-            ContractParty.objects.filter(contract_id__in=contract_ids, role="PRINCIPAL")
-            .order_by("contract_id", "id")
-            .values_list("contract_id", "client__name")
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        visible_contracts = ContractAccessPolicy().filter_queryset(
+            Contract.objects.filter(pk__in=contract_ids),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
         )
-        async for cid, client_name in principals:
-            if client_name:
-                principal_names.setdefault(cid, client_name)
+        contract_names = {
+            int(contract_id): name async for contract_id, name in visible_contracts.values_list("id", "name")
+        }
+        if contract_names:
+            # 每合同取第一个委托人客户名（order_by 保证确定序，setdefault 先到先得）
+            ContractParty = django_apps.get_model("contracts", "ContractParty")
+            principals = (
+                ContractParty.objects.filter(contract_id__in=list(contract_names), role="PRINCIPAL")
+                .order_by("contract_id", "id")
+                .values_list("contract_id", "client__name")
+            )
+            async for cid, client_name in principals:
+                if client_name:
+                    principal_names.setdefault(int(cid), client_name)
 
     for s in sessions:
         if s.case_id:
