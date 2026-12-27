@@ -22,7 +22,9 @@ public sealed partial class MainWindow : Window
     private readonly NotificationService _notifications;
     private readonly string _webUrl;
     private readonly string? _updateManifestUrl;
+#if DEBUG
     private readonly string? _devLogin;
+#endif
 
     private string _apiBaseUrl;
     private AuthManager? _auth;
@@ -33,7 +35,9 @@ public sealed partial class MainWindow : Window
     private const double TabIndicatorGap = 2; // keep in sync with TabSwitchHost ColumnSpacing
     private bool _sidebarCollapsed;
     private bool _taskbarStreaming;
-    private Services.FrameSampler? _frameSampler;
+    // Explicit initializer: in Release the FrameSampler construction below is compiled out, and
+    // an unassigned private field would trip CS0649 under TreatWarningsAsErrors.
+    private Services.FrameSampler? _frameSampler = null;
     private bool _windowActive = true;
     private bool _hasSystemBackdrop;
     private bool _backdropRefreshQueued;
@@ -94,7 +98,10 @@ public sealed partial class MainWindow : Window
             AppLogger.Warn("web", "FACHUAN_WEB_URL uses plain http on a non-loopback host; prefer https (token cookie is not Secure)");
         }
         _updateManifestUrl = Environment.GetEnvironmentVariable("FACHUAN_UPDATE_MANIFEST_URL");
-        _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
+#if DEBUG
+        // Development-only auto login: Release builds neither read nor compile this path.
+        _devLogin = DebugBuildGate.DevLogin(Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN"), isDebugBuild: true);
+#endif
 
         _theme.ApplyAppearanceIndex(_settings.Appearance);
         AppLogger.Checkpoint("theme_ready", Program.ElapsedMs);
@@ -213,6 +220,7 @@ public sealed partial class MainWindow : Window
         };
 
         WireViews();
+#if DEBUG
         if (AppDiagnostics.Enabled && Environment.GetEnvironmentVariable("FACHUAN_FRAME_DIAG") == "1")
         {
             var hz = double.TryParse(Environment.GetEnvironmentVariable("FACHUAN_REFRESH_HZ"), out var parsedHz) && parsedHz > 1
@@ -220,6 +228,7 @@ public sealed partial class MainWindow : Window
                 : 60.0;
             _frameSampler = new Services.FrameSampler(hz, DispatcherQueue);
         }
+#endif
         _notifications.Initialize();
         AppLogger.Checkpoint("notify_ready", Program.ElapsedMs);
         AppLogger.Checkpoint("window_ctor_complete", Program.ElapsedMs);
@@ -442,6 +451,7 @@ public sealed partial class MainWindow : Window
         _lastSidebarActiveId = null;
         _apiBaseUrl = TrimSlash(baseUrl);
         _auth = new AuthManager(_apiBaseUrl);
+        _auth.TokenChanged += OnAuthTokenChanged;
         _api = new LiveCopilotApi(_apiBaseUrl, _auth);
         _store = new CopilotStore(_api, _auth);
         _store.Changed += OnStoreChanged;
@@ -464,7 +474,51 @@ public sealed partial class MainWindow : Window
         try { api?.Dispose(); } catch (Exception ex) { AppLogger.Warn("bot", $"Api dispose failed: {ex.GetType().Name}"); }
         var auth = _auth;
         _auth = null;
+        if (auth != null) auth.TokenChanged -= OnAuthTokenChanged;
         try { auth?.Dispose(); } catch (Exception ex) { AppLogger.Warn("auth", $"Auth dispose failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// A 401 on refresh makes AuthManager clear the DPAPI token file and raise TokenChanged(null).
+    /// Wipe the encrypted draft archive (and its backups) and, when a session is active, return
+    /// to the login gate so the expired account's unsent text cannot resurface. Always marshalled
+    /// to the dispatcher because AuthManager raises TokenChanged synchronously under its state
+    /// lock; the re-check there also prevents a late queued clear from wiping a fresh login.
+    /// Explicit logout is guarded by LogoutAsync's _loggingOut flag (its own AuthManager.LogoutAsync
+    /// also raises null); startup restore runs with _user==null and only needs the draft wipe.
+    /// </summary>
+    private void OnAuthTokenChanged(TokenPair? pair)
+    {
+        if (pair != null || _loggingOut || _closed) return;
+        if (!DispatcherQueue.SafeEnqueue(() => AppLogger.RunSafe(HandleAuthClearedAsync, "auth")))
+        {
+            AppLogger.Warn("auth", "Auth-cleared cleanup dropped: dispatcher unavailable");
+        }
+    }
+
+    private async Task HandleAuthClearedAsync()
+    {
+        if (_closed || _loggingOut) return;
+        var auth = _auth;
+        if (auth != null)
+        {
+            var tokens = await auth.CurrentTokensAsync();
+            // Re-check after the await: a fresh login may have replaced the auth manager or saved
+            // new tokens while this queued cleanup was waiting; never wipe a live session.
+            if (!ReferenceEquals(_auth, auth)) return;
+            if (tokens != null && (!string.IsNullOrEmpty(tokens.Access) || !string.IsNullOrEmpty(tokens.Refresh))) return;
+        }
+        AppLogger.Breadcrumb("auth", "token cleared by auth failure");
+        if (_user != null)
+        {
+            // Active session: the full logout path returns to the login gate, clears the Web
+            // session and wipes drafts via CreateBackendClients(clearDrafts: true).
+            await LogoutAsync();
+            return;
+        }
+        // Pre-login (restore rejected by the server): no shell session to tear down, just wipe.
+        try { new DraftStorage().ClearAll(); }
+        catch (Exception ex) { AppLogger.Warn("auth", $"Draft clear after auth failure failed: {ex.GetType().Name}"); }
     }
 
     private async Task InitializeAsync()
@@ -503,17 +557,15 @@ public sealed partial class MainWindow : Window
         }
         AppLogger.Checkpoint("clients_ready", Program.ElapsedMs);
 
-        if (!string.IsNullOrEmpty(_devLogin))
+#if DEBUG
+        if (DebugBuildGate.TryParseDevLogin(_devLogin, isDebugBuild: true, out var devUser, out var devPass))
         {
-            var idx = _devLogin.IndexOf(':');
-            if (idx > 0)
-            {
-                if (_closed) return;
-                await DoLoginAsync(_devLogin[..idx], _devLogin[(idx + 1)..]);
-                return;
-            }
+            if (_closed) return;
+            await DoLoginAsync(devUser, devPass);
+            return;
         }
 
+#endif
         if (_closed) return;
         var auth = _auth;
         // FileCredentialStore.Load (ReadAllBytes + DPAPI Unprotect + JSON) moves off the UI thread.

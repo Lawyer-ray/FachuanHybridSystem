@@ -59,23 +59,26 @@ pwsh native/windows/scripts/package-portable.ps1 -Platform x64 -Version 1.2.0-rc
 $env:FACHUAN_API_BASE_URL = "http://127.0.0.1:8002/api/v1"   # 默认值（若未设则记住上次登录地址）
 $env:FACHUAN_WEB_URL      = "http://127.0.0.1:5090"           # 默认值
 $env:FACHUAN_UPDATE_MANIFEST_URL = "https://<发布域>/latest.json"  # 可选：设置页手动「检查更新」（不设则不显示该区）
-$env:FACHUAN_DEV_LOGIN    = "username:password"               # 可选：启动自动登录（验收免手输）
+$env:FACHUAN_DEV_LOGIN    = "username:password"               # 仅 Debug 构建生效：启动自动登录（验收免手输），Release 忽略
 $env:FACHUAN_DATA_DIR     = "D:\dev\fachuan-data"          # 可选：覆盖 %LOCALAPPDATA%\top.xlaw.fachuan（隔离开发/测试数据与单实例 key）
-$env:FACHUAN_DIAG         = "1"                              # 可选：shell.log 写 memory/perf（流式 patch >16ms、整表重建 >50ms）诊断行
+$env:FACHUAN_DIAG         = "1"                              # 仅 Debug 构建生效：shell.log 写 memory/perf（流式 patch >16ms、整表重建 >50ms）诊断行
 .\Fachuan.Shell.exe
 ```
 
 凭据用 DPAPI（`CurrentUser`）加密存于 `%LOCALAPPDATA%\top.xlaw.fachuan\credentials\tokens-<hash>.bin`（设置 `FACHUAN_DATA_DIR` 时随数据根一起隔离）；
 不同 API 地址相互隔离；网络层遵循系统代理并对 loopback / 内网地址自动绕过。
 
+草稿档案 `drafts.json` 与 `drafts.json.corrupt-*` 备份在 Windows 上同样用 DPAPI（`CurrentUser`）加密（非 Windows/测试环境退化为直通以便跨平台单测；旧版明文 `drafts.json` 首次加载时原位迁移为密文）；退出登录、401 清凭证与登录前恢复失败都会清空草稿与备份。
+Web 页的 WebView2 用户数据目录为**每次启动新建的临时目录**（OS 临时目录 + InPrivate profile 双保险），退出时删除；旧版持久化 `%LOCALAPPDATA%\top.xlaw.fachuan\webview2` 在升级后首次使用 Web 页时清掉。token 不落 WebView2 磁盘，重启后由原生侧 DPAPI 凭据经 `PushTokensAsync` 重新注入 Cookie / `localStorage`。
+
 ### 打包形态说明（unpackaged / 未来 MSIX·sparse）
 
 - 目前唯一分发形态是 **unpackaged 便携 zip**（`WindowsPackageType=None` + `WindowsAppSDKSelfContained=true`），
   未注册 package identity；`app.manifest` 不得提前加入 `<msix>` 元素（未注册时无收益且绑定 Publisher）。
-- 数据根 `%LOCALAPPDATA%\top.xlaw.fachuan`（settings / logs / drafts / webview2 UDF / DPAPI 凭据）是
+- 数据根 `%LOCALAPPDATA%\top.xlaw.fachuan`（settings / logs / DPAPI 加密的 drafts / DPAPI 凭据）是
   按 unpackaged 选定的；`FACHUAN_DATA_DIR` 可把整棵树移到 AppData 之外（隔离测试/便携部署）。
-  若将来切到 MSIX/sparse，AppData 虚拟化会改变这些路径语义，DPAPI（`CurrentUser`）本身与路径无关，
-  WebView2 的 UDF 需改回包内默认或 `ApplicationData\LocalFolder`。
+  若将来切到 MSIX/sparse，AppData 虚拟化会改变这些路径语义，DPAPI（`CurrentUser`）本身与路径无关；
+  WebView2 的 UDF 是每启动一次性临时目录（InPrivate profile），不依赖包身份。
 - 版本号单一来源为 `Fachuan.Shell.csproj` 的 `<Version>`（三段 SemVer，如 `1.2.0`）；`package-portable.ps1`
   据此推导 FileVersion/AssemblyVersion 并校验 PE 版本前缀。若未来生成 `Package.appxmanifest`，
   MSIX 要求四段且第四段为 0：`1.2.0 → 1.2.0.0`（`app.manifest` 的 `assemblyIdentity` 保持 `1.0.0.0`，

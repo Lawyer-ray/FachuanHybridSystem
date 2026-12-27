@@ -53,8 +53,14 @@ internal static class AppDiagnostics
     public static Activity? StartStartupActivity()
         => ActivitySource.StartActivity("app.startup", ActivityKind.Internal);
 
-    private static readonly bool DiagEnabled =
-        Environment.GetEnvironmentVariable("FACHUAN_DIAG") == "1";
+#if DEBUG
+    // Development-only diagnostics: Release builds compile out the environment read entirely and
+    // every hot-path check below folds to a constant false.
+    private static readonly bool DiagEnabled = Fachuan.Core.DebugBuildGate.DiagnosticsEnabled(
+        Environment.GetEnvironmentVariable("FACHUAN_DIAG"), isDebugBuild: true);
+#else
+    private static readonly bool DiagEnabled = false;
+#endif
 
     /// <summary>Fast check for call sites that would otherwise compute timestamps/strings.</summary>
     public static bool Enabled => DiagEnabled;

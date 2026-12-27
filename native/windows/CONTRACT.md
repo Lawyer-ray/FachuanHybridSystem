@@ -108,6 +108,9 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   base URL == `https://app.xlaw.top/api/v1` → `tokens`，否则 `tokens:{base_url}`（做文件名安全编码）。
   非 Windows 或加密失败时退化到进程内存。**任何路径都不写明文 token。**
 - `TokenChanged` 事件：登录/刷新/登出时回调 `TokenPair?`，供 WebView 宿主同步。
+- 草稿持久化 `DraftStorage`：Windows 用同一 DPAPI（`CurrentUser`）加密 `drafts.json` 与 `drafts.json.corrupt-*` 备份
+  （非 Windows/单测环境退化为直通；旧版明文档案首次加载原位迁移为密文，密文损坏备份时不得留下明文）。
+  退出登录、401 清凭证（`TokenChanged(null)`）与登录前恢复失败路径均调用 `ClearAll()` 清空主档案与备份/tmp 残留。
 
 ## 4. Fachuan.Core 公共类型（C#，namespace `Fachuan.Core`）
 
@@ -187,7 +190,8 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 
 - 窗口 1440×900，最小 960×640，标题「法穿SI Copilot」。
 - 环境变量：`FACHUAN_API_BASE_URL`（默认 `http://127.0.0.1:8002/api/v1`）、`FACHUAN_WEB_URL`（默认
-  `http://127.0.0.1:5090`）、`FACHUAN_DEV_LOGIN=user:pass`（仅 Debug：启动自动登录，验收免手输）。
+  `http://127.0.0.1:5090`）、`FACHUAN_DEV_LOGIN=user:pass`（仅 `#if DEBUG` 编译：Release 不读该变量，验收免手输）、
+  `FACHUAN_DIAG=1`（仅 `#if DEBUG` 编译：Release 常量关闭诊断日志）。
 - 登录门：`RestoreSessionAsync` → 成功进主界面；失败显示用户名/密码/服务器地址/「登录」。
 - 主界面：顶栏 `Bot` / `Web` 切换（`NavigationView` 或 `Pivot`/自定义 SegmentedControl）。
 - **Bot 页（首版要求，真实可用即可，不要求逐像素对齐 Apple）**：
@@ -202,7 +206,11 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   - 提问弹窗：按 `QuestionSpec` 列 options（单选/多选）+ 自由文本 → `AnswerAsync`。
   - 显示上下文水位 `used / total`（有值时）。
 - **Web 页（WebView2 桥，照 native/linux/CONTRACT.md 第 3 节逐条移植）**：
-  - `CoreWebView2` 用户数据目录 `%LOCALAPPDATA%\top.xlaw.fachuan\webview2`；
+  - `CoreWebView2` 用户数据目录为每次启动新建的一次性临时目录（`%TEMP%\fachuan-webview2\<data-dir-hash>\run-<pid>-<guid>`），
+    并以 `CoreWebView2ControllerOptions.IsInPrivateModeEnabled=true` 创建（旧运行时降级为仅临时 UDF）；
+    `Close()` 删除本次 UDF，下次启动清理残留 run 目录，升级后首次初始化清理旧版持久化 `%LOCALAPPDATA%\top.xlaw.fachuan\webview2`。
+    重启后 token 由原生 DPAPI 凭据经 `PushTokensAsync` 重新注入 Cookie，bootstrap 再从 Cookie 回填 `localStorage`；
+  - `AreDevToolsEnabled`：仅 Debug 构建且附加调试器时可为 true；Release 恒为 false（`#if DEBUG` 门控，`FACHUAN_DIAG` 不再影响它）；
   - `AddScriptToExecuteOnDocumentCreatedAsync(bootstrap_script)`：
     1) `localStorage.setItem('api_base_url', <apiBase>)`；
     2) 从 `document.cookie` 读 `fachuan_access`/`fachuan_refresh` → 写 localStorage；
