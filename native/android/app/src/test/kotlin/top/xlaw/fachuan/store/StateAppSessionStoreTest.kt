@@ -34,6 +34,7 @@ import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.ClearQueueReceipt
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContextUsage
+import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
@@ -57,6 +58,7 @@ import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiActionRecord
 import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
@@ -71,6 +73,9 @@ import top.xlaw.fachuan.data.cache.CachedSessionEntity
 import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheDao
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.ui.bot.BotShortcut
+import top.xlaw.fachuan.ui.bot.botShortcutFor
+import top.xlaw.fachuan.ui.bot.messageProcessLine
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -4537,5 +4542,200 @@ class StateAppSessionStoreTest {
         release.countDown()
         Thread.sleep(30)
         pump()
+    }
+
+    // ── 批9：ui_action 反馈条 + 过程小字 ────────────────────────────────
+
+    @Test
+    fun uiActionBannerRunningThenOkAndClearsAfter1200ms() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val openArgs = kotlinx.serialization.json.buildJsonObject {
+            put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+            put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+            put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                21,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-ok",
+                    action = "ui_copilot_open",
+                    arguments = openArgs,
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        val running = store.state.value.uiActionBanner
+        assertNotNull("收到 ui_action 应立即亮 running 反馈条", running)
+        assertEquals("ui_copilot_open", running?.action)
+        assertEquals("running", running?.state)
+        assertEquals("/cases/515", running?.webPath)
+        gate.countDown()
+        // 只推进当前任务（不推进虚拟时间），先观察终态 ok，再验证 1.2s 后自动清空。
+        awaitCurrent(message = "回执返回并进入 ok") {
+            store.state.value.uiActionBanner?.state == "ok"
+        }
+        assertEquals("/cases/515", store.state.value.uiActionBanner?.webPath)
+        scheduler.advanceTimeBy(1_000)
+        scheduler.runCurrent()
+        assertNotNull("1.2s 之前 ok 条仍在", store.state.value.uiActionBanner)
+        scheduler.advanceTimeBy(200)
+        scheduler.runCurrent()
+        assertNull("1.2s 后 ok 条自动清空", store.state.value.uiActionBanner)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun uiActionBannerErrorKeeps8000msWithWebFallback() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                22,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-err",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        assertEquals("running", store.state.value.uiActionBanner?.state)
+        gate.countDown()
+        awaitCurrent(message = "回执返回并进入 error") {
+            store.state.value.uiActionBanner?.state == "error"
+        }
+        val error = store.state.value.uiActionBanner
+        assertEquals("ui_navigate", error?.action)
+        assertNull("不支持的页面动作无 webPath", error?.webPath)
+        assertEquals("原生端暂不直接执行该页面动作，可切到 Web 标签打开", error?.detail)
+        scheduler.advanceTimeBy(1_200)
+        scheduler.runCurrent()
+        assertNotNull("error 条在 1.2s 时仍保留", store.state.value.uiActionBanner)
+        scheduler.advanceTimeBy(6_800)
+        scheduler.runCurrent()
+        assertNull("error 条 8s 后自动清空", store.state.value.uiActionBanner)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun uiActionBannerClearedByNewLocalDraftAndLogout() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                23,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-clear",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/2"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        assertNotNull(store.state.value.uiActionBanner)
+        store.newLocalDraft()
+        pump()
+        assertNull("新建草稿清空反馈条", store.state.value.uiActionBanner)
+        gate.countDown()
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+
+        val gate2 = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate2.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release2 = startStreamingWithFrame(
+            sseFrame(
+                24,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-logout",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/2"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "第二次回执在飞") { api.uiActionResultCalls.size == 2 }
+        assertNotNull(store.state.value.uiActionBanner)
+        store.logout()
+        pump()
+        assertNull("登出清空反馈条", store.state.value.uiActionBanner)
+        gate2.countDown()
+        release2.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun messageProcessLineAppendsDistinctUiActions() {
+        val base = CopilotMessage(
+            id = "m1",
+            role = top.xlaw.fachuan.core.model.ChatRole.Assistant,
+            uiActionLog = listOf(
+                UiActionRecord(type = "ui_action", id = "a1", action = "ui_copilot_open"),
+                UiActionRecord(type = "ui_action", id = "a2", action = "ui_navigate"),
+                UiActionRecord(type = "ui_action", id = "a3", action = "ui_navigate"),
+                UiActionRecord(type = "ui_snapshot_request", id = "s1", page = "case"),
+            ),
+        )
+        assertEquals(
+            "已执行页面动作：ui_copilot_open、ui_navigate",
+            messageProcessLine(base),
+        )
+        assertNull(top.xlaw.fachuan.ui.bot.messageProcessLine(base.copy(uiActionLog = emptyList())))
+    }
+
+    @Test
+    fun botShortcutMappingCoversDexKeyboardConventions() {
+        val key = androidx.compose.ui.input.key.Key
+        assertEquals(BotShortcut.NewChat, botShortcutFor(key.N, true, false, false, false))
+        assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.Enter, true, false, false, false))
+        assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.NumPadEnter, false, true, true, true))
+        assertEquals(BotShortcut.Stop, botShortcutFor(key.Escape, false, false, true, false))
+        assertNull("非流式 Esc 不消费", botShortcutFor(key.Escape, false, false, false, false))
+        assertNull("普通字符键交 TextField", botShortcutFor(key.A, false, false, true, true))
+        assertNull("Shift+Enter 交默认换行", botShortcutFor(key.Enter, false, false, true, true))
+    }
+
+    /** 只推进当前已到期任务（不推进虚拟时钟），用于观察 delay 之前的状态。 */
+    private fun awaitCurrent(timeoutMs: Long = 4000, message: String = "condition", cond: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            scheduler.runCurrent()
+            if (cond()) return
+            Thread.sleep(3)
+        }
+        scheduler.runCurrent()
+        assertTrue("等待超时: $message", cond())
     }
 }

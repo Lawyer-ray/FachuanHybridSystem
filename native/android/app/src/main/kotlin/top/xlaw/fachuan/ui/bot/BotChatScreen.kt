@@ -67,6 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -98,6 +106,7 @@ import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.UiActionPolicy
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -183,11 +192,14 @@ fun BotChatScreen(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .onPreviewKeyEvent { event -> handleBotShortcut(event, store, shellViewModel, actions) },
     ) {
         BotMetaRow(store = store, actions = actions)
 
         BotErrorBanner(store = store)
+
+        BotUiActionBanner(store = store)
 
         BotRecoverableBar(store = store)
 
@@ -235,6 +247,122 @@ fun BotChatScreen(
             },
             onDismiss = { showScopePicker = false },
         )
+    }
+}
+
+/** DeX / 外接键盘可触发的 Bot 快捷动作（纯逻辑；`Key` 是 Compose 类型不进 core）。 */
+internal enum class BotShortcut { NewChat, SendOrSteer, Stop }
+
+/**
+ * 硬件键盘快捷键映射（对齐桌面聊天常见约定；软键盘不走 `onPreviewKeyEvent`，故不会与 IME 冲突）：
+ * - `Ctrl+N` → 新对话；
+ * - `Ctrl+Enter` / `Meta+Enter` → 流式中可插话则插话，否则发送；
+ * - `Escape` → 流式中停止生成。
+ * 普通字符键与 `Shift+Enter` 等返回 null，交默认 TextField 处理。
+ *
+ * 纯逻辑单测留待后续（`Key` 需 Compose 依赖且不在本次文件所有权内，故以注释说明并保持函数无副作用）。
+ */
+internal fun botShortcutFor(
+    key: Key,
+    ctrl: Boolean,
+    meta: Boolean,
+    streaming: Boolean,
+    canSteer: Boolean,
+): BotShortcut? {
+    val isEnter = key == Key.Enter || key == Key.NumPadEnter
+    return when {
+        ctrl && key == Key.N -> BotShortcut.NewChat
+        isEnter && (ctrl || meta) -> BotShortcut.SendOrSteer
+        key == Key.Escape && streaming -> BotShortcut.Stop
+        else -> null
+    }
+}
+
+/** 键盘事件 → 执行；仅消费 KeyDown 且命中的快捷键，其余交默认分发。 */
+private fun handleBotShortcut(
+    event: KeyEvent,
+    store: AppSessionStore,
+    shellViewModel: ShellViewModel,
+    actions: BotChatActions,
+): Boolean {
+    if (event.type != KeyEventType.KeyDown) return false
+    val snapshot = store.state.value
+    val canSteer = SteerPolicy.canSteer(
+        streaming = snapshot.streaming,
+        currentSessionId = snapshot.currentSessionId,
+        selectedAgentKinds = snapshot.selectedAgentKinds,
+        selectedBackend = snapshot.selectedBackend,
+        backends = snapshot.backends,
+    )
+    val shortcut = botShortcutFor(
+        key = event.key,
+        ctrl = event.isCtrlPressed,
+        meta = event.isMetaPressed,
+        streaming = snapshot.streaming,
+        canSteer = canSteer,
+    ) ?: return false
+    when (shortcut) {
+        BotShortcut.NewChat -> {
+            shellViewModel.clearDraftState(store)
+            store.newLocalDraft()
+        }
+
+        BotShortcut.SendOrSteer -> {
+            if (snapshot.streaming && canSteer) actions.onSteer() else actions.onSend()
+        }
+
+        BotShortcut.Stop -> actions.onStop()
+    }
+    return true
+}
+
+/**
+ * `ui_action` 反馈条（对齐 Apple `uiActionBannerView`）：收到动作亮「AI 正在操作：…」，
+ * 回执后 ok（1.2s 消失）/ error（8s，右侧带「在 Web 标签打开」兜底按钮）。
+ */
+@Composable
+private fun BotUiActionBanner(store: AppSessionStore) {
+    val banner by store.stateSlice { it.uiActionBanner }
+    val current = banner ?: return
+    val isError = current.state == UiActionPolicy.BANNER_ERROR
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag(UiTestTags.BOT_UI_ACTION_BANNER)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(10.dp),
+        color = if (isError) colors.errorContainer else colors.secondaryContainer,
+        contentColor = if (isError) colors.onErrorContainer else colors.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = UiActionPolicy.uiActionBannerText(current.action, current.state),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isError) {
+                TextButton(
+                    onClick = { store.openWebPath(current.webPath ?: "/") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(UiTestTags.BOT_UI_ACTION_OPEN_WEB),
+                ) {
+                    Text(
+                        text = "在 Web 标签打开",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
