@@ -10,12 +10,16 @@ API 查本次 PR head 实际启动了哪些受管 workflow，对没启动的那�
 上报 success。
 
 这组守卫钉住：
-1. `.github/workflows/merge-gate.yml` 存在且触发面保守（仅 `pull_request`，无 secret）；
+1. `.github/workflows/merge-gate.yml` 存在且触发面保守（仅 `pull_request_target` 且锁定
+   `branches: [main]`，无 secret，顶层权限为空）；
 2. `plan` 的 context 清单与受管 workflow **实际 job 名 / matrix 展开**逐字一致——
    job 改名或 matrix 变动时守卫变红，避免 placeholder 报一个分支保护里根本不存在的名字；
 3. 已启动的 suite 绝不上报 placeholder、查询失败末次重试抛错（不撞出同名 check）；
 4. 受管 workflow 的 `pull_request.paths` 与文档清单一致（改 paths 要同步看清单）；
-5. `.github/CODEOWNERS` 覆盖全部安全敏感路径且 owner 是 @Lawyer-ray。
+5. `.github/CODEOWNERS` 覆盖全部安全敏感路径且 owner 是 @Lawyer-ray；
+6. R2-04 信任边界：workflow 只执行 base 分支的 `.github/scripts/merge_gate.py`
+   （checkout 显式 `ref: github.event.pull_request.base.sha`，sparse 仅 scripts），
+   plan 输出再经 workflow 侧固定 `ALLOWED_CONTEXTS` 白名单（与 SUITES 对账）复核。
 """
 
 from __future__ import annotations
@@ -73,15 +77,90 @@ def _expanded_job_names(data: dict[str, Any]) -> set[str]:
     return names
 
 
-def test_merge_gate_workflow_is_pull_request_only_and_secret_free() -> None:
+def test_merge_gate_workflow_is_pull_request_target_only_and_secret_free() -> None:
     assert MERGE_GATE.is_file(), "缺少 .github/workflows/merge-gate.yml"
     data = _workflow(MERGE_GATE)
     triggers = _triggers(data)
-    assert set(triggers) == {"pull_request"}, f"merge-gate 应只在 pull_request 上跑，实际：{sorted(triggers)}"
+    assert set(triggers) == {"pull_request_target"}, (
+        f"merge-gate 必须只在 pull_request_target 上跑（R2-04：不能执行 PR 内 workflow/脚本），实际：{sorted(triggers)}"
+    )
+    prt = triggers["pull_request_target"]
+    assert isinstance(prt, dict) and prt.get("branches") == ["main"], "merge-gate 必须锁定 branches: [main]"
     dumped = yaml.safe_dump(data.get("jobs", {}), allow_unicode=True)
     assert "secrets." not in dumped, "merge-gate 不得引用任何 secrets.*（只用 github.token 查 API）"
-    assert "pull_request_target" not in triggers
-    assert data.get("permissions", {}).get("contents") == "read"
+    assert data.get("permissions") == {}, (
+        "顶层 permissions 必须为空（最小权限；只在 plan job 显式给 contents/actions read）"
+    )
+
+
+def test_merge_gate_workflow_checks_out_base_scripts_and_verifies_contexts_allowlist() -> None:
+    """R2-04：只 checkout base 的 `.github/scripts`（绝不执行 PR 代码），且输出受固定白名单约束。"""
+    data = _workflow(MERGE_GATE)
+    plan = data["jobs"]["plan"]
+    steps = plan["steps"]
+    checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+    with_block = checkout["with"]
+    assert with_block.get("ref") == "${{ github.event.pull_request.base.sha }}", (
+        "checkout 必须显式钉到 PR base SHA，不能默认 checkout PR merge commit（否则执行 PR 内 merge_gate.py）"
+    )
+    assert with_block.get("sparse-checkout") == ".github/scripts", "checkout 只允许 sparse 拉 base 的 .github/scripts"
+    assert with_block.get("persist-credentials") is False, "checkout 不得把 GITHUB_TOKEN 写进 git 凭据"
+    assert "github.event.pull_request.head.sha" not in str(with_block), "checkout 绝不能引用 PR head SHA"
+    # 固定白名单必须在 workflow 侧（不是 PR 可控的脚本输出）
+    workflow_text = MERGE_GATE.read_text(encoding="utf-8")
+    assert "ALLOWED_CONTEXTS" in workflow_text, "workflow 必须用固定 ALLOWED_CONTEXTS 白名单复核 plan 输出"
+    assert "steps.plan.outputs.contexts" in workflow_text
+    module = _load_script()
+    allowed_step = next(step for step in steps if step.get("id") == "plan")
+    env = allowed_step.get("env") or {}
+    assert env.get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
+    verify_step = next(step for step in steps if step.get("name", "").startswith("Verify planned contexts"))
+    allowed = __import__("json").loads(verify_step["env"]["ALLOWED_CONTEXTS"])
+    expected = sorted(context for suite in module.SUITES for context in suite.contexts)
+    assert sorted(allowed) == expected, (
+        f"workflow 固定白名单必须与 SUITES 逐字一致：workflow={sorted(allowed)} SUITES={expected}"
+    )
+    assert "sys.exit(1)" in verify_step["run"], "白名单校验不通过必须让 plan 失败（fail-closed）"
+
+
+def test_merge_gate_script_rejects_contexts_outside_fixed_suites() -> None:
+    """plan 输出伪造 context（例如把已启动失败的 suite 放进 placeholder 列表）必须被拒。"""
+    module = _load_script()
+    assert module._validate_contexts(["frontend"]) == ["frontend"]
+    with pytest.raises(RuntimeError):
+        module._validate_contexts(["frontend", "forge-arbitrary-context"])
+
+
+def test_merge_gate_workflow_allowlist_step_rejects_tampered_plan_output() -> None:
+    """真实执行 verify step：伪造 plan 输出（非 SUITES 白名单）必须让 plan job 红，合法输出通过。"""
+    import getpass
+    import os
+    import subprocess
+
+    bash = __import__("shutil").which("bash")
+    assert bash, "需要 bash"
+    data = _workflow(MERGE_GATE)
+    verify_step = next(
+        step for step in data["jobs"]["plan"]["steps"] if step.get("name", "").startswith("Verify planned contexts")
+    )
+    allowed_env = verify_step["env"]["ALLOWED_CONTEXTS"]
+    run_script = verify_step["run"]
+
+    def _run(planned: str) -> subprocess.CompletedProcess[str]:
+        env = {
+            "PATH": f"/usr/bin:/bin:/usr/local/bin:{os.path.dirname(subprocess.__file__)}",
+            "HOME": os.path.expanduser("~"),
+            "USER": getpass.getuser(),
+            "ALLOWED_CONTEXTS": allowed_env,
+            "PLANNED_CONTEXTS": planned,
+        }
+        return subprocess.run([bash, "-c", run_script], env=env, capture_output=True, text=True)
+
+    tampered = _run('["frontend", "forge-arbitrary-context"]')
+    assert tampered.returncode != 0, f"伪造 context 必须被拒：{tampered.stdout}{tampered.stderr}"
+    assert "固定 SUITES 白名单之外" in tampered.stdout + tampered.stderr
+    valid = _run('["guardrails-wired", "frontend"]')
+    assert valid.returncode == 0, f"合法 SUITES 子集应通过：{valid.stdout}{valid.stderr}"
 
 
 def test_merge_gate_script_contexts_match_actual_workflow_job_names() -> None:
@@ -185,8 +264,12 @@ def test_placeholder_job_uses_bare_matrix_context_as_job_name() -> None:
     assert placeholder["name"] == "${{ matrix.context }}", "placeholder job 名必须是裸 context（分支保护按字面匹配）"
     assert placeholder["needs"] == ["plan"] or placeholder["needs"] == "plan"
     assert "fromJSON(needs.plan.outputs.contexts)" in str(placeholder["strategy"]["matrix"]["context"])
+    assert placeholder.get("permissions") == {}, "placeholder 不需要任何 token 权限"
     plan_job = data["jobs"]["plan"]
     assert (plan_job.get("permissions") or {}).get("actions") == "read", "plan 需要 actions:read 才能查 runs"
+    assert (plan_job.get("permissions") or {}).get("contents") == "read", (
+        "plan 需要 contents:read 才能 sparse checkout base 脚本"
+    )
 
 
 # ── CODEOWNERS ──────────────────────────────────────────────────────────────

@@ -8,14 +8,15 @@ GitHub 分支保护里一旦把**带 paths 过滤**的 workflow 里的 job 设�
 就永远停在 "Expected — Waiting for status to be reported"，PR 合不了（`enforce_admins`
 下连 owner 也无法 --admin 绕过）。
 
-`merge-gate.yml` 在每个 `pull_request` 上运行：`plan` 用 GitHub API 查本次 PR head 实际
-启动了哪些 pathway-filtered workflow，对**没有启动**的那些，把它们的 check context 交给
+`merge-gate.yml` 在每个 PR 上运行（`pull_request_target`，workflow 与脚本来自 base/
+默认分支，不执行 PR 里的脚本）：`plan` 用 GitHub API 查本次 PR head 实际启动了哪些
+pathway-filtered workflow，对**没有启动**的那些，把它们的 check context 交给
 `placeholder` job 用同名 job 上报 success。已经启动的 suite 绝不上报 placeholder——同一个
 context 只能由一个 job 报（否则同一提交上会出现两条同名 check）。
 
 ## 保守边界（刻意不做的事）
 
-- 只处理 `pull_request` 事件；`push` 不跑（main 上的 push 不受 required checks 约束）。
+- 只处理 `pull_request_target` 事件；`push` 不跑（main 上的 push 不受 required checks 约束）。
 - 只列**无重名歧义**的 check：`android-ci.yml` / `apple-ci.yml` / `windows-ci.yml` 的 job
   都叫 `build`，同名 context 在分支保护里分不清是哪一个 workflow，owner 不应把它设为
   required（需先把 job 名改成互不相同，另案处理）；`linux-ci.yml` 同理不纳入。
@@ -154,6 +155,20 @@ def _http_started(workflow: str, *, repo: str, head_sha: str, token: str) -> boo
     return int(payload.get("total_count", 0)) > 0
 
 
+def known_contexts(suites: tuple[Suite, ...] = SUITES) -> frozenset[str]:
+    """返回固定 SUITES 白名单里的全部 context（供 plan 输出前自检）。"""
+    return frozenset(context for suite in suites for context in suite.contexts)
+
+
+def _validate_contexts(contexts: list[str], suites: tuple[Suite, ...] = SUITES) -> list[str]:
+    """只允许 SUITES 白名单里的 context；任何非法值抛错（fail-closed）。"""
+    allowed = known_contexts(suites)
+    unknown = sorted(set(contexts) - allowed)
+    if unknown:
+        raise RuntimeError(f"plan 输出了固定 SUITES 白名单之外的 context：{unknown}")
+    return contexts
+
+
 def _write_contexts(contexts: list[str]) -> None:
     line = f"contexts={json.dumps(contexts)}\n"
     output_path = os.environ.get("GITHUB_OUTPUT")
@@ -175,7 +190,7 @@ def _run_plan() -> None:
     contexts = plan(
         started=lambda workflow: _http_started(workflow, repo=repo, head_sha=head_sha, token=token),
     )
-    _write_contexts(contexts)
+    _write_contexts(_validate_contexts(contexts))
 
 
 def main(argv: list[str]) -> int:
