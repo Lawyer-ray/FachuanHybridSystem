@@ -426,14 +426,14 @@ private class DebugBridgeImpl : DebugBridge {
         }
 
         is DebugCommand.SetEnv -> {
-            val resolved = DebugEnvStore.resolvePreset(command.preset, command.lanHost)
-                ?: if (!command.apiBaseUrl.isNullOrBlank() && !command.webBaseUrl.isNullOrBlank()) {
-                    command.apiBaseUrl to command.webBaseUrl
-                } else {
-                    null
-                }
-            val issue = resolved?.let { DebugEnvStore.validateOverride(it.first, it.second) } ?: "无效环境参数"
-            if (resolved != null && issue == null) {
+            val decision = DebugEnvStore.decideSetEnv(
+                preset = command.preset,
+                lanHost = command.lanHost,
+                apiBaseUrl = command.apiBaseUrl,
+                webBaseUrl = command.webBaseUrl,
+            )
+            val resolved = decision.resolved
+            if (decision.succeeded && resolved != null) {
                 DebugEnvStore.saveOverride(context, resolved.first, resolved.second)
                 Log.i(TAG, "已切换调试环境: api=${resolved.first}, web=${resolved.second}")
                 if (command.restart) DebugEnvStore.restartApp(context)
@@ -444,7 +444,7 @@ private class DebugBridgeImpl : DebugBridge {
                     put("webBaseUrl", resolved.second)
                 }.toString()
             } else {
-                store.showNotice(issue)
+                store.showNotice(decision.issue ?: "无效环境参数")
                 """{"ok":false,"cmd":"set_env","error":"invalid_env"}"""
             }
         }

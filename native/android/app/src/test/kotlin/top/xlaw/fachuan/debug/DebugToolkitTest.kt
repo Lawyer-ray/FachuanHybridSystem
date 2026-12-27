@@ -250,6 +250,95 @@ class DebugToolkitTest {
     }
 
     @Test
+    fun `decide set env returns success without issue when validation passes`() {
+        // N-R8-02 回归：validateOverride 通过返回 null 时，issue 必须为 null（此前 elvis 把它改写为「无效环境参数」→ 恒 invalid_env）。
+        val local = DebugEnvStore.decideSetEnv(
+            preset = "local",
+            lanHost = null,
+            apiBaseUrl = null,
+            webBaseUrl = null,
+        )
+        assertEquals(DebugEnvStore.LOCAL_API to DebugEnvStore.LOCAL_WEB, local.resolved)
+        assertNull(local.issue)
+
+        val pair = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = "http://10.0.0.5:8002/api/v1",
+            webBaseUrl = "http://10.0.0.5:5090",
+        )
+        assertEquals("http://10.0.0.5:8002/api/v1" to "http://10.0.0.5:5090", pair.resolved)
+        assertNull(pair.issue)
+
+        val lan = DebugEnvStore.decideSetEnv(
+            preset = "lan",
+            lanHost = "192.168.1.10",
+            apiBaseUrl = null,
+            webBaseUrl = null,
+        )
+        assertEquals("http://192.168.1.10:8002/api/v1" to "http://192.168.1.10:5090", lan.resolved)
+        assertNull(lan.issue)
+
+        // 任何成功决策都必须满足 succeeded=true（旧实现在这里恒 false，导致 set_env 恒报 invalid_env）。
+        listOf(local, pair, lan).forEach { decision ->
+            assertNotNull(decision.resolved)
+            assertTrue(decision.resolved != null && decision.issue == null)
+            assertTrue(decision.succeeded)
+        }
+    }
+
+    @Test
+    fun `decide set env rejects missing pair and invalid urls with non null issue`() {
+        // api 单传（无 web、无 preset）→ 解析失败
+        val apiOnly = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = DebugEnvStore.LOCAL_API,
+            webBaseUrl = null,
+        )
+        assertNull(apiOnly.resolved)
+        assertNotNull(apiOnly.issue)
+        assertFalse(apiOnly.succeeded)
+
+        val webOnly = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = null,
+            webBaseUrl = DebugEnvStore.LOCAL_WEB,
+        )
+        assertNull(webOnly.resolved)
+        assertNotNull(webOnly.issue)
+
+        // 非法 URL（公网明文 http）→ 已解析但校验失败，issue 非空
+        val badHttp = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = "http://8.8.8.8:8002/api/v1",
+            webBaseUrl = "http://8.8.8.8:5090",
+        )
+        assertNotNull(badHttp.resolved)
+        assertNotNull(badHttp.issue)
+        assertFalse(badHttp.succeeded)
+
+        // 生产域 / 已移除 preset / LAN 公网主机 → 失败且 issue 非空
+        val prodPreset = DebugEnvStore.decideSetEnv("prod", null, null, null)
+        assertNull(prodPreset.resolved)
+        assertNotNull(prodPreset.issue)
+
+        val prodPair = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = DebugEnvStore.PROD_API,
+            webBaseUrl = DebugEnvStore.PROD_WEB,
+        )
+        assertNotNull(prodPair.issue)
+
+        val badLan = DebugEnvStore.decideSetEnv("lan", "8.8.8.8", null, null)
+        assertNull(badLan.resolved)
+        assertNotNull(badLan.issue)
+    }
+
+    @Test
     fun `stale invalid override falls back to build config defaults`() {
         val fallback = AppConfig(apiBaseUrl = DebugEnvStore.LOCAL_API, webBaseUrl = DebugEnvStore.LOCAL_WEB)
         // 历史遗留的明文公网覆盖被忽略（fail-closed）→ 回落默认配置。
