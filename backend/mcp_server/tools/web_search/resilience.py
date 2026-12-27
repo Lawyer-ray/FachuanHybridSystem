@@ -141,7 +141,7 @@ class ResultCache:
                 return None
             return value
 
-    def put(self, key: tuple[str, int, int], value: str) -> None:
+    def put(self, key: tuple[str, int, int, str], value: str) -> None:
         now = self._clock()
         with self._lock:
             if len(self._entries) >= self._max:

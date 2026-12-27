@@ -20,13 +20,22 @@ _CaseStatusL = Literal["active", "closed"]
 def list_cases(
     case_type: Annotated[
         _SimpleCaseTypeL | None,
-        Field(description="按案件类型筛选:civil 民事 / administrative 行政 / criminal 刑事 / execution 申请执行 / bankruptcy 破产"),
+        Field(
+            description="按案件类型筛选:civil 民事 / administrative 行政 / criminal 刑事 / execution 申请执行 / bankruptcy 破产"
+        ),
     ] = None,
     status: Annotated[_CaseStatusL | None, Field(description="按状态筛选(active 在办 / closed 已结案)")] = None,
     case_number: Annotated[str | None, Field(description="按案号精确/模糊查询")] = None,
     contract_id: Annotated[int | None, Field(description="按所属合同筛选")] = None,
-    limit: Annotated[int, Field(description="最多返回条数(默认 40,上限 2000;投影后约 0.4KB/条,默认调用应留在 20KB 截断线内)", ge=1, le=2000)] = 40,
-    offset: Annotated[int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)] = 0,
+    limit: Annotated[
+        int,
+        Field(
+            description="最多返回条数(默认 40,上限 2000;投影后约 0.4KB/条,默认调用应留在 20KB 截断线内)", ge=1, le=2000
+        ),
+    ] = 40,
+    offset: Annotated[
+        int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)
+    ] = 0,
     fields: Annotated[list[str] | None, Field(description="只返回这些字段;不传用默认 14 字段精简投影")] = None,
     full: Annotated[bool, Field(description="True 时返回后端完整结构(含当事人、日志等全部嵌套,体量大)")] = False,
 ) -> dict[str, Any]:
@@ -109,7 +118,10 @@ def get_case(case_id: int, include_logs: bool = False) -> dict[str, Any]:
 
 def create_case(
     name: Annotated[str, Field(description="案件名称")],
-    case_type: Annotated[_SimpleCaseTypeL, Field(description="civil 民事/administrative 行政/criminal 刑事/execution 申请执行/bankruptcy 破产")],
+    case_type: Annotated[
+        _SimpleCaseTypeL,
+        Field(description="civil 民事/administrative 行政/criminal 刑事/execution 申请执行/bankruptcy 破产"),
+    ],
     target_amount: Annotated[float | None, Field(description="标的额(元)", ge=0)] = None,
     cause_of_action: Annotated[str | None, Field(description="案由(如 买卖合同纠纷)")] = None,
     status: Annotated[_CaseStatusL | None, Field(description="active 在办(默认)/closed 已结")] = None,
@@ -170,7 +182,12 @@ def delete_case(case_id: int) -> None:
 
 
 def create_full_case(
-    case: Annotated[dict[str, Any], Field(description="案件主体字段:必填 name;常用 case_type(civil/administrative/criminal/execution/bankruptcy)、target_amount、cause_of_action、status(active/closed)")],
+    case: Annotated[
+        dict[str, Any],
+        Field(
+            description="案件主体字段:必填 name;常用 case_type(civil/administrative/criminal/execution/bankruptcy)、target_amount、cause_of_action、status(active/closed)"
+        ),
+    ],
     parties: Annotated[list[dict[str, Any]] | None, Field(description="当事人列表(每项含 name/party_type 等)")] = None,
     assignments: Annotated[list[dict[str, Any]] | None, Field(description="指派律师列表")] = None,
     case_numbers: Annotated[list[dict[str, Any]] | None, Field(description="案号列表")] = None,

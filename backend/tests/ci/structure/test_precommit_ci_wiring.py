@@ -105,7 +105,16 @@ def test_config_paths_are_repo_root_relative() -> None:
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     text = CONFIG.read_text(encoding="utf-8")
     assert "--config=backend/ruff.toml" in text, "ruff hook 必须从仓库根解析 backend/ruff.toml"
-    assert "^backend/(apps|apiSystem)/" in text, "ruff hook files 正则必须是仓根相对"
+    # D-BENCHMARK §2.6：范围扩到 apps|apiSystem|mcp_server；这里断“仓根相对”的形态不变
+    assert "^backend/(apps|apiSystem|mcp_server)/" in text, "ruff hook files 正则必须是仓根相对"
+    # 实测 regex 也匹配 mcp_server（防只改字面量不改语义）
+    from re import search as _re_search
+
+    ruff_hooks = [hook for repo in config["repos"] for hook in repo.get("hooks", []) if hook["id"] == "ruff-check"]
+    assert ruff_hooks, "pre-commit 配置缺少 ruff-check hook"
+    assert _re_search(str(ruff_hooks[0]["files"]), "backend/mcp_server/tools/web_search/fetch_url.py"), (
+        "ruff-check 的 files 正则不匹配 mcp_server"
+    )
     # 所有 hook 的 files 正则都不应依赖从 backend/ 运行时才成立的写法（例如 ^apps/）
     for repo in config["repos"]:
         for hook in repo.get("hooks", []):

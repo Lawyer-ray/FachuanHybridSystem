@@ -47,11 +47,11 @@ repos:
     hooks:
       - id: ruff-check
         args: ['--config=backend/ruff.toml', '--fix']
-        files: ^backend/(apps|apiSystem)/.*\.py$
+        files: ^backend/(apps|apiSystem|mcp_server)/.*\.py$
         exclude: ^.*/(migrations|\.venv)/.*$
       - id: ruff-format
         args: ['--config=backend/ruff.toml']
-        files: ^backend/(apps|apiSystem)/.*\.py$
+        files: ^backend/(apps|apiSystem|mcp_server)/.*\.py$
         exclude: ^.*/(migrations|\.venv)/.*$
 
   # Type checking (handled by dedicated CI job, skip in pre-commit to avoid env issues)

@@ -17,6 +17,7 @@ from pathlib import Path
 SOURCE_DIR_PREFIXES = (
     "backend/apps/",
     "backend/apiSystem/",
+    "backend/mcp_server/",  # D-BENCHMARK §2.6：MCP 工具面/身份/审批闸门是运行时源码，凭证类检查必须覆盖
     "backend/scripts/",
     "scripts/",
 )

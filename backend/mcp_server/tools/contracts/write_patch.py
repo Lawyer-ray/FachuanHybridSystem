@@ -89,9 +89,7 @@ def propose_write_patch(
 
 
 def apply_file_write_patches(
-    patch_ids: Annotated[
-        list[str], Field(description="要应用的 patch_id 列表（律师裁决后的选择，必须同属一份文件）")
-    ],
+    patch_ids: Annotated[list[str], Field(description="要应用的 patch_id 列表（律师裁决后的选择，必须同属一份文件）")],
     note: Annotated[str, Field(description="应用备注（留痕，如「采纳 A 的付款期限改法」）", max_length=200)] = "",
 ) -> dict[str, Any]:
     """把选中的候选改写**一次性**写进文档（以 Word 修订痕迹留痕）。

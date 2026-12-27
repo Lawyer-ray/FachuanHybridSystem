@@ -50,7 +50,9 @@ def confirm_party(
     task_id: Annotated[str, Field(description="审查任务 ID")],
     represented_party: Annotated[
         Literal["party_a", "party_b", "party_c", "party_d"],
-        Field(description="我方代表哪一方——填**键名** party_a/party_b/party_c/party_d(不是当事人名称;后端 Literal 只收这四个值,传名称必 422)"),
+        Field(
+            description="我方代表哪一方——填**键名** party_a/party_b/party_c/party_d(不是当事人名称;后端 Literal 只收这四个值,传名称必 422)"
+        ),
     ],
     reviewer_name: Annotated[str | None, Field(description="审查人署名(可选)")] = None,
     party_a: Annotated[str | None, Field(description="覆盖解析出的甲方名称(可选)")] = None,

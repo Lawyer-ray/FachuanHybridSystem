@@ -55,10 +55,18 @@ def calculate_interest(
     rate_mode: Annotated[_RateModeL, Field(description="利率模式:lpr=按 LPR 报价 / custom=自定义利率")] = "lpr",
     rate_type: Annotated[_RateTypeL, Field(description="LPR 期限品种:1y / 5y(LPR 模式)")] = "1y",
     multiplier: Annotated[float, Field(description="利率倍数(LPR 模式;如 4 倍上浮传 4)", gt=0)] = 1.0,
-    custom_rate_value: Annotated[float | None, Field(description="自定义利率数值(custom 模式必填,如 5 配合 custom_rate_unit=permille 表示千分之五)")] = None,
-    custom_rate_unit: Annotated[_RateUnitL, Field(description="自定义利率单位:percent 百分之 / permille 千分之 / permyriad 万分之")] = "percent",
+    custom_rate_value: Annotated[
+        float | None,
+        Field(description="自定义利率数值(custom 模式必填,如 5 配合 custom_rate_unit=permille 表示千分之五)"),
+    ] = None,
+    custom_rate_unit: Annotated[
+        _RateUnitL, Field(description="自定义利率单位:percent 百分之 / permille 千分之 / permyriad 万分之")
+    ] = "percent",
     year_days: Annotated[_YearDaysL, Field(description="年基准天数:360 / 365 / 0(按实际天数)")] = 360,
-    date_inclusion: Annotated[_DateInclusionL, Field(description="日期计算方式:both 均计 / start_only 仅起始 / end_only 仅截止 / neither 均不计")] = "both",
+    date_inclusion: Annotated[
+        _DateInclusionL,
+        Field(description="日期计算方式:both 均计 / start_only 仅起始 / end_only 仅截止 / neither 均不计"),
+    ] = "both",
 ) -> dict[str, Any]:
     """按 LPR 或自定义利率计算利息（固定本金模式）。
 

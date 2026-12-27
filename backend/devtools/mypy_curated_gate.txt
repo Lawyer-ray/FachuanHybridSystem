@@ -1,0 +1,25 @@
+# mypy curated gate 的唯一来源（D-BENCHMARK §2.6：本地与 CI 同一份列表防漂移）
+#
+# 消费方（三处都读本文件，禁止各自维护副本）：
+#   - .github/workflows/backend-ci.yml  backend-lint 的 "Type check (mypy, curated gate)" step
+#   - backend/Makefile                  MYPY_CURATED_GATE（ci-check / ci-check-full strict gate）
+#   - scripts/ci-local.sh               [8/22] MYPY_CURATED 数组
+#
+# 每行一个路径（相对 backend/，mypy 的入参口径）；`#` 开头与空行会被跳过。
+# `mcp_server` 是目录（mypy 递归检查其中全部 .py）；mcp_server 纳入 curated gate 前
+# 曾有 4 条存量错误（resilience.ResultCache.put 的 key 注解、schema._field_for 的 Any
+# 返回、agent_attachments._pages_path 的 page_texts 注解），已在本仓库修复。
+apps/core/services/wiring.py
+apps/core/protocols/common/__init__.py
+apps/core/dto/auth.py
+apps/core/infrastructure/throttling.py
+apps/core/exceptions/handlers.py
+apps/core/security/auth.py
+apps/core/infrastructure/cache.py
+apps/core/middleware/request_id.py
+apps/core/middleware/security.py
+apps/organization/services/auth/auth_service.py
+apps/organization/services/access/organization_access_policy.py
+apps/automation/services/wiring.py
+apiSystem/apiSystem/api.py
+mcp_server

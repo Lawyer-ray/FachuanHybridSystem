@@ -24,7 +24,9 @@ def create_message_source(
     display_name: Annotated[str, Field(description="来源显示名称")],
     source_type: Annotated[
         Literal["imap", "manual_upload", "court", "client_upload"],
-        Field(description="来源类型:imap IMAP 邮箱(没有 email 这个值)/manual_upload 前端手动上传/court 一张网(送达+通知+庭审日程)"),
+        Field(
+            description="来源类型:imap IMAP 邮箱(没有 email 这个值)/manual_upload 前端手动上传/court 一张网(送达+通知+庭审日程)"
+        ),
     ],
     credential_id: Annotated[int, Field(description="关联 Organization 的账号凭证 ID", ge=1)],
     is_enabled: Annotated[bool, Field(description="是否启用(启用后按间隔轮询同步)")] = True,

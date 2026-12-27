@@ -22,7 +22,9 @@ def list_clients(
     ] = None,
     is_our_client: Annotated[bool | None, Field(description="是否我方客户")] = None,
     limit: Annotated[int, Field(description="最多返回条数(默认 50,上限 2000)", ge=1, le=2000)] = 50,
-    offset: Annotated[int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)] = 0,
+    offset: Annotated[
+        int, Field(description="跳过前 offset 条再取——truncated=true 时续取翻页用(第 N 页传 offset=N×limit)", ge=0)
+    ] = 0,
 ) -> dict[str, Any]:
     """查询客户列表。支持按姓名/公司名搜索（search）、客户类型（client_type：natural/legal/non_legal_org）、是否我方客户（is_our_client）筛选。
 
@@ -53,7 +55,9 @@ def get_client(client_id: int) -> dict[str, Any]:
 
 def create_client(
     name: Annotated[str, Field(description="客户名称(自然人姓名或机构全称)")],
-    client_type: Annotated[_ClientTypeL, Field(description="客户类型:natural 自然人/legal 法人/non_legal_org 非法人组织")],
+    client_type: Annotated[
+        _ClientTypeL, Field(description="客户类型:natural 自然人/legal 法人/non_legal_org 非法人组织")
+    ],
     phone: Annotated[str | None, Field(description="联系电话")] = None,
     address: Annotated[str | None, Field(description="地址")] = None,
     id_number: Annotated[str | None, Field(description="证件号(自然人身份证号/机构统一社会信用代码)")] = None,
@@ -81,7 +85,9 @@ def parse_client_text(text: str) -> dict[str, Any]:
 def update_client(
     client_id: Annotated[int, Field(description="客户 ID", ge=1)],
     name: Annotated[str | None, Field(description="客户名称(不改不传)")] = None,
-    client_type: Annotated[_ClientTypeL | None, Field(description="客户类型:natural/legal/non_legal_org(不改不传)")] = None,
+    client_type: Annotated[
+        _ClientTypeL | None, Field(description="客户类型:natural/legal/non_legal_org(不改不传)")
+    ] = None,
     phone: Annotated[str | None, Field(description="联系电话")] = None,
     address: Annotated[str | None, Field(description="地址")] = None,
     id_number: Annotated[str | None, Field(description="证件号(身份证号/统一社会信用代码)")] = None,

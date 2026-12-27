@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 from pydantic.fields import FieldInfo
@@ -225,7 +225,7 @@ def _field_for(spec: Mapping[str, Any]) -> FieldInfo:
         extra["items"] = dict(items_spec)
     if extra:
         kwargs["json_schema_extra"] = extra
-    return Field(**kwargs)
+    return cast(FieldInfo, Field(**kwargs))
 
 
 def _reject_unsupported(

@@ -84,34 +84,39 @@ _UI_EXTRA_DIRECT: frozenset[str] = frozenset({"ui_action_batch", "ui_page_state"
 #: 末尾并入 UI 动作的 ``confirm`` 档（清单口径是「confirm 一律直连」）：
 #: ``DIRECT_PATTERNS`` 里的 ``delete_*`` **匹配不到** ``ui_material_prep_delete_pack``
 #: 这类名字（不以 ``delete_`` 开头），所以只能显式并，不能指望模式兜住。
-DIRECT_TOOLS: frozenset[str] = frozenset(
-    {
-        # --- 元信息：每轮几乎都会用到 ---
-        "get_current_user",
-        "get_server_time",
-        "get_agent_skill",
-        # --- 案件：最核心的业务对象 ---
-        "list_cases",
-        "get_case",
-        "search_cases",
-        # --- 合同 ---
-        "list_contracts",
-        "get_contract",
-        # --- 期限 / 提醒：法律事务里最刚性的一类 ---
-        "list_all_reminders",
-        "get_reminder",
-        "list_upcoming_deadlines",
-        # --- 文书 / 材料 ---
-        "list_document_templates",
-        "get_document_template",
-        "read_agent_attachment",
-        # --- 检索 ---
-        "web_search",
-        "fetch_url",
-        # --- 汇总 ---
-        "get_dashboard_stats",
-    }
-) | CONFIRM_ACTION_NAMES | DIRECT_ACTION_NAMES | _UI_EXTRA_DIRECT
+DIRECT_TOOLS: frozenset[str] = (
+    frozenset(
+        {
+            # --- 元信息：每轮几乎都会用到 ---
+            "get_current_user",
+            "get_server_time",
+            "get_agent_skill",
+            # --- 案件：最核心的业务对象 ---
+            "list_cases",
+            "get_case",
+            "search_cases",
+            # --- 合同 ---
+            "list_contracts",
+            "get_contract",
+            # --- 期限 / 提醒：法律事务里最刚性的一类 ---
+            "list_all_reminders",
+            "get_reminder",
+            "list_upcoming_deadlines",
+            # --- 文书 / 材料 ---
+            "list_document_templates",
+            "get_document_template",
+            "read_agent_attachment",
+            # --- 检索 ---
+            "web_search",
+            "fetch_url",
+            # --- 汇总 ---
+            "get_dashboard_stats",
+        }
+    )
+    | CONFIRM_ACTION_NAMES
+    | DIRECT_ACTION_NAMES
+    | _UI_EXTRA_DIRECT
+)
 
 
 #: 破坏性工具一律直连（模式匹配，覆盖 41 个 delete_* 等）。
