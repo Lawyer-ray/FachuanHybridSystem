@@ -151,6 +151,14 @@ class TestBearerVerificationRequired:
     def _http_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
         monkeypatch.delenv("FACHUAN_MCP_REQUIRE_AUTH", raising=False)
+        # 本类不免库：HTTP 模式新增的「账号仍存在且 is_active」查库用替身固定为真
+        # （真实 DB 的 inactive/deleted 回归在 test_identity_active.py）。
+        from mcp_server import identity as identity_mod
+
+        async def _active(_user_id: int) -> bool:
+            return True
+
+        monkeypatch.setattr(identity_mod, "_active_user_exists", _active)
 
     @staticmethod
     async def _call(auth: str | None) -> tuple[list[tuple[int | None, str]], list[dict[str, Any]]]:
@@ -252,6 +260,39 @@ class TestBearerVerificationRequired:
         token[USER_ID_CLAIM] = 42
         token["token_type"] = "refresh"
         reached, messages = await self._call(f"Bearer {token!s}")
+
+        assert not reached
+        assert messages[0]["status"] == 401
+
+    @pytest.mark.asyncio
+    async def test_inactive_or_deleted_user_401(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """R2-06：验签通过但账号不存在/已停用 → 401，下游不被调（旧 token 不能继续用）。"""
+        from mcp_server import identity as identity_mod
+
+        async def _inactive(_user_id: int) -> bool:
+            return False
+
+        monkeypatch.setattr(identity_mod, "_active_user_exists", _inactive)
+        token = _mint_access_token(user_id=42)
+        reached, messages = await self._call(f"Bearer {token}")
+
+        assert not reached, "停用/已删账号的旧 token 不得进入工具层"
+        assert messages[0]["status"] == 401
+        assert "停用" in messages[1]["body"].decode("utf-8")
+        assert current_user_id() is None
+
+    @pytest.mark.asyncio
+    async def test_inactive_user_401_even_when_require_auth_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """即使 REQUIRE_AUTH=0 的排障模式，合法签名 token 指向停用账号也必须拒绝。"""
+        from mcp_server import identity as identity_mod
+
+        monkeypatch.setenv("FACHUAN_MCP_REQUIRE_AUTH", "0")
+
+        async def _inactive(_user_id: int) -> bool:
+            return False
+
+        monkeypatch.setattr(identity_mod, "_active_user_exists", _inactive)
+        reached, messages = await self._call(f"Bearer {_mint_access_token(user_id=42)}")
 
         assert not reached
         assert messages[0]["status"] == 401

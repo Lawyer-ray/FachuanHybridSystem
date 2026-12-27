@@ -60,10 +60,12 @@ class TestPersistentMemoryWriteStatus:
 class TestApprovalContextPropagation:
     def test_client_headers_carry_origin_and_approval(self) -> None:
         from mcp_server.client import FachuanClient
-        from mcp_server.identity import request_authorization, request_session_id
+        from mcp_server.identity import request_authorization, request_session_id, request_session_verified
 
         token_auth = request_authorization.set("Bearer lawyer-token")
         token_sess = request_session_id.set("sess-abc")
+        # R2-07：会话头只有经 verified_session_id() 校验过才会被 client 透传。
+        token_verified = request_session_verified.set(("sess-abc", "sess-abc"))
         client = FachuanClient()
         try:
             clear_tool_approved()
@@ -89,6 +91,7 @@ class TestApprovalContextPropagation:
             assert TOOL_ORIGIN_HEADER not in headers and TOOL_APPROVAL_HEADER not in headers
         finally:
             clear_tool_approved()
+            request_session_verified.reset(token_verified)
             request_session_id.reset(token_sess)
             request_authorization.reset(token_auth)
 

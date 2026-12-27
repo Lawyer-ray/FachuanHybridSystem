@@ -17,6 +17,18 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from apps.organization.models import Lawyer
+from mcp_server.client import FachuanApiError
+
+
+def _mint_token(user_id: int) -> str:
+    """本地铸 access token（不查库/不校验 is_active，便于构造停用/已删账号的旧 token）。"""
+    from typing import Any
+
+    from ninja_jwt.tokens import AccessToken
+
+    token: Any = AccessToken()
+    token["user_id"] = user_id
+    return str(token)
 
 
 @pytest.fixture()
@@ -87,15 +99,103 @@ async def test_bearer_rebuilds_lawyer(lawyer: Lawyer) -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_bearer_degrades_to_anonymous() -> None:
-    """解码失败:回退匿名并记 warning,不能让工具整体不可用。"""
+async def test_invalid_bearer_fails_closed() -> None:
+    """R2-06：解码失败必须显式失败，不得回退匿名跳过 ACL。"""
     from apps.workflow.mcp.workflow_tools import _resolve_mcp_access
 
     _set_bearer("Bearer not-a-jwt")
     try:
-        assert await _resolve_mcp_access(None, None, False) == (None, None, False)
+        with pytest.raises(FachuanApiError, match="身份凭据无效"):
+            await _resolve_mcp_access(None, None, False)
     finally:
         _clear_bearer()
+
+
+@pytest.mark.asyncio
+async def test_http_mode_without_bearer_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-06：共享 HTTP 模式无 Bearer 不得按匿名跳过 ACL。"""
+    from apps.workflow.mcp.workflow_tools import _resolve_mcp_access
+
+    monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
+    _clear_bearer()
+    with pytest.raises(FachuanApiError, match="未收到调用方身份"):
+        await _resolve_mcp_access(None, None, False)
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_inactive_user_bearer_rejected() -> None:
+    """R2-06：验签通过但账号已停用 → 拒绝（不得回退匿名）。"""
+    from asgiref.sync import sync_to_async
+
+    from apps.workflow.mcp.workflow_tools import _resolve_mcp_access
+
+    inactive = await sync_to_async(Lawyer.objects.create_user)(username="mcp-inactive-lawyer")
+    await sync_to_async(Lawyer.objects.filter(pk=inactive.pk).update)(is_active=False)
+    _set_bearer(str(_mint_token(inactive.pk)))
+    try:
+        with pytest.raises(FachuanApiError, match="不存在或已停用"):
+            await _resolve_mcp_access(None, None, False)
+    finally:
+        _clear_bearer()
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_deleted_user_bearer_rejected() -> None:
+    """R2-06：token 对应账号已被删除 → 拒绝（不得回退匿名）。"""
+    from apps.workflow.mcp.workflow_tools import _resolve_mcp_access
+
+    _set_bearer(str(_mint_token(987654321)))
+    try:
+        with pytest.raises(FachuanApiError, match="不存在或已停用"):
+            await _resolve_mcp_access(None, None, False)
+    finally:
+        _clear_bearer()
+
+
+@pytest.mark.asyncio
+async def test_list_workflows_http_without_bearer_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-06：HTTP 模式无身份调用 list_workflows 必须拒绝，连 ORM 都不能碰。"""
+    from apps.workflow.mcp.workflow_tools import list_workflows
+    from apps.workflow.models import WorkflowRun
+
+    monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
+    _clear_bearer()
+    with patch.object(WorkflowRun, "objects") as mock_objects:
+        with pytest.raises(FachuanApiError, match="未收到调用方身份"):
+            await list_workflows()
+    mock_objects.select_related.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_start_workflow_http_without_bearer_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-06：HTTP 模式无身份调用 start_workflow 必须拒绝，不得跳过案件 ACL。"""
+    from apps.workflow.mcp.workflow_tools import start_workflow
+    from apps.workflow.models import WorkflowTemplate
+
+    monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
+    _clear_bearer()
+    with patch.object(WorkflowTemplate, "objects") as mock_objects:
+        with pytest.raises(FachuanApiError, match="未收到调用方身份"):
+            await start_workflow("any-slug", case_id=1)
+    mock_objects.aget.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_guard_run_access_http_without_bearer_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-06：HTTP 模式无身份访问 run 详情/审批/取消/删除必须拒绝。"""
+    from apps.workflow.mcp.workflow_tools import _mcp_guard_run_access
+
+    monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
+    _clear_bearer()
+    with patch(
+        "apps.workflow.services.run_access_service.WorkflowRunAccessService.ensure_run_case_access",
+        new_callable=AsyncMock,
+    ) as guard:
+        with pytest.raises(FachuanApiError, match="未收到调用方身份"):
+            await _mcp_guard_run_access(1)
+    guard.assert_not_called()
 
 
 @pytest.mark.asyncio
