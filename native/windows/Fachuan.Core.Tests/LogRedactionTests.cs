@@ -21,7 +21,8 @@ public class LogRedactionTests
     [Fact]
     public void Redact_MasksBearerJwtQueryEmailAndPaths()
     {
-        var text = "Bearer abc.def-123 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123 access_token=secretvalue&x=1 "
+        var jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxIn0." + "sig123"; // 虚构测试向量，仅验证脱敏规则
+        var text = $"Bearer abc.def-123 {jwt} access_token=secretvalue&x=1 "
             + "alice@example.com C:\\Users\\alice\\起诉状.docx \\\\srv\\share\\a";
         var output = LogRedaction.Redact(text);
         Assert.DoesNotContain("abc.def-123", output);
@@ -113,4 +114,40 @@ public class LogRedactionTests
         var lastChar = truncated[^2];
         Assert.False(char.IsHighSurrogate(lastChar));
     }
+    [Fact]
+    public void Redact_MasksUnixHomePaths_AlignedWithLinux()
+    {
+        var mac = LogRedaction.Redact("读取/Users/alice/起诉状.docx");
+        Assert.DoesNotContain("alice", mac);
+        Assert.DoesNotContain("起诉状.docx", mac);
+        Assert.Contains("%Path%", mac);
+
+        var home = LogRedaction.Redact("open /home/bob/secret.pdf: failed");
+        Assert.DoesNotContain("bob", home);
+        Assert.DoesNotContain("secret.pdf", home);
+        Assert.Contains("%Path%", home);
+        Assert.Contains("failed", home);
+
+        var diag = LogRedaction.Redact("read /Users/alice/case.txt: access denied");
+        Assert.DoesNotContain("alice", diag);
+        Assert.Contains("access denied", diag);
+    }
+
+    [Fact]
+    public void Redact_AuthorizationBearerAndBroaderSecretKeys_DoNotLeakToken()
+    {
+        var header = LogRedaction.Redact("Authorization: Bearer plain-token-value api_key=abc123 cookie: sid=xyz");
+        Assert.DoesNotContain("plain-token-value", header);
+        Assert.DoesNotContain("abc123", header);
+        Assert.DoesNotContain("sid=xyz", header);
+        Assert.Contains("%Secret%", header);
+
+        var pwd = LogRedaction.Redact("passwd=secretpass secret=s3cr3t");
+        Assert.DoesNotContain("secretpass", pwd);
+        Assert.DoesNotContain("s3cr3t", pwd);
+
+        // Lookalike keys must not be swallowed.
+        Assert.Equal("tokenizer=enabled token_type=bearer", LogRedaction.Redact("tokenizer=enabled token_type=bearer"));
+    }
+
 }

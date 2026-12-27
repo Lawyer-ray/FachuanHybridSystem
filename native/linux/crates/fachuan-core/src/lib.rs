@@ -12,6 +12,7 @@ pub mod deployment;
 pub mod draft_storage;
 pub mod error;
 pub mod live_api;
+pub mod log_redaction;
 pub mod markdown;
 pub mod message_actions;
 pub mod mention;

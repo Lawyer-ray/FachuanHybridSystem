@@ -29,4 +29,36 @@ public class ToastIdentityTests
         Assert.Equal("chat", ToastIdentity.ChatGroup);
         Assert.Equal("approvals", ToastIdentity.ApprovalGroup);
     }
+    [Fact]
+    public void NotificationCopy_IsFixedGenericText_WithoutMetadataPlaceholders()
+    {
+        foreach (var text in new[]
+                 {
+                     ToastCopy.ApprovalTitle, ToastCopy.ApprovalBody, ToastCopy.ChatTitle,
+                     ToastCopy.ChatCompletedBody, ToastCopy.ChatFailedBody, ToastCopy.ChatInterruptedBody,
+                 })
+        {
+            Assert.False(string.IsNullOrWhiteSpace(text));
+            Assert.DoesNotContain("{", text);
+            Assert.DoesNotContain("}", text);
+        }
+        Assert.Equal("需要你的审批", ToastCopy.ApprovalTitle);
+        Assert.Contains("操作", ToastCopy.ApprovalBody);
+        Assert.DoesNotContain("工具", ToastCopy.ApprovalBody);
+
+        // Shell source guard (C-24): approval toast must not interpolate the tool name into the body.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? root = null;
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "native", "windows", "Fachuan.sln")))
+        {
+            dir = dir.Parent;
+        }
+        root = dir?.FullName;
+        if (root == null) return; // source scan only when repo layout is present (CI/local repo)
+        var mainWindow = File.ReadAllText(Path.Combine(root, "native", "windows", "Fachuan.Shell", "MainWindow.xaml.cs"));
+        Assert.Contains("ToastCopy.ApprovalBody", mainWindow);
+        Assert.DoesNotContain("first.ToolName", mainWindow);
+        Assert.DoesNotContain("$\"工具 {first.ToolName}", mainWindow);
+    }
+
 }

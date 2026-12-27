@@ -1221,8 +1221,8 @@ public sealed partial class MainWindow : Window
             var failed = last?.Failed == true || _store.LastTurnOutcome == "error";
             var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
             var outcome = failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成";
-            _notifications.Show("法穿SI Copilot",
-                failed ? "本轮回答未完成。" : interrupted ? "本轮回答已中断。" : "本轮回答已生成完成。",
+            _notifications.Show(ToastCopy.ChatTitle,
+                failed ? ToastCopy.ChatFailedBody : interrupted ? ToastCopy.ChatInterruptedBody : ToastCopy.ChatCompletedBody,
                 _windowActive, kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
             ScreenReaderService.Announce(outcome);
         }
@@ -1233,7 +1233,8 @@ public sealed partial class MainWindow : Window
             {
                 var first = pendingApprovals[0];
                 _approvalToastSessionId = first.SessionId;
-                _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive,
+                // C-24：审批通知只发固定通用文案，不把工具名等元数据写进系统通知中心。
+                _notifications.Show(ToastCopy.ApprovalTitle, ToastCopy.ApprovalBody, _windowActive,
                     kind: "approval", action: "open-approval",
                     approvalId: first.ApprovalId, sessionId: first.SessionId ?? "");
             }
