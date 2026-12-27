@@ -1,5 +1,7 @@
 package top.xlaw.fachuan.ui.bot
 
+import android.view.View
+import android.view.Window
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -91,18 +93,27 @@ fun ScopePickerSheet(
         // N-R4-10：M3 ModalBottomSheet 在 Android 11+ 把弹窗窗口设为 SOFT_INPUT_ADJUST_NOTHING，
         // 部分 ROM（真机小米平板）因此不再向弹窗派发 IME insets，`imePadding()` 失效、结果项被键盘遮住。
         // 这里把弹窗窗口改回 ADJUST_RESIZE（配 edge-to-edge 仅恢复 insets 派发，不重排窗口），
-        // 同时选中即收起键盘。`LocalView` 必须从 sheet 内容内部取（才是 DialogWindowProvider 的窗口）。
+        // 同时选中即收起键盘。
+        // R5 真机证实：`LocalView.current` 是 `AndroidComposeView`（普通 ViewGroup），本身不是
+        // `DialogWindowProvider`；真正的窗口持有者是祖先链上的 `DialogLayout`/`ModalBottomSheetDialogLayout`，
+        // 所以必须沿 parent 链向上找（旧实现直接 `as?` 永远为 null → 整段 no-op）。
         val sheetView = LocalView.current
-        DisposableEffect(sheetView) {
-            val window = (sheetView as? DialogWindowProvider)?.window
-            val previous = window?.attributes?.softInputMode
-            runCatching {
-                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            }
+        val sheetWindow = remember(sheetView) { findDialogWindow(sheetView) }
+        DisposableEffect(sheetWindow) {
+            val window = sheetWindow ?: return@DisposableEffect onDispose { }
+            val previousMode = window.attributes.softInputMode
+            val previousCallback = window.callback
+            val resizeCallback = KeepAdjustResizeCallback(previousCallback, window)
+            // M3 的 `ModalBottomSheetDialogWrapper.updateParameters()` 在每次外层重组（含 sheet
+            // 展开动画、输入搜索词）都把弹窗 softInputMode 写回 ADJUST_NOTHING，单次设置会被覆盖。
+            // 包一层 Window.Callback，在窗口属性变化时同步把 adjust 位拉回 ADJUST_RESIZE。
+            window.callback = resizeCallback
+            applySoftInputResize(window)
             onDispose {
-                if (previous != null) {
-                    runCatching { window?.setSoftInputMode(previous) }
+                if (window.callback === resizeCallback) {
+                    window.callback = previousCallback
                 }
+                runCatching { window.setSoftInputMode(previousMode) }
             }
         }
         Column(
@@ -195,6 +206,49 @@ fun ScopePickerSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * N-R4-10：沿 View 的 parent 链向上查找持有 Dialog 窗口的节点（[DialogWindowProvider]）。
+ *
+ * Compose Dialog / M3 `ModalBottomSheet` 的内容 `LocalView` 是 `AndroidComposeView`，
+ * `DialogWindowProvider` 由外层容器（`DialogLayout` / `ModalBottomSheetDialogLayout`）实现。
+ */
+internal fun findDialogWindow(view: View?): Window? {
+    var current: View? = view
+    while (current != null) {
+        if (current is DialogWindowProvider) return current.window
+        current = current.parent as? View
+    }
+    return null
+}
+
+/**
+ * N-R4-10：M3 `ModalBottomSheetDialogWrapper.updateParameters()` 每次重组都会调用
+ * `window.setSoftInputMode(ADJUST_NOTHING)`；这里代理 [Window.Callback]，窗口属性一变化
+ * 就同步把 adjust 位拉回 `ADJUST_RESIZE`，其余回调全部透传给原 callback。
+ */
+private class KeepAdjustResizeCallback(private val delegate: Window.Callback, private val window: Window) :
+    Window.Callback by delegate {
+    override fun onWindowAttributesChanged(params: WindowManager.LayoutParams?) {
+        delegate.onWindowAttributesChanged(params)
+        applySoftInputResize(window)
+    }
+}
+
+/** 把弹窗窗口的 softInputMode 调整为 `ADJUST_RESIZE`（只改 adjust 位，保留 state 位；已是目标值时不重复写）。 */
+internal fun applySoftInputResize(window: Window?) {
+    if (window == null) return
+    runCatching {
+        val current = window.attributes.softInputMode
+        val adjust = current and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        if (adjust != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
+            window.setSoftInputMode(
+                (current and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            )
         }
     }
 }
