@@ -22,7 +22,7 @@ public class LoginFormTests
     [InlineData("127.0.0.1:8002/api/v1")]
     [InlineData("http://")]
     [InlineData("ftp://127.0.0.1:9/api/v1")]
-    [InlineData("https://user:pw@app.xlaw.top/api/v1")] // privacy-allow：测试 URL userinfo，非邮箱
+    [InlineData("https://user:pw@app.xlaw.top/api/v1")] // pragma: allowlist secret（测试 URL userinfo，非真实凭据）
     [InlineData("file:///c:/api")]
     public void InvalidServer_RejectedBeforeAnyRequest(string server)
     {
@@ -37,9 +37,14 @@ public class LoginFormTests
     {
         Assert.Equal(LoginField.Server, LoginForm.Validate("http://127.0.0.1:8002/api/v1?x=1", "a", "b").Field);
         Assert.Equal(LoginField.Server, LoginForm.Validate("http://127.0.0.1:8002/api/v1#frag", "a", "b").Field);
-        var check = LoginForm.Validate("HTTP://APP.XLAW.TOP/api/v1", "a", "b");
+        var check = LoginForm.Validate("HTTPS://APP.XLAW.TOP/api/v1", "a", "b");
         Assert.Null(check.Error);
-        Assert.Equal("http://app.xlaw.top/api/v1", check.Server);
+        Assert.Equal("https://app.xlaw.top/api/v1", check.Server);
+        // 非回环明文 http 一律拒绝（C-05：防内网抓包）。
+        var plaintext = LoginForm.Validate("http://app.xlaw.top/api/v1", "a", "b");
+        Assert.Equal(LoginField.Server, plaintext.Field);
+        Assert.NotNull(plaintext.Error);
+        Assert.Equal("", plaintext.Server);
     }
 
     [Fact]

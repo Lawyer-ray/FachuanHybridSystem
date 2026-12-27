@@ -20,7 +20,8 @@ public sealed partial class WebTabView : UserControl
     private readonly SemaphoreSlim _messageGate = new(1, 1);
     private AuthManager? _auth;
     private string _apiBaseUrl = "";
-    private string _webUrl = "";
+    // C-05：null = 启动配置的 Web 地址未通过校验（fail-closed）：不创建 WebView、不写 token cookie。
+    private string? _webUrl = "";
     private bool _ready;
     private bool _eventsAttached;
     private long _sessionEpoch;
@@ -47,7 +48,7 @@ public sealed partial class WebTabView : UserControl
         Loaded += (_, _) => AnnouncePendingErrorIfVisible();
     }
 
-    public void Configure(AuthManager auth, string apiBaseUrl, string webUrl)
+    public void Configure(AuthManager auth, string apiBaseUrl, string? webUrl)
     {
         if (_auth != null) _auth.TokenChanged -= OnNativeTokenChanged;
         _auth = auth;
@@ -366,6 +367,12 @@ public sealed partial class WebTabView : UserControl
     private async Task EnsureInitializedAsync()
     {
         if (_closed) return;
+        if (string.IsNullOrEmpty(_webUrl))
+        {
+            // C-05 fail-closed：Web 地址未通过校验时不创建 WebView2、不写 token cookie。
+            ShowError("Web 地址配置无效：非本机地址必须使用 https，且不能包含用户名/密码或 ?/#。请在设置中修正 FACHUAN_WEB_URL 后重启。");
+            return;
+        }
         if (_ready)
         {
             // A ClearSession failure while the core is still alive sets the deferred-wipe flags;
@@ -521,7 +528,7 @@ public sealed partial class WebTabView : UserControl
             AppLogger.Info("web", $"WebView2 ready (runtime {actualRuntime}; probe {runtimeVersion}; sdk {sdkBuild})");
             AppLogger.Checkpoint("webview_ready", Fachuan.Shell.Program.ElapsedMs, $"runtime={actualRuntime}");
             SetActive(_isActive);
-            var initialUrl = _pendingUrl ?? _webUrl;
+            var initialUrl = _pendingUrl ?? _webUrl!;
             _pendingUrl = null;
             _needsNavigate = false;
             await NavigateAsync(initialUrl);
@@ -550,7 +557,7 @@ public sealed partial class WebTabView : UserControl
         var tokens = await _auth.CurrentTokensAsync();
         if (tokens == null) return;
         _needsNavigate = false;
-        await NavigateAsync(_webUrl);
+        await NavigateAsync(_webUrl!);
     }
 
     private async Task ReloadAfterCrashAsync()
@@ -582,7 +589,7 @@ public sealed partial class WebTabView : UserControl
 
     private async Task ReinstallBootstrapAndNavigateAsync()
     {
-        if (WebView.CoreWebView2 == null) return;
+        if (WebView.CoreWebView2 == null || string.IsNullOrEmpty(_webUrl)) return;
         if (!string.IsNullOrEmpty(_bootstrapScriptId))
         {
             WebView.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_bootstrapScriptId);
@@ -597,7 +604,7 @@ public sealed partial class WebTabView : UserControl
         }
         await PushTokensAsync();
         _needsNavigate = false;
-        WebView.CoreWebView2.Navigate(_webUrl);
+        WebView.CoreWebView2.Navigate(_webUrl!);
     }
 
     private async Task PushTokensAsync()
@@ -605,7 +612,7 @@ public sealed partial class WebTabView : UserControl
         if (WebView.CoreWebView2 == null || _auth == null) return;
         var tokens = await _auth.CurrentTokensAsync();
         if (tokens == null) return;
-        if (!Uri.TryCreate(_webUrl, UriKind.Absolute, out var webUri)) return;
+        if (string.IsNullOrEmpty(_webUrl) || !Uri.TryCreate(_webUrl, UriKind.Absolute, out var webUri)) return;
 
         var cookieManager = WebView.CoreWebView2.CookieManager;
         var domain = webUri.Host;

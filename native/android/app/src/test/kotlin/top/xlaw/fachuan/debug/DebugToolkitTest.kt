@@ -4,6 +4,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -201,6 +202,75 @@ class DebugToolkitTest {
             DebugEnvStore.resolvePreset("lan", "http://192.168.1.50/"),
         )
         assertNull(DebugEnvStore.resolvePreset("lan", "   "))
+        // C-05：LAN 预设只允许私网/回环主机，公网域名/公网 IP 直接拒绝。
+        assertNull(DebugEnvStore.resolvePreset("lan", "app.xlaw.top"))
+        assertNull(DebugEnvStore.resolvePreset("lan", "8.8.8.8"))
+    }
+
+    @Test
+    fun `override validation rejects plaintext public http and bad url shapes`() {
+        // 合法：生产 HTTPS、回环 http、模拟器网关 http、RFC1918 私网 http。
+        assertNull(DebugEnvStore.validateOverride(DebugEnvStore.PROD_API, DebugEnvStore.PROD_WEB))
+        assertNull(DebugEnvStore.validateOverride(DebugEnvStore.LOCAL_API, DebugEnvStore.LOCAL_WEB))
+        assertNull(DebugEnvStore.validateOverride(DebugEnvStore.EMULATOR_API, DebugEnvStore.EMULATOR_WEB))
+        assertNull(DebugEnvStore.validateOverride("http://192.168.1.50:8002/api/v1", "http://192.168.1.50:5090"))
+        assertNull(DebugEnvStore.validateOverride("http://10.0.0.5:8002/api/v1", "http://172.16.1.2:5090"))
+
+        // 拒绝：公网明文 http（API 或 Web 任一）、userinfo、query/fragment、非 http(s) scheme、空 host。
+        assertNotNull(DebugEnvStore.validateOverride("http://app.xlaw.top/api/v1", DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride(DebugEnvStore.PROD_API, "http://app.xlaw.top"))
+        assertNotNull(DebugEnvStore.validateOverride("http://8.8.8.8:8002/api/v1", "https://app.xlaw.top"))
+        // 形似内网前缀的普通域名不是内网地址，同样按公网明文 http 拒绝。
+        assertNotNull(
+            DebugEnvStore.validateOverride(
+                "http://127.evil.example:8002/api/v1",
+                "https://app.xlaw.top",
+            ),
+        )
+        assertNotNull(DebugEnvStore.validateOverride("http://fc-host.example:8002/api/v1", "https://app.xlaw.top"))
+        assertNotNull(
+            DebugEnvStore.validateOverride(
+                "https://user:pw@app.xlaw.top/api/v1", // pragma: allowlist secret（测试 URL userinfo，非真实凭据）
+                DebugEnvStore.PROD_WEB,
+            ),
+        )
+        assertNotNull(DebugEnvStore.validateOverride("https://app.xlaw.top/api/v1?x=1", DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride("https://app.xlaw.top/api/v1#f", DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride("ftp://app.xlaw.top", DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride("", DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride("https://app.xlaw.top/api/v1", "not a url"))
+    }
+
+    @Test
+    fun `stale invalid override falls back to build config defaults`() {
+        val fallback = AppConfig(apiBaseUrl = DebugEnvStore.PROD_API, webBaseUrl = DebugEnvStore.PROD_WEB)
+        // 历史遗留的明文公网覆盖被忽略（fail-closed）→ 回落默认配置。
+        assertEquals(
+            fallback,
+            DebugEnvStore.resolveOverride("http://app.xlaw.top/api/v1", "http://app.xlaw.top", fallback),
+        )
+        assertEquals(
+            fallback,
+            DebugEnvStore.resolveOverride("https://app.xlaw.top/api/v1", "https://app.xlaw.top?x=1", fallback),
+        )
+        // 缺失任一项也不采用。
+        assertEquals(fallback, DebugEnvStore.resolveOverride(null, DebugEnvStore.PROD_WEB, fallback))
+        // 合法覆写生效并去掉尾斜杠。
+        assertEquals(
+            AppConfig(apiBaseUrl = DebugEnvStore.LOCAL_API, webBaseUrl = DebugEnvStore.LOCAL_WEB),
+            DebugEnvStore.resolveOverride("${DebugEnvStore.LOCAL_API}/", "${DebugEnvStore.LOCAL_WEB}/", fallback),
+        )
+    }
+
+    @Test
+    fun `debug network security config keeps cleartext off globally and only allows loopback`() {
+        val xml = java.io.File("src/debug/res/xml/network_security_config.xml").readText()
+        assertTrue(xml.contains("""<base-config cleartextTrafficPermitted="false" />"""))
+        assertTrue(xml.contains("""<domain-config cleartextTrafficPermitted="true">"""))
+        assertTrue(xml.contains(">127.0.0.1</domain>"))
+        assertTrue(xml.contains(">localhost</domain>"))
+        assertTrue(xml.contains(">10.0.2.2</domain>"))
+        assertFalse(xml.contains("""<base-config cleartextTrafficPermitted="true" />"""))
     }
 
     @Test

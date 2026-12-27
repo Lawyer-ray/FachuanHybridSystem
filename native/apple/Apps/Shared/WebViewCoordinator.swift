@@ -34,6 +34,13 @@ final class WebViewCoordinator: NSObject {
     /// 首次加载就绪探测的在途令牌（`#root` 有内容后才撤掉加载遮罩）。
     var firstLoadProbeToken: UUID?
 
+    /// C-04 纵深防御：只有通过 `DeploymentURLValidator`（https 或回环 http、无 userinfo/query/fragment）
+    /// 的 Web 入口才允许写入 Keychain token cookie / localStorage；非法 origin 一律不注入。
+    static func isTokenInjectionAllowed(_ url: URL) -> Bool {
+        if case .success = DeploymentURLValidator.validate(url.absoluteString) { return true }
+        return false
+    }
+
     init(
         webURL: URL,
         apiBaseURL: URL,
@@ -142,10 +149,14 @@ final class WebViewCoordinator: NSObject {
         self.apiBaseURL = apiBaseURL
         retryAfterRecovery(generation: retryGeneration, webView: webView)
         if self.webURL != webURL {
-            self.webURL = webURL
-            self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
-            lastLoadedURL = nil
-            applyTokens(to: webView, tokens: currentTokens)
+            // C-04：非法 Web 入口（非回环明文 http / 带 userinfo/query/fragment 等）不切换目标、
+            // 不更新 origin 白名单、不注入 token；保留上一次有效入口。
+            if Self.isTokenInjectionAllowed(webURL) {
+                self.webURL = webURL
+                self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+                lastLoadedURL = nil
+                applyTokens(to: webView, tokens: currentTokens)
+            }
         }
         let changed = (tokens?.access ?? "") != (currentTokens?.access ?? "")
             || (tokens?.refresh ?? "") != (currentTokens?.refresh ?? "")
@@ -266,7 +277,10 @@ final class WebViewCoordinator: NSObject {
         completion: (() -> Void)? = nil
     ) {
         currentTokens = tokens
-        guard let host = webURL.host else {
+        // C-04 纵深防御：`webURL` 未通过部署地址校验（非 https 且非回环 http / 含凭据/查询串）时
+        // 绝不写同源 cookie 或 localStorage token（AppModel.webTabConfiguration 已前置拦截，
+        // 这里再兜底，防止其它调用方绕过 gate 直接把任意 origin 交给 Coordinator）。
+        guard let host = webURL.host, Self.isTokenInjectionAllowed(webURL) else {
             completion?()
             return
         }

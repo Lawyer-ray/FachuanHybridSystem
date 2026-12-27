@@ -145,7 +145,7 @@ fun DebugSheet(
                 ) {
                     Text(
                         text = "检测到 127.0.0.1 连接失败：USB 重插或休眠后 adb reverse 可能已断开。" +
-                            "请在宿主机运行 dev-device.sh reverse all，或切换到「环境」改用局域网 IP。",
+                            "请在宿主机运行 dev-device.sh reverse all；局域网 http 已被明文策略拦截，请改用 HTTPS 或 adb reverse。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -195,8 +195,13 @@ fun DebugSheet(
                 1 -> EnvironmentTab(
                     currentConfig = config,
                     onApplyEnv = { api, web ->
-                        DebugEnvStore.saveOverride(context, api, web)
-                        DebugEnvStore.restartApp(context)
+                        val issue = DebugEnvStore.validateOverride(api, web)
+                        if (issue != null) {
+                            feedback = issue
+                        } else {
+                            DebugEnvStore.saveOverride(context, api, web)
+                            DebugEnvStore.restartApp(context)
+                        }
                     },
                     onResetEnv = {
                         DebugEnvStore.clearOverride(context)

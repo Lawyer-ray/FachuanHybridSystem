@@ -73,8 +73,9 @@ cd native/linux && cargo clippy --workspace --all-targets -- -D warnings
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `FACHUAN_API_BASE_URL` | `http://127.0.0.1:8002/api/v1` | 覆盖持久化的后端 API 地址（不写回磁盘） |
-| `FACHUAN_WEB_URL` | `http://127.0.0.1:5090` | 覆盖持久化的 Web 入口地址（不写回磁盘） |
+| `FACHUAN_API_BASE_URL` | `https://app.xlaw.top/api/v1` | 覆盖持久化的后端 API 地址（不写回磁盘；非回环必须 https） |
+| `FACHUAN_WEB_URL` | `https://app.xlaw.top` | 覆盖持久化的 Web 入口地址（不写回磁盘；非回环必须 https） |
+| `FACHUAN_DEBUG_LOCAL` | 未设 | 设 `1` 时默认本机开发栈（`http://127.0.0.1:8002/api/v1` / `http://127.0.0.1:5090`）；Debug 构建同样默认本机栈 |
 | `FACHUAN_DEV_LOGIN` | 未设 | 仅 Debug 构建生效：`用户名:密码` 启动自动登录 |
 | `FACHUAN_LOG` | `info` | 设定日志级别（`trace/debug/info/warn/error`）并镜像到 stderr |
 | `FACHUAN_WEBKIT_DEVTOOLS` | 未设 | 仅 Debug 构建设 `1` 启用 WebKit Inspector |

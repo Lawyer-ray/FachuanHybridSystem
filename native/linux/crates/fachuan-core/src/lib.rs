@@ -8,6 +8,7 @@ pub mod citation_view;
 pub mod diff_model;
 pub mod draft;
 pub mod draft_book;
+pub mod deployment;
 pub mod draft_storage;
 pub mod error;
 pub mod live_api;
@@ -38,6 +39,11 @@ pub(crate) mod test_util;
 
 pub use api::APIClient;
 pub use auth::{AuthManager, TokenStore};
+pub use deployment::{
+    debug_local_enabled, resolve_api_base_url, resolve_web_url, validate_deployment_url,
+    DeploymentUrlIssue, ResolvedApiBaseUrl, ResolvedWebUrl, LOCAL_API_BASE_URL, LOCAL_WEB_URL,
+    PRODUCTION_API_BASE_URL, PRODUCTION_WEB_URL,
+};
 pub use draft_storage::{
     probe_keyring_status, AccountNamespace, DraftStorage, DraftStorageError, EncryptedDraftStorage,
     FileDraftStorage, KeyringStatus,

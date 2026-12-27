@@ -114,7 +114,9 @@ public sealed class AppSettings
         if (LastModel is { Length: > 256 }) LastModel = null;
         if (LastThinking is { Length: > 128 }) LastThinking = null;
         if (LastSessionId is { Length: > 128 }) LastSessionId = null;
-        if (LastServerUrl is { Length: > 2048 } || (!string.IsNullOrEmpty(LastServerUrl) && !UpdateChecker.IsSafeHttpUrl(LastServerUrl)))
+        // Persisted server addresses follow the same deployment policy as the login form and
+        // startup env overrides (https or loopback http, no userinfo/query/fragment).
+        if (LastServerUrl is { Length: > 2048 } || (!string.IsNullOrEmpty(LastServerUrl) && !DeploymentUrl.IsValid(LastServerUrl)))
         {
             LastServerUrl = null;
         }

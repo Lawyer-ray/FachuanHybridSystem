@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  仅 debug 变体使用：放行本机回环（adb reverse）、模拟器网关及局域网真机联调地址。
+  仅 debug 变体使用：明文默认一律禁止（cleartextTrafficPermitted=false），只对本机回环
+  （adb reverse）与模拟器网关显式放行，不再对所有域放开明文（C-05）。
   release 不引用本文件，AndroidManifest 默认 usesCleartextTraffic="false"。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
 </network-security-config>

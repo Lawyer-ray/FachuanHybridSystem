@@ -4,10 +4,21 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import top.xlaw.fachuan.data.AppConfig
+import java.net.URI
+import java.util.Locale
 
 /**
  * 仅 Debug 变体：保存运行期后端/Web 地址覆写与 HUD 开关。
- * 允许手机/平板真机在 `127.0.0.1`（adb reverse）、局域网 IP、线上域名之间免重编译热切换。
+ * 允许手机/平板真机在 `127.0.0.1`（adb reverse）、模拟器网关（10.0.2.2）与线上域名之间免重编译热切换。
+ *
+ * C-05 安全边界：
+ * - 只接受 http / https 绝对地址，拒绝 userinfo / query / fragment / 非 http(s)；
+ * - 非回环地址禁止明文 http（`http://app.xlaw.top`、`http://8.8.8.8` 一律拒绝，防公网/恶意 Wi-Fi MITM）；
+ *   明文 http 仅允许回环（127.0.0.1 / localhost / ::1）与 RFC1918/链路本地私网（10/8、172.16/12、
+ *   192.168/16、169.254/16、fc00::/7、fe80::/10）以及模拟器网关 10.0.2.2；
+ * - `network_security_config.xml` 同时把全局明文关掉，只放行 127.0.0.1 / localhost / 10.0.2.2
+ *   （所以私网 LAN 的 http 地址虽能通过本校验，仍会被系统网络栈拦截——真机联调请用 adb reverse 或 HTTPS）；
+ * - 启动时读到历史遗留的非法覆写一律忽略并回落到 BuildConfig 默认配置（fail-closed）。
  */
 object DebugEnvStore {
     private const val PREFS_NAME = "fachuan_debug_prefs"
@@ -26,22 +37,38 @@ object DebugEnvStore {
 
     fun resolveConfig(context: Context): AppConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val api = prefs.getString(KEY_API_BASE, null)?.trim().orEmpty()
-        val web = prefs.getString(KEY_WEB_BASE, null)?.trim().orEmpty()
-        return if (api.isNotEmpty() && web.isNotEmpty()) {
-            AppConfig(apiBaseUrl = api, webBaseUrl = web)
-        } else {
-            AppConfig.fromBuildConfig()
-        }
+        val api = prefs.getString(KEY_API_BASE, null)
+        val web = prefs.getString(KEY_WEB_BASE, null)
+        return resolveOverride(api, web, AppConfig.fromBuildConfig())
+    }
+
+    /** 纯函数：仅当历史覆写合法时才使用，否则回落默认配置（不回显、不半信半疑）。 */
+    fun resolveOverride(apiBaseUrl: String?, webBaseUrl: String?, fallback: AppConfig): AppConfig {
+        val api = apiBaseUrl?.trim().orEmpty()
+        val web = webBaseUrl?.trim().orEmpty()
+        if (api.isEmpty() || web.isEmpty() || validateOverride(api, web) != null) return fallback
+        return AppConfig(apiBaseUrl = api.trimEnd('/'), webBaseUrl = web.trimEnd('/'))
+    }
+
+    /**
+     * 校验一组 API/Web 覆写地址；合法返回 null，非法返回可读原因（不回显输入本体）。
+     * 规则与 Apple `DeploymentURLValidator` / Windows `DeploymentUrl` / Linux `deployment.rs` 同口径。
+     */
+    fun validateOverride(apiBaseUrl: String, webBaseUrl: String): String? {
+        validateOne(apiBaseUrl, "API 地址")?.let { return it }
+        validateOne(webBaseUrl, "Web 地址")?.let { return it }
+        return null
     }
 
     @SuppressLint("ApplySharedPref")
-    fun saveOverride(context: Context, apiBaseUrl: String, webBaseUrl: String) {
+    fun saveOverride(context: Context, apiBaseUrl: String, webBaseUrl: String): Boolean {
+        if (validateOverride(apiBaseUrl, webBaseUrl) != null) return false
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_API_BASE, apiBaseUrl.trim())
-            .putString(KEY_WEB_BASE, webBaseUrl.trim())
+            .putString(KEY_API_BASE, apiBaseUrl.trim().trimEnd('/'))
+            .putString(KEY_WEB_BASE, webBaseUrl.trim().trimEnd('/'))
             .commit()
+        return true
     }
 
     @SuppressLint("ApplySharedPref")
@@ -62,10 +89,57 @@ object DebugEnvStore {
 
         "lan" -> {
             val host = lanHost?.trim()?.removePrefix("http://")?.removePrefix("https://")?.trimEnd('/')
-            if (host.isNullOrEmpty()) null else "http://$host:8002/api/v1" to "http://$host:5090"
+            if (host.isNullOrEmpty()) {
+                null
+            } else {
+                // LAN 预设固定走 http，因此只允许私网/回环地址（公网域名/公网 IP 会被校验拒绝）。
+                val api = "http://$host:8002/api/v1"
+                val web = "http://$host:5090"
+                if (validateOverride(api, web) == null) api to web else null
+            }
         }
 
         else -> null
+    }
+
+    private fun validateOne(raw: String, label: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "$label 不能为空"
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return "$label 格式不正确"
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return "$label 格式不正确"
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme != "http" && scheme != "https") return "$label 只支持 http / https"
+        if (!uri.rawUserInfo.isNullOrEmpty()) return "$label 不能包含用户名或密码"
+        if (!uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) return "$label 不能包含 ? 或 #"
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty()) return "$label 缺少主机名"
+        if (uri.port == 0) return "$label 端口无效"
+        if (scheme == "http" && !isLocalOrPrivateHost(host)) {
+            return "$label 非本机地址必须使用 https（明文 http 仅允许回环/私网）"
+        }
+        return null
+    }
+
+    /** 回环 / 私网 / 链路本地主机判定（纯字符串，不触发 DNS 解析）。 */
+    internal fun isLocalOrPrivateHost(host: String): Boolean {
+        val h = host.lowercase(Locale.ROOT).trim('[', ']')
+        if (h == "localhost" || h.endsWith(".local")) return true
+        if (h.contains(':')) {
+            // IPv6 字面量：::1 回环、fc00::/7 唯一本地、fe80::/10 链路本地。
+            return h == "::1" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")
+        }
+        // 必须严格是四段十进制 IPv4，避免把 127.evil.com / fc-host.example 这类普通域名误判为内网。
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { part -> part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false }
+        return when {
+            octets[0] == 127 -> true
+            octets[0] == 10 -> true
+            octets[0] == 172 && octets[1] in 16..31 -> true
+            octets[0] == 192 && octets[1] == 168 -> true
+            octets[0] == 169 && octets[1] == 254 -> true
+            else -> false
+        }
     }
 
     fun isHudVisible(context: Context): Boolean =

@@ -77,6 +77,14 @@ const SERVER_GROUP_DESCRIPTION: &str =
 /// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
 
+/// 设置页保存 URL 的结果：C-05 非法输入 fail-closed（不覆盖已存值，给出原因）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UrlSaveOutcome {
+    Saved,
+    Unchanged,
+    Rejected(String),
+}
+
 /// 「重新检测」异常回滚的文案：副标题与播报共用一份，避免两处漂移（UX-205e）。
 const KEYRING_RETRY_FAILED: &str = "重新检测失败，请查看日志";
 
@@ -355,36 +363,60 @@ pub fn open_settings_dialog(
     }
 
     // URL 落盘的唯一入口：行内「应用」、关窗、重启按钮共用；值没变就不重复写盘。
+    // C-05：保存前统一走 `validate_deployment_url`（仅 https 或回环 http、拒 userinfo/query/fragment），
+    // 非法输入 fail-closed（不覆盖已存值）并在分组说明里给出原因。
     // 行对象只持弱引用：`save_urls` 会被挂在行自己的信号闭包上，强持有行会成环。
-    let save_urls: Rc<dyn Fn() -> bool> = {
+    let save_urls: Rc<dyn Fn() -> UrlSaveOutcome> = {
         let ctx = ctx.clone();
         let api_row = api_row.downgrade();
         let web_row = web_row.downgrade();
         Rc::new(move || {
             // 行已销毁（对话框关闭后）就没有可落盘的输入，直接视为未改动。
             let (Some(api_row), Some(web_row)) = (api_row.upgrade(), web_row.upgrade()) else {
-                return false;
+                return UrlSaveOutcome::Unchanged;
             };
-            let mut changed = false;
             let mut settings = ctx.settings.borrow_mut();
-            if api_row.is_sensitive() {
-                let next = api_row.text().trim().to_string();
-                if !next.is_empty() && next != settings.stored_api_base_url() {
-                    settings.set_stored_api_base_url(&next);
+            // 先统一校验再落盘：任一地址非法则整组拒绝（不半保存、不覆盖已存值）。
+            // 空输入沿用旧语义视为未改动（不会落盘）；非空且变化才校验。
+            let api_next = api_row
+                .is_sensitive()
+                .then(|| api_row.text().trim().to_string())
+                .filter(|next| !next.is_empty() && next != settings.stored_api_base_url());
+            let web_next = web_row
+                .is_sensitive()
+                .then(|| web_row.text().trim().to_string())
+                .filter(|next| !next.is_empty() && next != settings.stored_web_url());
+            let mut validated_api: Option<String> = None;
+            if let Some(next) = api_next.as_deref() {
+                match fachuan_core::validate_deployment_url(next) {
+                    Ok(normalized) => validated_api = Some(normalized),
+                    Err(err) => return UrlSaveOutcome::Rejected(format!("API 地址无效：{}", err.message())),
+                }
+            }
+            let mut validated_web: Option<String> = None;
+            if let Some(next) = web_next.as_deref() {
+                match fachuan_core::validate_deployment_url(next) {
+                    Ok(normalized) => validated_web = Some(normalized),
+                    Err(err) => return UrlSaveOutcome::Rejected(format!("Web 地址无效：{}", err.message())),
+                }
+            }
+            let mut changed = false;
+            if let Some(api) = validated_api {
+                if settings.set_stored_api_base_url(&api).is_ok() {
                     changed = true;
                 }
             }
-            if web_row.is_sensitive() {
-                let next = web_row.text().trim().to_string();
-                if !next.is_empty() && next != settings.stored_web_url() {
-                    settings.set_stored_web_url(&next);
+            if let Some(web) = validated_web {
+                if settings.set_stored_web_url(&web).is_ok() {
                     changed = true;
                 }
             }
             if changed {
                 settings.save();
+                UrlSaveOutcome::Saved
+            } else {
+                UrlSaveOutcome::Unchanged
             }
-            changed
         })
     };
 
@@ -405,27 +437,49 @@ pub fn open_settings_dialog(
         })
     };
 
+    // 非法输入的反馈：分组说明写明原因并读屏播报（不弹窗打断）。
+    let notify_rejected: Rc<dyn Fn(&str)> = {
+        let server_group = server_group.downgrade();
+        Rc::new(move |message: &str| {
+            let Some(group) = server_group.upgrade() else {
+                return;
+            };
+            group.set_description(Some(message));
+            crate::a11y::announce_status(
+                &group,
+                message,
+                gtk4::AccessibleAnnouncementPriority::High,
+            );
+        })
+    };
+
     // 行内「应用」：落盘后在分组说明里提示需重启（不弹窗打断）。
     {
         let save_urls = save_urls.clone();
         let notify_applied = notify_applied.clone();
+        let notify_rejected = notify_rejected.clone();
         let on_saved = on_saved.clone();
-        api_row.connect_apply(move |_| {
-            if save_urls() {
+        api_row.connect_apply(move |_| match save_urls() {
+            UrlSaveOutcome::Saved => {
                 notify_applied();
                 on_saved();
             }
+            UrlSaveOutcome::Rejected(message) => notify_rejected(&message),
+            UrlSaveOutcome::Unchanged => {}
         });
     }
     {
         let save_urls = save_urls.clone();
         let notify_applied = notify_applied.clone();
+        let notify_rejected = notify_rejected.clone();
         let on_saved = on_saved.clone();
-        web_row.connect_apply(move |_| {
-            if save_urls() {
+        web_row.connect_apply(move |_| match save_urls() {
+            UrlSaveOutcome::Saved => {
                 notify_applied();
                 on_saved();
             }
+            UrlSaveOutcome::Rejected(message) => notify_rejected(&message),
+            UrlSaveOutcome::Unchanged => {}
         });
     }
 
@@ -433,10 +487,16 @@ pub fn open_settings_dialog(
     {
         let ctx = ctx.clone();
         let save_urls = save_urls.clone();
+        let notify_rejected = notify_rejected.clone();
         let on_saved = on_saved.clone();
         restart_button.connect_clicked(move |_| {
-            if save_urls() {
-                on_saved();
+            match save_urls() {
+                UrlSaveOutcome::Saved => on_saved(),
+                UrlSaveOutcome::Rejected(message) => {
+                    notify_rejected(&message);
+                    return;
+                }
+                UrlSaveOutcome::Unchanged => {}
             }
             // 输入框文本此时还在 composer 里，先同步进 store 再落盘（与关窗路径一致）。
             on_before_restart();
@@ -449,10 +509,11 @@ pub fn open_settings_dialog(
     {
         let save_urls = save_urls.clone();
         let on_saved = on_saved.clone();
-        dialog.connect_closed(move |_| {
-            if save_urls() {
-                on_saved();
-            }
+        let notify_rejected = notify_rejected.clone();
+        dialog.connect_closed(move |_| match save_urls() {
+            UrlSaveOutcome::Saved => on_saved(),
+            UrlSaveOutcome::Rejected(message) => notify_rejected(&message),
+            UrlSaveOutcome::Unchanged => {}
         });
     }
 

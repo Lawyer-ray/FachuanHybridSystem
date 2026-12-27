@@ -42,7 +42,7 @@ native/windows/
 
 ## 2. 后端契约（与 native/linux/CONTRACT.md 同源）
 
-基地址可配（默认 `http://127.0.0.1:8002/api/v1`）。所有业务请求带 `Authorization: Bearer <access>`。
+基地址可配（默认 `https://app.xlaw.top/api/v1`；本机开发栈仅 `FACHUAN_DEBUG_LOCAL=1`/Debug 构建）。所有业务请求带 `Authorization: Bearer <access>`。
 
 | 用途 | 方法与路径 | 请求体 / 说明 |
 |---|---|---|
@@ -189,9 +189,13 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 ## 5. Fachuan.Shell（WinUI 3，Windows App SDK 1.7，unpackaged，自包含）
 
 - 窗口 1440×900，最小 960×640，标题「法穿SI Copilot」。
-- 环境变量：`FACHUAN_API_BASE_URL`（默认 `http://127.0.0.1:8002/api/v1`）、`FACHUAN_WEB_URL`（默认
-  `http://127.0.0.1:5090`）、`FACHUAN_DEV_LOGIN=user:pass`（仅 `#if DEBUG` 编译：Release 不读该变量，验收免手输）、
+- 环境变量：`FACHUAN_API_BASE_URL`（默认 `https://app.xlaw.top/api/v1`）、`FACHUAN_WEB_URL`（默认
+  `https://app.xlaw.top`）、`FACHUAN_DEBUG_LOCAL=1`（显式启用本机开发栈默认 `http://127.0.0.1:8002/api/v1` /
+  `http://127.0.0.1:5090`；Debug 构建同样生效）、`FACHUAN_DEV_LOGIN=user:pass`（仅 `#if DEBUG` 编译：Release 不读该变量，验收免手输）、
   `FACHUAN_DIAG=1`（仅 `#if DEBUG` 编译：Release 常量关闭诊断日志）。
+- 地址校验（C-03/C-05）：`FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL` / 登录表单 / `settings.json.LastServerUrl`
+  统一走 `DeploymentUrl`（仅 http/https；拒 userinfo/query/fragment；非回环强制 https，明文 http 仅允许
+  127.0.0.1/localhost/::1）。非法 env 被忽略并回退生产默认；非法 Web 地址 fail-closed（不创建 WebView、不注入 token）。
 - 登录门：`RestoreSessionAsync` → 成功进主界面；失败显示用户名/密码/服务器地址/「登录」。
 - 主界面：顶栏 `Bot` / `Web` 切换（`NavigationView` 或 `Pivot`/自定义 SegmentedControl）。
 - **Bot 页（首版要求，真实可用即可，不要求逐像素对齐 Apple）**：
