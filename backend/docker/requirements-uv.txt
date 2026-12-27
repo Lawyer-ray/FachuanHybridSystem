@@ -1,0 +1,14 @@
+# Docker 构建期安装的 uv：版本与 sha256 钉死（D-BENCHMARK §2.13）。
+#
+# 为什么不用 `pip install uv`（裸包名）：构建层是供应链入口，裸装每次重建都可能拿到
+# 不同版本；`--require-hashes` + `--only-binary=:all:` 下 pip 只接受下列哈希匹配的
+# manylinux wheel（禁止回退到 sdist，避免在镜像里执行未审计的构建脚本）。
+#
+# 覆盖本仓库 Dockerfile 支持的两个平台：
+#   linux/amd64  → uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+#   linux/arm64  → uv-0.13.10-py3-none-manylinux_2_28_aarch64.whl
+# 升级 = 改这里的版本号 + 用 `pip download --require-hashes` 重新生成哈希（与 Dockerfile 同 PR）。
+uv==0.13.10 \
+    --hash=sha256:7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5 \
+    --hash=sha256:ee3bca6523ed93c3ae0d1a90c2733be307f5f7cc5287c746214e93a3bae0da13 \
+    --hash=sha256:e89dd26ea831dde70639ba0a798fa04a4c7c0226fd2b241da86218bfa370e495
