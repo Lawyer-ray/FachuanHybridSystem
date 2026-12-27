@@ -84,8 +84,14 @@ jobs:
           set -euo pipefail
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            git fetch origin "${GITHUB_BASE_REF}" --depth=1
-            base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
+            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
+            # 浅边界——base 一前进（HEAD 与最新 origin/main 分叉），`git merge-base` 就证不出
+            # 共同祖先直接 exit 1（set -e 把 fatal 吞掉，只剩一行 Process completed with exit code 1）。
+            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
+            if ! base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"; then
+              echo "::error::git merge-base HEAD origin/${GITHUB_BASE_REF} 失败，无法确定 PR 的 base 提交；拒绝静默跳过敏感信息门禁。"
+              exit 1
+            fi
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
           fi
@@ -119,8 +125,13 @@ jobs:
           fi
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            git fetch origin "${GITHUB_BASE_REF}" --depth=1
-            base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
+            # 不要加 --depth=1：同 backend-security-guard，浅拉会把 origin/main 变成浅边界，
+            # base 前进后 `git merge-base` 失败并被 set -e 静默吞成 exit 1。
+            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
+            if ! base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"; then
+              echo "::error::git merge-base HEAD origin/${GITHUB_BASE_REF} 失败，无法确定 PR 的 base 提交；拒绝静默跳过 LLM 隐私复审。"
+              exit 1
+            fi
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
           fi
