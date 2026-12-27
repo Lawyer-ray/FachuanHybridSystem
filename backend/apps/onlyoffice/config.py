@@ -115,10 +115,11 @@ def _warn_weak_secret(secret: str) -> None:
     size = len(secret.encode())
     if secret and size < MIN_JWT_SECRET_BYTES and secret not in _weak_secret_warned:
         _weak_secret_warned.add(secret)
+        # 不把常量/密钥本身送进 logger（py/clear-text-logging-sensitive-data）：
+        # 阈值是固定值 32，直接写进文案即可。
         logger.warning(
-            "ONLYOFFICE_JWT_SECRET 长度 %d 字节（要求 ≥%d），已拒绝启用 OnlyOffice",
+            "ONLYOFFICE_JWT_SECRET 长度 %d 字节（要求 ≥32 字节），已拒绝启用 OnlyOffice",
             size,
-            MIN_JWT_SECRET_BYTES,
         )
 
 

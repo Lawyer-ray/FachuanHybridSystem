@@ -77,14 +77,14 @@ def _fake_dns() -> Any:
 
 class TestAllowedTargets:
     def test_allows_configured_ds_host_and_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         target = callback_service._validate_callback_target("http://127.0.0.1:9980/cache/files/x?md5=abc")
         assert target.host == "127.0.0.1"
         assert target.pinned_ip == "127.0.0.1"
 
     def test_allows_loopback_alias_with_same_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """DOCSERVER_URL=127.0.0.1:9980 时，DS 回调给的 localhost:9980 也放行（端口须一致）。"""
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         assert callback_service._validate_callback_target("http://localhost:9980/cache/x").host == "localhost"
         assert callback_service._validate_callback_target("http://[::1]:9980/cache/x").host == "::1"
         with pytest.raises(callback_service.OutboundGuardError):
@@ -92,12 +92,12 @@ class TestAllowedTargets:
 
     def test_rejects_same_host_other_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """只比 host 不比端口会被 http://127.0.0.1:8002/ 打到同机后端 REST（B-INJ-07 关键点）。"""
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         with pytest.raises(callback_service.OutboundGuardError, match="白名单"):
             callback_service._validate_callback_target("http://127.0.0.1:8002/api/v1/contracts")
 
     def test_rejects_metadata_and_arbitrary_private_hosts(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         for url in (
             "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
             "http://10.0.0.1/secret",
@@ -108,18 +108,18 @@ class TestAllowedTargets:
                 callback_service._validate_callback_target(url)
 
     def test_rejects_public_arbitrary_hosts(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         with pytest.raises(callback_service.OutboundGuardError):
             callback_service._validate_callback_target("https://evil.example.com/cache/x.docx")
 
     def test_rejects_non_http_schemes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         for url in ("file:///etc/passwd", "gopher://127.0.0.1:9980/x", "ftp://127.0.0.1:9980/x"):
             with pytest.raises(callback_service.OutboundGuardError):
                 callback_service._validate_callback_target(url)
 
     def test_rejects_userinfo(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         bad_url = "http://user:pass@127.0.0.1:9980/cache/x"  # pragma: allowlist secret
         with pytest.raises(callback_service.OutboundGuardError, match="用户名/密码"):
             callback_service._validate_callback_target(bad_url)
@@ -169,7 +169,7 @@ class TestDownloadFlow:
         return resp
 
     def test_valid_docx_from_ds_passes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         monkeypatch.setattr(
             callback_service.httpx,
             "Client",
@@ -184,7 +184,7 @@ class TestDownloadFlow:
         assert data.startswith(b"PK\x03\x04")
 
     def test_follow_redirects_false_and_trust_env_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         client_cls = mock.MagicMock()
         client = mock.MagicMock()
         client.stream.return_value.__enter__.return_value = self._response(_docx_bytes())
@@ -205,7 +205,7 @@ class TestDownloadFlow:
 
     def test_rejects_redirect_to_internal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """302 → 内网/元数据：不跟随、不发第二跳（B-INJ-07 核心）。"""
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         redirect = mock.MagicMock()
         redirect.status_code = 302
         redirect.headers = httpx.Headers({"location": "http://169.254.169.254/latest/meta-data/"})
@@ -216,7 +216,7 @@ class TestDownloadFlow:
 
     def test_rejects_redirect_same_host_other_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """302 → 同机 8002（后端 API）：白名单只看端口，第二跳必须被拒。"""
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         redirect = mock.MagicMock()
         redirect.status_code = 302
         redirect.headers = httpx.Headers({"location": "http://127.0.0.1:8002/api/v1/contracts"})
@@ -225,7 +225,7 @@ class TestDownloadFlow:
             callback_service._download_edited_docx("http://127.0.0.1:9980/cache/x.docx")
 
     def test_rejects_html_response(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         monkeypatch.setattr(
             callback_service.httpx,
             "Client",
@@ -236,14 +236,14 @@ class TestDownloadFlow:
 
     def test_rejects_plain_zip_without_ooxml_part(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """只有 PK 头的普通 ZIP（无 word/document.xml 等主文档部件）必须被拒。"""
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         plain_zip = _zip_bytes({"notes.txt": "not a docx"})
         monkeypatch.setattr(callback_service.httpx, "Client", self._client_class(response=self._response(plain_zip)))
         with pytest.raises(ValueError, match="不是有效 OOXML"):
             callback_service._download_edited_docx("http://127.0.0.1:9980/cache/x.docx")
 
     def test_rejects_non_pk_bytes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         monkeypatch.setattr(
             callback_service.httpx, "Client", self._client_class(response=self._response(b"PK\x03\x04not-a-zip"))
         )
@@ -255,7 +255,7 @@ class TestDownloadFlow:
         assert callback_service._is_valid_ooxml_response(_zip_bytes({"ppt/presentation.xml": "<p/>"}), "")
 
     def test_rejects_oversized_stream(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(callback_service, "get_config", lambda: _cfg())
+        monkeypatch.setattr(callback_service, "get_config", _cfg)
         monkeypatch.setattr(callback_service, "_MAX_SAVE_BYTES", 10)
         monkeypatch.setattr(
             callback_service.httpx, "Client", self._client_class(response=self._response(_docx_bytes()))

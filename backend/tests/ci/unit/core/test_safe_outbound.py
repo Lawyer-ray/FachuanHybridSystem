@@ -164,7 +164,7 @@ class TestDownloadBytesAndRedirects:
             final_url, headers, body = download_bytes(
                 client,
                 "https://example.com/file",
-                validate=lambda u: validate_public_target(u),
+                validate=validate_public_target,
                 max_bytes=1024,
             )
 
@@ -190,7 +190,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://public.example.com/start",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=1024,
                 )
 
@@ -209,7 +209,7 @@ class TestDownloadBytesAndRedirects:
             _final, _headers, body = download_bytes(
                 client,
                 "https://example.com/start",
-                validate=lambda u: validate_public_target(u),
+                validate=validate_public_target,
                 max_bytes=1024,
             )
 
@@ -226,7 +226,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://example.com/loop",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=1024,
                     max_redirects=2,
                 )
@@ -240,7 +240,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://example.com/x",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=1024,
                 )
 
@@ -253,7 +253,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://example.com/big",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=100,
                 )
 
@@ -271,7 +271,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://example.com/big",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=100,
                     chunk_size=128,
                 )
@@ -285,7 +285,7 @@ class TestDownloadBytesAndRedirects:
                 download_bytes(
                     client,
                     "https://example.com/missing",
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=1024,
                 )
 
@@ -301,7 +301,7 @@ class TestDownloadToPath:
                 client,
                 "https://example.com/file",
                 dest,
-                validate=lambda u: validate_public_target(u),
+                validate=validate_public_target,
                 max_bytes=1024,
             )
 
@@ -319,7 +319,7 @@ class TestDownloadToPath:
                     client,
                     "https://example.com/file",
                     dest,
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=100,
                 )
 
@@ -340,7 +340,7 @@ class TestDownloadToPath:
                     client,
                     "https://127.0.0.1/secret",
                     dest,
-                    validate=lambda u: validate_public_target(u),
+                    validate=validate_public_target,
                     max_bytes=1024,
                 )
 
