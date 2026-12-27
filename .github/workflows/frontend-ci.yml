@@ -76,6 +76,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 依赖安全扫描（D-BENCHMARK §2.14）：后端早已有 pip-audit 门禁，前端此前一条没有。
+      # `--prod` 只扫 dependencies/optionalDependencies（不扫 eslint/vite 等开发期工具链，
+      # 降噪且与「上线会被执行到的代码」口径一致）；`--audit-level high` 只卡 high/critical。
+      # 2026-12-27 实测（registry.npmjs.org）：`No known vulnerabilities found` 退出 0。
+      # 注：本机默认 registry 为镜像源时无 audit 端点（EAI_AGAIN / 404），CI runner 用默认 npmjs。
+      - name: Dependency audit (pnpm audit, prod, high+)
+        run: pnpm audit --prod --audit-level high
+
       - name: Type check (tsc)
         run: pnpm exec tsc --project tsconfig.app.json --noEmit
 
