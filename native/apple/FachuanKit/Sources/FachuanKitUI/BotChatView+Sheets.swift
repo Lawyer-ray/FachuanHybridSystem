@@ -7,6 +7,7 @@ extension BotChatView {
     var bodyWithLayoutChrome: some View {
         rootLayout
             .environment(\.markdownRenderCache, renderCache)
+            .environment(\.attachmentDownloadHandler, attachmentDownloadHandlerValue)
             .environment(\.taskCenterPendingOpen, TaskCenterPendingOpenHandler { kind, itemID, sessionID in
                 openPendingFromTaskCenter(kind: kind, itemID: itemID, sessionID: sessionID)
             })
@@ -193,6 +194,8 @@ extension BotChatView {
                     activeDetailSection = .chat
                 }
                 #endif
+                // 历史附件下载与预览属于上一个会话的上下文：切会话立即取消并清场。
+                resetAttachmentDownloadState()
                 workspace.switchSession(id ?? "local")
                 workspaceBodyState = .missing
                 workspaceCitation = nil
@@ -249,6 +252,7 @@ extension BotChatView {
             .onDisappear {
                 fullExportWatchdog?.cancel()
                 fullExportWatchdog = nil
+                resetAttachmentDownloadState()
             }
             .onChange(of: openTaskCenterTrigger) { _, next in
                 consumeTaskCenterTrigger(next)
@@ -293,9 +297,23 @@ extension BotChatView {
                 showFolderSheet = false
                 review = nil
                 attachmentNotice = nil
+                resetAttachmentDownloadState()
                 dropTargeted = false
                 detailApprovalID = nil
                 resetFullExportState(notice: nil)
+            }
+            .sheet(item: $previewAttachment) { item in
+                DownloadedAttachmentPreviewSheet(
+                    item: item,
+                    onShare: {
+                        #if os(iOS)
+                        shareDownloadedAttachment($0)
+                        #else
+                        _ = $0
+                        #endif
+                    },
+                    onClose: { previewAttachment = nil }
+                )
             }
             .onChange(of: sessions.map(\.sessionId)) { _, current in
                 readingStore.prune(keepingSessionIDs: Set(current))

@@ -18,6 +18,20 @@ public struct SentRefMeta: Equatable, Sendable {
     }
 }
 
+/// 历史提问里的附件引用：`[已上传附件：name (attachment_id=…)]` 的解析结果。
+///
+/// `attachmentId` 只作**当前会话内**的下载标识（后端按登录用户 + 会话归属校验），
+/// 不作为可复用授权：不能用于跨会话读取，也不能拿来重新发送/重新绑定上传。
+public struct SentAttachmentRef: Codable, Equatable, Sendable {
+    public var attachmentId: String
+    public var name: String
+
+    public init(attachmentId: String, name: String) {
+        self.attachmentId = attachmentId
+        self.name = name
+    }
+}
+
 public struct SelectionQuote: Codable, Equatable, Sendable {
     public var kind: String
     public var ownerId: Int
@@ -78,6 +92,9 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
     public var refs: [SentRefMeta]
     /// 只供展示，不把历史中的 attachment_id 当成可复用的授权。
     public var attachmentNames: [String] = []
+    /// 历史附件引用（名称 + 下载标识）。`attachmentId` 仅作当前会话下载标识，
+    /// 不作为可复用授权；`attachmentNames` 保留供展示与材料清单兼容。
+    public var attachmentRefs: [SentAttachmentRef] = []
     /// 仅本地分组使用。历史不承诺返回提问 ID，不能用相同正文合并两次提问。
     var localTurn: UUID?
     public internal(set) var isLocalCopy = false

@@ -139,6 +139,9 @@ public struct BotConversationSlice {
     /// C13：顶栏「取消排队」与任务中心同源——返回服务端回执映射后的 `TaskCancelOutcome`。
     public var onCancelTask: ((String) async -> TaskCancelOutcome)?
     public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+    /// 历史附件下载：按 `(当前会话 id, attachment_id)` 取原件（后端校验登录用户 + 会话归属）。
+    /// nil = 不提供下载入口，气泡附件 chip 保持静态只读（旧构造与单测兼容）。
+    public var onDownloadAttachment: ((String, String) async throws -> DownloadedFolderFile)?
     public var onInsertToDraft: ((String) -> Void)?
     public var onEditAndResend: ((CopilotMessage) -> Void)?
     public var onCopyToNewSession: ((String) -> Void)?
@@ -214,6 +217,7 @@ public struct BotConversationSlice {
         onLoadOlder: (() -> Void)? = nil,
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
+        onDownloadAttachment: ((String, String) async throws -> DownloadedFolderFile)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
         onCopyToNewSession: ((String) -> Void)? = nil,
@@ -286,6 +290,7 @@ public struct BotConversationSlice {
         self.onLoadOlder = onLoadOlder
         self.onCancelTask = onCancelTask
         self.onLoadFolder = onLoadFolder
+        self.onDownloadAttachment = onDownloadAttachment
         self.onInsertToDraft = onInsertToDraft
         self.onEditAndResend = onEditAndResend
         self.onCopyToNewSession = onCopyToNewSession

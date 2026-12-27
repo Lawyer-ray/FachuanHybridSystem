@@ -26,6 +26,10 @@ public struct BotChatView: View {
     @State var showCommandPaletteOverlay = false
     /// 附件被拒的原因（不支持的格式 / 超限）——静默 `continue` 会让律师以为自己选上了
     @State var attachmentNotice: String?
+    /// 历史附件下载：当前在飞的下载任务（切会话/切草稿时取消）。
+    @State var attachmentDownloadTask: Task<Void, Never>?
+    /// 下载成功的历史附件（弹原生预览 sheet；含文件名与字节，不落盘、不进日志）。
+    @State var previewAttachment: DownloadedAttachmentPreview?
     #if os(macOS)
     @Environment(\.isEnabled) var isEnabled
     #endif
