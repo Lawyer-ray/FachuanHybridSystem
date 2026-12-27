@@ -83,7 +83,7 @@ export function AutoSplitProgress({
         aria-label="自动分段进度"
       >
         <div
-          className="h-full rounded-full bg-zinc-900 transition-[width] duration-500"
+          className="h-full rounded-full bg-foreground transition-[width] duration-500"
           style={{ width: `${percent}%` }}
         />
       </div>

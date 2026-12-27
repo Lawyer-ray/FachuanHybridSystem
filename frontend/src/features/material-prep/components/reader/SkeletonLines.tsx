@@ -14,12 +14,12 @@
 export function SkeletonLines() {
   return (
     <div className="mx-auto aspect-[1/1.414] w-full animate-pulse space-y-3 p-5">
-      <div className="h-3 w-2/5 rounded bg-zinc-200" />
-      <div className="h-3 w-full rounded bg-zinc-200" />
-      <div className="h-3 w-3/4 rounded bg-zinc-200" />
-      <div className="h-3 w-5/6 rounded bg-zinc-200" />
-      <div className="h-3 w-full rounded bg-zinc-200" />
-      <div className="h-3 w-2/3 rounded bg-zinc-200" />
+      <div className="h-3 w-2/5 rounded bg-muted" />
+      <div className="h-3 w-full rounded bg-muted" />
+      <div className="h-3 w-3/4 rounded bg-muted" />
+      <div className="h-3 w-5/6 rounded bg-muted" />
+      <div className="h-3 w-full rounded bg-muted" />
+      <div className="h-3 w-2/3 rounded bg-muted" />
     </div>
   )
 }

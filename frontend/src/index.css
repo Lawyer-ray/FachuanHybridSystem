@@ -227,16 +227,17 @@
   --secondary: oklch(0.24 0.015 270);
   --secondary-foreground: oklch(0.88 0.01 270);
 
-  /* 静音色 */
+  /* 静音色：0.60 在 card（0.22）上只有 4.39:1，差一点不到 AA 4.5；提到 0.68（≈6.0:1）。
+     深色下灰字最容易发虚，宁可亮一点。 */
   --muted: oklch(0.24 0.015 270);
-  --muted-foreground: oklch(0.60 0.015 270);
+  --muted-foreground: oklch(0.68 0.015 270);
 
   /* 强调色 */
   --accent: oklch(0.28 0.02 270);
   --accent-foreground: oklch(0.88 0.01 270);
 
-  /* 危险色 */
-  --destructive: oklch(0.60 0.18 20);
+  /* 危险色：0.60 在 card 上仅 4.01:1；提到 0.72 后 ≈6.4:1（也用于 destructive 文字） */
+  --destructive: oklch(0.72 0.16 20);
 
   /* 边框 */
   --border: oklch(0.32 0.015 270);
@@ -274,9 +275,12 @@
   --status-red-fg: #f87171;
   --status-red: #ef4444;
   --status-red-bg: oklch(0.25 0.04 25);
-  --status-blue: #2563eb;
+  /* 暗色下这两个主色会被当**文字**用（如 StatusBadge 的 blue/purple 档），
+     原 #2563eb / #7c3aed 在 card(0.22) 上仅 3.35 / 3.04:1，低于 4.5。提亮到
+     #60a5fa / #a78bfa（6.8 / 6.4:1），与 status-*-fg 那三档同一口径。 */
+  --status-blue: #60a5fa;
   --status-blue-bg: oklch(0.25 0.04 250);
-  --status-purple: #7c3aed;
+  --status-purple: #a78bfa;
   --status-purple-bg: oklch(0.25 0.04 280);
 }
 

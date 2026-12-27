@@ -70,7 +70,7 @@ export function PageBody({
 
 function OfficePlaceholder({ mat }: { mat: BundleMat }) {
   return (
-    <div className="flex aspect-[3/4] flex-col items-center justify-center gap-3 bg-zinc-50 p-6 text-center">
+    <div className="flex aspect-[3/4] flex-col items-center justify-center gap-3 bg-muted p-6 text-center">
       <span className="grid h-14 w-14 place-items-center rounded-panel bg-secondary text-secondary-foreground">
         <FileText className="h-7 w-7" />
       </span>

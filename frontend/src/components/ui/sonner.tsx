@@ -9,13 +9,14 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-// 当前应用为纯亮色（暗色令牌保留在 index.css 但未接入），toast 固定 light，
-// 避免依赖 next-themes 时「系统暗色 → toast 变暗、页面仍亮」的割裂。
-// 接入暗色模式时在这里改为 useTheme() 即可。
+// 跟随应用主题（useTheme 的 resolved）：深色下 toast 用 dark 皮，与页面一致。
+import { useTheme } from '@/lib/theme'
+
 const Toaster = ({ ...props }: ToasterProps) => {
+  const theme = useTheme((s) => s.resolved)
   return (
     <Sonner
-      theme="light"
+      theme={theme}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

@@ -228,7 +228,7 @@ export function AssignModal({
                 <input type="radio" name="c" checked={contract === 'has'} onChange={() => setContract('has')} />
                 已有委托合同，直接建案
               </label>
-              <div className="mt-2 rounded-panel border border-dashed border-zinc-300 px-3 py-2 text-small text-muted-foreground">
+              <div className="mt-2 rounded-panel border border-dashed border-border px-3 py-2 text-small text-muted-foreground">
                 合同检索为占位模块，后续接入真实合同库。现在就按「直接建案」处理。
               </div>
 

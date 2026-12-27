@@ -87,7 +87,7 @@
 .fc-input:focus {
   outline: none;
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(23, 21, 15, 0.06);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 8%, transparent);
 }
 
 /* 带右侧动作（显示/隐藏密码）的输入行：给按钮留出内边距，避免文字压到按钮 */
@@ -120,7 +120,7 @@
 .fc-error {
   margin-top: 14px;
   font-size: 0.8125rem;
-  color: #b3261e;
+  color: var(--fc-error, #b3261e);
 }
 
 .fc-fields .fc-btn {
@@ -135,7 +135,8 @@
   border: 1px solid var(--ink);
   border-radius: 8px;
   background: var(--ink);
-  color: #fff;
+  /* 深色下 --ink 是浅色、按钮文字必须反转，用 --paper（纸/墨成对）而不是写死 #fff */
+  color: var(--paper);
   cursor: pointer;
   font-size: 0.875rem;
   font-weight: 600;
@@ -148,7 +149,8 @@
 }
 
 .fc-btn:hover:not(:disabled) {
-  background: #000;
+  background: var(--ink);
+  filter: brightness(0.92);
 }
 
 .fc-btn:disabled {
@@ -194,7 +196,7 @@
 }
 
 .fc-hint--error {
-  color: #b3261e;
+  color: var(--fc-error, #b3261e);
 }
 
 /* ---------- 登录 / 注册页的底部切换入口 ---------- */

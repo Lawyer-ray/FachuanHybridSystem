@@ -195,7 +195,7 @@ export const PageCell = memo(function PageCell({
         // items-center 容器里被内容宽收缩成一条窄卡（手机上整页只剩中间一小条）
         'relative w-full select-text rounded-ctl border bg-card text-small leading-[1.9] text-foreground shadow-sm transition-opacity',
         pickActive ? 'cursor-crosshair select-none' : selModeActive ? 'cursor-pointer' : 'cursor-default',
-        selected && 'border-zinc-800 ring-2 ring-zinc-800/80',
+        selected && 'border-foreground ring-2 ring-foreground/80',
         selModeActive && !selected && 'opacity-35',
         pickActive && !selected && 'border-status-yellow/70 ring-1 ring-status-yellow/50',
       )}
@@ -302,14 +302,14 @@ export const PageCell = memo(function PageCell({
               height: `${ocrRect.h * 100}%`,
             }}
           >
-            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-zinc-800 px-1 text-micro leading-4 text-white opacity-0" />
+            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-foreground px-1 text-micro leading-4 text-background opacity-0" />
           </div>
         )}
       </div>
 
       {/* 选页已选：右上角黑圆勾（原型 .rp.picked::after） */}
       {selected && (
-        <span className="pointer-events-none absolute right-3 top-3 grid h-[22px] w-[22px] place-items-center rounded-full bg-zinc-900 text-body font-bold leading-none text-white">
+        <span className="pointer-events-none absolute right-3 top-3 grid h-[22px] w-[22px] place-items-center rounded-full bg-foreground text-body font-bold leading-none text-background">
           ✓
         </span>
       )}

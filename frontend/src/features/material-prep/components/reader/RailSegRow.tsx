@@ -191,7 +191,7 @@ export function RailSegRow({
                 if (e.key === 'Enter') commit()
                 if (e.key === 'Escape') onStartEdit()
               }}
-              className="h-6 min-w-0 flex-1 rounded border border-zinc-400 bg-white px-1.5 text-small outline-none"
+              className="h-6 min-w-0 flex-1 rounded border border-input bg-background px-1.5 text-small outline-none"
             />
           ) : (
             <SegmentName name={displayName} />

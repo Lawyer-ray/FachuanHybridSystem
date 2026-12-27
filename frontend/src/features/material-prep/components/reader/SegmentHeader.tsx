@@ -56,7 +56,7 @@ export function SegmentHeader({
             if (e.key === 'Enter') commitName()
             if (e.key === 'Escape') setEditing(false)
           }}
-          className="h-7 min-w-0 flex-1 rounded-card border border-zinc-400 bg-white px-2 text-body outline-none"
+          className="h-7 min-w-0 flex-1 rounded-card border border-input bg-background px-2 text-body outline-none"
         />
       ) : (
         <button

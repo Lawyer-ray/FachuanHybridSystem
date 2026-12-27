@@ -224,7 +224,7 @@ export function MetaPanel({
         const picking = pickInfo === di
         const armed = armDel === f.k
         return (
-          <div key={f.k} className="group flex flex-col gap-1.5 rounded-panel border border-zinc-200 bg-card p-2.5">
+          <div key={f.k} className="group flex flex-col gap-1.5 rounded-panel border border-border bg-card p-2.5">
             <div className="flex items-center gap-1">
               <span className="text-small font-medium">{f.k}</span>
               <span className="ml-auto" />
@@ -238,7 +238,7 @@ export function MetaPanel({
                   disabled={redetectBusy}
                   title="重新识别当事人：按材料正文 + 客户库重算，覆盖机器填的值（手填的不动）"
                   aria-label="重新识别当事人"
-                  className="tap-expand grid h-5 w-5 place-items-center rounded text-zinc-400 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+                  className="tap-expand grid h-5 w-5 place-items-center rounded text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
                 >
                   {redetectBusy ? (
                     <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
@@ -256,7 +256,7 @@ export function MetaPanel({
                 aria-pressed={picking}
                 className={cn(
                   'tap-expand grid h-5 w-5 place-items-center rounded transition-colors',
-                  picking ? 'bg-status-yellow-bg text-status-yellow-fg' : 'text-zinc-400 hover:bg-secondary hover:text-foreground',
+                  picking ? 'bg-status-yellow-bg text-status-yellow-fg' : 'text-muted-foreground/70 hover:bg-secondary hover:text-foreground',
                 )}
               >
                 <Link2 className="h-3.5 w-3.5" />
@@ -278,7 +278,7 @@ export function MetaPanel({
                 }}
                 onBlur={() => setArmDel(null)}
                 className={cn(
-                  'tap-expand grid h-5 w-5 place-items-center rounded text-zinc-300 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+                  'tap-expand grid h-5 w-5 place-items-center rounded text-muted-foreground/50 opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
                   armed && 'bg-destructive/10 text-destructive opacity-100',
                 )}
               >
@@ -337,7 +337,7 @@ export function MetaPanel({
         <button
           type="button"
           onClick={() => setShowLib((v) => !v)}
-          className="flex items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2.5 py-1 text-small text-secondary-foreground hover:border-zinc-400 hover:bg-secondary"
+          className="flex items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-1 text-small text-secondary-foreground hover:border-input hover:bg-secondary"
         >
           <Plus className="h-3.5 w-3.5" />
           记一项

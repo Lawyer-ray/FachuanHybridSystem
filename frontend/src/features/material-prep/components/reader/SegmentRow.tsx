@@ -101,14 +101,14 @@ function BlockEditRow({
           }}
           spellCheck={false}
           rows={Math.min(6, Math.max(2, Math.ceil(draft.length / 38)))}
-          className="min-w-0 flex-1 resize-y rounded border border-status-blue/40 bg-white p-1 font-mono text-meta leading-relaxed outline-none focus:ring-1 focus:ring-status-blue/50"
+          className="min-w-0 flex-1 resize-y rounded border border-status-blue/40 bg-background p-1 font-mono text-meta leading-relaxed outline-none focus:ring-1 focus:ring-status-blue/50"
         />
       </div>
       <div className="flex items-center gap-1.5 pl-5">
         <button
           type="button"
           onClick={() => onCommitEdit(draft)}
-          className="flex items-center gap-1 rounded-card bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white hover:bg-zinc-800"
+          className="flex items-center gap-1 rounded-card bg-foreground px-2 py-0.5 text-micro font-medium text-background hover:opacity-85"
         >
           <Check className="h-2.5 w-2.5" aria-hidden />
           保存
@@ -116,7 +116,7 @@ function BlockEditRow({
         <button
           type="button"
           onClick={onCancelEdit}
-          className="rounded-card border border-border bg-white px-2 py-0.5 text-micro hover:bg-secondary"
+          className="rounded-card border border-border bg-card px-2 py-0.5 text-micro hover:bg-secondary"
         >
           取消
         </button>

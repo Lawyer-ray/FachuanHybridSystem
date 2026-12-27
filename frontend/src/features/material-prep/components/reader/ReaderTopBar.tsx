@@ -88,7 +88,7 @@ export function ReaderTopBar({
           onClick={onAssign}
           title="归案：绑定案件后进入办案流程"
           className={cn(
-            'flex h-8 flex-none items-center gap-1.5 rounded-panel bg-foreground px-2 text-body font-medium text-background transition-colors hover:bg-zinc-700 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center',
+            'flex h-8 flex-none items-center gap-1.5 rounded-panel bg-foreground px-2 text-body font-medium text-background transition-colors hover:opacity-85 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center',
           )}
         >
           归案

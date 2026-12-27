@@ -21,7 +21,7 @@ function docPage(i: number) {
       className="relative flex h-[108px] w-[82px] flex-none flex-col gap-[6px] rounded-tag border border-border bg-card p-[14px_12px] shadow-sm"
       style={{ zIndex: i + 1 }}
     >
-      <span className="mb-1 block h-[3px] w-[56%] rounded-tag bg-zinc-300" />
+      <span className="mb-1 block h-[3px] w-[56%] rounded-tag bg-border" />
       <span className="block h-[2px] w-full rounded-tag bg-zinc-200" />
       <span className="block h-[2px] w-[88%] rounded-tag bg-zinc-200" />
       <span className="block h-[2px] w-[74%] rounded-tag bg-zinc-200" />
@@ -77,7 +77,7 @@ export const PackCard = memo(function PackCard({
         // flex + h-full：同一行卡片的行高由最高那张决定（网格拉伸），卡自己撑满该高度，
         // 卡内再把「标题/事实链」这段设为 flex-1，进度条与底栏压在卡片底部——否则
         // 事实链多一行的那张会把底栏顶下去，同行两张卡的进度条与「不接/归案」错位
-        'mp-packet group relative flex h-full flex-col overflow-hidden rounded-panel border border-border bg-card transition-[transform,border-color,box-shadow] hover:-translate-y-px hover:border-zinc-300 hover:shadow-md',
+        'mp-packet group relative flex h-full flex-col overflow-hidden rounded-panel border border-border bg-card transition-[transform,border-color,box-shadow] hover:-translate-y-px hover:border-border hover:shadow-md',
         leaving === 'right' && 'leave-right',
         leaving === 'left' && 'leave-left',
       )}
@@ -136,7 +136,7 @@ export const PackCard = memo(function PackCard({
             `${pack.segs - pack.named} 份未归类`
           )}
         </StatusBadge>
-        <span className="rounded-full border border-zinc-200 bg-white/90 px-2 py-[2px] text-micro font-medium text-secondary-foreground">
+        <span className="rounded-full border border-border bg-card/90 px-2 py-[2px] text-micro font-medium text-secondary-foreground">
           {pack.source_name || '收件箱'}
         </span>
         {pack.upload_contract_name && (
@@ -168,13 +168,13 @@ export const PackCard = memo(function PackCard({
             <>
               {kinds.map((t, i) => (
                 <span key={i} className="flex items-center">
-                  {i > 0 && <span className="mx-1.5 h-[3px] w-[3px] rounded-full bg-zinc-300" />}
+                  {i > 0 && <span className="mx-1.5 h-[3px] w-[3px] rounded-full bg-border" />}
                   <b className={`font-medium ${i > 0 ? 'text-zinc-500' : 'text-foreground'}`}>{t}</b>
                 </span>
               ))}
               {restUnclassified > 0 && (
                 <>
-                  <span className="mx-1.5 h-[3px] w-[3px] rounded-full bg-zinc-300" />
+                  <span className="mx-1.5 h-[3px] w-[3px] rounded-full bg-border" />
                   <span className="text-muted-foreground">+{restUnclassified} 份未归类</span>
                 </>
               )}

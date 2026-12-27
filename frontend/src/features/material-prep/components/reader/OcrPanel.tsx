@@ -22,7 +22,7 @@ export function OcrPanel({
   return (
     <div className="fixed bottom-5 left-1/2 z-[110] w-[min(560px,92vw)] -translate-x-1/2 rounded-panel border border-border bg-card p-4 shadow-md">
       <div className="mb-2 flex items-center gap-2">
-        <span className="rounded-full bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white">本地 OCR</span>
+        <span className="rounded-full bg-foreground px-2 py-0.5 text-micro font-medium text-background">本地 OCR</span>
         <span className="text-small text-muted-foreground">{fromLabel}</span>
         <span className="text-small text-muted-foreground">→</span>
         <span className="text-small font-medium">{toLabel}</span>
@@ -63,7 +63,7 @@ export function OcrPanel({
           type="button"
           onClick={onOk}
           disabled={pending.loading}
-          className="h-8 rounded-card bg-zinc-900 px-3 text-small font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-45"
+          className="h-8 rounded-card bg-foreground px-3 text-small font-medium text-background hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
         >
           填入「{toLabel}」
         </button>
