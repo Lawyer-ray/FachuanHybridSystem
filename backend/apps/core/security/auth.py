@@ -68,6 +68,27 @@ def _ticket_auth_allowed(request: Any) -> bool:
     return False
 
 
+def _ticket_request_resource(request: Any) -> str:
+    """把请求路径与 query（剔除 ``ticket`` 本身）拼成票据绑定比较用的 resource。
+
+    R2-09：票据 ``res`` 绑定规范化 query——否则同一 endpoint 换 ``?subpath=`` 仍能
+    兑现泄露票据。排序与编码由 ``normalize_ticket_resource`` 统一处理，这里只
+    负责从 request 取原始 path/query。
+    """
+    path = str(getattr(request, "path", "") or "")
+    raw_query = getattr(request, "META", {}).get("QUERY_STRING") if hasattr(request, "META") else ""
+    if isinstance(raw_query, str) and raw_query:
+        return f"{path}?{raw_query}" if path else raw_query
+    get_params = getattr(request, "GET", None)
+    if get_params is not None and hasattr(get_params, "items"):
+        items = [(str(k), str(v)) for k, v in get_params.items() if str(k) != "ticket"]
+        if items:
+            from urllib.parse import urlencode
+
+            return f"{path}?{urlencode(items)}"
+    return path
+
+
 class JWTOrSessionAuth(HttpBearer):
     """
     JWT 或 Django Session 认证
@@ -130,7 +151,7 @@ class JWTOrSessionAuth(HttpBearer):
                 try:
                     user_id = consume_download_ticket(
                         ticket,
-                        resource=str(getattr(request, "path", "") or ""),
+                        resource=_ticket_request_resource(request),
                         method=request.method,
                     )
                 except TicketError:

@@ -44,6 +44,21 @@ class _Spy:
         "/a\x00/b",
         "",
         "   ",
+        # R2-08：Windows 盘符 / URL scheme / 用户目录前缀 / 孤立 . 段 / 空路径段
+        "C:",
+        "C:/Windows/System32/config/SAM",
+        "c:\\Windows",
+        "file:/etc/passwd",
+        "file:///etc/passwd",
+        "http://example.com/a",
+        "https://example.com/a",
+        "smb:server/share",
+        "~/secret.txt",
+        "~",
+        "~root/.ssh/id_rsa",
+        "/a/b/./c.pdf",
+        "/a//b.pdf",
+        "a//b.pdf",
     ],
 )
 def test_require_safe_path_rejects(bad: str) -> None:
@@ -59,7 +74,24 @@ def test_require_safe_path_requires_absolute_when_asked() -> None:
 
 def test_require_safe_path_accepts_normal_paths() -> None:
     assert require_safe_path("/Users/x/media/a.pdf", "file_path") == "/Users/x/media/a.pdf"
-    assert require_safe_path("/a/b/./c.pdf", "file_path") == "/a/b/./c.pdf"
+    assert require_safe_path("sub/dir/a.pdf", "file_path") == "sub/dir/a.pdf"
+    # 含 .. / . 的路径不再静默归一，一律拒绝；正常路径按 POSIX normpath 返回
+    assert require_safe_path("/a/b/c.pdf", "file_path") == "/a/b/c.pdf"
+
+
+def test_require_safe_path_allowed_roots_converges_after_normpath() -> None:
+    roots = ["/srv/fachuan/media", "/srv/fachuan/inbox"]
+    assert require_safe_path("/srv/fachuan/media/a.pdf", "file_path", allowed_roots=roots) == "/srv/fachuan/media/a.pdf"
+    assert (
+        require_safe_path("/srv/fachuan/inbox/x/y.txt", "file_path", allowed_roots=roots)
+        == "/srv/fachuan/inbox/x/y.txt"
+    )
+    with pytest.raises(ValueError, match="允许访问的目录"):
+        require_safe_path("/srv/fachuan/media2/a.pdf", "file_path", allowed_roots=roots)
+    with pytest.raises(ValueError, match="允许访问的目录"):
+        require_safe_path("/etc/passwd", "file_path", allowed_roots=roots)
+    with pytest.raises(ValueError, match="绝对路径"):
+        require_safe_path("relative/a.pdf", "file_path", allowed_roots=roots)
 
 
 class TestToolGuards:

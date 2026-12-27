@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Collection
 from typing import Any
@@ -105,8 +106,14 @@ def require_positive_int(value: Any, label: str) -> int:
     return value
 
 
-def require_safe_path(value: str, label: str, *, require_absolute: bool = False) -> str:
-    """MCP 路径参数的纵深校验（B-INJ-14）：拒路径穿越 / 网络路径 / 控制字符。
+def require_safe_path(
+    value: str,
+    label: str,
+    *,
+    require_absolute: bool = False,
+    allowed_roots: Collection[str] | None = None,
+) -> str:
+    """MCP 路径参数的纵深校验（B-INJ-14 / 安全专项 R2-08）：拒穿越 / 网络路径 / 盘符 / URL scheme / `~`。
 
     后端 REST 已有各自的 MEDIA_ROOT / 浏览根 / 管理员校验，这里是 MCP 侧的
     早期纵深：工具参数由模型生成（可能被提示注入），在发请求前先把明显恶意
@@ -116,10 +123,14 @@ def require_safe_path(value: str, label: str, *, require_absolute: bool = False)
     - 空值 / 非字符串；
     - 含 NUL 或其他控制字符（换行/制表符）；
     - 反斜杠路径（统一要 POSIX 风格，避免 Windows 风格绕过）；
-    - 任一路径段为 `..`（`.` 不拦，由后端归一）；
-    - 网络路径前缀：`smb://`、`\\`、`//`（UNC，可能触发系统凭据挂载）；
+    - 任一路径段为 `..` 或孤立的 `.`（不接受需要归一化才安全的路径）；
+    - 重复斜杠 `//`（含 `//server` UNC 与 `smb://`）；
+    - URL scheme（`file:` / `http:` / `smb:` 等）与 Windows 盘符（`C:` / `C:/`）；
+    - `~` / `~/...` 用户目录前缀；
     - ``require_absolute=True`` 时要求以 ``/`` 开头（`source_path` / `target_dir` /
-      `folder_path` 这类后端只认绝对路径的参数）。
+      `folder_path` 这类后端只认绝对路径的参数）；
+    - 给定 ``allowed_roots`` 时对 POSIX 绝对路径做 ``normpath`` 归一后必须落在
+      任一允许根内（前后缀按路径分隔符判定，防止 ``/media`` 匹配 ``/media2``）。
     """
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} 不能为空")
@@ -128,12 +139,43 @@ def require_safe_path(value: str, label: str, *, require_absolute: bool = False)
         raise ValueError(f"{label} 不能包含控制字符")
     if "\\" in raw:
         raise ValueError(f"{label} 必须使用正斜杠路径，收到：{raw!r}")
-    lowered = raw.lower()
-    if lowered.startswith("smb://") or raw.startswith("//"):
-        raise ValueError(f"{label} 不支持网络路径：{raw!r}")
+    if _WINDOWS_DRIVE_RE.match(raw):
+        raise ValueError(f"{label} 不支持 Windows 盘符路径：{raw!r}")
+    if _URL_SCHEME_RE.match(raw):
+        raise ValueError(f"{label} 不支持 URL scheme 路径：{raw!r}")
+    if raw.startswith("~"):
+        raise ValueError(f"{label} 不支持用户目录前缀（~）：{raw!r}")
+    if raw.startswith("//") or "//" in raw:
+        raise ValueError(f"{label} 不支持网络路径或空路径段：{raw!r}")
     segments = raw.split("/")
     if any(segment == ".." for segment in segments):
         raise ValueError(f"{label} 不允许路径穿越（..）：{raw!r}")
+    if any(segment == "." for segment in segments):
+        raise ValueError(f"{label} 不允许 . 路径段：{raw!r}")
     if require_absolute and not raw.startswith("/"):
         raise ValueError(f"{label} 必须为绝对路径：{raw!r}")
-    return raw
+    normalized = posixpath.normpath(raw)
+    if normalized == ".":
+        normalized = "/"
+    if allowed_roots is not None:
+        if not normalized.startswith("/"):
+            raise ValueError(f"{label} 必须为绝对路径后才能按允许目录收敛：{raw!r}")
+        roots = [posixpath.normpath(str(root).strip()) for root in allowed_roots if str(root).strip()]
+        if not any(_path_within_root(normalized, root) for root in roots):
+            raise ValueError(f"{label} 不在允许访问的目录内：{raw!r}")
+    return normalized
+
+
+#: Windows 盘符（`C:` / `C:/foo` / `C:foo`）；裸 `C:` 不是合法站内路径。
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+#: URL scheme（`file:` / `http:` / `https:` / `smb:` / `javascript:` 等）。
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def _path_within_root(path: str, root: str) -> bool:
+    """``path`` 是否等于 ``root`` 或位于其下（按路径分隔符比较，防 /media 前缀误匹配）。"""
+    if root == "/":
+        return path.startswith("/")
+    root = root.rstrip("/")
+    return path == root or path.startswith(root + "/")

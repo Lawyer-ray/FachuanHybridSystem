@@ -270,15 +270,66 @@ class TestTicketAuthIntegration:
         ticket = issue_download_ticket(user.id, resource="/media/temp/1/a.pdf", method="GET")
         assert self._path_request(path="/media/temp/1/a.pdf", ticket=ticket, method="HEAD") is not None
 
+    def _query_request(self, *, path: str, query: dict[str, str], ticket: str) -> Any:
+        from apps.core.security.auth import JWTOrSessionAuth
+
+        request = MagicMock()
+        request.headers = {}
+        request.method = "GET"
+        request.GET = {**query, "ticket": ticket}
+        request.META = {"QUERY_STRING": "&".join(f"{k}={v}" for k, v in {**query, "ticket": ticket}.items())}
+        request.path = path
+        request.user.is_authenticated = False
+        return JWTOrSessionAuth()(request)
+
+    def test_ticket_bound_to_subpath_query(self) -> None:
+        """R2-09：票据绑定 path+query；同 endpoint 换 subpath 不得兑现。"""
+        user = _make_lawyer("tk_subpath_query")
+        path = "/api/v1/contracts/1/folder-file"
+        ticket = issue_download_ticket(user.id, resource=f"{path}?subpath=A")
+        assert self._query_request(path=path, query={"subpath": "A"}, ticket=ticket) is not None
+
+        other = issue_download_ticket(user.id, resource=f"{path}?subpath=A")
+        assert self._query_request(path=path, query={"subpath": "B"}, ticket=other) is None
+
+    def test_ticket_bound_to_plain_path_rejects_extra_query(self) -> None:
+        """无 query 的票据不能挪用到带 query 的同一路径（绑定时路径必须逐字一致）。"""
+        user = _make_lawyer("tk_plain_query")
+        path = "/api/v1/contracts/1/folder-file"
+        ticket = issue_download_ticket(user.id, resource=path)
+        assert self._query_request(path=path, query={"subpath": "A"}, ticket=ticket) is None
+
 
 class TestTicketBindingHelpers:
     """resource 归一化与 (resource, method) 绑定校验（A-02）。"""
 
     def test_normalize_accepts_absolute_url_and_query(self) -> None:
-        assert normalize_ticket_resource("http://127.0.0.1:8002/media/a.pdf?x=1") == "/media/a.pdf"
-        assert normalize_ticket_resource("/api/v1/x/download?ids=1,2") == "/api/v1/x/download"
+        # R2-09：query 保留并规范化（按 key 排序、去重编码），ticket 参数本身剔除
+        assert normalize_ticket_resource("http://127.0.0.1:8002/media/a.pdf?x=1") == "/media/a.pdf?x=1"
+        assert normalize_ticket_resource("/api/v1/x/download?ids=1,2") == "/api/v1/x/download?ids=1%2C2"
         assert normalize_ticket_resource("media:temp/1/a.pdf") == "/media/temp/1/a.pdf"
         assert normalize_ticket_resource("temp/1/a.pdf") == "/temp/1/a.pdf"
+        assert normalize_ticket_resource("/media/a.pdf") == "/media/a.pdf"
+
+    def test_normalize_keeps_object_selecting_query_and_drops_ticket(self) -> None:
+        a = normalize_ticket_resource("/api/v1/contracts/1/folder-file?subpath=A")
+        b = normalize_ticket_resource("/api/v1/contracts/1/folder-file?subpath=B")
+        assert a != b
+        assert a == "/api/v1/contracts/1/folder-file?subpath=A"
+        assert normalize_ticket_resource("/api/v1/contracts/1/folder-file?ticket=TK&subpath=A") == a
+        assert normalize_ticket_resource("/api/v1/contracts/1/folder-file?subpath=A&ticket=TK") == a
+        # 参数顺序不同不影响同一资源匹配
+        assert normalize_ticket_resource("/api/v1/x/download?b=2&a=1") == normalize_ticket_resource(
+            "/api/v1/x/download?a=1&b=2"
+        )
+
+    def test_long_resource_prefix_no_longer_matches(self) -> None:
+        """R2-09：旧实现 len>=200 时 startswith 放行；现在必须精确匹配。"""
+        long_resource = "/a" * 200
+        assert normalize_ticket_resource(long_resource) == long_resource
+        ticket = issue_download_ticket(7, resource=long_resource)
+        with pytest.raises(TicketError, match="resource mismatch"):
+            consume_download_ticket(ticket, resource=long_resource + "/x")
 
     def test_normalize_collapses_dot_segments_and_escapes(self) -> None:
         assert normalize_ticket_resource("/media/%2e%2e/media/a.pdf") == "/media/a.pdf"
@@ -288,6 +339,14 @@ class TestTicketBindingHelpers:
         ticket = issue_download_ticket(7, resource="/media/temp/7/a.pdf")
         with pytest.raises(TicketError, match="resource mismatch"):
             consume_download_ticket(ticket, resource="/media/temp/8/a.pdf")
+
+    def test_consume_requires_matching_subpath_query(self) -> None:
+        """R2-09：同一 endpoint 换 subpath 是不同对象，票据不能跨 subpath 复用。"""
+        ticket = issue_download_ticket(7, resource="/api/v1/contracts/1/folder-file?subpath=A")
+        with pytest.raises(TicketError, match="resource mismatch"):
+            consume_download_ticket(ticket, resource="/api/v1/contracts/1/folder-file?subpath=B")
+        ok_ticket = issue_download_ticket(7, resource="/api/v1/contracts/1/folder-file?subpath=A")
+        assert consume_download_ticket(ok_ticket, resource="/api/v1/contracts/1/folder-file?subpath=A") == 7
 
     def test_consume_requires_matching_method(self) -> None:
         ticket = issue_download_ticket(7, resource="/media/temp/7/a.pdf", method="GET")
