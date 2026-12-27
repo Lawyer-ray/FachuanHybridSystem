@@ -62,7 +62,7 @@ interface NativeBridgeWindow extends Window {
 }
 
 function nativeWindow(): NativeBridgeWindow {
-  return window as unknown as NativeBridgeWindow
+  return window
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -409,14 +409,14 @@ export function installNativeBridge(): () => void {
   const onRoute = (): void => { scheduleRouteReport() }
   window.addEventListener('popstate', onRoute)
   window.addEventListener('hashchange', onRoute)
-  const originalPush = window.history.pushState
-  const originalReplace = window.history.replaceState
+  const originalPush = window.history.pushState.bind(window.history)
+  const originalReplace = window.history.replaceState.bind(window.history)
   window.history.pushState = function pushStatePatched(
     data: unknown,
     unused: string,
     url?: string | URL | null,
   ): void {
-    originalPush.call(window.history, data, unused, url)
+    originalPush(data, unused, url)
     scheduleRouteReport()
   }
   window.history.replaceState = function replaceStatePatched(
@@ -424,7 +424,7 @@ export function installNativeBridge(): () => void {
     unused: string,
     url?: string | URL | null,
   ): void {
-    originalReplace.call(window.history, data, unused, url)
+    originalReplace(data, unused, url)
     scheduleRouteReport()
   }
   scheduleRouteReport(0)
