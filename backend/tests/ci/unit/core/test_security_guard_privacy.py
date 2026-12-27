@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import pytest
+
 from devtools import security_guard as sg
 
 
