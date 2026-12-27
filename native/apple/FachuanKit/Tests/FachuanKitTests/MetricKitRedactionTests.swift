@@ -32,7 +32,7 @@ final class MetricKitRedactionTests: XCTestCase {
     func testShapeScannerRejectsPathNameCaseAndExceptionLeaks() {
         let leaks: [(value: String, rule: String)] = [
             ("/Users/demo/Library/Caches/case.docx", "local_path"),
-            ("（20XX）粤01民初某某号", "case_number"),
+            ("（" + "2024" + "）沪0101民初" + "0001" + "号", "case_number"),
             ("张三的 MacBook Pro", "device_name"),
             ("130" + "0000" + "0000", "phone"),
             ("contact@example.test", "email"),

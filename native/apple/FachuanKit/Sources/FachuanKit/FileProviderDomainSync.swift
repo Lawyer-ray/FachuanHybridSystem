@@ -163,9 +163,14 @@ public enum FileProviderItemIdentifier: Equatable, Hashable, Sendable {
         return parts.joined(separator: "/")
     }
 
-    private static let base64URLAlphabet = CharacterSet(
-        charactersIn: String(["A"..."Z", "a"..."z", "0"..."9"].flatMap { $0 }) + "-_"
-    )
+    private static let base64URLAlphabet: CharacterSet = {
+        var set = CharacterSet()
+        set.insert(charactersIn: "A"..."Z")
+        set.insert(charactersIn: "a"..."z")
+        set.insert(charactersIn: "0"..."9")
+        set.insert(charactersIn: "-_")
+        return set
+    }()
 
     /// UTF-8 → base64url（去 padding，`-` / `_` 替代 `+` / `/`），中文按 UTF-8 字节编码。
     static func base64URLEncode(_ raw: String) -> String {
