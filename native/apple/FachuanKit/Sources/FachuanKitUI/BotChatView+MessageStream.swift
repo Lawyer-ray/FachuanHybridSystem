@@ -38,6 +38,9 @@ extension BotChatView {
         let key = input.draft.key
         let groups = Self.messageGroups(messages)
         let outlineTurns = TurnOutline.build(from: messages)
+        // 轮次大纲的滚动跟踪器：按 `SelectionEpoch` 隔离（切会话/切草稿自动换新），
+        // 只存几何数字，不存正文；滚动钩子写盒不触发整树重绘。
+        let outlineTracker = TurnOutlineScrollRegistry.shared.tracker(for: input.owner?.selection)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
         let liveTailBuffer = messages.last(where: { $0.role == .assistant && $0.streaming }).flatMap { liveStreamBuffer?($0.id) }
@@ -56,6 +59,8 @@ extension BotChatView {
                     emptyState
                 } else {
                     VStack(spacing: 0) {
+                        // macOS 14 / iOS 17 回退探针：内容顶部相对滚动视口的 minY → scrollTop（0 = 贴顶）。
+                        TurnOutlineScrollOffsetProbe(tracker: outlineTracker)
                         if hasOlder {
                             loadOlderRow(anchorID: groups.first?.id, key: key)
                         }
@@ -91,12 +96,20 @@ extension BotChatView {
                                 )
                                 .equatable()
                                 .id(group.id)
+                                // 每轮用户提问是轮次大纲的锚点：记录该行顶部 minY，
+                                // 宿主按「最后一个越过阅读线（顶部 +80pt）的提问」高亮当前轮。
+                                .background(alignment: .topLeading) {
+                                    if group.rows.first?.role == .user {
+                                        TurnOutlinePromptAnchor(promptId: group.id, tracker: outlineTracker)
+                                    }
+                                }
                             }
                             bottomAnchorSentinel(for: key)
                         }
                         .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
                         .padding(.horizontal, FachuanSpacing.lg)
-                        .padding(.vertical, FachuanSpacing.lg)
+                        .padding(.top, FachuanSpacing.lg)
+                        .padding(.bottom, FachuanSpacing.lg)
                         .frame(maxWidth: .infinity)
                     }
                 }
@@ -104,6 +117,10 @@ extension BotChatView {
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
             #endif
+            // 轮次大纲的滚动坐标空间（与各轮次锚点共用）：named space 原点在滚动视口。
+            .coordinateSpace(.named(TurnOutlineScrollSpace.name))
+            // macOS 15+ / iOS 18+：直接取 scrollTop = contentOffset.y + contentInsets.top。
+            .modifier(TurnOutlineScrollGeometryObserver(tracker: outlineTracker))
             .modifier(ChatScrollTrackingModifier(
                 key: key,
                 isCurrent: input.isCurrent,
@@ -168,19 +185,19 @@ extension BotChatView {
                     scrollToLast(proxy)
                 }
             }
-            // 轮次大纲（长会话导航）：≥2 轮才显示；点击只设 `pendingJumpMessageID`，
-            // 复用现有 `onChange` 路径滚到该轮用户提问（不动 store / 不改流式状态）。
+            // 轮次大纲（长会话导航）：对齐 Web `MessageList.tsx`——上翻超过 60pt 且 ≥4 轮才显示；
+            // 当前轮由滚动位置算（最后一个越过视口顶部 +80pt 的提问锚点），不是固定最后一条 user。
+            // 点击只设 `pendingJumpMessageID`，复用现有 `onChange` 路径滚到该轮用户提问（不动 store）。
             .overlay(alignment: .topTrailing) {
-                if outlineTurns.count >= 2 {
-                    TurnOutlineOverlayButton(
-                        turns: outlineTurns,
-                        activePromptId: messages.last(where: { $0.role == .user })?.id
-                    ) { promptId in
-                        pendingJumpMessageID = promptId
-                    }
-                    .padding(.top, FachuanSpacing.sm)
-                    .padding(.trailing, FachuanSpacing.sm)
+                TurnOutlineOverlayHost(
+                    turns: outlineTurns,
+                    fallbackPromptId: messages.last(where: { $0.role == .user })?.id,
+                    tracker: outlineTracker
+                ) { promptId in
+                    pendingJumpMessageID = promptId
                 }
+                .padding(.top, FachuanSpacing.sm)
+                .padding(.trailing, FachuanSpacing.sm)
             }
             // 本轮输出速度小尾注（Web TurnStatsView 的原生等价物）：无数据时自隐藏。
             .overlay(alignment: .bottomLeading) {
@@ -416,7 +433,8 @@ struct EquatableMessageGroupRow: View, Equatable {
                             onSaveAsMemoryNote: onSaveAsMemoryNote,
                             onOpenRewrite: onOpenRewrite,
                             isScrolling: isScrolling,
-                            liveStreamBuffer: liveStreamBuffer)
+                            liveStreamBuffer: liveStreamBuffer,
+                            ledger: .shared)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in

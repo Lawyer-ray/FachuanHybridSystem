@@ -176,7 +176,21 @@ extension CopilotStore {
             run.inputTokens += usage.input
             run.cacheReadTokens += usage.cacheRead
             run.cacheWriteTokens += usage.cacheWrite
-            TurnStatsLedger.shared.recordUsage(turnID: run.id, output: usage.output)
+            // 分栏账与整轮账同源（Web `turnStatsByLane[kind]` 对标）：event.agent 标明产这帧的后端，
+            // 多答时互斥；单栏统一记到空串栏（与 `run.bubbles` 的键口径一致，单栏不渲染栏头徽标）。
+            let usageLane = run.multi ? (event.agent ?? "") : ""
+            TurnStatsLedger.shared.recordUsage(
+                turnID: run.id,
+                lane: usageLane,
+                output: usage.output,
+                input: usage.input,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite
+            )
+        }
+        // 多答：每栏自己的 done 落该栏的 doneAt（先跑完的栏先落，用于栏头用量徽标展示该栏速度）。
+        if event.type == "done" {
+            TurnStatsLedger.shared.recordDone(turnID: run.id, lane: run.multi ? lane : "")
         }
         // 最后一栏 done 收口即本轮生成结束（多栏时等全部栏关闭）。
         if event.type == "done", run.closedAll {
@@ -297,6 +311,13 @@ extension CopilotStore {
         run.lastTextFlush = ContinuousClock.now
         if !deltas.isEmpty {
             TurnStatsLedger.shared.recordDelta(turnID: run.id, chunks: Array(deltas.values))
+            // 分栏账：按 `run.bubbles`（lane → bubbleID）反查每个正文增量属于哪一栏。
+            // 整轮采样窗口仍只由上面的 `recordDelta` 写一次（与引入分栏前频次一致）。
+            for (lane, bubbleID) in run.bubbles {
+                if let chunk = deltas[bubbleID], !chunk.isEmpty {
+                    TurnStatsLedger.shared.recordLaneDelta(turnID: run.id, lane: lane, chunks: [chunk])
+                }
+            }
         }
         let publishToUI = !(session === runtime && isScrollInteracting)
         let bubbleIDs = Set(thinking.keys).union(deltas.keys)

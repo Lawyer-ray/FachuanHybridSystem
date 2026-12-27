@@ -24,6 +24,9 @@ public struct MultiAnswerView: View {
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
     public let isScrolling: (() -> Bool)?
     public let liveStreamBuffer: ((String) -> StreamingMessageBuffer?)?
+    /// 分栏用量账本（多答栏头 `LaneUsageChipView` 读取完成态每栏数字）；nil = 不挂用量徽标
+    /// （旧构造调用零破坏；默认 nil，生产在 `BotChatView+MessageStream` 传 `.shared`）。
+    public let ledger: TurnStatsLedger?
 
     public init(
         messages: [CopilotMessage],
@@ -42,7 +45,8 @@ public struct MultiAnswerView: View {
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
         onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
         isScrolling: (() -> Bool)? = nil,
-        liveStreamBuffer: ((String) -> StreamingMessageBuffer?)? = nil
+        liveStreamBuffer: ((String) -> StreamingMessageBuffer?)? = nil,
+        ledger: TurnStatsLedger? = nil
     ) {
         self.messages = messages
         self.userName = userName
@@ -61,6 +65,7 @@ public struct MultiAnswerView: View {
         self.onOpenRewrite = onOpenRewrite
         self.isScrolling = isScrolling
         self.liveStreamBuffer = liveStreamBuffer
+        self.ledger = ledger
     }
 
     private struct AnswerColumn: Identifiable {
@@ -154,6 +159,16 @@ public struct MultiAnswerView: View {
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .lineLimit(1)
+                }
+                // 分栏用量（对标 Web `LaneUsageChip`）：多答就是为了比较，栏头必须能看出谁快、
+                // 谁花费多、缓存命中多少。读完成态静态账（该栏 doneAt 落下后才显示），
+                // 流式期间由底部 `TurnStatsFooterView` 承担，栏头不随高频增量重绘。
+                if let ledger, let bubbleID = column.messages.last(where: { $0.role == .assistant })?.id {
+                    LaneUsageChipView(
+                        kind: column.agentKind,
+                        stats: ledger.laneStats(forBubbleID: bubbleID, lane: column.agentKind),
+                        model: column.model
+                    )
                 }
                 Spacer(minLength: 0)
             }

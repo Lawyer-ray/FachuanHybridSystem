@@ -9,6 +9,297 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+// MARK: - 滚动跟踪（当前轮随滚动前移 + 显示门槛，对齐 Web MessageList.tsx / TurnRail.tsx）
+
+/// 滚动坐标空间名与探针的共享常量（非 actor 隔离，供 `@Sendable` 几何变换闭包读取）。
+public enum TurnOutlineScrollSpace {
+    /// `ScrollView.coordinateSpace(.named(...))` 与各轮次锚点共用的坐标空间名。
+    public static let name = "fachuan.botChat.scroll"
+}
+
+/// 轮次大纲的滚动跟踪器（非 `@Observable`）：
+/// - 滚动钩子只往盒里写数字（O(1)、零 SwiftUI 失效），合并到下一主线程轮次算一次；
+/// - 只有「可见性 / 当前轮」真的变了才回调 `onStateChange`，由宿主的小视图更新 `@State`，
+///   不把滚动事件与流式更新打回 `BotChatView` 整树。
+///
+/// 语义对齐 Web `MessageList.tsx`：
+/// - 显示门槛：`scrollTop > 60 && turns.length >= 4`（`TurnOutlineVisibility`）；
+/// - 当前轮：文档顺序里**最后一个**已到达阅读线（顶部 +80pt）的提问锚点；
+///   没有锚点到达阅读线时回退 `fallbackPromptId`（最后一条 user 消息）。
+@MainActor
+public final class TurnOutlineScrollTracker {
+    public struct PublishedState: Equatable, Sendable {
+        public var visible: Bool
+        public var activePromptId: String?
+
+        public init(visible: Bool = false, activePromptId: String? = nil) {
+            self.visible = visible
+            self.activePromptId = activePromptId
+        }
+    }
+
+    private var scrollTop: Double = 0
+    /// 提问锚点 id → 其在滚动视口坐标中的顶部 minY（离屏后被 LazyVStack 卸载的行保留最后一次观测值；
+    /// 已滑出顶部上方时那个值仍是负数，继续满足「已到达阅读线」的语义，不会丢当前轮）。
+    private var promptMinY: [String: Double] = [:]
+    private var orderedPromptIds: [String] = []
+    private var fallbackPromptId: String?
+    private var lastPublished = PublishedState()
+    private var recomputeScheduled = false
+    /// 可见性 / 当前轮变化回调（宿主在 `onAppear` 设置、`onDisappear` 清空）。
+    public var onStateChange: ((PublishedState) -> Void)?
+
+    public init() {}
+
+    /// 最近一次对外发布的状态（宿主 `onAppear` 用它做首帧同步）。
+    public var publishedState: PublishedState { lastPublished }
+
+    /// 更新目前滚出顶部的内容高度（0 = 贴顶；由 `onScrollGeometryChange` 或回退探针写入）。
+    public func setScrollTop(_ value: Double) {
+        let next = value.isFinite ? max(0, value) : 0
+        guard next != scrollTop else { return }
+        scrollTop = next
+        scheduleRecompute()
+    }
+
+    /// 更新某个提问锚点在滚动视口坐标中的顶部 minY。
+    public func setPromptMinY(_ minY: Double, promptId: String) {
+        guard minY.isFinite else { return }
+        if let existing = promptMinY[promptId], abs(existing - minY) < 0.5 { return }
+        promptMinY[promptId] = minY
+        scheduleRecompute()
+    }
+
+    /// 大纲轮次顺序（`TurnOutline.build` 的 promptId 顺序）与回退锚点。
+    public func updateTurns(orderedPromptIds: [String], fallbackPromptId: String?) {
+        guard orderedPromptIds != self.orderedPromptIds || fallbackPromptId != self.fallbackPromptId else { return }
+        self.orderedPromptIds = orderedPromptIds
+        self.fallbackPromptId = fallbackPromptId
+        let allowed = Set(orderedPromptIds)
+        promptMinY = promptMinY.filter { allowed.contains($0.key) }
+        scheduleRecompute()
+    }
+
+    /// 切会话 / 清空（框架按 `SelectionEpoch` 隔离跟踪器；显式清空供测试与异常复位）。
+    public func reset() {
+        promptMinY.removeAll()
+        scrollTop = 0
+        orderedPromptIds.removeAll()
+        fallbackPromptId = nil
+        lastPublished = PublishedState()
+        onStateChange?(lastPublished)
+    }
+
+    /// 按当前输入计算应发布的状态（纯函数入口，供单测与 `recompute` 共用）。
+    public func currentState() -> PublishedState {
+        Self.resolveState(
+            scrollTop: scrollTop,
+            promptMinY: promptMinY,
+            orderedPromptIds: orderedPromptIds,
+            fallbackPromptId: fallbackPromptId
+        )
+    }
+
+    /// 纯函数：滚动位置 + 锚点 minY + 轮次顺序 → `(visible, activePromptId)`。
+    nonisolated public static func resolveState(
+        scrollTop: Double,
+        promptMinY: [String: Double],
+        orderedPromptIds: [String],
+        fallbackPromptId: String?
+    ) -> PublishedState {
+        let visible = TurnOutlineVisibility.shouldShow(
+            turnsCount: orderedPromptIds.count,
+            scrolledUp: TurnOutlineVisibility.isScrolledUp(scrollTop: scrollTop)
+        )
+        guard visible else { return PublishedState(visible: false, activePromptId: nil) }
+        let passed = promptMinY
+            .filter { $0.value <= TurnOutlineVisibility.activeTopOffset }
+            .map(\.key)
+        let active = TurnOutlineActiveSelection.resolve(
+            visiblePromptIds: passed,
+            ordered: orderedPromptIds,
+            fallback: fallbackPromptId
+        )
+        return PublishedState(visible: true, activePromptId: active)
+    }
+
+    /// 合帧：同一主线程轮次内多次几何回调只为一次重算（对应 Web 的 rAF 合帧）。
+    private func scheduleRecompute() {
+        guard !recomputeScheduled else { return }
+        recomputeScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.recomputeScheduled = false
+            self.recompute()
+        }
+    }
+
+    private func recompute() {
+        let next = currentState()
+        guard next != lastPublished else { return }
+        lastPublished = next
+        onStateChange?(next)
+    }
+}
+
+/// 按 `SelectionEpoch` 隔离的跟踪器注册表（窗口内切会话/切草稿自动换新跟踪器，
+/// 与 `TurnStatsLedger.shared` 同样是有界的进程级查找表；只存几何数字，不存正文）。
+@MainActor
+public final class TurnOutlineScrollRegistry {
+    public static let shared = TurnOutlineScrollRegistry()
+    public static let capacity = 16
+
+    private var trackers: [SelectionEpoch?: TurnOutlineScrollTracker] = [:]
+    private var order: [SelectionEpoch?] = []
+
+    public init() {}
+
+    public func tracker(for selection: SelectionEpoch?) -> TurnOutlineScrollTracker {
+        if let existing = trackers[selection] {
+            order.removeAll { $0 == selection }
+            order.append(selection)
+            return existing
+        }
+        let tracker = TurnOutlineScrollTracker()
+        trackers[selection] = tracker
+        order.append(selection)
+        while order.count > Self.capacity {
+            let oldest = order.removeFirst()
+            trackers.removeValue(forKey: oldest)
+        }
+        return tracker
+    }
+}
+
+/// 测量顶部内容相对滚动视口的 minY 的零尺寸探针（macOS 14 / iOS 17 回退路径）。
+/// 挂在滚动内容最顶部（无额外 top padding），所以 `scrollTop = 0 - minY`（向下滚动时 minY 为负）。
+public struct TurnOutlineScrollOffsetProbe: View {
+    let tracker: TurnOutlineScrollTracker
+
+    public init(tracker: TurnOutlineScrollTracker) {
+        self.tracker = tracker
+    }
+
+    public var body: some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            Color.clear.frame(height: 0)
+        } else {
+            GeometryReader { proxy in
+                let minY = proxy.frame(in: .named(TurnOutlineScrollSpace.name)).minY
+                Color.clear
+                    .onAppear { tracker.setScrollTop(-minY) }
+                    .onChange(of: minY) { _, value in
+                        tracker.setScrollTop(-value)
+                    }
+            }
+            .frame(height: 0)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// macOS 15+ / iOS 18+ 使用 `onScrollGeometryChange` 直接取 `scrollTop = contentOffset.y + contentInsets.top`
+/// （与 Web `el.scrollTop` 同口径，0 = 贴顶）。
+struct TurnOutlineScrollGeometryObserver: ViewModifier {
+    let tracker: TurnOutlineScrollTracker
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Double.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, newValue in
+                tracker.setScrollTop(newValue)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// 单个提问轮次的几何锚点：把该轮提问行顶部 minY（滚动视口坐标）写进跟踪器。
+/// 零尺寸、不参与布局与命中测试；`onGeometryChange` 只在值变化时回调，滚动期间回调很轻。
+public struct TurnOutlinePromptAnchor: View {
+    public let promptId: String
+    let tracker: TurnOutlineScrollTracker
+
+    public init(promptId: String, tracker: TurnOutlineScrollTracker) {
+        self.promptId = promptId
+        self.tracker = tracker
+    }
+
+    public var body: some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onGeometryChange(for: Double.self) { proxy in
+                    proxy.frame(in: .named(TurnOutlineScrollSpace.name)).minY
+                } action: { _, minY in
+                    tracker.setPromptMinY(minY, promptId: promptId)
+                }
+                .allowsHitTesting(false)
+        } else {
+            GeometryReader { proxy in
+                let minY = proxy.frame(in: .named(TurnOutlineScrollSpace.name)).minY
+                Color.clear
+                    .onAppear { tracker.setPromptMinY(minY, promptId: promptId) }
+                    .onChange(of: minY) { _, value in
+                        tracker.setPromptMinY(value, promptId: promptId)
+                    }
+            }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 大纲入口的小视图宿主：自己持 `@State` 订阅跟踪器发布的状态，
+/// 滚动越过轮次边界时只重绘这一小块（不把 `BotChatView` 整树拉进滚动回流）。
+public struct TurnOutlineOverlayHost: View {
+    public let turns: [TurnOutlineItem]
+    public let fallbackPromptId: String?
+    let tracker: TurnOutlineScrollTracker
+    public let onJump: (String) -> Void
+
+    @State private var published = TurnOutlineScrollTracker.PublishedState()
+
+    public init(
+        turns: [TurnOutlineItem],
+        fallbackPromptId: String?,
+        tracker: TurnOutlineScrollTracker,
+        onJump: @escaping (String) -> Void
+    ) {
+        self.turns = turns
+        self.fallbackPromptId = fallbackPromptId
+        self.tracker = tracker
+        self.onJump = onJump
+    }
+
+    public var body: some View {
+        Group {
+            if published.visible {
+                TurnOutlineOverlayButton(
+                    turns: turns,
+                    activePromptId: published.activePromptId,
+                    onJump: onJump
+                )
+            }
+        }
+        .onAppear {
+            tracker.onStateChange = { next in
+                if published != next { published = next }
+            }
+            tracker.updateTurns(orderedPromptIds: turns.map(\.promptId), fallbackPromptId: fallbackPromptId)
+            published = tracker.publishedState
+        }
+        .onChange(of: turns) { _, newTurns in
+            tracker.updateTurns(orderedPromptIds: newTurns.map(\.promptId), fallbackPromptId: fallbackPromptId)
+        }
+        .onDisappear {
+            tracker.onStateChange = nil
+        }
+    }
+}
+
 /// 大纲入口胶囊：点击展开轮次列表 popover。
 public struct TurnOutlineOverlayButton: View {
     public let turns: [TurnOutlineItem]
@@ -246,4 +537,36 @@ public struct TurnStatsFooterView: View {
             .accessibilityLabel(text)
     }
 
+}
+
+/// 分栏用量徽标（Web `LaneUsageChip` 的原生等价物）：挂在多答栏头，回答
+/// 「这一栏花了多少、多快、缓存命中多少」。
+///
+/// 只展示**完成态**静态账（`requireDone` 默认 true）：流式期间由底部 `TurnStatsFooterView`
+/// 承担，栏头不随高频增量重绘，也不打破 `EquatableMessageGroupRow` 的跳过边界；
+/// 一个数都没有时不渲染（空徽标只是栏头多一块看不懂的小字）。
+public struct LaneUsageChipView: View {
+    public let kind: String
+    public let stats: TurnLaneStats?
+    public let model: String?
+
+    public init(kind: String, stats: TurnLaneStats?, model: String? = nil) {
+        self.kind = kind
+        self.stats = stats
+        self.model = model
+    }
+
+    public var body: some View {
+        if let stats, let presentation = TurnStatsFormatting.laneUsageChip(stats, model: model) {
+            Text(presentation.badge)
+                .fachuanFont(.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(presentation.detail)
+                .accessibilityLabel(presentation.detail.isEmpty ? presentation.badge : presentation.detail)
+                .accessibilityIdentifier("laneUsageChip-\(kind.isEmpty ? "default" : kind)")
+        }
+    }
 }
