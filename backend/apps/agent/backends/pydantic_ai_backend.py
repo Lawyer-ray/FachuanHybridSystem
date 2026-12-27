@@ -412,6 +412,27 @@ def _usage_frame(usage: Any) -> dict[str, Any] | None:
     }
 
 
+def _record_undelivered(live_state: Any, exc: BaseException) -> None:
+    """异常收尾时把未消费队列取出并挂到异常上（N-R6-03）。
+
+    日志由 :meth:`LiveRunState.collect_undelivered` 写（只记条数不记原文）；
+    这里把计数字段挂到 ``BackendError.detail``（或非 BackendError 的
+    ``_backend_error_detail``，由 ``_stream`` wrap 后透传），让客户端在 error 帧
+    ``detail`` 里能看到还有几条已排队消息未送达。
+    """
+    undelivered = live_state.collect_undelivered(reason=type(exc).__name__)
+    steers = len(undelivered.get("steer") or [])
+    follow_ups = len(undelivered.get("follow_up") or [])
+    if not steers and not follow_ups:
+        return
+    detail: dict[str, Any] = {"undelivered_steers": steers, "undelivered_follow_ups": follow_ups}
+    if isinstance(exc, BackendError):
+        exc.detail.update(detail)
+        return
+    with contextlib.suppress(AttributeError):
+        exc._backend_error_detail = detail
+
+
 def _merge_usage(acc: dict[str, int], frame: dict[str, Any] | None) -> None:
     if not frame:
         return
@@ -547,7 +568,13 @@ class PydanticAiBackend:
             raise
         except handled_errors as exc:
             logger.warning("pydantic-ai 本轮失败 run=%s err=%s", ctx.run_id, type(exc).__name__, exc_info=True)
-            raise wrap_error(exc) from exc
+            wrapped = wrap_error(exc)
+            # _drive 失败时把「已排队但未送达」的插话/追问数挂到异常上（N-R6-03）；
+            # 这里透传进 BackendError.detail → SSE error 帧 detail，不改变既有错误语义。
+            extra = getattr(exc, "_backend_error_detail", None)
+            if isinstance(extra, dict):
+                wrapped.detail.update(extra)
+            raise wrapped from exc
 
     async def _run_with_slots(self, ctx: RunContext, plan: GatewayPlan) -> AsyncGenerator[StreamFrame, None]:
         use_bg_slots = ctx.background or getattr(ctx.session, "origin", "") == "observer"
@@ -883,9 +910,16 @@ class PydanticAiBackend:
                 context_used=gauge.context_used or None,
                 context_total=gauge.context_total if gauge.context_used else None,
             )
-        except MCPError:
+        except MCPError as exc:
             # 仅 MCP 传输/协议故障才摘除本地 MCP 热连接；上游 LLM 网关超时绝不连坐本地 MCP 池
             mcp_broken = True
+            _record_undelivered(live_state, exc)
+            raise
+        except BaseException as exc:
+            # N-R6-03：主 run 抛错（如 ToolRetriesExceeded）/ 中止 / 断流时，队列随
+            # LiveRunState 销毁——先 drain 并留 warning，把条数带进错误帧 detail，
+            # 不再静默丢。GeneratorExit 上只做同步操作，绝不 yield/await。
+            _record_undelivered(live_state, exc)
             raise
         finally:
             if registered_route:
