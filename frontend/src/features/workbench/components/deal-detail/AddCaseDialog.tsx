@@ -195,7 +195,7 @@ export function AddCaseDialog({
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
               />
-              <span className="text-meta text-muted-foreground/80">后续程序（二审/执行）可回填历史日期</span>
+              <span className="text-meta text-muted-foreground">后续程序（二审/执行）可回填历史日期</span>
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-small font-[600] text-secondary-foreground">法院 / 仲裁机构</span>
@@ -205,7 +205,7 @@ export function AddCaseDialog({
                 placeholder="例：某某人民法院"
                 onChange={(e) => setCourt(e.target.value)}
               />
-              <span className="text-meta text-muted-foreground/80">留空也能建，之后在案件卡里再补</span>
+              <span className="text-meta text-muted-foreground">留空也能建，之后在案件卡里再补</span>
             </label>
           </div>
 
@@ -217,7 +217,7 @@ export function AddCaseDialog({
               onChange={(e) => setIsFiled(e.target.checked)}
             />
             已建档
-            <span className="text-meta text-muted-foreground/80">（建档编号由后端生成）</span>
+            <span className="text-meta text-muted-foreground">（建档编号由后端生成）</span>
           </label>
 
           {error && <p className="text-small text-status-red-fg">{error}</p>}

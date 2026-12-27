@@ -125,7 +125,7 @@ function Field({ label, note, children }: { label: string; note?: string; childr
     <label className="block">
       <span className="mb-1 flex items-baseline gap-1.5 text-meta font-[650] text-muted-foreground">
         {label}
-        {note && <span className="font-[400] text-muted-foreground/60">{note}</span>}
+        {note && <span className="font-[400] text-muted-foreground">{note}</span>}
       </span>
       {children}
     </label>

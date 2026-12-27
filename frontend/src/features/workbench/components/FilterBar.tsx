@@ -35,7 +35,7 @@ function Chip({ label, count, on, onClick }: { label: string; count: number; on:
     >
       {on ? <Check className="size-3" aria-hidden /> : null}
       {label}
-      <span className={'text-micro tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground/70')}>
+      <span className={'text-micro tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground')}>
         {count}
       </span>
     </button>

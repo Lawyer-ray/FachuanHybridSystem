@@ -262,7 +262,7 @@ function PreviewRow({
         <div
           className={cn(
             'mt-[2px] text-small leading-[1.7] break-all whitespace-pre-wrap',
-            empty ? 'text-muted-foreground/60' : 'text-foreground',
+            empty ? 'text-muted-foreground' : 'text-foreground',
           )}
         >
           {empty ? '/' : row.value}

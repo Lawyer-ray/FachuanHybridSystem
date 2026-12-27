@@ -58,16 +58,16 @@ export function ArchiveOASubmit({
   return (
     <div className="border-b border-border-light bg-secondary/25 px-3.5 py-2">
       <div className="flex items-baseline gap-2">
-        <p className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">归档产物</p>
+        <p className="text-micro font-[650] tracking-[0.05em] text-muted-foreground">归档产物</p>
         {artifacts && artifacts.docCount > 0 && (
-          <span className="text-micro text-muted-foreground/70 tabular-nums">{artifacts.docCount} 份</span>
+          <span className="text-micro text-muted-foreground tabular-nums">{artifacts.docCount} 份</span>
         )}
       </div>
 
       {artifacts?.archiveDir ? (
         <PathLine label="归档文件夹" path={artifacts.archiveDir} />
       ) : (
-        <p className="mt-1 text-meta leading-[1.55] text-muted-foreground/85">
+        <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">
           {loading ? '正在读取归档文件夹…' : '还没有生成归档文件夹——先生成，才有可提交的最终卷宗。'}
         </p>
       )}

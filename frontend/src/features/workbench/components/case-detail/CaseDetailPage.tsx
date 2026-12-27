@@ -300,7 +300,7 @@ function SiblingCasesCard({
   return (
     <div className="rounded-panel border border-border bg-card">
       <div className="border-b border-border-light px-[18px] pt-3.5 pb-2 max-[680px]:px-3.5">
-        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground">
           同项目其他案件 · {cases.length}
         </h4>
       </div>

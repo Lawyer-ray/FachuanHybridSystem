@@ -144,7 +144,7 @@ function LaneLabel({
     >
       <ChevronRight
         className={
-          'mt-[3px] size-3 flex-none text-muted-foreground/60 transition-transform ' + (closed ? '' : 'rotate-90')
+          'mt-[3px] size-3 flex-none text-muted-foreground transition-transform ' + (closed ? '' : 'rotate-90')
         }
       />
       <span className="flex min-w-0 flex-1 flex-col gap-[3px]">{body}</span>
