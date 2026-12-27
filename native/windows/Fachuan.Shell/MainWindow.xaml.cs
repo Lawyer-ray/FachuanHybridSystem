@@ -529,8 +529,9 @@ public sealed partial class MainWindow : Window
             CreateBackendClients(_apiBaseUrl, clearDrafts: true, seedTokens: candidate);
             _user = verified;
             var name = string.IsNullOrWhiteSpace(verified.RealName) ? verified.Username : verified.RealName!;
+            // Reset wipes sessions/search/badge/scope menu; then stamp the new account's badge.
+            SidebarView.ResetForAccountSwitch();
             SidebarView.SetUser(name, Initial(name));
-            SidebarView.UpdateSessions(Array.Empty<AgentSession>(), null);
             _sessionSubtitle = "";
             try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
             _thumbBar.SetTooltip(null);
@@ -898,6 +899,12 @@ public sealed partial class MainWindow : Window
             _user = null;
             if (!_closed)
             {
+                // Clear the sidebar and session-derived chrome before any await/rebuild: a clear
+                // failure in CreateBackendClients below must still not leave the previous
+                // account's sessions, search query or badge on screen (audit R1 T1).
+                SidebarView.ResetForAccountSwitch();
+                _sessionSubtitle = "";
+                _thumbBar.SetTooltip(null);
                 var rebuildFailed = false;
                 try
                 {
@@ -931,6 +938,10 @@ public sealed partial class MainWindow : Window
     private void ShowLogin()
     {
         if (_closed) return;
+        // Wipe every per-account sidebar field before the login gate is shown: a failed login or
+        // account switch must never flash the previous account's session titles, search text or
+        // user badge (audit R1 T1). Idempotent, so LogoutAsync's finally path may also call it.
+        SidebarView.ResetForAccountSwitch();
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         LoginView.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
