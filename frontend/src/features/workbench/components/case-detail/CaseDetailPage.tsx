@@ -3,7 +3,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
-import { LoadingBlock } from '@/components/shared/AsyncState'
 import { caseDetail } from '@/app/paths'
 import { DraftDialog } from '@/features/doc-generation'
 import { withDownloadTicket } from '@/lib/download-ticket'
@@ -13,6 +12,8 @@ import { AddDeadlineDialog } from '../deal-detail/AddDeadlineDialog'
 import { buildDeadlines } from '../deal-detail/detail-domain'
 import { CaseActionsSheet } from '../deal-detail/CaseActionsSheet'
 import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
+import { DetailLoadingSkeleton } from '../deal-detail/DetailLoadingSkeleton'
+import { useDelayedLoading } from '../deal-detail/useDelayedLoading'
 import { LinkPreviousCaseDialog } from '../deal-detail/LinkPreviousCaseDialog'
 import { refetchContractAndCases } from '../deal-detail/refetch-contract'
 import { DetailError } from '../deal-detail/ui'
@@ -157,9 +158,10 @@ export function CaseDetailPage() {
     }
   }, [])
 
+  const showSkeleton = useDelayedLoading(d.isLoading)
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载案件…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
+    return <DetailLoadingSkeleton variant="case" visual={showSkeleton} />
   }
   if (d.error || !raw || !dealCase) {
     return <DetailError error={d.error ?? '案件不存在'} onRetry={() => d.refetch()} />
