@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useParams } from 'react-router'
 
-import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
+import { EmptyBlock, ErrorBlock } from '@/components/shared/AsyncState'
 import { projectEdit } from '@/app/paths'
 import { CaseVerifyCard } from '@/features/material-prep'
 
@@ -21,6 +21,8 @@ import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
 import { DetailHeader } from './DetailHeader'
+import { DetailLoadingSkeleton } from './DetailLoadingSkeleton'
+import { useDelayedLoading } from './useDelayedLoading'
 import { DetailRail } from './DetailRail'
 import { CaseActionsSheet } from './CaseActionsSheet'
 import { DealDetailDialogs } from './DealDetailDialogs'
@@ -67,9 +69,8 @@ export function DealDetailPage() {
   /** stepper 跳转后的短暂高亮环（案件 id） */
   const [hl, setHl] = useState<number | null>(null)
   /**
-   * 「树里这一条是不是正在预览的那份」——先按 kind/ownerId 分到同一个绑定文件夹
-   *（案件文件夹与合同文件夹共用同一个判定），再比路径：命中的必须是正在看的
-   * 文件本身或其祖先目录，同文件夹里其它条目改名/删除不能把预览关掉。
+   * 「树里这一条是不是正在预览的那份」：先按 kind/ownerId 分到同一绑定文件夹，再比路径——
+   * 命中的必须是正在看的文件本身或其祖先目录，同文件夹其它条目改名/删除不能关掉预览。
    */
   const pickedStillMine = useCallback((ev: FolderEntryMutation, cur: PickedFile) => {
     if (cur.kind !== ev.kind || cur.ownerId !== ev.ownerId) return false
@@ -196,11 +197,8 @@ export function DealDetailPage() {
   /** 记收款弹窗：粘贴到账短信 / 拖发票进来（见 PaymentDialog） */
   const [payOpen, setPayOpen] = useState(false)
   /**
-   * 收费节里的写操作（发票关联/解除/上传）完成后刷新合同 + 案件。
-   *
-   * 这些动作改的是**合同**上的开票金额与开票状态（统计格、收款徽标、案件卡的钱
-   * 都由合同数据算出），只刷收费节自己的发票列表会出现「票挂上了、已开票还是
-   * ¥0」的半新半旧状态，律师只能手动刷页面。刷新口径见 refetch-contract.ts。
+   * 收费节里的写操作完成后刷新合同 + 案件：统计格 / 收款徽标 / 案件卡的钱都由合同数据算出，
+   * 只刷收费节自己的发票列表会出现「票挂上了、已开票还是 ¥0」的半新半旧状态。口径见 refetch-contract.ts。
    */
   const onMoneyChanged = useCallback(() => {
     refetchContractAndCases(queryClient, contractId)
@@ -237,9 +235,10 @@ export function DealDetailPage() {
     return () => window.clearTimeout(t)
   }, [hl])
 
+  const showSkeleton = useDelayedLoading(d.isLoading)
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载委托…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
+    return <DetailLoadingSkeleton variant="deal" visual={showSkeleton} />
   }
   if (d.error || !deal) {
     return <DetailError error={d.error ?? '委托不存在'} onRetry={() => d.refetch()} />

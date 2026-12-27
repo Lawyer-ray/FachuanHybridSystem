@@ -22,8 +22,8 @@ export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>()
   const { deal } = useDealDetailPage(id)
 
-  // loading / error / 无效 id 由两个子页各自渲染（都还是转圈的 LoadingBlock + DetailError，
-  // 不是骨架），这里只做「知道 lit 之后选哪一页」。未知时按非诉渲染：未加载完成不闪案件链。
+  // loading / error / 无效 id 由两个子页各自渲染（loading 走 DetailLoadingSkeleton 同形骨架 +
+  // 300ms 延迟门，error 走 DetailError），这里只做「知道 lit 之后选哪一页」。未知时按非诉渲染：未加载完成不闪案件链。
   if (deal?.lit) return <DealDetailPage />
   return <NonLitDetailPage />
 }
