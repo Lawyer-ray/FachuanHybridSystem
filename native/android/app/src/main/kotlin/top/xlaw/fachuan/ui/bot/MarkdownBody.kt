@@ -5,9 +5,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeBlock
+import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCodeFence
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.m3.elements.MarkdownCheckBox
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
+import dev.snipme.highlights.Highlights
+import dev.snipme.highlights.model.SyntaxThemes
+import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
 
 /**
  * Markdown 正文渲染（对齐 REVIEW §8 Phase 1「Markdown 行为清单」、lanes/backend-contract.md §12
@@ -18,6 +25,24 @@ import com.mikepenz.markdown.m3.markdownTypography
  * `Markdown(content, colors = markdownColor(), typography = markdownTypography(), modifier, ...)`），
  * 依赖见 `gradle/libs.versions.toml` 的 `markdown-m3`（0.46.0）。
  *
+ * 代码高亮：传入 `components = markdownComponents(codeFence = ..., codeBlock = ...)`（来自
+ * `multiplatform-markdown-renderer-code 0.46.0` 的 `MarkdownHighlightedCodeFence` /
+ * `MarkdownHighlightedCodeBlock`），由 `dev.snipme:highlights` 按围栏语言标签（如 `kotlin`）
+ * 生成 `AnnotatedString` 着色 span。高亮主题按 `LocalFachuanIsDark` 选择 `SyntaxThemes.default`
+ * 的深/浅色方案（跟设置里的外观覆盖走，不用库默认的 `isSystemInDarkTheme()`，避免系统深色 +
+ * 应用强制浅色时配色错位）；每个代码块在 `@Composable` lambda 内用 `remember(isDark)` 持有自己的
+ * `Highlights.Builder`，避免多块共用可变 builder 在后台线程竞态。
+ *
+ * 复制按钮：0.46.0 的默认 `codeFence`/`codeBlock` 走 `MarkdownCodeFence` → `MarkdownCode`，
+ * `showHeader = false`，并不渲染顶部栏（也就没有复制按钮）；这里显式传 `showHeader = true` 给
+ * `MarkdownHighlightedCodeFence` / `MarkdownHighlightedCodeBlock`，由库内 `MarkdownCodeBackground`
+ * 渲染 `MarkdownCodeTopBar`（语言标签 + 复制按钮），同时保留语法高亮。
+ *
+ * 保留 m3 默认的 `checkbox` 覆盖（Material3 `Checkbox`）：`markdownComponents(...)` 的默认值
+ * 来自 `CurrentComponentsBridge`（纯文本 `[x]`），不传会丢失 Material3 复选框样式。
+ * `components` 用 `remember` 缓存，避免每次重组新建 `MarkdownComponents` 导致 `Markdown`
+ * 强跳过失效。
+ *
  * 性能：`stabilizeStreamingMarkdown` 的结果按 `content/streaming` 记忆化；`markdownColor()` /
  * `markdownTypography()` 本身是 `@Composable`（读取 `MaterialTheme` 以便深浅色切换时自动重组），
  * 这里读一次后再按内容值记忆化，保证传入 `Markdown` 的是稳定实例（父级因其他状态重组时不被判脏）。
@@ -25,19 +50,55 @@ import com.mikepenz.markdown.m3.markdownTypography
 @Composable
 fun MarkdownBody(content: String, streaming: Boolean, modifier: Modifier = Modifier) {
     val prepared = remember(content, streaming) {
-        if (streaming) stabilizeStreamingMarkdown(content) else content
+        prepareMarkdownForDisplay(content, streaming)
     }
     val freshColors = markdownColor()
     val freshTypography = markdownTypography()
     val colors = remember(freshColors) { freshColors }
     val typography = remember(freshTypography) { freshTypography }
+    val isDark = LocalFachuanIsDark.current
+    val components = remember(isDark) {
+        markdownComponents(
+            codeFence = { model ->
+                MarkdownHighlightedCodeFence(
+                    content = model.content,
+                    node = model.node,
+                    style = model.typography.code,
+                    highlightsBuilder = remember(isDark) { highlightThemeBuilder(isDark) },
+                    showHeader = true,
+                )
+            },
+            codeBlock = { model ->
+                MarkdownHighlightedCodeBlock(
+                    content = model.content,
+                    node = model.node,
+                    style = model.typography.code,
+                    highlightsBuilder = remember(isDark) { highlightThemeBuilder(isDark) },
+                    showHeader = true,
+                )
+            },
+            checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
+        )
+    }
     Markdown(
         content = prepared,
         colors = colors,
         typography = typography,
         modifier = modifier.fillMaxWidth(),
+        components = components,
     )
 }
+
+/** 高亮主题随应用深浅色外观（`LocalFachuanIsDark`）切换；每次调用返回新 builder 供代码块独占。 */
+private fun highlightThemeBuilder(isDark: Boolean): Highlights.Builder =
+    Highlights.Builder().theme(SyntaxThemes.default(darkMode = isDark))
+
+/**
+ * 渲染前准备（纯函数）：流式期间先补齐未闭合围栏/表格分隔行，再交给高亮渲染器。
+ * 抽出来便于单测直接验证代码高亮路径拿到的内容（流式不完整围栏也能得到合法 fenced block）。
+ */
+internal fun prepareMarkdownForDisplay(content: String, streaming: Boolean): String =
+    if (streaming) stabilizeStreamingMarkdown(content) else content
 
 /**
  * 流式 Markdown 稳定化（纯函数，对齐 lanes/backend-contract.md §12 PIT-009）：
