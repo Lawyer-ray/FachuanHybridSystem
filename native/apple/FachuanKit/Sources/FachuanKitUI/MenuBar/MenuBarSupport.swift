@@ -184,10 +184,13 @@ public struct MenuBarStatusText: View {
 public struct MenuBarErrorBanner: View {
     public let message: String?
     public let onDismiss: (() -> Void)?
+    /// 失败重试（AUDIT P2-7）：传入时在错误文案右侧显示「重试」按钮，点按重放最近失败动作。
+    public let onRetry: (() -> Void)?
 
-    public init(message: String?, onDismiss: (() -> Void)? = nil) {
+    public init(message: String?, onDismiss: (() -> Void)? = nil, onRetry: (() -> Void)? = nil) {
         self.message = message
         self.onDismiss = onDismiss
+        self.onRetry = onRetry
     }
 
     public var body: some View {
@@ -203,6 +206,19 @@ public struct MenuBarErrorBanner: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if let onRetry {
+                    Button(action: onRetry) {
+                        Text("重试")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(FachuanColor.statusRedFg)
+                            .padding(.horizontal, 6)
+                            .frame(height: 20)
+                            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("重试")
+                    .accessibilityIdentifier("menubar.error.retry")
+                }
                 if let onDismiss {
                     Button(action: onDismiss) {
                         Image(systemName: "xmark")

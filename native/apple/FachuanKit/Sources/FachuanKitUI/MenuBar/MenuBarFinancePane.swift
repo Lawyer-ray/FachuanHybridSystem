@@ -107,9 +107,8 @@ public struct MenuBarFinancePane: View {
     @ViewBuilder private var feedbackBanners: some View {
         MenuBarErrorBanner(
             message: store.lastError,
-            onDismiss: {
-                MainActor.assumeIsolated { store.clearFeedback() }
-            }
+            onDismiss: { store.clearError() },
+            onRetry: { Task { @MainActor in _ = await store.retryLastFailure() } }
         )
     }
 
@@ -328,7 +327,11 @@ public struct MenuBarFinancePane: View {
                 )
                 Button("复制") {
                     Task { @MainActor in
-                        _ = await store.copyInvoiceToClipboard(invoiceId: row.invoiceId)
+                        _ = await store.copyConfirmedInvoice(
+                            invoiceId: row.invoiceId,
+                            displayFilename: row.displayFilename,
+                            intakeId: row.intakeId
+                        )
                     }
                 }
                 .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))

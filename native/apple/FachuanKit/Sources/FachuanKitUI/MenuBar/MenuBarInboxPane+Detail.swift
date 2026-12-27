@@ -21,9 +21,13 @@ extension MenuBarInboxPane {
     @ViewBuilder
     private var feedbackArea: some View {
         if store.lastError != nil {
-            MenuBarErrorBanner(message: store.lastError, onDismiss: { store.clearFeedback() })
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
+            MenuBarErrorBanner(
+                message: store.lastError,
+                onDismiss: { store.clearError() },
+                onRetry: { Task { @MainActor in _ = await store.retryLastFailure() } }
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
         }
     }
 

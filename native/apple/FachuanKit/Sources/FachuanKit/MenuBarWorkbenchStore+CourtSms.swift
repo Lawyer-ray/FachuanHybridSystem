@@ -27,10 +27,12 @@ extension MenuBarWorkbenchStore {
         }
     }
 
-    public func loadCourtSms(page: Int = 1) async {
+    public func loadCourtSms(page: Int = 1, silent: Bool = false) async {
         let gen = generation
-        isLoadingCourtSms = true
-        defer { if gen == generation { isLoadingCourtSms = false } }
+        if !silent {
+            isLoadingCourtSms = true
+        }
+        defer { if !silent, gen == generation { isLoadingCourtSms = false } }
         do {
             let response = try await api.fetchCourtSmsList(page: page, pageSize: config.courtSmsPageSize)
             guard gen == generation else { return }
@@ -40,10 +42,10 @@ extension MenuBarWorkbenchStore {
                 // 首次只拿到列表、计数接口失败时用当前页兜底；一旦计数接口成功就只信它。
                 courtSmsManualCount = response.items.filter(\.isPendingManual).count
             }
-            lastError = nil
+            clearLoadFailure(silent: silent)
         } catch {
             guard gen == generation, !Task.isCancelled else { return }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordLoadFailure(MenuBarErrorMessage.message(for: error), silent: silent)
         }
     }
 

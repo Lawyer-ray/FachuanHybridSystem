@@ -31,7 +31,10 @@ extension MenuBarCourtSmsPane {
             if let error = rightErrorMessage {
                 MenuBarErrorBanner(
                     message: error,
-                    onDismiss: store.lastError == error ? { store.clearFeedback() } : nil
+                    onDismiss: store.lastError == error ? { store.clearError() } : nil,
+                    onRetry: store.lastError == error ? {
+                        Task { @MainActor in _ = await store.retryLastFailure() }
+                    } : nil
                 )
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)

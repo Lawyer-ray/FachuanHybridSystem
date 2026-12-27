@@ -17,6 +17,7 @@ final class OpenEventBridge {
     #if os(macOS)
     private var openMainWindow: (() -> Void)?
     #endif
+    private let terminationHooks = AppTerminationHooks()
 
     init() {}
 
@@ -70,9 +71,33 @@ final class OpenEventBridge {
     }
     #endif
 
+    // MARK: - 退出收尾（AUDIT P2-8）
+
+    /// 由 `FachuanMacAppDelegate.applicationShouldTerminate`（及 `applicationWillTerminate` 兑底）调用：
+    /// 同步 flush 主/副窗口草稿（不依赖 SwiftUI `onDisappear`，防 250ms 防抖丢最后一两句），
+    /// 再清菜单栏受管临时目录（含案件正文）与本应用导出临时文件；幂等。
+    func prepareForTermination() {
+        terminationHooks.run(
+            flush: { [weak self] in self?.flushAllDrafts() },
+            cleanup: {
+                MenuBarTemporaryFiles.cleanup()
+                _ = SessionExportTerminationCleanup.runNow()
+            }
+        )
+    }
+
+    /// 同步封存所有已知 store 的草稿（主 store 独占加密档案；副窗口 store 为内存隔离，flush 安全无 op）。
+    private func flushAllDrafts() {
+        model?.store?.flushDrafts()
+        for box in model?.secondaryStores ?? [] {
+            box.value?.flushDrafts()
+        }
+    }
+
     /// 测试用：重置单例状态，避免测试之间互相持有模型。
     func resetForTesting() {
         model = nil
         pendingURLs.removeAll()
+        terminationHooks.resetForTesting()
     }
 }

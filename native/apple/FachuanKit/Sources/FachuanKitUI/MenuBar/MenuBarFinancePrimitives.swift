@@ -250,7 +250,11 @@ struct MenuBarConfirmedInvoiceCard: View {
             HStack(spacing: 8) {
                 Button("复制") {
                     Task { @MainActor in
-                        _ = await store.copyInvoiceToClipboard(invoiceId: row.invoiceId)
+                        _ = await store.copyConfirmedInvoice(
+                            invoiceId: row.invoiceId,
+                            displayFilename: row.displayFilename,
+                            intakeId: row.intakeId
+                        )
                     }
                 }
                 .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme, compact: onSelect != nil))

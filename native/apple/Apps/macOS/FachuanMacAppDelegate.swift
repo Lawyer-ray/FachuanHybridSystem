@@ -28,6 +28,21 @@ final class FachuanMacAppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// 退出前同步收尾（AUDIT P2-8）：flush 主/副 store 草稿（DraftBook 力 250ms 防抖，进程退出不会等任务，
+    /// 且主窗已关时 `onDisappear` 不一定触发）+ 清菜单栏受管临时目录与导出临时文件。
+    /// `DraftBook.flush()` 是同步写，无需 `.terminateLater`；`prepareForTermination` 幂等，
+    /// 后续 `applicationWillTerminate` 再调一次也安全。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        OpenEventBridge.shared.prepareForTermination()
+        NSApp.servicesProvider = nil
+        return .terminateNow
+    }
+
+    /// 最后一道兑底（系统强制关进程或不经 `terminate` 路径时）：幂等，已执行则立即返回。
+    func applicationWillTerminate(_ notification: Notification) {
+        OpenEventBridge.shared.prepareForTermination()
+    }
+
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { @MainActor in
             PushNotificationManager.shared.didRegister(deviceToken: deviceToken)
