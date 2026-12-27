@@ -1,7 +1,10 @@
 package top.xlaw.fachuan.store
 
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -73,6 +76,9 @@ import top.xlaw.fachuan.data.cache.CachedSessionEntity
 import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheDao
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.data.settings.SessionOrganization
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.WebViewPlatformState
 import top.xlaw.fachuan.ui.bot.BotShortcut
 import top.xlaw.fachuan.ui.bot.botShortcutFor
 import top.xlaw.fachuan.ui.bot.messageProcessLine
@@ -602,6 +608,8 @@ class StateAppSessionStoreTest {
     private fun newStore(
         onCleanup: (() -> Unit)? = null,
         sessionCache: SessionCacheRepository? = null,
+        settingsStore: SettingsStore? = null,
+        onCleanupWebViewState: (() -> Unit)? = { WebViewPlatformState.clear() },
     ): AppSessionStore = AppSessionStore(
         auth = auth,
         api = api,
@@ -611,6 +619,8 @@ class StateAppSessionStoreTest {
         runRegistry = RunRegistry(maxConcurrent = 1),
         onAccountBound = { accountId -> cleanupCalls.add(accountId to System.nanoTime()) },
         onCleanupPlatformState = onCleanup,
+        settingsStore = settingsStore,
+        onCleanupWebViewState = onCleanupWebViewState,
         mainDispatcher = mainDispatcher,
         ioDispatcher = ioDispatcher,
     )
@@ -4740,5 +4750,160 @@ class StateAppSessionStoreTest {
         }
         scheduler.runCurrent()
         assertTrue("等待超时: $message", cond())
+    }
+
+    // ── R2-14：换号清 WebView 平台状态 + L4 置顶/归档账号命名空间 ─────────
+
+    @Test
+    fun bindAccountSwitchClearsWebViewPlatformStateButSameAccountDoesNot() {
+        val webCleanups = CopyOnWriteArrayList<String>()
+        store = newStore(onCleanupWebViewState = { webCleanups.add(store.state.value.accountId ?: "none") })
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("首次绑定不应触发 WebView 清理（无旧账号可泄漏）: $webCleanups", webCleanups.isEmpty())
+
+        // 同账号 re-login（bindAccount 幂等提前返回）：不误清 Cookie/WebStorage
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("同账号 re-login 不得清 WebView 状态: $webCleanups", webCleanups.isEmpty())
+
+        // 换号（bob）：必须清 WebView Cookie/WebStorage
+        assertNull(loginBlocking("bob"))
+        pump()
+        awaitUntil(message = "换号触发 WebView 清理") { webCleanups.isNotEmpty() }
+        pump()
+        assertEquals("换号应恰好触发一次 WebView 清理", 1, webCleanups.size)
+        assertEquals("WebView 清理应在新账号上下文执行", store.state.value.accountId, webCleanups.first())
+    }
+
+    @Test
+    fun webTokenUpdateDifferentAccountClearsWebViewPlatformStateAndSameAccountDoesNot() {
+        val webCleanups = CopyOnWriteArrayList<Long>()
+        store = newStore(onCleanupWebViewState = { webCleanups.add(System.nanoTime()) })
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("首次绑定不触发 WebView 清理", webCleanups.isEmpty())
+
+        // 同账号 Web tokenUpdate（/organization/me 仍返回 alice）：不触发清理
+        val tokenVersionBefore = store.state.value.tokenVersion
+        store.onWebTokenUpdate("a.alice.c", "refresh-alice-2")
+        pump()
+        awaitUntil(message = "同账号 Web token 更新") {
+            store.state.value.user?.username == "alice" &&
+                store.state.value.tokenVersion > tokenVersionBefore
+        }
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("同账号 Web tokenUpdate 不得清 WebView 状态: $webCleanups", webCleanups.isEmpty())
+
+        // Web 拿到 bob 的 token：换号必须清 WebView 状态
+        store.onWebTokenUpdate("a.bob.c", "refresh-bob")
+        pump()
+        awaitUntil(message = "Web 换号触发 WebView 清理") {
+            store.state.value.user?.username == "bob" && webCleanups.isNotEmpty()
+        }
+        pump()
+        assertEquals("Web 换号应恰好触发一次 WebView 清理", 1, webCleanups.size)
+    }
+
+    @Test
+    fun bindAccountSwitchDoesNotCarryOverOldAccountSessionOrganization() {
+        // 用真实 SettingsStore（DataStore 临时文件）验证换号后按账号隔离的 L4 偏好
+        val dir = java.nio.file.Files.createTempDirectory("r2-14-settings").toFile()
+        val settingsScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        val settingsStore = SettingsStore(
+            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = settingsScope) {
+                java.io.File(dir, "settings.preferences_pb")
+            },
+        )
+        try {
+            store = newStore(settingsStore = settingsStore)
+            assertNull(loginBlocking("alice"))
+            pump()
+            val aliceAccount = store.state.value.accountId!!
+            kotlinx.coroutines.runBlocking {
+                settingsStore.updateSessionOrganization(aliceAccount) {
+                    SessionOrganization(
+                        pinnedSessionIds = listOf("alice-session-1"),
+                        archivedSessionIds = listOf("alice-session-2"),
+                    )
+                }
+            }
+            assertEquals(
+                listOf("alice-session-1"),
+                settingsStore.sessionOrganizationSnapshot(aliceAccount).pinnedSessionIds,
+            )
+
+            // 换号 bob：bob 命名空间下不得读到 alice 的置顶/归档
+            assertNull(loginBlocking("bob"))
+            pump()
+            val bobAccount = store.state.value.accountId!!
+            assertTrue(bobAccount != aliceAccount)
+            val bobOrg = kotlinx.coroutines.runBlocking {
+                settingsStore.sessionOrganizationFlow(bobAccount).first()
+            }
+            assertEquals(SessionOrganization(), bobOrg)
+            // alice 自己的命名空间仍保留（只隔离不误删；登出/清理由显式 clear 负责）
+            val aliceOrg = kotlinx.coroutines.runBlocking {
+                settingsStore.sessionOrganizationFlow(aliceAccount).first()
+            }
+            assertEquals(listOf("alice-session-1"), aliceOrg.pinnedSessionIds)
+            assertEquals(listOf("alice-session-2"), aliceOrg.archivedSessionIds)
+        } finally {
+            settingsScope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bindAccountSwitchPurgesLegacyGlobalSessionOrgKeys() {
+        val dir = java.nio.file.Files.createTempDirectory("r2-14-legacy").toFile()
+        val settingsScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        val file = java.io.File(dir, "settings.preferences_pb")
+        try {
+            val ds = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = settingsScope) {
+                file
+            }
+            // 模拟旧版本写入的全局键（不含 accountId）
+            kotlinx.coroutines.runBlocking {
+                ds.edit { prefs ->
+                    prefs[androidx.datastore.preferences.core.stringPreferencesKey("pinned_session_ids")] = "evil-pin"
+                    prefs[androidx.datastore.preferences.core.stringPreferencesKey("archived_session_ids")] =
+                        "evil-arch"
+                }
+            }
+            val settingsStore = SettingsStore(ds)
+            store = newStore(settingsStore = settingsStore)
+            assertNull(loginBlocking("alice"))
+            pump()
+            assertNull(loginBlocking("bob"))
+            pump()
+            awaitUntil(message = "换号后旧全局键已清") {
+                val raw = file.readBytes().toString(Charsets.ISO_8859_1)
+                !raw.contains("evil-pin") && !raw.contains("evil-arch")
+            }
+            val raw = file.readBytes().toString(Charsets.ISO_8859_1)
+            val pinnedKeys = Regex("pinned_session_ids[_a-z0-9-]*").findAll(raw).map { it.value }.toSet()
+            val archivedKeys = Regex("archived_session_ids[_a-z0-9-]*").findAll(raw).map { it.value }.toSet()
+            assertFalse("换号后不得残留全局 pinned_session_ids: $pinnedKeys", pinnedKeys.any { it == "pinned_session_ids" })
+            assertFalse(
+                "换号后不得残留全局 archived_session_ids: $archivedKeys",
+                archivedKeys.any { it == "archived_session_ids" },
+            )
+        } finally {
+            settingsScope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

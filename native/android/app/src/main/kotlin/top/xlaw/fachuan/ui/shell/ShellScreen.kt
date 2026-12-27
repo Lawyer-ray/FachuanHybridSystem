@@ -108,6 +108,7 @@ import top.xlaw.fachuan.core.state.toggleSessionPin
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.DefaultsSync
 import top.xlaw.fachuan.data.settings.ModelSelectionSnapshot
+import top.xlaw.fachuan.data.settings.SessionOrganization
 import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.data.settings.StoredDefaults
 import top.xlaw.fachuan.debug.DebugShellHooks
@@ -989,6 +990,18 @@ private fun WebTabContent(
     webController: WebTabController,
 ) {
     val tokenVersion by store.stateSlice { it.tokenVersion }
+    val accountId by store.stateSlice { it.accountId }
+    // R2-14：换号后 WebView 的 Cookie/WebStorage 已在 AppSessionStore.bindAccount 清除，
+    // 这里再触发一次 reload 丢弃 SPA 内存里的旧账号状态（首帧只记录账号，不额外加载）。
+    var lastWebAccount by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountId) {
+        val current = accountId ?: return@LaunchedEffect
+        val previous = lastWebAccount
+        lastWebAccount = current
+        if (previous != null && previous != current) {
+            webController.reload()
+        }
+    }
     val webBase = config.webBaseUrl
     val initialUrl = if (path.startsWith("/") && !path.startsWith("//")) webBase.trimEnd('/') + path else webBase
     val apiBase = config.webApiBaseUrl
@@ -1097,6 +1110,7 @@ private fun ShellDrawerContent(
     val user by store.stateSlice { it.user }
     val sessions by store.stateSlice { it.sessions }
     val currentSessionId by store.stateSlice { it.currentSessionId }
+    val accountId by store.stateSlice { it.accountId }
     val userName = user?.realName?.takeIf { it.isNotBlank() } ?: user?.username.orEmpty()
 
     val searchState = rememberTextFieldState()
@@ -1104,11 +1118,16 @@ private fun ShellDrawerContent(
         derivedStateOf { searchState.text.toString().trim() }
     }
     val settingsStore: SettingsStore = koinInject()
-    val settings by settingsStore.flow.collectAsStateWithLifecycle(initialValue = settingsStore.latest)
+    val organizationFlow = remember(settingsStore, accountId) {
+        settingsStore.sessionOrganizationFlow(accountId)
+    }
+    val organization by organizationFlow.collectAsStateWithLifecycle(
+        initialValue = settingsStore.sessionOrganizationSnapshot(accountId),
+    )
     val scope = rememberCoroutineScope()
     var showArchived by rememberSaveable { mutableStateOf(false) }
-    val pinnedIds = remember(settings.pinnedSessionIds) { settings.pinnedSessionIds.toSet() }
-    val archivedIds = remember(settings.archivedSessionIds) { settings.archivedSessionIds.toSet() }
+    val pinnedIds = remember(organization.pinnedSessionIds) { organization.pinnedSessionIds.toSet() }
+    val archivedIds = remember(organization.archivedSessionIds) { organization.archivedSessionIds.toSet() }
     val archivedCount = remember(sessions, archivedIds) { sessions.count { it.sessionId in archivedIds } }
     val filteredSessions by remember(sessions, query, pinnedIds, archivedIds, showArchived, currentSessionId) {
         derivedStateOf {
@@ -1216,10 +1235,14 @@ private fun ShellDrawerContent(
                     onDelete = { onDelete(session) },
                     onTogglePin = {
                         scope.launch {
-                            settingsStore.update { current ->
-                                val next =
-                                    toggleSessionPin(current.pinnedSessionIds, current.archivedSessionIds, sessionId)
-                                current.copy(
+                            // R2-14：置顶/归档按当前账号命名空间读写（换号后旧账号偏好不再生效）
+                            settingsStore.updateSessionOrganization(accountId) { current ->
+                                val next = toggleSessionPin(
+                                    current.pinnedSessionIds,
+                                    current.archivedSessionIds,
+                                    sessionId,
+                                )
+                                SessionOrganization(
                                     pinnedSessionIds = next.pinnedIds,
                                     archivedSessionIds = next.archivedIds,
                                 )
@@ -1228,14 +1251,13 @@ private fun ShellDrawerContent(
                     },
                     onToggleArchive = {
                         scope.launch {
-                            settingsStore.update { current ->
-                                val next =
-                                    toggleSessionArchive(
-                                        current.pinnedSessionIds,
-                                        current.archivedSessionIds,
-                                        sessionId,
-                                    )
-                                current.copy(
+                            settingsStore.updateSessionOrganization(accountId) { current ->
+                                val next = toggleSessionArchive(
+                                    current.pinnedSessionIds,
+                                    current.archivedSessionIds,
+                                    sessionId,
+                                )
+                                SessionOrganization(
                                     pinnedSessionIds = next.pinnedIds,
                                     archivedSessionIds = next.archivedIds,
                                 )

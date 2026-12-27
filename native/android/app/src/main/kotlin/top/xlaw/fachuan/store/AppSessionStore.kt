@@ -96,6 +96,8 @@ import top.xlaw.fachuan.core.stream.Transcript
 import top.xlaw.fachuan.core.stream.TranscriptReconciler
 import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.WebViewPlatformState
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.Collections
@@ -535,6 +537,8 @@ class AppSessionStore internal constructor(
     private val runRegistry: RunRegistry = RunRegistry(maxConcurrent = 1),
     private val onAccountBound: ((String) -> Unit)? = null,
     private val onCleanupPlatformState: (() -> Unit)? = null,
+    private val settingsStore: SettingsStore? = null,
+    private val onCleanupWebViewState: (() -> Unit)? = { WebViewPlatformState.clear() },
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -548,6 +552,7 @@ class AppSessionStore internal constructor(
         runRegistry: RunRegistry = RunRegistry(maxConcurrent = 1),
         onAccountBound: ((String) -> Unit)? = null,
         onCleanupPlatformState: (() -> Unit)? = null,
+        settingsStore: SettingsStore? = null,
     ) : this(
         auth = auth,
         api = ApiClientGateway(api),
@@ -557,6 +562,7 @@ class AppSessionStore internal constructor(
         runRegistry = runRegistry,
         onAccountBound = onAccountBound,
         onCleanupPlatformState = onCleanupPlatformState,
+        settingsStore = settingsStore,
         mainDispatcher = Dispatchers.Main.immediate,
         ioDispatcher = Dispatchers.IO,
     )
@@ -584,6 +590,14 @@ class AppSessionStore internal constructor(
 
     @Volatile
     private var accountEpoch: Long = 0L
+
+    /**
+     * 本进程最近一次绑定过的账号命名空间（登出清零 state.accountId 后仍保留）。
+     * R2-14：登出→立即登录另一账号时，logout 清理可能因 epoch 变化被跳过（D-02 设计），
+     * 靠它识别「换号」并在 bindAccount 里补清 WebView 平台状态。
+     */
+    @Volatile
+    private var lastBoundAccount: String? = null
 
     private var draftBook: DraftBook? = null
     private var currentRun: SessionRun? = null
@@ -784,13 +798,26 @@ class AppSessionStore internal constructor(
         // - 无论首次绑定还是换号：顺手清掉保留命名空间 __legacy__（v3→v4 迁移旧行，任何真实账号都读不到，
         //   但留在磁盘上没有意义）。
         // 同账号幂等路径已在函数开头提前返回，同账号 refresh / Web tokenUpdate 不会走到这里，不会误清缓存。
+        val previousBoundAccount = lastBoundAccount
         val victimAccount = oldAccount?.takeIf { it != accountId }
+        val isAccountSwitch = !previousBoundAccount.isNullOrBlank() && previousBoundAccount != accountId
+        lastBoundAccount = accountId
         storeScope.launch {
             withContext(ioDispatcher) {
                 runCatching { sessionCache?.clearAccount(LEGACY_CACHE_ACCOUNT_ID) }.let { _ -> }
                 if (!victimAccount.isNullOrBlank()) {
                     runCatching { sessionCache?.clearAccount(victimAccount) }.let { _ -> }
                 }
+            }
+            // R2-14：旧全局 L4 置顶/归档键属于整机元数据，首次绑定/换号一并清掉；
+            // 按账号存储的偏好（SettingsStore.sessionOrganizationFlow(accountId)）不动其它账号。
+            runCatching { withContext(ioDispatcher) { settingsStore?.purgeLegacySessionOrganization() } }
+            // R2-14：换号（accountId 变化）必须清 WebView Cookie / WebStorage，避免旧 Web 会话
+            // cookie 留在 WebView；首次绑定（oldAccount 为空）没有旧账号可泄漏，不清理。
+            // 同账号幂等路径已在函数开头提前返回，refresh / Web tokenUpdate 不会走到这里。
+            // CookieManager 回调依赖调用线程 Looper，必须在主线程（storeScope 的 mainDispatcher）调用。
+            if (isAccountSwitch && myEpoch == accountEpoch) {
+                runCatching { onCleanupWebViewState?.invoke() }
             }
         }
     }
