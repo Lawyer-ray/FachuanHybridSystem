@@ -68,6 +68,30 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
 
+  # ── 原生客户端（D-BENCHMARK §2.14）────────────────────────────
+  # 这三套原生栈的依赖锁从来没被任何 ecosystem 盯过：
+  # - `cargo`   → `native/linux/Cargo.lock`（gtk4 / webkitgtk / tokio / reqwest / ring …）
+  # - `gradle`  → `native/android/**/build.gradle.kts` + `gradle/libs.versions.toml` + wrapper
+  # - `nuget`   → `native/windows`（Fachuan.sln + 三个 csproj；WinUI / WindowsAppSDK / xunit）
+  # 与既有 uv / npm / docker 条目互不重叠；每条独立成单，不分组（各自体量小，保持标题可读）。
+  - package-ecosystem: "cargo"
+    directory: "/native/linux"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "gradle"
+    directory: "/native/android"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "nuget"
+    directory: "/native/windows"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
   # ── 前端（pnpm）─────────────────────────────────────────────
   # 为什么必须加这一条（2026-11-26 实测）：上面两条只盯 `/backend` 的 uv 与 workflow
   # 里的 action，`frontend/package.json` + `frontend/pnpm-lock.yaml` **一条都没被盯**。

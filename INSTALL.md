@@ -390,9 +390,9 @@ uv run uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002
 ### 3.6 安装前端
 
 ```bash
-# Node ≥ 22.13 + pnpm 12.6.0（Ubuntu 源不提供 pnpm）
+# Node ≥ 22.13 + pnpm 12.31.0（Ubuntu 源不提供 pnpm）
 node -v                 # 需 ≥22.13；不足请用 NodeSource/nvm 安装
-command -v pnpm || sudo npm install -g pnpm@12.6.0
+command -v pnpm || sudo npm install -g pnpm@12.31.0
 
 cd frontend
 pnpm install

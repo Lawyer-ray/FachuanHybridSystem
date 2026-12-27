@@ -228,6 +228,12 @@ test = [
 
 [tool.uv]
 default-groups = ["dev", "test"]
+# 依赖冷却期（D-BENCHMARK §2.14）：新版本发布 7 天内不解析（`uv lock` / `uv add` 生效；
+# 已在 uv.lock 里锁定的版本不受影响，`uv sync --frozen` 照旧）。
+# 目的：给供应链投毒（上游账号被盗后立刻发一版恶意包）留出被发现与 yank 的窗口。
+# 写法同前端 `frontend/pnpm-workspace.yaml` 的 `minimumReleaseAge`（24h）口径。
+# 需要紧急升级某包时：在命令行临时 `UV_EXCLUDE_NEWER=...` 或先删/改本行并说明原因。
+exclude-newer = "7 days"
 # 传递依赖的安全下限（pip-audit 门禁要求）。
 # virtualenv 由 pre-commit 引入（仅开发期用），21.14.9 修了 6 个 CVE（激活脚本
 # 命令注入、pyvenv.cfg 行边界注入等）；不约束的话 uv 会锁到 21.13.0。

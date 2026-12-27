@@ -2,7 +2,7 @@
   "name": "fachuan-frontend",
   "private": true,
   "version": "0.1.0",
-  "packageManager": "pnpm@12.6.0",
+  "packageManager": "pnpm@12.31.0",
   "type": "module",
   "engines": {
     "node": ">=22.13"
