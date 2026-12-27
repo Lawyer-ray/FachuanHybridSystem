@@ -313,7 +313,7 @@ private struct BinderEvidenceDropDelegate: DropDelegate {
             let to = items.firstIndex(where: { $0.id == item.id }),
             from != to
         else { return }
-        withAnimation(.easeInOut(duration: 0.15)) {
+        FachuanMotion.run(reduceMotion: false, animation: .easeInOut(duration: 0.15)) {
             items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         }
     }

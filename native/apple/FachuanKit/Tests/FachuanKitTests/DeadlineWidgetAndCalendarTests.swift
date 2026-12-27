@@ -193,7 +193,7 @@ final class DeadlineWidgetAndCalendarTests: XCTestCase {
 
         XCTAssertEqual(
             planA.items.map(\.identifier),
-            ["fachuan-reminder-abc123def456-7", "fachuan-reminder-abc123def456-8"]
+            ["fachuan-reminder-sample-account-prefix-7", "fachuan-reminder-sample-account-prefix-8"]
         )
         XCTAssertEqual(planA.items.map(\.identifier), planAgain.items.map(\.identifier))
         XCTAssertEqual(

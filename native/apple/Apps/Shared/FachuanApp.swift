@@ -595,6 +595,15 @@ private struct AppRootView: View {
     #endif
 }
 
+#if os(macOS)
+/// 菜单栏工作台「打开设置」：写持久请求标记，由主窗口 `consumePendingOpenSettings` 消费一次。
+/// （MAC-R1-002：主窗口可能尚未建好，禁用同步 NotificationCenter.post。）
+@MainActor
+func fachuanRequestOpenSettingsFromMenuBar(model: AppModel) {
+    model.requestOpenSettings()
+}
+#endif
+
 /// Web 地址配置非法（AUDIT P1-7 fail-closed）：不创建 WKWebView、不注入 JWT，只说明原因与设置入口。
 /// `rawValue` 是本机设置里当前填写的地址（非凭据），便于用户对照修正。
 private struct WebConfigurationErrorView: View {

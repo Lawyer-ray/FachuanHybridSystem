@@ -110,10 +110,10 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
         return .file(ownerKind: ownerKind, ownerID: ownerID, subpath: subpath)
     }
 }
-#endif
-
 /// FileProvider 枚举 observer 非 Sendable；单次交接用 @unchecked Sendable 盒跨 Task 传递。
 private struct SendableObserver: @unchecked Sendable {
     let observer: NSFileProviderEnumerationObserver
     init(_ observer: NSFileProviderEnumerationObserver) { self.observer = observer }
 }
+
+#endif
