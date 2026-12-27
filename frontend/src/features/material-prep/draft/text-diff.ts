@@ -51,6 +51,21 @@ const PUNCT_MAP: Record<string, string> = {
 const LATEX_TEXT_CMD_RE = /\\(?:text|textbf|textrm|underline|mbox|mathrm)\s*\{([^{}]*)\}/g
 const LATEX_CMD_RE = /\\[a-zA-Z]+/g
 const TAG_ANY_RE = /<\s*\/?\s*[a-zA-Z][^>]*>/g
+
+/**
+ * 反复剥 HTML 标签直到稳定：单趟替换遇到 `<scr<script>ipt>` 会重新拼出标签
+ * （CodeQL `js/incomplete-multi-character-sanitization`）。这里只是归一化文本，
+ * 而非安全边界；多剥几趟对正常输入结果不变。
+ */
+function stripHtmlTags(text: string): string {
+  let out = text
+  let previous = ''
+  while (out !== previous) {
+    previous = out
+    out = out.replace(TAG_ANY_RE, '')
+  }
+  return out
+}
 const NOISE_CHARS_RE = /[#*`|>\-_~=\s\u3000]+/g
 
 /**
@@ -64,7 +79,7 @@ export function normalizeForDiff(text: string): string {
   let raw = String(text ?? '')
   raw = raw.replace(LATEX_TEXT_CMD_RE, '$1')
   raw = raw.replace(LATEX_CMD_RE, '')
-  raw = raw.replace(TAG_ANY_RE, '')
+  raw = stripHtmlTags(raw)
   raw = raw.replace(/\$/g, '').replace(/\\_/g, '_')
   raw = raw.replace(/\{/g, '').replace(/\}/g, '')
   raw = raw.replace(/\\n/g, ' ').replace(/\\t/g, ' ')

@@ -299,8 +299,10 @@ export function FilePreviewCard({
             onDirtyChangeRef.current?.(d)
           }}
           onPluginMessage={(m: PluginBridgeMessage) => {
-            // 只关心「选区」：插件在律师框选后推送，宿主把它变成指令。
-            // 其余类型（ready/inserted/applied）由上层按需处理，这里不转发。
+            // 就地落修订通道也要吃 ready/hello/applied（已由 OfficeView 校验过 origin）：
+            // 先转给 liveApply，再处理「选区」——插件在律师框选后推送，宿主把它变成指令。
+            // 运行时的消息体保留原始 source 字段（OfficeView 的类型只声明已知字段）
+            liveApply.onPluginMessage(m)
             if (m.type !== 'selection') return
             const sel = m.text.trim()
             // 点了「AI 改写」但没框选：原先静默丢弃，看着像按钮坏了

@@ -23,8 +23,20 @@
  * 手拼回退：时间戳 + 两段随机，36 进制的长度远超碰撞概率需要，也远低于后端 64 字符
  * 的长度上限（超上限后端会把它归一成空串 = 不去重，等于白做）。
  */
+let fallbackSeq = 0
+
 export function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  const rand = () => Math.random().toString(36).slice(2, 10)
-  return `${Date.now().toString(36)}-${rand()}-${rand()}`
+  // 非 secure context（真机 Safari 走局域网 http）没有 randomUUID，但 getRandomValues
+  // 仍可用；用 CSPRNG 生成 16 字节十六进制，避免 Math.random（CodeQL js/insecure-randomness）。
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  // 连 getRandomValues 都没有的极端环境：进程内单调计数 + 高分辨率时钟，保证同一毫秒内
+  // 连续调用也不重复（键只要求跨标签页/跨设备唯一与不碰撞，不是密钥）。
+  fallbackSeq = (fallbackSeq + 1) % 0xffffff
+  const clock = typeof performance !== 'undefined' ? Math.floor(performance.now() * 1000).toString(36) : '0'
+  return `${Date.now().toString(36)}-${fallbackSeq.toString(36)}-${clock}`
 }

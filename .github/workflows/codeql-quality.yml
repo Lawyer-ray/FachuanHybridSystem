@@ -1,0 +1,58 @@
+name: codeql-quality
+
+# 质量查询（原 `security-and-quality` 套件里的 note 级存量）独立成轨（D-BENCHMARK §2.5）。
+#
+# 为什么拆：
+# - 主门禁 `codeql.yml` 用 `security-extended`（只含安全查询），`Alerts gate` 对
+#   Security tab 里 open 的 error/warning 严格卡 0，且不再被 note 级质量存量拖红。
+# - 质量类查询（unused-global-variable / ineffectual-statement / unused-import /
+#   empty-except / cyclic-import 等）仍有观察价值，但存量 337 条（含测试代码 31 条）
+#   且误报率高（详见 `codeql.yml` 历史注释）。本 workflow 用 `code-quality` 套件
+#   定期扫一遍，结果只进运行日志 / job summary（`upload: never` 不上传 SARIF），
+#   **不会写入或改写 code-scanning 告警**，也不进 branch protection。
+#
+# 触发：每周一次（避开主门禁的周日 04:00）+ 手动 workflow_dispatch；不在 PR / push
+# 上跑（省分钟数，也不制造噪声）。
+on:
+  schedule:
+    - cron: "0 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Quality queries
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      security-events: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ["python", "javascript-typescript"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL (code-quality)
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          # `queries` 输入会覆盖 config-file 里的 queries（无 `+` 前缀），
+          # 于是共用同一份 paths-ignore（排除测试代码）；query-filters 仍沿用。
+          config-file: ./.github/codeql/codeql-config.yml
+          queries: code-quality
+
+      - name: Analyze (code-quality, 不上传告警)
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}/quality"
+          # 关键：只跑查询、不写 code-scanning（不上传 SARIF），不碰 Security tab 存量，
+          # 也不影响 `Alerts gate`。
+          upload: never

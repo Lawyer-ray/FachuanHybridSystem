@@ -1,0 +1,39 @@
+# CodeQL 自定义配置（`codeql.yml` 与 `codeql-quality.yml` 共用）。
+#
+# 两件事：
+# 1. `paths-ignore`：把测试代码排除出分析面。测试用例里有大量故意构造的
+#    不安全样例（`assertFalse(url.startswith("https://"))`、假 token、内联
+#    HTML 夹具等），它们既不是可被攻击的生产面，又会以 note/error 形式长期
+#    占住告警存量（实测 backend/tests 贡献 31 条 note）。CodeQL 支持
+#    `paths-ignore` 的只有解释型语言（Python / JS-TS）与无编译语言，本仓
+#    恰好只扫这三类（python / javascript-typescript / actions）。
+#    ⚠️ 语法约束（GitHub 文档）：`**` 只能在路径首尾或两侧带 `/`，
+#    不能和别的字符混在同一个段里；含 `*` 的条目要加引号。
+# 2. `query-filters`：只排除 `actions/unpinned-tag`。该规则要求把 GitHub
+#    Actions 全部钉到 commit SHA，本仓当前统一钉到 major tag（`@v7` 等，
+#    dependabot 每周升）。仓库里**只有**这一批 unpinned 告警（实测 13 条
+#    warning，引入 actions 语言的首轮即全量命中），SHA pin 是独立的供应链
+#    主题（D-BENCHMARK 另有条目），不在本次 CodeQL 改造范围；放这里显式
+#    豁免并把理由写清楚，避免静默压掉而没人知道。
+#    `actions/missing-workflow-permissions` **不豁免**：那是真防线
+#    （#841 已给 8 个 workflow 补齐顶层 `permissions: contents: read`），
+#    以后新增 workflow 漏写权限会被这里抓出来。
+name: Fachuan CodeQL configuration
+disable-default-queries: true
+queries:
+  - uses: security-extended
+
+paths-ignore:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/*.test.*'
+  - '**/*.spec.*'
+  - '**/__mocks__/**'
+  - '**/__tests__/**'
+  - 'frontend/e2e/**'
+  - 'frontend/src/test-setup.ts'
+  - 'native/android/**/src/test/**'
+
+query-filters:
+  - exclude:
+      id: actions/unpinned-tag

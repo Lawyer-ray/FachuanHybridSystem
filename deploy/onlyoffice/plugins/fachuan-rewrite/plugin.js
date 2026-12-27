@@ -424,6 +424,9 @@
 
   /* ---------- 协议入口 ---------- */
   window.addEventListener("message", function (e) {
+    // 只接受宿主页面（pageWin）发来的消息：消息体里的 source 字段谁都能填，
+    // 只有 e.source 是浏览器背书的事实（CodeQL js/missing-origin-check）。
+    if (e.source !== pageWin) return;
     var d = e.data;
     if (!d || d.source !== "fachuan-page") return;
     var ad = adapter();

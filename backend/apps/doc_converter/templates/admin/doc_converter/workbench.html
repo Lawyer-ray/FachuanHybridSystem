@@ -373,9 +373,20 @@
         tbody.innerHTML = '';
         selectedFiles.forEach(function(f, idx) {
             var tr = document.createElement('tr');
-            tr.innerHTML = '<td>' + escHtml(f.name) + '</td>'
-                + '<td class="dc-file-size">' + formatSize(f.size) + '</td>'
-                + '<td><button class="dc-file-remove" data-idx="' + idx + '">&times;</button></td>';
+            var tdName = document.createElement('td');
+            tdName.textContent = f.name;
+            var tdSize = document.createElement('td');
+            tdSize.className = 'dc-file-size';
+            tdSize.textContent = formatSize(f.size);
+            var tdAction = document.createElement('td');
+            var removeBtn = document.createElement('button');
+            removeBtn.className = 'dc-file-remove';
+            removeBtn.setAttribute('data-idx', String(idx));
+            removeBtn.textContent = '×';
+            tdAction.appendChild(removeBtn);
+            tr.appendChild(tdName);
+            tr.appendChild(tdSize);
+            tr.appendChild(tdAction);
             tbody.appendChild(tr);
         });
         // 绑定删除

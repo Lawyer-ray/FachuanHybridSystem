@@ -7,9 +7,11 @@
  * 找不到、内核超时）都 resolve(false)，use-rewrite-refresh 据此降级为换
  * key 重载——失败路径与没有本 hook 时完全一致。
  *
- * 监听挂在 window 上而非借 OfficeView 的 onPluginMessage 转发：插件桥的
- * 消息本来就 postMessage 到宿主窗口，直接听省去调用方接线；FilePreview
- * 这类没接 onPluginMessage 的挂载点也因此同享就地落笔。
+ * 消息入口走 OfficeView 的 onPluginMessage（调用方转发给 onPluginMessage）：
+ * 原先本 hook 自己在 window 上挂 `message` 监听，但那条路没有 origin 白名单，
+ * 任意 iframe 都能伪造 `applied{ok:true}` 把画布标成已同步（CodeQL
+ * js/missing-origin-check）。OfficeView 已经校验 e.origin === DS origin 且
+ * source === 'fachuan-plugin'，经它转发后本 hook 不再直接听 window。
  */
 
 import { useEffect, useRef } from 'react'
@@ -42,6 +44,8 @@ export function useLiveRewriteApply({ enabled, key, fileUrl }: {
 }): {
   /** 挂到 OfficeView 的 onEditorReady（与既有句柄保存逻辑并联调用） */
   onEditorReady: (h: OfficeEditorHandle | null) => void
+  /** 挂到 OfficeView 的 onPluginMessage（把已校验来源的插件消息转给本 hook） */
+  onPluginMessage: (m: (PluginBridgeMessage & { source?: string }) | null | undefined) => void
 } {
   const editorRef = useRef<OfficeEditorHandle | null>(null)
   const pluginReadyRef = useRef(false)
@@ -59,42 +63,44 @@ export function useLiveRewriteApply({ enabled, key, fileUrl }: {
   /** 在途一次 apply 的回执槽：插件是单槽回调，同 key 同时只该有一条 */
   const pendingRef = useRef<{ resolve: (ok: boolean) => void; timer: number } | null>(null)
 
-  useEffect(() => {
-    function onMessage(e: MessageEvent) {
-      const d = e.data as (PluginBridgeMessage & { source?: string }) | null
-      if (!d || d.source !== 'fachuan-plugin') return
-      if (d.type === 'ready' || d.type === 'hello') pluginReadyRef.current = d.supported !== false
-      if (d.type === 'applied' && pendingRef.current) {
-        const { resolve, timer } = pendingRef.current
-        pendingRef.current = null
-        window.clearTimeout(timer)
-        if (!(d.result && d.result.ok)) {
-          resolve(false)
-          return
-        }
-        /**
-         * 画布上已经长出修订痕迹，但后端只知道「磁盘被外部写过」（external_write_seq
-         * 抬了一代，canvas_seq 还是旧的）。不把「画布已同步」登记回去，律师接着
-         * 在这份画布上编辑并保存时，后端会把这次保存当成**旧画布覆盖**而丢掉，
-         * 并且为了不让 DS 无限重试仍应答 `error:0` —— 律师看到「已保存」，
-         * 内容却没落盘。
-         *
-         * ack 失败就当作「就地落笔失败」返回 false：宁可降级成换 key 重载
-         * （慢但正确），也不能留一个「以为同步了、其实没同步」的画布。
-         */
-        const path = fileUrlRef.current
-        if (!path) {
-          resolve(false)
-          return
-        }
-        void ackCanvasSynced(path)
-          .then((r) => resolve(!!r.ok))
-          .catch(() => resolve(false))
+  /**
+   * 处理一条由 OfficeView 转发的插件桥消息。
+   *
+   * OfficeView 已校验 `e.origin === DS origin` 且 `data.source === 'fachuan-plugin'`；
+   * 这里再校一次 source 作为纵深防御（也是本模块单测锁定的契约）。
+   */
+  function onPluginMessage(m: (PluginBridgeMessage & { source?: string }) | null | undefined): void {
+    const d = m
+    if (!d || d.source !== 'fachuan-plugin') return
+    if (d.type === 'ready' || d.type === 'hello') pluginReadyRef.current = d.supported !== false
+    if (d.type === 'applied' && pendingRef.current) {
+      const { resolve, timer } = pendingRef.current
+      pendingRef.current = null
+      window.clearTimeout(timer)
+      if (!(d.result && d.result.ok)) {
+        resolve(false)
+        return
       }
+      /**
+       * 画布上已经长出修订痕迹，但后端只知道「磁盘被外部写过」（external_write_seq
+       * 抬了一代，canvas_seq 还是旧的）。不把「画布已同步」登记回去，律师接着
+       * 在这份画布上编辑并保存时，后端会把这次保存当成**旧画布覆盖**而丢掉，
+       * 并且为了不让 DS 无限重试仍应答 `error:0` —— 律师看到「已保存」，
+       * 内容却没落盘。
+       *
+       * ack 失败就当作「就地落笔失败」返回 false：宁可降级成换 key 重载
+       * （慢但正确），也不能留一个「以为同步了、其实没同步」的画布。
+       */
+      const path = fileUrlRef.current
+      if (!path) {
+        resolve(false)
+        return
+      }
+      void ackCanvasSynced(path)
+        .then((r) => resolve(!!r.ok))
+        .catch(() => resolve(false))
     }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [])
+  }
 
   useEffect(() => {
     if (!enabled) return
@@ -119,5 +125,6 @@ export function useLiveRewriteApply({ enabled, key, fileUrl }: {
       // 画布重建（换 key 重载/换文件）后插件重新握手，ready 态作废重记
       if (!h) pluginReadyRef.current = false
     },
+    onPluginMessage,
   }
 }
