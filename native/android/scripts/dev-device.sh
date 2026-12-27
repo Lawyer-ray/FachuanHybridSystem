@@ -9,6 +9,7 @@
 #   mirror                            启动双窗 scrcpy（手机左窗、平板右窗，保持亮屏）
 #   wifi    [target] --enable-wireless [--lan] 显式确认后开启无线 ADB（tcpip 5555，默认拒绝执行，C-23）
 #   cmd     <target> <cmd> [k=v ...]  向指定设备/双机同步发 Debug 广播指令并打印同步 JSON 回执
+#                                      含空格的文本请加引号：cmd all share text='a b c'
 #                                       set_env 用法：set_env preset=local | set_env preset=lan host=<ip> |
 #                                       set_env api=<apiBaseUrl> web=<webBaseUrl>（api/web 必须成对；只传 127.0.0.1 的 api 会自动补本机 web）
 #   tap     <target> <id-or-text>     进程内 Compose 语义树毫秒级点击（未命中时自动回退 uiautomator）
@@ -121,6 +122,19 @@ fetch_debug_token() {
     "${ADB}" -s "${serial}" shell run-as "${PKG}" cat files/fachuan_debug_token </dev/null 2>/dev/null | tr -d '\r\n' || true
 }
 
+# 将单个参数转义为设备端 shell 可安全解析的 POSIX 单引号字面量（内部单引号写成 '\''）。
+shell_quote() {
+    local sq="'"
+    local quoted="'"
+    local rest="$1"
+    while [[ "${rest}" == *"${sq}"* ]]; do
+        quoted+="${rest%%"${sq}"*}${sq}\\${sq}${sq}"
+        rest="${rest#*"${sq}"}"
+    done
+    quoted+="${rest}'"
+    printf '%s' "${quoted}"
+}
+
 # 向单台设备同步发送 Ordered Broadcast 并解包 resultData（纯 JSON）
 # 自动从设备私有目录读取 token 并作为 --es token 附带，保持 `cmd` / `tap` / `dump` 等全部子命令兼容。
 broadcast_sync() {
@@ -136,8 +150,16 @@ broadcast_sync() {
     if [[ $# -gt 0 ]]; then
         extras+=("$@")
     fi
+    # N-R8-03：adb shell 会把所有参数用空格拼成一条设备端命令行再由设备 shell 解析，
+    # 未转义的空格/引号/& 会被拆词或展开（如 text="a b c" 只留首词）。逐项用 POSIX 单引号转义，
+    # 整条命令作为单个字符串交给 adb shell。
+    local quoted="am broadcast -a $(shell_quote "${DEBUG_ACTION}") -p $(shell_quote "${PKG}")"
+    local e
+    for e in "${extras[@]}"; do
+        quoted+=" $(shell_quote "${e}")"
+    done
     local raw
-    raw=$("${ADB}" -s "${serial}" shell am broadcast -a "${DEBUG_ACTION}" -p "${PKG}" ${extras[@]+"${extras[@]}"} </dev/null 2>&1 || true)
+    raw=$("${ADB}" -s "${serial}" shell "${quoted}" </dev/null 2>&1 || true)
     python3 - "${raw}" <<'PY'
 import re, sys
 raw = sys.argv[1]
@@ -325,6 +347,7 @@ cmd_broadcast() {
         echo "      $0 cmd all set_env preset=local" >&2
         echo "      $0 cmd all set_env preset=lan host=192.168.1.10" >&2
         echo "      $0 cmd all set_env api=http://127.0.0.1:8002/api/v1 web=http://127.0.0.1:5090（api/web 必须成对）" >&2
+        echo "      $0 cmd all share text='a b c'   # 含空格文本请加引号" >&2
         exit 1
     fi
     local target="$1"
