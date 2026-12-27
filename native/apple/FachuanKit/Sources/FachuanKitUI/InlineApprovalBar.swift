@@ -162,6 +162,10 @@ public struct InlineApprovalBar: View {
 
     /// 收到时刻：`createdAt` 解析不出来时作为超时窗口起点（与 ApprovalSheet 同源）。
     @State private var receivedAt = Date()
+    #if os(macOS)
+    /// 仅当用户用 Tab 把焦点移到审批条本身时才响应 Enter/Escape；不抢 Composer 的 Enter。
+    @FocusState private var isKeyboardFocused: Bool
+    #endif
 
     public init(
         approval: PendingApproval,
@@ -422,12 +426,79 @@ public struct InlineApprovalBar: View {
             }
             .padding(.horizontal, FachuanSpacing.md)
             .padding(.vertical, 10)
-            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel, accentBorder: accentRimColor)
+            .fachuanFloatingCard(
+                cornerRadius: FachuanRadius.panel,
+                isFocused: keyboardFocusHighlight,
+                accentBorder: accentRimColor
+            )
         }
         .onChange(of: approval.approvalId) { _, _ in
             receivedAt = Date()
+            #if os(macOS)
+            // 队列切到下一条审批时收回键盘焦点，避免焦点残留导致误触下一条。
+            isKeyboardFocused = false
+            #endif
+        }
+        #if os(macOS)
+        // 只有审批条自身获得焦点（Tab 聚焦）才会收到 onKeyPress；
+        // Composer 的 NSTextView 保持第一响应者时 Enter 仍归 Composer 发送。
+        .focusable()
+        .focused($isKeyboardFocused)
+        .onKeyPress(.return) { handleKeyPress(.return) }
+        .onKeyPress(.escape) { handleKeyPress(.escape) }
+        .help(approvalKeyboardHelp)
+        #endif
+    }
+
+    private var keyboardFocusHighlight: Bool {
+        #if os(macOS)
+        isKeyboardFocused
+        #else
+        false
+        #endif
+    }
+
+    #if os(macOS)
+    private var approvalKeyboardHelp: String {
+        let model = self.model
+        if model.needsSecondConfirmation {
+            return "Tab 聚焦后：高风险操作需在详情中二次确认；Esc 不触发拒绝"
+        }
+        return "Tab 聚焦后：Enter 同意，Esc 拒绝"
+    }
+
+    private func handleKeyPress(_ key: ApprovalKeyboardKey) -> KeyPress.Result {
+        let model = self.model
+        let composing = FachuanKeyboardComposing.isComposing()
+        if composing { return .ignored }
+        let timedOut = model.isTimedOut(at: Date(), receivedAt: receivedAt)
+        let locked = submitState.blocksActions || timedOut
+        let action = ApprovalKeyboardDecision.decide(
+            key: key,
+            isComposing: composing,
+            canApprove: model.canApprove,
+            canDeny: model.canReject,
+            requiresSecondConfirmation: model.needsSecondConfirmation,
+            confirmedSecondStep: false,
+            isSubmitting: locked,
+            allowsEscapeDeny: !model.needsSecondConfirmation
+        )
+        switch action {
+        case .approve:
+            onDecide(true, "")
+            return .handled
+        case .deny:
+            onDecide(false, "")
+            return .handled
+        case .openDetail:
+            onOpenDetail()
+            return .handled
+        case .none:
+            // 尤其包含 critical/needsSecondConfirmation 的 Enter：不批准、不吞键。
+            return .ignored
         }
     }
+    #endif
 
     private func countdownPill(remaining: Int) -> some View {
         HStack(spacing: 3) {

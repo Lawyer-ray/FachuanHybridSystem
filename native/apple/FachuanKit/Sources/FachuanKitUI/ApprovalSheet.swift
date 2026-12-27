@@ -77,6 +77,17 @@ public struct ApprovalSheet: View {
     @State private var showSecondConfirmation = false
     /// 收到时刻：`createdAt` 解析不出来时当窗口起点
     @State private var receivedAt = Date()
+    @FocusState private var reasonFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    /// 默认动作（Return）只给「无需二次确认且当前可批准」的审批；critical / needsSecondConfirmation 不绑快捷键，
+    /// 必须用户点击「同意」打开二次确认弹窗后，再点「确认同意」才可批准。
+    /// 拒绝理由输入框获得焦点时同样不绑默认动作，避免填写拒绝理由时误按 Return 变成同意。
+    private var approveDefaultShortcut: KeyboardShortcut? {
+        let model = self.model
+        guard !model.needsSecondConfirmation, model.canApprove, !reasonFocused else { return nil }
+        return .defaultAction
+    }
 
     public init(
         approval: PendingApproval,
@@ -299,6 +310,7 @@ public struct ApprovalSheet: View {
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.foreground)
                     .textFieldStyle(.plain)
+                    .focused($reasonFocused)
                     .padding(.horizontal, FachuanSpacing.sm)
                     .padding(.vertical, FachuanSpacing.xs)
                     .background(
@@ -321,6 +333,14 @@ public struct ApprovalSheet: View {
                 let locked = submitState.blocksActions || timedOut
                 HStack(spacing: FachuanSpacing.sm) {
                     Spacer()
+                    Button("关闭") {
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+                    .help("关闭审批详情（Esc，不会提交拒绝）")
+                    .accessibilityIdentifier("approval.sheet.close")
+
                     Button("拒绝") {
                         onDecide(false, trimmedReason)
                     }
@@ -329,6 +349,8 @@ public struct ApprovalSheet: View {
                     .disabled(!model.canReject || locked)
 
                     Button("同意") {
+                        // IME 组词中（拒绝理由输入框有未上屏候选）不响应默认按钮的 Return，避免组词回车误批准。
+                        guard !FachuanKeyboardComposing.isComposing() else { return }
                         if model.needsSecondConfirmation {
                             showSecondConfirmation = true
                         } else {
@@ -337,7 +359,13 @@ public struct ApprovalSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(FachuanColor.primary)
+                    .keyboardShortcut(approveDefaultShortcut)
                     .disabled(!model.canApprove || locked)
+                    .help(
+                        model.needsSecondConfirmation
+                            ? "高风险操作：请点击后在弹窗中二次确认（不提供 Enter 快捷批准）"
+                            : (reasonFocused ? "拒绝理由输入中：为避免误触，Enter 不触发同意" : "同意（Enter）")
+                    )
                 }
             }
         }
@@ -347,7 +375,9 @@ public struct ApprovalSheet: View {
             Button("确认同意", role: .destructive) {
                 onDecide(true, trimmedReason)
             }
+            // 安全默认：在二次确认弹窗里 Return 也落到「取消」，必须显式点击「确认同意」。
             Button("取消", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
         } message: {
             Text("该操作风险较高，请确认是否允许执行 \(approval.toolName)（对象：\(model.objectText ?? "未确认")）。")
         }
