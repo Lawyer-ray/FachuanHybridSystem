@@ -70,20 +70,38 @@ public static class ToolView
         return $"{seconds:0.0}s";
     }
 
-    /// <summary>Format tool args as pretty JSON (bounded).</summary>
+    // One shared options instance for every FormatArgs call (the previous code allocated a new
+    // JsonSerializerOptions per call). UnsafeRelaxedJsonEscaping keeps CJK literal instead of
+    // escaping every character to \uXXXX (10k CJK: 30,039 B vs 60,039 B, audit R1 T8); this text
+    // only ever goes into a native TextBlock (never HTML), so relaxed escaping is safe here.
+    private static readonly System.Text.Json.JsonSerializerOptions PrettyRelaxed = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>
+    /// Format tool args as pretty JSON (bounded by text elements, never splitting a surrogate pair
+    /// or combining sequence). Bounded output ends with a single ellipsis and keeps at most
+    /// <paramref name="maxChars"/> visible characters (audit R1 T8).
+    /// </summary>
     public static string FormatArgs(System.Text.Json.JsonElement? args, int maxChars = 2000)
     {
         if (args is not { } a || a.ValueKind == System.Text.Json.JsonValueKind.Undefined) return "{}";
         string text;
         try
         {
-            text = System.Text.Json.JsonSerializer.Serialize(a, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            text = System.Text.Json.JsonSerializer.Serialize(a, PrettyRelaxed);
         }
         catch (System.Text.Json.JsonException)
         {
             text = a.ToString();
         }
-        return text.Length <= maxChars ? text : text[..maxChars] + "…";
+        // Count text elements (visible characters), not UTF-16 code units: 2000 emoji are 4000
+        // units but only 2000 visible chars and must not be truncated early.
+        var elements = System.Globalization.StringInfo.ParseCombiningCharacters(text);
+        if (elements.Length <= maxChars) return text;
+        return DisplayText.TruncateByTextElements(text, maxChars) + "…";
     }
 
     public static string TruncateContent(string content, int maxChars = 2000)
