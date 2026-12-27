@@ -47,6 +47,18 @@ DANGER_PATTERNS: tuple[str, ...] = (
     "apply_document_revisions",
     "add_document_comments",
     "create_folder_file",
+    # 持久化提示注入面（B-INJ-10 / 2026-12-26 安全专项）：这些工具落库的是
+    # 「此后每轮对话都带给模型」的记忆/项目笔记/恢复的记忆——被提示注入的
+    # 会话可以借此静默持久化恶意指令（跨会话，项目笔记还跨团队可见）。
+    # 与 ``save_user_skill`` 同一论证：显式升 HIGH，审批卡展示全文，律师签字
+    # 后才允许写入。``save_project_note`` / ``save_case_note`` 原本只命中小写
+    # ``save_``（WRITE_PREFIXES → MEDIUM 静默执行）；``remember`` /
+    # ``restore_memory`` 原先在 WRITE_PREFIXES 里连审批卡都不弹。
+    # 与 ``approval-rules.ts`` 的 ``HIGH_RISK_PATTERNS`` 逐字一致（parity 测试守）。
+    "remember",
+    "restore_memory",
+    "save_project_note",
+    "save_case_note",
     # 技能写面（2026-11-28 P3）：``save_user_skill`` 的名字只命中小写前缀
     # ``save_``（= WRITE_PREFIXES → MEDIUM = **静默执行、不弹窗**），但它落库的是
     # 一段「此后每轮对话都带给模型」的指令——被提示注入的会话可以借此静默持久化
@@ -171,12 +183,9 @@ WRITE_PREFIXES: tuple[str, ...] = (
     "convert_",
     "analyze_",
     "parse_document",
-    # 2026-10-25 记忆：``remember`` / ``restore_memory`` 是写入但工具名不含
-    # 常规写前缀，此前被判 LOW（连留痕都没有）。记忆会直接影响后续所有
-    # 会话的输出，写入必须有审计痕迹。删除侧走 ``forget_``（已入 DANGER，
-    # 需人工审批）——模型不能静默抹掉律师的记忆。
-    "remember",
-    "restore_memory",
+    # 记忆写入（B-INJ-10）：``remember`` / ``restore_memory`` 已升入
+    # DANGER_PATTERNS（HIGH，走审批卡），不再作为 WRITE_PREFIXES 的 MEDIUM
+    # 兜底；删除侧 ``forget_`` 同样在 DANGER（需人工审批）。
     # 扫描件归档：
     # ``archive_pdf_split_to_case_folder`` 把拆解结果落盘到律师的案卷目录，
     # 名字里没有常规写前缀，不补就只能判 LOW（连留痕都没有）。

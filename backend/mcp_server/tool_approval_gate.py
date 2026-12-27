@@ -81,6 +81,7 @@ from apps.agent.services.approval.risk import short_tool_name
 # 审批被拒也要留台账（``AgentUiAction``）：之前这条路库里零记录，「他明确拒绝过什么」
 # 事后无法回答。audit 模块顶层只有 stdlib，导入它不会把 Django 拖进本文件。
 from apps.agent.services.ui_action.audit import record_denial
+from mcp_server.approval_context import clear_tool_approved, enter_tool_call, exit_tool_call, mark_tool_approved
 from mcp_server.identity import current_user_id, request_authorization, verified_session_id
 
 logger = logging.getLogger(__name__)
@@ -397,11 +398,26 @@ class ToolApprovalGateMiddleware:
         call_next: CallNext,
     ) -> HandlerResult:
         mode = gate_mode()
-        if mode == MODE_OFF or ctx.method != "tools/call":
+        if ctx.method != "tools/call":
             return await call_next(ctx)
+        if mode == MODE_OFF:
+            # 一键回滚：不拦，但仍标记「MCP 工具调用」来源——REST 的持久化记忆写
+            # 入口据此落 pending（B-INJ-10：不能因为闸门关了就让未确认写入静默生效）。
+            clear_tool_approved()
+            token = enter_tool_call()
+            try:
+                return await call_next(ctx)
+            finally:
+                exit_tool_call(token)
+        # 每次 tools/call 入口重置批准标记并登记工具调用上下文（client 据此
+        # 附带来源头）；stdio 单进程会复用请求上下文，不清会把上一次「已批准」
+        # 漏给下一次未批准的调用（B-INJ-10）。
+        clear_tool_approved()
+        tool_call_token = enter_tool_call()
         try:
             decision = await self._guarded(ctx, mode)
         except Exception as exc:
+            exit_tool_call(tool_call_token)
             # fail-closed：不回滚成放行。审批链路自身坏了绝不能变成「无人闸门」。
             logger.warning(
                 "审批闸门异常，按 fail-closed 拒绝（工具未执行）: method=%s err=%r",
@@ -415,10 +431,15 @@ class ToolApprovalGateMiddleware:
                 "（fail-closed：审批服务不可用期间一律拒绝）。请勿重复调用同一工具同一参数，待服务恢复后重试。"
             )
         if decision is not None:
+            exit_tool_call(tool_call_token)
             return decision
         # ``call_next`` 必须在 try 之外：它抛出的 MCPError（参数校验失败、工具自身
         # 业务错误）要原样上抛，不能被上面的 fail-closed 改写成「审批闸门异常」。
-        return await call_next(ctx)
+        # 工具执行期间保留 in_tool_call 上下文（client 据此附带 MCP 来源头）。
+        try:
+            return await call_next(ctx)
+        finally:
+            exit_tool_call(tool_call_token)
 
     async def _guarded(
         self,
@@ -456,11 +477,13 @@ class ToolApprovalGateMiddleware:
         )
         if await _consume_db_grant(dedupe):
             logger.info("审批台账（DB）命中，直接放行: tool=%s", short_name)
+            mark_tool_approved()
             return None
         # 第二优先：本闸门自己发过的同一轮重试（Redis，含身份指纹）。
         key = grant_key(tool_name, tool_args)
         if _consume_grant(key):
             logger.info("审批台账（本轮重试）命中，直接放行: tool=%s", short_name)
+            mark_tool_approved()
             return None
         approved, approval_id, reason = await _await_approval(
             tool_name,
@@ -496,6 +519,7 @@ class ToolApprovalGateMiddleware:
             with suppress(Exception):
                 await _consume_db_grant(dedupe, approval_id=approval_id)
         _store_grant(key, approval_id)
+        mark_tool_approved()
         logger.info("审批通过，放行: tool=%s approval=%s", short_name, approval_id or "-")
         return None
 

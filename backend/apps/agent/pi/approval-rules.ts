@@ -65,6 +65,13 @@ export const HIGH_RISK_PATTERNS: readonly string[] = [
   // `save_user_skill` 只命中小写前缀 `save_`（= WRITE_PREFIXES → medium，
   // 静默执行不弹窗），但它落库的是一段「此后每轮对话都带给模型」的指令。
   // 显式升 high 后审批卡会把 title/description/body 全文展示给律师。
+  // 持久化提示注入面（B-INJ-10 / 2026-12-26 安全专项，与 Python DANGER_PATTERNS
+  // 逐字同步）：记忆 / 项目笔记 / 恢复记忆落库后都会进后续会话的 system prompt
+  // （项目笔记还跨团队可见）。显式升 high 后审批卡展示全文，律师签字才写入。
+  "remember",
+  "restore_memory",
+  "save_project_note",
+  "save_case_note",
   "save_user_skill",
   "delete",
   "remove_",
@@ -181,8 +188,8 @@ export const WRITE_PREFIXES: readonly string[] = [
   "convert_",
   "analyze_",
   "parse_document",
-  "remember",
-  "restore_memory",
+  // 记忆写入（B-INJ-10）：remember / restore_memory 已升入 HIGH_RISK_PATTERNS，
+  // 不再作为 WRITE_PREFIXES 的 medium 兜底。
   // 扫描件归档（archive_pdf_split_to_case_folder）：落盘到律师案卷目录，幂等且不覆盖，
   // 与 generate_/export_/bind_ 同档（MEDIUM）；不补就只能判 LOW = 无留痕。
   "archive_",
