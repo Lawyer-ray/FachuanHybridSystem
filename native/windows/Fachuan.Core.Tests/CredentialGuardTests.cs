@@ -179,7 +179,7 @@ public sealed class DraftClearAllTests : IDisposable
         Assert.Equal("", storage.Get(null));
         Assert.Equal("", storage.Get("s-1"));
         Assert.Equal("", new DraftStorage(_path).Get("s-1"));
-        Assert.Equal("{}", File.ReadAllText(_path).Trim());
+        Assert.Equal("{}", DraftStorage.ReadDecryptedArchive(_path).Trim());
     }
 
     [Fact]
@@ -200,7 +200,7 @@ public sealed class DraftClearAllTests : IDisposable
             Assert.Empty(Directory.GetFiles(dir, "drafts.json.corrupt-*"));
             Assert.Empty(Directory.GetFiles(dir, "drafts.json.*.tmp"));
             Assert.True(File.Exists(Path.Combine(dir, "unrelated.txt")));
-            Assert.Equal("{}", File.ReadAllText(path).Trim());
+            Assert.Equal("{}", DraftStorage.ReadDecryptedArchive(path).Trim());
             Assert.Equal("", new DraftStorage(path).Get("s-1"));
         }
         finally
@@ -217,7 +217,7 @@ public sealed class DraftClearAllTests : IDisposable
         // Logout path creates a fresh DraftStorage (never loaded) and calls ClearAll.
         new DraftStorage(_path).ClearAll();
         Assert.Equal("", new DraftStorage(_path).Get("s-1"));
-        Assert.Equal("{}", File.ReadAllText(_path).Trim());
+        Assert.Equal("{}", DraftStorage.ReadDecryptedArchive(_path).Trim());
     }
 }
 

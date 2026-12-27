@@ -36,6 +36,8 @@ public sealed partial class WebTabView : UserControl
     private bool _needsClearLocalStorageOnInit;
     private bool _closed;
     private bool _isActive;
+    private string? _userDataDir;
+    private bool _legacyProfilePurged;
 
     public event Action? LogoutFromWebRequested;
 
@@ -228,6 +230,12 @@ public sealed partial class WebTabView : UserControl
         _webRefreshCts = null;
         DetachCoreEvents();
         try { WebView.Close(); } catch (Exception) { }
+        // Disposable profile: remove this launch's UDF so no WebView2 cookies/localStorage remain.
+        if (_userDataDir != null)
+        {
+            WebViewProfilePolicy.RemoveDirectory(_userDataDir);
+            _userDataDir = null;
+        }
     }
 
     private void OnBrowserVersionAvailable(CoreWebView2Environment sender, object args)
@@ -396,7 +404,20 @@ public sealed partial class WebTabView : UserControl
                 runtimeVersion = "";
             }
 
-            var userDataDir = Path.Combine(AppLogger.AppDataDirectory, "webview2");
+            // Disposable per-launch WebView2 profile (temp dir + InPrivate profile): cookies and
+            // localStorage hold bearer tokens and must not persist across restarts. The native
+            // AuthManager re-injects DPAPI-stored tokens via PushTokensAsync before every
+            // navigation, and the bootstrap script restores localStorage from those cookies.
+            // The legacy persistent UDF (%LOCALAPPDATA%\...\webview2) is purged once on upgrade.
+            var ephemeralRoot = WebViewProfilePolicy.EphemeralRoot(Path.GetTempPath(), AppLogger.AppDataDirectory);
+            WebViewProfilePolicy.CleanupStaleRuns(ephemeralRoot, _userDataDir);
+            if (!_legacyProfilePurged)
+            {
+                _legacyProfilePurged = true;
+                WebViewProfilePolicy.PurgeLegacyUserData(
+                    WebViewProfilePolicy.LegacyUserDataDirectory(AppLogger.AppDataDirectory));
+            }
+            var userDataDir = _userDataDir ??= WebViewProfilePolicy.NewRunDirectory(ephemeralRoot);
             Directory.CreateDirectory(userDataDir);
             // Reuse one Environment across retries: EnsureCoreWebView2Async rejects a different
             // Environment instance once the control is initialized, and WebView2.Close() would make
@@ -413,7 +434,27 @@ public sealed partial class WebTabView : UserControl
             if (_closed) return;
             if (WebView.CoreWebView2 == null)
             {
-                await WebView.EnsureCoreWebView2Async(_environment);
+                CoreWebView2ControllerOptions? options = null;
+                try
+                {
+                    options = _environment.CreateCoreWebView2ControllerOptions();
+                    options.IsInPrivateModeEnabled = true;
+                }
+                catch (Exception ex)
+                {
+                    // Older Evergreen runtimes lack ICoreWebView2Environment10: fall back to the
+                    // disposable temp UDF alone (still per-launch, removed on close).
+                    options = null;
+                    AppLogger.Warn("web", $"InPrivate profile unavailable: {ex.GetType().Name}");
+                }
+                if (options != null)
+                {
+                    await WebView.EnsureCoreWebView2Async(_environment, options);
+                }
+                else
+                {
+                    await WebView.EnsureCoreWebView2Async(_environment);
+                }
             }
             if (_closed) return;
 
@@ -430,7 +471,12 @@ public sealed partial class WebTabView : UserControl
             // and SmartScreen URL reputation off for law-firm data minimization (w16-webview2 F2/F12).
             // Newer settings/events are guarded: an older Evergreen runtime may not implement the
             // newer interfaces (Settings4/Settings8) and must degrade instead of breaking init.
-            try { core.Settings.AreDevToolsEnabled = AppDiagnostics.Enabled || System.Diagnostics.Debugger.IsAttached; } catch (Exception ex) { AppLogger.Warn("web", $"AreDevToolsEnabled unavailable: {ex.GetType().Name}"); }
+#if DEBUG
+            try { core.Settings.AreDevToolsEnabled = DebugBuildGate.DevToolsEnabled(true, System.Diagnostics.Debugger.IsAttached); } catch (Exception ex) { AppLogger.Warn("web", $"AreDevToolsEnabled unavailable: {ex.GetType().Name}"); }
+#else
+            // Release: FACHUAN_DIAG no longer exists at compile time; DevTools are always off.
+            try { core.Settings.AreDevToolsEnabled = false; } catch (Exception ex) { AppLogger.Warn("web", $"AreDevToolsEnabled unavailable: {ex.GetType().Name}"); }
+#endif
             try { core.Settings.AreHostObjectsAllowed = false; } catch (Exception ex) { AppLogger.Warn("web", $"AreHostObjectsAllowed unavailable: {ex.GetType().Name}"); }
             try { core.Settings.IsGeneralAutofillEnabled = false; } catch (Exception ex) { AppLogger.Warn("web", $"IsGeneralAutofillEnabled unavailable: {ex.GetType().Name}"); }
             try { core.Settings.IsReputationCheckingRequired = false; } catch (Exception ex) { AppLogger.Warn("web", $"IsReputationCheckingRequired unavailable: {ex.GetType().Name}"); }
