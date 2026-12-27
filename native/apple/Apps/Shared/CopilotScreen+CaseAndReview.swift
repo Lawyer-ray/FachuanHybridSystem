@@ -2,6 +2,64 @@ import Foundation
 import FachuanKit
 import FachuanKitUI
 
+// MARK: - QUALITY §0 #5 评审范围解析缓存
+
+/// `currentReviewScopeResolution` 的输入签名：覆盖它实际读取的每一个字段（会话 id、窗口完整性三态、
+/// 选择器、`reviewModel.options.maxLanes`、以及消息数组里会影响力映射/轮次/栏的每条轻量字段）。
+/// 消息正文（`content` / `thinking`）不影响解析结果，故意不入签名：流式每 33ms 改正文不会造成重算。
+struct ReviewResolutionKey: Equatable, Sendable {
+    var sessionId: String
+    var windowComplete: Bool
+    var selectedBackend: String?
+    var selectedAgents: [String]
+    var maxLanes: Int?
+    var messageCount: Int
+    var messagesSignature: UInt64
+
+    /// 消息数组的顺序敏感签名：只取 `ReviewTurnMapping` 读到的字段
+    /// （`id`、`role`、`serverId`、`isLocalCopy`、`agentKind`）。
+    static func messagesSignature(_ messages: [CopilotMessage]) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine(messages.count)
+        for message in messages {
+            hasher.combine(message.id)
+            hasher.combine(message.role.rawValue)
+            hasher.combine(message.serverId)
+            hasher.combine(message.isLocalCopy)
+            hasher.combine(message.agentKind)
+        }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+}
+
+/// 纯值缓存（与 `SessionStatusCache` 同模式）：同键复用上次解析结果，`buildCount` 供测试钉住不重算。
+struct ReviewResolutionCache: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        var key: ReviewResolutionKey
+        var resolution: ReviewScopeResolution
+    }
+
+    private(set) var entry: Entry?
+    private(set) var buildCount = 0
+
+    func cached(for key: ReviewResolutionKey) -> ReviewScopeResolution? {
+        guard let entry, entry.key == key else { return nil }
+        return entry.resolution
+    }
+
+    @discardableResult
+    mutating func refresh(
+        for key: ReviewResolutionKey,
+        compute: (ReviewResolutionKey) -> ReviewScopeResolution
+    ) -> ReviewScopeResolution {
+        if let entry, entry.key == key { return entry.resolution }
+        buildCount += 1
+        let next = compute(key)
+        entry = Entry(key: key, resolution: next)
+        return next
+    }
+}
+
 extension CopilotScreen {
     @MainActor
     func loadCaseNotes(store: CopilotStore) async {
@@ -210,35 +268,55 @@ extension CopilotScreen {
         await rm.loadOptions()
     }
 
-    func currentReviewScopeResolution(store: CopilotStore) -> ReviewScopeResolution {
-        let sessionId = store.currentSessionId ?? ""
+    func currentReviewScopeResolutionKey(store: CopilotStore, messages: [CopilotMessage]? = nil) -> ReviewResolutionKey {
+        let resolvedMessages = messages ?? store.messages
         // 与 Web `AnswerGroupView` 同口径：已翻到顶或总量不足一页（<200）才视为完整窗口。
         // 新建会话首轮落库前 noMoreHistory 恒为 false，旧判断会把每一轮都误阻断。
-        let windowComplete = (store.noMoreHistory || store.messages.count < 200)
+        let windowComplete = (store.noMoreHistory || resolvedMessages.count < 200)
             && !store.isLoadingHistory && !store.isStreaming
+        return ReviewResolutionKey(
+            sessionId: store.currentSessionId ?? "",
+            windowComplete: windowComplete,
+            selectedBackend: store.selectedBackend,
+            selectedAgents: store.selectedAgents.map(\.kind),
+            maxLanes: reviewModel?.options?.maxLanes,
+            messageCount: resolvedMessages.count,
+            messagesSignature: ReviewResolutionKey.messagesSignature(resolvedMessages)
+        )
+    }
+
+    /// 纯解析（只依赖传入的快照字段，不读 `@Observable` 别名状态；显式 `nonisolated` 供非主线程单测直接调用）。
+    nonisolated static func resolveReviewScope(
+        sessionId: String,
+        windowComplete: Bool,
+        messages: [CopilotMessage],
+        selectedBackend: String?,
+        selectedAgents: [String],
+        maxLanes: Int?
+    ) -> ReviewScopeResolution {
         let mapping = ReviewTurnMapping.fromCompleteTranscript(
             sessionId: sessionId,
-            messages: store.messages,
+            messages: messages,
             windowComplete: windowComplete
         )
         // 取最后一条非本地副本的用户提问；若它尚未落库（serverId 为空），保持 0 →
         // 显式阻断，绝不回退到上一条旧提问的轮次静默展示旧评审。
-        let lastUser = store.messages.last(where: { $0.role == .user && !$0.isLocalCopy })
+        let lastUser = messages.last(where: { $0.role == .user && !$0.isLocalCopy })
         let lastUserMsgId = lastUser?.serverId ?? 0
-        let fallbackKinds = store.selectedAgents.isEmpty
-            ? (store.selectedBackend.map { [$0] } ?? [])
-            : store.selectedAgents.map(\.kind)
+        let fallbackKinds = selectedAgents.isEmpty
+            ? (selectedBackend.map { [$0] } ?? [])
+            : selectedAgents
         let lanes = lastUserMsgId > 0
             ? ReviewTurnMapping.lanesForTurn(
                 userMessageId: lastUserMsgId,
-                in: store.messages,
-                defaultKind: store.selectedBackend,
+                in: messages,
+                defaultKind: selectedBackend,
                 fallbackKinds: fallbackKinds
             )
             : (lastUser != nil
                 ? ReviewTurnMapping.lanesForLastTurn(
-                    in: store.messages,
-                    defaultKind: store.selectedBackend,
+                    in: messages,
+                    defaultKind: selectedBackend,
                     fallbackKinds: fallbackKinds
                 )
                 : fallbackKinds)
@@ -247,7 +325,7 @@ extension CopilotScreen {
         // 都被误阻断（与 Web `AnswerGroupView` 的 reviewTurnOf 同口径）。
         let mappedTurn = lastUserMsgId > 0 ? mapping?.turn(sessionId: sessionId, userMessageId: lastUserMsgId) : nil
         let turn = mappedTurn ?? ReviewTurnMapping.completeTranscriptTurn(
-            messages: store.messages,
+            messages: messages,
             windowComplete: windowComplete
         )
         return ReviewScopeResolver.resolve(
@@ -255,14 +333,61 @@ extension CopilotScreen {
             turn: turn,
             userMessageId: lastUserMsgId > 0 ? lastUserMsgId : nil,
             agents: lanes,
-            maxLanes: reviewModel?.options?.maxLanes
+            maxLanes: maxLanes
         )
     }
 
+    func currentReviewScopeResolution(store: CopilotStore, messages: [CopilotMessage]? = nil) -> ReviewScopeResolution {
+        let resolvedMessages = messages ?? store.messages
+        let key = currentReviewScopeResolutionKey(store: store, messages: resolvedMessages)
+        return reviewScopeResolution(store: store, messages: resolvedMessages, key: key)
+    }
+
+    /// 缓存读路径：同键命中缓存，未命中同步兜底计算但不写 `@State`（body 中禁止写状态）。
+    func reviewScopeResolution(
+        store: CopilotStore,
+        messages: [CopilotMessage]? = nil,
+        key: ReviewResolutionKey? = nil
+    ) -> ReviewScopeResolution {
+        let resolvedMessages = messages ?? store.messages
+        let resolvedKey = key ?? currentReviewScopeResolutionKey(store: store, messages: resolvedMessages)
+        if let cached = reviewResolutionCache.cached(for: resolvedKey) { return cached }
+        return Self.resolveReviewScope(
+            sessionId: resolvedKey.sessionId,
+            windowComplete: resolvedKey.windowComplete,
+            messages: resolvedMessages,
+            selectedBackend: resolvedKey.selectedBackend,
+            selectedAgents: resolvedKey.selectedAgents,
+            maxLanes: resolvedKey.maxLanes
+        )
+    }
+
+    /// 输入变化时刷新评审范围缓存；同键时不重算、不写状态。
+    func refreshReviewResolutionCache(
+        store: CopilotStore,
+        messages: [CopilotMessage]? = nil,
+        key: ReviewResolutionKey? = nil
+    ) {
+        let resolvedMessages = messages ?? store.messages
+        let resolvedKey = key ?? currentReviewScopeResolutionKey(store: store, messages: resolvedMessages)
+        var next = reviewResolutionCache
+        next.refresh(for: resolvedKey) { key in
+            Self.resolveReviewScope(
+                sessionId: key.sessionId,
+                windowComplete: key.windowComplete,
+                messages: resolvedMessages,
+                selectedBackend: key.selectedBackend,
+                selectedAgents: key.selectedAgents,
+                maxLanes: key.maxLanes
+            )
+        }
+        if next != reviewResolutionCache { reviewResolutionCache = next }
+    }
+
     @MainActor
-    func syncReviewScope(store: CopilotStore) {
+    func syncReviewScope(store: CopilotStore, messages: [CopilotMessage]? = nil, key: ReviewResolutionKey? = nil) {
         guard let rm = reviewModel, let sm = synthesisModel, let am = adoptionModel else { return }
-        let resolution = currentReviewScopeResolution(store: store)
+        let resolution = reviewScopeResolution(store: store, messages: messages, key: key)
         let changed = rm.scope != resolution.scope || rm.scopeBlockedReason != resolution.blockedReason
         guard changed else { return }
         rm.updateScope(resolution)
@@ -282,12 +407,16 @@ extension CopilotScreen {
         }
     }
 
-    func liveReviewSynthesisView(store: CopilotStore) -> ReviewSynthesisView? {
+    func liveReviewSynthesisView(
+        store: CopilotStore,
+        messages: [CopilotMessage]? = nil,
+        key: ReviewResolutionKey? = nil
+    ) -> ReviewSynthesisView? {
         guard model.reviewSynthesisAPI != nil else { return nil }
         let rm = reviewModel
         let sm = synthesisModel
         let am = adoptionModel
-        let resolution = currentReviewScopeResolution(store: store)
+        let resolution = reviewScopeResolution(store: store, messages: messages, key: key)
         let availableKinds = store.backends.filter(\.available).map(\.kind)
         return ReviewSynthesisView(
             scope: resolution.scope,

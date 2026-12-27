@@ -58,6 +58,9 @@ struct CopilotScreen: View {
     /// 离线→在线恢复瞬间的确认态（有未决 4s / 无未决 2s 自动隐藏）。
     @State var recoveredContext: NetworkRecoveredContext?
     @State var recoveryHideTask: Task<Void, Never>?
+    // QUALITY §0 #5 投影缓存：把每 body 的 sessionStatusIDs 全量扫描与 review 范围解析收敛到输入变化时。
+    @State var statusCache = SessionStatusCache()
+    @State var reviewResolutionCache = ReviewResolutionCache()
     #if os(iOS)
     @State var showIOSSettings = false
     #elseif os(macOS)
@@ -67,6 +70,9 @@ struct CopilotScreen: View {
     var body: some View {
         let owner = store.draftOwner
         let epoch = owner.selection
+        // 同一 body 内只读一次快照（`store.messages` 每次 getter 都会重跑 `resolvedMessages()` 拷贝）。
+        let messages = store.messages
+        let sessions = store.sessions
         let newDraft: (SessionScope) -> Void = { scope in
             guard isEnabled, store.selection == epoch, model.isOwnedStore(store) else { return }
             store.startDraft(scope: scope)
@@ -97,7 +103,13 @@ struct CopilotScreen: View {
         // 本机偏好按 `AccountNamespace` 隔离：用户名可能改名或在不同部署/租户重名，
         // 不能作为跨部署/跨账号的 UserDefaults 键。
         let accountKey = store.draft.key.account.identifier
-        let statusIDs = sessionStatusIDs()
+        let statusKey = sessionStatusKey(store: store, sessions: sessions)
+        let statusIDs = sessionStatusSnapshot(store: store, key: statusKey)
+        // 评审范围缓存只在已接线评审 API 时启用（与 `liveReviewSynthesisView` 的早退条件同口径），
+        // 未接线时不额外扫消息构造键。
+        let reviewKey: ReviewResolutionKey? = model.reviewSynthesisAPI != nil
+            ? currentReviewScopeResolutionKey(store: store, messages: messages)
+            : nil
         let commandContext = SessionCommandContext(
             windowToken: commandWindowToken,
             isActive: isActive,
@@ -131,7 +143,7 @@ struct CopilotScreen: View {
             }
         )
         let sessionSlice = BotSessionSlice(
-            sessions: store.sessions,
+            sessions: sessions,
             currentSessionId: store.currentSessionId,
             scopeOptions: store.scopeOptions,
             selectedScope: store.selectedScope,
@@ -184,7 +196,7 @@ struct CopilotScreen: View {
         )
 
         let conversationSlice = BotConversationSlice(
-            messages: store.messages,
+            messages: messages,
             isStreaming: store.isStreaming,
             isLoadingHistory: store.isLoadingHistory,
             hasOlder: store.hasOlderHistory,
@@ -208,7 +220,7 @@ struct CopilotScreen: View {
             isSteering: store.isSteering,
             canSteer: store.canSteer,
             skills: store.skills,
-            hasSession: store.currentSessionId != nil && !store.messages.isEmpty,
+            hasSession: store.currentSessionId != nil && !messages.isEmpty,
             background: model.taskMonitor?.background(for: store.currentSessionId) ?? store.background,
             uiActionBanner: store.uiActionBanner,
             uiActionPath: store.uiActionPath,
@@ -217,7 +229,7 @@ struct CopilotScreen: View {
             quoteReplacement: store.pendingQuoteReplacement,
             turnOutputTokens: store.turnOutputTokens,
             turnInputTokens: store.turnInputTokens,
-            reviewSynthesis: liveReviewSynthesisView(store: store),
+            reviewSynthesis: liveReviewSynthesisView(store: store, messages: messages, key: reviewKey),
             crossDeviceBanner: crossDeviceBannerModel(accountKey: accountKey),
             messageCacheNamespace: store.selection.key.sessionID ?? "local",
             offlineCacheBanner: store.offlineCacheBanner,
@@ -320,7 +332,7 @@ struct CopilotScreen: View {
                     store.errorMessage = "这条回复没有可编辑另发的正文。"
                     return
                 }
-                let original = Self.precedingUserQuestion(for: message, in: store.messages)
+                let original = Self.precedingUserQuestion(for: message, in: messages)
                 let seed = original ?? draft.insertionText
                 let plan = MessageActions.planEditAndResend(
                     assistant: message, originalQuestion: original.map { CopilotMessage(role: .user, content: $0) },
@@ -486,6 +498,9 @@ struct CopilotScreen: View {
             accountKey: accountKey,
             windowCommands: windowCommands,
             newDraft: newDraft,
+            messages: messages,
+            statusKey: statusKey,
+            reviewKey: reviewKey,
             pendingCount: statusIDs.pending.count,
             runningCount: statusIDs.running.count
         )
