@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+import math
+import os
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -131,8 +134,120 @@ def _sse(payload: dict[str, Any]) -> bytes:
     return f"{id_line}data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
 
 
+#: chat SSE 在「等审批 / 长工具调用」期间没有业务帧，靠周期性 SSE 注释保活。
+#: 与 Apple `LiveCopilotAPI` 的约定一致：后端每 20s 一帧，客户端 idle timeout 75s
+#: （3.75× 间隔）才有容错余量。环境变量覆盖必须 > 0 且有限，否则回退默认值。
+CHAT_SSE_KEEPALIVE_SECONDS_ENV = "CHAT_SSE_KEEPALIVE_SECONDS"
+DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS = 20.0
+SSE_KEEPALIVE_FRAME = b": keepalive\n\n"
+
+
+def chat_sse_keepalive_seconds() -> float:
+    """解析 keepalive 间隔（秒）：``CHAT_SSE_KEEPALIVE_SECONDS`` 可覆盖，非法值回退默认。"""
+    raw = os.environ.get(CHAT_SSE_KEEPALIVE_SECONDS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("CHAT_SSE_KEEPALIVE_SECONDS=%r 非法，回退默认 %.1fs", raw, DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS)
+        return DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS
+    if not math.isfinite(value) or value <= 0:
+        logger.warning(
+            "CHAT_SSE_KEEPALIVE_SECONDS=%r 必须 > 0，回退默认 %.1fs", raw, DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS
+        )
+        return DEFAULT_CHAT_SSE_KEEPALIVE_SECONDS
+    return value
+
+
+async def with_keepalive(source: AsyncIterable[Any], interval: float) -> AsyncGenerator[Any, None]:
+    """给异步帧源包一层「静默超过 ``interval`` 秒就吐 ``: keepalive`` 注释帧」的包装器。
+
+    语义与 ``apps.agent.backends.ticks.with_ticks`` 同源，但产出的是 SSE 注释而不是
+    ``None``：
+
+    - 正常帧原样透传（bytes 仍是 bytes，str 仍是 str，不转换、不重排、不重复）；
+    - 只有等待下一帧超过 ``interval`` 时插入 ``: keepalive\n\n``，不打断、不重建
+      挂起的那次取帧（取消它会把内层生成器打死）；
+    - 内层异常原样上抛；正常结束 / 取消 / ``GeneratorExit`` 都会收掉取帧并关闭内层
+      生成器，不泄漏 task。
+
+    为什么用「单条 pump task + 按需取帧」而不是每帧一个 ``ensure_future(source.__anext__())``：
+    内层编排链里的 ``async with``（pydantic-ai / MCP / SDK 的 anyio cancel scope）与
+    ``ContextVar`` 有 task 亲和性，跨 task 反复进入/退出会抛
+    ``RuntimeError: Attempted to exit cancel scope in a different task`` 或
+    ``Token was created in a different Context``。整条流始终在同一个 pump task 里迭代，
+    只在调用方要下一帧时才拉取（不预取），保持与直接 ``async for`` 相同的时序与断开语义。
+    """
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError("keepalive interval must be a positive finite number")
+    iterator = aiter(source)
+    # 调用方 → pump 的「要下一帧」信号；结果队列上限 1（每次请求恰好回一帧/结束）。
+    # 队列名避开 ``requests``：bandit B113 会把 ``x.get()`` 误判成 requests 库未设 timeout。
+    pull_signals: asyncio.Queue[None] = asyncio.Queue()
+    results: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
+
+    async def pump() -> None:
+        try:
+            while True:
+                await pull_signals.get()
+                try:
+                    item = await iterator.__anext__()
+                except StopAsyncIteration:
+                    return
+                await results.put(item)
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(Exception):
+                    await aclose()
+
+    pump_task = asyncio.create_task(pump())
+    result_getter: asyncio.Task[Any] | None = None
+    keepalive_frame: bytes | str = SSE_KEEPALIVE_FRAME
+    try:
+        while True:
+            if result_getter is None:
+                pull_signals.put_nowait(None)
+                result_getter = asyncio.create_task(results.get())
+            getter = result_getter
+            done, _ = await asyncio.wait({pump_task, getter}, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                item = getter.result()
+                result_getter = None
+                # 帧类型与源保持一致：bytes 源吐 bytes，str 源吐 str（以首帧为准）。
+                if isinstance(item, str):
+                    keepalive_frame = ": keepalive\n\n"
+                yield item
+                continue
+            if pump_task in done:
+                exc = pump_task.exception()
+                if exc is not None:
+                    raise exc
+                return
+            # SSE 注释行：EventSource 与 Apple SSEClient 都按规范忽略，不产生 UI 事件。
+            # getter 保持挂起——超时只插注释，不取消、不重复取同一帧。
+            yield keepalive_frame
+    finally:
+        if result_getter is not None:
+            result_getter.cancel()
+            with contextlib.suppress(BaseException):
+                await result_getter
+        if not pump_task.done():
+            pump_task.cancel()
+        with contextlib.suppress(BaseException):
+            await pump_task
+
+
 def _sse_response(content: Any) -> StreamingHttpResponse:
-    """构造 SSE 响应并统一补反代头：nginx 默认 proxy_buffering 会把流攒批（TTFB 变秒级）。"""
+    """构造 SSE 响应并统一补反代头：nginx 默认 proxy_buffering 会把流攒批（TTFB 变秒级）。
+
+    异步内容自动包 :func:`with_keepalive`：审批等待（300/900s）与长工具调用期间
+    中间代理/移动网络无字节可读会掐断长连接，周期性 ``: keepalive`` 让每一跳都能
+    把连接判活（同步迭代器只用于立即结束的错误回执，不包）。
+    """
+    if hasattr(content, "__aiter__"):
+        content = with_keepalive(content, chat_sse_keepalive_seconds())
     response = StreamingHttpResponse(content, content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
     response["X-Accel-Buffering"] = "no"
