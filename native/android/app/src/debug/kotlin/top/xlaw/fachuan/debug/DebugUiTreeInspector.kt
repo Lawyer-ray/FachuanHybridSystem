@@ -116,13 +116,15 @@ object DebugUiTreeInspector {
         }.toString()
     }
 
-    internal fun matchScore(hit: UiNodeHit, query: String): Int? = when {
-        hit.tag == query -> 0
-        hit.tag.endsWith("/$query") || (hit.tag.isNotEmpty() && hit.tag.contains(query)) -> 1
-        hit.label == query -> 2
-        hit.label.isNotEmpty() && hit.label.contains(query) -> 3
-        else -> null
-    }
+    /**
+     * 仅允许 testTag 精确匹配（安全审计 C-02）：禁止前缀 / 子串 / label 模糊匹配，
+     * 避免 `tap_tag` 误命中相邻或包含查询串的节点（如查 `approval` 命中 `approval.approve`）。
+     * 需要按文本点击的场景由宿主机脚本回退 `uiautomator` 处理，不经过进程内点击。
+     */
+    internal fun exactTagMatchScore(tag: String, query: String): Int? =
+        if (tag.isNotEmpty() && tag == query) 0 else null
+
+    internal fun matchScore(hit: UiNodeHit, query: String): Int? = exactTagMatchScore(hit.tag, query)
 
     private fun collectAllNodes(): List<UiNodeHit> {
         val roots = getWindowRootViews()

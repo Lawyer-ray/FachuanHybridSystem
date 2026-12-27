@@ -188,9 +188,12 @@ private class DebugBridgeImpl : DebugBridge {
     override fun handleDebugIntent(context: Context, intent: Intent?): Boolean {
         val data = intent?.data ?: return false
         if (data.scheme != DebugCommandParser.SCHEME_DEBUG) return false
+        // 安全审计 C-02：只有独立 DebugDeepLinkActivity 承接 fachuan-debug://；
+        // MainActivity 是 LAUNCHER（exported=true），第三方 App 显式拉起主入口投递调试深链一律忽略。
+        if (context !is DebugDeepLinkActivity) return false
         val command = DebugCommandParser.parseFromUri(data) ?: return true
         val token = DebugCommandParser.extractToken(data)
-        if (!DebugAuthGuard.authorizeExternal(context, command, token)) {
+        if (!DebugAuthGuard.authorizeExternal(context, command, token, DebugAuthGuard.Entry.DEEP_LINK)) {
             Log.w(TAG, "拒绝未授权的高危 Debug 深链: ${command::class.simpleName}")
             return true
         }

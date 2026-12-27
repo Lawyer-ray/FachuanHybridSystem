@@ -6,7 +6,7 @@ tags:
 ---
 - launchApp:
     clearState: false
-- openLink: "fachuan-debug://nav/settings"
+- openLink: "fachuan-debug://nav/settings?token=${MAESTRO_DEBUG_TOKEN}"
 - assertVisible:
     id: "settings.sheet"
 - tapOn:
