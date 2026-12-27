@@ -9,6 +9,7 @@ ApiTrailingSlashMiddleware: 去除 API 路径尾部斜杠。
 from __future__ import annotations
 
 import inspect
+import re
 from typing import Any, cast
 
 from django.conf import settings
@@ -94,7 +95,15 @@ def get_or_compute_org_access(user: Any) -> dict[str, Any] | None:
 
 
 class ApiTrailingSlashMiddleware:
-    """去除 /api/ 路径的尾部斜杠。双模：纯 CPU 无 I/O。"""
+    """去除 /api/ 路径的尾部斜杠。双模：纯 CPU 无 I/O。
+
+    两个例外必须保留尾斜杠（2026-12-28 DAST 探测发现）：
+    - ``/api/``：重定向入口（``api_redirect`` 只认这个 path）；
+    - ``/api/vN/``：API 版本根（Ninja 把 ``api_root`` 注册在 ``/api/v1/``，
+      去掉尾斜杠后变成 ``/api/v1``，路由不存在 → 404，而 OpenAPI 契约里
+      声明了 ``GET /api/v1/`` 返回 200）。原实现只豁免 ``/api/``，
+      ``GET /api/v1/`` 一直 404（schemathesis 的 status_code_conformance 会报）。
+    """
 
     sync_capable = True
     async_capable = True
@@ -107,8 +116,10 @@ class ApiTrailingSlashMiddleware:
 
     def __call__(self, request: HttpRequest) -> Any:
         path = request.path_info or ""
-        if path.startswith("/api/") and path != "/api/" and path.endswith("/"):
-            request.path_info = path.rstrip("/")
+        stripped = path.rstrip("/")
+        is_api_version_root = bool(re.fullmatch(r"/api/v\d+", stripped))
+        if path.startswith("/api/") and path != "/api/" and path.endswith("/") and not is_api_version_root:
+            request.path_info = stripped
 
         if self._is_async:
             return self._adispatch(request)

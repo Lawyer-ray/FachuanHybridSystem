@@ -1,0 +1,194 @@
+name: dast
+
+# DAST / API 契约 fuzz（D-BENCHMARK Q2，安全专项第 2 轮）。
+#
+# 只在 schedule（每周）+ workflow_dispatch 上跑，**不在 pull_request / push 上跑**：
+# 动态扫描要起服务（uv sync + sqlite migrate + uvicorn；前端 pnpm build + vite preview）
+# 且 ZAP / schemathesis 的结果不适合作为 PR 阻断门禁。PR 侧的契约静态防线已经挂在
+# `backend-lint` 的结构测试里：`backend/tests/ci/structure/test_openapi_declared_tags.py`
+# 调用 `scripts/check-openapi-contract.py`（operationId 唯一 / path 参数一致 / $ref 可解析 /
+# default 与 type 一致），几秒级、不联网、不装第三方库。
+#
+# 本 workflow 三个 job：
+# 1. `openapi-contract`：静态层。stdlib 契约校验 + openapi-spec-validator 3.1 规范校验
+#    （2026-12-27 本地实测 main 报 2 个真实错误，已在同一轮修复：ContractPaymentOut.
+#    invoiced_amount 的 default 类型错配、stream_recording 的 GET/HEAD 共用 operationId；
+#    另修复 ApiTrailingSlashMiddleware 把 /api/v1/ 去尾斜杠导致 api_root 404）。
+# 2. `contract-fuzz`：schemathesis 4.7.2 对本地起的 Django（sqlite + 迁移）跑契约 fuzz，
+#    只选 5 个**只读、无需认证、无副作用**的端点（/api/v1/、health、health/live、
+#    health/ready、social/providers）；不跑写接口，不需要真实业务数据。
+# 3. `zap-baseline`：frontend 生产构建 + `vite preview` 静态预览，ZAP baseline 被动扫描。
+#    `fail_action: false` / `allow_issue_writing: false`：只出报告 artifact，不建 issue、
+#    不把告警当失败（静态预览没有生产反代的安全头，首轮告警是基线而非阻断）。
+#
+# 注：ZAP 镜像是 `ghcr.io/zaproxy/zaproxy:stable` 的 digest 钉死（tag 可漂移，digest 不可）。
+# 升级时重新取：`docker buildx imagetools inspect ghcr.io/zaproxy/zaproxy:stable | grep Digest`。
+on:
+  schedule:
+    - cron: "30 4 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: dast-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  openapi-contract:
+    name: OpenAPI contract (static)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Static contract check (stdlib, no deps)
+        run: python3 scripts/check-openapi-contract.py backend/openapi.json
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: OpenAPI 3.1 spec validation (openapi-spec-validator)
+        run: uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator backend/openapi.json
+
+  contract-fuzz:
+    name: Schemathesis contract fuzz (live smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_DEBUG: "1"
+      DB_ENGINE: "sqlite"
+      DATABASE_PATH: "/tmp/dast.sqlite3"
+      PYTHONPATH: "apiSystem:."
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Setup Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Prepare sqlite database (migrate)
+        run: uv run python apiSystem/manage.py migrate --no-input
+
+      - name: Start local Django (uvicorn) and wait for liveness
+        run: |
+          set -euo pipefail
+          nohup uv run python -m uvicorn apiSystem.asgi:application \
+            --host 127.0.0.1 --port 18080 --log-level warning > /tmp/dast-uvicorn.log 2>&1 &
+          echo $! > /tmp/dast-uvicorn.pid
+          for _ in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/health/live || true)"
+            if [ "$code" = "200" ]; then
+              echo "uvicorn ready (/api/v1/health/live -> 200)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error title=DAST::uvicorn 未在 120s 内就绪"
+          tail -60 /tmp/dast-uvicorn.log || true
+          exit 1
+
+      - name: Schemathesis contract fuzz (read-only smoke endpoints)
+        # 只选只读、无需认证、无副作用的 5 个端点；写接口不跑（缺真实数据且会改库）。
+        # `--checks` 用契约一致性四项；`--max-failures` 防玩命跑；`--workers 1` 防打挂本地库。
+        # 注意：工作目录是 backend/，`openapi.json` 就是 `backend/openapi.json`。
+        run: |
+          set -euo pipefail
+          uvx --from schemathesis==4.7.2 schemathesis run openapi.json \
+            -u http://127.0.0.1:18080 \
+            --include-path-regex '^/api/v1/(|health|health/live|health/ready|social/providers)$' \
+            --checks status_code_conformance,content_type_conformance,response_schema_conformance,not_a_server_error \
+            --max-failures 10 --workers 1 --request-timeout 10 \
+            --report junit --report-dir ../dast-reports
+
+      - name: Upload schemathesis report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schemathesis-report
+          path: dast-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop local Django
+        if: always()
+        working-directory: .
+        run: |
+          if [ -f /tmp/dast-uvicorn.pid ]; then
+            kill "$(cat /tmp/dast-uvicorn.pid)" 2>/dev/null || true
+          fi
+
+  zap-baseline:
+    name: ZAP baseline (frontend preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend (production)
+        run: pnpm build
+
+      - name: Serve dist preview and wait for 200
+        run: |
+          set -euo pipefail
+          nohup pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/vite-preview.log 2>&1 &
+          for _ in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/ || true)"
+            if [ "$code" = "200" ]; then
+              echo "vite preview ready (http://127.0.0.1:4173/ -> 200)"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error title=DAST::vite preview 未在 30s 内就绪"
+          tail -40 /tmp/vite-preview.log || true
+          exit 1
+
+      - name: ZAP baseline scan (passive, report only)
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: "http://127.0.0.1:4173/"
+          # digest 钉死：ghcr.io/zaproxy/zaproxy:stable（2026-12-27 取）
+          docker_name: "ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+          fail_action: false
+          allow_issue_writing: false
+          artifact_name: zap-baseline-report
+          cmd_options: "-j -T 5"
