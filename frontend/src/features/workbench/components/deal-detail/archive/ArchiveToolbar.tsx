@@ -118,7 +118,7 @@ export function ArchiveToolbar({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-[196px]">
-          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">
+          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground">
             材料
           </DropdownMenuLabel>
           <MenuItem running={busy === 'sync'} onClick={onOpenMatchMap}>
@@ -134,7 +134,7 @@ export function ArchiveToolbar({
             A4 缩放
           </MenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">
+          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground">
             其他
           </DropdownMenuLabel>
           <MenuItem running={busy === 'learn-rules'} onClick={onLearnRules} icon={<Sparkles className="size-3" />}>

@@ -115,7 +115,7 @@ export function PhaseListCard({
       <div className="px-5 pt-3.5 pb-0 max-[680px]:px-3.5">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
           <b className="text-body font-[680]">阶段与交付物</b>
-          <span className="text-meta text-muted-foreground/70 max-[680px]:hidden">双击改名 · 目录名即文件夹名</span>
+          <span className="text-meta text-muted-foreground max-[680px]:hidden">双击改名 · 目录名即文件夹名</span>
           {/* 阶段根选择器：默认自动认「办案」，认不出时它是律师唯一的出口 */}
           {onChangeStageRoot && stageRootCandidates.length > 0 && (
             <select
@@ -204,7 +204,7 @@ export function PhaseListCard({
           <span>{note}</span>
           {/* 明确写「阶段已完成」：这一格数的是**阶段**，与上方读数条的「交付物 x/y」
               不是一个分母，标签不写清就会被读成同一个指标的两个值。 */}
-          <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground/70 tabular-nums">
+          <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground tabular-nums">
             阶段已完成 {t.done} / {t.phases}
           </span>
         </div>

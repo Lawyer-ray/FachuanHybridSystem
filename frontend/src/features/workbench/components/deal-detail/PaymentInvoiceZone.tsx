@@ -232,7 +232,7 @@ export function CopyInvoiceFileButton({ invoiceId, filename }: { invoiceId: numb
     <button
       type="button"
       title={`复制文件（${filename}）`}
-      className="flex-none rounded-tag p-1 text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex-none rounded-tag p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
       onClick={() => void onClick()}
     >
       {busy ? <Loader2 className="size-3 animate-spin" /> : <Copy className="size-3" />}
@@ -292,10 +292,10 @@ export function InvoiceDropZone({
       <div className="flex items-center gap-1.5">
         {uploading ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Upload className="size-4 text-muted-foreground" />}
         <span>{uploading ? '正在识别发票…' : compact ? '拖入或点击上传发票（自动识别、归档、重命名）' : '把发票拖到这里，或点击选择'}</span>
-        {dragHint && <span className="text-micro text-muted-foreground/70">（{dragHint}）</span>}
+        {dragHint && <span className="text-micro text-muted-foreground">（{dragHint}）</span>}
       </div>
       {!compact && (
-        <span className="text-micro text-muted-foreground/70">
+        <span className="text-micro text-muted-foreground">
           支持 PDF / JPG / PNG，单张 ≤ 20MB{onPasteFiles ? '，也可直接 ⌘V 粘贴截图' : ''}
         </span>
       )}

@@ -156,7 +156,7 @@ export function CaseActionsSheet({
           <SheetTitle>办理</SheetTitle>
           <SheetDescription className="mt-1 text-small leading-[1.6] break-all">
             <span className="font-[560] text-secondary-foreground">{contractName || `合同 #${contractId}`}</span>
-            <span className="mx-[6px] text-muted-foreground/45">|</span>
+            <span className="mx-[6px] text-muted-foreground">|</span>
             {hasCase ? `本案 · ${caseLabel || '当前案件'}` : '项目级'}
           </SheetDescription>
         </SheetHeader>

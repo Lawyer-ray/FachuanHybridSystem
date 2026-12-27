@@ -81,7 +81,7 @@ export function CaseLogsTimeline({
 
   if (!bounds || dated.length === 0) {
     return (
-      <div className="rounded-ctl border border-dashed border-border px-4 py-5 text-center text-small text-muted-foreground/70">
+      <div className="rounded-ctl border border-dashed border-border px-4 py-5 text-center text-small text-muted-foreground">
         还没有带日期的日志，无法画时间线
       </div>
     )

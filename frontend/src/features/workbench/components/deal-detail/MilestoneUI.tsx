@@ -75,7 +75,7 @@ export function NextActionCard({
     <div className="rounded-panel border border-foreground/15 bg-foreground/[0.035] px-3.5 py-3">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <span className="block text-micro font-[700] tracking-[0.06em] text-muted-foreground/80">建议下一步</span>
+          <span className="block text-micro font-[700] tracking-[0.06em] text-muted-foreground">建议下一步</span>
           <p className="mt-[2px] text-body leading-[1.5] font-[680] tracking-[-0.01em]">{milestone.title}</p>
           <p className="mt-[2px] text-meta leading-[1.55] text-muted-foreground">{milestone.fact}</p>
           {disabledReason && (
@@ -186,7 +186,7 @@ function MilestoneIcon({ state }: { state: Milestone['state'] }) {
     )
   }
   return (
-    <span className={cn(base, 'border-border bg-card text-muted-foreground/50')} title="未开始">
+    <span className={cn(base, 'border-border bg-card text-muted-foreground')} title="未开始">
       <Circle className="size-[7px]" aria-hidden />
     </span>
   )

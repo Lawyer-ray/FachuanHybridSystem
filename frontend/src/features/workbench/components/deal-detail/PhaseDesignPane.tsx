@@ -278,7 +278,7 @@ function PhaseDetail({
               className="size-3.5 shrink-0 accent-foreground"
             />
             子阶段目录放进本阶段目录内
-            <span className="text-muted-foreground/60">（默认与它平铺在办案下）</span>
+            <span className="text-muted-foreground">（默认与它平铺在办案下）</span>
           </label>
         )}
         {phase.folders.length > 0 && (

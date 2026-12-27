@@ -40,7 +40,7 @@ export function CaseNumbersCard({ raw, caseId, onChanged }: { raw: CaseListItem;
   return (
     <SectionCard title={`案号 · ${numbers.length}`}>
       {numbers.length === 0 ? (
-        <p className="text-small text-muted-foreground/70">还没有案号。立案后把案号补在这里。</p>
+        <p className="text-small text-muted-foreground">还没有案号。立案后把案号补在这里。</p>
       ) : (
         <ul className="space-y-1">
           {numbers.map((n) => (
@@ -52,7 +52,7 @@ export function CaseNumbersCard({ raw, caseId, onChanged }: { raw: CaseListItem;
                   type="button"
                   disabled={del.isPending}
                   onClick={() => del.mutate(n.id as number)}
-                  className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+                  className="flex-none text-meta text-muted-foreground transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
                 >
                   删除
                 </button>

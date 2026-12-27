@@ -171,7 +171,7 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 | 4 | 聚焦可见性（`focus:border-ring/40` 只有 2.52:1，低于 1.4.11 的 3:1） | 13 | `grep -rEo 'focus:border-ring/[0-9]+' src \| wc -l` | 无障碍缺口；补 `focus-visible:ring-2` 即可，仓里已有 39 处可作标尺 |
 | 5 | 任意间距（`gap-[7px]` / `py-[1px]` …） | 1,233 / 281 文件 | `grep -rEo '\b(p\|px\|py\|m\|mt\|gap\|w\|h|min-w\|max-w)-\[[^]]+\]' src \| wc -l` | **不要批量扫**：`h-[27px]` 这类是实测像素对齐，改会错行。只做 ratchet 冻结 + 触碰时消化 |
 | 6 | 结构上提（`QueueRow` / `DocRow` / `NextActionCard` / `SectionHead`） | 见 §4 | — | 需要设计决策，不是机械替换；按「触碰即上提」推进 |
-| 7 | 文字透明度档 `text-muted-foreground/NN`（白底上 `muted-foreground` 已 4.83，乘 0.5–0.85 立刻跌到 1.9–4.4，全在 AA 线下） | 138 / 84 文件（2026-12-27 实测，v27.91.4 已清 workbench 9 文件 44 处） | `rg -o 'text-muted-foreground/[0-9]+' src \| wc -l` | 机械替换：文字层 `/NN` → 纯 `text-muted-foreground`（`bg-`/`border-`/`decoration-` 装饰用途保留）；沿用 #907 在 `CaseSection`/`ui.tsx`/`CaseVerifyCard` 的清零口径，按目录分批消化 |
+| 7 | 文字透明度档 `text-muted-foreground/NN`（白底上 `muted-foreground` 已 4.83，乘 0.5–0.85 立刻跌到 1.9–4.4，全在 AA 线下） | 49 / 39 文件（2026-12-27 晚 v27.95.6 实测；v27.91.4 已清 workbench 9 文件 44 处，v27.95.6 清 workbench/components 43 文件 80 处——该目录清零） | `rg -o 'text-muted-foreground/[0-9]+' src \| wc -l` | 机械替换：文字层 `/NN` → 纯 `text-muted-foreground`（`bg-`/`border-`/`decoration-` 装饰用途保留）；沿用 #907 在 `CaseSection`/`ui.tsx`/`CaseVerifyCard` 的清零口径，按目录分批消化 |
 
 **判据**：只有当某一批的处数降到一个工作日内能改完、且能用一条命令验收时，才把它加进门禁。
 先加门禁再改存量 = 全仓挂红 = 大家开始写 `eslint-disable`（本仓库已经踩过 `max-lines` 两档阈值的坑）。
