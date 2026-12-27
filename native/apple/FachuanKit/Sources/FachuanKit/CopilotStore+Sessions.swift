@@ -38,6 +38,7 @@ extension CopilotStore {
                 guard let scope = byID[id]?.businessScope else { return true }
                 return !key.matches(scope)
             }, drafts: drafts)
+            publishActiveRunCount()
             // 列表刷新也可能改变可见范围。封存原稿，不让旧投影留在新归属下，亦不向已不可信的 ID 发 abort。
             if let id = currentSessionId, selection.key.kind != nil {
                 guard let scope = selectedSession?.businessScope, selection.key.matches(scope) else {
@@ -310,6 +311,7 @@ extension CopilotStore {
             sessions.removeAll { $0.sessionId == sessionId }
             if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
             runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
+            publishActiveRunCount()
             drafts.discardSession(sessionId)
             if let cache {
                 let targetAccount = account

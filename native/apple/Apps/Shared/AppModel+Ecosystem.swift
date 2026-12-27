@@ -25,6 +25,96 @@ extension AppModel {
         await notificationSink.requestAuthorization()
     }
 
+    // MARK: - NOW-2：回答完成 / 审批到达 / 提问到达三类通知
+
+    /// 当前是不是「应用在前台且正在看这个会话」（温和跳过回答完成提醒用）。
+    /// 判据与 TaskMonitor 的 `isForeground` 同源：任一窗口 presence 为 appActive && botVisible，
+    /// 且主 store 当前选中该 session。| 多个窗口时只要有一个在会话页即算在看。
+    func isViewingSessionInForeground(_ sessionId: String, in store: CopilotStore) -> Bool {
+        let seeingBot = monitorPresence.values.contains { $0.appActive && $0.botVisible && $0.windowVisible }
+        guard seeingBot else { return false }
+        return self.store?.currentSessionId == sessionId || store.currentSessionId == sessionId
+    }
+
+    /// 回答完成/失败/停止通知（固定通用文案，绝不带正文/提问/标题）。
+    /// - 闸控：登录态 + 账号代次匹配 + `notificationsEnabled`；
+    /// - 去重：同账号 + 会话 + runId 只提醒一次；
+    /// - 前台跳过：应用在前台且正在看该会话时不打扰（后台完成/切到其它会话才提醒）。
+    func notifyRunFinished(_ notice: RunFinishNotice, from store: CopilotStore, accountID: String, epoch: UUID) {
+        guard loginEpoch == epoch, monitorAccountID == accountID, user != nil,
+              settings.notificationsEnabled, isOwnedStore(store) else { return }
+        if isViewingSessionInForeground(notice.sessionId, in: store) { return }
+        let key = AppNoticeCopy.answerDedupeKey(accountID: accountID, sessionId: notice.sessionId, runId: notice.runId)
+        guard noticeDedup.insert(key) else { return }
+        let kind = AppNoticeCopy.answerKind(notice.outcome)
+        postNotification(
+            title: AppNoticeCopy.answerTitle(notice.outcome),
+            body: AppNoticeCopy.answerBody(notice.outcome),
+            userInfo: [
+                "sessionId": notice.sessionId,
+                "accountID": accountID,
+                "noticeID": key,
+                "kind": kind,
+            ]
+        )
+    }
+
+    /// 审批/提问 SSE 到达通知（固定通用文案，不写工具名/参数/提问正文/案名/文件名）。
+    /// 高优先级：不去重视图前台跳过，仅去重（SSE 重放同一 itemID 不重发）；
+    /// 退出登录 / 处理完成后清理对应去重键，新 itemID 再次到达仍会提醒。
+    func notifyPendingArrived(_ event: PendingEvent, accountID: String, epoch: UUID) {
+        guard loginEpoch == epoch, monitorAccountID == accountID, user != nil,
+              settings.notificationsEnabled else { return }
+        if let approval = event.approval {
+            let itemID = approval.approvalId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !itemID.isEmpty else { return }
+            emitPendingNotice(kind: .approval, itemID: itemID, sessionId: event.sessionId ?? approval.sessionId, accountID: accountID)
+        } else if let question = event.question {
+            let itemID = question.questionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !itemID.isEmpty else { return }
+            emitPendingNotice(kind: .question, itemID: itemID, sessionId: event.sessionId ?? question.sessionId, accountID: accountID)
+        }
+    }
+
+    private func emitPendingNotice(kind: PendingKind, itemID: String, sessionId: String?, accountID: String) {
+        guard let sessionId, !sessionId.isEmpty else { return }
+        let key = AppNoticeCopy.pendingDedupeKey(accountID: accountID, kind: kind, sessionId: sessionId, itemID: itemID)
+        guard noticeDedup.insert(key) else { return }
+        postNotification(
+            title: AppNoticeCopy.pendingTitle(kind),
+            body: AppNoticeCopy.pendingBody(kind),
+            userInfo: [
+                "sessionId": sessionId,
+                "accountID": accountID,
+                "noticeID": key,
+                "kind": kind.rawValue,
+                "itemID": itemID,
+            ]
+        )
+    }
+
+    /// 待办处理完成后移除对应去重键（若后续同 ID 又被服务端重新激活可再提醒）。
+    func clearPendingNoticeDedupe(kind: PendingKind, itemID: String, sessionID: String?, accountID: String) {
+        guard let sessionID, !sessionID.isEmpty else { return }
+        let key = AppNoticeCopy.pendingDedupeKey(accountID: accountID, kind: kind, sessionId: sessionID, itemID: itemID)
+        noticeDedup.remove(key)
+    }
+
+    // MARK: - NOW-3：运行中防睡眠
+
+    /// 活跃 run 数变化（主窗 + 独立办案窗口）：汇总 > 0 时持有 `idleSystemSleepDisabled` 断言，
+    /// 全部结束/退登/删会话/账号交接时立即释放；状态机幂等，不重复 begin/end。
+    func updateActiveRuns(store: CopilotStore, count: Int, accountID: String, epoch: UUID) {
+        guard loginEpoch == epoch, monitorAccountID == accountID else { return }
+        let key = ObjectIdentifier(store)
+        if count > 0 {
+            activeRunsByStore[key] = count
+        } else {
+            activeRunsByStore.removeValue(forKey: key)
+        }
+        powerAssertion.update(activeRuns: activeRunsByStore.values.reduce(0, +))
+    }
+
     /// 只在用户打开通知开关时请求系统授权；关闭开关不弹窗。
     func notificationsSettingChanged(_ enabled: Bool) {
         guard enabled else { return }

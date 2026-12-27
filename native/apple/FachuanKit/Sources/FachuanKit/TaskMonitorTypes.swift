@@ -519,3 +519,159 @@ public struct TaskPresence: Equatable, Sendable {
 public enum TaskSyncState: Equatable, Sendable {
     case initial, fresh, stale, unauthorized
 }
+
+// MARK: - NOW-2/3：回答完成 + 审批/提问到达通知（固定通用文案 + 去重键）与运行中防睡眠纯逻辑
+
+/// 本轮回答终态（只用于通知文案分流，绝不携带正文/提问/标题）。
+public enum RunFinishOutcome: String, Equatable, Sendable {
+    /// 流式成功结束（含 degraded 降级完成）。
+    case completed
+    /// 未完成（error / needsSync / retryable / 创建失败等）。
+    case failed
+    /// 用户主动停止或停止前取消。
+    case stopped
+}
+
+/// 回答终态回调载荷：只带不透明 ID 与结果枚举，绝不含回答正文、提问原文、会话标题或工具参数。
+public struct RunFinishNotice: Equatable, Sendable {
+    public let sessionId: String
+    public let runId: UUID
+    public let outcome: RunFinishOutcome
+
+    public init(sessionId: String, runId: UUID, outcome: RunFinishOutcome) {
+        self.sessionId = sessionId
+        self.runId = runId
+        self.outcome = outcome
+    }
+}
+
+/// 三类通知（回答完成 / 审批到达 / 提问到达）的固定通用文案与去重键。
+/// 全部为常量文案：绝不拼接案名、会话标题、提问正文、工具名/参数、文件路径或错误原文。
+public enum AppNoticeCopy {
+    public static func answerKind(_ outcome: RunFinishOutcome) -> String {
+        switch outcome {
+        case .completed: return "answer_completed"
+        case .failed: return "answer_failed"
+        case .stopped: return "answer_stopped"
+        }
+    }
+
+    public static func answerTitle(_ outcome: RunFinishOutcome) -> String {
+        switch outcome {
+        case .completed: return "回答已完成"
+        case .failed: return "回答生成失败"
+        case .stopped: return "回答已停止"
+        }
+    }
+
+    public static func answerBody(_ outcome: RunFinishOutcome) -> String {
+        switch outcome {
+        case .completed: return "法穿已回答，打开查看。"
+        case .failed: return "本轮回答未完成，打开法穿查看。"
+        case .stopped: return "本轮回答已停止，打开法穿查看。"
+        }
+    }
+
+    public static func pendingTitle(_ kind: PendingKind) -> String {
+        switch kind {
+        case .approval: return "需要审批"
+        case .question: return "需要回答提问"
+        }
+    }
+
+    public static func pendingBody(_ kind: PendingKind) -> String {
+        switch kind {
+        case .approval: return "有一项操作等待你确认，打开法穿查看。"
+        case .question: return "有一个提问等待你回答，打开法穿查看。"
+        }
+    }
+
+    /// 回答完成去重键：同一账号 + 同一会话 + 同一 run 只提醒一次。
+    public static func answerDedupeKey(accountID: String, sessionId: String, runId: UUID) -> String {
+        "\(accountID)|answer|\(sessionId)|\(runId.uuidString)"
+    }
+
+    /// 审批/提问到达去重键：SSE 重放同一 approvalId/questionId 只提醒一次。
+    public static func pendingDedupeKey(accountID: String, kind: PendingKind, sessionId: String, itemID: String) -> String {
+        "\(accountID)|pending|\(kind.rawValue)|\(sessionId)|\(itemID)"
+    }
+}
+
+/// 有上限的通知去重键集合（先进先出淘汰），避免长会话期间无限增长。
+public struct NoticeDeduplicator: Equatable, Sendable {
+    public let capacity: Int
+    private var keys: Set<String> = []
+    private var order: [String] = []
+
+    public init(capacity: Int = 256) {
+        self.capacity = max(1, capacity)
+    }
+
+    /// 首次出现返回 true；重复键返回 false（调用方据此跳过通知）。
+    @discardableResult
+    public mutating func insert(_ key: String) -> Bool {
+        guard !keys.contains(key) else { return false }
+        keys.insert(key)
+        order.append(key)
+        if order.count > capacity {
+            let evicted = order.removeFirst()
+            keys.remove(evicted)
+        }
+        return true
+    }
+
+    public mutating func remove(_ key: String) {
+        guard keys.remove(key) != nil else { return }
+        order.removeAll { $0 == key }
+    }
+
+    public mutating func removeAll() {
+        keys.removeAll()
+        order.removeAll()
+    }
+
+    public func contains(_ key: String) -> Bool { keys.contains(key) }
+    public var count: Int { keys.count }
+}
+
+/// 运行中防睡眠断言状态机（NOW-3）：活跃 run 数 > 0 恰好持有一个 activity，归零/释放时结束。
+/// begin/end 闭包注入（生产走 `ProcessInfo.beginActivity(.idleSystemSleepDisabled)`，单测注入计数替身）。
+/// `@unchecked Sendable`：只由主线程状态驱动；`AppModel.deinit` 兜底释放时读取。
+public final class PowerAssertionState: @unchecked Sendable {
+    private let begin: () -> Void
+    private let end: () -> Void
+    private var activeRuns = 0
+    public private(set) var isHolding = false
+    public private(set) var beginCount = 0
+    public private(set) var endCount = 0
+
+    public init(begin: @escaping () -> Void, end: @escaping () -> Void) {
+        self.begin = begin
+        self.end = end
+    }
+
+    public static func shouldHold(activeRuns: Int) -> Bool { activeRuns > 0 }
+
+    /// 活跃 run 数变化：>0 时只 begin 一次（重复变化不重复 begin）；归零时只 end 一次。
+    public func update(activeRuns count: Int) {
+        let clamped = max(0, count)
+        activeRuns = clamped
+        guard Self.shouldHold(activeRuns: clamped) else {
+            release()
+            return
+        }
+        guard !isHolding else { return }
+        isHolding = true
+        beginCount += 1
+        begin()
+    }
+
+    /// 幂等释放（退登 / 账号交接 / AppModel 释放兜底）。
+    public func release() {
+        activeRuns = 0
+        guard isHolding else { return }
+        isHolding = false
+        endCount += 1
+        end()
+    }
+}
