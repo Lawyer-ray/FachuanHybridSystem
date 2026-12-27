@@ -92,7 +92,8 @@ class TestDownloadOcrModelsCommand:
         with patch("apps.automation.services.ocr.get_ocr_engine") as mock_ocr:
             mock_ocr.return_value = MagicMock()
             cmd.handle()
-            mock_ocr.assert_called_once_with(use_v5=True)
+            # 本命令就是预下载 v5 server 模型，不跟随 FACHUAN_OCR_TIER
+            mock_ocr.assert_called_once_with("v5_server")
 
     def test_handle_failure(self) -> None:
         from apps.automation.management.commands.download_ocr_models import Command

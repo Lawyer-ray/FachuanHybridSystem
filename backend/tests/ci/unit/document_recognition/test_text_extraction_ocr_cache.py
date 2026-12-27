@@ -9,15 +9,21 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 from django.test import override_settings
 
 from apps.document_recognition.services import text_extraction_service as tes
 from apps.document_recognition.services.text_extraction_service import TextExtractionService
 
-_PROFILE = "dpi200-local-v5-schema1"
+_PROFILE = "dpi200-local-v5_server-schema1"
+
+#: 全局 OCR_PROVIDER（可能指云端）；页缓存键不得取它，必须取执行侧的 auto。
+_GET_PROVIDER = "apps.automation.services.ocr.ocr_service._get_ocr_provider"
+
+#: 平台判据：固定成 False（非 macOS）→ auto 解析为 local。
+_MAC_VISION_AVAILABLE = "apps.automation.services.ocr.mac_vision.is_mac_vision_available"
 
 
 def _write_pdf(tmp_path: Path, content: bytes = b"%PDF-1.4 scanned", name: str = "a.pdf") -> str:
@@ -116,7 +122,7 @@ class TestOcrPageCache:
             patch("pymupdf.open", return_value=ctx),
             patch.object(svc, "_recognize_local_bytes", return_value="识别文本") as recognize,
         ):
-            with patch.object(tes, "_ocr_cache_profile_key", return_value="dpi150-local-v5-schema1"):
+            with patch.object(tes, "_ocr_cache_profile_key", return_value="dpi150-local-v5_server-schema1"):
                 svc._ocr_pdf_pages(pdf)
             with patch.object(tes, "_ocr_cache_profile_key", return_value=_PROFILE):
                 svc._ocr_pdf_pages(pdf)
@@ -216,21 +222,26 @@ class TestFileSha256:
         path.write_bytes(payload)
         assert tes._file_sha256(str(path)) == hashlib.sha256(payload).hexdigest()
 
-    def test_profile_key_carries_dpi_provider_model_and_schema(self) -> None:
-        class _FakeService:
-            use_v5 = True
-            provider = "local"
-
-        with patch("apps.automation.services.ocr.ocr_service.OCRService", _FakeService):
+    def test_profile_key_carries_dpi_actual_provider_tier_and_schema(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """provider 取执行侧那个 auto（本地），不是全局 OCR_PROVIDER（可能指云端）。"""
+        monkeypatch.delenv("FACHUAN_OCR_TIER", raising=False)
+        with (
+            patch(_GET_PROVIDER, return_value="paddleocr_api") as get_provider,
+            patch(_MAC_VISION_AVAILABLE, return_value=False),
+        ):
             key = tes._ocr_cache_profile_key()
-        assert f"dpi{tes.TEXT_EXTRACTION_OCR_DPI}" in key
-        assert "local" in key
-        assert "v5" in key
-        assert f"schema{tes.OCR_CACHE_SCHEMA_VERSION}" in key
+        get_provider.assert_not_called()
+        assert key == f"dpi{tes.TEXT_EXTRACTION_OCR_DPI}-local-v5_server-schema{tes.OCR_CACHE_SCHEMA_VERSION}"
 
-        class _FakeV4(_FakeService):
-            use_v5 = False
-            provider: Any = "paddleocr_api"
-
-        with patch("apps.automation.services.ocr.ocr_service.OCRService", _FakeV4):
-            assert tes._ocr_cache_profile_key() != key
+    def test_profile_key_changes_with_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """模型档位变（FACHUAN_OCR_TIER）就换档案键，旧缓存不会被错当同一档的结果。"""
+        keys: dict[str, str] = {}
+        with (
+            patch(_GET_PROVIDER, return_value="paddleocr_api"),
+            patch(_MAC_VISION_AVAILABLE, return_value=False),
+        ):
+            for tier in ("v5_server", "v5_mobile", "v6_small"):
+                monkeypatch.setenv("FACHUAN_OCR_TIER", tier)
+                keys[tier] = tes._ocr_cache_profile_key()
+        assert len(set(keys.values())) == 3
+        assert keys["v6_small"].endswith(f"-v6_small-schema{tes.OCR_CACHE_SCHEMA_VERSION}")

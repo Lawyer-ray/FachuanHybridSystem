@@ -92,17 +92,18 @@ def _file_sha256(file_path: str) -> str:
 
 
 def _ocr_cache_profile_key() -> str:
-    """页缓存的档位标识：dpi + OCR provider + 模型档位 + schema 版本。
+    """页缓存的档位标识：dpi + 实际 OCR provider + 模型档位 + schema 版本。
 
     任一维度变了同一页的识别结果就是另一个东西，串用缓存等于把一份错误
-    结果当成已验证的历史结果。provider 取自 SystemConfig（首次访问读库，
-    之后走缓存），与 ``_recognize_local_bytes`` 实际路由用的是同一份配置。
+    结果当成已验证的历史结果。provider 与档位必须和 ``_recognize_local_bytes``
+    实际执行的那次识别同源：那边显式 ``provider="auto"``（macOS Vision / 本地
+    RapidOCR，永不打云），这里若无参构造 ``OCRService()`` 就会跟随全局
+    ``OCR_PROVIDER``，拼出一个与实际引擎不符的键。
     """
     from apps.automation.services.ocr.ocr_service import OCRService
 
-    service = OCRService()
-    model_tag = "v5" if service.use_v5 else "v4"
-    return f"dpi{TEXT_EXTRACTION_OCR_DPI}-{service.provider}-{model_tag}-schema{OCR_CACHE_SCHEMA_VERSION}"
+    service = OCRService(provider="auto")
+    return f"dpi{TEXT_EXTRACTION_OCR_DPI}-{service.provider}-{service.tier.name}-schema{OCR_CACHE_SCHEMA_VERSION}"
 
 
 def _ocr_cache_dir(pdf_hash: str, profile_key: str) -> Path:
