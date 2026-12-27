@@ -292,6 +292,12 @@ public sealed class CopilotMessage
     private volatile string? _contentSnapshot;
     private System.Text.StringBuilder? _thinkingBuf;
     private volatile string? _thinkingSnapshot;
+    // O(1) length/version mirrors of the content buffer (audit R1 T4): the UI streaming tick
+    // must be able to ask "did the text grow?" and "how long is it?" without materializing the
+    // whole string via Content (a 100k answer snapshotted at 30Hz was ~39 MiB of allocations).
+    private int _contentLength;
+    private long _contentVersion;
+    private long _contentResets;
 
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public long? ServerId { get; set; }
@@ -310,9 +316,35 @@ public sealed class CopilotMessage
             {
                 _contentSnapshot = value ?? "";
                 _contentBuf = null;
+                Volatile.Write(ref _contentLength, _contentSnapshot.Length);
+                Interlocked.Increment(ref _contentVersion);
+                Interlocked.Increment(ref _contentResets);
             }
         }
     }
+
+    /// <summary>
+    /// Current <see cref="Content"/> length in UTF-16 code units, updated under the text lock on
+    /// every set/append. O(1) and allocation-free: use this (with <see cref="ContentVersion"/>)
+    /// to detect streaming growth instead of materializing <see cref="Content"/> each tick.
+    /// </summary>
+    public int ContentLength => Volatile.Read(ref _contentLength);
+
+    /// <summary>
+    /// Monotonic counter bumped on every <see cref="Content"/> set or <see cref="AppendContent"/>.
+    /// Callers can pass it to <see cref="MarkdownBlockCache.Parse(string, bool, long)"/> to skip
+    /// re-parsing/comparing when the snapshot has not changed since the previous tick.
+    /// </summary>
+    public long ContentVersion => Volatile.Read(ref _contentVersion);
+
+    /// <summary>
+    /// Number of whole-text rewrites (<see cref="Content"/> setter). Only <see cref="AppendContent"/>
+    /// leaves it unchanged, which lets a snapshot consumer (e.g. <see cref="MarkdownBlockCache"/>)
+    /// trust that the text only grew at the end since the last parse without re-reading the whole
+    /// buffer to verify the prefix.
+    /// </summary>
+    public long ContentResets => Volatile.Read(ref _contentResets);
+
     public DateTime? CreatedAt { get; set; }
     public bool Streaming { get; set; }
     public bool Failed { get; set; }
@@ -353,6 +385,177 @@ public sealed class CopilotMessage
             _contentBuf ??= new System.Text.StringBuilder(_contentSnapshot ?? "");
             _contentBuf.Append(chunk);
             _contentSnapshot = null;
+            Volatile.Write(ref _contentLength, _contentBuf.Length);
+            Interlocked.Increment(ref _contentVersion);
+        }
+    }
+
+    /// <summary>
+    /// Returns at most <paramref name="maxLength"/> leading UTF-16 units of <see cref="Content"/>
+    /// without materializing the whole buffer: when the request covers the whole text the lazy
+    /// full snapshot is reused/cached as usual; a shorter request slices only that prefix
+    /// (<c>StringBuilder.ToString(0, maxLength)</c>) and never poisons the cached snapshot.
+    /// </summary>
+    public string SnapshotPrefix(int maxLength)
+    {
+        if (maxLength <= 0) return "";
+        var snap = _contentSnapshot;
+        if (snap != null) return maxLength >= snap.Length ? snap : snap[..maxLength];
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null) return maxLength >= current.Length ? current : current[..maxLength];
+            var buf = _contentBuf;
+            if (buf == null) return "";
+            if (maxLength >= buf.Length)
+            {
+                _contentSnapshot = buf.ToString();
+                return _contentSnapshot;
+            }
+            return buf.ToString(0, maxLength);
+        }
+    }
+
+    /// <summary>
+    /// Compares <paramref name="prefix"/> against the start of <see cref="Content"/> without
+    /// materializing the string (walks the <see cref="System.Text.StringBuilder"/> directly).
+    /// This is the prefix-invariant check the streaming patch did with
+    /// <c>full.StartsWith(shown)</c> after allocating the full text every tick.
+    /// </summary>
+    public bool ContentStartsWith(string? prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return true;
+        if (prefix.Length > ContentLength) return false;
+        var snap = _contentSnapshot;
+        if (snap != null) return snap.StartsWith(prefix, StringComparison.Ordinal);
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null) return current.StartsWith(prefix, StringComparison.Ordinal);
+            var buf = _contentBuf;
+            if (buf == null || prefix.Length > buf.Length) return false;
+            for (var i = 0; i < prefix.Length; i++)
+            {
+                if (buf[i] != prefix[i]) return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Char at <paramref name="index"/> without materializing the string. Returns '\0' when the
+    /// index is out of range: the UI thread reads concurrently with the appending store thread,
+    /// so scanners must never throw on a length that moved between two calls.
+    /// </summary>
+    public char ContentCharAt(int index)
+    {
+        if (index < 0) return '\0';
+        var snap = _contentSnapshot;
+        if (snap != null) return index < snap.Length ? snap[index] : '\0';
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null) return index < current.Length ? current[index] : '\0';
+            var buf = _contentBuf;
+            return buf != null && index < buf.Length ? buf[index] : '\0';
+        }
+    }
+
+    /// <summary>Test/diagnostic seam: true once the full string snapshot has been materialized.</summary>
+    internal bool HasMaterializedContent => _contentSnapshot != null;
+
+    /// <summary>True when <paramref name="value"/> occurs anywhere in the content (allocation-free scan).</summary>
+    public bool ContentContains(char value)
+    {
+        var snap = _contentSnapshot;
+        if (snap != null) return snap.IndexOf(value) >= 0;
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null) return current.IndexOf(value) >= 0;
+            var buf = _contentBuf;
+            if (buf == null) return false;
+            for (var i = 0; i < buf.Length; i++)
+            {
+                if (buf[i] == value) return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>Last index of <paramref name="value"/> at or before <paramref name="startIndex"/>, or -1.</summary>
+    public int ContentLastIndexOf(char value, int startIndex)
+    {
+        var snap = _contentSnapshot;
+        if (snap != null)
+        {
+            if (snap.Length == 0) return -1;
+            return snap.LastIndexOf(value, Math.Min(startIndex, snap.Length - 1));
+        }
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null)
+            {
+                if (current.Length == 0) return -1;
+                return current.LastIndexOf(value, Math.Min(startIndex, current.Length - 1));
+            }
+            var buf = _contentBuf;
+            if (buf == null || buf.Length == 0) return -1;
+            var from = Math.Min(startIndex, buf.Length - 1);
+            for (var i = from; i >= 0; i--)
+            {
+                if (buf[i] == value) return i;
+            }
+            return -1;
+        }
+    }
+
+    /// <summary>First index of <paramref name="value"/> at or after <paramref name="startIndex"/>, or -1.</summary>
+    public int ContentIndexOf(char value, int startIndex)
+    {
+        if (startIndex < 0) startIndex = 0;
+        var snap = _contentSnapshot;
+        if (snap != null) return startIndex >= snap.Length ? -1 : snap.IndexOf(value, startIndex);
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null) return startIndex >= current.Length ? -1 : current.IndexOf(value, startIndex);
+            var buf = _contentBuf;
+            if (buf == null) return -1;
+            for (var i = startIndex; i < buf.Length; i++)
+            {
+                if (buf[i] == value) return i;
+            }
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// Returns up to <paramref name="maxLength"/> chars starting at <paramref name="start"/>
+    /// without materializing the whole text (clamped to the live buffer, never throws). Used by
+    /// incremental parsers that only re-read the trailing block instead of the full answer.
+    /// </summary>
+    public string ContentSlice(int start, int maxLength)
+    {
+        if (start < 0 || maxLength <= 0) return "";
+        var snap = _contentSnapshot;
+        if (snap != null)
+        {
+            if (start >= snap.Length) return "";
+            return snap.Substring(start, Math.Min(maxLength, snap.Length - start));
+        }
+        lock (_textLock)
+        {
+            var current = _contentSnapshot;
+            if (current != null)
+            {
+                if (start >= current.Length) return "";
+                return current.Substring(start, Math.Min(maxLength, current.Length - start));
+            }
+            var buf = _contentBuf;
+            if (buf == null || start >= buf.Length) return "";
+            return buf.ToString(start, Math.Min(maxLength, buf.Length - start));
         }
     }
 

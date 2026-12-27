@@ -44,6 +44,7 @@ native/windows/
 │   ├── MessageSearch.cs        # 会话内消息搜索（缓存）
 │   ├── Models.cs               # 全部 wire 模型 + 宽容反序列化（FachuanJson）
 │   ├── OriginPolicy.cs         # WebView 允许 origin 判定（loopback 别名）
+│   ├── ScopeMenuModel.cs       # 侧栏范围菜单纯模型（按 kind 分组 + 每类限额 + 截断提示）
 │   ├── ScrollAnchorMath.cs     # 贴底/锚点滚动纯数学
 │   ├── SessionListSync.cs      # 侧栏列表就地增量对账
 │   ├── SessionSidebarReset.cs  # 登出/换号时侧栏清态策略（SessionSidebarState / SidebarResetPolicy）
