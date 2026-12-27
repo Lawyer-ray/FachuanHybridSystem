@@ -49,6 +49,25 @@ updates:
     schedule:
       interval: "weekly"
 
+  # ── 容器镜像（D-BENCHMARK §2.13）────────────────────────────
+  # 为什么补这两条：此前 dependabot 只盯 uv / github-actions / npm，没有任何 ecosystem
+  # 盯 Docker 镜像 tag。`deploy/onlyoffice/compose.yaml` 钉的
+  # `onlyoffice/documentserver:9.4.0.1` 靠人记得去升级；(`backend/Dockerfile` 已按 digest
+  # 钉死，但 tag 注记同样需要人工/机器人跟进上游重建）。
+  # - `docker-compose` ecosystem 覆盖 `deploy/onlyoffice/compose.yaml` 的 image tag。
+  # - `docker` ecosystem 覆盖 `backend/Dockerfile`（tag/ digest 更新）。
+  - package-ecosystem: "docker-compose"
+    directory: "/deploy/onlyoffice"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
   # ── 前端（pnpm）─────────────────────────────────────────────
   # 为什么必须加这一条（2026-11-26 实测）：上面两条只盯 `/backend` 的 uv 与 workflow
   # 里的 action，`frontend/package.json` + `frontend/pnpm-lock.yaml` **一条都没被盯**。

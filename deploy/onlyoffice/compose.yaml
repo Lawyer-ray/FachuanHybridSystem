@@ -18,7 +18,11 @@ services:
     container_name: onlyoffice
     restart: unless-stopped
     ports:
-      - "9980:80"
+      # 安全审计（D-BENCHMARK §2.13）：仅绑回环，与 backend/docker-compose.yml 的
+      # postgres/redis 同口径。浏览器与 DS 同机（OrbStack），不需要局域网暴露；
+      # 之前写 `9980:80` 会发布到所有网卡，同网段的任何人都能直连一个仅靠 JWT 保护的
+      # 文档服务器。若确实需要从局域网/手机访问，显式改成 `0.0.0.0:9980:80` 并自行评估。
+      - "127.0.0.1:9980:80"
     environment:
       - JWT_ENABLED=true
       - JWT_SECRET=${ONLYOFFICE_JWT_SECRET}

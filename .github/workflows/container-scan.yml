@@ -14,6 +14,8 @@ on:
       - "backend/.dockerignore"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
+      - "backend/docker/**"
+      - "deploy/onlyoffice/compose.yaml"
       - ".github/workflows/container-scan.yml"
   push:
     branches:
@@ -24,6 +26,8 @@ on:
       - "backend/.dockerignore"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
+      - "backend/docker/**"
+      - "deploy/onlyoffice/compose.yaml"
       - ".github/workflows/container-scan.yml"
   schedule:
     - cron: "0 3 * * 0"
@@ -87,3 +91,92 @@ jobs:
           severity: "HIGH,CRITICAL"
           skip-files: "**/pip/_vendor/bom.cdx.json"
           exit-code: "1"
+
+      # Dockerfile 配置扫描（D-BENCHMARK §2.13）：此前 workflow 只扫 `vuln`（镜像内 CVE），
+      # Dockerfile 自身的 misconfig（root 运行 DS-0002、latest tag DS-0001、缺 HEALTHCHECK 等）
+      # 没人拦。`backend/Dockerfile` 已补 `USER app` + digest，Trivy 0.70/0.77 实测 0 条
+      # HIGH/CRITICAL，因此这里直接用 `exit-code: 1` 做真门禁（回潮即红）。
+      # 注意：`trivy config` 不接受 `--scanners` 参数，trivy-action 的 `scanners` input 也不设；
+      # `scan-type: config` 默认只跑 misconfig scanner。
+      - name: Scan Dockerfile (misconfig)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: "config"
+          scan-ref: "backend/Dockerfile"
+          format: "table"
+          severity: "HIGH,CRITICAL"
+          exit-code: "1"
+
+      # 镜像 SBOM（CycloneDX，D-BENCHMARK §2.13）：此前无 SBOM、无依赖清单留存。
+      # 生成一份 CycloneDX JSON 上传为 artifact（30 天），供漏洞响应时定位组件与版本。
+      # `exit-code: 0`：SBOM 是产出物而非门禁，门禁仍由上面的 vuln 扫描负责。
+      - name: Generate image SBOM (CycloneDX)
+        if: hashFiles('backend/Dockerfile') != ''
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: "fachuan-backend:ci"
+          format: "cyclonedx"
+          scanners: "vuln"
+          output: "backend-sbom.cdx.json"
+          exit-code: "0"
+
+      - name: Upload image SBOM
+        if: hashFiles('backend/Dockerfile') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-image-sbom
+          path: backend-sbom.cdx.json
+          retention-days: 30
+          if-no-files-found: error
+
+  # OnlyOffice Document Server 镜像扫描（D-BENCHMARK §2.13）：`deploy/onlyoffice/compose.yaml`
+  # 钉的 `onlyoffice/documentserver:9.4.0.1` 此前完全未被扫过。
+  #
+  # 这里**只报告不 gate**（`exit-code: 0`）：2026-12-27 实测该 tag（ubuntu 24.04 基底）
+  # Trivy 报 59 条 HIGH（fixed 状态，集中在 apt/dbus/openssl 等基础镜像包；上游镜像
+  # 尚未重建，本仓无法通过改代码修复，只能等 upstream 新 tag）。直接 `exit-code: 1`
+  # 会让本 workflow 永久红，失去信号意义；改为产出报告 + CycloneDX SBOM artifact，
+  # 等 Dependabot 的 docker-compose ecosystem 推送新 tag（或人工按 onlyoffice README
+  # 升级流程换版本）后再把 exit-code 收紧到 1。
+  onlyoffice-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Pull OnlyOffice image
+        run: docker pull onlyoffice/documentserver:9.4.0.1
+
+      - name: Scan OnlyOffice image (os + library, report only)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: "onlyoffice/documentserver:9.4.0.1"
+          format: "table"
+          scanners: "vuln"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "HIGH,CRITICAL"
+          output: "onlyoffice-scan.txt"
+          exit-code: "0"
+
+      - name: Generate OnlyOffice SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: "onlyoffice/documentserver:9.4.0.1"
+          format: "cyclonedx"
+          scanners: "vuln"
+          output: "onlyoffice-sbom.cdx.json"
+          exit-code: "0"
+
+      - name: Upload OnlyOffice scan report + SBOM
+        uses: actions/upload-artifact@v7
+        with:
+          name: onlyoffice-image-scan
+          path: |
+            onlyoffice-scan.txt
+            onlyoffice-sbom.cdx.json
+          retention-days: 30
+          if-no-files-found: error

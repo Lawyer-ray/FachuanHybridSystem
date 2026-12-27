@@ -11,7 +11,7 @@
 |---|---|
 | 镜像 | `onlyoffice/documentserver:9.4.0.1`（社区版 9.4 起无并发限制） |
 | 架构 | arm64 原生（Apple Silicon / OrbStack，无模拟） |
-| 端口 | `9980:80` |
+| 端口 | `127.0.0.1:9980:80`（仅回环；2026-12-27 从全接口 `9980:80` 收紧） |
 | 容器名 | `onlyoffice`，`restart: unless-stopped` |
 | 数据卷 | `onlyoffice_data`（转换缓存）、`onlyoffice_log` |
 | JWT | **开启**，密钥与后端 `ONLYOFFICE_JWT_SECRET` 必须一致 |
