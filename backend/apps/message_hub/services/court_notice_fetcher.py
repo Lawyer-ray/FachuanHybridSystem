@@ -232,7 +232,9 @@ class CourtNoticeFetcher(MessageFetcher):
             from plugins.message_hub.services.court.court_session import acquire_court_token
         except ImportError as exc:
             raise RuntimeError("未安装 plugins.message_hub，无法获取一张网 Token") from exc
-        return acquire_court_token(credential_id)
+        # plugins 子模块私有、按需懒导入：显式收窄为 str，避免 mypy 在无 plugins 源码的 CI 上判 Any 返回。
+        token: str = str(acquire_court_token(credential_id))
+        return token
 
     def _invalidate_token(self, credential_id: int) -> None:
         try:
