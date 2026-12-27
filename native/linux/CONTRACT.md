@@ -65,5 +65,8 @@
    Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce
    并包住 `postMessage`，原生侧校验不符即丢弃（UX-208）。原生校验接受当前或上一枚 nonce
    （上一枚仅覆盖新导航在途的旧文档消息，`Finished` 时清除）。
+   登出时清空该临时 `NetworkSession` 的全部站点数据与 **全部 cookie**（枚举到的精确 domain+path+name 逐个删除，
+   并由 `WebsiteDataTypes::COOKIES` 掩码兜底），包括同源 Django `sessionid` / `csrftoken`、社交登录态与
+   Cloudflare Access `CF_Authorization`；**不跨账号保留任何 Web 会话 cookie**（C-06）。
 6. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、
    HTTP 错误体、草稿正文或案件名；系统通知仅展示通用状态文案。
