@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,11 +84,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.ChatRole
+import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftAttachment
 import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
@@ -391,6 +394,60 @@ private fun BotMessagesSection(
     val historyAttachmentLoadingId by store.stateSlice { it.historyAttachmentLoadingId }
     val listState = rememberLazyListState()
     val recoverableSnapshotIds = remember(recoverableSends) { recoverableSends.map { it.id }.toSet() }
+    // 回调稳定化（N3 性能）：下面传给 [MessageList] 的 lambda 若每次组合新建，会让 `MessageList` 的
+    // 参数不稳定 → 强跳过失效，流式每批 delta（33–80ms）都可能把整个消息列表 + 每条消息行全部重组。
+    // 这里用 `remember(store, actions)` 固定 lambda 实例，随处变化的 `scope`/`streaming` 用
+    // `rememberUpdatedState` 读取最新值（lambda 内部解引用 State，不捕获变化的局部变量）。
+    val latestScope by rememberUpdatedState(scope)
+    val latestStreaming by rememberUpdatedState(streaming)
+    val latestOnPreviewPdf by rememberUpdatedState(onPreviewPdf)
+    val onRegenerateStable: (Int, RegenerateMode) -> Unit = remember(store) {
+        { fromMessageId, mode -> store.regenerate(fromMessageId, mode) }
+    }
+    val onQuoteMessageStable: (CopilotMessage) -> Unit = remember(store) {
+        { message ->
+            val outcome = MessageActions.quoteFromMessage(message, latestScope, latestStreaming)
+            val quote = outcome.quote
+            if (quote == null) {
+                store.showNotice(outcome.reason ?: "当前无法引用这条消息")
+            } else {
+                store.editDraft { it.copy(quote = quote) }
+                store.showNotice("已引用到输入框")
+            }
+        }
+    }
+    val onCopyToNewSessionStable: (CopilotMessage) -> Unit = remember(store) {
+        { message ->
+            val seed = MessageActions.newSessionSeedText(message)
+            if (seed == null) {
+                store.showNotice("这条消息没有可复制到新会话的正文")
+            } else {
+                store.newLocalDraft()
+                store.editDraft { it.copy(text = seed) }
+                store.showNotice(MessageActions.NEW_SESSION_NOTICE)
+            }
+        }
+    }
+    val onCancelToolStable: (String) -> Unit = remember(store) { { toolCallId -> store.cancelTool(toolCallId) } }
+    val onRetryFailedSendStable: (
+        String,
+    ) -> Unit = remember(store) { { snapshotId -> store.retryFailedSend(snapshotId) } }
+    val onRecoverFailedSendStable: (
+        String,
+    ) -> Unit = remember(store) { { snapshotId -> store.recoverFailedSend(snapshotId) } }
+    val onOpenDraftAttachmentStable: (DraftAttachment) -> Unit = remember {
+        { attachment -> attachment.data?.let(latestOnPreviewPdf) }
+    }
+    val onOpenHistoryAttachmentStable: (MessageAttachmentRef) -> Unit = remember(store) {
+        { ref: MessageAttachmentRef ->
+            val sessionId = store.state.value.currentSessionId
+            if (sessionId == null) {
+                store.showNotice("当前会话未保存，无法下载历史附件")
+            } else {
+                store.openHistoryAttachment(sessionId, ref.attachmentId, ref.name)
+            }
+        }
+    }
 
     // 切会话拉历史期间显示加载态（对齐 Apple `isLoadingHistory`），
     // 不能直接画「新对话」空态，否则抽屉收起时主画布会闪一下松鼠页。
@@ -429,43 +486,16 @@ private fun BotMessagesSection(
             loadingMoreHistory = loadingMoreHistory,
             onLoadMoreHistory = actions.onLoadMoreHistory,
             onRateMessage = actions.onRateMessage,
-            onRegenerate = { fromMessageId, mode -> store.regenerate(fromMessageId, mode) },
-            onQuoteMessage = { message ->
-                val outcome = MessageActions.quoteFromMessage(message, scope, streaming)
-                val quote = outcome.quote
-                if (quote == null) {
-                    store.showNotice(outcome.reason ?: "当前无法引用这条消息")
-                } else {
-                    store.editDraft { it.copy(quote = quote) }
-                    store.showNotice("已引用到输入框")
-                }
-            },
-            onCopyToNewSession = { message ->
-                val seed = MessageActions.newSessionSeedText(message)
-                if (seed == null) {
-                    store.showNotice("这条消息没有可复制到新会话的正文")
-                } else {
-                    store.newLocalDraft()
-                    store.editDraft { it.copy(text = seed) }
-                    store.showNotice(MessageActions.NEW_SESSION_NOTICE)
-                }
-            },
-            onCancelTool = { toolCallId -> store.cancelTool(toolCallId) },
-            onRetryFailedSend = { snapshotId -> store.retryFailedSend(snapshotId) },
-            onRecoverFailedSend = { snapshotId -> store.recoverFailedSend(snapshotId) },
+            onRegenerate = onRegenerateStable,
+            onQuoteMessage = onQuoteMessageStable,
+            onCopyToNewSession = onCopyToNewSessionStable,
+            onCancelTool = onCancelToolStable,
+            onRetryFailedSend = onRetryFailedSendStable,
+            onRecoverFailedSend = onRecoverFailedSendStable,
             recoverableSnapshotIds = recoverableSnapshotIds,
             draftAttachments = draftAttachments,
-            onOpenDraftAttachment = { attachment ->
-                attachment.data?.let(onPreviewPdf)
-            },
-            onOpenHistoryAttachment = { ref: MessageAttachmentRef ->
-                val sessionId = store.state.value.currentSessionId
-                if (sessionId == null) {
-                    store.showNotice("当前会话未保存，无法下载历史附件")
-                } else {
-                    store.openHistoryAttachment(sessionId, ref.attachmentId, ref.name)
-                }
-            },
+            onOpenDraftAttachment = onOpenDraftAttachmentStable,
+            onOpenHistoryAttachment = onOpenHistoryAttachmentStable,
             seeingHistoryAttachmentId = historyAttachmentLoadingId,
             streaming = streaming,
         )
