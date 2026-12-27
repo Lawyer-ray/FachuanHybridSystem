@@ -27,12 +27,20 @@ FORBIDDEN_PRIVATE_PATH_PREFIXES = (
     "backend/apps/legal_research/services/sources/weike_api_private/",
     "backend/apps/legal_research/services/sources/weike/api_private/",
 )
+#: 豁免本脚本检查的行内标记。注意**不含** `# nosec`：那是 bandit/ruff-S 的告警豁免记号
+#: （"这行无 B308"），与此处的隐私/凭证门禁无关——2026-12-27 安全审计实测，任意新增行
+#: 带 `# nosec` 就会跳过全部敏感与隐私检查，等于给门禁开了个无审计后门。真要豁免本脚
+#: 本的检查只能写 `privacy-allow`（隐私）或 `pragma: allowlist secret` / `allowlist secret`
+#: （凭证字面量）；bandit 的 `# nosec` 照旧由 bandit 读取，两边语义分开。
 ALLOWLIST_MARKERS = (
     "pragma: allowlist secret",
     "allowlist secret",
-    "# nosec",
     "privacy-allow",
 )
+
+#: bandit 专用的豁免记号：只供识别，**不**参与本脚本的放行判断（旧实现误把它放进
+#: ALLOWLIST_MARKERS，导致 `# nosec` 可静默放行隐私/凭证新增行）。
+BANDIT_ONLY_MARKERS = ("# nosec",)
 PLACEHOLDER_PATTERN = re.compile(
     r"(?i)(example|sample|dummy|placeholder|changeme|redacted|masked|测试|示例|演示|虚构|占位|\*\*\*|xxxx)"
 )

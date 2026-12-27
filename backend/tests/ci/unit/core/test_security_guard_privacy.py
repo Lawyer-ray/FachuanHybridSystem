@@ -77,6 +77,47 @@ def test_false_positive_does_not_block(text: str) -> None:
     assert _hit(text) is None, f"误拦：{text!r} → {_hit(text)!r}"
 
 
+def test_nosec_marker_does_not_skip_privacy_or_credentials() -> None:
+    """`# nosec` 是 bandit 专用豁免，不得让它跳过本脚本的隐私/凭证门禁（安全审计）。"""
+    assert sg._has_allowlist_marker("x = 1  # nosec B308") is False
+    assert sg._has_allowlist_marker("x = 1  # privacy-allow 虚构") is True
+    assert sg._has_allowlist_marker('password = "abc"  # pragma: allowlist secret') is True
+
+
+def test_privacy_check_flags_phone_with_nosec_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["tests/a.py"])
+    monkeypatch.setattr(
+        sg,
+        "_get_added_lines",
+        lambda filepath, mode, base, head: [
+            (1, "phone = " + "138" + "12345678  # nosec B105"),
+            (2, "phone = " + "138" + "12345679  # privacy-allow 虚构"),
+        ],
+    )
+
+    errors = sg._check_privacy([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "tests/a.py:1" in errors[0], errors
+
+
+def test_sensitive_check_flags_credential_with_nosec_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sg, "_resolve_candidates", lambda files, mode, base, head: ["backend/apps/x.py"])
+    monkeypatch.setattr(
+        sg,
+        "_get_added_lines",
+        # 源码行不直接写 `api_key = "…"` 字面量（detect-secrets 会把测试文件本身当 Secret Keyword 报），
+        # 运行时拼接后的字符串照样匹配 SENSITIVE_LITERAL_ASSIGN_PATTERN。
+        lambda filepath, mode, base, head: [
+            (1, "api_" + 'key = "real-looking-value"  # nosec B105'),
+            (2, "api_" + 'key = "real-looking-value-2"  # pragma: allowlist secret'),
+        ],
+    )
+
+    errors = sg._check_sensitive([], "range", "base", "HEAD")
+
+    assert len(errors) == 1 and "backend/apps/x.py:1" in errors[0], errors
+
+
 def test_address_requires_door_number() -> None:
     """地址门槛是「门牌级」：只到省市区 / 街道不算隐私，到门牌才算。
 

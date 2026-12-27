@@ -86,6 +86,10 @@ jobs:
           fetch-depth: 0
 
       - name: Security guard (ID/mobile/email/password/token in added lines)
+        env:
+          # push 事件：上次 main 的 SHA（rebase-merge 一次 push 多 commit 时必须扫整段）；
+          # 空 / 全零（新分支首推）时回退 HEAD~1。PR 事件不用它，仍走 merge-base。
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           base=""
@@ -99,7 +103,14 @@ jobs:
               exit 1
             fi
           else
-            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            # 安全审计 P2：旧写法固定 HEAD~1，rebase-merge 一次 push 多 commit 时前半段不在
+            # HEAD~1..HEAD 里（等于漏扫）。优先用 push 事件自带的 event.before（上次 main sha）；
+            # 空 / 全零（新分支首推）或该对象不在本地（force-push 覆盖）时回退 HEAD~1。
+            if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              base="${EVENT_BEFORE}"
+            else
+              base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
           fi
           if [ -z "${base}" ]; then
             echo "No base commit found, skipping diff security guard."
@@ -133,6 +144,10 @@ jobs:
           fetch-depth: 0
 
       - name: "Privacy gate (deterministic regex: names/companies/cases/IDs/phones/addresses)"
+        env:
+          # 同 backend-security-guard：push 事件优先 event.before（多 commit push 扫整段），
+          # 空 / 全零 / 对象不在本地时回退 HEAD~1。
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           base=""
@@ -145,7 +160,11 @@ jobs:
               exit 1
             fi
           else
-            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              base="${EVENT_BEFORE}"
+            else
+              base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
           fi
           if [ -z "${base}" ]; then
             echo "::error::无法确定 base 提交，拒绝静默跳过隐私门禁（§2.9 fail-closed）。"
@@ -196,6 +215,10 @@ jobs:
       # 抽成单 step 用 GITHUB_OUTPUT 传给下游，语义完全不变（算不出来时下游各自跳过）。
       - name: Compute base commit
         id: base
+        env:
+          # push 事件优先 event.before（多 commit push 时整段都进 changed-files 门）；
+          # 空 / 全零 / 对象不在本地时回退 HEAD~1。
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           base=""
@@ -205,7 +228,11 @@ jobs:
             git fetch origin "${GITHUB_BASE_REF}" --quiet || true
             base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
           else
-            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            if [ -n "${EVENT_BEFORE:-}" ] && [ "${EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+              base="${EVENT_BEFORE}"
+            else
+              base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+            fi
           fi
           echo "base=${base}" >> "$GITHUB_OUTPUT"
           if [ -z "${base}" ]; then
