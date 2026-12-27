@@ -315,6 +315,8 @@ extension AppModel {
 
     /// 更新检查返回三态结果（不再压成 String），设置页据此区分「已是最新 / 有新版」与「失败 + 重试」。
     func checkForUpdates(currentVersion: String) async -> AppUpdateCheckResult {
+        // AUDIT P1-7：Web 地址非法时不使用占位 URL（Release 下即生产默认地址），fail-closed。
+        guard webURLIssue == nil else { return .unavailable(reason: "Web 地址配置无效，请先在设置中修正") }
         let feedURL = webURL.appending(path: "releases/apple-appcast.json")
         let checker = AppUpdateChecker(feedURL: feedURL, session: session)
         return await checker.check(currentVersion: currentVersion)
