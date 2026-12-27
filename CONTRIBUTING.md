@@ -19,9 +19,9 @@
 
 **缪奇川律师** · [new-litigation-visualization](https://github.com/MiaoQichuan/new-litigation-visualization)（GitHub `MiaoQichuan`）<!-- privacy-allow：开源作者公开署名，非当事人信息 --> —— 「把法律画出来」的诉讼可视化工具集。项目详情页的「诉讼程序图」（案组泳道 × 程序阶段列）参考其信息组织与视觉语言，其取舍也成了程序图的降级规则：**宁可换形态，不截断文字；宁可留白，不编造数据。**
 
-**杨卫薪律师** · [legal-skills](https://github.com/cat-xierluo/legal-skills)（GitHub `cat-xierluo`）<!-- privacy-allow：开源作者公开署名，非当事人信息 --> —— 面向法律人的 Skills 集合。其 `legal-material-organizer` 影响最深：我们只借**契约与闭环纪律**、不照搬交付形态——页级取字来源与「这页为什么没有坐标」必须落盘、覆盖对账按坐标与正文算、被跳过的材料必须留痕、「已完成」必须挂得上产物证据。其「先入库，再分析」的边界也是本阶段产品红线：**材料可以被整理和标注，判断留给律师。**
+**杨卫薪律师** · [legal-skills](https://github.com/cat-xierluo/legal-skills)（GitHub `cat-xierluo`）<!-- privacy-allow：开源作者公开署名，非当事人信息 --> —— 面向法律人的 Skills 集合。其 `legal-material-organizer` 影响最深：我们借鉴了它的**契约与闭环纪律**，交付形态按本产品取舍、不照搬——页级取字来源与「这页为什么没有坐标」必须落盘、覆盖对账按坐标与正文算、被跳过的材料必须留痕、「已完成」必须挂得上产物证据。其「先入库，再分析」的边界也是本阶段产品红线：**材料可以被整理和标注，判断留给律师。**
 
-**Tracy** · [DataInfra-RedactionEverything](https://github.com/TracyWang95/DataInfra-RedactionEverything)（GitHub `TracyWang95`）<!-- privacy-allow：开源作者公开署名，非当事人信息 --> —— 本地优先的非结构化数据脱敏工作台。**代码一行没抄**（其许可为个人使用，律所生产部署落在其商业授权范围内），借的是**判据**，即把「机器没把握」写成可判定的闸门：
+**Tracy** · [DataInfra-RedactionEverything](https://github.com/TracyWang95/DataInfra-RedactionEverything)（GitHub `TracyWang95`）<!-- privacy-allow：开源作者公开署名，非当事人信息 --> —— 本地优先的非结构化数据脱敏工作台。我们的材料预处理与文书识别链路是在对它的对照分析和全仓精读之后，参考并移植了它的**判据与部分实现做法**，并非完全独立实现；它是对应的参考实现，在此如实致谢。其许可限个人使用，律所生产部署落在其商业授权范围内——我们如实记下这一授权边界，具体授权与合规安排另行确认。下面这些是我们沿用其判据的地方，即把「机器没把握」写成可判定的闸门：
 
 - **有字 ≠ 可用**（他的「检测器空结果 ≠ 已脱敏」）：OCR 整页复读或空返回按页退化处理（`split/page_degeneracy.py`）；链路降级记 `degraded`，两引擎对不上记 `review_flags` 并上屏「需人工核对」。
 - **看不清就留空**：VLM 转写遇印章遮挡用 □，且与本地 OCR 做数字锚点交叉校验，不吻合挂 `vlm_anchor_mismatch`——这些字直接驱动期限计算。
