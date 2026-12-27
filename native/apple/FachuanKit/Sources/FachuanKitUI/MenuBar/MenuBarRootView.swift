@@ -141,6 +141,8 @@ public struct MenuBarRootView: View {
             if shielded {
                 showTheatre = false
                 stopIdleTask()
+                // 隐私遮罩生效期间停掉周期静默刷新与后台轮询，解锁后 resumeAfterVisible 会重启。
+                store?.pauseForHidden()
             } else {
                 installActivityMonitor()
                 startIdleTask()
@@ -458,9 +460,13 @@ public struct MenuBarRootView: View {
 
     @ViewBuilder private func feedbackStrip(store: MenuBarWorkbenchStore) -> some View {
         if let error = store.lastError, !error.isEmpty {
-            MenuBarErrorBanner(message: error, onDismiss: { store.clearFeedback() })
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+            MenuBarErrorBanner(
+                message: error,
+                onDismiss: { store.clearError() },
+                onRetry: { retryLastFailure(store: store) }
+            )
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
         } else if let info = store.lastInfo, !info.isEmpty {
             // 原型 `.toast`：底部悬浮胶囊，不占布局高度（出现/消失不会顶动列表）。
             Text(info)
@@ -491,6 +497,14 @@ public struct MenuBarRootView: View {
         }
     }
 
+    /// 错误反馈条「重试」（AUDIT P2-7）：重放最近失败动作（无专属动作时重拉当前页签）。
+    private func retryLastFailure(store: MenuBarWorkbenchStore) {
+        recordActivity()
+        Task { @MainActor in
+            _ = await store.retryLastFailure()
+        }
+    }
+
     private func enterTheatre() {
         recordActivity()
         stopIdleTask()
@@ -515,6 +529,8 @@ public struct MenuBarRootView: View {
         guard isLoggedIn, !isPrivacyShielded, let store, !hasStartedSession else { return }
         hasStartedSession = true
         recordActivity()
+        // 面板可见期间每 45s 静默刷新（计数 + 当前页签）：resumeAfterVisible 启动，
+        // pauseForHidden 取消（隐藏/隐私遮罩），重新展开再续跑。
         store.resumeAfterVisible()
         Task { await store.loadInitial() }
         installActivityMonitor()
@@ -526,7 +542,7 @@ public struct MenuBarRootView: View {
         stopIdleTask()
         removeActivityMonitor()
         showTheatre = false
-        // 面板收起后停掉 store 内的 1.5s/2s 轮询（此前关闭菜单栏后仍最多继续打 6–10 分钟接口）。
+        // 面板收起后停掉 store 内的 1.5s/2s 轮询与 45s 周期静默刷新（此前关闭菜单栏后仍最多继续打 6–10 分钟接口）。
         store?.pauseForHidden()
     }
 

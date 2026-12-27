@@ -143,3 +143,32 @@ public struct MenuBarCountResponse: Codable, Equatable, Sendable {
         count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
     }
 }
+
+// MARK: - 周期刷新策略（AUDIT P2-7 纯规则，可单测）
+
+/// 菜单栏工作台可见时的周期刷新策略：面板可见、已登录、未被隐私遮罩挡住且没有进行中的动作时才打接口；
+/// 面板隐藏/关闭后由 `MenuBarWorkbenchStore.pauseForHidden()` 取消任务，重新展开再续跑。
+public enum MenuBarRefreshPolicy {
+    /// 默认 45 秒一次（审计建议 30–60s 区间内取中值，避免打接口过频）。
+    public static let defaultInterval: Duration = .seconds(45)
+    /// 允许配置的秒数范围（测试可注入更短间隔，不经此约束）。
+    public static let intervalSecondsRange: ClosedRange<Int> = 15...300
+
+    public static func clampedSeconds(_ raw: Int) -> Int {
+        min(max(raw, intervalSecondsRange.lowerBound), intervalSecondsRange.upperBound)
+    }
+
+    public static func interval(seconds: Int) -> Duration {
+        .seconds(clampedSeconds(seconds))
+    }
+
+    /// 一次周期 tick 是否允许执行：必须面板可见、未被隐私遮罩遮挡、且无进行中的代收/详情/动作请求。
+    public static func shouldTick(
+        isPanelVisible: Bool,
+        isPrivacyShielded: Bool,
+        isLoggedIn: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        isPanelVisible && !isPrivacyShielded && isLoggedIn && !isBusy
+    }
+}

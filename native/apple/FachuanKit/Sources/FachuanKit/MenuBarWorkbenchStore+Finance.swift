@@ -23,12 +23,14 @@ extension MenuBarWorkbenchStore {
         financeSelection = selection
     }
 
-    public func loadFinance() async {
+    public func loadFinance(silent: Bool = false) async {
         let gen = generation
         let request = UUID()
         financeRequest = request
-        isLoadingFinance = true
-        defer { if gen == generation, financeRequest == request { isLoadingFinance = false } }
+        if !silent {
+            isLoadingFinance = true
+        }
+        defer { if !silent, gen == generation, financeRequest == request { isLoadingFinance = false } }
 
         async let paymentRequest = Self.capture { try await api.fetchPaymentIntakes(limit: config.financeLimit) }
         async let invoiceRequest = Self.capture { try await api.fetchInvoiceIntakes(limit: config.financeLimit) }
@@ -50,9 +52,9 @@ extension MenuBarWorkbenchStore {
         else if let error = invoiceCount.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
         validateFinanceSelection()
         if let first = failureMessages.first {
-            lastError = first
+            recordLoadFailure(first, silent: silent)
         } else {
-            lastError = nil
+            clearLoadFailure(silent: silent)
         }
     }
 
@@ -87,7 +89,10 @@ extension MenuBarWorkbenchStore {
             let result = try await api.confirmPaymentIntake(intakeId: intakeId, contractId: contractId, note: note)
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "确认收款失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "确认收款失败" : result.message,
+                    retry: .confirmPayment(intakeId: intakeId, contractId: contractId, note: note)
+                )
                 return false
             }
             paymentIntakes.removeAll { $0.id == intakeId }
@@ -95,11 +100,15 @@ extension MenuBarWorkbenchStore {
             if financeSelection == .payment(intakeId) { financeSelection = nil }
             lastInfo = result.message.isEmpty ? "已确认并写入收款记录" : result.message
             lastError = nil
+            lastFailureRetry = nil
             await refreshFinanceCounts()
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .confirmPayment(intakeId: intakeId, contractId: contractId, note: note)
+            )
             return false
         }
     }
@@ -114,7 +123,10 @@ extension MenuBarWorkbenchStore {
             let result = try await api.ignorePaymentIntake(intakeId: intakeId, reason: reason)
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "忽略收款失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "忽略收款失败" : result.message,
+                    retry: .ignorePayment(intakeId: intakeId, reason: reason)
+                )
                 return false
             }
             paymentIntakes.removeAll { $0.id == intakeId }
@@ -122,11 +134,15 @@ extension MenuBarWorkbenchStore {
             if financeSelection == .payment(intakeId) { financeSelection = nil }
             lastInfo = result.message.isEmpty ? "已忽略该条收款" : result.message
             lastError = nil
+            lastFailureRetry = nil
             await refreshFinanceCounts()
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .ignorePayment(intakeId: intakeId, reason: reason)
+            )
             return false
         }
     }
@@ -149,7 +165,10 @@ extension MenuBarWorkbenchStore {
             )
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "确认发票失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "确认发票失败" : result.message,
+                    retry: .confirmInvoice(intakeId: intakeId, contractId: contractId, paymentId: paymentId, note: note)
+                )
                 return false
             }
             finishInvoiceDecision(item: item, result: result, removedIds: [intakeId])
@@ -157,7 +176,10 @@ extension MenuBarWorkbenchStore {
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .confirmInvoice(intakeId: intakeId, contractId: contractId, paymentId: paymentId, note: note)
+            )
             return false
         }
     }
@@ -172,7 +194,10 @@ extension MenuBarWorkbenchStore {
             let result = try await api.rejectInvoiceIntake(intakeId: intakeId, reason: reason)
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "驳回发票失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "驳回发票失败" : result.message,
+                    retry: .rejectInvoice(intakeId: intakeId, reason: reason)
+                )
                 return false
             }
             invoiceIntakes.removeAll { $0.id == intakeId }
@@ -180,11 +205,15 @@ extension MenuBarWorkbenchStore {
             if financeSelection == .invoice(intakeId) { financeSelection = nil }
             lastInfo = result.message.isEmpty ? "已标记为无关发票" : result.message
             lastError = nil
+            lastFailureRetry = nil
             await refreshFinanceCounts()
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .rejectInvoice(intakeId: intakeId, reason: reason)
+            )
             return false
         }
     }
@@ -200,7 +229,10 @@ extension MenuBarWorkbenchStore {
             let result = try await api.confirmRedOnly(intakeId: intakeId, note: note)
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "仅冲红失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "仅冲红失败" : result.message,
+                    retry: .confirmRedOnly(intakeId: intakeId, note: note)
+                )
                 return false
             }
             finishInvoiceDecision(item: item, result: result, removedIds: [intakeId])
@@ -208,7 +240,10 @@ extension MenuBarWorkbenchStore {
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .confirmRedOnly(intakeId: intakeId, note: note)
+            )
             return false
         }
     }
@@ -231,7 +266,10 @@ extension MenuBarWorkbenchStore {
             )
             guard gen == generation else { return false }
             guard result.success else {
-                lastError = result.message.isEmpty ? "冲红重开失败" : result.message
+                recordFailure(
+                    result.message.isEmpty ? "冲红重开失败" : result.message,
+                    retry: .confirmRedReenact(intakeId: intakeId, newIntakeId: newIntakeId, note: note, amountOverride: amountOverride)
+                )
                 return false
             }
             var removed = [intakeId]
@@ -241,7 +279,10 @@ extension MenuBarWorkbenchStore {
             return true
         } catch {
             guard gen == generation else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(
+                MenuBarErrorMessage.message(for: error),
+                retry: .confirmRedReenact(intakeId: intakeId, newIntakeId: newIntakeId, note: note, amountOverride: amountOverride)
+            )
             return false
         }
     }
@@ -270,6 +311,7 @@ extension MenuBarWorkbenchStore {
         }
         lastInfo = result.message.isEmpty ? "已处理该张发票" : result.message
         lastError = nil
+        lastFailureRetry = nil
     }
 
     @discardableResult
@@ -284,11 +326,12 @@ extension MenuBarWorkbenchStore {
             guard gen == generation, financeSyncRequest == request else { return false }
             lastInfo = "已同步最近 \(result.days) 天：收款 +\(result.paymentCreated)，发票 +\(result.invoiceCreated)"
             lastError = nil
+            lastFailureRetry = nil
             await loadFinance()
             return true
         } catch {
             guard gen == generation, financeSyncRequest == request else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(MenuBarErrorMessage.message(for: error), retry: .syncCurrentTab)
             return false
         }
     }
@@ -306,7 +349,7 @@ extension MenuBarWorkbenchStore {
             paymentSelectableContracts = rows
         } catch {
             guard gen == generation, paymentContractRequest == request else { return }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(MenuBarErrorMessage.message(for: error))
         }
     }
 
@@ -321,29 +364,154 @@ extension MenuBarWorkbenchStore {
             invoiceSelectableContracts = rows
         } catch {
             guard gen == generation, invoiceContractRequest == request else { return }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(MenuBarErrorMessage.message(for: error))
         }
     }
 
-    /// 确认后的重命名发票复制到系统剪贴板（Phase 2 可按 `invoiceId` 直接调用；不支持时降级复制文件名）。
+    // MARK: 收款 / 发票 · 本机剪贴板复制（AUDIT P1-5）
+
+    /// 确认后的重命名发票复制到**本机**系统剪贴板（AUDIT P1-5）。
+    ///
+    /// 为什么不再调后端 `copy-to-clipboard`：那个端点用服务器进程的 NSPasteboard 写**服务器**
+    /// （或开发机）剪贴板；远端 Linux/容器部署恒返回 `unsupported`，多人共用一台 Mac 服务端时
+    /// 还会把发票写进服务器 GUI 会话。原生改为本机下载 + 本机 NSPasteboard（与法院文书/附件同口径）：
+    ///
+    /// ① 取发票落点：`GET contracts/finance/invoice-intake/{intakeId}` 的 `confirmed_contract_id`
+    ///    + `invoice_folder_subpath`（合同文件夹里的重命名副本）；
+    /// ② 下载原件：`GET contracts/{contractId}/folder-file?subpath=`（Bearer，受合同行级 ACL
+    ///    保护，不把 JWT 放 query），写入受管临时目录 → `clipboard.writeFile` 写本机剪贴板；
+    /// ③ 任一环节失败（没有落点 / 合同未绑定文件夹 / 网络失败 / 本机剪贴板不可用）自动降级：
+    ///    把展示文件名写入本机剪贴板，并提示「已复制文件名」；若连写文本也失败，保留错误条与重试槽。
+    @discardableResult
+    public func copyConfirmedInvoice(
+        invoiceId: Int,
+        displayFilename: String,
+        intakeId: Int? = nil
+    ) async -> MenuBarInvoiceCopyOutcome {
+        let gen = generation
+        let key = "invoiceCopy:\(invoiceId)"
+        guard financeBusyKeys.insert(key).inserted else {
+            return .failed("正在复制发票…")
+        }
+        defer { financeBusyKeys.remove(key) }
+        let trimmedDisplay = displayFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        var fallbackName = trimmedDisplay
+        var failureReason = "当前环境不支持复制文件本体"
+
+        do {
+            let resolvedIntakeId = intakeId ?? resolveConfirmedInvoiceIntakeId(invoiceId: invoiceId)
+            guard let resolvedIntakeId, resolvedIntakeId > 0 else {
+                throw FachuanAPIError.network("未找到这张发票的待认领记录")
+            }
+            let detail = try await api.fetchInvoiceIntakeDetail(intakeId: resolvedIntakeId)
+            guard gen == generation else {
+                return .failed("登录状态已失效，已取消复制")
+            }
+            if fallbackName.isEmpty {
+                fallbackName = detail.invoiceDisplayFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let contractId = detail.confirmedContractId ?? detail.suggestedContractId
+            let subpath = detail.invoiceFolderSubpath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let contractId, contractId > 0, !subpath.isEmpty else {
+                failureReason = "发票未镜像到合同文件夹"
+                return await fallbackCopyFilename(
+                    fallbackName.isEmpty ? "发票-\(invoiceId).pdf" : fallbackName,
+                    reason: failureReason,
+                    invoiceId: invoiceId,
+                    displayFilename: displayFilename,
+                    intakeId: intakeId,
+                    generation: gen
+                )
+            }
+            var file = try await api.fetchContractFolderFile(contractId: contractId, subpath: subpath)
+            guard gen == generation else {
+                return .failed("登录状态已失效，已取消复制")
+            }
+            if file.filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                file.filename = fallbackName.isEmpty ? "发票-\(invoiceId).pdf" : fallbackName
+            }
+            if clipboard.writeFile(file) {
+                lastInfo = "已复制发票：\(file.filename)"
+                lastError = nil
+                lastFailureRetry = nil
+                return .copiedFile
+            }
+            failureReason = "本机剪贴板不可用，无法写入文件本体"
+            if fallbackName.isEmpty { fallbackName = file.filename }
+        } catch {
+            guard gen == generation else {
+                return .failed("登录状态已失效，已取消复制")
+            }
+            if Task.isCancelled {
+                return .failed("已取消")
+            }
+            failureReason = MenuBarErrorMessage.message(for: error)
+        }
+
+        return await fallbackCopyFilename(
+            fallbackName.isEmpty ? "发票-\(invoiceId).pdf" : fallbackName,
+            reason: failureReason,
+            invoiceId: invoiceId,
+            displayFilename: displayFilename,
+            intakeId: intakeId,
+            generation: gen
+        )
+    }
+
+    /// 降级写文件名到本机剪贴板并更新反馈；仍失败则保留错误条与重试槽。
+    private func fallbackCopyFilename(
+        _ name: String,
+        reason: String,
+        invoiceId: Int,
+        displayFilename: String,
+        intakeId: Int?,
+        generation gen: UInt64
+    ) async -> MenuBarInvoiceCopyOutcome {
+        guard gen == generation else {
+            return .failed("登录状态已失效，已取消复制")
+        }
+        if clipboard.writeText(name) {
+            lastInfo = "\(reason)，已复制文件名：\(name)"
+            lastError = nil
+            lastFailureRetry = nil
+            return .copiedFilename(name)
+        }
+        let message = "\(reason)，且本机剪贴板不可用，复制失败"
+        recordFailure(
+            message,
+            retry: .copyInvoice(invoiceId: invoiceId, displayFilename: displayFilename, intakeId: intakeId)
+        )
+        return .failed(message)
+    }
+
+    private func resolveConfirmedInvoiceIntakeId(invoiceId: Int) -> Int? {
+        if let row = recentlyConfirmedInvoices.first(where: { $0.invoiceId == invoiceId }), row.intakeId > 0 {
+            return row.intakeId
+        }
+        if let item = invoiceIntakes.first(where: { $0.invoiceId == invoiceId }) {
+            return item.id
+        }
+        return nil
+    }
+
+    /// 旧入口（兼容既有调用/测试）：优先从最近已确认或待认领列表补全展示名与 intakeId，再走本机复制。
+    /// 绝不调用后端 `copy-to-clipboard`（服务器剪贴板链路）。
     @discardableResult
     public func copyInvoiceToClipboard(invoiceId: Int) async -> InvoiceCopyReceipt? {
-        let gen = generation
-        do {
-            let receipt = try await api.copyInvoiceToClipboard(invoiceId: invoiceId)
-            guard gen == generation else { return nil }
-            if receipt.success && receipt.copied > 0 {
-                lastInfo = "已复制发票"
-                lastError = nil
-            } else {
-                let reason = receipt.reason == "unsupported" ? "当前环境不支持复制文件本体" : (receipt.reason ?? "复制文件本体失败")
-                lastError = reason
-            }
-            return receipt
-        } catch {
-            guard gen == generation else { return nil }
-            lastError = MenuBarErrorMessage.message(for: error)
-            return nil
+        let confirmed = recentlyConfirmedInvoices.first { $0.invoiceId == invoiceId }
+        let intake = invoiceIntakes.first { $0.invoiceId == invoiceId }
+        let outcome = await copyConfirmedInvoice(
+            invoiceId: invoiceId,
+            displayFilename: confirmed?.displayFilename ?? intake?.invoiceDisplayFilename ?? "",
+            intakeId: confirmed?.intakeId ?? intake?.id
+        )
+        switch outcome {
+        case .copiedFile:
+            return InvoiceCopyReceipt(success: true, copied: 1, reason: nil)
+        case .copiedFilename(let name):
+            return InvoiceCopyReceipt(success: false, copied: 0, reason: "已复制文件名：\(name)")
+        case .failed(let message):
+            return InvoiceCopyReceipt(success: false, copied: 0, reason: message)
         }
     }
 }

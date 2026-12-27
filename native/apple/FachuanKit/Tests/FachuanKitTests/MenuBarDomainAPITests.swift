@@ -104,6 +104,17 @@ final class MenuBarDomainAPITests: XCTestCase {
                 return .json(#"[{"id":2,"name":"示例项目二","fee_mode":"CUSTOM","expires_note":""}]"#)
             case ("POST", "/api/v1/contracts/finance/invoices/88/copy-to-clipboard"):
                 return .json(#"{"success":true,"copied":1,"reason":null}"#)
+            case ("GET", "/api/v1/contracts/finance/invoice-intake/4"):
+                return .json(#"{"id":4,"invoice_number":"样例发票号-1","total_amount":"50000.00","buyer_name":"购买方","project_code":"P1","remark":"备注","status":"confirmed","status_label":"已确认","suggested_contract_id":2,"suggested_contract_name":"示例项目二","confirmed_contract_id":2,"confirmed_contract_name":"示例项目二","invoice_id":88,"invoice_display_filename":"发票（示例项目）_20261224开具.pdf","invoice_folder_subpath":"3-发票/发票（示例项目）_20261224开具.pdf","candidates":[],"excluded_hints":[],"inbox_message_id":12,"subject":"发票","sender":"财务","original_filename":"原始.pdf","is_red":false,"red_against_number":""}"#)
+            case ("GET", "/api/v1/contracts/2/folder-file"):
+                return NetMockURLProtocol.Stub(
+                    statusCode: 200,
+                    headers: [
+                        "Content-Type": "application/pdf",
+                        "Content-Disposition": "attachment; filename*=UTF-8''%E5%8F%91%E7%A5%A8%EF%BC%88%E7%A4%BA%E4%BE%8B%E9%A1%B9%E7%9B%AE%EF%BC%89_20261224%E5%BC%80%E5%85%B7.pdf",
+                    ],
+                    chunks: [Data("%PDF".utf8)]
+                )
             default:
                 return .json("{}", status: 404)
             }
@@ -351,6 +362,46 @@ final class MenuBarDomainAPITests: XCTestCase {
         let copy = try await api.copyInvoiceToClipboard(invoiceId: 88)
         XCTAssertEqual(copy.copied, 1)
         XCTAssertEqual(recorder.requests.last?.url?.path, "/api/v1/contracts/finance/invoices/88/copy-to-clipboard")
+    }
+
+    func testInvoiceCopyLocalDownloadChainUsesBearerAndFolderFile() async throws {
+        let (api, recorder) = makeAPI()
+        let detail = try await api.fetchInvoiceIntakeDetail(intakeId: 4)
+        XCTAssertEqual(detail.confirmedContractId, 2)
+        XCTAssertEqual(detail.invoiceFolderSubpath, "3-发票/发票（示例项目）_20261224开具.pdf")
+        XCTAssertEqual(detail.invoiceDisplayFilename, "发票（示例项目）_20261224开具.pdf")
+
+        let file = try await api.fetchContractFolderFile(
+            contractId: 2,
+            subpath: "3-发票/发票（示例项目）_20261224开具.pdf"
+        )
+        XCTAssertEqual(file.mimeType, "application/pdf")
+        XCTAssertEqual(file.filename, "发票（示例项目）_20261224开具.pdf")
+        XCTAssertEqual(file.data, Data("%PDF".utf8))
+
+        let folderRequest = try XCTUnwrap(recorder.requests.last)
+        XCTAssertEqual(folderRequest.method, "GET")
+        XCTAssertEqual(folderRequest.url?.path, "/api/v1/contracts/2/folder-file")
+        XCTAssertEqual(queryItems(folderRequest)["subpath"], "3-发票/发票（示例项目）_20261224开具.pdf")
+        XCTAssertEqual(folderRequest.headers["Authorization"], "Bearer token-1", "下载必须走 Bearer，不把 JWT 放 query")
+        XCTAssertNil(queryItems(folderRequest)["token"])
+    }
+
+    func testContractFolderFileRejectsUntrustedSubpathWithoutNetwork() async throws {
+        let (api, recorder) = makeAPI()
+        do {
+            _ = try await api.fetchContractFolderFile(contractId: 2, subpath: "../secret.pdf")
+            XCTFail("越界 subpath 必须拒绝")
+        } catch {
+            XCTAssertTrue(error is FachuanAPIError)
+        }
+        do {
+            _ = try await api.fetchContractFolderFile(contractId: 0, subpath: "3-发票/a.pdf")
+            XCTFail("非法 contractId 必须拒绝")
+        } catch {
+            XCTAssertTrue(error is FachuanAPIError)
+        }
+        XCTAssertTrue(recorder.requests.isEmpty, "不可信路径不得发网络请求")
     }
 
     func testEveryRequestCarriesBearerToken() async throws {

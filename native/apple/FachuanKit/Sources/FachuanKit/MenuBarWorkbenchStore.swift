@@ -10,10 +10,16 @@ public final class MenuBarWorkbenchStore {
     let api: any MenuBarDomainAPI
     public let config: MenuBarWorkbenchConfig
     public let account: AccountNamespace
+    /// 本机剪贴板桥（AUDIT P1-5）：生产默认 `MenuBarClipboardBridge.system`，单测注入替身。
+    @ObservationIgnored let clipboard: MenuBarClipboardBridge
 
     // 全局 / 反馈
     public internal(set) var selectedTab: MenuBarTab = .courtSms
-    public internal(set) var lastError: String?
+    /// 任何直接写 `lastError` 都先清掉旧的重试槽（避免异常路径留下陈旧动作被「重试」误重放）；
+    /// 需要专属重试时一律走 `recordFailure(_:retry:)`，它在赋值之后写入新槽。
+    public internal(set) var lastError: String? {
+        didSet { if lastError != oldValue { lastFailureRetry = nil } }
+    }
     public internal(set) var lastInfo: String?
     public internal(set) var isRefreshingCounts = false
 
@@ -76,6 +82,11 @@ public final class MenuBarWorkbenchStore {
     @ObservationIgnored var detailEpoch: UInt64 = 0
     @ObservationIgnored var collectTask: Task<Void, Never>?
     @ObservationIgnored var detailTask: Task<Void, Never>?
+    /// 周期静默刷新任务（AUDIT P2-7）：仅在面板可见时活着，生命周期与 `pauseForHidden` / `resumeAfterVisible` 绑定。
+    @ObservationIgnored var periodicRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var periodicRefreshEpoch: UInt64 = 0
+    /// 最近一次失败与可在「重试」按钮上重放的动（不参与 SwiftUI 观察）。
+    @ObservationIgnored public internal(set) var lastFailureRetry: MenuBarRetryAction?
     @ObservationIgnored var inboxListRequest = UUID()
     @ObservationIgnored var inboxDetailRequest = UUID()
     @ObservationIgnored var inboxSyncRequest = UUID()
@@ -88,11 +99,13 @@ public final class MenuBarWorkbenchStore {
     public init(
         api: any MenuBarDomainAPI,
         account: AccountNamespace = .temporary,
-        config: MenuBarWorkbenchConfig = .default
+        config: MenuBarWorkbenchConfig = .default,
+        clipboard: MenuBarClipboardBridge = .system
     ) {
         self.api = api
         self.account = account
         self.config = config
+        self.clipboard = clipboard
     }
 
     // MARK: Derived state
@@ -170,6 +183,88 @@ public final class MenuBarWorkbenchStore {
     public func clearFeedback() {
         lastError = nil
         lastInfo = nil
+        lastFailureRetry = nil
+    }
+
+    /// 反馈条「重试」（AUDIT P2-7）：重放最近一次失败动作；无专属动作时重拉当前页签。
+    /// 每次重试前清旧错误；若重放后的请求还失败，动作内部会重新写入 `lastFailureRetry`。
+    @discardableResult
+    public func retryLastFailure() async -> Bool {
+        let action = lastFailureRetry ?? .reloadCurrentTab
+        lastError = nil
+        switch action {
+        case .reloadCurrentTab:
+            lastFailureRetry = nil
+            await refreshCounts()
+            await loadCurrentTab()
+            return lastError == nil
+        case .syncCurrentTab:
+            lastFailureRetry = nil
+            await syncCurrentTab()
+            return lastError == nil
+        case .confirmPayment(let intakeId, let contractId, let note):
+            let ok = await confirmPaymentIntake(intakeId: intakeId, contractId: contractId, note: note)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .ignorePayment(let intakeId, let reason):
+            let ok = await ignorePaymentIntake(intakeId: intakeId, reason: reason)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .confirmInvoice(let intakeId, let contractId, let paymentId, let note):
+            let ok = await confirmInvoiceIntake(intakeId: intakeId, contractId: contractId, paymentId: paymentId, note: note)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .rejectInvoice(let intakeId, let reason):
+            let ok = await rejectInvoiceIntake(intakeId: intakeId, reason: reason)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .confirmRedOnly(let intakeId, let note):
+            let ok = await confirmRedOnly(intakeId: intakeId, note: note)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .confirmRedReenact(let intakeId, let newIntakeId, let note, let amountOverride):
+            let ok = await confirmRedReenact(intakeId: intakeId, newIntakeId: newIntakeId, note: note, amountOverride: amountOverride)
+            if ok { lastFailureRetry = nil }
+            return ok
+        case .copyInvoice(let invoiceId, let displayFilename, let intakeId):
+            let outcome = await copyConfirmedInvoice(invoiceId: invoiceId, displayFilename: displayFilename, intakeId: intakeId)
+            if case .failed = outcome { return false }
+            lastFailureRetry = nil
+            return true
+        }
+    }
+
+    /// 只清错误与重试槽，保留 `lastInfo`（toast 由根视图定时清）。
+    public func clearError() {
+        lastError = nil
+        lastFailureRetry = nil
+    }
+
+    func recordFailure(_ message: String, retry: MenuBarRetryAction? = nil) {
+        lastError = message
+        lastFailureRetry = retry
+    }
+
+    /// 列表/计数加载失败：普通加载直接记录；静默刷新不覆盖用户动作级失败的重试槽。
+    func recordLoadFailure(_ message: String, silent: Bool) {
+        if silent {
+            lastError = message
+            return
+        }
+        recordFailure(message)
+    }
+
+    /// 普通加载成功时清空错误与专属重试槽；静默刷新成功时只清「加载类」错误，
+    /// 避免把用户刚触发的动作失败（如确认/复制失败，等用户重试）悄悄抹掉。
+    func clearLoadFailure(silent: Bool) {
+        if silent {
+            guard lastFailureRetry == nil || lastFailureRetry == .reloadCurrentTab else { return }
+            lastError = nil
+            lastFailureRetry = nil
+        } else {
+            lastError = nil
+            lastFailureRetry = nil
+        }
     }
 
     /// 轻量成功/提示（不占布局的底部胶囊 toast）：只改 `lastInfo`，由根视图定时清掉。
@@ -192,6 +287,10 @@ public final class MenuBarWorkbenchStore {
         collectTask = nil
         detailTask?.cancel()
         detailTask = nil
+        periodicRefreshEpoch &+= 1
+        periodicRefreshTask?.cancel()
+        periodicRefreshTask = nil
+        lastFailureRetry = nil
 
         cancelPendingRequests()
 
@@ -270,6 +369,74 @@ public final class MenuBarWorkbenchStore {
         await loadCurrentTab()
     }
 
+    /// 是否有进行中的代收 / 详情轮询 / 列表加载 / 动作请求（有则周期静默刷新跳过，避免互相覆盖）。
+    var hasInFlightWork: Bool {
+        isCourtSmsCollecting || courtSmsFlow.phase == .processing
+            || isLoadingCourtSms || isLoadingInbox || isLoadingInboxDetail || isLoadingFinance
+            || isSyncingInbox || isSyncingFinance
+            || !inboxActionKeys.isEmpty || !financeBusyKeys.isEmpty
+    }
+
+    /// 周期静默刷新（AUDIT P2-7）：先拉三页签计数，再静默重拉当前页签（不动 isLoading 转圈、不清已有列表）。
+    /// 失败只更新 `lastError`，保留上次成功数据与动作级重试槽；隐藏/隐私遮罩/正在轮询时跳过。
+    @discardableResult
+    public func silentRefresh() async -> Bool {
+        guard MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: isPanelVisible,
+            isPrivacyShielded: false,
+            isLoggedIn: true,
+            isBusy: hasInFlightWork
+        ) else { return false }
+        await refreshCounts()
+        guard isPanelVisible, !Task.isCancelled else { return false }
+        switch selectedTab {
+        case .courtSms:
+            if !isCourtSmsCollecting && courtSmsFlow.phase != .processing && !isLoadingCourtSms {
+                await loadCourtSms(silent: true)
+            }
+        case .inbox:
+            if !isLoadingInbox && !isLoadingInboxDetail && !isSyncingInbox && inboxActionKeys.isEmpty && inboxDetail == nil {
+                await loadInbox(silent: true)
+            }
+        case .finance:
+            if !isLoadingFinance && !isSyncingFinance && financeBusyKeys.isEmpty && financeSelection == nil {
+                await loadFinance(silent: true)
+            }
+        }
+        return lastError == nil
+    }
+
+    /// 启动周期刷新循环：只在面板可见时跑；由 `startSession` 调，`pauseForHidden` 取消，`resumeAfterVisible` 续跑。
+    public func startPeriodicRefresh(
+        interval: Duration? = nil,
+        tick: (@MainActor () async -> Void)? = nil
+    ) {
+        stopPeriodicRefresh()
+        guard isPanelVisible else { return }
+        periodicRefreshEpoch &+= 1
+        let epoch = periodicRefreshEpoch
+        let sleepDuration = interval ?? config.periodicRefreshInterval
+        let action = tick ?? { [weak self] in await self?.silentRefresh() }
+        periodicRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: sleepDuration)
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, self.periodicRefreshEpoch == epoch else { return }
+                guard self.isPanelVisible else { return }
+                await action()
+            }
+        }
+    }
+
+    public func stopPeriodicRefresh() {
+        periodicRefreshEpoch &+= 1
+        periodicRefreshTask?.cancel()
+        periodicRefreshTask = nil
+    }
+
     public func loadCurrentTab() async {
         switch selectedTab {
         case .courtSms:
@@ -338,6 +505,8 @@ public final class MenuBarWorkbenchStore {
             detailTask?.cancel()
             detailTask = nil
         }
+        // 面板隐藏：周期刷新循环一并停掉（重新展开由 `resumeAfterVisible` 重启）。
+        stopPeriodicRefresh()
     }
 
     /// 面板重新展开：若此前因隐藏暂停，恢复法院短信轮询；隐藏期间 `loadInitial()` 的等待补在这里。
@@ -346,6 +515,10 @@ public final class MenuBarWorkbenchStore {
     /// - 未在代收/处理：仅把 `isPanelVisible` 置回 true，由 UI 的 `loadInitial` 刷新列表与详情。
     public func resumeAfterVisible() {
         isPanelVisible = true
+        // 面板重新展开：周期静默刷新无条件续跑（即使没有在代收/处理中的任务）。
+        if periodicRefreshTask == nil {
+            startPeriodicRefresh()
+        }
         guard isCourtSmsCollecting || courtSmsFlow.phase == .processing else { return }
         let gen = generation
         if courtSmsCollect.phase == .running,
@@ -381,6 +554,8 @@ public final class MenuBarWorkbenchStore {
         collectEpoch &+= 1
         collectTask?.cancel()
         collectTask = nil
+        stopPeriodicRefresh()
+        lastFailureRetry = nil
         isLoadingCourtSms = false
         isLoadingCourtSmsCapability = false
         isLoadingCourtSmsCaseOptions = false

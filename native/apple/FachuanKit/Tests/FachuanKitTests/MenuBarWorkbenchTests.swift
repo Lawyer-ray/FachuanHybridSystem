@@ -46,6 +46,8 @@ actor MockMenuBarDomainAPI: MenuBarDomainAPI {
         case confirmRedReenact(intakeId: Int, newIntakeId: Int?, note: String?, amountOverride: Bool)
         case fetchSelectableContracts(search: String, limit: Int)
         case fetchInvoiceSelectableContracts(search: String, limit: Int)
+        case fetchInvoiceIntakeDetail(intakeId: Int)
+        case fetchContractFolderFile(contractId: Int, subpath: String)
         case copyInvoiceToClipboard(invoiceId: Int)
     }
 
@@ -151,6 +153,14 @@ actor MockMenuBarDomainAPI: MenuBarDomainAPI {
     var selectableContractsError: FachuanAPIError?
     var copyReceipt = InvoiceCopyReceipt(success: true, copied: 1, reason: nil)
     var copyError: FachuanAPIError?
+    var invoiceIntakeDetails: [Int: InvoiceIntakeItem] = [:]
+    var invoiceIntakeDetailError: FachuanAPIError?
+    var contractFolderFile = DownloadedFolderFile(
+        data: Data("%PDF".utf8),
+        filename: "发票（示例项目）_20261224开具.pdf",
+        mimeType: "application/pdf"
+    )
+    var contractFolderFileError: FachuanAPIError?
 
     private var detailIndex: [Int: Int] = [:]
 
@@ -456,6 +466,20 @@ actor MockMenuBarDomainAPI: MenuBarDomainAPI {
         return selectableContracts
     }
 
+    func fetchInvoiceIntakeDetail(intakeId: Int) async throws -> InvoiceIntakeItem {
+        calls.append(.fetchInvoiceIntakeDetail(intakeId: intakeId))
+        if let invoiceIntakeDetailError { throw invoiceIntakeDetailError }
+        if let detail = invoiceIntakeDetails[intakeId] { return detail }
+
+        throw FachuanAPIError.http(status: 404, body: "{}")
+    }
+
+    func fetchContractFolderFile(contractId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        calls.append(.fetchContractFolderFile(contractId: contractId, subpath: subpath))
+        if let contractFolderFileError { throw contractFolderFileError }
+        return contractFolderFile
+    }
+
     func copyInvoiceToClipboard(invoiceId: Int) async throws -> InvoiceCopyReceipt {
         calls.append(.copyInvoiceToClipboard(invoiceId: invoiceId))
         if let copyError { throw copyError }
@@ -475,7 +499,8 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         maxCollect: Int = 10,
         maxDetail: Int = 10,
         maxDetailErrors: Int = 3,
-        queueHint: Int = 3
+        queueHint: Int = 3,
+        periodicInterval: Duration = .seconds(45)
     ) -> MenuBarWorkbenchConfig {
         MenuBarWorkbenchConfig(
             courtSmsPageSize: 20,
@@ -487,7 +512,8 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
             maxCollectPolls: maxCollect,
             maxDetailPolls: maxDetail,
             maxDetailErrors: maxDetailErrors,
-            queueHintAfterPolls: queueHint
+            queueHintAfterPolls: queueHint,
+            periodicRefreshInterval: periodicInterval
         )
     }
 
@@ -1037,19 +1063,290 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         let api = MockMenuBarDomainAPI()
         await api.setInvoiceIntakes([invoiceItem(4, isRed: true), invoiceItem(5)])
         await api.setCounts(courtManual: 0, inbox: InboxCounts(), payment: 0, invoice: 2)
-        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        var copiedFileNames: [String] = []
+        var copiedTexts: [String] = []
+        let clipboard = MenuBarClipboardBridge(
+            writeFile: { file in copiedFileNames.append(file.filename); return true },
+            writeText: { text in copiedTexts.append(text); return true }
+        )
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config(), clipboard: clipboard)
         await store.loadFinance()
         let ok = await store.confirmRedReenact(intakeId: 4, newIntakeId: 5, note: "", amountOverride: false)
         XCTAssertTrue(ok)
         XCTAssertTrue(store.invoiceIntakes.isEmpty)
         XCTAssertEqual(store.recentlyConfirmedInvoices.first?.invoiceId, 90)
 
-        let receipt = await store.copyInvoiceToClipboard(invoiceId: 90)
-        XCTAssertEqual(receipt?.copied, 1)
-        XCTAssertTrue((store.lastInfo ?? "").contains("已复制"))
+        // 本机下载 + 本机剪贴板：不再调后端 copy-to-clipboard（服务器侧 NSPasteboard）。
+        await api.setInvoiceIntakeDetail(
+            invoiceItem(4, status: "confirmed"),
+            invoiceId: 90,
+            displayFilename: "发票（示例红票）_20261224红字开具.pdf",
+            folderSubpath: "3-发票/已冲红/发票（示例红票）_20261224红字开具.pdf",
+            confirmedContractId: 2
+        )
+        let outcome = await store.copyConfirmedInvoice(
+            invoiceId: 90,
+            displayFilename: "发票（示例红票）_20261224红字开具.pdf",
+            intakeId: 4
+        )
+        XCTAssertEqual(outcome, .copiedFile)
+        XCTAssertEqual(copiedFileNames, ["发票（示例项目）_20261224开具.pdf"])
+        XCTAssertTrue(copiedTexts.isEmpty)
+        XCTAssertTrue((store.lastInfo ?? "").contains("已复制发票"))
+        XCTAssertNil(store.lastError)
         let calls = await api.calls
         XCTAssertTrue(calls.contains(.confirmRedReenact(intakeId: 4, newIntakeId: 5, note: "", amountOverride: false)))
-        XCTAssertTrue(calls.contains(.copyInvoiceToClipboard(invoiceId: 90)))
+        XCTAssertTrue(calls.contains(.fetchInvoiceIntakeDetail(intakeId: 4)))
+        XCTAssertTrue(calls.contains(.fetchContractFolderFile(contractId: 2, subpath: "3-发票/已冲红/发票（示例红票）_20261224红字开具.pdf")))
+        XCTAssertFalse(calls.contains(.copyInvoiceToClipboard(invoiceId: 90)), "不得再走服务器剪贴板端点")
+    }
+
+    // MARK: Store · 发票本机剪贴板（AUDIT P1-5）
+
+    func testCopyInvoiceFallsBackToFilenameWhenFolderDownloadFails() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setContractFolderFileError(FachuanAPIError.http(status: 404, body: #"{"message":"该合同未绑定文件夹"}"#))
+        await api.setInvoiceIntakeDetail(
+            invoiceItem(4, status: "confirmed"),
+            invoiceId: 88,
+            displayFilename: "发票（示例项目）_20261224开具.pdf",
+            folderSubpath: "3-发票/发票（示例项目）_20261224开具.pdf",
+            confirmedContractId: 2
+        )
+        var copiedTexts: [String] = []
+        var copiedFiles = 0
+        let clipboard = MenuBarClipboardBridge(
+            writeFile: { _ in copiedFiles += 1; return true },
+            writeText: { text in copiedTexts.append(text); return true }
+        )
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config(), clipboard: clipboard)
+        let outcome = await store.copyConfirmedInvoice(
+            invoiceId: 88,
+            displayFilename: "发票（示例项目）_20261224开具.pdf",
+            intakeId: 4
+        )
+        XCTAssertEqual(outcome, .copiedFilename("发票（示例项目）_20261224开具.pdf"))
+        XCTAssertEqual(copiedFiles, 0)
+        XCTAssertEqual(copiedTexts, ["发票（示例项目）_20261224开具.pdf"])
+        XCTAssertTrue((store.lastInfo ?? "").contains("已复制文件名"))
+        XCTAssertNil(store.lastError, "兜底成功不应留红错")
+        let calls = await api.calls
+        XCTAssertFalse(calls.contains(.copyInvoiceToClipboard(invoiceId: 88)), "失败时也不得回退服务器剪贴板")
+    }
+
+    func testCopyInvoiceFallsBackToFilenameWhenNotMirroredToContractFolder() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInvoiceIntakeDetail(
+            invoiceItem(4, status: "confirmed"),
+            invoiceId: 88,
+            displayFilename: "发票（示例项目）_20261224开具.pdf",
+            folderSubpath: "",
+            confirmedContractId: 2
+        )
+        var copiedTexts: [String] = []
+        let clipboard = MenuBarClipboardBridge(
+            writeFile: { _ in true },
+            writeText: { text in copiedTexts.append(text); return true }
+        )
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config(), clipboard: clipboard)
+        let outcome = await store.copyConfirmedInvoice(
+            invoiceId: 88,
+            displayFilename: "发票（示例项目）_20261224开具.pdf",
+            intakeId: 4
+        )
+        XCTAssertEqual(outcome, .copiedFilename("发票（示例项目）_20261224开具.pdf"))
+        XCTAssertEqual(copiedTexts.count, 1)
+        XCTAssertTrue((store.lastInfo ?? "").contains("未镜像到合同文件夹"))
+        let calls = await api.calls
+        XCTAssertFalse(calls.contains(.fetchContractFolderFile(contractId: 2, subpath: "")), "无落点不应发下载")
+    }
+
+    func testCopyInvoiceFallsBackWhenDetailLookupFailsAndRecordsRetry() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInvoiceIntakeDetailError(FachuanAPIError.network("网络不可用"))
+        var copiedTexts: [String] = []
+        var clipboardAvailable = true
+        let clipboard = MenuBarClipboardBridge(
+            writeFile: { _ in clipboardAvailable },
+            writeText: { text in copiedTexts.append(text); return clipboardAvailable }
+        )
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config(), clipboard: clipboard)
+        await store.loadFinance()
+        let outcome = await store.copyConfirmedInvoice(invoiceId: 88, displayFilename: "打印.pdf", intakeId: 4)
+        XCTAssertEqual(outcome, .copiedFilename("打印.pdf"))
+        XCTAssertEqual(copiedTexts, ["打印.pdf"])
+        XCTAssertTrue((store.lastInfo ?? "").contains("已复制文件名：打印.pdf"))
+
+        // 剪贴板也不可用：保留错误条 + 重试槽（动作级失败）。
+        clipboardAvailable = false
+        let failed = await store.copyConfirmedInvoice(invoiceId: 88, displayFilename: "打印.pdf", intakeId: 4)
+        guard case .failed = failed else { return XCTFail("剪贴板不可用应返回 .failed") }
+        XCTAssertNotNil(store.lastError)
+        XCTAssertEqual(store.lastFailureRetry, .copyInvoice(invoiceId: 88, displayFilename: "打印.pdf", intakeId: 4))
+    }
+
+    func testCopyInvoiceLegacyEntryNeverCallsServerClipboard() async throws {
+        let api = MockMenuBarDomainAPI()
+        var confirmed = invoiceItem(4, status: "confirmed")
+        confirmed.invoiceId = 88
+        confirmed.invoiceDisplayFilename = "发票（示例项目）_20261224开具.pdf"
+        await api.setInvoiceIntakes([confirmed])
+        await api.setCounts(courtManual: 0, inbox: InboxCounts(), payment: 0, invoice: 0)
+        await api.setInvoiceIntakeDetail(
+            confirmed,
+            invoiceId: 88,
+            displayFilename: "发票（示例项目）_20261224开具.pdf",
+            folderSubpath: "3-发票/发票（示例项目）_20261224开具.pdf",
+            confirmedContractId: 2
+        )
+        var copiedTexts: [String] = []
+        let clipboard = MenuBarClipboardBridge(
+            writeFile: { _ in false },
+            writeText: { text in copiedTexts.append(text); return true }
+        )
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config(), clipboard: clipboard)
+        await store.loadFinance()
+        let receipt = await store.copyInvoiceToClipboard(invoiceId: 88)
+        XCTAssertEqual(receipt?.success, false)
+        XCTAssertEqual(receipt?.copied, 0)
+        XCTAssertEqual(copiedTexts, ["发票（示例项目）_20261224开具.pdf"])
+        let calls = await api.calls
+        XCTAssertFalse(calls.contains(.copyInvoiceToClipboard(invoiceId: 88)))
+    }
+
+    // MARK: Store · 周期静默刷新与重试（AUDIT P2-7）
+
+    func testPeriodicRefreshStopPolicyIsPure() {
+        XCTAssertEqual(MenuBarRefreshPolicy.defaultInterval, .seconds(45))
+        XCTAssertEqual(MenuBarRefreshPolicy.clampedSeconds(1), 15)
+        XCTAssertEqual(MenuBarRefreshPolicy.clampedSeconds(999), 300)
+        XCTAssertEqual(MenuBarRefreshPolicy.interval(seconds: 60), .seconds(60))
+        XCTAssertTrue(MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: true, isPrivacyShielded: false, isLoggedIn: true, isBusy: false
+        ))
+        XCTAssertFalse(MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: false, isPrivacyShielded: false, isLoggedIn: true, isBusy: false
+        ))
+        XCTAssertFalse(MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: true, isPrivacyShielded: true, isLoggedIn: true, isBusy: false
+        ))
+        XCTAssertFalse(MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: true, isPrivacyShielded: false, isLoggedIn: false, isBusy: false
+        ))
+        XCTAssertFalse(MenuBarRefreshPolicy.shouldTick(
+            isPanelVisible: true, isPrivacyShielded: false, isLoggedIn: true, isBusy: true
+        ))
+    }
+
+    func testSilentRefreshUpdatesCountsAndCurrentTabWithoutLoadingFlag() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInboxMessages([inboxRow(1)])
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        await store.selectTab(.inbox)
+        XCTAssertEqual(store.inboxMessages.map(\.id), [1])
+
+        // 静默刷新失败不清空已有列表、不起 isLoading；恢复后成功清掉加载类错误。
+        await api.setInboxMessagesError(FachuanAPIError.network("网络不可用"))
+        await store.silentRefresh()
+        XCTAssertEqual(store.inboxMessages.map(\.id), [1], "静默刷新失败不得清空上次成功数据")
+        XCTAssertFalse(store.isLoadingInbox)
+        XCTAssertNotNil(store.lastError)
+        await api.setInboxMessages([inboxRow(1), inboxRow(2)])
+        await api.setInboxMessagesError(nil)
+        await store.silentRefresh()
+        XCTAssertEqual(store.inboxMessages.map(\.id), [1, 2])
+        XCTAssertFalse(store.isLoadingInbox, "静默刷新不动加载态转圈")
+        XCTAssertNil(store.lastError)
+    }
+
+    func testPeriodicRefreshTicksWhileVisibleAndStopsOnPauseForHidden() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInboxMessages([inboxRow(1)])
+        let store = MenuBarWorkbenchStore(
+            api: api,
+            account: account,
+            config: config(periodicInterval: .milliseconds(10))
+        )
+        await store.selectTab(.inbox)
+        // 等首次装配请求完成，再清空计数只看周期刷新。
+        try await waitUntil("首次加载完成") { store.inboxMessages.map(\.id) == [1] }
+        await api.clearCalls()
+
+        store.startPeriodicRefresh()
+        try await waitUntil("周期刷新开始") { await api.calls.count >= 2 }
+
+        store.pauseForHidden()
+        let callsAtPause = await api.calls.count
+        try await Task.sleep(for: .milliseconds(60))
+        let callsWhileHidden = await api.calls.count
+        XCTAssertEqual(callsWhileHidden, callsAtPause, "面板隐藏后周期刷新必须停掉")
+
+        store.resumeAfterVisible()
+        try await waitUntil("恢复后继续周期刷新") { await api.calls.count > callsAtPause }
+        store.stopPeriodicRefresh()
+    }
+
+    func testPeriodicRefreshIsSkippedWhilePanelHiddenOrBusy() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInboxMessages([inboxRow(1)])
+        await api.setInboxMessagesError(FachuanAPIError.network("网络不可用"))
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        await store.selectTab(.inbox)
+        store.pauseForHidden()
+        let callsAtPause = await api.calls.count
+        let ran = await store.silentRefresh()
+        XCTAssertFalse(ran, "面板隐藏时静默刷新不应执行")
+        let callsAfter = await api.calls.count
+        XCTAssertEqual(callsAfter, callsAtPause, "隐藏时不得打接口")
+    }
+
+    func testRetryLastFailureReplaysFailedConfirmPayment() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setConfirmPaymentError(FachuanAPIError.http(status: 422, body: #"{"message":"请选择要绑定的项目"}"#))
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        let failed = await store.confirmPaymentIntake(intakeId: 7, contractId: 1, note: "核对无误")
+        XCTAssertFalse(failed)
+        XCTAssertEqual(store.lastFailureRetry, .confirmPayment(intakeId: 7, contractId: 1, note: "核对无误"))
+
+        await api.setConfirmPaymentError(nil)
+        let ok = await store.retryLastFailure()
+        XCTAssertTrue(ok)
+        XCTAssertNil(store.lastError)
+        XCTAssertNil(store.lastFailureRetry)
+        let calls = await api.calls.filter { call in
+            if case .confirmPaymentIntake = call { return true }
+            return false
+        }
+        XCTAssertEqual(calls.count, 2, "重试应按同一参数重放上次失败的确认动作")
+    }
+
+    func testRetryLastFailureFallsBackToReloadCurrentTab() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setInboxMessagesError(FachuanAPIError.network("网络不可用"))
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        await store.selectTab(.inbox)
+        XCTAssertNotNil(store.lastError)
+        XCTAssertNil(store.lastFailureRetry)
+
+        await api.setInboxMessagesError(nil)
+        await api.setInboxMessages([inboxRow(1)])
+        let ok = await store.retryLastFailure()
+        XCTAssertTrue(ok)
+        XCTAssertEqual(store.inboxMessages.map(\.id), [1])
+        XCTAssertNil(store.lastError)
+    }
+
+    func testLoadFailureDoesNotDropExistingFinanceData() async throws {
+        let api = MockMenuBarDomainAPI()
+        await api.setPaymentIntakes([paymentItem(1)])
+        let store = MenuBarWorkbenchStore(api: api, account: account, config: config())
+        await store.loadFinance()
+        XCTAssertEqual(store.paymentIntakes.map(\.id), [1])
+
+        await api.setPaymentIntakesError(FachuanAPIError.network("网络不可用"))
+        await store.loadFinance(silent: true)
+        XCTAssertEqual(store.paymentIntakes.map(\.id), [1], "刷新失败保留上次成功列表")
+        XCTAssertNotNil(store.lastError)
     }
 
     func testFinanceSelectableContractsAndErrorMapping() async throws {
@@ -1191,4 +1488,23 @@ extension MockMenuBarDomainAPI {
     func setConfirmPaymentError(_ error: FachuanAPIError?) { confirmPaymentError = error }
     func setCourtDocumentError(_ error: FachuanAPIError?) { courtDocumentError = error }
     func setAssignError(_ error: FachuanAPIError?) { assignError = error }
+    func setInboxMessagesError(_ error: FachuanAPIError?) { inboxMessagesError = error }
+    func setPaymentIntakesError(_ error: FachuanAPIError?) { paymentIntakesError = error }
+    func setContractFolderFileError(_ error: FachuanAPIError?) { contractFolderFileError = error }
+    func setInvoiceIntakeDetailError(_ error: FachuanAPIError?) { invoiceIntakeDetailError = error }
+    func clearCalls() { calls.removeAll() }
+    func setInvoiceIntakeDetail(
+        _ item: InvoiceIntakeItem,
+        invoiceId: Int?,
+        displayFilename: String,
+        folderSubpath: String,
+        confirmedContractId: Int?
+    ) {
+        var copy = item
+        copy.invoiceId = invoiceId
+        copy.invoiceDisplayFilename = displayFilename
+        copy.invoiceFolderSubpath = folderSubpath
+        copy.confirmedContractId = confirmedContractId
+        invoiceIntakeDetails[item.id] = copy
+    }
 }

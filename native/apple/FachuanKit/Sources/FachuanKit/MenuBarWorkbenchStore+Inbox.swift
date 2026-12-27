@@ -35,15 +35,17 @@ extension MenuBarWorkbenchStore {
         isLoadingInboxDetail = false
     }
 
-    public func loadInbox() async {
+    public func loadInbox(silent: Bool = false) async {
         let gen = generation
         let request = UUID()
         inboxListRequest = request
         let filter = inboxSourceFilter
         let unreadOnly = inboxUnreadOnly
         let search = inboxSearch
-        isLoadingInbox = true
-        defer { if gen == generation, inboxListRequest == request { isLoadingInbox = false } }
+        if !silent {
+            isLoadingInbox = true
+        }
+        defer { if !silent, gen == generation, inboxListRequest == request { isLoadingInbox = false } }
 
         do {
             let rows = try await api.fetchInboxMessages(
@@ -59,12 +61,12 @@ extension MenuBarWorkbenchStore {
             if let selected = inboxSelectedMessageId, !rows.contains(where: { $0.id == selected }) {
                 clearInboxSelection()
             }
-            lastError = nil
+            clearLoadFailure(silent: silent)
             inboxReturnedFilings = [:]
             await loadReturnedFilings(for: rows.map(\.id), request: request, generation: gen)
         } catch {
             guard gen == generation, inboxListRequest == request, !Task.isCancelled else { return }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordLoadFailure(MenuBarErrorMessage.message(for: error), silent: silent)
         }
     }
 
@@ -380,7 +382,7 @@ extension MenuBarWorkbenchStore {
             return true
         } catch {
             guard gen == generation, inboxSyncRequest == request else { return false }
-            lastError = MenuBarErrorMessage.message(for: error)
+            recordFailure(MenuBarErrorMessage.message(for: error), retry: .syncCurrentTab)
             return false
         }
     }

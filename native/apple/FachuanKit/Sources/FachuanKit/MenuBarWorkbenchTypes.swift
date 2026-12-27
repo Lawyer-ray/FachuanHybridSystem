@@ -15,6 +15,8 @@ public struct MenuBarWorkbenchConfig: Equatable, Sendable {
     public var maxDetailPolls: Int
     public var maxDetailErrors: Int
     public var queueHintAfterPolls: Int
+    /// 面板可见时周期静默刷新（计数 + 当前页签）的间隔；默认 45s，见 `MenuBarRefreshPolicy`。
+    public var periodicRefreshInterval: Duration
 
     public init(
         courtSmsPageSize: Int = 20,
@@ -26,7 +28,8 @@ public struct MenuBarWorkbenchConfig: Equatable, Sendable {
         maxCollectPolls: Int = 240,
         maxDetailPolls: Int = 300,
         maxDetailErrors: Int = 10,
-        queueHintAfterPolls: Int = 30
+        queueHintAfterPolls: Int = 30,
+        periodicRefreshInterval: Duration = MenuBarRefreshPolicy.defaultInterval
     ) {
         self.courtSmsPageSize = courtSmsPageSize
         self.inboxPageSize = inboxPageSize
@@ -38,6 +41,7 @@ public struct MenuBarWorkbenchConfig: Equatable, Sendable {
         self.maxDetailPolls = maxDetailPolls
         self.maxDetailErrors = maxDetailErrors
         self.queueHintAfterPolls = queueHintAfterPolls
+        self.periodicRefreshInterval = periodicRefreshInterval
     }
 
     public static let `default` = MenuBarWorkbenchConfig()
@@ -148,6 +152,28 @@ public struct MenuBarWorkbenchCounts: Equatable, Sendable {
 public enum MenuBarFinanceSelection: Equatable, Hashable, Sendable {
     case payment(Int)
     case invoice(Int)
+}
+
+/// 失败反馈条「重试」要重放的动作（AUDIT P2-7）：`lastError != nil` 时由 store 记录，
+/// 根视图点「重试」调 `retryLastFailure()` 按同一参数重放；无专属动作时默认重拉当前页签。
+public enum MenuBarRetryAction: Equatable, Sendable {
+    case reloadCurrentTab
+    case syncCurrentTab
+    case confirmPayment(intakeId: Int, contractId: Int?, note: String?)
+    case ignorePayment(intakeId: Int, reason: String?)
+    case confirmInvoice(intakeId: Int, contractId: Int?, paymentId: Int?, note: String?)
+    case rejectInvoice(intakeId: Int, reason: String?)
+    case confirmRedOnly(intakeId: Int, note: String?)
+    case confirmRedReenact(intakeId: Int, newIntakeId: Int?, note: String?, amountOverride: Bool)
+    case copyInvoice(invoiceId: Int, displayFilename: String, intakeId: Int?)
+}
+
+/// 菜单栏「复制发票」的本机剪贴板结果（AUDIT P1-5）：
+/// 文件本体写本机剪贴板成功 / 降级写文件名成功 / 彻底失败。
+public enum MenuBarInvoiceCopyOutcome: Equatable, Sendable {
+    case copiedFile
+    case copiedFilename(String)
+    case failed(String)
 }
 
 public enum MenuBarErrorMessage {

@@ -53,6 +53,11 @@ public protocol MenuBarDomainAPI: Sendable {
     func confirmRedReenact(intakeId: Int, newIntakeId: Int?, note: String?, amountOverride: Bool) async throws -> IntakeActionResult
     func fetchSelectableContracts(search: String, limit: Int) async throws -> [SelectableContract]
     func fetchInvoiceSelectableContracts(search: String, limit: Int) async throws -> [SelectableContract]
+    /// 已确认发票的展示名 + 确认项目 + 合同文件夹落点（`GET /contracts/finance/invoice-intake/{id}`）。
+    func fetchInvoiceIntakeDetail(intakeId: Int) async throws -> InvoiceIntakeItem
+    /// 下载合同绑定文件夹内的发票原件（`GET /contracts/{id}/folder-file?subpath=`，带 Bearer）。
+    func fetchContractFolderFile(contractId: Int, subpath: String) async throws -> DownloadedFolderFile
+    /// 旧后端落板端点（服务器侧 NSPasteboard）；保留仅供兼容旧契约，原生不再依赖它复制发票。
     func copyInvoiceToClipboard(invoiceId: Int) async throws -> InvoiceCopyReceipt
 }
 
@@ -98,6 +103,8 @@ public extension MenuBarDomainAPI {
     func confirmRedReenact(intakeId: Int, newIntakeId: Int?, note: String?, amountOverride: Bool) async throws -> IntakeActionResult { throw FachuanAPIError.network("未实现 confirmRedReenact") }
     func fetchSelectableContracts(search: String, limit: Int) async throws -> [SelectableContract] { throw FachuanAPIError.network("未实现 fetchSelectableContracts") }
     func fetchInvoiceSelectableContracts(search: String, limit: Int) async throws -> [SelectableContract] { throw FachuanAPIError.network("未实现 fetchInvoiceSelectableContracts") }
+    func fetchInvoiceIntakeDetail(intakeId: Int) async throws -> InvoiceIntakeItem { throw FachuanAPIError.network("未实现 fetchInvoiceIntakeDetail") }
+    func fetchContractFolderFile(contractId: Int, subpath: String) async throws -> DownloadedFolderFile { throw FachuanAPIError.network("未实现 fetchContractFolderFile") }
     func copyInvoiceToClipboard(invoiceId: Int) async throws -> InvoiceCopyReceipt { throw FachuanAPIError.network("未实现 copyInvoiceToClipboard") }
 }
 
@@ -428,6 +435,22 @@ public struct LiveMenuBarDomainAPI: MenuBarDomainAPI {
             "contracts/finance/invoice-intake/selectable-contracts",
             query: ["search": search, "limit": String(max(1, min(limit, 100)))]
         )
+    }
+
+    public func fetchInvoiceIntakeDetail(intakeId: Int) async throws -> InvoiceIntakeItem {
+        try await client.get("contracts/finance/invoice-intake/\(intakeId)")
+    }
+
+    public func fetchContractFolderFile(contractId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        guard contractId > 0, let trusted = DocumentKey.trustedSubpath(subpath), trusted == subpath else {
+            throw FachuanAPIError.network("文件路径不可信，已阻止打开")
+        }
+        let (data, http) = try await client.getRaw(
+            "contracts/\(contractId)/folder-file",
+            query: ["subpath": trusted]
+        )
+        let fallback = trusted.split(separator: "/").last.map(String.init) ?? "invoice"
+        return Self.downloadedFile(data: data, http: http, fallbackFilename: fallback)
     }
 
     public func copyInvoiceToClipboard(invoiceId: Int) async throws -> InvoiceCopyReceipt {
