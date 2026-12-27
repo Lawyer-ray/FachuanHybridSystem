@@ -12,6 +12,10 @@ from apps.core.llm.service import LLMService
 
 logger = logging.getLogger(__name__)
 
+#: 每批送往 LLM 的段落数（可用 ``settings.CONTRACT_REVIEW_TYPO_BATCH_SIZE`` 覆盖）。
+#: 批越大 LLM 往返越少，但单批过长会让模型漏检——输出质量是唯一约束。
+TYPO_BATCH_SIZE = 20
+
 
 @dataclass
 class TypoResult:  # pragma: no cover
@@ -28,10 +32,9 @@ class TypoChecker:  # pragma: no cover
 
     def check_typos(self, paragraphs: list[str], model_name: str = "") -> list[TypoResult]:  # pragma: no cover
         """分段发送给 LLM 检测错别字，返回结构化结果（批次并行）"""
-        batch_size = 20
         batches: list[tuple[int, str]] = []
-        for start in range(0, len(paragraphs), batch_size):
-            batch = paragraphs[start : start + batch_size]
+        for start, end in plan_typo_batches(len(paragraphs)):
+            batch = paragraphs[start:end]
             text = "\n".join(f"[段落{start + i}] {p}" for i, p in enumerate(batch))
             batches.append((start, text))
 
@@ -106,6 +109,36 @@ class TypoChecker:  # pragma: no cover
                     )
                 )
         return results
+
+
+# ↓↓ 由 TypoChecker 下沉的模块级纯函数（四层架构静态方法棘轮）
+def typo_batch_size() -> int:  # pragma: no cover
+    """每批段落数：``settings.CONTRACT_REVIEW_TYPO_BATCH_SIZE`` 优先，否则用常量。"""
+    from django.conf import settings
+
+    raw = getattr(settings, "CONTRACT_REVIEW_TYPO_BATCH_SIZE", TYPO_BATCH_SIZE)
+    try:
+        size = int(raw)
+    except (TypeError, ValueError):
+        return TYPO_BATCH_SIZE
+    return size if size > 0 else TYPO_BATCH_SIZE
+
+
+# ↓↓ 由 TypoChecker 下沉的模块级纯函数（四层架构静态方法棘轮）
+def plan_typo_batches(paragraph_count: int, batch_size: int | None = None) -> list[tuple[int, int]]:  # pragma: no cover
+    """把 ``paragraph_count`` 段切成 ``[(起, 止))`` 批次区间。
+
+    尾批太小（不足 ``batch_size // 3``）且前面还有批次时并进上一批：241 段 @20
+    的尾批只有 1 段，单独占一次 LLM 往返换不来任何质量（那段文本来就在上一批
+    的上下文里），白付一次延迟。
+    """
+    size = typo_batch_size() if batch_size is None else batch_size
+    if paragraph_count <= 0 or size <= 0:
+        return []
+    bounds = [(start, min(start + size, paragraph_count)) for start in range(0, paragraph_count, size)]
+    if len(bounds) > 1 and bounds[-1][1] - bounds[-1][0] < size // 3:
+        bounds[-2:] = [(bounds[-2][0], bounds[-1][1])]
+    return bounds
 
 
 def _parse_int(val: object) -> int:  # pragma: no cover
