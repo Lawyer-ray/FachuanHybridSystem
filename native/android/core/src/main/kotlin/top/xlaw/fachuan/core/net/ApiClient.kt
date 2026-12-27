@@ -4,7 +4,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -46,6 +49,8 @@ import top.xlaw.fachuan.core.model.TaskReceipt
 import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -572,6 +577,71 @@ class ApiClient(
         }
         return authorized { token ->
             postJson("automation/court-sms", body, token, CourtSmsSubmitResponse.serializer())
+        }
+    }
+
+    // ── UI 动作回执 / 页面状态快照（D-21，对齐 Apple `handleUIFrame`） ────────────
+
+    /**
+     * 回传一次 `ui_action` 的执行结果（`POST /agent/ui-action-results`）。
+     *
+     * `success=false` 不是错误（等待方可能已超时，后端把回执记进积压表）：照常返回 [UiActionReceipt]，
+     * 不抛异常。401 刷新重放沿用 [authorized]。
+     */
+    fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String = "",
+        detail: String = "",
+        observedLocation: String = "native",
+    ): UiActionReceipt {
+        val body = buildString {
+            append("{\"call_id\":\"").append(escape(callId)).append("\"")
+            append(",\"outcome\":\"").append(escape(outcome)).append("\"")
+            append(",\"code\":\"").append(escape(code)).append("\"")
+            append(",\"detail\":\"").append(escape(detail)).append("\"")
+            append(",\"observed_location\":\"").append(escape(observedLocation)).append("\"")
+            append("}")
+        }
+        return authorized { token ->
+            postJson("agent/ui-action-results", body, token, UiActionReceipt.serializer())
+        }
+    }
+
+    /**
+     * 回传一次页面状态快照（`POST /agent/ui-snapshots/{request_id}`）。
+     *
+     * 字段名按后端 `UiSnapshotIn` 用 snake_case（`available_actions` / `blocked_actions` / `private_state`）；
+     * 路径参数经 [encodeSegment] 防注入。`success=false` 不是错误（同上）。
+     */
+    fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement> = emptyMap(),
+        route: String = "native",
+        note: String = "原生端无页面状态",
+        availableActions: List<String> = emptyList(),
+        blockedActions: List<String> = emptyList(),
+        privateState: Map<String, JsonElement> = emptyMap(),
+    ): UiSnapshotReceipt {
+        val body = buildString {
+            append("{\"state\":").append(FachuanJson.encodeToString(JsonObject.serializer(), JsonObject(state)))
+            append(",\"route\":\"").append(escape(route)).append("\"")
+            append(",\"note\":\"").append(escape(note)).append("\"")
+            append(",\"available_actions\":")
+                .append(FachuanJson.encodeToString(ListSerializer(String.serializer()), availableActions))
+            append(",\"blocked_actions\":")
+                .append(FachuanJson.encodeToString(ListSerializer(String.serializer()), blockedActions))
+            append(",\"private_state\":")
+                .append(FachuanJson.encodeToString(JsonObject.serializer(), JsonObject(privateState)))
+            append("}")
+        }
+        return authorized { token ->
+            postJson(
+                "agent/ui-snapshots/${encodeSegment(requestId)}",
+                body,
+                token,
+                UiSnapshotReceipt.serializer(),
+            )
         }
     }
 

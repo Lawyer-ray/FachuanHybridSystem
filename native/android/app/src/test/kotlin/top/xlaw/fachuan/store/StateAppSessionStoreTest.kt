@@ -56,6 +56,8 @@ import top.xlaw.fachuan.core.model.TaskReceipt
 import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -401,6 +403,61 @@ private class FakeApi : SessionApi {
     }
 
     override fun listSkills(scope: String): List<SkillSummary> = listSkillsImpl?.invoke(scope) ?: emptyList()
+
+    // ── D-21：ui_action / ui_snapshot 回执 ─────────────────────────────
+
+    data class UiActionCall(
+        val callId: String,
+        val outcome: String,
+        val code: String,
+        val detail: String,
+        val observedLocation: String,
+    )
+
+    data class UiSnapshotCall(
+        val requestId: String,
+        val state: Map<String, kotlinx.serialization.json.JsonElement>,
+        val route: String,
+        val note: String,
+        val availableActions: List<String>,
+        val blockedActions: List<String>,
+        val privateState: Map<String, kotlinx.serialization.json.JsonElement>,
+    )
+
+    val uiActionResultCalls = CopyOnWriteArrayList<UiActionCall>()
+    val uiSnapshotCalls = CopyOnWriteArrayList<UiSnapshotCall>()
+
+    @Volatile
+    var uiActionResultImpl: ((UiActionCall) -> UiActionReceipt)? = null
+
+    @Volatile
+    var uiSnapshotImpl: ((UiSnapshotCall) -> UiSnapshotReceipt)? = null
+
+    override fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String,
+        detail: String,
+        observedLocation: String,
+    ): UiActionReceipt {
+        val call = UiActionCall(callId, outcome, code, detail, observedLocation)
+        uiActionResultCalls.add(call)
+        return uiActionResultImpl?.invoke(call) ?: UiActionReceipt(accepted = true, success = true)
+    }
+
+    override fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, kotlinx.serialization.json.JsonElement>,
+        route: String,
+        note: String,
+        availableActions: List<String>,
+        blockedActions: List<String>,
+        privateState: Map<String, kotlinx.serialization.json.JsonElement>,
+    ): UiSnapshotReceipt {
+        val call = UiSnapshotCall(requestId, state, route, note, availableActions, blockedActions, privateState)
+        uiSnapshotCalls.add(call)
+        return uiSnapshotImpl?.invoke(call) ?: UiSnapshotReceipt(accepted = true, success = true)
+    }
 }
 
 /** 内存版 [SessionCacheDao]：语义与 Room 实现一致（按 account_id 过滤/清理/主键 (account, session[, message])）。 */
@@ -4098,6 +4155,219 @@ class StateAppSessionStoreTest {
         pump()
         assertTrue(store.state.value.queuedSteers.isEmpty())
         assertFalse(store.state.value.isSteering)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    // ── D-21：ui_action / ui_snapshot_request 实时回执 ────────────────────
+
+    private fun startStreamingWithFrame(vararg frames: SSEFrame): java.util.concurrent.CountDownLatch {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            frames.forEach { f ->
+                val ev = f.event.copy(sessionId = sid)
+                onFrame(f.copy(event = ev))
+            }
+            release.await()
+            onFrame(sseFrame(901, doneEvent(901, sessionId = sid)))
+        }
+        assertTrue(sendText("触发 UI 动作"))
+        pump()
+        awaitUntil(message = "进入流式中") {
+            api.sentMessages.isNotEmpty() && store.state.value.streaming &&
+                store.state.value.currentSessionId == "sA"
+        }
+        return release
+    }
+
+    @Test
+    fun liveUiCopilotOpenSendsOkReceiptAndOpensWebPath() {
+        val openArgs = kotlinx.serialization.json.buildJsonObject {
+            put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+            put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+            put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                10,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-1",
+                    action = "ui_copilot_open",
+                    arguments = openArgs,
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.size == 1 }
+        val call = api.uiActionResultCalls.single()
+        assertEquals("call-1", call.callId)
+        assertEquals("ok", call.outcome)
+        assertEquals("", call.code)
+        assertEquals("", call.detail)
+        assertEquals("native", call.observedLocation)
+        assertEquals("/cases/515", store.state.value.pendingWebPath)
+        assertEquals("web", store.state.value.pendingTab)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiActionUnsupportedSendsAbortedAndDoesNotOpenWebPath() {
+        val release = startStreamingWithFrame(
+            sseFrame(
+                11,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-2",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.size == 1 }
+        val call = api.uiActionResultCalls.single()
+        assertEquals("call-2", call.callId)
+        assertEquals("aborted", call.outcome)
+        assertEquals("unsupported", call.code)
+        assertEquals("原生端暂不直接执行该页面动作，可切到 Web 标签打开", call.detail)
+        assertEquals("native", call.observedLocation)
+        assertNull("非支持动作不切 Web", store.state.value.pendingWebPath)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiActionDuplicateCallIdSendsReceiptOnce() {
+        val frame = sseFrame(
+            12,
+            AgentStreamEvent(
+                type = "ui_action",
+                agent = "pi",
+                callId = "call-dup",
+                action = "ui_navigate",
+                arguments = kotlinx.serialization.json.buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                },
+            ),
+        )
+        val release = startStreamingWithFrame(frame, frame)
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.isNotEmpty() }
+        Thread.sleep(30)
+        pump()
+        assertEquals("同一 callId 只发一次", 1, api.uiActionResultCalls.size)
+        assertEquals("call-dup", api.uiActionResultCalls.single().callId)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiSnapshotRequestSendsNativeEmptySnapshot() {
+        val release = startStreamingWithFrame(
+            sseFrame(
+                13,
+                AgentStreamEvent(
+                    type = "ui_snapshot_request",
+                    agent = "pi",
+                    requestId = "req-42",
+                    page = "case-detail",
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_snapshot 回执已发") { api.uiSnapshotCalls.size == 1 }
+        val call = api.uiSnapshotCalls.single()
+        assertEquals("req-42", call.requestId)
+        assertEquals("native", call.route)
+        assertEquals("原生端无页面状态", call.note)
+        assertTrue(call.state.isEmpty())
+        assertTrue(call.availableActions.isEmpty())
+        assertTrue(call.blockedActions.isEmpty())
+        assertTrue(call.privateState.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun replayUiActionAndSnapshotDoNotSendReceipts() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.replay["sA"] = listOf(
+            AgentStreamEvent(
+                type = "ui_action",
+                sessionId = "sA",
+                callId = "call-replay",
+                action = "ui_copilot_open",
+                arguments = kotlinx.serialization.json.buildJsonObject {
+                    put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+                    put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+                },
+            ),
+            AgentStreamEvent(type = "ui_snapshot_request", sessionId = "sA", requestId = "req-replay"),
+        )
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
+            AgentHistoryMessage(messageId = 4, role = "assistant", content = "回答"),
+        )
+        store.reconcile("sA")
+        pump()
+        awaitUntil(message = "reconcile 完成") {
+            store.state.value.messages.any { it.serverId == 4 }
+        }
+        pump()
+        assertTrue("replay 路径不得发 ui_action 回执", api.uiActionResultCalls.isEmpty())
+        assertTrue("replay 路径不得发 ui_snapshot 回执", api.uiSnapshotCalls.isEmpty())
+        assertNull("replay 路径不得切 Web", store.state.value.pendingWebPath)
+    }
+
+    @Test
+    fun uiActionReceiptUnauthorizedAfterLogoutDoesNotWriteBack() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            throw ApiError.Unauthorized
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                14,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-auth",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        store.logout()
+        pump()
+        val versionAfterLogout = store.state.value.tokenVersion
+        gate.countDown()
+        Thread.sleep(50)
+        pump()
+        assertEquals("登出后旧回执返回不得再改状态", versionAfterLogout, store.state.value.tokenVersion)
+        assertFalse("手动登出不应被旧 401 改成登录失效", store.state.value.loggedOutByAuth)
         release.countDown()
         Thread.sleep(30)
         pump()
