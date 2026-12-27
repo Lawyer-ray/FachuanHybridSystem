@@ -252,14 +252,14 @@ public struct MenuBarRootView: View {
     @ViewBuilder private var privacyLockLayer: some View {
         VStack(spacing: FachuanSpacing.md) {
             Image(systemName: "lock.fill")
-                .font(.system(size: 26, weight: .semibold))
+                .menuBarFont(26, weight: .semibold)
                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .accessibilityHidden(true)
             Text("法穿已锁定")
-                .font(.system(size: 18, weight: .semibold))
+                .menuBarFont(18, weight: .semibold)
                 .foregroundStyle(theme.fg(for: colorScheme))
             Text("解锁后重新查看工作台内容。")
-                .font(.system(size: 12))
+                .menuBarFont(12)
                 .foregroundStyle(theme.fgMuted(for: colorScheme))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -276,10 +276,10 @@ public struct MenuBarRootView: View {
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
             Text("尚未登录")
-                .font(.system(size: 18, weight: .semibold))
+                .menuBarFont(18, weight: .semibold)
                 .foregroundStyle(theme.fg(for: colorScheme))
             Text("请先打开主窗口登录法穿，菜单栏工作台会随登录自动同步。")
-                .font(.system(size: 12))
+                .menuBarFont(12)
                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
@@ -404,7 +404,7 @@ public struct MenuBarRootView: View {
                 .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: colorScheme == .dark ? 4 : 3, x: 0, y: 2)
 
                 Text("法穿")
-                    .font(.system(size: 14, weight: .bold))
+                    .menuBarFont(14, weight: .bold)
                     .foregroundStyle(theme.fg(for: colorScheme))
             }
             .padding(.leading, 2)
@@ -444,7 +444,7 @@ public struct MenuBarRootView: View {
                 Button("退出法穿") { quitApp() }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
+                    .menuBarFont(14, weight: .semibold)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .frame(width: 28, height: 28)
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -470,7 +470,7 @@ public struct MenuBarRootView: View {
         } else if let info = store.lastInfo, !info.isEmpty {
             // 原型 `.toast`：底部悬浮胶囊，不占布局高度（出现/消失不会顶动列表）。
             Text(info)
-                .font(.system(size: 12, weight: .medium))
+                .menuBarFont(12, weight: .medium)
                 .foregroundStyle(Color(hex: 0xF4F7F5))
                 .lineLimit(1)
                 .padding(.horizontal, 15)
@@ -628,7 +628,7 @@ private struct MenuBarHeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .menuBarFont(13, weight: .semibold)
                 .foregroundStyle(hovering ? theme.fg(for: colorScheme) : theme.fgMuted(for: colorScheme))
                 .frame(width: 28, height: 28)
                 .background(

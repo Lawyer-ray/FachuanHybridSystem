@@ -40,7 +40,7 @@ extension MenuBarInboxPane {
                         .controlSize(.small)
                         .accessibilityLabel("正在加载消息")
                     Text("正在加载消息…")
-                        .font(.system(size: 12))
+                        .menuBarFont(12)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -106,19 +106,19 @@ extension MenuBarInboxPane {
     private func detailHeader(_ detail: InboxMessageDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(displaySubject(detail.subject))
-                .font(.system(size: 14.5, weight: .semibold))
+                .menuBarFont(14.5, weight: .semibold)
                 .foregroundStyle(theme.fg(for: colorScheme))
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             HStack(spacing: 8) {
                 Text(senderDisplay(detail.sender, fallback: detail.sourceName))
-                    .font(.system(size: 11.5))
+                    .menuBarFont(11.5)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text("\(InboxDisplay.sourceLabel(detail.sourceType)) · \(detailTimeText(detail.receivedAt))")
-                    .font(.system(size: 11.5).monospacedDigit())
+                    .menuBarFont(11.5, monospacedDigit: true)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
             }
@@ -136,11 +136,11 @@ extension MenuBarInboxPane {
         return Group {
             if body.isEmpty {
                 Text("（无正文）")
-                    .font(.system(size: 12))
+                    .menuBarFont(12)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
             } else {
                 Text(body)
-                    .font(.system(size: 13))
+                    .menuBarFont(13)
                     .foregroundStyle(theme.fg(for: colorScheme))
                     .lineSpacing(6)
                     .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +153,7 @@ extension MenuBarInboxPane {
     private func attachmentsSection(_ detail: InboxMessageDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("附件（\(detail.attachments.count)）")
-                .font(.system(size: 11, weight: .semibold))
+                .menuBarFont(11, weight: .semibold)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
             VStack(spacing: 6) {
                 ForEach(detail.attachments) { attachment in
@@ -172,7 +172,7 @@ extension MenuBarInboxPane {
         return HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text(ext)
-                    .font(.system(size: 9.5, weight: .bold))
+                    .menuBarFont(9.5, weight: .bold)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 3)
@@ -183,12 +183,12 @@ extension MenuBarInboxPane {
                     )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(attachment.displayName)
-                        .font(.system(size: 12, weight: .medium))
+                        .menuBarFont(12, weight: .medium)
                         .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Text(fachuanFileSize(attachment.size))
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .menuBarFont(10.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgSubtle(for: colorScheme))
                 }
             }
@@ -230,17 +230,17 @@ extension MenuBarInboxPane {
             MenuBarSectionHeader("可能关联的在办项目")
             VStack(alignment: .leading, spacing: 6) {
                 Text("系统猜测的可能项目，供人工核对：")
-                    .font(.system(size: 10))
+                    .menuBarFont(10)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 ForEach(match.candidates) { candidate in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(candidate.contractName.isEmpty ? "项目 #\(candidate.contractId)" : candidate.contractName)
-                            .font(.system(size: 11, weight: .semibold))
+                            .menuBarFont(11, weight: .semibold)
                             .foregroundStyle(FachuanColor.foreground)
                             .lineLimit(1)
                         if !candidate.reasons.isEmpty {
                             Text(candidate.reasons.joined(separator: " · "))
-                                .font(.system(size: 10))
+                                .menuBarFont(10)
                                 .foregroundStyle(FachuanColor.mutedForeground)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -267,7 +267,7 @@ extension MenuBarInboxPane {
         VStack(alignment: .leading, spacing: 6) {
             MenuBarSectionHeader("回传件归位") {
                 Text(returnedStatusText(filing))
-                    .font(.system(size: 10, weight: .semibold))
+                    .menuBarFont(10, weight: .semibold)
                     .foregroundStyle(returnedStatusColor(filing.status))
             }
             if filing.status == "filed" {
@@ -278,7 +278,7 @@ extension MenuBarInboxPane {
                 failedBanner(filing)
             } else if !filing.statusLabel.isEmpty {
                 Text(filing.statusLabel)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
         }
@@ -290,11 +290,11 @@ extension MenuBarInboxPane {
         let text = caseName.isEmpty ? "已存入卷宗" : "已存入《\(caseName)》卷宗"
         return HStack(alignment: .top, spacing: 5) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.statusGreenFg)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.statusGreenFg)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -318,11 +318,11 @@ extension MenuBarInboxPane {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.statusYellowFg)
                     .accessibilityHidden(true)
                 Text(prompt)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.statusYellowFg)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -336,7 +336,7 @@ extension MenuBarInboxPane {
             }
             if validCount == 0 {
                 Text("没有可用的候选案件，请在主窗口中指定。")
-                    .font(.system(size: 10))
+                    .menuBarFont(10)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
             Button {
@@ -368,19 +368,19 @@ extension MenuBarInboxPane {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(candidate.name.isEmpty ? "未命名目标" : candidate.name)
-                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                        .menuBarFont(11, weight: selected ? .semibold : .regular)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineLimit(1)
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .menuBarFont(10, weight: .semibold)
                             .foregroundStyle(FachuanColor.statusBlueFg)
                             .accessibilityHidden(true)
                     }
                 }
                 if !candidate.reason.isEmpty {
                     Text(candidate.reason)
-                        .font(.system(size: 10))
+                        .menuBarFont(10)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .lineLimit(2)
                 }
@@ -416,11 +416,11 @@ extension MenuBarInboxPane {
         let text = detail.isEmpty ? (filing.statusLabel.isEmpty ? "回传件归位失败" : filing.statusLabel) : detail
         return HStack(alignment: .top, spacing: 5) {
             Image(systemName: "xmark.octagon.fill")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.statusRedFg)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.statusRedFg)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

@@ -144,7 +144,7 @@ struct MenuBarInvoiceDetailView: View {
                     invoice.totalAmount,
                     empty: isRed ? "红票金额未识别" : "金额未识别"
                 ))
-                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                .menuBarFont(22, weight: .bold, design: .monospaced)
                 .foregroundStyle(isRed ? theme.redFg(for: colorScheme) : theme.fg(for: colorScheme))
                 .lineLimit(1)
                 MenuBarTag(
@@ -156,13 +156,13 @@ struct MenuBarInvoiceDetailView: View {
             }
             HStack(spacing: 8) {
                 Text(MenuBarFinanceFormat.buyerText(invoice))
-                    .font(.system(size: 11.5))
+                    .menuBarFont(11.5)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(2)
                 Spacer(minLength: 8)
                 if let date = invoice.invoiceDate, !date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(MenuBarFinanceFormat.shortDate(date))
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .menuBarFont(11.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
                 }
@@ -178,11 +178,11 @@ struct MenuBarInvoiceDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .menuBarFont(11, weight: .semibold)
                     .foregroundStyle(FachuanColor.statusRedFg)
                     .accessibilityHidden(true)
                 Text("红字发票")
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.statusRedFg)
                 Spacer(minLength: 0)
             }
@@ -212,11 +212,11 @@ struct MenuBarInvoiceDetailView: View {
     private func redRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Text(label)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.statusRedFg)
                 .frame(width: 72, alignment: .leading)
             Text(value)
-                .font(.system(size: 11, weight: .medium))
+                .menuBarFont(11, weight: .medium)
                 .foregroundStyle(FachuanColor.statusRedFg)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -251,13 +251,11 @@ struct MenuBarInvoiceDetailView: View {
     private func metadataRow(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Text(label)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .frame(width: 60, alignment: .leading)
             Text(value)
-                .font(monospaced
-                    ? .system(size: 11, design: .monospaced)
-                    : .system(size: 11))
+                .menuBarFont(11, design: monospaced ? .monospaced : .default)
                 .foregroundStyle(FachuanColor.foreground)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -277,7 +275,7 @@ struct MenuBarInvoiceDetailView: View {
             }
             if invoice.candidates.isEmpty {
                 Text("没有自动匹配到项目，请点「换个项目」选择。")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -341,7 +339,7 @@ struct MenuBarInvoiceDetailView: View {
             }
         } else if selectedContractId != nil {
             Text("已改挂其他项目，不再关联原预选收款。")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.mutedForeground)
         }
     }
@@ -350,17 +348,17 @@ struct MenuBarInvoiceDetailView: View {
         if let id = selectedContractId {
             HStack(spacing: 6) {
                 Text("将归档到")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Text(selectedContractName(for: id))
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(2)
                 Spacer(minLength: 0)
             }
         } else {
             Text("请选择一个项目后再确认归档")
-                .font(.system(size: 11, weight: .medium))
+                .menuBarFont(11, weight: .medium)
                 .foregroundStyle(FachuanColor.statusYellowFg)
         }
     }
@@ -387,10 +385,10 @@ struct MenuBarInvoiceDetailView: View {
         if isBlockedOriginalMissing {
             VStack(alignment: .leading, spacing: 8) {
                 Text("原票不在系统里，需人工处理")
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.statusRedFg)
                 Text("无法在菜单栏一键冲红，请到主窗口补录原票或人工处理。")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                 mainWindowProjectButton
@@ -400,10 +398,10 @@ struct MenuBarInvoiceDetailView: View {
         } else if isComplexRedGroup {
             VStack(alignment: .leading, spacing: 8) {
                 Text("该冲红重开组需在主窗口处理")
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(FachuanColor.statusRedFg)
                 Text("组内金额不一致或信息不完整，无法在菜单栏安全完成冲红重开。")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                 mainWindowProjectButton
@@ -415,10 +413,10 @@ struct MenuBarInvoiceDetailView: View {
                 if let reissue = redGroup?.reissue, let newIntakeId = reissue.intakeId, newIntakeId > 0 {
                     HStack(spacing: 6) {
                         Text("重开新票")
-                            .font(.system(size: 11))
+                            .menuBarFont(11)
                             .foregroundStyle(FachuanColor.mutedForeground)
                         Text(MenuBarFinanceFormat.groupItemSummary(reissue))
-                            .font(.system(size: 12, weight: .medium))
+                            .menuBarFont(12, weight: .medium)
                             .foregroundStyle(FachuanColor.foreground)
                             .lineLimit(2)
                         Spacer(minLength: 0)
@@ -432,16 +430,16 @@ struct MenuBarInvoiceDetailView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .font(.system(size: 12))
+                    .menuBarFont(12)
                 } else {
                     Text("未找到其他待认领蓝票，只能「仅冲红」。")
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !redAmountValid {
                     Text("红票金额未识别或不是负数，请先到主窗口重解析这张红票。")
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(FachuanColor.statusRedFg)
                         .fixedSize(horizontal: false, vertical: true)
                     mainWindowProjectButton
@@ -455,10 +453,10 @@ struct MenuBarInvoiceDetailView: View {
     private var reissueMemberNotice: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(redGroup?.original == nil ? "原票不在系统里，需人工处理" : "该发票属于冲红重开组")
-                .font(.system(size: 12, weight: .semibold))
+                .menuBarFont(12, weight: .semibold)
                 .foregroundStyle(FachuanColor.statusRedFg)
             Text("同一组的红票与新蓝票需一起裁定，请在主窗口的项目页处理。")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .fixedSize(horizontal: false, vertical: true)
             mainWindowProjectButton

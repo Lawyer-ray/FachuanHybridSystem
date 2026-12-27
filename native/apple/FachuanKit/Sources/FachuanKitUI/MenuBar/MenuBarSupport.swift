@@ -65,7 +65,7 @@ private struct MenuBarButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: compact ? 11.5 : 12, weight: style == .primary ? .semibold : .medium))
+            .menuBarFont(compact ? 11.5 : 12, weight: style == .primary ? .semibold : .medium)
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, style == .quiet ? (compact ? 7 : 9) : (compact ? 9 : 12))
@@ -152,7 +152,7 @@ public struct MenuBarTag: View {
 
     public var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .bold))
+            .menuBarFont(10, weight: .bold)
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, 6)
@@ -174,7 +174,7 @@ public struct MenuBarStatusText: View {
 
     public var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .semibold))
+            .menuBarFont(11, weight: .semibold)
             .lineLimit(1)
             .foregroundStyle(color)
             .fixedSize()
@@ -197,11 +197,11 @@ public struct MenuBarErrorBanner: View {
         if let message, !message.isEmpty {
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .menuBarFont(11, weight: .semibold)
                     .foregroundStyle(FachuanColor.statusRedFg)
                     .accessibilityHidden(true)
                 Text(message)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.statusRedFg)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -209,7 +209,7 @@ public struct MenuBarErrorBanner: View {
                 if let onRetry {
                     Button(action: onRetry) {
                         Text("重试")
-                            .font(.system(size: 11, weight: .semibold))
+                            .menuBarFont(11, weight: .semibold)
                             .foregroundStyle(FachuanColor.statusRedFg)
                             .padding(.horizontal, 6)
                             .frame(height: 20)
@@ -222,7 +222,7 @@ public struct MenuBarErrorBanner: View {
                 if let onDismiss {
                     Button(action: onDismiss) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .menuBarFont(9, weight: .bold)
                             .foregroundStyle(FachuanColor.statusRedFg)
                     }
                     .buttonStyle(.plain)
@@ -255,15 +255,15 @@ public struct MenuBarEmptyState: View {
     public var body: some View {
         VStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.system(size: 22, weight: .light))
+                .menuBarFont(22, weight: .light)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .menuBarFont(12, weight: .medium)
                 .foregroundStyle(FachuanColor.mutedForeground)
             if let detail, !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .multilineTextAlignment(.center)
             }
@@ -294,19 +294,19 @@ public struct MenuBarSearchField: View {
     public var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(subtle)
                 .accessibilityHidden(true)
             TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(subtle))
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
+                .menuBarFont(12)
                 .foregroundStyle(MenuBarTheme().fg(for: colorScheme))
             if !text.isEmpty {
                 Button {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(subtle)
                 }
                 .buttonStyle(.plain)
@@ -371,7 +371,7 @@ public struct MenuBarToastView: View {
     public var body: some View {
         if let toast {
             Text(toast.text)
-                .font(.system(size: 12, weight: .medium))
+                .menuBarFont(12, weight: .medium)
                 .foregroundStyle(Color(hex: 0xF4F7F5))
                 .lineLimit(1)
                 .padding(.horizontal, 15)

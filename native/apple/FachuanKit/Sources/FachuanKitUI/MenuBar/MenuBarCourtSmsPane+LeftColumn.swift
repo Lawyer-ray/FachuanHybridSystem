@@ -70,7 +70,7 @@ extension MenuBarCourtSmsPane {
     private func clipboardPill(text: String) -> some View {
         HStack(spacing: 8) {
             Text("检测到剪贴板法院短信")
-                .font(.system(size: 11.5, weight: .medium))
+                .menuBarFont(11.5, weight: .medium)
                 .foregroundStyle(theme.accentText(for: colorScheme))
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -79,7 +79,7 @@ extension MenuBarCourtSmsPane {
                 clipboardSms = nil
             }
             .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .semibold))
+            .menuBarFont(11.5, weight: .semibold)
             .foregroundStyle(theme.accentText(for: colorScheme))
             .accessibilityLabel("填入剪贴板法院短信")
         }
@@ -127,12 +127,12 @@ extension MenuBarCourtSmsPane {
             if requiresDigits {
                 HStack(spacing: 5) {
                     Text("后四位")
-                        .font(.system(size: 11.5))
+                        .menuBarFont(11.5)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
                     TextField("____", text: $digits)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .menuBarFont(13, weight: .bold, monospacedDigit: true)
                         .foregroundStyle(theme.fg(for: colorScheme))
                         .multilineTextAlignment(.center)
                         .frame(width: 44)
@@ -170,7 +170,7 @@ extension MenuBarCourtSmsPane {
                             .accessibilityHidden(true)
                     } else {
                         Image(systemName: "sparkle")
-                            .font(.system(size: 12))
+                            .menuBarFont(12)
                             .accessibilityHidden(true)
                     }
                     Text(isBusy ? "处理中…" : (requiresDigits ? "收短信" : "收短信"))
@@ -187,7 +187,7 @@ extension MenuBarCourtSmsPane {
     @ViewBuilder private var capabilitySection: some View {
         if requiresDigits {
             Text(CourtSmsClipboardDetector.capabilityHint(store.courtSmsCapability))
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,7 +211,7 @@ extension MenuBarCourtSmsPane {
             HStack(spacing: 8) {
                 TextField("", text: $materialNote, prompt: Text("备注（可选）").foregroundStyle(theme.fgSubtle(for: colorScheme)))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .menuBarFont(12.5)
                     .foregroundStyle(theme.fg(for: colorScheme))
                     .padding(.horizontal, 12)
                     .frame(height: 36)
@@ -237,14 +237,14 @@ extension MenuBarCourtSmsPane {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: "tray.and.arrow.down")
-                    .font(.system(size: 18, weight: .light))
+                    .menuBarFont(18, weight: .light)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .accessibilityHidden(true)
                 Text("拖入案件材料，或点击添加")
-                    .font(.system(size: 12, weight: .semibold))
+                    .menuBarFont(12, weight: .semibold)
                     .foregroundStyle(theme.fg(for: colorScheme))
                 Text("PDF / Word / 图片，自动命名入卷")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.fgSubtle(for: colorScheme))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -275,14 +275,14 @@ extension MenuBarCourtSmsPane {
     private func materialChip(_ file: OutgoingAttachment) -> some View {
         HStack(spacing: 4) {
             Text(file.filename)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(theme.fg(for: colorScheme))
                 .lineLimit(1)
             Button {
                 materials.removeAll { $0.id == file.id }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .menuBarFont(10, weight: .bold)
                     .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .accessibilityLabel("移除 \(file.filename)")
             }
@@ -308,7 +308,7 @@ extension MenuBarCourtSmsPane {
         if let intake = store.courtSmsFlow.materialIntake {
             if !intake.saved.isEmpty {
                 Text("已接收 \(intake.saved.count) 份材料")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(theme.jadeFg(for: colorScheme))
             }
             if !intake.skipped.isEmpty {
@@ -320,7 +320,7 @@ extension MenuBarCourtSmsPane {
         }
         if let extraCollectMessage {
             Text(extraCollectMessage)
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(store.courtSmsCollect.phase == .failed ? theme.redFg(for: colorScheme) : theme.fgMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -97,7 +97,7 @@ public struct MenuBarFinancePane: View {
                     .accessibilityLabel("正在加载收款发票")
             }
             Text(pending > 0 ? "\(pending) 项待认领" : "已全部处理")
-                .font(.system(size: 11))
+                .menuBarFont(11)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
                 .lineLimit(1)
                 .fixedSize()
@@ -120,7 +120,7 @@ public struct MenuBarFinancePane: View {
             VStack(spacing: 8) {
                 ProgressView()
                 Text("正在加载收款发票…")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -178,10 +178,10 @@ public struct MenuBarFinancePane: View {
     private func sectionLabel(_ title: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
+                .menuBarFont(10.5, weight: .semibold)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Text("\(count)")
-                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .menuBarFont(10.5, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Spacer(minLength: 0)
         }
@@ -206,19 +206,19 @@ public struct MenuBarFinancePane: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(MenuBarFinanceFormat.amountText(item.amount))
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .menuBarFont(13, weight: .bold, design: .monospaced)
                         .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Text(pending ? MenuBarFinanceFormat.shortDate(item.receivedAt) : "已处理")
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .menuBarFont(10.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgSubtle(for: colorScheme))
                         .lineLimit(1)
                         .fixedSize()
                 }
                 HStack(spacing: 6) {
                     Text(MenuBarFinanceFormat.payerText(item))
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -256,19 +256,19 @@ public struct MenuBarFinancePane: View {
                         item.totalAmount,
                         empty: red ? "红票金额未识别" : "金额未识别"
                     ))
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .menuBarFont(13, weight: .bold, design: .monospaced)
                     .foregroundStyle(red ? theme.redFg(for: colorScheme) : theme.fg(for: colorScheme))
                     .lineLimit(1)
                     Spacer(minLength: 0)
                     Text(pending ? MenuBarFinanceFormat.shortDate(item.invoiceDate) : "已处理")
-                        .font(.system(size: 10.5).monospacedDigit())
+                        .menuBarFont(10.5, monospacedDigit: true)
                         .foregroundStyle(theme.fgSubtle(for: colorScheme))
                         .lineLimit(1)
                         .fixedSize()
                 }
                 HStack(spacing: 6) {
                     Text(MenuBarFinanceFormat.buyerText(item))
-                        .font(.system(size: 11))
+                        .menuBarFont(11)
                         .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -295,19 +295,19 @@ public struct MenuBarFinancePane: View {
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(row.displayFilename.isEmpty ? "发票文件已生成" : row.displayFilename)
-                        .font(.system(size: 11, weight: .semibold))
+                        .menuBarFont(11, weight: .semibold)
                         .foregroundStyle(FachuanColor.foreground)
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         if !row.buyerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(row.buyerName)
-                                .font(.system(size: 10))
+                                .menuBarFont(10)
                                 .foregroundStyle(FachuanColor.mutedForeground)
                                 .lineLimit(1)
                         }
                         if let amount = row.totalAmount, !amount.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(MenuBarFinanceFormat.amountText(amount))
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .menuBarFont(10, weight: .medium, monospacedDigit: true)
                                 .foregroundStyle(FachuanColor.foreground)
                                 .lineLimit(1)
                         }
@@ -399,7 +399,7 @@ public struct MenuBarFinancePane: View {
             VStack(spacing: 8) {
                 ProgressView()
                 Text("正在加载待认领…")
-                    .font(.system(size: 11))
+                    .menuBarFont(11)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

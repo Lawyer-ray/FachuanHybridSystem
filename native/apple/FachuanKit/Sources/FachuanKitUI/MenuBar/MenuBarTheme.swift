@@ -1,6 +1,69 @@
 import SwiftUI
 import FachuanKit
 
+// MARK: - 统一缩放字号（QUALITY §5 P2 / BENCHMARK NOW-7）
+
+/// 菜单栏工作台字号倍率纯函数：把静态基准字号按「设置 → 界面字号」(`fachuanTextScale`) 等比缩放。
+/// - 防御性走 `FachuanTextScale.clamped`（0.85...1.65；NaN/非有限值回退 1.0），与根视图注入口径一致；
+/// - 默认 1.0 时原样返回 `baseSize`（11.5/12.5/10.5 等半值不取整），视觉与既有静态系统字号完全一致；
+/// - 其他倍率复用 `FachuanType.scaledSize` 的 `(base * scale).rounded()` 取整口径。
+public enum MenuBarFontMetrics {
+    public static func scaledSize(
+        baseSize: CGFloat,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) -> CGFloat {
+        let applied = textScale.isFinite ? FachuanTextScale.clamped(textScale) : FachuanTextScale.defaultValue
+        return FachuanType.scaledSize(baseSize: baseSize, textScale: applied)
+    }
+}
+
+/// 菜单栏工作台统一字号修饰器：读取环境 `fachuanTextScale`（由 `FachuanMenuBarContainer` 注入），
+/// 1.0 时完全等价于既有的静态系统字号（weight/design/monospacedDigit 保持一致），1.6 时等比放大（含图标字形）。
+/// 不叠加 `@ScaledMetric` / 系统 Dynamic Type：菜单栏是 macOS 沉浸式面板，只响应应用内界面字号。
+public struct MenuBarScaledFont: ViewModifier {
+    public let baseSize: CGFloat
+    public let weight: Font.Weight
+    public let design: Font.Design
+    public let monospacedDigit: Bool
+
+    @Environment(\.fachuanTextScale) private var textScale
+
+    public init(
+        baseSize: CGFloat,
+        weight: Font.Weight = .regular,
+        design: Font.Design = .default,
+        monospacedDigit: Bool = false
+    ) {
+        self.baseSize = baseSize
+        self.weight = weight
+        self.design = design
+        self.monospacedDigit = monospacedDigit
+    }
+
+    public func body(content: Content) -> some View {
+        let size = MenuBarFontMetrics.scaledSize(baseSize: baseSize, textScale: textScale)
+        let baseFont = Font.system(size: size, weight: weight, design: design)
+        content.font(monospacedDigit ? baseFont.monospacedDigit() : baseFont)
+    }
+}
+
+public extension View {
+    /// 菜单栏统一字号入口：替换静态系统字号，自动随 `fachuanTextScale` 缩放。
+    func menuBarFont(
+        _ size: CGFloat,
+        weight: Font.Weight = .regular,
+        design: Font.Design = .default,
+        monospacedDigit: Bool = false
+    ) -> some View {
+        modifier(MenuBarScaledFont(
+            baseSize: size,
+            weight: weight,
+            design: design,
+            monospacedDigit: monospacedDigit
+        ))
+    }
+}
+
 // 菜单栏工作台视觉令牌：三种点缀色风味、古金边框、左纳乌角饰与无障碍兜底。
 // 颜色不取代 `FachuanColor` 语义色，只在空岛/夜境主题层内使用；正文仍走既有可读性令牌。
 
@@ -421,7 +484,7 @@ public struct MenuBarCountBadge: View {
     public var body: some View {
         if count > 0 {
             Text(count > 99 ? "99+" : "\(count)")
-                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                .menuBarFont(10.5, weight: .bold, monospacedDigit: true)
                 .foregroundStyle(tint)
                 .accessibilityLabel("\(count)")
         }
@@ -495,11 +558,11 @@ public struct MenuBarSegmentedPicker<Value: Hashable>: View {
         let itemShape = RoundedRectangle(cornerRadius: nav ? 7 : 6.5, style: .continuous)
         HStack(spacing: nav ? 5 : 0) {
             Text(option.title)
-                .font(.system(size: nav ? 12 : 11.5, weight: selected ? .semibold : .medium))
+                .menuBarFont(nav ? 12 : 11.5, weight: selected ? .semibold : .medium)
                 .lineLimit(1)
             if option.count > 0 {
                 Text(option.count > 99 ? "99+" : "\(option.count)")
-                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                    .menuBarFont(10.5, weight: .bold, monospacedDigit: true)
                     .foregroundStyle(selected ? theme.accentText(for: colorScheme) : theme.fgSubtle(for: colorScheme))
             }
         }
@@ -548,7 +611,7 @@ public struct MenuBarFilterPill: View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: (selected || accented) ? .semibold : .medium))
+                .menuBarFont(11.5, weight: (selected || accented) ? .semibold : .medium)
                 .foregroundStyle(
                     accented ? theme.accentText(for: colorScheme)
                         : (selected ? theme.fg(for: colorScheme) : theme.fgMuted(for: colorScheme))
@@ -588,7 +651,7 @@ public struct MenuBarSectionHeader<Trailing: View>: View {
     public var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .menuBarFont(11, weight: .semibold)
                 .foregroundStyle(themeSubtle)
             Spacer(minLength: 0)
             trailing
