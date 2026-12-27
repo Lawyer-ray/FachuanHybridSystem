@@ -773,7 +773,8 @@ meta → activity(thinking|queued)? → delta*/thinking* → tool_call* → tool
 | `FACHUAN_PI_APPROVAL_EXTENSION` | 内置路径 | 审批 extension |
 | `FACHUAN_PI_AGENTS_PATH` | 内置 `pi/AGENTS.md` | 系统提示词模板路径 |
 | `FACHUAN_APPROVAL_URL` | `127.0.0.1:8002/api/v1/agent/approval/request` | 审批端点 |
-| `FACHUAN_INTERNAL_TOKEN` | 空 | 服务间鉴权（**生产必须配置**） |
+| `FACHUAN_INTERNAL_TOKEN` | 空 | 服务间鉴权（**生产必须配置**；仅 Django 进程/worker 间使用，**不注入 pi 子进程**） |
+| `FACHUAN_APPROVAL_TOKEN` | 自动铸造 | pi 子进程的**会话级短期审批凭证**（绑定 session/user/run，2h），替代共享密钥；仅能替本场会话发审批回调（A-13） |
 | `FACHUAN_AGENT_POOL_SIZE` | 4 | 进程池容量（1–32） |
 | `FACHUAN_AGENT_QUEUE_TIMEOUT` | 60 | 排队上限（秒），0 表示不限 |
 | `FACHUAN_AGENT_HOME` | `~/.fachuan-agent` | **稳定根目录**（work / config / sessions），权限 0700 |
@@ -895,7 +896,8 @@ FACHUAN_MCP_TRANSPORT=streamable-http FACHUAN_MCP_HTTP_PORT=8011 \
 ### 生产必须配的两项
 
 ```bash
-# 审批回调的服务间鉴权（不配会警告，且回调不鉴权）
+# 审批回调与跨 worker 控制面转发的共享密钥（不配会警告，且回调不鉴权）
+# 仅 Django 进程/worker 间使用；**不再**注入 pi 子进程（子进程只拿自动铸造的 FACHUAN_APPROVAL_TOKEN）
 FACHUAN_INTERNAL_TOKEN=<长随机串>
 
 # 审批端点（extension 回调地址，按实际部署域名/端口）
