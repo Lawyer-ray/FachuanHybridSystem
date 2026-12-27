@@ -391,6 +391,82 @@ def resolve_web_worker_count() -> int:
     return max(counts) if counts else 1
 
 
+#: 默认 CSP 策略（Text/JS 页）：安全审计 B-INJ-16。
+#:
+#: - ``script-src`` **不再放 ``'unsafe-inline'``**：内联脚本一旦允许，XSS 可直接执行；
+#:   Vite 单页产物由 nginx/静态服务直出（不经过 Django 中间件），不依赖本策略；
+#: - ``style-src`` 仍保留 ``'unsafe-inline'``：React / 第三方组件大量使用 inline style 属性，
+#:   去掉会大面积破坏样式；之后可随 nonce/hash 方案再收紧；
+#: - 默认仍为 **Report-Only**（不阻断）：Django 自带的旧落地页 ``/index/`` 含内联脚本与外链
+#:   CDN 脚本，直接强制会把它整页拦坏。需要强制执行时走 ``CONTENT_SECURITY_POLICY_ENFORCE=1``
+#:   灰度开关（同时作用于 API 策略）。
+DEFAULT_CSP_POLICY = (
+    "default-src 'self' data: blob:; "
+    "img-src 'self' data: blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+#: 默认 API 响应 CSP 策略：API 只返回 JSON，不允许任何子资源。
+DEFAULT_CSP_API_POLICY = (
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+)
+
+_CSP_ENV_KEYS = (
+    "CONTENT_SECURITY_POLICY",
+    "CONTENT_SECURITY_POLICY_REPORT_ONLY",
+    "CONTENT_SECURITY_POLICY_API",
+    "CONTENT_SECURITY_POLICY_API_REPORT_ONLY",
+    "CONTENT_SECURITY_POLICY_ADMIN",
+    "CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY",
+)
+
+
+def resolve_content_security_policy(*, debug: bool) -> dict[str, str]:
+    """解析浏览器安全策略（CSP）的 6 个 settings 值（安全审计 B-INJ-16）。
+
+    语义与旧 settings.py 内联块一致（只是把默认值外置以便单测）：
+
+    1. 6 个 ``CONTENT_SECURITY_POLICY*`` 环境变量原样透传（strip）；
+    2. **仅非 DEBUG** 才填默认值（DEBUG 下不套默认 CSP，避免开发热重载被拦）；
+    3. 非 DEBUG 且 ``CONTENT_SECURITY_POLICY_ENFORCE`` 为真：把 Report-Only 策略搬去强制策略；
+       没配 Report-Only 就用默认策略；API 同理；
+    4. 非 DEBUG 且未开强制执行：默认策略进 Report-Only（**不阻断**），API 恒有默认
+       Report-Only（除非已显式配了强制/Report-Only）。
+    5. 默认策略的 ``script-src`` 不含 ``'unsafe-inline'``（B-INJ-16）。
+    """
+    values = {key: (os.environ.get(key, "") or "").strip() for key in _CSP_ENV_KEYS}
+    if debug:
+        return values
+
+    enforce = (os.environ.get("CONTENT_SECURITY_POLICY_ENFORCE", "") or "").lower().strip() in (
+        "true",
+        "1",
+        "yes",
+    )
+    if enforce and not values["CONTENT_SECURITY_POLICY"]:
+        if values["CONTENT_SECURITY_POLICY_REPORT_ONLY"]:
+            values["CONTENT_SECURITY_POLICY"] = values["CONTENT_SECURITY_POLICY_REPORT_ONLY"]
+            values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] = ""
+        else:
+            values["CONTENT_SECURITY_POLICY"] = DEFAULT_CSP_POLICY
+    if enforce and not values["CONTENT_SECURITY_POLICY_API"]:
+        if values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"]:
+            values["CONTENT_SECURITY_POLICY_API"] = values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"]
+            values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] = ""
+        else:
+            values["CONTENT_SECURITY_POLICY_API"] = DEFAULT_CSP_API_POLICY
+    if not enforce and not values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] and not values["CONTENT_SECURITY_POLICY"]:
+        values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] = DEFAULT_CSP_POLICY
+    if not values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] and not values["CONTENT_SECURITY_POLICY_API"]:
+        values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] = DEFAULT_CSP_API_POLICY
+    return values
+
+
 def validate_runtime_topology(
     *,
     debug: bool,

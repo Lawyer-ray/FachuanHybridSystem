@@ -9,7 +9,7 @@ Django 6.1 + Django Ninja + Django-Q2 的法律服务后端(法穿SI Copilot)。
 
 ```bash
 # 开发服务(8002)
-cd backend/apiSystem && ../.venv/bin/python manage.py runserver 0.0.0.0:8002
+cd backend/apiSystem && ../.venv/bin/python manage.py runserver 127.0.0.1:8002  # 默认只绑回环；局域网直连显式 0.0.0.0（仅限可信网络）
 # 本地 CI(ruff+mypy+bandit+pip-audit 等)——make ci/ci-full 在仓库根目录执行；backend/ 下另有镜像远端 CI 的 make ci-check
 make ci          # 快速(无数据库)
 make ci-full     # 完整(需 PostgreSQL)

@@ -12,6 +12,14 @@ import { defineConfig } from "vitest/config"
 const DEV_PORT = Number(process.env.VITE_PORT ?? 5090)
 const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
 
+/**
+ * 安全审计 C-21：开发服务器默认只绑回环 127.0.0.1，不把无认证开发栈暴露到局域网。
+ * 需要其它设备经 Wi-Fi 直连（Android 真机联调优先 adb reverse，无需此项）时显式
+ * `FACHUAN_DEV_LAN=1 pnpm dev`，改为绑 0.0.0.0（仅限可信网络）。
+ */
+const DEV_LAN = ['1', 'true', 'yes', 'on'].includes((process.env.FACHUAN_DEV_LAN ?? '').toLowerCase())
+const DEV_HOST = DEV_LAN ? '0.0.0.0' : '127.0.0.1'
+
 export default defineConfig({
   test: {
     globals: true,
@@ -188,9 +196,9 @@ export default defineConfig({
     },
   },
   server: {
-    // "::" = 双栈监听（IPv6 + IPv4），外网可用 IPv6 直连
-    // http://[2409:...]:5090 ；若只想 IPv4 改回 "0.0.0.0"
-    host: "::",
+    // 默认只绑回环（127.0.0.1）：开发栈无认证，禁止无意暴露到局域网/公网。
+    // 需要真机/其它设备经 Wi-Fi 访问时显式 FACHUAN_DEV_LAN=1（改绑 0.0.0.0）。
+    host: DEV_HOST,
     port: DEV_PORT,
     // 默认不自动弹浏览器：无桌面环境 / SSH 远程开发时弹窗会失败并刷报错噪音。
     // 需要时 `VITE_OPEN=1 pnpm dev`。

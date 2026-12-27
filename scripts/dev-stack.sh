@@ -28,6 +28,7 @@
 #   BROKER=0     不起 Key Broker(:8012)。**默认起**——它是 agent 子进程的唯一 Key 入口
 #   MIGRATE=1    起后端前先跑 migrate（默认**不做**：一条命令不该顺手改库结构）
 #   PORT=8003    覆盖后端端口（前端用 vite 自己的 DEV_PORT，默认 5090）
+#   FACHUAN_DEV_LAN=1  显式允许局域网直连：后端/前端改绑 0.0.0.0（默认只绑 127.0.0.1）
 #
 # ## 已知取舍
 #
@@ -49,6 +50,18 @@ BACKEND_PORT="${PORT:-8002}"
 FRONTEND_PORT="${FRONTEND_PORT:-5090}"
 MCP_PORT="${MCP_PORT:-8011}"
 BROKER_PORT="${BROKER_PORT:-8012}"
+
+# 安全审计 C-21：开发栈默认只绑回环（127.0.0.1），不把无认证的开发服务暴露到局域网。
+# 需要真机/其它设备直连 Wi-Fi 访问本机开发栈时，显式 FACHUAN_DEV_LAN=1（绑 0.0.0.0，
+# 仅限可信网络）；Android 真机联调优先走 adb reverse（设备侧 127.0.0.1，无需 LAN）。
+DEV_LAN_ENABLED=0
+case "$(printf '%s' "${FACHUAN_DEV_LAN:-0}" | tr '[:upper:]' '[:lower:]')" in
+  1 | true | yes | on) DEV_LAN_ENABLED=1 ;;
+esac
+BACKEND_HOST="127.0.0.1"
+if [ "${DEV_LAN_ENABLED}" -eq 1 ]; then
+  BACKEND_HOST="0.0.0.0"
+fi
 
 # 默认开；显式传 0/false/no/off 才关
 enabled() { # enabled <value>
@@ -164,6 +177,9 @@ preflight() {
     pg_isready -h 127.0.0.1 >/dev/null 2>&1 || die "PostgreSQL 仍不可用"
   fi
   ok "PostgreSQL 可连接"
+  if [ "${DEV_LAN_ENABLED}" -eq 1 ]; then
+    warn "FACHUAN_DEV_LAN=1：后端/前端绑定 0.0.0.0，局域网可访问（开发栈默认无认证，仅限可信网络）"
+  fi
   for port in "${BACKEND_PORT}" "${FRONTEND_PORT}"; do
     if listening "${port}"; then
       die "端口 ${port} 已被占用（先 make fachuan-stop，或换 PORT=）"
@@ -182,7 +198,7 @@ start_backend() {
   pid=$(start_proc backend "${BACKEND}/apiSystem" backend \
     env WATCHFILES_FORCE_POLLING="${WATCHFILES_FORCE_POLLING:-false}" WATCHFILES_POLL_DELAY_MS="${WATCHFILES_POLL_DELAY_MS:-300}" \
     "${PY}" ../.venv/bin/uvicorn apiSystem.asgi:application \
-    --host 0.0.0.0 --port "${BACKEND_PORT}" --reload --reload-delay 0.5 \
+    --host "${BACKEND_HOST}" --port "${BACKEND_PORT}" --reload --reload-delay 0.5 \
     --reload-dir ../apps --reload-dir ../plugins --reload-dir . --reload-include '*.html')
   wait_http "http://127.0.0.1:${BACKEND_PORT}/api/v1/openapi.json" 60 "后端" || true
   ok "后端 pid=${pid}，日志 ${LOG_DIR}/backend.log"
@@ -191,7 +207,7 @@ start_backend() {
 start_frontend() {
   say "起前端 :${FRONTEND_PORT}"
   local pid
-  pid=$(start_proc frontend "${FRONTEND}" frontend env BROWSER=none pnpm dev)
+  pid=$(start_proc frontend "${FRONTEND}" frontend env BROWSER=none FACHUAN_DEV_LAN="${DEV_LAN_ENABLED}" pnpm dev)
   wait_http "http://127.0.0.1:${FRONTEND_PORT}/" 60 "前端" || true
   ok "前端 pid=${pid}，日志 ${LOG_DIR}/frontend.log"
 }

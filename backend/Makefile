@@ -145,6 +145,9 @@ MANAGE := $(PYTHON) apiSystem/manage.py
 UVICORN := $(VENV_DIR)/bin/uvicorn
 WATCHFILES := $(VENV_DIR)/bin/watchfiles
 PORT ?= 8002
+# 安全审计 C-21：开发服务器默认只绑回环；需要局域网直连时显式 `make run-dev DEV_HOST=0.0.0.0`
+# （开发栈无认证，仅限可信网络；Android 真机联调优先 adb reverse，无需 LAN）。
+DEV_HOST ?= 127.0.0.1
 # macOS watchfiles 默认走 FSEvents（不再强制轮询）；需要回退轮询：RUN_DEV_FORCE_POLLING=true make run-dev
 RUN_DEV_FORCE_POLLING ?= false
 RUN_DEV_POLL_DELAY_MS ?= 300
@@ -204,13 +207,13 @@ venv: ## 创建虚拟环境
 # ============================================================
 
 run: migrate ## 启动开发服务器 (默认端口 8002, 使用 uvicorn, 可通过 PORT=8003 修改)
-	cd apiSystem && ../$(UVICORN) apiSystem.asgi:application --host 0.0.0.0 --port $(PORT)
+	cd apiSystem && ../$(UVICORN) apiSystem.asgi:application --host $(DEV_HOST) --port $(PORT)
 
-run-dev: migrate ## 启动开发服务器 (热重载：macOS 默认走 FSEvents；回退轮询用 RUN_DEV_FORCE_POLLING=true)
-	cd apiSystem && WATCHFILES_FORCE_POLLING=$(RUN_DEV_FORCE_POLLING) WATCHFILES_POLL_DELAY_MS=$(RUN_DEV_POLL_DELAY_MS) ../$(UVICORN) apiSystem.asgi:application --host 0.0.0.0 --port $(PORT) --reload --reload-delay 0.5 --reload-dir ../apps --reload-dir ../plugins --reload-dir . --reload-include '*.html'
+run-dev: migrate ## 启动开发服务器 (热重载：macOS 默认走 FSEvents；回退轮询用 RUN_DEV_FORCE_POLLING=true；默认只绑 127.0.0.1，局域网需 DEV_HOST=0.0.0.0)
+	cd apiSystem && WATCHFILES_FORCE_POLLING=$(RUN_DEV_FORCE_POLLING) WATCHFILES_POLL_DELAY_MS=$(RUN_DEV_POLL_DELAY_MS) ../$(UVICORN) apiSystem.asgi:application --host $(DEV_HOST) --port $(PORT) --reload --reload-delay 0.5 --reload-dir ../apps --reload-dir ../plugins --reload-dir . --reload-include '*.html'
 
 run-port: migrate ## 启动开发服务器 (自定义端口, 使用 PORT=8001)
-	cd apiSystem && ../$(UVICORN) apiSystem.asgi:application --host 0.0.0.0 --port $(PORT)
+	cd apiSystem && ../$(UVICORN) apiSystem.asgi:application --host $(DEV_HOST) --port $(PORT)
 
 # ============================================================
 # 数据库

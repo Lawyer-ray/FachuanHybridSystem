@@ -37,6 +37,7 @@ from apps.core.config.django_runtime import (
     resolve_cache_redis_url,
     resolve_channel_layers,
     resolve_channel_redis_url,
+    resolve_content_security_policy,
     resolve_contract_folder_browse_roots,
     resolve_cors_and_csrf,
     resolve_perm_open_access,
@@ -911,14 +912,15 @@ PERMISSIONS_POLICY = {
     "microphone": [],
 }
 
-CONTENT_SECURITY_POLICY_REPORT_ONLY = (os.environ.get("CONTENT_SECURITY_POLICY_REPORT_ONLY", "") or "").strip()
-CONTENT_SECURITY_POLICY = (os.environ.get("CONTENT_SECURITY_POLICY", "") or "").strip()
-CONTENT_SECURITY_POLICY_API_REPORT_ONLY = (os.environ.get("CONTENT_SECURITY_POLICY_API_REPORT_ONLY", "") or "").strip()
-CONTENT_SECURITY_POLICY_API = (os.environ.get("CONTENT_SECURITY_POLICY_API", "") or "").strip()
-CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY = (
-    os.environ.get("CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY", "") or ""
-).strip()
-CONTENT_SECURITY_POLICY_ADMIN = (os.environ.get("CONTENT_SECURITY_POLICY_ADMIN", "") or "").strip()
+# CSP 解析（默认值、Report-Only/强制执行开关、B-INJ-16）统一外置在
+# apps/core/config/django_runtime.resolve_content_security_policy。
+_csp = resolve_content_security_policy(debug=DEBUG)
+CONTENT_SECURITY_POLICY_REPORT_ONLY = _csp["CONTENT_SECURITY_POLICY_REPORT_ONLY"]
+CONTENT_SECURITY_POLICY = _csp["CONTENT_SECURITY_POLICY"]
+CONTENT_SECURITY_POLICY_API_REPORT_ONLY = _csp["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"]
+CONTENT_SECURITY_POLICY_API = _csp["CONTENT_SECURITY_POLICY_API"]
+CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY = _csp["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"]
+CONTENT_SECURITY_POLICY_ADMIN = _csp["CONTENT_SECURITY_POLICY_ADMIN"]
 CROSS_ORIGIN_OPENER_POLICY = (os.environ.get("CROSS_ORIGIN_OPENER_POLICY", "") or "").strip()
 CROSS_ORIGIN_RESOURCE_POLICY = (os.environ.get("CROSS_ORIGIN_RESOURCE_POLICY", "") or "").strip()
 CROSS_ORIGIN_EMBEDDER_POLICY = (os.environ.get("CROSS_ORIGIN_EMBEDDER_POLICY", "") or "").strip()
@@ -944,37 +946,6 @@ if not DEBUG:
         SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
         USE_X_FORWARDED_HOST = os.environ.get("USE_X_FORWARDED_HOST", "False").lower() in ("true", "1", "yes")
     X_FRAME_OPTIONS = os.environ.get("X_FRAME_OPTIONS", "DENY")
-    _default_csp_policy = (
-        "default-src 'self' data: blob:; "
-        "img-src 'self' data: blob:; "
-        "style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'; "
-        "connect-src 'self'; "
-        "frame-ancestors 'none'; "
-        "object-src 'none'; "
-        "base-uri 'self'"
-    )
-    _default_csp_api_policy = (
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
-    )
-    _csp_enforce_env = (os.environ.get("CONTENT_SECURITY_POLICY_ENFORCE", "") or "").lower().strip()
-    _csp_enforce_enabled = _csp_enforce_env in ("true", "1", "yes")
-    if _csp_enforce_enabled and not CONTENT_SECURITY_POLICY:
-        if CONTENT_SECURITY_POLICY_REPORT_ONLY:
-            CONTENT_SECURITY_POLICY = CONTENT_SECURITY_POLICY_REPORT_ONLY
-            CONTENT_SECURITY_POLICY_REPORT_ONLY = ""
-        else:
-            CONTENT_SECURITY_POLICY = _default_csp_policy
-    if _csp_enforce_enabled and not CONTENT_SECURITY_POLICY_API:
-        if CONTENT_SECURITY_POLICY_API_REPORT_ONLY:
-            CONTENT_SECURITY_POLICY_API = CONTENT_SECURITY_POLICY_API_REPORT_ONLY
-            CONTENT_SECURITY_POLICY_API_REPORT_ONLY = ""
-        else:
-            CONTENT_SECURITY_POLICY_API = _default_csp_api_policy
-    if (not _csp_enforce_enabled) and (not CONTENT_SECURITY_POLICY_REPORT_ONLY) and (not CONTENT_SECURITY_POLICY):
-        CONTENT_SECURITY_POLICY_REPORT_ONLY = _default_csp_policy
-    if (not CONTENT_SECURITY_POLICY_API_REPORT_ONLY) and (not CONTENT_SECURITY_POLICY_API):
-        CONTENT_SECURITY_POLICY_API_REPORT_ONLY = _default_csp_api_policy
     if not CROSS_ORIGIN_OPENER_POLICY:
         CROSS_ORIGIN_OPENER_POLICY = "same-origin"
     if not CROSS_ORIGIN_RESOURCE_POLICY:
