@@ -21,6 +21,7 @@ public struct QuestionSheet: View {
     @State private var comments: [String: String] = [:]
     /// 收到时刻：`createdAt` 解析不出来时当倒计时起点
     @State private var receivedAt = Date()
+    @Environment(\.dismiss) private var dismiss
 
     public init(
         question: PendingQuestion,
@@ -62,6 +63,35 @@ public struct QuestionSheet: View {
     private var canInteract: Bool {
         let model = self.model
         return model.canSubmit && !submitState.blocksActions
+    }
+
+    /// 是否已有答案/选项（与 `buildAnswers()` 同口径）：Enter 只在已有答案时提交，零答案不靠回车误走「跳过」。
+    private var hasAnswer: Bool {
+        question.questions.contains { spec in
+            let selectedLabels = (spec.options ?? [])
+                .map(\.label)
+                .filter { selections[spec.id]?.contains($0) ?? false }
+            let text = (spec.allowFreeform ?? true)
+                ? (freeTexts[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            return !selectedLabels.isEmpty || !text.isEmpty
+        }
+    }
+
+    /// 提交按钮的 Return 快捷：仅非提交中、可提交且已有答案时启用；组词态由 action 内实时守卫二次拦截。
+    private var submitDefaultShortcut: KeyboardShortcut? {
+        guard hasAnswer, canInteract else { return nil }
+        return .defaultAction
+    }
+
+    private func submitAnswerFromButton() {
+        let answers = buildAnswers()
+        // 零答案按 skipped 提交（与前端 store/question.ts 同口径）
+        if answers.isEmpty {
+            onAnswer([], true)
+        } else {
+            onAnswer(answers, false)
+        }
     }
 
     private func submitToneColor(_ tone: TaskCenterStatusTone) -> (bg: Color, fg: Color) {
@@ -368,6 +398,14 @@ public struct QuestionSheet: View {
 
     private var footer: some View {
         HStack(spacing: FachuanSpacing.sm) {
+            Button("关闭") {
+                dismiss()
+            }
+            .buttonStyle(.bordered)
+            .keyboardShortcut(.cancelAction)
+            .help("关闭提问（Esc）")
+            .accessibilityIdentifier("question.close")
+
             Button("跳过") {
                 onAnswer([], true)
             }
@@ -375,17 +413,15 @@ public struct QuestionSheet: View {
             .disabled(!canInteract)
             Spacer()
             Button("提交") {
-                let answers = buildAnswers()
-                // 零答案按 skipped 提交（与前端 store/question.ts 同口径）
-                if answers.isEmpty {
-                    onAnswer([], true)
-                } else {
-                    onAnswer(answers, false)
-                }
+                // IME 组词中（自由文本/补充说明有未上屏候选）回车不得提交。
+                guard !FachuanKeyboardComposing.isComposing() else { return }
+                submitAnswerFromButton()
             }
             .buttonStyle(.borderedProminent)
             .tint(FachuanColor.primary)
+            .keyboardShortcut(submitDefaultShortcut)
             .disabled(!canInteract)
+            .help(hasAnswer ? "提交回答（Enter）" : "先选择选项或填写回答后可按 Enter 提交")
         }
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.md)
