@@ -672,7 +672,6 @@ class TestLiveControlSteerAndEndToEnd:
 
     @pytest.mark.asyncio
     async def test_live_follow_up_and_abort_via_live_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from pydantic_ai.messages import ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
         from apps.agent.services.live_sessions import get_live_registry
@@ -753,6 +752,95 @@ class TestLiveControlSteerAndEndToEnd:
 
 async def _noop_async() -> None:
     return None
+
+
+class TestUndeliveredQueuedOnRunFailure:
+    """N-R6-03：主 run 失败时，已排队的插话/追问不能随 LiveRunState 静默消失。"""
+
+    @pytest.mark.asyncio
+    async def test_failed_run_reports_undelivered_counts_in_error_detail(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from apps.agent import errors as agent_errors
+        from apps.agent.services.live_sessions import get_live_registry
+
+        sid = "sess-undelivered-fail"
+        hist_mod.clear_session_history(sid)
+        backend = mod.PydanticAiBackend()
+        settings = GatewaySettings(
+            name="test-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-test-1",),
+            models=("kimi-2.6",),
+            default_model="kimi-2.6",
+        )
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setattr(mod, "approval_enabled", lambda: False)
+
+        async def _no_mcp(_ctx: RunContext, *, approval_on: bool) -> Any:
+            del approval_on
+            return None
+
+        async def _noop_release(_surface: Any, *, broken: bool = False) -> None:
+            del _surface, broken
+            return None
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _plan, *, http_client: (
+                FunctionModel(stream_function=_summary_stream),
+                SimpleNamespace(close=_noop_async),
+            ),
+        )
+
+        async def _summary_stream(_messages: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "摘要"
+
+        async def _fail_after_queueing(_messages: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            from pydantic_ai.exceptions import ToolRetriesExceeded
+
+            handle = await get_live_registry().get(sid)
+            assert handle is not None
+            assert await handle.steer("运行中插话") == "queued"
+            assert await handle.follow_up("排队的追问") == "queued"
+            raise ToolRetriesExceeded(
+                "Exceeded maximum retries", tool_name="get_case", max_retries=3, last_cause="model_retry"
+            )
+            yield ""  # pragma: no cover - 不可达，保持 async generator 签名
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _plan, *, http_client: (FunctionModel(stream_function=_fail_after_queueing), None, []),
+        )
+
+        with caplog.at_level("WARNING"):
+            with pytest.raises(BackendError) as exc_info:
+                async for _frame in backend.stream(_make_ctx(session_id=sid)):
+                    pass
+
+        # 1) 队列不静默丢：异常 detail 带未送达条数，日志有 warning（只记条数）
+        assert exc_info.value.detail.get("undelivered_steers") == 1
+        assert exc_info.value.detail.get("undelivered_follow_ups") == 1
+        assert "未送达" in caplog.text
+
+        # 2) SSE error 帧投影带上这两个字段，客户端可读
+        frame = agent_errors.project(exc_info.value)
+        assert frame["type"] == "error"
+        assert frame["detail"]["undelivered_steers"] == 1
+        assert frame["detail"]["undelivered_follow_ups"] == 1
+        # 原文不进 detail（只记条数，避免业务文本外泄到诊断）
+        assert "运行中插话" not in str(frame)
+
+        # 3) 正常收尾（无遗留队列）不带这两个键
+        assert "undelivered_steers" not in agent_errors.project(BackendError(BackendErrorKind.UNKNOWN, "x"))["detail"]
 
 
 class TestSystemPromptAndRegistration:
@@ -1116,7 +1204,6 @@ class TestSuperCarClosures:
 
     @pytest.mark.asyncio
     async def test_isolated_run_skips_live_registry_and_route(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from pydantic_ai.messages import ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
         from apps.agent.services import live_sessions as ls_mod
@@ -1392,7 +1479,6 @@ class TestHardeningRegressions:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from pydantic_ai.messages import ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
         backend = mod.PydanticAiBackend()
@@ -1658,7 +1744,6 @@ class TestHardeningRegressions:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from pydantic_ai.messages import ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
         # 1) 模型级上下文窗口 + 环境变量覆盖

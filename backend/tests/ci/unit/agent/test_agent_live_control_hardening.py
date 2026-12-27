@@ -598,3 +598,32 @@ class TestSteerEndpointInternalAuth:
         assert result.success is True
         assert result.disposition == "queued"
         assert state.steer_queue.get_nowait() == "插一句"
+
+
+class TestUndeliveredQueuesOnFailure:
+    """N-R6-03：主 run 失败/中止收尾时，已排队的插话与追问不能静默消失。"""
+
+    def test_collect_undelivered_drains_and_warns_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        state, handle = _new_handle()
+        state.steer_queue.put_nowait("插一句")
+        state.follow_up_queue.put_nowait("再问一句")
+
+        with caplog.at_level(logging.WARNING):
+            first = state.collect_undelivered(reason="ToolRetriesExceeded")
+
+        assert first == {"steer": ["插一句"], "follow_up": ["再问一句"]}
+        assert state.undelivered_steers == ["插一句"]
+        assert state.undelivered_follow_ups == ["再问一句"]
+        assert "2 条已排队消息未送达" in caplog.text
+        # 日志只记条数，不把律师原文写进运维日志
+        assert "插一句" not in caplog.text
+        # 队列已清空，第二次调用为空且不再追加
+        assert state.collect_undelivered(reason="again") == {"steer": [], "follow_up": []}
+        assert state.undelivered_steers == ["插一句"]
+        assert handle is not None
+
+    def test_collect_undelivered_empty_is_noop(self, caplog: pytest.LogCaptureFixture) -> None:
+        state, _handle = _new_handle()
+        with caplog.at_level(logging.WARNING):
+            assert state.collect_undelivered(reason="x") == {"steer": [], "follow_up": []}
+        assert not caplog.text

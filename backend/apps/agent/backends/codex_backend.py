@@ -399,9 +399,18 @@ class CodexHandle(LiveBackendHandle):
         self._state = state
 
     async def steer(self, message: str) -> str:
+        # 协议字段是 ``expectedTurnId``（不是 ``turnId``）：codex app-server 的
+        # ``TurnSteerParams`` 必填 ``threadId`` / ``expectedTurnId`` / ``input``，
+        # 少 ``expectedTurnId`` 会被 JSON schema 拒为 ``Invalid request: missing
+        # field 'expectedTurnId'``（R6 N-R6-02 实测 500）。它用来校验「插话要进
+        # 的那一轮仍是当前轮」，取值就是我们拿到 ``turn/start`` 回执里的 turn id。
         await self._rpc.request(
             "turn/steer",
-            {"threadId": self._thread_id, "turnId": self._turn_id, "input": [{"type": "text", "text": message}]},
+            {
+                "threadId": self._thread_id,
+                "expectedTurnId": self._turn_id,
+                "input": [{"type": "text", "text": message}],
+            },
             timeout=30.0,
         )
         return "queued"
@@ -411,6 +420,8 @@ class CodexHandle(LiveBackendHandle):
         return await self.steer(message)
 
     async def abort(self) -> bool:
+        # ``TurnInterruptParams`` 的字段就是 ``{threadId, turnId}``（与 steer 不同，
+        # interrupt 没有 ``expectedTurnId``），不要「顺手统一」。
         await self._rpc.request("turn/interrupt", {"threadId": self._thread_id, "turnId": self._turn_id}, timeout=15.0)
         return True
 
