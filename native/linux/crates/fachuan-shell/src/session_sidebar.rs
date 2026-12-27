@@ -291,9 +291,11 @@ impl SessionSidebar {
             match scope {
                 Some(scope) => {
                     let on_new = self.callbacks.on_new_draft.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     button.connect_clicked(move |_| {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_new(scope.clone());
                     });
                 }
@@ -666,9 +668,11 @@ impl SessionSidebar {
                 {
                     let on_rename = self.callbacks.on_rename.clone();
                     let session = session.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     Box::new(move || {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_rename(session.clone());
                     })
                 },
@@ -679,9 +683,11 @@ impl SessionSidebar {
                     let on_toggle = self.callbacks.on_toggle_pinned.clone();
                     let ctx = self.ctx.clone();
                     let session_id = session.session_id.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     Box::new(move || {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_toggle(session_id.clone());
                         // 变更后给带「撤销」的 toast：撤销 = 再切换一次，回到原状态。
                         ctx.notify_action(
@@ -698,9 +704,11 @@ impl SessionSidebar {
                     let on_toggle = self.callbacks.on_toggle_archived.clone();
                     let ctx = self.ctx.clone();
                     let session_id = session.session_id.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     Box::new(move || {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_toggle(session_id.clone());
                         // 变更后给带「撤销」的 toast：撤销 = 再切换一次，回到原位置。
                         ctx.notify_action(
@@ -716,9 +724,11 @@ impl SessionSidebar {
                 {
                     let on_delete = self.callbacks.on_delete.clone();
                     let session = session.clone();
-                    let popover = popover.clone();
+                    let popover = popover.downgrade();
                     Box::new(move || {
-                        popover.popdown();
+                        if let Some(popover) = popover.upgrade() {
+                            popover.popdown();
+                        }
                         on_delete(session.clone());
                     })
                 },

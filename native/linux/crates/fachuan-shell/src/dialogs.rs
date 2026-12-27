@@ -58,10 +58,13 @@ pub fn install_header_menu(
         if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
             inner.set_xalign(0.0);
         }
-        let popover_ref = popover.clone();
+        // 弱引用：闭包挂在按钮上，按钮是 popover 子树 → 强持有 popover 会成环（审计 P2-1）。
+        let popover_ref = popover.downgrade();
         let on_action = on_action.clone();
         button.connect_clicked(move |_| {
-            popover_ref.popdown();
+            if let Some(popover) = popover_ref.upgrade() {
+                popover.popdown();
+            }
             on_action(action);
         });
         menu.append(&button);
