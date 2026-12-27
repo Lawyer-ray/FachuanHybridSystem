@@ -57,6 +57,7 @@ import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.net.ErrorCopy
 import top.xlaw.fachuan.core.security.AesGcmCryptoProvider
 import top.xlaw.fachuan.core.state.InMemoryDraftStorage
 import top.xlaw.fachuan.core.state.RunRegistry
@@ -902,8 +903,15 @@ class StateAppSessionStoreTest {
             AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
             AgentHistoryMessage(messageId = 88, role = "assistant", content = "完整回答"),
         )
-        api.pendingApprovalsImpl = { emptyList() }
-        api.pendingQuestionsImpl = { emptyList() }
+        // 服务端 pending 快照与 replay 控制帧一致；reconcile 末段 refreshPendingFor 会按快照裁剪视图
+        api.pendingApprovalsImpl = {
+            listOf(PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "write_note"))
+        }
+        api.pendingQuestionsImpl = {
+            listOf(
+                PendingQuestion(questionId = "q-1", sessionId = "sA", questions = listOf(QuestionSpec("q-1", "选哪个"))),
+            )
+        }
 
         assertTrue(sendText("我的问题"))
         pump()
@@ -1389,7 +1397,7 @@ class StateAppSessionStoreTest {
     }
 
     @Test
-    fun retryDuplicateMessageWithoutServerAnswerClearsRecoverableAndKeepsClearNotice() {
+    fun retryDuplicateMessageWithoutServerAnswerKeepsPersistentFailedBubbleAndRecoverable() {
         assertNull(loginBlocking("alice"))
         seedSessions(session("sA"))
         store.selectSession("sA")
@@ -1420,24 +1428,34 @@ class StateAppSessionStoreTest {
         pump()
         awaitUntil(message = "duplicate 对账完成") {
             val s = store.state.value
-            !s.streaming && s.recoverableSends.isEmpty()
+            !s.streaming && s.messages.any {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.failed &&
+                    it.content == AppSessionStore.DUPLICATE_NO_ANSWER_TEXT
+            }
         }
         pump()
         val state = store.state.value
-        assertTrue(state.recoverableSends.isEmpty())
-        assertTrue(
-            "无落库回答时不得留本地失败气泡",
-            state.messages.none {
-                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.serverId == null
-            },
-        )
-        assertNotNull("必须给出明确告知", state.errorMessage)
+        // N-R3-01：无落库回答不得静默清光 —— 保留持久失败提示气泡 + 原稿可「取回编辑」
+        val noticeBubble = state.messages.single {
+            it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant && it.serverId == null
+        }
+        assertTrue("duplicate 无回答时必须留失败提示气泡", noticeBubble.failed)
+        assertEquals(AppSessionStore.DUPLICATE_NO_ANSWER_TEXT, noticeBubble.content)
+        assertEquals(snapshot.id, noticeBubble.sendSnapshotId)
+        assertEquals(1, state.recoverableSends.size)
+        assertEquals(snapshot.id, state.recoverableSends.single().id)
+        assertEquals(3, state.messages.first { it.role == top.xlaw.fachuan.core.model.ChatRole.User }.serverId)
+        assertNotNull("提示文案必须可读", state.errorMessage)
         assertTrue(
             "告知应为已提交/核对语义: ${state.errorMessage}",
             state.errorMessage!!.contains("已提交") || state.errorMessage!!.contains("核对"),
         )
-        // 不留下可再触发的 recoverable，重试入口关闭
-        assertFalse(store.retryFailedSend(snapshot.id))
+        // 取回原稿（不再把 outbox finish(true) 清掉）
+        assertTrue("duplicate 无回答必须可取回原稿", store.recoverFailedSend(snapshot.id))
+        pump()
+        assertEquals("我的问题", store.state.value.draft?.text)
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+        assertNull(store.state.value.errorMessage)
     }
 
     // ── R2 N-05：token 过期 + 断网发送不登出、保留草稿 ─────────────────
@@ -1609,6 +1627,30 @@ class StateAppSessionStoreTest {
         pump()
         val state = store.state.value
         assertEquals("重要问题", state.draft?.text)
+        assertTrue(state.recoverableSends.isEmpty())
+        assertTrue(state.messages.isEmpty())
+        // N-R3-02：Creating 阶段断网（ApiError.Transport）给网络文案，不误报「未确认会话是否已创建」
+        assertEquals(ErrorCopy.NETWORK_FAILED_DRAFT_KEPT, state.errorMessage)
+        assertTrue(state.errorMessage!!.contains("网络"))
+        assertFalse(state.errorMessage!!.contains("未确认会话是否已创建"))
+        assertFalse("断网不给登录失效登出", state.loggedOutByAuth)
+        assertEquals("alice", state.user?.username)
+    }
+
+    @Test
+    fun creatingStageNonNetworkFailureStillReportsCreationUnknown() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.editDraft { it.copy(text = "创建响应丢失") }
+        api.createSessionImpl = { _, _, _ -> throw ApiError.Http(500, "bad gateway") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "创建失败回滚") { !store.state.value.streaming && store.state.value.draft?.text == "创建响应丢失" }
+        pump()
+        val state = store.state.value
+        assertEquals("创建响应丢失", state.draft?.text)
         assertTrue(state.recoverableSends.isEmpty())
         assertTrue(state.messages.isEmpty())
         assertTrue(state.errorMessage!!.contains("未确认会话是否已创建"))
@@ -2893,6 +2935,309 @@ class StateAppSessionStoreTest {
         pump()
         assertEquals("failed", store.state.value.subtasksBySession["t-new"]?.single()?.status)
         assertEquals(1, store.state.value.backgroundBySession["t-new"]?.running)
+    }
+
+    // ── Android R3 follow-up：N-R3-03 待办快照按 fresh 裁剪 + N-R3-05 compact 成功提示 ──
+
+    @Test
+    fun pendingSnapshotPrunesHandledApprovalAndQuestionFromCurrentView() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 历史完成") { !store.state.value.loadingHistory }
+        api.pendingApprovalsImpl = {
+            listOf(
+                PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "t"),
+                PendingApproval(approvalId = "ap-2", sessionId = "sA", toolName = "t"),
+                PendingApproval(approvalId = "ap-other", sessionId = "sB", toolName = "t"),
+            )
+        }
+        api.pendingQuestionsImpl = {
+            listOf(
+                PendingQuestion(questionId = "q-1", sessionId = "sA", questions = listOf(QuestionSpec("x", "问"))),
+                PendingQuestion(questionId = "q-2", sessionId = "sA", questions = listOf(QuestionSpec("y", "问"))),
+            )
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "待办加载") {
+            store.state.value.approvals.size == 2 && store.state.value.questions.size == 2
+        }
+        pump()
+        assertEquals(listOf("ap-1", "ap-2"), store.state.value.approvals.map { it.approvalId })
+        assertEquals(listOf("q-1", "q-2"), store.state.value.questions.map { it.questionId })
+
+        // 服务端已处理 ap-1 / q-1：快照只回 ap-2 / q-2（+ 另一会话的 ap-other），当前会话视图必须裁剪
+        api.pendingApprovalsImpl = {
+            listOf(
+                PendingApproval(approvalId = "ap-2", sessionId = "sA", toolName = "t"),
+                PendingApproval(approvalId = "ap-other", sessionId = "sB", toolName = "t"),
+            )
+        }
+        api.pendingQuestionsImpl = {
+            listOf(PendingQuestion(questionId = "q-2", sessionId = "sA", questions = listOf(QuestionSpec("y", "问"))))
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "快照裁剪完成") {
+            store.state.value.approvals.map { it.approvalId } == listOf("ap-2") &&
+                store.state.value.questions.map { it.questionId } == listOf("q-2")
+        }
+        pump()
+        assertEquals(listOf("ap-2"), store.state.value.approvals.map { it.approvalId })
+        assertEquals(listOf("q-2"), store.state.value.questions.map { it.questionId })
+
+        // 服务端全部处理（空快照）：当前会话视图全部清空
+        api.pendingApprovalsImpl = { emptyList() }
+        api.pendingQuestionsImpl = { emptyList() }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "空快照裁剪") {
+            store.state.value.approvals.isEmpty() && store.state.value.questions.isEmpty()
+        }
+        pump()
+        assertTrue(store.state.value.approvals.isEmpty())
+        assertTrue(store.state.value.questions.isEmpty())
+    }
+
+    @Test
+    fun pendingSnapshotKeepsDebugMockAndSubmittingItemsWhenPruning() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 历史完成") { !store.state.value.loadingHistory }
+        api.pendingApprovalsImpl = {
+            listOf(PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "t"))
+        }
+        api.pendingQuestionsImpl = {
+            listOf(PendingQuestion(questionId = "q-1", sessionId = "sA", questions = listOf(QuestionSpec("x", "问"))))
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "待办加载") {
+            store.state.value.approvals.size == 1 && store.state.value.questions.size == 1
+        }
+        pump()
+        // 调试台注入 debug-mock-* 卡片
+        store.debugUpdateState {
+            it.copy(
+                approvals = it.approvals + PendingApproval(
+                    approvalId = "debug-mock-approval-1",
+                    sessionId = "sA",
+                    toolName = "t",
+                ),
+                questions = it.questions + PendingQuestion(
+                    questionId = "debug-mock-question-1",
+                    sessionId = "sA",
+                    questions = listOf(QuestionSpec("m", "模拟问")),
+                ),
+            )
+        }
+        // 正在提交中的审批：decideApproval 请求阻塞在 latch，状态带 submittingApprovalIds
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.decideImpl = { _, approved, _ ->
+            gate.await()
+            ApprovalDecideResult(success = true, approved = approved)
+        }
+        store.decideApproval("ap-1", true)
+        pump()
+        awaitUntil(message = "submitting 登记") { "ap-1" in store.state.value.submittingApprovalIds }
+
+        // 服务端返回空快照：debug-mock-* 与提交中的 ap-1 必须保留，服务端已无的 q-1 被裁剪
+        api.pendingApprovalsImpl = { emptyList() }
+        api.pendingQuestionsImpl = { emptyList() }
+        store.refreshPending()
+        pump()
+        awaitUntil(
+            message = "裁剪后只保留 mock+提交中 appr=${store.state.value.approvals.map { it.approvalId }} " +
+                "q=${store.state.value.questions.map { it.questionId }} sub=${store.state.value.submittingApprovalIds}",
+        ) {
+            store.state.value.approvals.map { it.approvalId }.toSet() == setOf("ap-1", "debug-mock-approval-1") &&
+                store.state.value.questions.map { it.questionId } == listOf("debug-mock-question-1")
+        }
+        pump()
+        assertEquals(
+            setOf("ap-1", "debug-mock-approval-1"),
+            store.state.value.approvals.map { it.approvalId }.toSet(),
+        )
+        assertEquals(listOf("debug-mock-question-1"), store.state.value.questions.map { it.questionId })
+
+        // 提交完成后 ap-1 移除（墓碑生效），mock 仍保留
+        gate.countDown()
+        pump()
+        awaitUntil(message = "审批提交完成") { store.state.value.submittingApprovalIds.isEmpty() }
+        pump()
+        assertEquals(listOf("debug-mock-approval-1"), store.state.value.approvals.map { it.approvalId })
+        assertEquals(listOf("debug-mock-question-1"), store.state.value.questions.map { it.questionId })
+    }
+
+    @Test
+    fun pendingSnapshotFetchFailureDoesNotPruneCurrentViewOrders() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 历史完成") { !store.state.value.loadingHistory }
+        api.pendingApprovalsImpl = {
+            listOf(PendingApproval(approvalId = "ap-1", sessionId = "sA", toolName = "t"))
+        }
+        api.pendingQuestionsImpl = {
+            listOf(PendingQuestion(questionId = "q-1", sessionId = "sA", questions = listOf(QuestionSpec("x", "问"))))
+        }
+        store.refreshPending()
+        pump()
+        awaitUntil(message = "待办加载") {
+            store.state.value.approvals.size == 1 && store.state.value.questions.size == 1
+        }
+        pump()
+        // 拉取失败（null）：保持旧快照不裁剪，避免卡片闪没
+        api.pendingApprovalsImpl = { throw ApiError.Transport(IOException("offline")) }
+        api.pendingQuestionsImpl = { throw ApiError.Transport(IOException("offline")) }
+        store.refreshPending()
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertEquals(listOf("ap-1"), store.state.value.approvals.map { it.approvalId })
+        assertEquals(listOf("q-1"), store.state.value.questions.map { it.questionId })
+
+        // 全局轮询路径失败同样不裁剪
+        store.refreshGlobalPending()
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertEquals(listOf("ap-1"), store.state.value.approvals.map { it.approvalId })
+        assertEquals(listOf("q-1"), store.state.value.questions.map { it.questionId })
+    }
+
+    @Test
+    fun refreshGlobalPendingPrunesCurrentViewApprovalsAndQuestions() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"), session("sB"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 历史完成") { !store.state.value.loadingHistory }
+        api.pendingApprovalsImpl = {
+            listOf(
+                PendingApproval(approvalId = "ap-a", sessionId = "sA", toolName = "t"),
+                PendingApproval(approvalId = "ap-b", sessionId = "sB", toolName = "t"),
+            )
+        }
+        api.pendingQuestionsImpl = {
+            listOf(PendingQuestion(questionId = "q-a", sessionId = "sA", questions = listOf(QuestionSpec("x", "问"))))
+        }
+        store.refreshGlobalPending()
+        pump()
+        awaitUntil(message = "全局待办加载") {
+            store.state.value.globalApprovals.size == 2 &&
+                store.state.value.approvals.map { it.approvalId } == listOf("ap-a") &&
+                store.state.value.questions.map { it.questionId } == listOf("q-a")
+        }
+        pump()
+        // 服务端删除 ap-a / q-a：全局快照只剩另一会话的 ap-b，当前会话视图裁剪为空
+        api.pendingApprovalsImpl = {
+            listOf(PendingApproval(approvalId = "ap-b", sessionId = "sB", toolName = "t"))
+        }
+        api.pendingQuestionsImpl = { emptyList() }
+        store.refreshGlobalPending()
+        pump()
+        awaitUntil(message = "全局快照裁剪当前视图") {
+            store.state.value.globalApprovals.map { it.approvalId } == listOf("ap-b") &&
+                store.state.value.approvals.isEmpty() &&
+                store.state.value.questions.isEmpty()
+        }
+        pump()
+        assertTrue(store.state.value.approvals.isEmpty())
+        assertTrue(store.state.value.questions.isEmpty())
+    }
+
+    @Test
+    fun stalePendingSnapshotLandedLateDoesNotOverrideNewerSnapshot() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        awaitUntil(message = "sA 历史完成") { !store.state.value.loadingHistory }
+        pump()
+        // 旧请求（refreshPending）卡在 latch，晚于新请求（refreshGlobalPending）才返回过期快照。
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        api.pendingApprovalsImpl = {
+            if (calls.incrementAndGet() == 1) {
+                gate.await()
+                listOf(PendingApproval(approvalId = "ap-stale", sessionId = "sA", toolName = "t"))
+            } else {
+                listOf(PendingApproval(approvalId = "ap-new", sessionId = "sA", toolName = "t"))
+            }
+        }
+        api.pendingQuestionsImpl = { emptyList() }
+        store.refreshPending()
+        pump()
+        Thread.sleep(30)
+        pump()
+        // 新请求先回来
+        store.refreshGlobalPending()
+        pump()
+        awaitUntil(message = "新快照生效") {
+            store.state.value.globalApprovals.map { it.approvalId } == listOf("ap-new") &&
+                store.state.value.approvals.map { it.approvalId } == listOf("ap-new")
+        }
+        pump()
+        // 旧请求晚到：必须丢弃，不得把已裁剪的旧卡复活
+        gate.countDown()
+        Thread.sleep(50)
+        pump()
+        assertEquals(listOf("ap-new"), store.state.value.globalApprovals.map { it.approvalId })
+        assertEquals(listOf("ap-new"), store.state.value.approvals.map { it.approvalId })
+    }
+
+    @Test
+    fun compactSuccessEmitsNoticeAndKeepsFailureNoticeBehavior() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val collected = CopyOnWriteArrayList<String>()
+        val collectScope = kotlinx.coroutines.CoroutineScope(mainDispatcher)
+        val job = collectScope.launch { store.notices.collect { collected.add(it) } }
+        pump()
+        api.compactImpl = { CompactReceipt(compacted = true, contextUsedTokens = 1335, contextTotalTokens = 1_000_000) }
+        store.compactContext()
+        pump()
+        awaitUntil(message = "compact 成功提示") {
+            collected.contains("已压缩上下文，新上下文约 1335 tokens") && !store.state.value.isCompacting
+        }
+        pump()
+        assertEquals("已压缩上下文，新上下文约 1335 tokens", store.state.value.statusNotice)
+        assertEquals(1335, store.state.value.contextUsage?.used)
+        assertEquals(1_000_000, store.state.value.contextUsage?.total)
+        job.cancel()
+
+        // compacted=true 但无水位：给出通用成功提示
+        val collected2 = CopyOnWriteArrayList<String>()
+        val job2 = collectScope.launch { store.notices.collect { collected2.add(it) } }
+        pump()
+        api.compactImpl = { CompactReceipt(compacted = true, contextUsedTokens = null) }
+        store.compactContext()
+        pump()
+        awaitUntil(message = "compact 成功无水位提示") { collected2.contains("已压缩上下文") }
+        pump()
+        assertEquals("已压缩上下文", store.state.value.statusNotice)
+        job2.cancel()
+
+        // compacted=false：保持原提示，不发成功文案
+        val collected3 = CopyOnWriteArrayList<String>()
+        val job3 = collectScope.launch { store.notices.collect { collected3.add(it) } }
+        pump()
+        api.compactImpl = { CompactReceipt(compacted = false) }
+        store.compactContext()
+        pump()
+        awaitUntil(message = "无需压缩提示") { store.state.value.statusNotice == "会话还没有对话历史，无需压缩" }
+        pump()
+        assertTrue(collected3.none { it.contains("已压缩上下文") })
+        assertTrue(collected3.contains("会话还没有对话历史，无需压缩"))
+        job3.cancel()
     }
 
     // ── 批3：全局待办（X2 补全） ───────────────────────────────────────

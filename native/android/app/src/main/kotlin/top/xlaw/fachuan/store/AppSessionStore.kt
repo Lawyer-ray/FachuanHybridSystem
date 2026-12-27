@@ -95,6 +95,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** 业务 Store 依赖的 API 表面（生产实现为 [ApiClientGateway]；单测可注入确定性假实现）。 */
 internal interface SessionApi {
@@ -521,6 +522,14 @@ class AppSessionStore internal constructor(
     private val runUserBubbles = IdentityHashMap<SessionRun, String>()
     private val finishedRuns: MutableSet<SessionRun> = Collections.newSetFromMap(IdentityHashMap())
     private val failedRunBubbles = HashMap<String, Set<String>>()
+
+    /**
+     * 待办快照拉取序号（后发起者胜）：`selectSession`/reconcile 的 `refreshPendingFor` 与 30s 轮询
+     * `refreshGlobalPending` 可能乱序返回；旧请求晚到不得覆盖新快照（否则刚裁剪的已处理卡会短暂复活）。
+     * 只在主线程协程里读写（storeScope 单线程），Atomic 仅作防御。
+     */
+    private val pendingFetchSeq = AtomicLong(0L)
+    private val pendingAppliedSeq = AtomicLong(0L)
 
     @Volatile
     private var activeSseCall: Call? = null
@@ -2008,6 +2017,19 @@ class AppSessionStore internal constructor(
                 epoch,
                 ErrorCopy.ACCESS_VERIFICATION_REQUIRED,
             )
+        } catch (e: ApiError.Transport) {
+            closePump()
+            if (epoch != accountEpoch) return
+            handleSendException(
+                book,
+                activeSnapshot,
+                run,
+                sessionId,
+                viewKey,
+                epoch,
+                friendlyError(e),
+                networkFailure = true,
+            )
         } catch (e: ApiError) {
             closePump()
             if (epoch != accountEpoch) return
@@ -2333,13 +2355,20 @@ class AppSessionStore internal constructor(
         viewKey: String,
         epoch: Long,
         message: String,
+        networkFailure: Boolean = false,
     ) {
         if (epoch != accountEpoch) return
         val submitted = synchronized(runLock) { run.submitted }
         if (!submitted) {
             val phaseBefore = synchronized(runLock) { run.phase }
-            val errorMessage = if (phaseBefore == RunPhase.Creating && run.sessionId == null) {
-                "未确认会话是否已创建。已保留草稿，请先核对会话列表。"
+            val creatingBeforeBind = phaseBefore == RunPhase.Creating && run.sessionId == null
+            // N-R3-02：Creating 阶段断网/超时是网络原因，不能误导成「未确认会话是否已创建」（留给响应丢失）。
+            val errorMessage = if (creatingBeforeBind) {
+                if (networkFailure) {
+                    ErrorCopy.NETWORK_FAILED_DRAFT_KEPT
+                } else {
+                    "未确认会话是否已创建。已保留草稿，请先核对会话列表。"
+                }
             } else {
                 message
             }
@@ -2350,13 +2379,9 @@ class AppSessionStore internal constructor(
                 viewKey,
                 epoch,
                 errorMessage = errorMessage,
-                phase = if (phaseBefore == RunPhase.Creating && run.sessionId == null) {
-                    RunPhase.CreationUnknown
-                } else {
-                    RunPhase.Failed
-                },
+                phase = if (creatingBeforeBind) RunPhase.CreationUnknown else RunPhase.Failed,
             )
-            if (phaseBefore == RunPhase.Creating && run.sessionId == null) refreshSessions()
+            if (creatingBeforeBind) refreshSessions()
             return
         }
         handlePostSubmitFailure(book, snapshot, run, sessionId, viewKey, epoch, message, reconcileOnFailure = true)
@@ -2873,8 +2898,15 @@ class AppSessionStore internal constructor(
         val duplicateConfirmed = nextPhase == RunPhase.NeedsSync && duplicate
         val duplicateMessage = run.lastErrorText?.takeIf { it.isNotBlank() }
             ?: "该提问已提交。请核对已有结果，不要重复发送。"
+        // N-R3-01：duplicate 是否已有同轮服务端回答，决定 outbox 是彻底收尾（有回答）还是保留可取回（无回答）。
+        val duplicateHasServerAnswer = duplicateConfirmed && synchronized(viewLock) {
+            views[viewKey]?.messages.orEmpty().any {
+                it.localTurn == run.id && it.role == ChatRole.Assistant &&
+                    it.serverId != null && !it.superseded && it.content.isNotBlank()
+            }
+        }
         if (book != null && draftBook === book && snapshot != null) {
-            if (nextPhase == RunPhase.Cancelled || duplicateConfirmed) {
+            if (nextPhase == RunPhase.Cancelled || duplicateHasServerAnswer) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
                 runLocked { sentWireBodies.remove(snapshot.id) }
                 runLocked { sentAttachmentRefs.remove(snapshot.id) }
@@ -2914,18 +2946,49 @@ class AppSessionStore internal constructor(
                 }
                 if (duplicateConfirmed) {
                     // N-04 核清：duplicate_message 说明该幂等键的提问已落库（本轮未跑）。
-                    // 1) 丢掉本地重复的失败/占位助手气泡（serverId==null），免得与历史里的回答并排两条；
-                    // 2) 若历史已有本轮的落库回答 → 提示已存在并清错误横幅；
-                    //    历史没有回答（如 cline 该轮未产出）→ 保留明确告知，但不再留「重试/取回」死路。
-                    val hasServerAnswer = view.messages.any {
-                        it.localTurn == run.id && it.role == ChatRole.Assistant &&
-                            it.serverId != null && !it.superseded && it.content.isNotBlank()
+                    // N-R3-01：历史已有同轮落库回答 → 去掉本地重复占位并清错误横幅；
+                    // 历史没有回答（如 cline 该轮未产出）→ 保留本地助手占位作持久提示（failed=true + 可读文案），
+                    // outbox 已 hold 在 recoverable 里，用户可「取回编辑」原稿重新发送，不再静默清光。
+                    if (duplicateHasServerAnswer) {
+                        view.messages = view.messages.filterNot {
+                            it.localTurn == run.id && it.role == ChatRole.Assistant && it.serverId == null
+                        }
+                        settleRunBubblesLocked(view, run, streaming = false)
+                        view.errorMessage = null
+                    } else {
+                        settleRunBubblesLocked(view, run, streaming = false, failed = true)
+                        val localAssistants = view.messages.filter {
+                            it.localTurn == run.id && it.role == ChatRole.Assistant && it.serverId == null
+                        }
+                        if (localAssistants.isEmpty()) {
+                            view.messages = view.messages + CopilotMessage(
+                                id = UUID.randomUUID().toString(),
+                                role = ChatRole.Assistant,
+                                content = DUPLICATE_NO_ANSWER_TEXT,
+                                failed = true,
+                                localTurn = run.id,
+                                sendSnapshotId = snapshot?.id,
+                            )
+                        } else {
+                            val keepId = localAssistants.first().id
+                            view.messages = view.messages.mapNotNull { msg ->
+                                val localAssistant = msg.localTurn == run.id &&
+                                    msg.role == ChatRole.Assistant && msg.serverId == null
+                                when {
+                                    !localAssistant -> msg
+
+                                    msg.id != keepId -> null
+
+                                    else -> msg.copy(
+                                        content = DUPLICATE_NO_ANSWER_TEXT,
+                                        failed = true,
+                                        streaming = false,
+                                    )
+                                }
+                            }
+                        }
+                        view.errorMessage = errorMessage
                     }
-                    view.messages = view.messages.filterNot {
-                        it.localTurn == run.id && it.role == ChatRole.Assistant && it.serverId == null
-                    }
-                    settleRunBubblesLocked(view, run, streaming = false)
-                    view.errorMessage = if (hasServerAnswer) null else errorMessage
                 } else {
                     settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
                     if (nextPhase == RunPhase.Cancelled) {
@@ -2937,6 +3000,10 @@ class AppSessionStore internal constructor(
                 if (book != null && draftBook === book) syncDraftStateLocked(epoch, book)
                 if (viewKey == currentViewKey) projectLocked(epoch)
             }
+        }
+        if (duplicateConfirmed && !duplicateHasServerAnswer && book != null && draftBook === book && snapshot != null) {
+            // 兜底：极少数没有本地占位时上面会补一条提示气泡，这里把它也登记进失败轮气泡，重试时一并清理。
+            recordFailedBubblesLocked(run, snapshot.id, viewKey)
         }
         // StopUnknown 保留运行槽（阻止新发送）直到用户重试 stop()；其余释放。
         if (nextPhase != RunPhase.StopUnknown) unregisterRun(run, epoch)
@@ -3166,9 +3233,10 @@ class AppSessionStore internal constructor(
     }
 
     private suspend fun refreshPendingFor(sessionId: String, epoch: Long) {
+        val seq = pendingFetchSeq.incrementAndGet()
         val (approvals, questions) = fetchPendingSnapshot()
         if (epoch != accountEpoch) return
-        applyPendingSnapshot(epoch, approvals, questions, sessionId)
+        applyPendingSnapshot(epoch, approvals, questions, sessionId, seq)
     }
 
     /**
@@ -3179,6 +3247,7 @@ class AppSessionStore internal constructor(
      */
     fun refreshGlobalPending() {
         val epoch = accountEpoch
+        val seq = pendingFetchSeq.incrementAndGet()
         storeScope.launch {
             val sessionId = _state.value.currentSessionId
             val (approvals, questions) = try {
@@ -3192,7 +3261,7 @@ class AppSessionStore internal constructor(
                 return@launch
             }
             if (epoch != accountEpoch) return@launch
-            applyPendingSnapshot(epoch, approvals, questions, sessionId)
+            applyPendingSnapshot(epoch, approvals, questions, sessionId, seq)
         }
     }
 
@@ -3210,10 +3279,15 @@ class AppSessionStore internal constructor(
         approvals: List<PendingApproval>?,
         questions: List<PendingQuestion>?,
         sessionId: String?,
+        seq: Long = pendingFetchSeq.incrementAndGet(),
     ) {
         if (epoch != accountEpoch) return
+        // 两个请求都失败（null/null）：不触碰任何旧快照（否则会把仍待处理的条目当成已消失而撤回通知）。
+        if (approvals == null && questions == null) return
+        // 乱序丢弃：较早发起的请求晚到，不得覆盖较新的权威快照（否则刚裁剪的已处理卡会短暂复活）。
+        if (seq < pendingAppliedSeq.get()) return
+        pendingAppliedSeq.set(seq)
         // 全局快照：不带会话过滤，但已处理（墓碑）的条目不复活。
-        // 拉取失败（null）不动已有全局快照，否则会误把仍待处理的条目当成已消失而撤回通知。
         if (approvals != null || questions != null) {
             val nextGlobalApprovals = approvals?.filterNot { item ->
                 synchronized(runLock) {
@@ -3255,10 +3329,27 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch != accountEpoch) return
             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
-            val existingA = view.approvals.map { it.approvalId }.toSet()
-            val existingQ = view.questions.map { it.questionId }.toSet()
-            view.approvals = view.approvals + freshApprovals.filterNot { it.approvalId in existingA }
-            view.questions = view.questions + freshQuestions.filterNot { it.questionId in existingQ }
+            val submittingA = _state.value.submittingApprovalIds
+            val submittingQ = _state.value.submittingQuestionIds
+            // N-R3-03 现象 A：成功拉回的快照是权威口径，按 fresh id 裁剪当前会话旧卡（只并集会让
+            // 服务端已处理/删除的待办永久留在视图里）。拉取失败（null）保持旧快照不裁剪，避免闪没；
+            // 调试台注入的 debug-mock-* 与正在提交中的 id 必须保留，避免点按钮瞬间卡消失/清掉模拟态。
+            if (approvals != null) {
+                val freshIds = freshApprovals.mapTo(HashSet()) { it.approvalId }
+                val preserved = view.approvals.filter { item ->
+                    item.approvalId !in freshIds &&
+                        (item.approvalId.startsWith(DEBUG_MOCK_PREFIX) || item.approvalId in submittingA)
+                }
+                view.approvals = freshApprovals + preserved
+            }
+            if (questions != null) {
+                val freshIds = freshQuestions.mapTo(HashSet()) { it.questionId }
+                val preserved = view.questions.filter { item ->
+                    item.questionId !in freshIds &&
+                        (item.questionId.startsWith(DEBUG_MOCK_PREFIX) || item.questionId in submittingQ)
+                }
+                view.questions = freshQuestions + preserved
+            }
             if (viewKey == currentViewKey) projectLocked(epoch)
         }
     }
@@ -4003,6 +4094,13 @@ class AppSessionStore internal constructor(
                         )
                         if (viewKey == currentViewKey) projectLocked(epoch)
                     }
+                    // N-R3-05：压缩成功也给 Snackbar（低水位时徽标变化太小，用户不确定是否成功）。
+                    if (epoch == accountEpoch) {
+                        val notice = receipt.contextUsedTokens?.let { "已压缩上下文，新上下文约 $it tokens" }
+                            ?: "已压缩上下文"
+                        _notices.tryEmit(notice)
+                        _state.update { if (epoch != accountEpoch) it else it.copy(statusNotice = notice) }
+                    }
                 } else {
                     val notice = "会话还没有对话历史，无需压缩"
                     if (epoch == accountEpoch) _notices.tryEmit(notice)
@@ -4220,6 +4318,9 @@ class AppSessionStore internal constructor(
         private const val HISTORY_PAGE_SIZE = 200
         private const val MAX_TOKEN_LEN = 8192
         private const val DELTA_FLUSH_MS = 33L
+        private const val DEBUG_MOCK_PREFIX = "debug-mock-"
+        internal const val DUPLICATE_NO_ANSWER_TEXT =
+            "本轮此前已提交，但服务端未产出回答；请重新发送新问题"
 
         // 仅用于 Debug 触发 JwtExpiry.isExpired()：header={"alg":"HS256"}, payload={"exp":1}；占位串非真实凭证
         private const val DEBUG_EXPIRED_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjF9.debug" // pragma: allowlist secret

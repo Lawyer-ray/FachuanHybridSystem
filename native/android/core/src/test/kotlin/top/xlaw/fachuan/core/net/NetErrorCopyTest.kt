@@ -24,6 +24,19 @@ class NetErrorCopyTest {
     }
 
     @Test
+    fun networkFailureWithDraftKeptReusesSessionNetworkCopy() {
+        assertEquals(
+            "网络连接失败，请稍后重试，草稿已保留",
+            ErrorCopy.NETWORK_FAILED_DRAFT_KEPT,
+        )
+        assertTrue(
+            ErrorCopy.NETWORK_FAILED_DRAFT_KEPT.startsWith(
+                ErrorCopy.forSession(ApiError.Transport(java.io.IOException("x"))),
+            ),
+        )
+    }
+
+    @Test
     fun login429WithRetryAfterCarriesSeconds() {
         assertEquals("请求过于频繁，请 7 秒后重试", ErrorCopy.forLogin(ApiError.Http(429, "", 7)))
         assertEquals("请求过于频繁，请稍后重试", ErrorCopy.forLogin(ApiError.Http(429, "")))
