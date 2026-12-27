@@ -310,6 +310,16 @@ private class FakeApi : SessionApi {
 
     val folderEntriesCalls = CopyOnWriteArrayList<Pair<String, Int>>()
 
+    @Volatile
+    var downloadAttachmentImpl: ((String, String) -> ByteArray)? = null
+
+    val downloadAttachmentCalls = CopyOnWriteArrayList<Pair<String, String>>()
+
+    override fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray {
+        downloadAttachmentCalls.add(sessionId to attachmentId)
+        return downloadAttachmentImpl?.invoke(sessionId, attachmentId) ?: ByteArray(0)
+    }
+
     override fun submitTask(
         message: String,
         title: String,
@@ -3086,5 +3096,289 @@ class StateAppSessionStoreTest {
         store.selectBackend("dsh")
         pump()
         assertEquals("", store.state.value.selectedThinkingLevel)
+    }
+
+    // ── 批4A：多专家合议（L1）与历史附件预览（X4） ───────────────────────
+
+    @Test
+    fun selectedAgentsUseCouncilKindsAndCapAtFive() {
+        assertNull(loginBlocking("alice"))
+        store.debugUpdateState {
+            it.copy(
+                backends = listOf(
+                    BackendOption(kind = "pi", available = true, defaultModel = "m-pi"),
+                    BackendOption(kind = "dsh", available = true, defaultModel = "m-dsh"),
+                    BackendOption(kind = "pydantic-ai", available = true, defaultModel = "m-pa"),
+                    BackendOption(kind = "claude", available = true, defaultModel = "m-c"),
+                    BackendOption(kind = "qoder", available = true, defaultModel = "m-q"),
+                    BackendOption(kind = "opencode", available = true, defaultModel = "m-o"),
+                ),
+                selectedBackend = "pi",
+                selectedModel = "m-pi",
+                selectedThinkingLevel = "high",
+            )
+        }
+        // 默认空 → 单选逻辑（1 个 AgentSpec 带主栏模型/思考档）
+        assertEquals(listOf("pi"), store.debugSelectedAgents().map { it.kind })
+        assertEquals("m-pi", store.debugSelectedAgents().single().model)
+        assertEquals("high", store.debugSelectedAgents().single().thinkingLevel)
+
+        // 加 dsh → 两栏：首栏带当前模型/思考档，副栏走 dsh 默认模型
+        assertTrue(store.toggleAgentKind("dsh"))
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+        val two = store.debugSelectedAgents()
+        assertEquals(listOf("pi", "dsh"), two.map { it.kind })
+        assertEquals("m-pi", two[0].model)
+        assertEquals("high", two[0].thinkingLevel)
+        assertEquals("m-dsh", two[1].model)
+        assertEquals(null, two[1].thinkingLevel)
+
+        // 再 toggle 一次移除
+        assertTrue(store.toggleAgentKind("dsh"))
+        assertEquals(listOf("pi"), store.state.value.selectedAgentKinds)
+
+        // 封顶 5 栏：第 6 个被拒并给可读提示（不改清单）
+        listOf("dsh", "pydantic-ai", "claude", "qoder", "opencode").forEach { kind ->
+            store.toggleAgentKind(kind)
+        }
+        assertEquals(5, store.state.value.selectedAgentKinds.size)
+        assertFalse(store.toggleAgentKind("opencode-extra"))
+        assertEquals(5, store.state.value.selectedAgentKinds.size)
+        assertTrue(store.state.value.statusNotice.orEmpty().contains("最多 5 栏"))
+
+        // 首栏换成 dsh（移除 pi 后主栏变 dsh，selectedBackend 跟随主栏）
+        store.toggleAgentKind("pi")
+        assertEquals("dsh", store.state.value.selectedAgentKinds.first())
+        assertEquals("dsh", store.state.value.selectedBackend)
+
+        // 清除 → 回单选逻辑
+        store.clearAgentKinds()
+        assertTrue(store.state.value.selectedAgentKinds.isEmpty())
+        assertEquals("dsh", store.state.value.selectedBackend)
+    }
+
+    @Test
+    fun sendWithTwoCouncilKindsCreatesTwoBubblesAndRoutesDeltasByLane() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.debugUpdateState {
+            it.copy(
+                backends = listOf(
+                    BackendOption(kind = "pi", available = true, defaultModel = "m-pi"),
+                    BackendOption(kind = "dsh", available = true, defaultModel = "m-dsh"),
+                ),
+                selectedBackend = "pi",
+            )
+        }
+        store.toggleAgentKind("dsh")
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+
+        val finished = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(
+                sseFrame(
+                    null,
+                    AgentStreamEvent(type = "meta", sessionId = sid, agent = "pi", agents = listOf("pi", "dsh")),
+                ),
+            )
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "甲说")))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "dsh", content = "乙说")))
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "完")))
+            onFrame(
+                sseFrame(
+                    11,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        agent = "pi",
+                        messageId = 101,
+                        finishReason = "ok",
+                    ),
+                ),
+            )
+            onFrame(
+                sseFrame(
+                    12,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        agent = "dsh",
+                        messageId = 102,
+                        finishReason = "ok",
+                    ),
+                ),
+            )
+            finished.countDown()
+        }
+        assertTrue(sendText("同一问题问两位专家"))
+        pump()
+        awaitUntil(message = "两栏结束") { finished.count == 0L && !store.state.value.streaming }
+        pump()
+        val state = store.state.value
+        // 请求体带两个 AgentSpec
+        val sentAgents = api.sentMessages.single().agents.orEmpty()
+        assertEquals(listOf("pi", "dsh"), sentAgents.map { it.kind })
+        // 两个助手气泡，各自收到本栏增量与 serverId（不互串）
+        val assistants = state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+        assertEquals(2, assistants.size)
+        val pi = assistants.first { it.agentKind == "pi" }
+        val dsh = assistants.first { it.agentKind == "dsh" }
+        assertEquals("甲说完", pi.content)
+        assertEquals("乙说", dsh.content)
+        assertEquals(101, pi.serverId)
+        assertEquals(102, dsh.serverId)
+        assertFalse(pi.streaming || dsh.streaming)
+        assertTrue(state.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun multiLanePartialFailureStillCountsAsConfirmedWithNoGlobalErrorBanner() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.debugUpdateState {
+            it.copy(
+                backends = listOf(
+                    BackendOption(kind = "pi", available = true, defaultModel = "m-pi"),
+                    BackendOption(kind = "dsh", available = true, defaultModel = "m-dsh"),
+                ),
+                selectedBackend = "pi",
+            )
+        }
+        store.toggleAgentKind("dsh")
+        val finished = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "正常回答")))
+            onFrame(
+                sseFrame(
+                    21,
+                    AgentStreamEvent(
+                        type = "error",
+                        sessionId = sid,
+                        agent = "dsh",
+                        code = "backend_error",
+                        message = "该 agent 本轮运行失败",
+                    ),
+                ),
+            )
+            onFrame(
+                sseFrame(
+                    22,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        agent = "pi",
+                        messageId = 201,
+                        finishReason = "ok",
+                    ),
+                ),
+            )
+            onFrame(
+                sseFrame(
+                    23,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        agent = "dsh",
+                        messageId = 0,
+                        finishReason = "degraded",
+                    ),
+                ),
+            )
+            finished.countDown()
+        }
+        assertTrue(sendText("一栏会失败"))
+        pump()
+        awaitUntil(message = "多栏部分失败结束") { finished.count == 0L && !store.state.value.streaming }
+        pump()
+        val state = store.state.value
+        val pi = state.messages.first {
+            it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant &&
+                it.agentKind == "pi"
+        }
+        assertEquals("正常回答", pi.content)
+        assertEquals(201, pi.serverId)
+        // 部分失败算本轮已确认（outbox 不残留），也不拿一栏失败拉黑全局横幅
+        assertTrue(state.recoverableSends.isEmpty())
+        assertNull(state.errorMessage)
+    }
+
+    @Test
+    fun openHistoryAttachmentDownloadsAndClassifiesPreview() {
+        assertNull(loginBlocking("alice"))
+        val pdf = "%PDF-1.7 内容".toByteArray()
+        api.downloadAttachmentImpl = { _, _ -> pdf }
+        store.openHistoryAttachment("sA", "att-1", "起诉状.pdf")
+        pump()
+        awaitUntil(message = "历史附件下载完成") { store.state.value.historyAttachmentPreview != null }
+        pump()
+        val preview = store.state.value.historyAttachmentPreview!!
+        assertEquals("起诉状.pdf", preview.filename)
+        assertEquals(top.xlaw.fachuan.core.state.AttachmentIntakePolicy.PreviewKind.Pdf, preview.kind)
+        assertEquals(pdf.toList(), preview.bytes.toList())
+        assertNull(store.state.value.historyAttachmentLoadingId)
+        assertEquals(listOf("sA" to "att-1"), api.downloadAttachmentCalls)
+        store.clearHistoryAttachmentPreview()
+        assertNull(store.state.value.historyAttachmentPreview)
+    }
+
+    @Test
+    fun openHistoryAttachmentFailureShowsNoticeAndClearsLoading() {
+        assertNull(loginBlocking("alice"))
+        api.downloadAttachmentImpl = { _, _ -> throw ApiError.Http(404, "not found") }
+        store.openHistoryAttachment("sA", "gone", "缺失.pdf")
+        pump()
+        awaitUntil(message = "失败提示") { store.state.value.statusNotice != null }
+        pump()
+        assertTrue(store.state.value.statusNotice!!.contains("附件不存在或已失效"))
+        assertNull(store.state.value.historyAttachmentLoadingId)
+        assertNull(store.state.value.historyAttachmentPreview)
+        // 空字节：视为失效附件，不弹预览
+        api.downloadAttachmentImpl = { _, _ -> ByteArray(0) }
+        store.openHistoryAttachment("sA", "empty", "空.pdf")
+        pump()
+        awaitUntil(message = "空附件提示") {
+            store.state.value.historyAttachmentLoadingId == null &&
+                store.state.value.statusNotice!!.contains("为空")
+        }
+        assertNull(store.state.value.historyAttachmentPreview)
+    }
+
+    @Test
+    fun userBubbleGetsAttachmentIdsAfterUploadAndSurvivesHistoryLoad() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.attachFile(
+            top.xlaw.fachuan.core.model.OutgoingAttachment(
+                id = "a1",
+                filename = "证据.pdf",
+                mime = "application/pdf",
+                data = byteArrayOf(1, 2, 3),
+            ),
+        )
+        store.editDraft { it.copy(text = "带附件的问题") }
+        api.uploadImpl = { _, _, _, _ ->
+            AttachmentReceipt(attachmentId = "att-99", filename = "证据.pdf", size = 3, mime = "application/pdf")
+        }
+        val finished = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "收到")))
+            onFrame(sseFrame(31, doneEvent(301, sessionId = sid)))
+            finished.countDown()
+        }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "带附件发送完成") { finished.count == 0L && !store.state.value.streaming }
+        pump()
+        val userBubble = store.state.value.messages.first { it.role == top.xlaw.fachuan.core.model.ChatRole.User }
+        val ref = userBubble.attachments.single()
+        assertEquals("att-99", ref.attachmentId)
+        assertEquals("证据.pdf", ref.name)
+        assertEquals(listOf("证据.pdf"), userBubble.attachmentNames)
     }
 }

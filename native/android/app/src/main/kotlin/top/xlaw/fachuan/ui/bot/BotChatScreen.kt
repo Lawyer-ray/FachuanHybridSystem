@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -37,6 +38,8 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +72,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,13 +82,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.DraftAttachment
+import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.AgentCouncilPolicy
+import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
+import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
-import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -94,7 +101,6 @@ import top.xlaw.fachuan.ui.stateSlice
 import top.xlaw.fachuan.ui.theme.FachuanBrandMedallion
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
-import java.util.UUID
 
 /**
  * Bot 对话内容区（对齐 macOS `BotChatView` + `ComposerToolbar` + 现代安卓 AI 聊天交互）：
@@ -150,6 +156,22 @@ fun BotChatScreen(
     }
 
     PdfPreviewDialog(handle = previewPdf, onClose = closePreview)
+
+    // X4：历史附件下载载荷（PDF 走 PdfPreviewDialog；图片/文本/其它走内置弹窗）
+    val historyAttachmentPreview by store.stateSlice { it.historyAttachmentPreview }
+    LaunchedEffect(historyAttachmentPreview) {
+        val preview = historyAttachmentPreview ?: return@LaunchedEffect
+        if (preview.kind == AttachmentIntakePolicy.PreviewKind.Pdf) {
+            previewPdf = PdfDocumentHandle.Bytes(preview.bytes)
+            store.clearHistoryAttachmentPreview()
+        }
+    }
+    historyAttachmentPreview?.takeIf { it.kind != AttachmentIntakePolicy.PreviewKind.Pdf }?.let { preview ->
+        HistoryAttachmentPreviewDialog(
+            preview = preview,
+            onClose = { store.clearHistoryAttachmentPreview() },
+        )
+    }
 
     Column(
         modifier = modifier
@@ -363,6 +385,7 @@ private fun BotMessagesSection(
     val recoverableSends by store.stateSlice { it.recoverableSends }
     val scope by store.stateSlice { it.scope }
     val draftAttachments by store.stateSlice { it.draft?.attachments.orEmpty() }
+    val historyAttachmentLoadingId by store.stateSlice { it.historyAttachmentLoadingId }
     val listState = rememberLazyListState()
     val recoverableSnapshotIds = remember(recoverableSends) { recoverableSends.map { it.id }.toSet() }
 
@@ -432,6 +455,15 @@ private fun BotMessagesSection(
             onOpenDraftAttachment = { attachment ->
                 attachment.data?.let(onPreviewPdf)
             },
+            onOpenHistoryAttachment = { ref: MessageAttachmentRef ->
+                val sessionId = store.state.value.currentSessionId
+                if (sessionId == null) {
+                    store.showNotice("当前会话未保存，无法下载历史附件")
+                } else {
+                    store.openHistoryAttachment(sessionId, ref.attachmentId, ref.name)
+                }
+            },
+            seeingHistoryAttachmentId = historyAttachmentLoadingId,
             streaming = streaming,
         )
     }
@@ -522,8 +554,21 @@ private fun BotComposerSection(
     val session by store.stateSlice { s -> s.sessions.firstOrNull { it.sessionId == s.currentSessionId } }
     val scopeOptions by store.stateSlice { it.scopeOptions }
     val sessionScope by store.stateSlice { it.scope }
+    val mentions by store.stateSlice { it.draft?.mentions.orEmpty() }
+    val folderEntries by store.stateSlice { it.folderEntries }
+    val skills by store.stateSlice { it.skills }
     val inputState = shellViewModel.input
     var reselectTarget by remember { mutableStateOf<DraftAttachment?>(null) }
+    var attachMenuOpen by remember { mutableStateOf(false) }
+    var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    // X3：进入 Bot 页（或切换归属）时预加载 @ 候选与 / 技能清单，失败静默（不阻塞对话）。
+    LaunchedEffect(sessionScope.kind, sessionScope.refId) {
+        store.loadScopeFolderEntries(sessionScope)
+    }
+    LaunchedEffect(Unit) {
+        store.loadSkills()
+    }
 
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val modelDisplay = selectedModel
@@ -532,37 +577,105 @@ private fun BotComposerSection(
     val backendDisplay = selectedBackendOption?.label?.takeIf { it.isNotBlank() }
         ?: selectedBackend
         ?: "默认模型"
-    val modelPillLabel = remember(modelDisplay, backendDisplay, selectedThinkingLevel) {
+    val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
+    val modelPillLabel = remember(modelDisplay, backendDisplay, selectedThinkingLevel, selectedAgentKinds) {
         buildString {
-            if (modelDisplay.isNotBlank()) append(modelDisplay) else append(backendDisplay)
+            if (selectedAgentKinds.size > 1) {
+                append("合议 ").append(selectedAgentKinds.size).append(" 栏")
+            } else {
+                if (modelDisplay.isNotBlank()) append(modelDisplay) else append(backendDisplay)
+            }
             if (selectedThinkingLevel.isNotBlank()) append(" · ").append(selectedThinkingLevel)
         }
     }
 
-    val pickDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
+    // ── 附件全链路（X4）：多选文件 / 相册 / 拍照 / 粘贴图片 ─────────────
+    val currentTotalBytes = remember(attachments) { AttachmentIntakePolicy.totalBytes(attachments) }
+
+    val attachLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val target = reselectTarget
+        reselectTarget = null
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                AttachmentFlow.prepareBatch(
+                    context = context,
+                    uris = uris,
+                    currentTotalBytes = currentTotalBytes,
+                    reselectTargetId = target?.id,
+                )
+            }
+            outcome.attachments.forEach { att ->
+                // 重新选择：新附件挂上后移除旧的失效条目（不改模型，纯 UI 编排）
+                if (target != null) actions.onRemoveAttachment(target.id)
+                actions.onAttachFile(att)
+            }
+            outcome.notice?.let(actions.onAttachmentRejected)
+        }
+    }
+
+    fun acceptImage(result: AttachmentFlow.ImageResult) {
+        val att = result.attachment
+        if (att != null) {
+            actions.onAttachFile(att)
+        } else {
+            result.message?.let(actions.onAttachmentRejected)
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    AttachmentFlow.readImageAsAttachment(
+                        context = context,
+                        uri = uri,
+                        prefix = "album",
+                        stamp = System.currentTimeMillis(),
+                        currentTotalBytes = currentTotalBytes,
+                    )
+                }
+                acceptImage(result)
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val file = cameraFile
+        cameraFile = null
+        if (success && file != null) {
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    AttachmentFlow.readCameraOutput(file, currentTotalBytes)
+                }
+                acceptImage(result)
+            }
+        }
+    }
+
+    fun pasteClipboardImage() {
+        val uri = AttachmentFlow.clipboardImageUri(context)
         if (uri == null) {
-            reselectTarget = null
-            return@rememberLauncherForActivityResult
+            actions.onAttachmentRejected("剪贴板里没有可粘贴的图片")
+            return
         }
         coroutineScope.launch {
-            val validated = withContext(Dispatchers.IO) { ShareIntake.validateAttachment(context, uri) }
-            if (validated != null) {
-                actions.onAttachFile(
-                    OutgoingAttachment(
-                        id = UUID.randomUUID().toString(),
-                        filename = validated.filename,
-                        mime = validated.mime,
-                        data = validated.bytes,
-                    ),
+            val result = withContext(Dispatchers.IO) {
+                AttachmentFlow.readImageAsAttachment(
+                    context = context,
+                    uri = uri,
+                    prefix = "paste",
+                    stamp = System.currentTimeMillis(),
+                    currentTotalBytes = currentTotalBytes,
                 )
-                // 重新选择：新附件挂上后移除旧的失效条目（不改模型，纯 UI 编排）
-                reselectTarget?.let { actions.onRemoveAttachment(it.id) }
-            } else {
-                actions.onAttachmentRejected("文件格式不支持或超过 20MB 上限")
             }
-            reselectTarget = null
+            acceptImage(result)
         }
     }
 
@@ -596,6 +709,78 @@ private fun BotComposerSection(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // X3：输入框内当前 @ / 查询（仅折叠光标），在胶囊上方展示候选浮层（非模态）
+            val mentionQuery by remember(inputState) {
+                derivedStateOf {
+                    val selection = inputState.selection
+                    currentMentionQuery(inputState.text.toString(), selection.start, selection.end)
+                }
+            }
+            val activeQuery = mentionQuery
+            when (activeQuery?.kind) {
+                MentionDetector.Kind.At -> {
+                    val candidates = remember(activeQuery.text, sessionScope, folderEntries) {
+                        MentionDetector.filterMentionCandidates(activeQuery.text, sessionScope, folderEntries)
+                    }
+                    MentionCandidateMenu(
+                        candidates = candidates,
+                        queryText = activeQuery.text,
+                        onPick = { candidate ->
+                            val replacement = MentionDetector.replaceToken(
+                                inputState.text.toString(),
+                                activeQuery,
+                                MentionDetector.mentionInsertText(candidate),
+                            )
+                            inputState.setTextAndPlaceCursorAtEnd(replacement.text)
+                            inputState.edit { selection = TextRange(replacement.cursor.coerceAtMost(length)) }
+                            store.editDraft { draft ->
+                                val next = draft.mentions.filterNot {
+                                    it.kind == candidate.kind && it.label == candidate.label &&
+                                        it.subpath == candidate.subpath
+                                } + candidate
+                                draft.copy(mentions = next)
+                            }
+                        },
+                    )
+                }
+
+                MentionDetector.Kind.Slash -> {
+                    val matches = remember(activeQuery.text, skills) {
+                        MentionDetector.filterSkills(activeQuery.text, skills)
+                    }
+                    SkillCandidateMenu(
+                        skills = matches,
+                        queryText = activeQuery.text,
+                        onPick = { skill ->
+                            val replacement = MentionDetector.replaceToken(
+                                inputState.text.toString(),
+                                activeQuery,
+                                MentionDetector.skillInsertText(skill),
+                            )
+                            inputState.setTextAndPlaceCursorAtEnd(replacement.text)
+                            inputState.edit { selection = TextRange(replacement.cursor.coerceAtMost(length)) }
+                        },
+                    )
+                }
+
+                null -> Unit
+            }
+
+            // X3：已选 @ 引用 chips（可移除，与草稿 mentions 同步；出站块由 OutgoingBuilder.base 统一追加）
+            SelectedMentionChips(
+                mentions = mentions,
+                onRemove = { candidate ->
+                    store.editDraft { draft ->
+                        draft.copy(
+                            mentions = draft.mentions.filterNot {
+                                it.kind == candidate.kind && it.label == candidate.label &&
+                                    it.subpath == candidate.subpath
+                            },
+                        )
+                    }
+                },
+            )
+
             // 已选附件胶囊条（PDF 可直接点击预览；needsReselection 时提示并点击重新选择）
             if (attachments.isNotEmpty()) {
                 Row(
@@ -609,7 +794,7 @@ private fun BotComposerSection(
                             onRemove = { actions.onRemoveAttachment(att.id) },
                             onReselect = {
                                 reselectTarget = att
-                                pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES)
+                                attachLauncher.launch(ALLOWED_PICKER_MIMES)
                             },
                         )
                     }
@@ -719,19 +904,64 @@ private fun BotComposerSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                IconButton(
-                    onClick = { pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES) },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(34.dp)
-                        .testTag(UiTestTags.BOT_COMPOSER_ATTACH),
-                ) {
-                    Icon(
-                        imageVector = FachuanIcons.Attach,
-                        contentDescription = "添加附件",
-                        modifier = Modifier.size(19.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                // 附件入口（X4）：点开菜单选「文件（多选）/ 相册 / 拍照 / 粘贴图片」
+                Box {
+                    IconButton(
+                        onClick = { attachMenuOpen = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp)
+                            .testTag(UiTestTags.BOT_COMPOSER_ATTACH),
+                    ) {
+                        Icon(
+                            imageVector = FachuanIcons.Attach,
+                            contentDescription = "添加附件",
+                            modifier = Modifier.size(19.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = attachMenuOpen,
+                        onDismissRequest = { attachMenuOpen = false },
+                        modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_MENU),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("选择文件（可多选）") },
+                            onClick = {
+                                attachMenuOpen = false
+                                attachLauncher.launch(ALLOWED_PICKER_MIMES)
+                            },
+                            modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_MULTI),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("从相册选图片") },
+                            onClick = {
+                                attachMenuOpen = false
+                                galleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_GALLERY),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("拍照") },
+                            onClick = {
+                                attachMenuOpen = false
+                                val file = AttachmentFlow.newCameraFile(context, System.currentTimeMillis())
+                                cameraFile = file
+                                cameraLauncher.launch(AttachmentFlow.newCameraTarget(context, file))
+                            },
+                            modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_CAMERA),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("粘贴图片") },
+                            onClick = {
+                                attachMenuOpen = false
+                                pasteClipboardImage()
+                            },
+                            modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_PASTE),
+                        )
+                    }
                 }
 
                 // 模型 / 引擎 / 思考统一入口胶囊（对齐 macOS ComposerToolbar）
@@ -979,6 +1209,7 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
     val selectedBackend by store.stateSlice { it.selectedBackend }
     val selectedModel by store.stateSlice { it.selectedModel }
     val selectedThinkingLevel by store.stateSlice { it.selectedThinkingLevel }
+    val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
     val models = selectedBackendOption?.models.orEmpty()
@@ -1056,6 +1287,51 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
                         enabled = true,
                         onClick = { actions.onModelSelected(model) },
                         modifier = Modifier.testTag(UiTestTags.botModelPill(model)),
+                    )
+                }
+            }
+        }
+
+        // 多专家合议（L1）：同一问题并行问 ≤5 个后端（后端 agents[] 上限 5），首栏为主栏。
+        if (backends.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "多专家合议（最多 ${AgentCouncilPolicy.MAX_LANES} 栏）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (selectedAgentKinds.isNotEmpty()) {
+                    TextButton(
+                        onClick = { store.clearAgentKinds() },
+                        modifier = Modifier.testTag(UiTestTags.BOT_COUNCIL_CLEAR),
+                    ) {
+                        Text("清除", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            Text(
+                text = "选多个后端时同一问题并行回答，首栏为主栏；不选则按上方单选引擎发送。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag(UiTestTags.BOT_COUNCIL_SECTION),
+            ) {
+                backends.forEach { backend ->
+                    val kind = backend.kind
+                    val active = kind in selectedAgentKinds
+                    SelectablePill(
+                        label = backend.label.ifBlank { kind },
+                        selected = active,
+                        enabled = backend.available || active,
+                        onClick = { store.toggleAgentKind(kind) },
+                        modifier = Modifier.testTag(UiTestTags.botCouncilPill(kind)),
                     )
                 }
             }
@@ -1223,6 +1499,7 @@ private val ALLOWED_PICKER_MIMES = arrayOf(
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/msword",
     "image/*",
+    "image/tiff",
     "text/plain",
 )
 

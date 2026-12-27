@@ -74,6 +74,17 @@
             </intent-filter>
         </activity>
 
+        <!-- 拍照附件输出（X4）：TakePicture 把照片写入 cacheDir/attachments，FileProvider 暴露 content:// 给系统相机 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- 公网 Cloudflare Access 独立无桥验证页（不导出，无 nativeAuth/nativeDownload 桥） -->
         <activity
             android:name=".ui.web.AccessVerificationActivity"

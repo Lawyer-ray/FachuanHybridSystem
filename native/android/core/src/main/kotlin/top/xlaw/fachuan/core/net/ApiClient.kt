@@ -282,6 +282,44 @@ class ApiClient(
             )
         }
 
+    /**
+     * 下载本会话附件原件/生成文件（`GET /agent/sessions/{id}/attachments/{aid}/download`）。
+     *
+     * 响应是二进制流（后端 `FileResponse`，`Content-Type: application/octet-stream` + `Content-Disposition`），
+     * 不能走 `getJson`；2xx 直接返回原始字节，非 2xx/401 走与其他接口同一套 [ApiError] 处理
+     * （`authorized` 负责 401 单次刷新重放）。`/agent/attachments/{aid}/content` 是 base64 JSON 且文档
+     * 注明「mcp_server 专用、前端不应消费」，故不提供客户端封装。
+     */
+    fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray = authorized { token ->
+        val request = Request.Builder()
+            .url(
+                "$apiBase/agent/sessions/${encodeSegment(
+                    sessionId,
+                )}/attachments/${encodeSegment(attachmentId)}/download",
+            )
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/octet-stream")
+            .get()
+            .build()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (CloudflareAccessPolicy.isAccessChallenge(response, apiBase)) {
+                    throw ApiError.AccessVerificationRequired
+                }
+                if (response.code == 401) throw ApiError.Unauthorized
+                if (!response.isSuccessful) {
+                    val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+                    throw ApiError.Http(response.code, response.body.string().take(2048), retryAfter)
+                }
+                response.body.bytes()
+            }
+        } catch (e: ApiError) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw ApiError.Transport(e)
+        }
+    }
+
     // ── SSE: send message / regenerate ─────────────────────────────────
 
     /**

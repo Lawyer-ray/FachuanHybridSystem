@@ -71,8 +71,10 @@ import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.Citation
 import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftAttachment
+import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.CitationView
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.MessageProcessSummary
@@ -124,6 +126,9 @@ fun MessageList(
     recoverableSnapshotIds: Set<String> = emptySet(),
     draftAttachments: List<DraftAttachment> = emptyList(),
     onOpenDraftAttachment: ((DraftAttachment) -> Unit)? = null,
+    /** 点历史用户消息上的附件胶囊（X4）：带 attachment_id 下载预览；默认 null 时保持纯文本。 */
+    onOpenHistoryAttachment: ((MessageAttachmentRef) -> Unit)? = null,
+    seeingHistoryAttachmentId: String? = null,
     streaming: Boolean = false,
     /** 朗读错误提示回调（上层可接 Snackbar）；为 null 时控制器内置 Toast（不依赖 BotChatScreen 改动）。 */
     onTtsError: ((String) -> Unit)? = null,
@@ -236,6 +241,8 @@ fun MessageList(
                         onRegenerate = onRegenerate,
                         onQuoteMessage = onQuoteMessage,
                         onCopyToNewSession = onCopyToNewSession,
+                        onOpenHistoryAttachment = onOpenHistoryAttachment,
+                        seeingHistoryAttachmentId = seeingHistoryAttachmentId,
                         speaking = ttsController.isSpeaking(message.id),
                         onToggleTts = { ttsController.toggle(message.id, message.content) },
                     )
@@ -464,6 +471,8 @@ private fun UserMessageRow(
     onRegenerate: ((Int, RegenerateMode) -> Unit)?,
     onQuoteMessage: ((CopilotMessage) -> Unit)?,
     onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+    onOpenHistoryAttachment: ((MessageAttachmentRef) -> Unit)? = null,
+    seeingHistoryAttachmentId: String? = null,
     speaking: Boolean = false,
     onToggleTts: (() -> Unit)? = null,
 ) {
@@ -499,7 +508,22 @@ private fun UserMessageRow(
                     val kindLabel = if (biz.kind == "case") "本案" else "本委托"
                     MetaChip("$kindLabel · ${biz.title}")
                 }
-                message.attachmentNames.forEach { name -> MetaChip("附件 · $name") }
+                // X4：有 attachment_id 的附件胶囊可点（下载预览）；旧数据无 id 时退回纯文本。
+                val resolved = resolveUserAttachments(message)
+                resolved.forEach { ref ->
+                    val loading = ref.attachmentId.isNotBlank() && ref.attachmentId == seeingHistoryAttachmentId
+                    val label = if (loading) "附件 · ${ref.name} · 下载中…" else "附件 · ${ref.name}"
+                    if (onOpenHistoryAttachment != null && ref.attachmentId.isNotBlank()) {
+                        MetaChip(
+                            text = label,
+                            onClick = { onOpenHistoryAttachment(MessageAttachmentRef(ref.name, ref.attachmentId)) },
+                            testTag = UiTestTags.messageAttachment(message.id, ref.attachmentId),
+                            description = "打开附件 ${ref.name}",
+                        )
+                    } else {
+                        MetaChip(label)
+                    }
+                }
                 message.refs.forEach { ref -> MetaChip("材料 · ${ref.name}") }
             }
         }
@@ -579,6 +603,17 @@ private fun AssistantMessageRow(
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // 多专家合议（L1）：每栏助手气泡顶部显示专家标签，同屏可区分不同后端。
+        message.agentKind?.takeIf { it.isNotBlank() }?.let { kind ->
+            val label = AgentCouncilPolicy.displayLabel(kind)
+            Text(
+                text = "专家 · $label",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag(UiTestTags.messageRow(message.id) + ".agent")
+                    .semantics { contentDescription = "专家 $label 回答" },
+            )
+        }
         if (message.thinking.isNotBlank()) {
             val thinkingLabel = if (message.thinkingDone) {
                 if (thinkingExpanded) "思考过程（收起）" else "已思考（点击展开）"
@@ -1049,6 +1084,14 @@ private fun ToolMessageRow(message: CopilotMessage, onCancelTool: ((String) -> U
     }
 }
 
+/** 把用户消息的 `attachmentNames` 与 `attachments`（带 id）对齐：有 id 的优先生成可点引用。 */
+internal fun resolveUserAttachments(message: CopilotMessage): List<MessageAttachmentRef> {
+    if (message.attachments.isNotEmpty()) return message.attachments
+    val names = message.attachmentNames
+    if (names.isEmpty()) return emptyList()
+    return names.map { MessageAttachmentRef(it, "") }
+}
+
 @Composable
 private fun MetaChip(text: String) {
     val semantic = LocalFachuanColors.current
@@ -1061,6 +1104,33 @@ private fun MetaChip(text: String) {
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun MetaChip(text: String, onClick: () -> Unit, testTag: String, description: String) {
+    val semantic = LocalFachuanColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, semantic.border),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+            }
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

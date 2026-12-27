@@ -80,6 +80,25 @@ class OutgoingBuilderTest {
     }
 
     @Test
+    fun rejectsDraftOverSixtyMegabyteTotalCap() {
+        // X4：草稿内全部附件合计 60MB 上限（单件均 ≤ 20MB，但合计超了）
+        val each = DraftAttachment("a", "x.pdf", "application/pdf", DraftAttachment.MAX_BYTES - 1).also {
+            it.data = ByteArray(DraftAttachment.MAX_BYTES - 1)
+        }
+        // copy() 不拷 data（ByteArray 是普通 var），逐件重新挂上字节
+        val files = listOf("f1", "f2", "f3", "f4").map { id ->
+            DraftAttachment(id, "x.pdf", "application/pdf", DraftAttachment.MAX_BYTES - 1).also {
+                it.data = ByteArray(DraftAttachment.MAX_BYTES - 1)
+            }
+        }
+        val draft = ComposerDraft(key = key(), text = "t", editorId = "e", attachments = files)
+        val e = assertThrows(OutgoingBuilder.ValidationException::class.java) {
+            OutgoingBuilder.validate(draft, SendMode.Message, caseScope)
+        }
+        assertTrue(e.message!!.contains("60MB"))
+    }
+
+    @Test
     fun assemblesMessageInFixedOrder() {
         val att = DraftAttachment("f1", "证据.pdf", "application/pdf", 3).also { it.data = byteArrayOf(1, 2, 3) }
         val draft = ComposerDraft(

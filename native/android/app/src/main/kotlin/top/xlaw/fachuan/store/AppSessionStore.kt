@@ -40,6 +40,7 @@ import top.xlaw.fachuan.core.model.FachuanJson
 import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.FolderEntryCandidate
 import top.xlaw.fachuan.core.model.LawyerUser
+import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
@@ -69,6 +70,8 @@ import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
 import top.xlaw.fachuan.core.net.ErrorCopy
 import top.xlaw.fachuan.core.security.AccountNamespace
+import top.xlaw.fachuan.core.state.AgentCouncilPolicy
+import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.BootstrapSelection
 import top.xlaw.fachuan.core.state.DeltaBuffer
 import top.xlaw.fachuan.core.state.DraftBook
@@ -194,6 +197,10 @@ internal interface SessionApi {
     fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage = FolderEntriesPage()
 
     fun listSkills(scope: String): List<SkillSummary> = emptyList()
+
+    /** 下载会话附件原件（X4 历史附件预览）；旧假实现可不覆写。 */
+    fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray =
+        throw UnsupportedOperationException("downloadAttachment not implemented")
 }
 
 internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
@@ -303,7 +310,20 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
         api.contractFolderEntries(contractId, subpath)
 
     override fun listSkills(scope: String): List<SkillSummary> = api.listSkills(scope)
+
+    override fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray =
+        api.downloadAttachment(sessionId, attachmentId)
 }
+
+/** 多专家合议（L1）流式缓冲冲刷出来的单栏片段。 */
+private data class LaneChunk(val lane: String, val delta: String, val thinking: String)
+
+/** 历史附件下载后的预览载荷（X4：可点开历史用户消息附件）。 */
+class HistoryAttachmentPreview(
+    val filename: String,
+    val bytes: ByteArray,
+    val kind: AttachmentIntakePolicy.PreviewKind,
+)
 
 /** 界面状态（单一不可变快照）。 */
 data class BotUiState(
@@ -375,6 +395,14 @@ data class BotUiState(
     // ── @ 引用 / 技能数据面（X3）──
     val folderEntries: List<FolderEntryCandidate> = emptyList(),
     val skills: List<SkillSummary> = emptyList(),
+
+    // ── 批4A：多专家合议（L1）与历史附件预览（X4）──
+    /** 多专家合议选中的后端 kind（≤5，保序，首栏为主栏）；空表示按单选 `selectedBackend` 逻辑。 */
+    val selectedAgentKinds: List<String> = emptyList(),
+    /** 正在下载的历史附件 attachment_id（UI 显示「正在下载附件…」）。 */
+    val historyAttachmentLoadingId: String? = null,
+    /** 已下载、待 UI 展示的历史附件预览载荷（PDF 交给 PdfPreviewDialog，图片/文本走内置弹窗）。 */
+    val historyAttachmentPreview: HistoryAttachmentPreview? = null,
 )
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
@@ -480,6 +508,9 @@ class AppSessionStore internal constructor(
     private val lastEventIds = HashMap<String, Long>()
     private val statsNonce = HashMap<String, Long>()
     private val sentWireBodies = HashMap<String, String>()
+
+    /** `SendSnapshot.id` → 本轮上传回执转成的附件引用（X4：重试时回填新用户气泡的可点胶囊）。 */
+    private val sentAttachmentRefs = HashMap<String, List<MessageAttachmentRef>>()
     private val reconcileSeq = HashMap<String, Long>()
 
     // 运行登记（受 runLock 保护）。锁顺序约定：viewLock -> runLock；runLock 内不得再取 viewLock。
@@ -631,6 +662,7 @@ class AppSessionStore internal constructor(
             lastEventIds.clear()
             statsNonce.clear()
             sentWireBodies.clear()
+            sentAttachmentRefs.clear()
             currentViewKey = viewKeyForDraft(book.currentKey)
             views[currentViewKey] = SessionRuntimeView()
         }
@@ -728,6 +760,7 @@ class AppSessionStore internal constructor(
             lastEventIds.clear()
             statsNonce.clear()
             sentWireBodies.clear()
+            sentAttachmentRefs.clear()
             currentViewKey = "draft:init"
             val tokenVersion = _state.value.tokenVersion + 1
             _state.value = BotUiState(
@@ -944,6 +977,8 @@ class AppSessionStore internal constructor(
                 recoverableSends = book.recoverable,
                 pendingTab = "bot",
                 streaming = streaming,
+                // 多专家合议（L1）是单次草稿内的选择：切会话回到该会话自身的单栏口径。
+                selectedAgentKinds = emptyList(),
             )
             _state.update { appDebugBridge.preserveDebugMocks(it, next) }
         }
@@ -1138,6 +1173,7 @@ class AppSessionStore internal constructor(
                 lastEventId = 0,
                 streaming = isStreamingViewLocked(currentViewKey),
                 offline = false,
+                selectedAgentKinds = emptyList(),
             )
             _state.update { next }
         }
@@ -1204,6 +1240,9 @@ class AppSessionStore internal constructor(
                     reconcileJobs.remove(sessionId)?.cancel()
                     synchronized(runLock) {
                         sentWireBodies.keys.retainAll { key ->
+                            book?.outbox?.any { it.id == key } == true
+                        }
+                        sentAttachmentRefs.keys.retainAll { key ->
                             book?.outbox?.any { it.id == key } == true
                         }
                     }
@@ -1321,17 +1360,8 @@ class AppSessionStore internal constructor(
         run.phase = RunPhase.Creating
         run.sessionId = state.currentSessionId
         run.snapshot = snapshot
-        val lane = if (run.multi) run.agents.first().kind else ""
-        run.bubbles[lane] = bubbleId
+        val laneBubbles = buildAssistantBubbles(run, agents, bubbleId, snapshot.id, state.selectedBackend)
         val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(
-            localTurn = run.id,
-            sendSnapshotId = snapshot.id,
-        )
-        val assistantBubble = CopilotMessage(
-            id = bubbleId,
-            role = ChatRole.Assistant,
-            streaming = true,
-            agentKind = agents.firstOrNull()?.kind ?: state.selectedBackend ?: "pi",
             localTurn = run.id,
             sendSnapshotId = snapshot.id,
         )
@@ -1346,7 +1376,7 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch != accountEpoch) return false
             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
-            view.messages = view.messages + userBubble + assistantBubble
+            view.messages = view.messages + userBubble + laneBubbles
             view.errorMessage = null
             syncDraftStateLocked(epoch, book)
             projectLocked(epoch)
@@ -1358,6 +1388,30 @@ class AppSessionStore internal constructor(
         activeSendJob = job
         job.start()
         return true
+    }
+
+    /**
+     * 按本轮 agent 清单生成助手占位气泡并登记 `run.bubbles[lane]`（多专家合议 L1）：
+     * 单栏 lane=""（沿用旧口径），多栏按 kind 各建一条（首栏复用传入的 [primaryBubbleId]）。
+     */
+    private fun buildAssistantBubbles(
+        run: SessionRun,
+        agents: List<AgentSpec>,
+        primaryBubbleId: String,
+        snapshotId: String?,
+        fallbackKind: String?,
+    ): List<CopilotMessage> = agents.mapIndexed { index, spec ->
+        val id = if (index == 0) primaryBubbleId else UUID.randomUUID().toString()
+        val lane = if (run.multi) spec.kind else ""
+        synchronized(runLock) { run.bubbles[lane] = id }
+        CopilotMessage(
+            id = id,
+            role = ChatRole.Assistant,
+            streaming = true,
+            agentKind = spec.kind.ifEmpty { fallbackKind ?: "pi" },
+            localTurn = run.id,
+            sendSnapshotId = snapshotId,
+        )
     }
 
     // ── 重生成 / 续写（N1，`POST /agent/sessions/{id}/regenerate`） ─────────
@@ -1714,20 +1768,22 @@ class AppSessionStore internal constructor(
         var activeSnapshot = initialSnapshot
         var sessionId: String? = preboundSessionId
         var myCall: Call? = null
-        val deltaBuffer = DeltaBuffer()
+        // 多专家合议（L1）：每栏一个缓冲，合成 delta 事件时带上 `agent`，consume 才能路由到对应栏气泡。
+        val laneBuffers = HashMap<String, DeltaBuffer>()
         val deltaLock = Any()
         var flushScheduled = false
         var pumpClosed = false
 
-        fun applyChunks(thinking: String, delta: String) {
+        fun applyChunks(lane: String, thinking: String, delta: String) {
             val sid = sessionId ?: return
             if (epoch != accountEpoch) return
+            val agent = lane.takeIf { run.multi && it.isNotEmpty() }
             if (thinking.isNotEmpty()) {
                 consume(
                     sid,
                     run,
                     bubbleId,
-                    AgentStreamEvent(type = "thinking", content = thinking),
+                    AgentStreamEvent(type = "thinking", content = thinking, agent = agent),
                     cursor = null,
                 )
             }
@@ -1736,7 +1792,7 @@ class AppSessionStore internal constructor(
                     sid,
                     run,
                     bubbleId,
-                    AgentStreamEvent(type = "delta", content = delta),
+                    AgentStreamEvent(type = "delta", content = delta, agent = agent),
                     cursor = null,
                 )
             }
@@ -1745,24 +1801,27 @@ class AppSessionStore internal constructor(
         fun flushDeltaBuffer() {
             while (true) {
                 val pending = synchronized(deltaLock) {
-                    if (deltaBuffer.hasPending) deltaBuffer.flush() else null
+                    val lane = laneBuffers.entries.firstOrNull { it.value.hasPending } ?: return@synchronized null
+                    val flushed = lane.value.flush()
+                    LaneChunk(lane.key, flushed.first, flushed.second)
                 } ?: break
-                applyChunks(pending.second, pending.first)
+                applyChunks(pending.lane, pending.thinking, pending.delta)
             }
         }
 
-        fun appendBuffered(type: String, chunk: String) {
+        fun appendBuffered(lane: String, type: String, chunk: String) {
             val overflow: Pair<String, String>?
             var shouldSchedule = false
             synchronized(deltaLock) {
                 if (pumpClosed) return
-                overflow = deltaBuffer.append(type, chunk)
+                val buffer = laneBuffers.getOrPut(lane) { DeltaBuffer() }
+                overflow = buffer.append(type, chunk)
                 if (!flushScheduled) {
                     flushScheduled = true
                     shouldSchedule = true
                 }
             }
-            overflow?.let { applyChunks(it.second, it.first) }
+            overflow?.let { applyChunks(lane, it.second, it.first) }
             if (shouldSchedule) {
                 val flushJob = storeScope.launch(start = CoroutineStart.LAZY) {
                     try {
@@ -1793,23 +1852,25 @@ class AppSessionStore internal constructor(
             if (event.type == "delta" || event.type == "thinking") {
                 val chunk = event.content
                 if (chunk.isNullOrEmpty()) return
-                // 缓冲前先做 server run_id 归属校验/学习，避免错 run 的 delta 混入。
+                if (run.multi && event.agent.isNullOrEmpty()) return
+                val lane = if (run.multi) event.agent.orEmpty() else ""
+                // 缓冲前先做 server run_id 归属校验/学习，避免错 run 的 delta 混入（多栏按栏学，run_id 每栏不同）。
                 val runIdOk = synchronized(runLock) {
                     val server = event.runId
                     if (server.isNullOrEmpty()) {
                         true
                     } else {
-                        val expected = run.serverRuns[""]
+                        val expected = run.serverRuns[lane]
                         if (expected != null && server != expected) {
                             false
                         } else {
-                            run.serverRuns[""] = server
+                            run.serverRuns[lane] = server
                             true
                         }
                     }
                 }
                 if (!runIdOk) return
-                appendBuffered(event.type, chunk)
+                appendBuffered(lane, event.type, chunk)
             } else {
                 flushDeltaBuffer()
                 onSseFrame(sessionId ?: return, run, bubbleId, frame)
@@ -1834,9 +1895,9 @@ class AppSessionStore internal constructor(
                 runRegistry.begin(sid, run)
             }
 
-            val receipts = HashMap<String, AttachmentReceipt>()
             var body = prebuiltBody
             if (body == null) {
+                val receipts = HashMap<String, AttachmentReceipt>()
                 for (file in activeSnapshot.draft.attachments) {
                     val data = file.data ?: throw IllegalStateException("附件需重新选择：${file.filename}")
                     val receipt = withContext(ioDispatcher) {
@@ -1845,8 +1906,21 @@ class AppSessionStore internal constructor(
                     receipts[file.id] = receipt
                 }
                 body = OutgoingBuilder.message(activeSnapshot, receipts)
+                val refs = activeSnapshot.draft.attachments.mapNotNull { file ->
+                    receipts[file.id]?.attachmentId?.takeIf { it.isNotEmpty() }?.let {
+                        MessageAttachmentRef(file.filename, it)
+                    }
+                }
+                runLocked {
+                    sentWireBodies[activeSnapshot.id] = body
+                    sentAttachmentRefs[activeSnapshot.id] = refs
+                }
+                attachRefsToUserBubble(run, viewKey, epoch, refs)
+            } else {
+                // 同键重试复用已保存的 wire body：回填上次上传得到的附件引用给新用户气泡。
+                val refs: List<MessageAttachmentRef> = withRunLock { sentAttachmentRefs[activeSnapshot.id] }.orEmpty()
+                attachRefsToUserBubble(run, viewKey, epoch, refs)
             }
-            runLocked { sentWireBodies[activeSnapshot.id] = body }
 
             synchronized(runLock) {
                 if (epoch != accountEpoch || run.stopRequested) return
@@ -1946,6 +2020,34 @@ class AppSessionStore internal constructor(
             closePump()
             if (myCall != null && activeSseCall === myCall) activeSseCall = null
             if (activeSendJob === selfJob) activeSendJob = null
+        }
+    }
+
+    /** 上传拿到附件回执后，把 attachment_id 回填到本轮本地用户气泡（X4：可点预览）。 */
+    private fun attachRefsToUserBubble(
+        run: SessionRun,
+        viewKey: String,
+        epoch: Long,
+        refs: List<MessageAttachmentRef>,
+    ) {
+        if (refs.isEmpty()) return
+        val userBubbleId = synchronized(runLock) { runUserBubbles[run] } ?: return
+        synchronized(viewLock) {
+            if (epoch != accountEpoch) return
+            val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+            val changed = view.messages.any { it.id == userBubbleId }
+            if (!changed) return
+            view.messages = view.messages.map { msg ->
+                if (msg.id != userBubbleId) {
+                    msg
+                } else {
+                    msg.copy(
+                        attachments = refs,
+                        attachmentNames = refs.map { it.name },
+                    )
+                }
+            }
+            if (viewKey == currentViewKey) projectLocked(epoch)
         }
     }
 
@@ -2059,21 +2161,38 @@ class AppSessionStore internal constructor(
         }
         if (skipApply) return
         if (epoch != accountEpoch) return
+        val laneBubbleId = if (run.multi) {
+            synchronized(runLock) { run.bubbles[event.agent.orEmpty()] }
+        } else {
+            bubbleId
+        }
+        // 多栏：带栏名且无占位的帧已被 `run.accept` 拒绝；能到这里的匿名帧（approval/question/meta 等）
+        // 不写单栏正文，回落到主栏占位（bubbleId）。
+        val targetBubbleId = laneBubbleId ?: bubbleId
         synchronized(viewLock) {
             if (epoch != accountEpoch) return
             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
             val beforeSize = view.messages.size
             val applied = StreamAccumulator.applyBound(
                 event = event,
-                bubbleId = bubbleId,
+                bubbleId = targetBubbleId,
                 messages = view.messages,
                 approvals = view.approvals,
                 questions = view.questions,
             )
-            // 新追加的工具行归本轮，便于失败回滚/取消结算按轮次定位。
+            // 新追加的工具行归本轮，便于失败回滚/取消结算按轮次定位；多栏工具行补所属栏标签。
             view.messages = if (applied.messages.size > beforeSize) {
                 applied.messages.mapIndexed { index, msg ->
-                    if (index >= beforeSize) msg.copy(localTurn = run.id) else msg
+                    if (index >= beforeSize) {
+                        val laneKind = if (run.multi) event.agent?.takeIf { it.isNotEmpty() } else null
+                        if (msg.agentKind == null && laneKind != null) {
+                            msg.copy(localTurn = run.id, agentKind = laneKind)
+                        } else {
+                            msg.copy(localTurn = run.id)
+                        }
+                    } else {
+                        msg
+                    }
                 }
             } else {
                 applied.messages
@@ -2082,7 +2201,8 @@ class AppSessionStore internal constructor(
             view.questions = applied.questions
             view.lastEventId = maxOf(view.lastEventId, lastEventId)
             lastEventIds[sessionId] = maxOf(lastEventIds[sessionId] ?: 0L, lastEventId)
-            if (event.type == "error") {
+            if (event.type == "error" && !run.multi) {
+                // 多专家合议（L1）：某栏失败不应把整轮横幅拉黑（其余栏照常出答），只在单栏时给全局错误。
                 view.errorMessage = errorText(event) ?: view.errorMessage
             }
             if (event.type == "done" &&
@@ -2146,17 +2266,25 @@ class AppSessionStore internal constructor(
         val failed: Boolean
         val needsSync: Boolean
         synchronized(runLock) {
-            confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
-            failed = run.failed.isNotEmpty()
+            // 多栏：任一条栏确认即说明本轮已落库（局部失败算 degraded，不算整轮失败）；
+            // 单栏沿用「确认且无失败」旧口径。
+            confirmed = if (run.multi) {
+                run.confirmed.isNotEmpty()
+            } else {
+                run.confirmed.isNotEmpty() && run.failed.isEmpty()
+            }
+            failed = if (run.multi) run.confirmed.isEmpty() else run.failed.isNotEmpty()
             needsSync = !confirmed && !failed &&
                 (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
             if (failed && run.phase != RunPhase.Failed) run.phase = RunPhase.Failed
+            if (confirmed && run.multi && run.failed.isNotEmpty()) run.phase = RunPhase.Degraded
             if (needsSync) run.phase = RunPhase.NeedsSync
         }
         if (confirmed) {
             if (draftBook === book) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
                 runLocked { sentWireBodies.remove(snapshot.id) }
+                runLocked { sentAttachmentRefs.remove(snapshot.id) }
                 runLocked { failedRunBubbles.remove(snapshot.id) }
             }
             synchronized(viewLock) {
@@ -2286,6 +2414,7 @@ class AppSessionStore internal constructor(
         if (draftBook === book) {
             runCatching { book.finish(snapshot, confirmed = false) }
             runLocked { sentWireBodies.remove(snapshot.id) }
+            runLocked { sentAttachmentRefs.remove(snapshot.id) }
         }
         synchronized(runLock) {
             if (run.phase != RunPhase.CreationUnknown) run.phase = phase
@@ -2705,6 +2834,7 @@ class AppSessionStore internal constructor(
             if (book != null && draftBook === book && snapshot != null) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
                 runLocked { sentWireBodies.remove(snapshot.id) }
+                runLocked { sentAttachmentRefs.remove(snapshot.id) }
                 runLocked { failedRunBubbles.remove(snapshot.id) }
             }
             synchronized(runLock) { run.phase = if (degraded) RunPhase.Degraded else RunPhase.Completed }
@@ -2747,6 +2877,7 @@ class AppSessionStore internal constructor(
             if (nextPhase == RunPhase.Cancelled || duplicateConfirmed) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
                 runLocked { sentWireBodies.remove(snapshot.id) }
+                runLocked { sentAttachmentRefs.remove(snapshot.id) }
                 runLocked { failedRunBubbles.remove(snapshot.id) }
             } else {
                 runCatching { book.hold(snapshot.id) }
@@ -3517,11 +3648,97 @@ class AppSessionStore internal constructor(
                 selectedBackend = kind,
                 selectedModel = backend?.defaultModel,
                 selectedThinkingLevel = thinking,
+                // 单栏选定后端 → 退出多专家合议，避免「点了单选却仍发多栏」的歧义。
+                selectedAgentKinds = emptyList(),
             )
         }
     }
 
     fun selectModel(model: String?) = _state.update { it.copy(selectedModel = model) }
+
+    // ── 多专家合议（L1）：≤5 栏，首栏为主栏 ─────────────────────────────
+
+    /** 切换某个后端是否加入合议（满 5 栏时拒绝并提示，不静默截断）。 */
+    fun toggleAgentKind(kind: String): Boolean {
+        val st = _state.value
+        val cleaned = kind.trim()
+        val seed = if (
+            st.selectedAgentKinds.isEmpty() && cleaned.isNotEmpty() && cleaned != st.selectedBackend &&
+            !st.selectedBackend.isNullOrBlank() &&
+            st.backends.firstOrNull { it.kind == st.selectedBackend }?.available != false
+        ) {
+            listOf(st.selectedBackend!!)
+        } else {
+            st.selectedAgentKinds
+        }
+        val result = AgentCouncilPolicy.toggle(seed, kind)
+        if (result.rejectedByLimit) {
+            showNotice("多专家合议最多 ${AgentCouncilPolicy.MAX_LANES} 栏，请先取消一个")
+            return false
+        }
+        if (result.changed) {
+            _state.update { st ->
+                // 首栏为主栏：主栏后端与 `selectedBackend` 对齐（模型/思考档跟随主栏）。
+                val primary = result.kinds.firstOrNull()
+                if (primary != null && primary != st.selectedBackend) {
+                    val backend = st.backends.firstOrNull { it.kind == primary }
+                    st.copy(
+                        selectedAgentKinds = result.kinds,
+                        selectedBackend = primary,
+                        selectedModel = backend?.defaultModel,
+                        selectedThinkingLevel = "",
+                    )
+                } else {
+                    st.copy(selectedAgentKinds = result.kinds)
+                }
+            }
+        }
+        return result.changed
+    }
+
+    fun clearAgentKinds() = _state.update { it.copy(selectedAgentKinds = emptyList()) }
+
+    /**
+     * 打开历史用户消息附件（X4）：IO 下载 `GET /agent/sessions/{id}/attachments/{aid}/download`，
+     * 按魔数/文件名判定预览类型后放 `historyAttachmentPreview` 供 UI 展示；失败给可读提示。
+     */
+    fun openHistoryAttachment(sessionId: String, attachmentId: String, filename: String = "") {
+        if (sessionId.isBlank() || attachmentId.isBlank()) return
+        val epoch = accountEpoch
+        if (_state.value.historyAttachmentLoadingId != null) return
+        _state.update { it.copy(historyAttachmentLoadingId = attachmentId) }
+        storeScope.launch {
+            try {
+                val bytes = withContext(ioDispatcher) { api.downloadAttachment(sessionId, attachmentId) }
+                if (epoch != accountEpoch) return@launch
+                if (bytes.isEmpty()) {
+                    _state.update { it.copy(historyAttachmentLoadingId = null) }
+                    showNotice("附件为空或已失效")
+                    return@launch
+                }
+                val name = filename.takeIf { it.isNotBlank() } ?: "附件"
+                val kind = AttachmentIntakePolicy.previewKind(name, bytes)
+                _state.update {
+                    it.copy(
+                        historyAttachmentLoadingId = null,
+                        historyAttachmentPreview = HistoryAttachmentPreview(name, bytes, kind),
+                    )
+                }
+            } catch (e: ApiError.Unauthorized) {
+                _state.update { it.copy(historyAttachmentLoadingId = null) }
+                handleAuthExpired(epoch)
+            } catch (e: CancellationException) {
+                _state.update { it.copy(historyAttachmentLoadingId = null) }
+                throw e
+            } catch (e: Exception) {
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(historyAttachmentLoadingId = null) }
+                showNotice(if (e is ApiError.Http && e.status == 404) "附件不存在或已失效" else friendlyError(e))
+            }
+        }
+    }
+
+    fun clearHistoryAttachmentPreview() = _state.update { it.copy(historyAttachmentPreview = null) }
 
     /** 思考强度：若当前后端已返回显式白名单，忽略不在白名单内的档位（D-16，与 Apple 同口径）。 */
     fun selectThinkingLevel(level: String) {
@@ -3708,17 +3925,8 @@ class AppSessionStore internal constructor(
         run.snapshot = snapshot
         val bubbleId = UUID.randomUUID().toString()
         val userBubbleId = UUID.randomUUID().toString()
-        val lane = if (run.multi) run.agents.first().kind else ""
-        run.bubbles[lane] = bubbleId
+        val laneBubbles = buildAssistantBubbles(run, run.agents, bubbleId, snapshot.id, state.selectedBackend)
         val userBubble = Transcript.userBubble(userBubbleId, OutgoingBuilder.base(snapshot)).copy(
-            localTurn = run.id,
-            sendSnapshotId = snapshot.id,
-        )
-        val assistantBubble = CopilotMessage(
-            id = bubbleId,
-            role = ChatRole.Assistant,
-            streaming = true,
-            agentKind = snapshot.agents.firstOrNull()?.kind,
             localTurn = run.id,
             sendSnapshotId = snapshot.id,
         )
@@ -3731,7 +3939,7 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch != accountEpoch) return false
             val view = views.getOrPut(viewKey) { SessionRuntimeView() }
-            view.messages = view.messages.filterNot { it.id in oldBubbles } + userBubble + assistantBubble
+            view.messages = view.messages.filterNot { it.id in oldBubbles } + userBubble + laneBubbles
             view.errorMessage = null
             if (viewKey == currentViewKey) projectLocked(epoch)
             syncDraftStateLocked(epoch, book)
@@ -3760,6 +3968,7 @@ class AppSessionStore internal constructor(
         synchronized(viewLock) {
             if (epoch != accountEpoch) return false
             runLocked { sentWireBodies.remove(snapshotId) }
+            runLocked { sentAttachmentRefs.remove(snapshotId) }
             synchronized(runLock) { failedRunBubbles.remove(snapshotId) }
             syncDraftStateLocked(epoch, book)
             val view = views.getOrPut(currentViewKey) { SessionRuntimeView() }
@@ -3913,6 +4122,8 @@ class AppSessionStore internal constructor(
         synchronized(runLock) { block() }
     }
 
+    private inline fun <T> withRunLock(block: () -> T): T = synchronized(runLock) { block() }
+
     /** 仅限同模块 `src/debug/` 调试工具与单测使用：注入/清理本地界面状态。 */
     internal fun debugUpdateState(transform: (BotUiState) -> BotUiState) {
         synchronized(viewLock) {
@@ -3960,6 +4171,26 @@ class AppSessionStore internal constructor(
     }
 
     private fun BotUiState.selectedAgents(): List<AgentSpec> {
+        val kinds = AgentCouncilPolicy.clamp(selectedAgentKinds)
+        if (kinds.isNotEmpty()) {
+            // 多专家合议（L1）：每栏一个 AgentSpec；首栏沿用当前单选模型/思考档（主栏），副栏走各自默认。
+            return kinds.mapIndexed { index, kind ->
+                if (index == 0) {
+                    AgentSpec(
+                        kind = kind,
+                        model = selectedModel?.takeIf { it.isNotEmpty() },
+                        thinkingLevel = selectedThinkingLevel.takeIf { it.isNotEmpty() },
+                    )
+                } else {
+                    val backend = backends.firstOrNull { it.kind == kind }
+                    AgentSpec(
+                        kind = kind,
+                        model = backend?.defaultModel?.takeIf { it.isNotEmpty() },
+                        thinkingLevel = null,
+                    )
+                }
+            }
+        }
         val kind = selectedBackend ?: return emptyList()
         return listOf(
             AgentSpec(
@@ -3969,6 +4200,8 @@ class AppSessionStore internal constructor(
             ),
         )
     }
+
+    internal fun debugSelectedAgents(): List<AgentSpec> = _state.value.selectedAgents()
 
     private fun bookAccount(): String = _state.value.accountId ?: AccountNamespace.fromAccountId("anon").value
 
