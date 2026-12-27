@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "perf-report.py"
+BASELINE_SCRIPT = Path(__file__).resolve().parents[1] / "perf-baseline.sh"
 SPEC = importlib.util.spec_from_file_location("perf_report", SCRIPT)
 assert SPEC and SPEC.loader
 perf_report = importlib.util.module_from_spec(SPEC)
@@ -204,6 +205,40 @@ class PerfReportTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertIn("[perf-report] OK", out)
+
+
+class PerfBaselineScriptTests(unittest.TestCase):
+    """perf-baseline.sh 的回归护栏（不执行 xcodebuild，只做静态/语法检查）。"""
+
+    def test_shell_syntax(self) -> None:
+        import subprocess
+
+        proc = subprocess.run(
+            ["bash", "-n", str(BASELINE_SCRIPT)], capture_output=True, text=True, timeout=20
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_no_bare_var_followed_by_non_ascii(self) -> None:
+        # `set -u` 下 `$VAR；` 会把中文标点吞进变量名报 unbound variable；必须写 ${VAR}。
+        import re
+
+        text = BASELINE_SCRIPT.read_text(encoding="utf-8")
+        offenders = []
+        for no, line in enumerate(text.splitlines(), 1):
+            for m in re.finditer(r"\$[A-Za-z_][A-Za-z0-9_]*", line):
+                end = m.end()
+                if end < len(line) and ord(line[end]) > 127:
+                    offenders.append(f"{no}: {m.group(0)}{line[end]}")
+        self.assertEqual(offenders, [])
+
+    def test_xctest_mode_uses_swiftpm_package_and_creates_evidence_dir(self) -> None:
+        text = BASELINE_SCRIPT.read_text(encoding="utf-8")
+        # Fachuan.xcodeproj 里的 FachuanKit 方案未配置 test action；必须进 SwiftPM 包目录用自动生成的方案。
+        self.assertIn("-scheme FachuanKit-Package", text)
+        self.assertIn('env -C "$PERF_PKG"', text)
+        self.assertNotIn("$XCODEPROJ", text)
+        # 首次 --evid 空目录时 mkdir "$OUT" 会因缺父目录直接失败。
+        self.assertIn('mkdir -p "$EVID/perf"', text)
 
 
 if __name__ == "__main__":

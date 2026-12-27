@@ -25,9 +25,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 APPLE_DIR="$ROOT/native/apple"
-XCODEPROJ="$APPLE_DIR/Fachuan.xcodeproj"
 PERF_TESTS="$APPLE_DIR/FachuanKit/Tests/FachuanKitTests/PerformanceBaselineTests.swift"
 PERF_REPORT="$APPLE_DIR/scripts/perf-report.py"
+PERF_PKG="$APPLE_DIR/FachuanKit"
 
 MODE="all"; DRY_RUN=1; EVID=""; APP=""; PID=""; RUNS=1
 ITER="${FACHUAN_PERF_ITERATIONS:-5}"
@@ -68,6 +68,7 @@ if [[ "$DRY_RUN" == 0 ]]; then
   EVID="$(cd "$EVID" && pwd)"
   SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
   OUT="$EVID/perf/$(date +%Y%m%d-%H%M%S)-$SHA"
+  mkdir -p "$EVID/perf"
   mkdir "$OUT"   # 不用 -p：目录已存在（同秒重复执行）就直接失败，不覆盖旧证据
   exec > >(tee -a "$OUT/run.log") 2>&1
 
@@ -142,11 +143,11 @@ check_pid() {
 mode_xctest() {
   if [[ "$DRY_RUN" == 0 ]]; then
     [[ -f "$PERF_TESTS" ]] || {
-      echo "缺 $PERF_TESTS：先应用 PR-10 补丁（本脚本不自动 apply）" >&2; exit 3; }
+      echo "缺 ${PERF_TESTS}：先应用 PR-10 补丁（本脚本不自动 apply）" >&2; exit 3; }
     [[ -f "$PERF_REPORT" ]] || {
-      echo "缺 $PERF_REPORT：先应用 PR-10 补丁（本脚本不自动 apply）" >&2; exit 3; }
-    [[ -d "$XCODEPROJ" ]] || {
-      echo "缺 $XCODEPROJ：先手工 cd native/apple && xcodegen generate（本脚本不构建）" >&2; exit 3; }
+      echo "缺 ${PERF_REPORT}：先应用 PR-10 补丁（本脚本不自动 apply）" >&2; exit 3; }
+    [[ -d "$PERF_PKG" ]] || {
+      echo "缺 ${PERF_PKG}（SwiftPM 包目录）" >&2; exit 3; }
   fi
   local i bundle metrics runjson runmd
   for ((i=1; i<=RUNS; i++)); do
@@ -157,9 +158,12 @@ mode_xctest() {
     if [[ "$DRY_RUN" == 0 && -e "$bundle" ]]; then
       echo "结果包已存在（xcodebuild 不会覆盖）: $bundle" >&2; exit 3
     fi
-    # 只跑 PerformanceBaselineTests，串行；-derivedDataPath 落证据目录
-    run env FACHUAN_PERF_ITERATIONS="$ITER" xcodebuild test \
-      -project "$XCODEPROJ" -scheme FachuanKit \
+    # 只跑 PerformanceBaselineTests，串行；-derivedDataPath 落证据目录。
+    # 必须进 SwiftPM 包目录用 Xcode 自动生成的 FachuanKit-Package 方案：
+    # Fachuan.xcodeproj 里的 FachuanKit 只是依赖包的 build 方案，未配置 test action
+    # （xcodebuild 会报 Scheme FachuanKit is not currently configured for the test action）。
+    run env -C "$PERF_PKG" FACHUAN_PERF_ITERATIONS="$ITER" xcodebuild test \
+      -scheme FachuanKit-Package \
       -destination 'platform=macOS' -parallel-testing-enabled NO \
       -derivedDataPath "$OUT/dd" -resultBundlePath "$bundle" \
       -only-testing:FachuanKitTests/PerformanceBaselineTests CODE_SIGNING_ALLOWED=NO
@@ -237,7 +241,7 @@ if [[ "$DRY_RUN" == 0 ]]; then
     echo
     echo "- 时间(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "- commit: $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
-    echo "- mode: $MODE；runs: $RUNS；iterations: $ITER"
+    echo "- mode: ${MODE}；runs: ${RUNS}；iterations: ${ITER}"
     echo "- 原始产物只在本目录（docs/* 已 gitignore；禁止 git add -f / 贴聊天）"
     echo
     echo "| 文件 | 状态 |"
