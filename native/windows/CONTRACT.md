@@ -34,7 +34,7 @@ native/windows/
     ├── Services/               # ThemeService / WindowService / DialogService / NotificationService / AppLogger / AppDiagnostics / AppSettings / ScreenReaderService
     ├── Themes/Tokens.xaml      # Light / Dark / HighContrast 设计令牌
     └── TaskbarProgress.cs      # ITaskbarList3 任务栏进度
-（Fachuan.Core 另含 AppVersion / LogRedaction / MarkdownIncremental / MarkdownInlineCache / SessionSearch / WebBridge / WebBridgeProtocol 等纯逻辑）
+（Fachuan.Core 另含 AppVersion / LogRedaction / MarkdownIncremental / MarkdownInlineCache / SessionSearch / WebBridge / WebBridgeProtocol / LaunchArguments / AccountIdentity 等纯逻辑）
 ```
 
 **硬规则**：`Fachuan.Core` 不引用任何 WinUI/Windows 专属 API（DPAPI 用
@@ -222,9 +222,16 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
        发 `{type:'refresh', id}` 给原生，等待原生 postMessage 回 `{type:'refreshResult', id, payload}`（bootstrap 闭包内监听，不暴露全局函数）；
     4) 注入 `window.webkit.messageHandlers.nativeAuth.postMessage` 兼容层（转发到 `chrome.webview.postMessage`），
        使现有前端 `token.ts` 的 `tokenUpdate`/`logout` 消息直接可用。
-  - `WebMessageReceived` 解析 JSON：`tokenUpdate {access, refresh}` → `AuthManager.SaveTokensAsync`；
+  - `WebMessageReceived` 解析 JSON：`tokenUpdate {access, refresh}` → 先用候选 access 调 `AuthManager.VerifyTokensAsync`
+    （`GET /organization/me`，不落库、不刷新候选）确认身份：同账号只 `SaveTokensAsync` + 推 Cookie（不触达会话/草稿）；
+    换账号按 `AccountIdentity.DecideWebTokenUpdate` 清草稿/会话/通知/旧 store 并以新 token 重建 `AuthManager`/`LiveCopilotApi`/`CopilotStore`
+    （C-11；页面保持不登出，再由 `PushTokensAsync` 推新 Cookie）；校验失败/已登出/停用账号或与登出并发则丢弃候选；
     `logout` → `LogoutAsync` + 回登录页；`refresh {id}` → `RefreshTokensAsync` → `CoreWebView2.PostWebMessageAsJson`
     发 `{type:'refreshResult', id, payload|null}`（bootstrap 闭包监听器 resolve 对应 Promise）。
+  - 启动参数 `--session` / 通知激活的 `session_id`（C-17）：`LaunchArguments.IsValidSessionId` 只接受严格 UUID
+    （8-4-4-4-12 或 32 hex；拒 `/ ? # ..`、控制字符、`{}`/`urn:`），入口先 `SanitizeActivationSession` 再在
+    `ApplyNotificationActivation` 用 `AccountIdentity.IsSelectableSession` 校验该 id 在当前账号会话列表中存在才
+    `SelectSessionAsync`（冷启动会话加载中则延后到 `BootBotAsync` 完成再校验）。
   - 先用 `CoreWebView2CookieManager.AddOrUpdateCookieAsync` 写 `fachuan_access`/`fachuan_refresh` cookie
     （domain = web url host），导航到 `FACHUAN_WEB_URL`。
   - 外链（非允许 origin）用 `Launcher.LaunchUriAsync` 交给系统浏览器；

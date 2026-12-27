@@ -18,7 +18,7 @@
 native/windows/
 ├── Fachuan.sln
 ├── Directory.Build.props        # Nullable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / MarkdownIncremental / MarkdownInlineCache / CodeHighlighter / DraftStorage / CopilotStore / AppVersion / LogRedaction / SessionSearch / WebBridge / WebBridgeProtocol / OriginPolicy / WindowPlacementEngine / DisplayHelpers / SessionListSync / UpdateCheck / LoginForm / AppPaths
+├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / MarkdownIncremental / MarkdownInlineCache / CodeHighlighter / DraftStorage / CopilotStore / AppVersion / LogRedaction / SessionSearch / WebBridge / WebBridgeProtocol / OriginPolicy / WindowPlacementEngine / DisplayHelpers / SessionListSync / UpdateCheck / LoginForm / AppPaths / LaunchArguments / AccountIdentity
 ├── Fachuan.Core.Tests/          # xUnit 单测（net8.0，跨平台可跑）
 ├── scripts/
 │   └── package-portable.ps1     # 一键发布自包含 zip + SHA256
@@ -97,5 +97,6 @@ Web 页的 WebView2 用户数据目录为**每次启动新建的临时目录**�
   - 33ms 平滑流式放字（PIT-007）、实时工具调用卡片与折叠组、流式插话（Steer，流式期间 `Ctrl+Enter`）、真实历史时间戳；
   - 附件上传（按钮选文件 / 窗口拖拽上传 / `Ctrl+V` 粘贴剪贴板图片）、草稿按会话持久化、Agent / 模型 / 思考强度选择、上下文水位与压缩；
   - 串行队列弹窗（`DialogService`）：审批弹窗 + 完整单选/多选/自由文本/跳过提问弹窗。
-- **Web 混合页**：WebView2 全幅加载现有 React 前端，原生 `AuthManager` 单飞刷新、`TokenChanged` 自动同步 Cookie、退出登录彻底清理 Cookie 与 `localStorage`、`Ctrl+R` 刷新与失败重试。
+- **Web 混合页**：WebView2 全幅加载现有 React 前端，原生 `AuthManager` 单飞刷新、`TokenChanged` 自动同步 Cookie、退出登录彻底清理 Cookie 与 `localStorage`、`Ctrl+R` 刷新与失败重试；Web 桥 `tokenUpdate` 先 `GET /organization/me` 校验身份（同账号仅刷新 token；换账号清旧会话/草稿并重建原生客户端，C-11）。
+- **启动参数/通知**：`--session <uuid>` 与 toast 的 `session_id` 必须为严格 UUID（拒路径穿越/`?`/`#`/控制字符），且仅当该会话属于当前账号已加载会话列表时才选中（C-17）。
 - **Win11 系统集成**：Mica（降级 Acrylic）、原生 `TitleBar`、Light/Dark/HighContrast 三主题、单实例唤起、任务栏流式进度、后台原生 Toast 通知、多屏窗口位置记忆、PerMonitorV2 DPI 感知与轮转脱敏日志（`%LOCALAPPDATA%\top.xlaw.fachuan\logs\shell.log`）。

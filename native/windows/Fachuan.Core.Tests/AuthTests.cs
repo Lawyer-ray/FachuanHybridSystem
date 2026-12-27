@@ -520,6 +520,51 @@ public class AuthTests
         Assert.Null(await api204.GetAsync<AttachmentReceipt>("/x"));
     }
 
+    [Fact]
+    public async Task VerifyTokensAsync_ChecksCandidateWithoutPersistingOrRefreshing()
+    {
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = "current-access", Refresh = "current-refresh" });
+        string? seenAuth = null;
+        var refreshCalls = 0;
+        var http = new FakeHttp((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/api/v1/token/refresh")
+            {
+                refreshCalls++;
+                return FakeHttp.Json(500, "{}");
+            }
+            if (req.RequestUri!.AbsolutePath == "/api/v1/organization/me")
+            {
+                seenAuth = req.Headers.Authorization?.ToString();
+                if (seenAuth == "Bearer candidate-access")
+                    return FakeHttp.Json(200, "{\"id\":8,\"username\":\"u2\",\"is_active\":true}");
+                if (seenAuth == "Bearer rejected-access")
+                    return FakeHttp.Json(401, "{}");
+                if (seenAuth == "Bearer broken-access")
+                    return FakeHttp.Json(500, "{}");
+            }
+            return FakeHttp.Json(404, "{}");
+        });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+
+        var verified = await auth.VerifyTokensAsync(new TokenPair { Access = "candidate-access", Refresh = "candidate-refresh" });
+        Assert.NotNull(verified);
+        Assert.Equal(8, verified!.Id);
+        Assert.Equal("u2", verified.Username);
+        // The stored pair and refresh counter must be untouched by verification.
+        Assert.Equal("current-access", store.Load()!.Access);
+        Assert.Equal("current-refresh", store.Load()!.Refresh);
+        Assert.Equal(0, refreshCalls);
+
+        // 401 -> null (candidate rejected); other HTTP errors surface as FachuanException.
+        Assert.Null(await auth.VerifyTokensAsync(new TokenPair { Access = "rejected-access", Refresh = "r" }));
+        var ex = await Assert.ThrowsAsync<FachuanException>(() =>
+            auth.VerifyTokensAsync(new TokenPair { Access = "broken-access", Refresh = "r" }));
+        Assert.Equal(ErrorKind.Http, ex.Kind);
+        Assert.Equal("current-access", store.Load()!.Access);
+    }
+
     private sealed class TokenStoreAdapter : ITokenStore
     {
         private readonly AuthManager _auth;

@@ -8,6 +8,17 @@ using Windows.System;
 
 namespace Fachuan.Shell.Views;
 
+/// <summary>How the shell wants a verified Web tokenUpdate (access+refresh) handled.</summary>
+public enum TokenUpdateDecision
+{
+    /// <summary>Do not persist the candidate tokens (rejected identity / logged out / inactive).</summary>
+    Reject,
+    /// <summary>Same account: save the pair and push cookies; no session/draft cleanup.</summary>
+    Save,
+    /// <summary>Account switch: shell already rebuilt native clients and saved the pair; only push cookies.</summary>
+    Saved,
+}
+
 /// <summary>
 /// Isolated WebView2 host for the Web tab.
 /// - Subscribes to <see cref="AuthManager.TokenChanged"/> to push rotated tokens to cookies.
@@ -41,6 +52,14 @@ public sealed partial class WebTabView : UserControl
     private bool _legacyProfilePurged;
 
     public event Action? LogoutFromWebRequested;
+
+    /// <summary>
+    /// Called after a Web bridge tokenUpdate was verified against /organization/me. The shell
+    /// decides whether to treat it as a same-account refresh or an account switch (C-11): a refresh
+    /// must not wipe drafts/sessions, while a switch must rebuild native clients under the new
+    /// identity and keep the Web page's cookie/storage in the same window without logging out.
+    /// </summary>
+    public Func<LawyerUser, TokenPair, Task<TokenUpdateDecision>>? TokenUpdateVerified;
 
     public WebTabView()
     {
@@ -1015,7 +1034,61 @@ public sealed partial class WebTabView : UserControl
             case WebBridgeMessageKind.TokenUpdate:
             {
                 if (_auth == null || message.Access == null || message.Refresh == null) return;
-                await _auth.SaveTokensAsync(new TokenPair { Access = message.Access, Refresh = message.Refresh });
+                var auth = _auth;
+                var startEpoch = Interlocked.Read(ref _sessionEpoch);
+                var candidate = new TokenPair { Access = message.Access, Refresh = message.Refresh };
+                // C-11: a page script (or a different Web account signing in) can post arbitrary
+                // tokens. Confirm whose tokens they are BEFORE saving them, so a Web account switch
+                // can never inherit the old user's native CopilotStore/sessions/drafts, and a
+                // revoked/foreign token cannot overwrite the active login.
+                LawyerUser? verified;
+                using var cts = new CancellationTokenSource();
+                try { cts.CancelAfter(TimeSpan.FromSeconds(10)); } catch (ObjectDisposedException) { }
+                try
+                {
+                    verified = await auth.VerifyTokensAsync(candidate, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    verified = null;
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("web", $"TokenUpdate verification failed: {ex.GetType().Name}");
+                    verified = null;
+                }
+                // Logout/clear may have run while verification was in flight: never save or push
+                // candidate tokens into a cleared profile or a replaced auth manager.
+                if (verified == null || !ReferenceEquals(_auth, auth)
+                    || Interlocked.Read(ref _sessionEpoch) != startEpoch || _needsNavigate)
+                {
+                    AppLogger.Warn("web", "Ignored unverified or stale tokenUpdate");
+                    return;
+                }
+                var handler = TokenUpdateVerified;
+                if (handler != null)
+                {
+                    TokenUpdateDecision decision;
+                    try
+                    {
+                        decision = await handler(verified, candidate);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("web", $"TokenUpdate account switch failed: {ex.GetType().Name}");
+                        return;
+                    }
+                    if (decision == TokenUpdateDecision.Reject) return;
+                    if (decision == TokenUpdateDecision.Saved)
+                    {
+                        // The shell rebuilt AuthManager/store for the new account and already saved
+                        // the candidate tokens; push them to cookies without navigating away from
+                        // the Web page (it is the source of this login).
+                        await PushTokensAsync();
+                        return;
+                    }
+                }
+                await auth.SaveTokensAsync(candidate);
                 await PushTokensAsync();
                 return;
             }
