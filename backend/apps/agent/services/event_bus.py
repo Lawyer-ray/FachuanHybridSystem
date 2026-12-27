@@ -76,11 +76,22 @@ REDIS_MAX_LEN = 500
 _PROCESS_ID = uuid.uuid4().hex[:12]
 
 
-def _redis_client() -> Any:
-    """拿原生 redis 客户端（Django 的 RedisCache 包装在 ``_cache`` 上）。
+#: 「配置了 Redis 却拿不到原生客户端」告警的最小间隔（秒）。
+#: 调用点可能按帧 / 按轮询高频调用，不限频会把日志刷爆、反而掩盖真问题。
+_RAW_REDIS_WARNING_INTERVAL_S = 300.0
+_last_raw_redis_warning_at: float = 0.0
 
-    ``cache.client`` 在 Django 4.x 可用，5.x 已移除；这里两种都兼容，
-    避免升级时再次踩坑。
+
+def _redis_client() -> Any:
+    """拿原生 redis 客户端（严格模式：不可用时抛 ``RuntimeError``）。
+
+    只给 list 中继用（``_publish_redis`` / ``_drain_redis``）——那里必须有原生客户端
+    才能跨 worker 投递，坏了就该明确报错。Django 4.x 的 ``cache.client`` 与 5.x/6.x
+    的 ``cache._cache``（``RedisCacheClient``）都兼容：优先走
+    ``get_client(write=True)``，再回退旧的 ``cache.client``。
+
+    与 :func:`raw_redis_client` 语义不同：后者给可降级功能用，不可用时返回 ``None``，
+    两者不可互换。
     """
     inner = getattr(cache, "_cache", None)
     if inner is not None and hasattr(inner, "get_client"):
@@ -91,18 +102,75 @@ def _redis_client() -> Any:
     raise RuntimeError("当前缓存后端不支持原生 Redis 操作")
 
 
-def raw_redis_client() -> Any:
-    """原生 redis 客户端（``cache._cache._cache`` 链）；不可用返回 ``None``。
+def _client_from_get_client(holder: Any) -> Any:
+    """从带 ``get_client`` 的缓存客户端对象取原生 redis 客户端。
 
-    Stream 持久化 / live_sessions 路由 / pool 闸门统一从这里取，避免多处
-    各自 getattr 的取法漂移。与 ``_redis_client()`` 语义不同：后者走
-    ``get_client(write=True)`` 且不可用时抛错（list 中继专用），两者不可互换。
+    Django 3.2–6.x 的 ``RedisCacheClient.get_client(key=None, *, write=False)`` 接受
+    ``write`` 关键字；极旧 / 自定义后端可能只有无参 ``get_client()``，故 ``TypeError``
+    时退回无参调用。取不到返回 ``None``。
+    """
+    getter = getattr(holder, "get_client", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(write=True)
+    except TypeError:
+        return getter()
+
+
+def _warn_if_redis_client_missing() -> None:
+    """缓存配置声明是 Redis 却取不到原生客户端：限频打 WARNING。"""
+    global _last_raw_redis_warning_at
+    if not redis_cache_enabled():
+        return
+    now = time.monotonic()
+    if _last_raw_redis_warning_at and now - _last_raw_redis_warning_at < _RAW_REDIS_WARNING_INTERVAL_S:
+        return
+    _last_raw_redis_warning_at = now
+    logger.warning(
+        "缓存后端配置为 Redis，但未取到原生 redis 客户端：工具取消 / SSE 帧号回放 / 跨 worker 路由 / 并发闸门将静默降级"
+    )
+
+
+def raw_redis_client() -> Any:
+    """原生 redis 客户端（best-effort）；不可用返回 ``None``，不抛。
+
+    Django 6.1 的 ``RedisCache._cache`` 是 ``RedisCacheClient`` 实例，它没有 ``_cache``
+    属性，原生客户端要经 ``get_client(write=True)`` 取；旧实现只认
+    ``cache._cache._cache`` 链，升级后在 Redis 已配置的情况下也恒返回 ``None``
+    （N-R3-09）。因此按以下顺序兼容：
+
+    1. ``cache._cache.get_client(write=True)``（Django 3.2–6.x ``RedisCache``）；
+    2. ``cache.client.get_client(write=True)``（Django 4.x 旧属性）；
+    3. ``cache._cache._cache``（旧链 / 自定义后端兜底）。
+
+    Stream 持久化 / live_sessions 路由 / pool 闸门 / 工具取消统一从这里取，避免多处
+    各自 getattr 的取法漂移。与 :func:`_redis_client` 语义不同：后者严格、不可用时
+    抛错（list 中继专用）；本函数必须能静默降级（非 Redis 开发环境返回 ``None``）。
+    若 ``redis_cache_enabled()`` 为真却取不到客户端（配置或 Django 版本兼容出问题），
+    会打一条限频 WARNING，避免再次静默退化。
     """
     try:
         inner = getattr(cache, "_cache", None)
-        return getattr(inner, "_cache", None) if inner else None
+        if inner is not None:
+            client = _client_from_get_client(inner)
+            if client is not None:
+                return client
+        legacy = getattr(cache, "client", None)
+        if legacy is not None and legacy is not inner:
+            client = _client_from_get_client(legacy)
+            if client is not None:
+                return client
+        # 旧 Django 链 / 自定义后端：cache._cache._cache 直接就是原生客户端。
+        if inner is not None:
+            raw = getattr(inner, "_cache", None)
+            if raw is not None:
+                return raw
     except Exception:
-        return None
+        # 缓存后端未配置 / 依赖缺失 / 自定义后端异常：按不可用处理，调用方会降级。
+        pass
+    _warn_if_redis_client_missing()
+    return None
 
 
 def redis_cache_enabled() -> bool:
