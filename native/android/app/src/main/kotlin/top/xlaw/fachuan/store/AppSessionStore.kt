@@ -2623,7 +2623,19 @@ class AppSessionStore internal constructor(
     }
 
     private fun unregisterRun(run: SessionRun, epoch: Long) {
+        val runViewKey: String?
+        val runFailed: Boolean
         synchronized(runLock) {
+            runViewKey = runViews[run]
+            // N-R6-03：本轮未确认/失败结束（error 帧、HTTP 抛错、needs sync、停止未确认）时，
+            // 已排队（disposition=queued）的插话/追问不会被后端消费 → 必须明确提示且放回草稿，
+            // 不能再像成功结束那样静默清空。Cancelled（用户主动停止）/Completed/Degraded 不算失败。
+            runFailed = run.phase == RunPhase.Failed ||
+                run.phase == RunPhase.NeedsSync ||
+                run.phase == RunPhase.Retryable ||
+                run.phase == RunPhase.StopUnknown ||
+                run.phase == RunPhase.CreationUnknown ||
+                (run.failed.isNotEmpty() && run.confirmed.isEmpty() && run.phase != RunPhase.Cancelled)
             activeRuns.remove(run)
             uiReceiptMarks.remove(run)
             val sid = run.sessionId
@@ -2634,13 +2646,42 @@ class AppSessionStore internal constructor(
             runEpochs.remove(run)
             runUserBubbles.remove(run)
         }
+        var unsent: List<String> = emptyList()
         synchronized(viewLock) {
             if (epoch == accountEpoch) {
+                val sameView = runViewKey == null || runViewKey == currentViewKey
+                val queued = _state.value.queuedSteers
+                // N-R6-03：失败结算时把当前排队条记为未送达（先取出，再清空）。
+                if (runFailed && sameView && queued.isNotEmpty()) unsent = queued
                 // L2：本轮结束后清空排队条（对齐 Apple settleBubbles: session.queuedSteers = []）。
                 if (_state.value.queuedSteers.isNotEmpty() || _state.value.isSteering) {
                     _state.update { st -> st.copy(queuedSteers = emptyList(), isSteering = false) }
                 }
                 projectLocked(epoch)
+            }
+        }
+        if (unsent.isNotEmpty() && epoch == accountEpoch) {
+            // N-R6-03：给出明确提示（snackbar + statusNotice），草稿为空时把未送达文本放回编辑区。
+            val notice = unsentQueuedSteersNotice(unsent)
+            emitNotice(notice)
+            restoreUnsentQueuedSteersToDraft(unsent, epoch)
+        }
+    }
+
+    /** N-R6-03：失败结算后把未送达的排队文本放回当前草稿（仅当编辑区为空，不覆盖用户新输入）。 */
+    private fun restoreUnsentQueuedSteersToDraft(unsent: List<String>, epoch: Long) {
+        val book = draftBook ?: return
+        val text = unsent.joinToString(separator = "\n")
+        val restored = runCatching {
+            if (book.current.text.isBlank()) {
+                book.edit(book.owner) { draft -> draft.copy(text = text) }
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (restored && epoch == accountEpoch) {
+            synchronized(viewLock) {
+                if (epoch == accountEpoch) syncDraftStateLocked(epoch, book)
             }
         }
     }
@@ -4725,4 +4766,18 @@ internal class QueuedDraftStorage(private val delegate: DraftStorage) : DraftSto
         } catch (_: Exception) {
         }
     }
+}
+
+/**
+ * N-R6-03：本轮失败/未确认结束时，已排队（disposition=queued）的插话/追问未被后端消费时的
+ * 用户提示。逐条列出未送达文本（单行化，超过 3 条给总数），并提示可重新发送。
+ */
+internal fun unsentQueuedSteersNotice(unsent: List<String>): String {
+    val items = unsent.map { it.replace('\n', ' ').trim() }.filter { it.isNotEmpty() }
+    val preview = if (items.size <= 3) {
+        items.joinToString("；")
+    } else {
+        items.take(3).joinToString("；") + "；等共 ${items.size} 条"
+    }
+    return "本轮失败，已排队的插话/追问未送达：$preview（可重新发送）"
 }

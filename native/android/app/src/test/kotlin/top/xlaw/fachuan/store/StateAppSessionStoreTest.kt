@@ -4133,6 +4133,118 @@ class StateAppSessionStoreTest {
         assertTrue("本轮结束后清空 queuedSteers: ${store.state.value.queuedSteers}", store.state.value.queuedSteers.isEmpty())
     }
 
+    // ── N-R6-03：run 失败时已排队（queued）的插话/追问不得静默丢弃 ──
+
+    /** 进入可插话的流式中态，放行后由注入的 [finishFrames] 结束本轮（用于模拟失败结束）。 */
+    private fun startStreamingForSteerWithFailure(
+        release: java.util.concurrent.CountDownLatch,
+        vararg finishFrames: SSEFrame,
+    ) {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            release.await()
+            finishFrames.forEach { frame -> onFrame(frame.copy(event = frame.event.copy(sessionId = sid))) }
+        }
+        assertTrue(sendText("开始长任务"))
+        pump()
+        awaitUntil(message = "进入流式中") {
+            api.sentMessages.isNotEmpty() && store.state.value.streaming &&
+                store.state.value.currentSessionId == "sA"
+        }
+    }
+
+    @Test
+    fun failedRunSettleNotifiesUnsentQueuedSteersClearsQueueAndRestoresDraft() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        startStreamingForSteerWithFailure(
+            release,
+            sseFrame(902, AgentStreamEvent(type = "error", code = "unknown", message = "ToolRetriesExceeded")),
+            sseFrame(903, doneEvent(0, reason = "error")),
+        )
+        val collected = CopyOnWriteArrayList<String>()
+        val collectScope = kotlinx.coroutines.CoroutineScope(mainDispatcher)
+        val job = collectScope.launch { store.notices.collect { collected.add(it) } }
+        pump()
+        // 两条排队：一条插话 + 一条追问（steer/follow-up 均 disposition=queued）
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("先看违约条款"))
+        pump()
+        awaitUntil(message = "第一条入队") { store.state.value.queuedSteers == listOf("先看违约条款") }
+        api.followUpImpl = { _, _ -> SteerReceipt(success = true, disposition = "follow_up") }
+        assertTrue(store.followUp("干完再跑这条"))
+        pump()
+        awaitUntil(message = "第二条入队") {
+            store.state.value.queuedSteers == listOf("先看违约条款", "干完再跑这条")
+        }
+        // 放行 → error 帧 + done(error) → finalizeRun 失败 → reconcile 收尾 → unregisterRun
+        release.countDown()
+        awaitUntil(message = "失败结算") {
+            !store.state.value.streaming && store.state.value.statusNotice.orEmpty().contains("本轮失败")
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("失败后排队条必须清空: ${state.queuedSteers}", state.queuedSteers.isEmpty())
+        assertFalse(state.isSteering)
+        // 不能无声丢弃：statusNotice + notices 必须逐条提示未送达文本
+        val notice = state.statusNotice.orEmpty()
+        assertTrue("失败结算必须给未送达提示: $notice", notice.contains("本轮失败"))
+        assertTrue("提示必须含第一条原文: $notice", notice.contains("先看违约条款"))
+        assertTrue("提示必须含第二条原文: $notice", notice.contains("干完再跑这条"))
+        assertTrue("提示必须说明可重新发送: $notice", notice.contains("可重新发送"))
+        assertTrue("notices 流必须收到同一提示: $collected", collected.any { it == notice })
+        // 草稿为空时把未送达文本放回编辑区（不丢失）
+        assertEquals(
+            "未送达排队文本应放回草稿",
+            "先看违约条款\n干完再跑这条",
+            state.draft?.text,
+        )
+        job.cancel()
+    }
+
+    @Test
+    fun failedRunSettleDoesNotOverwriteNonEmptyDraftWhenNotifying() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        startStreamingForSteerWithFailure(
+            release,
+            sseFrame(904, AgentStreamEvent(type = "error", code = "unknown", message = "ToolRetriesExceeded")),
+        )
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("先看违约条款"))
+        pump()
+        awaitUntil(message = "入队") { store.state.value.queuedSteers == listOf("先看违约条款") }
+        // 用户已经在编辑区写了新内容 → 失败结算不得覆盖
+        store.editDraft { it.copy(text = "我新写的草稿") }
+        pump()
+        release.countDown()
+        awaitUntil(message = "失败结算") {
+            !store.state.value.streaming && store.state.value.statusNotice.orEmpty().contains("先看违约条款")
+        }
+        pump()
+        val state = store.state.value
+        assertTrue(state.queuedSteers.isEmpty())
+        assertTrue("仍须给未送达提示: ${state.statusNotice}", state.statusNotice.orEmpty().contains("先看违约条款"))
+        assertEquals("已有草稿不得被覆盖", "我新写的草稿", state.draft?.text)
+    }
+
+    @Test
+    fun unsentQueuedSteersNoticeListsItemsAndTruncatesOverThree() {
+        assertEquals(
+            "本轮失败，已排队的插话/追问未送达：A；B（可重新发送）",
+            unsentQueuedSteersNotice(listOf("A", "B")),
+        )
+        assertEquals(
+            "本轮失败，已排队的插话/追问未送达：A；B C 单行化；D；等共 4 条（可重新发送）",
+            unsentQueuedSteersNotice(listOf("A", "B\nC 单行化", "D", "E")),
+        )
+    }
+
     @Test
     fun steerClearsQueuedOnLogoutAndRejectsReentryWhileInFlight() {
         val release = startStreamingForSteer()
