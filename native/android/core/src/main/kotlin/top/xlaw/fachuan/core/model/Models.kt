@@ -400,7 +400,7 @@ data class StreamActivityRecord(
     val work: JsonObject? = null,
 )
 
-/** `ui_action` / `ui_snapshot_request` 落点（本轮只保留记录，不发回执网络请求）。 */
+/** `ui_action` / `ui_snapshot_request` 落点（转录内保留记录；实时回执由 Store 发、replay 不重发）。 */
 data class UiActionRecord(
     val type: String,
     val id: String,
@@ -410,6 +410,14 @@ data class UiActionRecord(
     val batchId: String? = null,
     val sequence: Int? = null,
 )
+
+/** `POST /agent/ui-action-results` 回执（`success=false` 不是错误：等待方可能已超时）。 */
+@Serializable
+data class UiActionReceipt(val accepted: Boolean? = null, val success: Boolean? = null, val note: String? = null)
+
+/** `POST /agent/ui-snapshots/{request_id}` 回执（`success=false` 不是错误：等待方可能已超时）。 */
+@Serializable
+data class UiSnapshotReceipt(val accepted: Boolean? = null, val success: Boolean? = null, val note: String? = null)
 
 /** 历史用户消息里 `[已上传附件：name (attachment_id=…)]` 解析出的可点击附件引用（X4）。 */
 @Serializable

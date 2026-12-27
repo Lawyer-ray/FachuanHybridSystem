@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
@@ -65,6 +66,8 @@ import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -84,6 +87,7 @@ import top.xlaw.fachuan.core.state.RunPhase
 import top.xlaw.fachuan.core.state.RunRegistry
 import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.UiActionPolicy
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
@@ -215,6 +219,28 @@ internal interface SessionApi {
     /** 下载会话附件原件（X4 历史附件预览）；旧假实现可不覆写。 */
     fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray =
         throw UnsupportedOperationException("downloadAttachment not implemented")
+
+    // ── UI 动作回执 / 页面状态快照（D-21）；旧假实现可不覆写 ─────────────
+
+    /** `POST /agent/ui-action-results`；`success=false` 不是错误。 */
+    fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String = "",
+        detail: String = "",
+        observedLocation: String = "native",
+    ): UiActionReceipt = UiActionReceipt()
+
+    /** `POST /agent/ui-snapshots/{request_id}`；`success=false` 不是错误。 */
+    fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement> = emptyMap(),
+        route: String = "native",
+        note: String = "原生端无页面状态",
+        availableActions: List<String> = emptyList(),
+        blockedActions: List<String> = emptyList(),
+        privateState: Map<String, JsonElement> = emptyMap(),
+    ): UiSnapshotReceipt = UiSnapshotReceipt()
 }
 
 internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
@@ -328,6 +354,32 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
 
     override fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage =
         api.contractFolderEntries(contractId, subpath)
+
+    override fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String,
+        detail: String,
+        observedLocation: String,
+    ): UiActionReceipt = api.submitUiActionResult(callId, outcome, code, detail, observedLocation)
+
+    override fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement>,
+        route: String,
+        note: String,
+        availableActions: List<String>,
+        blockedActions: List<String>,
+        privateState: Map<String, JsonElement>,
+    ): UiSnapshotReceipt = api.submitUiSnapshot(
+        requestId,
+        state,
+        route,
+        note,
+        availableActions,
+        blockedActions,
+        privateState,
+    )
 
     override fun listSkills(scope: String): List<SkillSummary> = api.listSkills(scope)
 
@@ -548,6 +600,9 @@ class AppSessionStore internal constructor(
     private val finishedRuns: MutableSet<SessionRun> = Collections.newSetFromMap(IdentityHashMap())
     private val failedRunBubbles = HashMap<String, Set<String>>()
 
+    /** 本轮已处理的 `ui_action` / `ui_snapshot_request` 去重（`action:<callId>` / `snapshot:<requestId>`，随 run 清理）。 */
+    private val uiReceiptMarks = IdentityHashMap<SessionRun, MutableSet<String>>()
+
     /**
      * 待办快照拉取序号（后发起者胜）：`selectSession`/reconcile 的 `refreshPendingFor` 与 30s 轮询
      * `refreshGlobalPending` 可能乱序返回；旧请求晚到不得覆盖新快照（否则刚裁剪的已处理卡会短暂复活）。
@@ -755,6 +810,7 @@ class AppSessionStore internal constructor(
             runUserBubbles.clear()
             failedRunBubbles.clear()
             finishedRuns.clear()
+            uiReceiptMarks.clear()
         }
         // 旧 DraftBook 的 invalidate/wipe 由调用方在 IO 线程执行。
         oldBook?.let { }
@@ -2223,6 +2279,9 @@ class AppSessionStore internal constructor(
         } else {
             bubbleId
         }
+        // D-21：实时流里的 ui_action / ui_snapshot_request 发回执（replay 路径走 consumeReplayEvent，不重复回执）。
+        if (event.type == "ui_action") handleUiActionFrame(run, event, epoch)
+        if (event.type == "ui_snapshot_request") handleUiSnapshotFrame(run, event, epoch)
         // 多栏：带栏名且无占位的帧已被 `run.accept` 拒绝；能到这里的匿名帧（approval/question/meta 等）
         // 不写单栏正文，回落到主栏占位（bubbleId）。
         val targetBubbleId = laneBubbleId ?: bubbleId
@@ -2493,9 +2552,80 @@ class AppSessionStore internal constructor(
         unregisterRun(run, epoch)
     }
 
+    /**
+     * 实时 `ui_action`：按 [UiActionPolicy] 裁决（仅 `ui_copilot_open` 合法），命中站内路径时经
+     * [openWebPath] 让 ShellScreen 切 Web 标签；无论支持与否都异步发回执（失败静默，401 走登录失效）。
+     * 同一 run 内同一 `callId` 只处理一次；epoch 变化/登出后不再发出或回写。
+     */
+    private fun handleUiActionFrame(run: SessionRun, event: AgentStreamEvent, epoch: Long) {
+        val callId = event.callId?.takeIf { it.isNotBlank() } ?: return
+        val fresh = synchronized(runLock) {
+            if (runEpochs[run] == null || epoch != accountEpoch) return
+            uiReceiptMarks.getOrPut(run) { HashSet() }.add("action:$callId")
+        }
+        if (!fresh) return
+        val decision = UiActionPolicy.decideUiAction(event.action.orEmpty(), event.arguments)
+        val webPath = decision.webPath
+        if (webPath != null && epoch == accountEpoch) openWebPath(webPath)
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            try {
+                withContext(ioDispatcher) {
+                    api.submitUiActionResult(
+                        callId = callId,
+                        outcome = decision.outcome,
+                        code = decision.code,
+                        detail = decision.detail,
+                        observedLocation = decision.observedLocation,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (_: Exception) {
+                // 回执失败不影响聊天（等待方可能已超时，且下一次对账/重发都不应打断本轮）。
+            }
+        }
+    }
+
+    /** 实时 `ui_snapshot_request`：原生端无页面状态，固定回空快照（同口径 [UiActionPolicy.emptyUiSnapshot]）。 */
+    private fun handleUiSnapshotFrame(run: SessionRun, event: AgentStreamEvent, epoch: Long) {
+        val requestId = event.requestId?.takeIf { it.isNotBlank() } ?: return
+        val fresh = synchronized(runLock) {
+            if (runEpochs[run] == null || epoch != accountEpoch) return
+            uiReceiptMarks.getOrPut(run) { HashSet() }.add("snapshot:$requestId")
+        }
+        if (!fresh) return
+        val payload = UiActionPolicy.emptyUiSnapshot()
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            try {
+                withContext(ioDispatcher) {
+                    api.submitUiSnapshot(
+                        requestId = requestId,
+                        state = payload.state,
+                        route = payload.route,
+                        note = payload.note.orEmpty(),
+                        availableActions = payload.availableActions,
+                        blockedActions = payload.blockedActions,
+                        privateState = payload.privateState,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (_: Exception) {
+                // 同上：回执失败静默。
+            }
+        }
+    }
+
     private fun unregisterRun(run: SessionRun, epoch: Long) {
         synchronized(runLock) {
             activeRuns.remove(run)
+            uiReceiptMarks.remove(run)
             val sid = run.sessionId
             if (sid != null) runRegistry.release(sid, run)
             if (currentRun === run) currentRun = null
