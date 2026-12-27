@@ -17,6 +17,11 @@ from django.utils.text import slugify
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.workflow.models import WorkflowTemplate
 from apps.workflow.schemas.workflow_schemas import TemplateCreateIn, TemplateUpdateIn
+from apps.workflow.services.mcp_tool_risk import (
+    CONFIG_ALLOW_DANGEROUS,
+    classify_workflow_mcp_tool,
+    is_dangerous_acknowledged,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +108,29 @@ class WorkflowTemplateService:
                     code="STEP_TYPE_REQUIRES_SUPERUSER",
                     errors={"type": step_type or "mcp_tool"},
                 )
+            mcp_tool_name = _step_field(step, "mcp_tool").strip()
+            if mcp_tool_name:
+                # 安全审计 P2：Temporal 活动里没有审批弹窗。高危/紧急 MCP 工具（如
+                # execute_guarantee / submit_court_sms）不得被工作流无人值守自动执行，
+                # 除非超管在步骤 config 里显式 allow_dangerous=true（写入端与执行端
+                # 均按同一份 classify_risk 双闸门 + 审计日志）。
+                risk_value, risk_label, is_dangerous = classify_workflow_mcp_tool(mcp_tool_name)
+                if is_dangerous:
+                    if not is_dangerous_acknowledged(_step_config(step)):
+                        raise ValidationException(
+                            message=(
+                                f"MCP 工具 {mcp_tool_name}（风险等级：{risk_label}）不允许在工作流中自动执行；"
+                                f"确需编排请在步骤 config 里显式设置 {CONFIG_ALLOW_DANGEROUS}=true（仅超级管理员可写）"
+                            ),
+                            code="MCP_TOOL_DANGEROUS_NOT_ACKNOWLEDGED",
+                            errors={"mcp_tool": mcp_tool_name, "risk": risk_value},
+                        )
+                    logger.warning(
+                        "工作流模板允许高危 MCP 工具自动执行（超管显式确认）tool=%s risk=%s user=%s",
+                        mcp_tool_name,
+                        risk_value,
+                        getattr(user, "username", None) or getattr(user, "id", None),
+                    )
             if step_type == "http":
                 url = str(_step_config(step).get("url", "") or "")
                 if _HTTP_PREVIOUS_STEP_REF_RE.search(url):

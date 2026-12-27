@@ -942,18 +942,46 @@ async def execute_mcp_tool(mcp_tool_name: str, kwargs: dict) -> dict:
     """通用 MCP 工具调度器 —— 根据 tool name 动态调用对应 MCP 函数
 
     MCP 工具是同步函数，可能间接读写 ORM。
+
+    安全审计 P2（纵深防御）：Temporal 活动里没有审批弹窗。执行前按审批闸门同一份
+    ``classify_risk`` 再判一次风险；HIGH / CRITICAL 工具必须由超管在模板步骤 config
+    里显式 ``allow_dangerous=true`` 才能执行，否则抛非重试的 ApplicationError。
+    正常模板写入端（``WorkflowTemplateService.validate_steps_for_user``）已同样拦一道，
+    这里防的是存量模板 / 绕过校验的写入入口把高危工具调度出去。
     """
     from apps.core.infrastructure.db_workers import parallel_db
+    from apps.workflow.services.mcp_tool_risk import CONFIG_ALLOW_DANGEROUS, classify_workflow_mcp_tool
 
     fn = _get_mcp_tools().get(mcp_tool_name)
     if fn is None:
         raise ValueError(f"未知 MCP 工具: {mcp_tool_name}")
 
+    # allow_dangerous 是模板步骤的显式确认标记，不是 MCP 工具入参：从 kwargs 里
+    # 拆出来（否则带 **kwargs 的工具会收到它，且身份不清）。
+    tool_kwargs = dict(kwargs or {})
+    allow_dangerous = tool_kwargs.pop(CONFIG_ALLOW_DANGEROUS, False) is True
+    risk_value, risk_label, is_dangerous = classify_workflow_mcp_tool(mcp_tool_name, tool_kwargs)
+    if is_dangerous:
+        if not allow_dangerous:
+            from temporalio.exceptions import ApplicationError
+
+            raise ApplicationError(
+                f"MCP 工具 {mcp_tool_name}（风险等级：{risk_label}）未被授权在工作流中自动执行；"
+                f"需超管在模板步骤 config 显式设置 {CONFIG_ALLOW_DANGEROUS}=true（安全审计 P2）",
+                type="McpToolApprovalRequired",
+                non_retryable=True,
+            )
+        logger.warning(
+            "工作流执行高危 MCP 工具（超管已在模板显式确认）tool=%s risk=%s",
+            mcp_tool_name,
+            risk_value,
+        )
+
     # 按目标工具签名过滤 kwargs（2026-11-23 二轮审计 G5）：
     # `workflows._build_mcp_kwargs` 无条件注入 `case_id`，而大量 MCP 工具（模板/流程管理类）
     # 签名里根本没有 `case_id` → `fn(**kwargs)` 直接 TypeError，整个 run failed，
     # 错误还被包成通用失败看不出原因。这里只丢多余键，并留痕。
-    accepted_kwargs = _filter_kwargs_by_signature(fn, kwargs)
+    accepted_kwargs = _filter_kwargs_by_signature(fn, tool_kwargs)
     result = await parallel_db(fn)(**accepted_kwargs)
     return result if isinstance(result, dict) else {"data": result}
 
