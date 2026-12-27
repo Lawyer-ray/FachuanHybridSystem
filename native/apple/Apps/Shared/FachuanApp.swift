@@ -65,7 +65,10 @@ struct FachuanApp: App {
 
     #if os(macOS)
     private var mainWindow: some Scene {
-        let windows = WindowGroup("法穿", id: "main") {
+        // R2-005：「法穿」主窗必须是单实例 Scene（macOS 13+ `Window(_:id:)`）。旧 `WindowGroup` 在已有主窗时
+        // 收到 `fachuan://` 深链 / AppKit 状态恢复会多开 `main-AppWindow-2`；`Window` 的 identifier 固定为 `main`，
+        // `openWindow(id: "main")` 只会带回/重显同一个窗口，不会新建。
+        let windows = Window("法穿", id: "main") {
             AppRootView(settings: settings, model: model)
                 .frame(minWidth: 900, minHeight: 600)
         }
@@ -624,12 +627,14 @@ private struct FachuanMenuBarContainer: View {
     @Bindable var settings: SettingsStore
     @Environment(\.openWindow) private var openWindow
 
-    /// 主窗只允许 1 个：先在 NSApp.windows 里找已有主窗（含已关闭但仍在列表里的隐藏窗），
-    /// 一个都没有才让 SwiftUI 新建；避免 WindowGroup 的 openWindow 直接开成第 2 个主窗。
+    /// 主窗只允许 1 个（R2-005）：先在 NSApp.windows 里用 `MainWindowMatcher` 找已有主窗
+    /// （`Window("法穿", id: "main")` 的 identifier 是 `main`，兼容旧 `main-AppWindow-N`，排除 `secondary-bot*`；
+    /// 含已关闭但仍在列表里的隐藏窗），一个都没有才让 SwiftUI `openWindow(id: "main")` 新建/重显。
     private func showMainWindow() {
-        if let window = NSApp.windows.first(where: {
-            $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
-        }) {
+        let candidates = NSApp.windows.filter {
+            MainWindowMatcher.isMain(windowID: $0.identifier?.rawValue, title: $0.title)
+        }
+        if let window = candidates.first(where: \.isVisible) ?? candidates.first {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else {
