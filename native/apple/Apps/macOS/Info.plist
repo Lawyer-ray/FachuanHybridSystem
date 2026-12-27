@@ -90,6 +90,8 @@
 	</array>
 	<key>NSServices</key>
 	<array>
+		<!-- MAC-05：四条精准法律动作（全部指向 $(EXECUTABLE_NAME) 端口；标题与 ServicesProvider.swift 的 QuickAskServiceKind.menuTitle 逐字一致）。
+		     与 CFBundleName / 可执行文件名一致（FachuanMac 的 PRODUCT_NAME 与 EXECUTABLE_NAME 均为 法穿SI Copilot）；写死 FachuanMac 会让服务端口找不到 App。 -->
 		<dict>
 			<key>NSMenuItem</key>
 			<dict>
@@ -98,7 +100,6 @@
 			</dict>
 			<key>NSMessage</key>
 			<string>handleFachuanService</string>
-			<!-- 与 CFBundleName / 可执行文件名一致（FachuanMac 的 PRODUCT_NAME 与 EXECUTABLE_NAME 均为 法穿SI Copilot）；写死 FachuanMac 会让服务端口找不到 App -->
 			<key>NSPortName</key>
 			<string>$(EXECUTABLE_NAME)</string>
 			<key>NSSendTypes</key>
@@ -106,6 +107,54 @@
 				<string>NSStringPboardType</string>
 				<string>public.utf8-plain-text</string>
 				<string>public.file-url</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：审查选中条款风险</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanClauseRiskService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：改写为我方有利条款</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanRewriteClauseService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：解析法院送达短信</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanCourtSmsService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
 			</array>
 		</dict>
 	</array>

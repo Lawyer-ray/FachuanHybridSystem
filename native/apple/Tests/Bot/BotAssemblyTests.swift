@@ -691,12 +691,12 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertFalse(persistentInput.memoryOnly)
         XCTAssertNil(persistentInput.memoryOnlyNotice, "正常落盘时输入区不显示降级提示")
 
-        // 副窗口（AppModel.makeSecondaryWindowStore 传 storage: nil）→ memoryOnly → 必须提示。
+        // MAC-03：主窗 ProtectedDraftStorage 派生副窗 WAL 行级草稿仓（各写独立 draft_key），不再 memoryOnly。
         let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
-        XCTAssertTrue(secondary.draftsInMemoryOnly)
+        XCTAssertFalse(secondary.draftsInMemoryOnly)
         let secondaryInput = BotComposerInput(store: secondary)
-        XCTAssertTrue(secondaryInput.memoryOnly)
-        XCTAssertEqual(secondaryInput.memoryOnlyNotice, "身份或存储保护不可用，草稿仅本次可用")
+        XCTAssertFalse(secondaryInput.memoryOnly)
+        XCTAssertNil(secondaryInput.memoryOnlyNotice)
         await app.logout()
     }
 
@@ -827,7 +827,7 @@ final class BotAssemblyTests: XCTestCase {
         let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
         XCTAssertTrue(app.isOwnedStore(primary))
         XCTAssertTrue(app.isOwnedStore(secondary))
-        XCTAssertTrue(secondary.draftsInMemoryOnly, "辅助窗口遵循单写者原则，不抢写主窗口加密草稿档案")
+        XCTAssertFalse(secondary.draftsInMemoryOnly, "MAC-03：副窗派生行级草稿仓，各写独立 draft_key 不抢主窗草稿")
 
         try await waitFor { !secondary.sessions.isEmpty }
         await secondary.selectSession("B")

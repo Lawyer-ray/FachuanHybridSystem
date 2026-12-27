@@ -24,6 +24,15 @@ struct FachuanApp: App {
         _model = State(initialValue: model)
         NotificationCenterBridge.installSystemDelegate()
         OpenEventBridge.shared.register(model: model)
+        #if os(macOS)
+        WindowTabbingCoordinator.shared.configure()
+        FachuanServiceAccess.canUseQuickAsk = { [weak model] in model?.canUseQuickAsk == true }
+        FachuanServiceAccess.isPrivacyShielded = { [weak model] in model?.isPrivacyShielded ?? true }
+        FachuanServiceAccess.deliver = { [weak model] kind, text in
+            guard let model else { return }
+            QuickAskPanelController.shared.presentService(kind, text: text, model: model)
+        }
+        #endif
     }
 
     @SceneBuilder
@@ -186,6 +195,15 @@ private struct AppRootView: View {
             let autoSend = (note.userInfo?["autoSend"] as? Bool) ?? false
             model.ingestEcosystemPrompt(text, autoSend: autoSend)
         }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanQuickAskService)) { note in
+            guard !isSecondaryWindow,
+                  let raw = note.userInfo?["kind"] as? String,
+                  let kind = QuickAskServiceKind(rawValue: raw),
+                  let text = note.userInfo?["text"] as? String else { return }
+            QuickAskPanelController.shared.presentService(kind, text: text, model: model)
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenterFromEcosystem)) { _ in
             guard !isSecondaryWindow else { return }
             model.requestedTab = (UUID(), true)

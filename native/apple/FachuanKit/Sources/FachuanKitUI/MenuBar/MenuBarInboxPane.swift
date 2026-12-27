@@ -237,6 +237,32 @@ public struct MenuBarInboxPane: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowAccessibilityLabel(row))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .fachuanMenuBarInboxContextMenu(
+            row: row,
+            capabilities: ContextMenuCapabilities(
+                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                hasWeChatService: MacSharingBridge.isWeChatAvailable
+            )
+        ) { action in
+            handleInboxContextAction(action, row: row)
+        }
+    }
+
+
+    /// MAC-01：收件箱行级右键动作（与列表主操作同源：选中/标已读）。
+    private func handleInboxContextAction(_ action: String, row: InboxMessageRow) {
+        switch action {
+        case "menubar.inbox.openDetail":
+            Task { @MainActor in await store.selectInboxMessage(row.id) }
+        case "menubar.inbox.toggleRead":
+            Task { @MainActor in
+                _ = await store.toggleInboxRead(messageId: row.id, read: row.isUnread)
+            }
+        case "menubar.inbox.copySubject":
+            fachuanCopy(row.subject)
+        default:
+            break
+        }
     }
 
     /// 原型 `.msg-subject` 12.5/650（未读）/500；`.msg-time` 10.5 subtle；来源标签在第二行行尾。

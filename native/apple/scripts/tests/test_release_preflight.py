@@ -113,13 +113,46 @@ class ReleasePreflightTests(unittest.TestCase):
         self.assertEqual(info["CFBundleName"], "$(PRODUCT_NAME)")
         self.assertEqual(info["CFBundleExecutable"], "$(EXECUTABLE_NAME)")
         services = info["NSServices"]
-        self.assertEqual(len(services), 1)
-        self.assertEqual(services[0]["NSMessage"], "handleFachuanService")
-        self.assertEqual(services[0]["NSPortName"], "$(EXECUTABLE_NAME)")
+        expected_services = {
+            "handleFachuanService": "发送到法穿SI Copilot 审阅",
+            "handleFachuanClauseRiskService": "法穿：审查选中条款风险",
+            "handleFachuanRewriteClauseService": "法穿：改写为我方有利条款",
+            "handleFachuanCourtSmsService": "法穿：解析法院送达短信",
+        }
+        self.assertEqual(len(services), len(expected_services), "MAC-05：NSServices 必须为 4 条精准法律动作")
+        self.assertEqual(
+            [service["NSMessage"] for service in services],
+            list(expected_services),
+            "NSServices 顺序与消息名必须与 QuickAskServiceKind 一致",
+        )
+        for service in services:
+            message = service["NSMessage"]
+            self.assertEqual(service["NSPortName"], "$(EXECUTABLE_NAME)")
+            self.assertEqual(service["NSMenuItem"]["default"], expected_services[message])
         project = PROJECT_YML.read_text(encoding="utf-8")
         self.assertIn("PRODUCT_NAME: 法穿SI Copilot", project)
         # 占位符仍保留在 project.yml（真实公钥由发布时通过 SPARKLE_PUBLIC_ED_KEY 注入）
         self.assertIn("SPARKLE_PUBLIC_ED_KEY: REPLACE_WITH_SPARKLE_GENERATE_KEYS_PUBLIC_KEY", project)
+
+    def test_services_provider_implements_all_four_ns_service_handlers(self) -> None:
+        with INFO_PLIST.open("rb") as fh:
+            info = plistlib.load(fh)
+        provider = (APPLE_DIR / "Apps" / "macOS" / "ServicesProvider.swift").read_text(encoding="utf-8")
+        for service in info["NSServices"]:
+            message = service["NSMessage"]
+            self.assertIn(f"@objc func {message}(", provider, f"ServicesProvider 缺少 {message} 实现")
+            self.assertIn(f'case .{self._service_kind(message)}', provider)
+            self.assertIn(service["NSMenuItem"]["default"], provider, f"{message} 菜单标题需与 Info.plist 逐字一致")
+
+    @staticmethod
+    def _service_kind(message: str) -> str:
+        kinds = {
+            "handleFachuanService": "review",
+            "handleFachuanClauseRiskService": "clauseRisk",
+            "handleFachuanRewriteClauseService": "rewriteClause",
+            "handleFachuanCourtSmsService": "courtSms",
+        }
+        return kinds[message]
 
 
 if __name__ == "__main__":

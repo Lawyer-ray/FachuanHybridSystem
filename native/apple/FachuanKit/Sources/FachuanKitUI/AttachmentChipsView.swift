@@ -144,6 +144,28 @@ public struct AttachmentChipsView: View {
             )
         )
         .help(invalid.map { "\(attachment.filename)：\($0)" } ?? "\(attachment.filename)（\(fachuanFileSize(attachment.size))）")
+        // MAC-01：附件芯片右键（QuickLook 速览 / 从草稿移除）。
+        .fachuanContextMenu(
+            items: ContextMenuPlanner.attachmentChip(
+                isDraft: true,
+                hasLocalData: attachment.data != nil,
+                needsReselection: attachment.needsReselection,
+                canDownload: false,
+                canRemove: true,
+                capabilities: ContextMenuCapabilities(isLoggedIn: true)
+            )
+        ) { action in
+            switch action {
+            case "attachment.quickLook":
+                if let data = attachment.data {
+                    _ = QuickLookLocalPreview.shared.present(data: data, filename: attachment.filename)
+                }
+            case "attachment.removeFromDraft":
+                onRemove(attachment.id)
+            default:
+                break
+            }
+        }
     }
 }
 

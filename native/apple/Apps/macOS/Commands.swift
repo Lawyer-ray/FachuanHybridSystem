@@ -82,6 +82,12 @@ struct FachuanCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
 
+            // MAC-03：原生窗口标签页（同组标签写独立 draft_key）。
+            Button("新建标签页") {
+                performNewTab()
+            }
+            .keyboardShortcut("t", modifiers: .command)
+
             Button("命令面板") {
                 performOpenCommandPalette()
             }
@@ -137,6 +143,13 @@ struct FachuanCommands: Commands {
                 performSwitchTab(isBot: false)
             }
             .keyboardShortcut("2", modifiers: .command)
+
+            Divider()
+
+            Button("置顶当前窗口") {
+                performTogglePin()
+            }
+            .keyboardShortcut("p", modifiers: [.control, .command])
         }
 
         // View：界面字号（B0：只改原生 SwiftUI 界面乘数，默认 100%；⌘+ / ⌘− / ⌘0 到边界置灰）。
@@ -179,6 +192,35 @@ struct FachuanCommands: Commands {
 
     private func performOpenSecondaryWindow() {
         openWindow(id: "secondary-bot")
+    }
+
+    /// MAC-03：新建同组标签页（优先并入当前 key window 的 tabGroup）。
+    private func performNewTab() {
+        WindowTabbingCoordinator.shared.configure()
+        guard let host = NSApp.keyWindow else {
+            openWindow(id: "secondary-bot")
+            return
+        }
+        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+        openWindow(id: "secondary-bot")
+        Task { @MainActor in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(25))
+                if let fresh = NSApp.windows.first(where: {
+                    !existing.contains(ObjectIdentifier($0))
+                        && $0.identifier?.rawValue.hasPrefix("secondary-bot-AppWindow") == true
+                }) {
+                    _ = WindowTabbingCoordinator.shared.addTab(to: host, newWindow: fresh)
+                    return
+                }
+            }
+        }
+    }
+
+    /// MAC-03：切换当前窗口置顶（floating / normal）。
+    private func performTogglePin() {
+        guard let window = NSApp.keyWindow else { return }
+        _ = WindowTabbingCoordinator.shared.togglePin(window: window)
     }
 
     private func performOpenCommandPalette() {

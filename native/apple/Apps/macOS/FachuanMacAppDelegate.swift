@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import Foundation
+import FachuanKit
 
 /// macOS 应用委托：从 `PushNotificationManager.swift`（共享文件）迁出，
 /// 避免无宿主的 `FachuanBotTests` 链接 Sparkle（`AppUpdaterBridge`）。
@@ -20,6 +21,45 @@ final class FachuanMacAppDelegate: NSObject, NSApplicationDelegate {
     /// 深链与 LaunchServices 文件投递唯一入口：`fachuan://` 与 `file://` 一次拿全 `[URL]`。
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in OpenEventBridge.shared.receive(urls) }
+    }
+
+    /// MAC-01：Dock 右键菜单（隐私锁/未登录时不列最近案件标题，仅打开主窗/新建独立办案窗口）。
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let model = OpenEventBridge.shared.currentModel else { return nil }
+        let recents = (model.store?.sessions ?? [])
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(3)
+            .map { session in
+                DockRecentItem(
+                    id: session.sessionId,
+                    title: session.title.isEmpty ? (session.scopeName ?? "会话") : session.title,
+                    subtitle: session.scopeName ?? ""
+                )
+            }
+        return DockMenuBuilder.buildMenu(
+            isPrivacyShielded: model.isPrivacyShielded,
+            isLoggedIn: model.user != nil,
+            pendingCount: model.menuBarBadgeState.pending,
+            unclaimedCount: model.menuBarStore?.financePendingCount ?? 0,
+            recentItems: Array(recents)
+        ) { action in
+            switch action {
+            case .openMainWindow:
+                OpenEventBridge.shared.showMainWindow()
+            case .newIndependentWindow:
+                OpenEventBridge.shared.openSecondaryWindowIfAvailable()
+            case .newChat:
+                OpenEventBridge.shared.showMainWindow()
+                Task { @MainActor in await model.store?.newSession() }
+            case .openSession(let id):
+                OpenEventBridge.shared.showMainWindow()
+                Task { @MainActor in await model.store?.selectSession(id) }
+            case .openCourtSms, .openInbox, .openFinance:
+                let tab: MenuBarTab = action == .openCourtSms ? .courtSms : (action == .openInbox ? .inbox : .finance)
+                Task { @MainActor in await model.menuBarStore?.selectTab(tab) }
+                OpenEventBridge.shared.showMainWindow()
+            }
+        }
     }
 
     /// 主窗关闭后点 Dock 图标 / 外部唤起：只激活并唤起主窗，不在 reopen 里做重活。

@@ -171,6 +171,7 @@ targets:
       - path: Apps/Shared/SettingsStore.swift
       - path: Apps/Shared/SpotlightIndexer.swift
       - path: Apps/macOS/ServicesProvider.swift
+      - path: Apps/macOS/QuickAskSessionController.swift
       - path: Apps/macOS/SettingsPermissionMonitor.swift
     dependencies:
       - package: FachuanKit
