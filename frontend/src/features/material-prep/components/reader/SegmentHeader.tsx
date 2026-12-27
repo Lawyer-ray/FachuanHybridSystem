@@ -95,7 +95,7 @@ export function SegmentHeader({
           onClick={onMerge}
           title="把这段并入上一份"
           aria-label="并入上一份"
-          className="flex h-7 flex-none items-center gap-1 rounded-card border border-border bg-card px-2 text-small transition-colors hover:bg-secondary max-[760px]:w-7 max-[760px]:justify-center max-[760px]:px-0"
+          className="flex h-7 flex-none items-center gap-1 rounded-card border border-border bg-card px-2 text-small transition-colors hover:bg-secondary pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center max-[760px]:w-7 max-[760px]:px-0 pointer-coarse:max-[760px]:w-11"
         >
           <Split className="h-3.5 w-3.5" />
           <span className="max-[760px]:hidden">并入上一份</span>

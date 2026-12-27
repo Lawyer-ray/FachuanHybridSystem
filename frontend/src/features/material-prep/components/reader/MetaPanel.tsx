@@ -255,7 +255,7 @@ export function MetaPanel({
                 aria-label={picking ? '取消标来源' : '标来源'}
                 aria-pressed={picking}
                 className={cn(
-                  'grid h-5 w-5 place-items-center rounded transition-colors',
+                  'tap-expand grid h-5 w-5 place-items-center rounded transition-colors',
                   picking ? 'bg-status-yellow-bg text-status-yellow-fg' : 'text-zinc-400 hover:bg-secondary hover:text-foreground',
                 )}
               >
@@ -290,7 +290,7 @@ export function MetaPanel({
               <select
                 value={f.v}
                 onChange={(e) => ops.setValue(di, e.target.value)}
-                className="h-8 rounded-card border border-input bg-background px-2 text-body outline-none"
+                className="h-8 rounded-card border border-input bg-background px-2 text-body outline-none pointer-coarse:h-11"
               >
                 <option value="">— 选择 —</option>
                 {f.opts.map((o) => (

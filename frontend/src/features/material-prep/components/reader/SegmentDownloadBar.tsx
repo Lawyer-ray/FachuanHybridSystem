@@ -26,7 +26,7 @@ import type { SegmentDownloads, SegmentFileKind, SegmentRowDownload } from './us
 
 /** 工具条按钮样式：左栏只有 232~268px 宽，放不下 PBTN 的 30px 高 + 13px 内边距 */
 const BAR_BTN =
-  'flex h-[24px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-1.5 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50'
+  'flex h-[24px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-1.5 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:px-2'
 
 export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?: number }) {
   const { segments, sel } = dl

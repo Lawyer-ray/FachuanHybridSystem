@@ -16,7 +16,7 @@ export function DemoPage() {
     <div className="mx-auto min-h-[calc(var(--app-vh)*100)] max-w-[1080px] px-6 py-10">
       <div className="flex items-center gap-2">
         <div className="text-meta font-semibold tracking-[0.12em] text-muted-foreground">演示空间 · 样例数据</div>
-        <Link to={ROUTES.home} className="ml-auto text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground">
+        <Link to={ROUTES.home} className="ml-auto inline-flex items-center text-meta text-muted-foreground underline underline-offset-4 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2">
           返回工作台
         </Link>
       </div>
