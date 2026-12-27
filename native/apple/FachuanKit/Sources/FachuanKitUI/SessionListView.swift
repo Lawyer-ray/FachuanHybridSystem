@@ -3,6 +3,102 @@
 import SwiftUI
 import FachuanKit
 
+// MARK: - 侧栏派生列表缓存
+
+/// 侧栏派生数据（筛选结果 / 项目树 / 时间分组 / 已归档分区 / 非归档计数）的输入键。
+/// 任一输入变化产生新键；同键命中缓存时不再重跑 `SessionFilter.filter + SessionTreeBuilder.build/filter + 排序`。
+struct SessionListDerivedKey: Equatable, Sendable {
+    var sessions: [AgentSession]
+    var scopeOptions: [ScopeOption]
+    var quickFilter: SessionQuickFilter
+    var pinnedIDs: Set<String>
+    var archivedIDs: Set<String>
+    var pendingSessionIds: Set<String>
+    var runningSessionIds: Set<String>
+    var query: String
+}
+
+/// 一次派生计算的完整结果：`tree` 与 `timeGroups` 共享同一次 `SessionFilter.filter` 输出。
+struct SessionListDerivedSnapshot: Equatable, Sendable {
+    var key: SessionListDerivedKey
+    var filtered: [AgentSession]
+    var tree: [SessionGroupNode]
+    var timeGroups: [SessionTimeGroup]
+    var archivedSessions: [AgentSession]
+    var activeNonArchivedCount: Int
+
+    static func compute(_ key: SessionListDerivedKey) -> SessionListDerivedSnapshot {
+        let filtered = SessionFilter.filter(
+            key.sessions,
+            quickFilter: key.quickFilter,
+            pinnedIDs: key.pinnedIDs,
+            archivedIDs: key.archivedIDs,
+            pendingSessionIds: key.pendingSessionIds,
+            runningSessionIds: key.runningSessionIds
+        )
+        let tree = SessionTreeBuilder.filter(
+            SessionTreeBuilder.build(sessions: filtered, scopeOptions: key.scopeOptions),
+            query: key.query
+        )
+        let timeGroups = SessionTimeGrouper.group(
+            SessionTimeGrouper.filter(filtered, scopeOptions: key.scopeOptions, query: key.query)
+        )
+        let archivedSessions = SessionFilter.archived(
+            key.sessions,
+            archivedIDs: key.archivedIDs,
+            query: key.query
+        )
+        let activeNonArchivedCount = key.sessions.reduce(into: 0) { count, session in
+            if !key.archivedIDs.contains(session.sessionId) { count += 1 }
+        }
+        return SessionListDerivedSnapshot(
+            key: key,
+            filtered: filtered,
+            tree: tree,
+            timeGroups: timeGroups,
+            archivedSessions: archivedSessions,
+            activeNonArchivedCount: activeNonArchivedCount
+        )
+    }
+}
+
+/// 纯值派生缓存：同键复用上次快照；`buildCount` 供测试钉住「输入不变不重算」。
+struct SessionListDerivedCache: Equatable, Sendable {
+    private(set) var snapshot: SessionListDerivedSnapshot?
+    private(set) var buildCount = 0
+
+    func cached(for key: SessionListDerivedKey) -> SessionListDerivedSnapshot? {
+        guard let snapshot, snapshot.key == key else { return nil }
+        return snapshot
+    }
+
+    @discardableResult
+    mutating func refresh(for key: SessionListDerivedKey) -> SessionListDerivedSnapshot {
+        if let snapshot, snapshot.key == key { return snapshot }
+        buildCount += 1
+        let next = SessionListDerivedSnapshot.compute(key)
+        snapshot = next
+        return next
+    }
+}
+
+/// 当前会话自动已读策略（AUDIT P3-2）：只有「当前会话自身 updatedAt 变化」且「用户正看着 Bot 标签且应用在前台」
+/// 才自动标已读；其它会话刷新、切到 Web 标签、后台更新都不再把当前会话无脑标已读。
+enum SessionListReadPolicy {
+    static func shouldAutoMarkCurrentRead(
+        currentSessionId: String?,
+        oldSessions: [AgentSession],
+        newSessions: [AgentSession],
+        isViewingActive: Bool
+    ) -> Bool {
+        guard isViewingActive, let currentSessionId else { return false }
+        let oldUpdatedAt = oldSessions.first(where: { $0.sessionId == currentSessionId })?.updatedAt
+        let newUpdatedAt = newSessions.first(where: { $0.sessionId == currentSessionId })?.updatedAt
+        guard let newUpdatedAt else { return false }
+        return oldUpdatedAt != newUpdatedAt
+    }
+}
+
 public struct SessionListView: View {
     public let sessions: [AgentSession]
     public let scopeOptions: [ScopeOption]
@@ -47,6 +143,7 @@ public struct SessionListView: View {
     public let onOpenCommandPaletteHost: (() -> Void)?
 
     @Environment(\.sessionCommandContext) var commandContext
+    @Environment(\.scenePhase) var scenePhase
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.accessibilityReduceTransparency) var reduceTransparency
 
@@ -58,12 +155,12 @@ public struct SessionListView: View {
     @State var renamingSessionId: String?
     @State var renameDraft = ""
     @State var deletingSession: AgentSession?
-    @State var hoveredGroupId: String?
-    @State var hoveredSessionId: String?
-    @State var hoveredGroupToggle = false
     @State var quickFilter: SessionQuickFilter = .recent
     /// 快捷筛选计数缓存：只在会话/本机偏好/待办集合变化时重算（见 `refreshQuickFilterCounts()`）。
     @State var cachedQuickFilterCounts: [SessionQuickFilter: Int] = [:]
+    /// 派生列表缓存（tree / timeGroups / archivedSessions / activeNonArchivedCount）：
+    /// 只在输入变化时由 `refreshDerived()` 重算，hover / 折叠 / 焦点变化不再重跑整棵树的筛选与排序。
+    @State var derivedCache = SessionListDerivedCache()
     @State var archivedExpanded = false
     @State var localState = SessionLocalState()
     @State var loadedAccountKey: String?
@@ -233,42 +330,49 @@ public struct SessionListView: View {
         if next != cachedQuickFilterCounts { cachedQuickFilterCounts = next }
     }
 
-    func filteredSessions(for filter: SessionQuickFilter) -> [AgentSession] {
-        SessionFilter.filter(
-            sessions,
-            quickFilter: filter,
+    var derivedKey: SessionListDerivedKey {
+        SessionListDerivedKey(
+            sessions: sessions,
+            scopeOptions: scopeOptions,
+            quickFilter: quickFilter,
             pinnedIDs: localState.pinnedIDs,
             archivedIDs: localState.archivedIDs,
             pendingSessionIds: effectivePendingSessionIds,
-            runningSessionIds: effectiveRunningSessionIds
-        )
-    }
-
-    var tree: [SessionGroupNode] {
-        let base = SessionTreeBuilder.build(sessions: filteredSessions(for: quickFilter), scopeOptions: scopeOptions)
-        return SessionTreeBuilder.filter(base, query: debouncedQuery)
-    }
-
-    var timeGroups: [SessionTimeGroup] {
-        let base = SessionTimeGrouper.filter(
-            filteredSessions(for: quickFilter),
-            scopeOptions: scopeOptions,
+            runningSessionIds: effectiveRunningSessionIds,
             query: debouncedQuery
         )
-        return SessionTimeGrouper.group(base)
     }
 
-    var isActiveListEmpty: Bool {
-        groupingMode == .byProject ? tree.isEmpty : timeGroups.isEmpty
+    /// 派生快照：正常情况下命中 `refreshDerived()` 预热的缓存；首帧或任何尚未刷新到的输入变化
+    /// 走同步兜底（不写状态），保证界面绝不读旧值。
+    var derivedSnapshot: SessionListDerivedSnapshot {
+        let key = derivedKey
+        if let cached = derivedCache.cached(for: key) { return cached }
+        return SessionListDerivedSnapshot.compute(key)
     }
 
-    var activeNonArchivedCount: Int {
-        sessions.filter { !localState.archivedIDs.contains($0.sessionId) }.count
+    /// 输入变化时刷新派生缓存；同键命中时直接返回，不写 `@State`、不触发额外渲染。
+    func refreshDerived() {
+        let key = derivedKey
+        guard derivedCache.cached(for: key) == nil else { return }
+        var next = derivedCache
+        next.refresh(for: key)
+        derivedCache = next
     }
 
-    var archivedSessions: [AgentSession] {
-        SessionFilter.archived(sessions, archivedIDs: localState.archivedIDs, query: debouncedQuery)
+    var tree: [SessionGroupNode] { derivedSnapshot.tree }
+
+    var timeGroups: [SessionTimeGroup] { derivedSnapshot.timeGroups }
+
+    var isActiveListEmpty: Bool { isActiveListEmpty(in: derivedSnapshot) }
+
+    func isActiveListEmpty(in snapshot: SessionListDerivedSnapshot) -> Bool {
+        groupingMode == .byProject ? snapshot.tree.isEmpty : snapshot.timeGroups.isEmpty
     }
+
+    var activeNonArchivedCount: Int { derivedSnapshot.activeNonArchivedCount }
+
+    var archivedSessions: [AgentSession] { derivedSnapshot.archivedSessions }
 
     var projectOptions: [ScopeOption] {
         scopeOptions.filter { $0.kind == "contract" }
@@ -301,6 +405,7 @@ public struct SessionListView: View {
     // MARK: - Body
 
     public var body: some View {
+        let derived = derivedSnapshot
         VStack(spacing: 0) {
             SessionSidebarNav(
                 selectedScope: selectedScope,
@@ -338,16 +443,16 @@ public struct SessionListView: View {
                 .fill(FachuanColor.border.opacity(0.45))
                 .frame(height: 0.5)
 
-            historySectionHeader
+            historySectionHeader(activeNonArchivedCount: derived.activeNonArchivedCount)
 
             if quickFilter != .recent {
                 activeFilterChipBar
             }
 
-            if sessions.isEmpty || (isActiveListEmpty && archivedSessions.isEmpty) {
+            if sessions.isEmpty || (isActiveListEmpty(in: derived) && derived.archivedSessions.isEmpty) {
                 emptyState
             } else {
-                sessionList
+                sessionList(derived)
             }
 
             SessionSidebarFooter(
@@ -363,27 +468,49 @@ public struct SessionListView: View {
             loadLocalStateForAccount()
             markCurrentSessionRead()
             refreshQuickFilterCounts()
+            refreshDerived()
         }
         .onChange(of: effectiveAccountKey) { _, _ in
             loadLocalStateForAccount()
             markCurrentSessionRead()
             refreshQuickFilterCounts()
+            refreshDerived()
         }
         .onChange(of: currentSessionId) { _, _ in
             markCurrentSessionRead()
         }
-        .onChange(of: sessions) { _, _ in
-            markCurrentSessionRead()
+        .onChange(of: sessions) { oldSessions, newSessions in
             refreshQuickFilterCounts()
+            refreshDerived()
+            if SessionListReadPolicy.shouldAutoMarkCurrentRead(
+                currentSessionId: currentSessionId,
+                oldSessions: oldSessions,
+                newSessions: newSessions,
+                isViewingActive: commandContext.isActive && scenePhase == .active
+            ) {
+                markCurrentSessionRead()
+            }
         }
         .onChange(of: localState) { _, _ in
             refreshQuickFilterCounts()
+            refreshDerived()
         }
         .onChange(of: effectivePendingSessionIds) { _, _ in
             refreshQuickFilterCounts()
+            refreshDerived()
         }
         .onChange(of: effectiveRunningSessionIds) { _, _ in
             refreshQuickFilterCounts()
+            refreshDerived()
+        }
+        .onChange(of: quickFilter) { _, _ in
+            refreshDerived()
+        }
+        .onChange(of: debouncedQuery) { _, _ in
+            refreshDerived()
+        }
+        .onChange(of: scopeOptions) { _, _ in
+            refreshDerived()
         }
         .task(id: query) {
             // W22-02 #5：侧栏搜索 250ms 防抖。新按键会取消旧任务，过期查询绝不回写；

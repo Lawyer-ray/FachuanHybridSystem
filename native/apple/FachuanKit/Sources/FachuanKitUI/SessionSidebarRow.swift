@@ -204,12 +204,13 @@ struct SessionSidebarGroupHeader: View {
     let depth: Int
     let isCollapsed: Bool
     let isCurrentGroup: Bool
-    let isHovered: Bool
     let isKeyboardFocused: Bool
     let trailingHint: String?
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 组头 hover 态下沉到行内 `@State`：滑过分组头只重算组头自身，不写父 `SessionListView` 的 `@State`。
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: onToggle) {
@@ -255,6 +256,7 @@ struct SessionSidebarGroupHeader: View {
             isKeyboardFocused: isKeyboardFocused,
             cornerRadius: FachuanRadius.card
         ))
+        .onHover { isHovered = $0 }
         .help(label)
         .accessibilityLabel(label)
         .accessibilityValue("\(count) 个会话，\(isCollapsed ? "已折叠" : "已展开")")
@@ -267,7 +269,6 @@ struct SessionSidebarRow: View {
     let session: AgentSession
     let displayTitle: String
     let isCurrent: Bool
-    let isHovered: Bool
     let isKeyboardFocused: Bool
     let isPinned: Bool
     let isArchived: Bool
@@ -278,13 +279,14 @@ struct SessionSidebarRow: View {
     let canRename: Bool
 
     let onSelect: () -> Void
-    let onHoverChanged: (Bool) -> Void
     let onTogglePin: () -> Void
     let onToggleArchive: () -> Void
     let onStartRename: () -> Void
     let onRequestDelete: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 行内 hover 态：只驱动本行高亮与「…」按钮显隐，不再回调父视图写 `@State` 重算整棵侧栏。
+    @State private var isHovered = false
 
     private var showsMoreButton: Bool {
         isHovered || isCurrent
@@ -384,7 +386,7 @@ struct SessionSidebarRow: View {
         }
         .disabled(isDisabled)
         .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: showsMoreButton)
-        .onHover(perform: onHoverChanged)
+        .onHover { isHovered = $0 }
         .help(displayTitle)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
         .contextMenu {
