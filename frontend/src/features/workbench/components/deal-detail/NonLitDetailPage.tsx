@@ -213,6 +213,8 @@ export function NonLitDetailPage() {
     <main className={DETAIL_PAGE_CLS}>
       <DetailHeader
         deal={deal}
+        deadlines={deadlines}
+        today={d.today}
         onOpenActions={() => setActionsOpen(true)}
         extraActions={<ClientUploadAction deal={deal} />}
       />

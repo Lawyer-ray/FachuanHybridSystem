@@ -249,7 +249,7 @@ export function DealDetailPage() {
       <DetailHeader
         deal={deal}
         /* 画了进度条（chain）或程序图（multi）时，阶段已在顶部/卡头说过，页头不再重复 */
-        stageChips={showStepper || showOverview ? undefined : stageChips}
+        stageChips={showStepper || showOverview ? undefined : stageChips} deadlines={deadlines} today={d.today}
         onOpenActions={() => setActionsFor({ id: null, label: '' })}
       />
 

@@ -41,7 +41,7 @@ export {
   writeCaseSectionView,
 } from './detail/case-section-domain'
 
-export type { Deadline, DueTone } from './detail/rail-domain'
+export type { Deadline, DeadlineCandidate, DueTone, NearestDeadline } from './detail/rail-domain'
 export {
   buildDeadlines,
   contactGroups,
@@ -51,12 +51,14 @@ export {
   dueToneLabel,
   feeStats,
   moneyRows,
+  nearestDeadline,
   railFacts,
   railParties,
 } from './detail/rail-domain'
 
 export { canDrawTermBar, contractTermFilled } from './detail/term-domain'
-export { crumbName, headerMetaParts } from './detail/header-domain'
+export type { DeadlineChipView } from './detail/header-domain'
+export { crumbName, deadlineChipClasses, deadlineChipView, headerMetaParts } from './detail/header-domain'
 
 export type { TextSegment } from './detail/filename-text'
 export { shortDocName, splitLinkText, stripEntryParens } from './detail/filename-text'

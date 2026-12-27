@@ -188,6 +188,8 @@ export function CaseDetailPage() {
         contractId={contractId}
         contractName={contractName}
         siblings={siblingCases}
+        deadlines={deadlines}
+        today={today}
         onDraft={() => draft.openFor(caseId)}
         onOpenActions={contractId != null ? () => setCaseActionsOpen(true) : undefined}
         onLinkPrevious={() => setLinkOpen(true)}

@@ -43,8 +43,9 @@ export function CaseDetailRail({
   const facts = caseFacts(raw)
   const contactRows = raw.contacts ?? []
 
+  // `id` 是页头「最近期限」chip 的滚动落点：本卡第一节就是期限，落到卡顶即期限节顶
   return (
-    <div className="rounded-panel border border-border bg-card">
+    <div id="rail-deadlines" className="rounded-panel border border-border bg-card">
       <RailSection
         title="期限"
         action={onAddDue ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined}

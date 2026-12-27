@@ -6,11 +6,22 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { crumbName } from '../deal-detail/detail-domain'
+import type { DeadlineCandidate } from '../deal-detail/detail-domain'
+import {
+  crumbName,
+  deadlineChipClasses,
+  deadlineChipView,
+  nearestDeadline,
+} from '../deal-detail/detail-domain'
 import { CaseNo } from '../deal-detail/ui'
 import type { DealCase } from '../../types'
+
+/** 菜单分组标题：小号大写字距标签，不做成可点的 disabled 菜单项（读屏不会当成动作） */
+const MENU_GROUP_LABEL = 'px-2 py-1.5 text-micro font-[650] tracking-[0.05em] text-muted-foreground'
 
 /**
  * 案件详情页页头：沿用 new-litigation-visualization 的 V8 顶栏语法——
@@ -28,6 +39,8 @@ export function CaseDetailHeader({
   contractId,
   contractName,
   siblings = [],
+  deadlines,
+  today,
   onDraft,
   onOpenActions,
   onLinkPrevious,
@@ -38,11 +51,24 @@ export function CaseDetailHeader({
   contractName: string
   /** 同项目其他案件（可选）：页头给一个下拉直接切换，不必回右栏卡片再点 */
   siblings?: Array<{ id: number; name: string; proc: string; done: boolean }>
+  /** 页头「最近期限」chip 的候选期限（与右栏 `CaseDetailRail` 同一份数据）；不传不显示 */
+  deadlines?: DeadlineCandidate[]
+  /** 今天（本地零点）；与 `deadlines` 成对传 */
+  today?: Date
   onDraft: () => void
   onOpenActions?: () => void
   onLinkPrevious: () => void
 }) {
   const navigate = useNavigate()
+  const near = deadlines && today ? nearestDeadline(deadlines, today) : null
+  const chip = deadlineChipView(near)
+  const chipCls = chip ? deadlineChipClasses(chip.tone) : null
+  const goDeadlines = () => {
+    const el = document.getElementById('rail-deadlines')
+    if (!el) return
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+    el.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }
   return (
     <header className="mb-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
@@ -130,22 +156,12 @@ export function CaseDetailHeader({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[180px]">
+              {/* 分组一「本次案件」：关联前序与同项目其他案件（都是「这案怎么定位」） */}
+              <DropdownMenuLabel className={MENU_GROUP_LABEL}>本次案件</DropdownMenuLabel>
               <DropdownMenuItem onSelect={onLinkPrevious}>关联前序案件</DropdownMenuItem>
-              {contractId != null && (
-                <>
-                  <DropdownMenuItem asChild>
-                    <Link to={projectDetail(contractId)}>回到项目</Link>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem asChild>
-                    <Link to={projectEdit(contractId)}>编辑项目</Link>
-                  </DropdownMenuItem>
-                </>
-              )}
               {siblings.length > 0 && (
                 <>
-                  <DropdownMenuItem disabled className="text-meta text-muted-foreground">
-                    同项目其他案件
-                  </DropdownMenuItem>
+                  <DropdownMenuLabel className={MENU_GROUP_LABEL}>同项目其他案件</DropdownMenuLabel>
                   {siblings.map((s) => (
                     <DropdownMenuItem key={s.id} asChild>
                       <Link to={caseDetail(s.id, contractId)}>
@@ -155,12 +171,40 @@ export function CaseDetailHeader({
                   ))}
                 </>
               )}
+              {/* 分组二「项目」：回到项目 / 编辑项目（导航到上一层；无危险项不造假项） */}
+              {contractId != null && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className={MENU_GROUP_LABEL}>项目</DropdownMenuLabel>
+                  <DropdownMenuItem asChild>
+                    <Link to={projectDetail(contractId)}>回到项目</Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link to={projectEdit(contractId)}>编辑项目</Link>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
 
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-small text-muted-foreground tabular-nums">
+        {chip && chipCls && (
+          <button
+            type="button"
+            aria-label={chip.ariaLabel}
+            title={chip.ariaLabel}
+            onClick={goDeadlines}
+            className={
+              'inline-flex flex-none items-center gap-1.5 rounded-pill border px-2 py-[1px] text-meta leading-[1.6] font-[550] whitespace-nowrap tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
+              chipCls.box
+            }
+          >
+            <span aria-hidden className={'inline-block size-[8px] flex-none rounded-full ' + chipCls.dot} />
+            {chip.text}
+          </button>
+        )}
         {c.auth && <span className="font-[550] text-secondary-foreground">{c.auth}</span>}
         {c.from && <span>收案 {c.from}</span>}
         {c.cause && <span>{c.cause}</span>}

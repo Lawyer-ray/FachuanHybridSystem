@@ -880,6 +880,17 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(remindersMock).toHaveBeenCalledWith(2)
   })
 
+  it('页头「最近期限」chip：取未完成里最近一条（今天优先）、读屏拼全名+日期+剩余天数、点击滚到右栏期限节', async () => {
+    setupUi()
+    await screen.findByText('二审开庭')
+    const chip = screen.getByRole('button', { name: `补充代理意见递交，${TODAY}，今天到期` })
+    expect(chip.textContent).toBe('今天到期：补充代理意见递交')
+    expect(document.getElementById('rail-deadlines')).toBeTruthy()
+    fireEvent.click(chip)
+    const calls = vi.mocked(Element.prototype.scrollIntoView).mock.calls
+    expect(calls.at(-1)?.[0]).toMatchObject({ behavior: 'smooth', block: 'start' })
+  })
+
   it('期限空态不是纯小字：有「＋ 新增期限」按钮，一点就开新增期限弹窗', async () => {
     getContractMock.mockResolvedValueOnce(makeContract({ reminders: [] }))
     casesMock.mockResolvedValueOnce([makeCase({ id: 1, logs: [] })])
@@ -887,6 +898,8 @@ describe('DealDetailPage 右栏与档案', () => {
     setupUi()
     await screen.findByRole('heading', { level: 1 })
     expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    // 无期限时页头不渲染 chip（不占位）
+    expect(screen.queryByRole('button', { name: /到期/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
     expect(screen.getByText('新增期限')).toBeTruthy()
