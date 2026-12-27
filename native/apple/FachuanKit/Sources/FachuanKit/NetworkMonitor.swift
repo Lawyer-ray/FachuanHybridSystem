@@ -15,8 +15,9 @@ public final class NetworkMonitor {
     public private(set) var offlineEpoch = 0
     public private(set) var routeChangeCount = 0
     public private(set) var lastFailureKind: TransportFailureKind?
-    public private(set) var lastFailureAt: Date?
-    public private(set) var lastSuccessAt: Date?
+    /// 纯诊断时间戳：不参与 SwiftUI 观察，避免每 8s/30s 轮询成功都触发视图重算。
+    @ObservationIgnored public private(set) var lastFailureAt: Date?
+    @ObservationIgnored public private(set) var lastSuccessAt: Date?
     /// 最近一次 unsatisfied → satisfied 的时间；供恢复态短暂确认使用。
     public private(set) var lastRecoveredAt: Date?
     /// 预览/验收用：true 时强制按离线处理，不改真实路径。
@@ -64,16 +65,23 @@ public final class NetworkMonitor {
     }
 
     /// 任意 2xx 响应或 SSE 建连成功：清除失败标记。
+    /// 等值守卫：健康态重复成功只刷新诊断时间（`@ObservationIgnored`），不触发观察失效。
     public func markSuccess(at date: Date = Date()) {
         lastSuccessAt = date
-        lastFailureKind = nil
-        lastFailureAt = nil
+        if lastFailureKind != nil {
+            lastFailureKind = nil
+        }
+        if lastFailureAt != nil {
+            lastFailureAt = nil
+        }
     }
 
     /// 上报传输失败；`cancelled` 不调用本方法。
+    /// 同 kind 重复上报只刷新诊断时间（`@ObservationIgnored`），不触发观察失效。
     public func markFailure(_ kind: TransportFailureKind, at date: Date = Date()) {
-        lastFailureKind = kind
         lastFailureAt = date
+        guard lastFailureKind != kind else { return }
+        lastFailureKind = kind
     }
 
     public func record(urlError: URLError, at date: Date = Date()) {
