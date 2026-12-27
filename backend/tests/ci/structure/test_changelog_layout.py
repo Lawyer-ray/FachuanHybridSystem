@@ -157,13 +157,14 @@ _PATCH_HOLE_EXEMPT = {
     #   .1/.2/.4/.5/.7/.8/.9/.10 现均在 main（#874/#871/#870/#875/#876/#877/#878/#882）。
     # 保留本格并写明缺号来源，不追溯改历史号、也不回填伪造文件；是否按历史遗留正式永久保留待 owner 明确。
     ("27", "82"),
-    # 临时缺口（2026-12-27 晚间并行工位迁移期，全部合并后由 follow-up PR 删除这两条）：
-    #   v27.87 缺 .1（#926 apple Keychain AftInUse）/ .4–.7（本会话 sec-fix-backend-p2c
-    #   早期取号后迁到 v27.88.x，原号未落地）/ .8（#934 mac-feat-quickask2）；
-    #   v27.88 缺 .1（#935 p477-wrapup）/ .2–.3（本会话早期取号后迁到 v27.88.6/.7）。
-    # 这些号已由各自分支取号、尚未合并；本条只让 main / 在途 PR 的 backend-lint 先绿，
-    # 不追溯改历史号，也不回填伪造文件。与 r2/r3 同型临时豁免，非永久遗留。
-    ("27", "87"),
+    # 并行取号/改号遗留（非在途、不会再补齐），与 ("27","70") / ("27","82") 同类：
+    #   v27.88 缺 .3——PR #931（merge-gate + CODEOWNERS）最初占号 v27.88.3
+    #   （commit e6861eb0a，仅存在于未合并的旧分支，未进入任何远端分支），rebase 后
+    #   改号 v27.88.7 合并（3ef48f88f）；原 .3 从未落地，也无在途 PR 持有。
+    #   其余 .0/.1/.2/.4/.5/.6/.7/.8/.9 现均在 main（#935/#926/#930/#929/#940 等）。
+    # 保留本格并写明缺号来源，不追溯改历史号、也不回填伪造文件。
+    # （v27.87 的 .0–.9 已于 2026-12-27 晚间全部补齐，原临时豁免 ("27","87") 已随本 PR 删除，
+    #   该格恢复真守。）
     ("27", "88"),
 }
 
@@ -429,9 +430,7 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
 def test_patch_number_never_exceeds_ten() -> None:
     """「逢十进一」：同一条线第三位最大 10，不许出现 `.11`。"""
     problems = _patch_ceiling_problems(_all_version_numbers())
-    assert not problems, (
-        "补丁号没有逢十进一：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.1。"
-    )
+    assert not problems, "补丁号没有逢十进一：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.1。"
 
 
 def test_new_minor_is_created_in_order() -> None:

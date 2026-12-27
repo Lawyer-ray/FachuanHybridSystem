@@ -48,6 +48,7 @@ def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
         broker.BROKER_REQUEST_WAIT_ENV,
         broker.BROKER_WORKERS_ENV,
         broker.BROKER_TOKEN_ENV,
+        broker.BROKER_TOKENS_ENV,
         broker.BROKER_ALLOW_UNAUTH_ENV,
         "FACHUAN_PI_GATEWAY_KEY",
         WAIT_SECONDS_ENV,
@@ -629,7 +630,96 @@ def test_main_refuses_startup_without_token_on_loopback(
     """``main()`` 在回环 + 无 token + 无 opt-in 时必须抛错，不能静默起成无鉴权服务。"""
     monkeypatch.setenv(broker.BROKER_HOST_ENV, "127.0.0.1")
     monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(broker.BROKER_TOKENS_ENV, raising=False)
     monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
     monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
     with pytest.raises(RuntimeError, match=broker.BROKER_TOKEN_ENV):
         broker.main()
+
+
+# ─── 8. C-08 增强：每客户端独立凭据（FACHUAN_KEY_BROKER_TOKENS）────────────────
+
+
+def test_broker_auth_tokens_parses_many_and_compat_single(monkeypatch: pytest.MonkeyPatch) -> None:
+    """多令牌（``name:token`` 逗号分隔，也接受裸 token）与单 token 合并去重。"""
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "pi:tok-pi, dsh:tok-dsh , , bare-token")
+    monkeypatch.setenv(broker.BROKER_TOKEN_ENV, "tok-single")
+    assert broker.broker_auth_tokens() == ("tok-pi", "tok-dsh", "bare-token", "tok-single")
+
+    # 重复令牌只保留一份（同一凭据配了两个调用方名不重复计数）
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "a:dup,b:dup")
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    assert broker.broker_auth_tokens() == ("dup",)
+
+    # 两边都空 → 空元组（是否放行只看 ALLOW_UNAUTH，默认拒绝）
+    monkeypatch.delenv(broker.BROKER_TOKENS_ENV, raising=False)
+    assert broker.broker_auth_tokens() == ()
+
+
+def test_broker_auth_tokens_accepts_legacy_gateway_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未设 FACHUAN_KEY_BROKER_TOKEN 时兼容旧名 FACHUAN_PI_GATEWAY_KEY。"""
+    monkeypatch.delenv(broker.BROKER_TOKENS_ENV, raising=False)
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.setenv("FACHUAN_PI_GATEWAY_KEY", "legacy-gateway")
+    assert broker.broker_auth_tokens() == ("legacy-gateway",)
+
+
+def test_multi_token_app_accepts_any_expected_token_and_rejects_others(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """多令牌：任一合法 token 通过（Bearer 或 x-api-key），错 token / 空 token 401。"""
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "pi:tok-pi,dsh:tok-dsh")
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+        )
+        # 不传 auth_token：走 env（broker_auth_tokens）的真实接线
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream)
+        async with _asgi_client(app) as client:
+            assert (await client.get("/broker/status", headers={"Authorization": "Bearer tok-pi"})).status_code == 200
+            assert (await client.get("/broker/status", headers={"Authorization": "Bearer tok-dsh"})).status_code == 200
+            assert (
+                await client.post("/v1/models", headers={"x-api-key": "tok-dsh"}, json={"model": "kimi-2.6"})
+            ).status_code == 200
+            # 错 token / 无 token 一律 401（fail-closed）
+            assert (await client.get("/broker/status", headers={"Authorization": "Bearer wrong"})).status_code == 401
+            assert (await client.get("/broker/status")).status_code == 401
+            assert (
+                await client.post("/v1/models", headers={"Authorization": "Bearer wrong"}, json={"model": "kimi-2.6"})
+            ).status_code == 401
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_multi_token_startup_guard_passes_without_single_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只配多令牌（不配单令牌）：启动守卫应放行（含非回环地址）。"""
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "pi:tok-pi,dsh:tok-dsh")
+    checked = 0
+    for host in ("127.0.0.1", "0.0.0.0", "10.0.0.5"):
+        broker._ensure_safe_binding(host)
+        checked += 1
+    assert checked == 3
+    assert broker.broker_auth_tokens() == ("tok-pi", "tok-dsh")
+
+
+def test_multi_token_rejected_when_only_blank_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """多令牌配置全是空项/空令牌 → 等同于未配令牌，回环仍拒绝启动（fail-closed）。"""
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    monkeypatch.delenv(broker.BROKER_ALLOW_UNAUTH_ENV, raising=False)
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, " , pi: , : ,")
+    assert broker.broker_auth_tokens() == ()
+    with pytest.raises(RuntimeError, match=broker.BROKER_TOKEN_ENV):
+        broker._ensure_safe_binding("127.0.0.1")

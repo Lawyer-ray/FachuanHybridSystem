@@ -94,29 +94,34 @@ def anchor_visible_queryset(
     contract_id: int | None,
     case_id: int | None,
     include_status: tuple[str, ...] = (AgentMemory.Status.ACTIVE,),
+    include_superseded: bool = False,
 ) -> QuerySet[AgentMemory]:
     """**项目笔记的唯一读入口**：同团队成员挂在本项目/本案上的条目。
 
     与 :func:`visible_queryset` 的区别（别把两者混用）：
 
     | | visible_queryset | 本函数 |
-    |:-|:-|:-|
+    |:-|:-|:--|
     | 回答 | 「我个人/我团队/我所」的偏好与惯例 | 「本项目」的判断 |
     | 归属维度 | scope（lawyer/team/law_firm） | 锚点（contract_id/case_id） |
     | 作者范围 | 按作用域三档 | 同律师团队全体（含他人） |
 
-    被更新条目推翻的旧条（``superseded_by`` 非空）不参与注入：模型该看到
+    被更新条目推翻的旧条（``superseded_by`` 非空）默认不参与注入：模型该看到
     的是现结论；旧结论留在库里供人回查「当时怎么定的」。
+    ``include_superseded=True`` 仅供列表/面板使用（它们要显示「已被推翻」分组并
+    标出 ``is_superseded``，不能把旧结论从列出中抹掉）——权限/作者范围口径不变。
     """
     condition = anchor_q(contract_id=contract_id, case_id=case_id)
     if condition is None:
         return AgentMemory.objects.none()
-    return AgentMemory.objects.filter(
+    queryset = AgentMemory.objects.filter(
         condition,
         lawyer_id__in=list(team_member_ids(lawyer)),
         status__in=include_status,
-        superseded_by__isnull=True,
     )
+    if not include_superseded:
+        queryset = queryset.filter(superseded_by__isnull=True)
+    return queryset
 
 
 def _eligible_team_ids(lawyer: Lawyer) -> list[int]:

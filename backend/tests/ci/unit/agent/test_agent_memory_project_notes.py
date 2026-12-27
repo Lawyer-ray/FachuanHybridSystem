@@ -373,6 +373,72 @@ class TestCaseOnlyNoteGetsProjectAnchor:
         assert note.case_id == case.pk
 
 
+class TestProjectPanelVisibility:
+    """项目页「AI 上下文」面板（按锚点列）：同团队可见 + 含 pending（B-INJ-10 遗留）。
+
+    注入侧（快照）用 ``anchor_visible_queryset``（同团队全体），面板若用
+    ``visible_queryset``（仅本人）就会出现「同事写的笔记在面板仍列不出来、也无法点
+    确认」：MCP 未经审批写入的项目笔记落 pending，必须能被同团队律师在项目面板看到
+    并 ``confirm_note`` 才生效。
+    """
+
+    @pytest.mark.django_db
+    def test_colleague_pending_note_visible_in_project_list(self, lawyer: Lawyer, colleague: Lawyer) -> None:
+        note = memory_service.create_note(
+            lawyer,
+            content="MCP 未审批写入的团队判断",
+            contract_id=CONTRACT_ID,
+            status=AgentMemory.Status.PENDING,
+        )
+        rows = memory_service.list_memories_payload(
+            colleague, scope=None, status=None, limit=50, contract_id=CONTRACT_ID
+        )
+        by_id = {r["id"]: r for r in rows}
+        assert str(note.pk) in by_id, "同团队成员写的 pending 项目笔记必须出现在面板，才能被律师确认"
+        assert by_id[str(note.pk)]["status"] == AgentMemory.Status.PENDING
+
+    @pytest.mark.django_db
+    def test_outsider_still_cannot_see_project_notes(self, lawyer: Lawyer, outsider: Lawyer) -> None:
+        memory_service.create_note(lawyer, content="团队内部判断", contract_id=CONTRACT_ID)
+        rows = memory_service.list_memories_payload(
+            outsider, scope=None, status=None, limit=50, contract_id=CONTRACT_ID
+        )
+        assert rows == [], "锚点列表同团队口径，不得泄给团队外律师"
+
+    @pytest.mark.django_db
+    def test_colleague_can_see_and_confirm_pending_note_via_list(self, lawyer: Lawyer, colleague: Lawyer) -> None:
+        """全链路：同事的 pending 笔记列出来 -> 同事点确认 -> 升 active+事实并进快照。"""
+        note = memory_service.create_note(
+            colleague, content="法官倾向调解", contract_id=CONTRACT_ID, status=AgentMemory.Status.PENDING
+        )
+        rows = memory_service.list_memories_payload(lawyer, scope=None, status=None, limit=50, contract_id=CONTRACT_ID)
+        assert any(r["id"] == str(note.pk) for r in rows)
+        confirmed = memory_service.confirm_note(lawyer, str(note.pk))
+        assert confirmed.status == AgentMemory.Status.ACTIVE
+        assert confirmed.confirmed_at is not None
+
+    @pytest.mark.django_db
+    def test_scoped_list_without_anchor_stays_personal(self, lawyer: Lawyer, colleague: Lawyer) -> None:
+        """不带锚点的记忆列表（个人/团队/律所偏好）仍用 visible_queryset，不因本修复放宽。"""
+        memory_service.create_note(colleague, content="同事的项目判断", contract_id=CONTRACT_ID)
+        rows = memory_service.list_memories_payload(lawyer, scope=None, status=None, limit=50)
+        assert all(r["content"] != "同事的项目判断" for r in rows), "无锚点查询不得把别人的项目笔记混进个人列表"
+
+    @pytest.mark.django_db
+    def test_anchor_list_still_marks_superseded(self, lawyer: Lawyer, colleague: Lawyer) -> None:
+        """带锚点列表改走 anchor_visible_queryset 后仍保留「已推翻」条目与标记。"""
+        old = memory_service.create_note(lawyer, content="旧结论：三个月付清", contract_id=CONTRACT_ID)
+        memory_service.create_note(
+            lawyer, content="新结论：六个月分期", contract_id=CONTRACT_ID, supersede_id=str(old.pk)
+        )
+        rows = memory_service.list_memories_payload(
+            colleague, scope=None, status=None, limit=50, contract_id=CONTRACT_ID
+        )
+        by_content = {r["content"]: r["is_superseded"] for r in rows}
+        assert by_content["旧结论：三个月付清"] is True
+        assert by_content["新结论：六个月分期"] is False
+
+
 class TestSupersededFlag:
     """被推翻的条目要在列表里标出来（注入本来就不会用它）。"""
 
