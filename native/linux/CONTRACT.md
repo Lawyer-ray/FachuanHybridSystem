@@ -62,6 +62,12 @@
    （`DraftFlushJob::run` 用 epoch + `is_dirty` 跳过过期/重复快照）。持 Store 写锁的代码不做磁盘或 keyring I/O（UX-109c）。
 5. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
    Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
+   Access 登录跳转严格判定（C-14，与 Android `CloudflareAccessPolicy` / Apple `OriginPolicy` 同口径）：
+   仅 `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/<配置站点 host>`（无 userinfo、无自定义端口、
+   精确路径、网关域须为 `*.cloudflareaccess.com` 真子域），且仅用户手势或服务端重定向触发（WebKitGTK 2.44
+   不暴露主框架标志，子帧/脚本静默导航不触发）；独立验证页只允许配置站点 HTTPS origin 与首次发现的那一个
+   网关 origin，拒绝导航不污染已发现网关，点「完成，返回登录」/登出后重置。
+   会话本地偏好 `session_local_<account>.json` 以 `0600` 原子写入、父目录 `0700`（C-19）。
    Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce
    并包住 `postMessage`，原生侧校验不符即丢弃（UX-208）。原生校验接受当前或上一枚 nonce
    （上一枚仅覆盖新导航在途的旧文档消息，`Finished` 时清除）。

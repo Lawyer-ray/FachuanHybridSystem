@@ -42,6 +42,8 @@ pub struct WebTab {
     reloaded_after_crash: Rc<Cell<bool>>,
     /// 桥 nonce 状态：`(当前文档 nonce, 上一枚 nonce)`；`Finished` 时清掉上一枚（UX-208c）。
     bridge_nonce: Rc<RefCell<(String, Option<String>)>>,
+    /// 独立验证页首次由严格 Access 登录 URL 发现的那一个网关 origin（C-14）。
+    verify_gateway: Rc<RefCell<Option<String>>>,
 }
 
 impl WebTab {
@@ -249,6 +251,7 @@ impl WebTab {
         root.append(&webview);
         root.append(&verify_box);
 
+        let verify_gateway: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let tab = Self {
             root,
             webview: webview.clone(),
@@ -262,6 +265,7 @@ impl WebTab {
             has_loaded: has_loaded.clone(),
             reloaded_after_crash: reloaded_after_crash.clone(),
             bridge_nonce: bridge_nonce.clone(),
+            verify_gateway,
         };
         tab.wire_access_verification(&verify_done);
         tab.wire_policy();
@@ -322,7 +326,10 @@ impl WebTab {
     fn wire_access_verification(&self, verify_done: &gtk4::Button) {
         let webview = self.webview.clone();
         let verify_box = self.verify_box.clone();
+        let verify_gateway = self.verify_gateway.clone();
         verify_done.connect_clicked(move |_| {
+            // 本轮验证结束：下一轮验证重新按「首次严格登录 URL」发现网关（C-14）。
+            verify_gateway.replace(None);
             verify_box.set_visible(false);
             webview.set_visible(true);
             webview.reload();
@@ -331,6 +338,8 @@ impl WebTab {
 
     fn wire_policy(&self) {
         let allowed_origins = Rc::new(web_bridge::allowed_origins(&self.web_url));
+        let site_url = self.web_url.clone();
+        let verify_gateway = self.verify_gateway.clone();
         let verify_box = self.verify_box.clone();
         let verify_view = self.verify_view.clone();
         let webview = self.webview.clone();
@@ -341,29 +350,44 @@ impl WebTab {
                     let mut external: Option<String> = None;
                     let mut access_login: Option<String> = None;
                     if let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() {
-                        if let Some(uri) = nav
-                            .navigation_action()
-                            .and_then(|action| action.request())
-                            .and_then(|request| request.uri())
-                        {
-                            let uri = uri.to_string();
-                            if uri.starts_with("about:") || uri.starts_with("blob:") {
-                                allow = true;
-                            } else if let Ok(url) = Url::parse(&uri) {
-                                if web_bridge::is_access_login_url(&url) {
-                                    access_login = Some(uri.clone());
-                                } else if web_bridge::is_allowed(&url, &allowed_origins) {
+                        if let Some(action) = nav.navigation_action() {
+                            if let Some(uri) = action.request().and_then(|request| request.uri()) {
+                                let uri = uri.to_string();
+                                if uri.starts_with("about:") || uri.starts_with("blob:") {
                                     allow = true;
-                                } else if web_bridge::is_http_url(&url) {
-                                    external = Some(uri);
+                                } else if let Ok(url) = Url::parse(&uri) {
+                                    // C-14：仅用户手势/重定向触发的严格 Access 登录 URL 才切验证页，
+                                    // 子帧或脚本静默导航不得把同会话验证 WebView 顶出来。
+                                    if web_bridge::should_trigger_access_verification(
+                                        &url,
+                                        &site_url,
+                                        action.is_user_gesture(),
+                                        action.is_redirect(),
+                                    ) {
+                                        access_login = Some(uri.clone());
+                                    } else if web_bridge::is_allowed(&url, &allowed_origins) {
+                                        allow = true;
+                                    } else if web_bridge::is_http_url(&url) {
+                                        external = Some(uri);
+                                    }
                                 }
                             }
                         }
                     }
                     if let Some(uri) = access_login {
-                        verify_box.set_visible(true);
-                        view.set_visible(false);
-                        verify_view.load_uri(&uri);
+                        if let Ok(url) = Url::parse(&uri) {
+                            let (allowed, gateway) = web_bridge::decide_verification_navigation(
+                                &url,
+                                &site_url,
+                                verify_gateway.borrow().as_deref(),
+                            );
+                            if allowed {
+                                verify_gateway.replace(gateway);
+                                verify_box.set_visible(true);
+                                view.set_visible(false);
+                                verify_view.load_uri(&uri);
+                            }
+                        }
                         decision.ignore();
                         return true;
                     }
@@ -435,8 +459,10 @@ impl WebTab {
             }
         });
 
-        // Verification view only navigates within Access / allowed origins.
-        let allowed_verify = Rc::new(web_bridge::allowed_origins(&self.web_url));
+        // C-14：验证页只允许配置站点 HTTPS origin 与首次严格登录 URL 发现的那一个网关 origin
+        // （与 Android `CloudflareAccessPolicy.decideVerificationNavigation` 同口径）。
+        let verify_site = self.web_url.clone();
+        let verify_gateway_for_view = self.verify_gateway.clone();
         self.verify_view.connect_decide_policy(move |_view, decision, kind| {
             match kind {
                 PolicyDecisionType::NavigationAction => {
@@ -448,9 +474,21 @@ impl WebTab {
                             .and_then(|request| request.uri())
                         {
                             let uri = uri.to_string();
-                            if let Ok(url) = Url::parse(&uri) {
-                                allow = web_bridge::is_access_login_url(&url)
-                                    || web_bridge::is_allowed(&url, &allowed_verify);
+                            if uri.starts_with("about:") {
+                                allow = true;
+                            } else if let Ok(url) = Url::parse(&uri) {
+                                let current = verify_gateway_for_view.borrow();
+                                let (decided, gateway) = web_bridge::decide_verification_navigation(
+                                    &url,
+                                    &verify_site,
+                                    current.as_deref(),
+                                );
+                                let changed = gateway.as_deref() != current.as_deref();
+                                drop(current);
+                                if changed {
+                                    verify_gateway_for_view.replace(gateway);
+                                }
+                                allow = decided;
                             }
                         }
                     }
@@ -789,6 +827,7 @@ impl WebTab {
         );
         self.verify_box.set_visible(false);
         self.webview.set_visible(true);
+        self.verify_gateway.replace(None);
         self.verify_view.load_uri("about:blank");
         self.webview.load_uri("about:blank");
         self.clear_website_data();

@@ -142,13 +142,70 @@ pub fn load(account: &str) -> SessionLocalState {
     }
 }
 
+/// 配置目录收紧到 `0700`（C-19：会话 ID / 已读时间不得对同机其他用户可读）。
+#[cfg(unix)]
+fn restrict_dir(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir(_path: &std::path::Path) {}
+
+/// 以 `0600` 原子写文件：先写同目录临时文件（`OpenOptionsExt::mode(0o600)`，新建即私密，
+/// 不经过宽权限窗口），再 `rename` 覆盖；`umask` 只会更严格，不会放宽到组/其他用户。
+#[cfg(unix)]
+fn write_private_file(path: &std::path::Path, parent: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = parent.join(format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("session_local"),
+        std::process::id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    // 已存在的旧临时文件不因 create 重置权限，显式收紧一次。
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => {
+            // rename 保留临时文件的 0600；再显式设一次，覆盖 rename 到已存在旧宽权限文件的情形。
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &std::path::Path, _parent: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
 pub fn save(account: &str, state: &SessionLocalState) {
     let Some(path) = state_path(account) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
     }
+    restrict_dir(parent);
     let mut pinned: Vec<&String> = state.pinned_ids.iter().collect();
     pinned.sort();
     let mut archived: Vec<&String> = state.archived_ids.iter().collect();
@@ -159,7 +216,7 @@ pub fn save(account: &str, state: &SessionLocalState) {
         "last_read_updated_at": state.last_read_updated_at,
     });
     if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let _ = std::fs::write(path, text);
+        let _ = write_private_file(&path, parent, text.as_bytes());
     }
 }
 
@@ -176,5 +233,55 @@ mod tests {
         assert!(state.is_pinned("session-1"));
         assert!(!state.toggle_pinned("session-1"));
         assert_eq!(state, SessionLocalState::default());
+    }
+
+    /// C-19：会话本地文件必须 0600、父目录 0700（含已存在的宽权限旧目录/旧文件被收紧）。
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_private_file_and_directory_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "fachuan-session-local-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = base.join("top.xlaw.fachuan");
+        let path = dir.join("session_local_alice.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut state = SessionLocalState::default();
+        state.toggle_pinned("session-1");
+        state.mark_read("session-1", "2026-12-27T00:00:00Z");
+        let payload = serde_json::to_string_pretty(&json!({
+            "pinned_ids": ["session-1"],
+            "archived_ids": [],
+            "last_read_updated_at": state.last_read_updated_at,
+        }))
+        .unwrap();
+        // 先造一个宽权限旧文件，确认原子替换后权限被收紧为 0600。
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private_file(&path, &dir, payload.as_bytes()).unwrap();
+        restrict_dir(&dir);
+
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "配置目录必须 0700");
+        assert_eq!(file_mode, 0o600, "session_local_<account>.json 必须 0600");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), payload);
+        // 同目录不残留临时文件
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "不得残留临时文件：{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

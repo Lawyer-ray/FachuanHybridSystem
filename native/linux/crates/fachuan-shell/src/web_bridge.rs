@@ -202,13 +202,91 @@ pub fn is_http_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 
-/// Cloudflare Access login URL (`*.cloudflareaccess.com/cdn-cgi/access/login/<host>`).
-pub fn is_access_login_url(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
+/// Cloudflare Access 登录 URL 严格判定（C-14，与 Android `CloudflareAccessPolicy` / Apple
+/// `OriginPolicy` 同口径）：
+/// - 配置站点必须是 `https`；
+/// - 目标必须是 `https`、无 userinfo、无自定义端口（默认 443，`url` crate 已把显式 `:443` 归一化为 `None`）；
+/// - 主机必须是 `<team>.cloudflareaccess.com`（`cloudflareaccess.com` 裸域与后缀伪装域名一律拒绝）；
+/// - 路径必须精确为 `/cdn-cgi/access/login/<配置站点 host>`（大小写无关，多段/前缀/尾斜杠均拒绝）。
+///
+/// 任一条件不满足都不得把内置验证 WebView（同 `NetworkSession` cookie jar）导航到该 URL。
+pub fn is_access_login_url(url: &Url, site: &Url) -> bool {
+    if site.scheme() != "https" {
+        return false;
+    }
+    let Some(site_host) = site.host_str().map(str::to_ascii_lowercase) else {
         return false;
     };
-    host.to_ascii_lowercase().ends_with(".cloudflareaccess.com")
-        && url.path().starts_with("/cdn-cgi/access/login")
+    if site_host.is_empty() {
+        return false;
+    }
+    if url.scheme() != "https" {
+        return false;
+    }
+    if url.port().is_some() || url.port_or_known_default() != Some(443) {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    const CF_ACCESS_SUFFIX: &str = ".cloudflareaccess.com";
+    if !host.ends_with(CF_ACCESS_SUFFIX) || host.len() <= CF_ACCESS_SUFFIX.len() {
+        return false;
+    }
+    let expected_path = format!("/cdn-cgi/access/login/{site_host}");
+    url.path().to_ascii_lowercase() == expected_path
+}
+
+/// 主 WebView 的 Access 登录跳转只在用户手势或服务端重定向时触发（C-14）。
+/// WebKitGTK 2.44 的 `NavigationAction` 不暴露主框架标志（2.56 才有 `target-frame-info`），
+/// 用「用户手势或重定向」作可判定的近似：子帧/脚本静默导航既无手势也非重定向，
+/// 不会把内置验证页顶出来；本站首页被 Access 302 到登录页仍可正常进入验证流程。
+pub fn access_trigger_allowed(is_user_gesture: bool, is_redirect: bool) -> bool {
+    is_user_gesture || is_redirect
+}
+
+/// 主 WebView 是否应把这次导航切到独立 Access 验证页：严格 URL 判定 + 触发方式判定。
+pub fn should_trigger_access_verification(
+    url: &Url,
+    site: &Url,
+    is_user_gesture: bool,
+    is_redirect: bool,
+) -> bool {
+    access_trigger_allowed(is_user_gesture, is_redirect) && is_access_login_url(url, site)
+}
+
+/// 独立验证页导航决策（C-14，与 Android `CloudflareAccessPolicy.decideVerificationNavigation` 同口径）：
+/// 只允许配置站点 origin 与本会话首次由严格 Access 登录 URL 发现的那一个网关 origin。
+/// 返回 `(allowed, discovered_gateway_origin)`；被拒绝的导航不改变已发现的网关。
+pub fn decide_verification_navigation(
+    target: &Url,
+    site: &Url,
+    current_gateway: Option<&str>,
+) -> (bool, Option<String>) {
+    let keep = current_gateway.map(str::to_string);
+    if site.scheme() != "https" {
+        return (false, keep);
+    }
+    let Some(site_origin) = origin_key_of(site) else {
+        return (false, keep);
+    };
+    let Some(target_origin) = origin_key_of(target) else {
+        return (false, keep);
+    };
+    if target.scheme() != "https" {
+        return (false, keep);
+    }
+    if target_origin == site_origin {
+        return (true, keep);
+    }
+    match current_gateway {
+        None if is_access_login_url(target, site) => (true, Some(target_origin)),
+        Some(gateway) if target_origin == gateway => (true, keep),
+        _ => (false, keep),
+    }
 }
 
 /// Whether two URLs share the same normalized origin.
@@ -247,10 +325,153 @@ mod tests {
     }
 
     #[test]
-    fn detects_cloudflare_access_login_urls() {
-        let ok = Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top").unwrap();
-        let bad = Url::parse("https://app.xlaw.top/cdn-cgi/access/login/app.xlaw.top").unwrap();
-        assert!(is_access_login_url(&ok));
-        assert!(!is_access_login_url(&bad));
+    fn detects_cloudflare_access_login_urls_strictly() {
+        let site = Url::parse("https://app.xlaw.top").unwrap();
+        let api_site = Url::parse("https://app.xlaw.top/api/v1").unwrap();
+        let ok = Url::parse(
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top?kid=abc",
+        )
+        .unwrap();
+        assert!(is_access_login_url(&ok, &site));
+        assert!(is_access_login_url(&ok, &api_site));
+        // Path 大小写无关（等同 Apple / Android 口径）
+        let upper_path = Url::parse(
+            "https://Firm.CloudflareAccess.com/CDN-CGI/Access/Login/App.Xlaw.Top",
+        )
+        .unwrap();
+        assert!(is_access_login_url(&upper_path, &site));
+
+        // 严格向量：http / 非默认端口 / 错站点 host / 错 path / 错网关域 / userinfo 全部拒绝
+        let rejected = [
+            "http://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top",
+            "https://firm.cloudflareaccess.com:8443/cdn-cgi/access/login/app.xlaw.top",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/other.xlaw.top",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top/extra",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top/",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/",
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/verify-code/app.xlaw.top",
+            "https://app.xlaw.top/cdn-cgi/access/login/app.xlaw.top",
+            "https://cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top",
+            "https://firm.cloudflareaccess.com.evil.test/cdn-cgi/access/login/app.xlaw.top",
+            "https://evil-cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top",
+        ];
+        for raw in rejected {
+            let parsed = Url::parse(raw).unwrap();
+            assert!(!is_access_login_url(&parsed, &site), "必须拒绝 {raw}");
+        }
+        // 带 userinfo 的登录 URL 也必须拒绝（用 Url setter 构造，避免在源码里写字面量凭据）。
+        let mut with_userinfo =
+            Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top").unwrap();
+        with_userinfo.set_username("demo-user").unwrap();
+        with_userinfo.set_password(Some("demo-pass")).unwrap();
+        assert!(!is_access_login_url(&with_userinfo, &site), "必须拒绝 userinfo");
+        let mut user_only =
+            Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top").unwrap();
+        user_only.set_username("demo-user").unwrap();
+        assert!(!is_access_login_url(&user_only, &site), "必须拒绝 user-only");
+
+        // 配置站点本身是明文回环 http（本机开发入口）时不接受任何 Access 网关跳转
+        let http_site = Url::parse("http://127.0.0.1:5090").unwrap();
+        assert!(!is_access_login_url(&ok, &http_site));
+        let http_site_host = Url::parse("http://app.xlaw.top").unwrap();
+        assert!(!is_access_login_url(&ok, &http_site_host));
+    }
+
+    #[test]
+    fn access_trigger_requires_user_gesture_or_redirect() {
+        assert!(access_trigger_allowed(true, false));
+        assert!(access_trigger_allowed(false, true));
+        assert!(access_trigger_allowed(true, true));
+        assert!(!access_trigger_allowed(false, false));
+
+        let site = Url::parse("https://app.xlaw.top").unwrap();
+        let login = Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top")
+            .unwrap();
+        assert!(should_trigger_access_verification(&login, &site, true, false));
+        assert!(should_trigger_access_verification(&login, &site, false, true));
+        assert!(!should_trigger_access_verification(&login, &site, false, false));
+        let http_login = Url::parse("http://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top")
+            .unwrap();
+        assert!(!should_trigger_access_verification(&http_login, &site, true, true));
+    }
+
+    #[test]
+    fn verification_navigation_only_allows_site_and_single_discovered_gateway() {
+        let site = Url::parse("https://app.xlaw.top").unwrap();
+        let login = Url::parse(
+            "https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top?kid=abc",
+        )
+        .unwrap();
+        // 配置站点 origin（任意路径）始终放行，且不发现网关
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("https://app.xlaw.top/cases/1").unwrap(),
+                &site,
+                None
+            ),
+            (true, None)
+        );
+        // 首次严格 Access 登录跳转发现网关 origin
+        let (allowed, gateway) = decide_verification_navigation(&login, &site, None);
+        assert!(allowed);
+        assert_eq!(gateway.as_deref(), Some("https://firm.cloudflareaccess.com"));
+        let gateway = gateway.unwrap();
+        // 已发现后同一网关的其他 Access 路径（验证码页等）放行，不换网关
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse(
+                    "https://firm.cloudflareaccess.com/cdn-cgi/access/verify-code/app.xlaw.top"
+                )
+                .unwrap(),
+                &site,
+                Some(gateway.as_str())
+            ),
+            (true, Some(gateway.clone()))
+        );
+        // 另一个网关 / 错 path 登录页 / http / 外域：一律拒绝且不污染已发现网关
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("https://other.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top")
+                    .unwrap(),
+                &site,
+                Some(gateway.as_str())
+            ),
+            (false, Some(gateway.clone()))
+        );
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/other.xlaw.top")
+                    .unwrap(),
+                &site,
+                None
+            ),
+            (false, None)
+        );
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("http://app.xlaw.top/").unwrap(),
+                &site,
+                None
+            ),
+            (false, None)
+        );
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("https://evil.example/").unwrap(),
+                &site,
+                Some(gateway.as_str())
+            ),
+            (false, Some(gateway.clone()))
+        );
+        // 验证完成后跳回配置站点仍放行
+        assert_eq!(
+            decide_verification_navigation(
+                &Url::parse("https://app.xlaw.top/api/v1/").unwrap(),
+                &site,
+                Some(gateway.as_str())
+            ),
+            (true, Some(gateway.clone()))
+        );
     }
 }
