@@ -44,6 +44,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -684,7 +685,20 @@ fun ShellScreen(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.testTag(UiTestTags.SNACKBAR),
+                ) { data ->
+                    // N-R4-03：自定义 snackbar 给正文挂稳定语义锚点，真机/自动化可确定性验证瞬时提示。
+                    Snackbar {
+                        Text(
+                            text = data.visuals.message,
+                            modifier = Modifier.testTag(UiTestTags.SNACKBAR_TEXT),
+                        )
+                    }
+                }
+            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier

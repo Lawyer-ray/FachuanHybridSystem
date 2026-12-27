@@ -17,14 +17,26 @@ class ShellViewModel : ViewModel() {
     private var boundDraftRevision: Long = -1L
     private var lastPushedText: String = ""
 
-    /** 从 store 的当前草稿刷新输入框（只在外部草稿变化时覆盖，避免打断输入法组词）。 */
+    /**
+     * 从 store 的当前草稿刷新输入框（只在外部草稿变化时覆盖，避免打断输入法组词）。
+     *
+     * N-R4-01：
+     * - 输入框与草稿文本已经一致时只推进已绑定 revision，绝不再 `setTextAndPlaceCursorAtEnd`
+     *   （否则仅 mentions 变化引起的 revision bump 会把光标弹到末尾/打断组词）；
+     * - 外部（比如 `@` 候选 onPick 自己 setText 后 concurrent 的 `DraftBook.edit` 推进 revision）
+     *   但文本已经与草稿一致时，也要把 [lastPushedText] 同步成草稿文本，避免后续 `flushToDraft`
+     *   拿旧基线把相同文本再写一遍。
+     */
     fun syncFromDraft(draft: ComposerDraft) {
         if (boundKey == draft.key && boundDraftRevision == draft.revision) return
         boundKey = draft.key
         boundDraftRevision = draft.revision
-        if (draft.text != lastPushedText || draft.text != input.text.toString()) {
+        val current = input.text.toString()
+        if (draft.text != current) {
             lastPushedText = draft.text
             input.setTextAndPlaceCursorAtEnd(draft.text)
+        } else {
+            lastPushedText = draft.text
         }
     }
 
@@ -48,4 +60,7 @@ class ShellViewModel : ViewModel() {
         boundDraftRevision = -1L
         resetInput()
     }
+
+    /** 当前与草稿同步的文本基线（单测用）。 */
+    internal fun lastPushedTextForTest(): String = lastPushedText
 }

@@ -32,13 +32,26 @@ class MentionDetectorTest {
 
     @Test
     fun detectsSlashToken() {
-        val q = MentionDetector.detectToken("/skill:web", 10)
+        val q = MentionDetector.detectToken("/web", 4)
         assertEquals(MentionDetector.Kind.Slash, q!!.kind)
         assertEquals(0, q.start)
-        assertEquals("skill:web", q.text)
+        assertEquals("web", q.text)
         val empty = MentionDetector.detectToken("/", 1)
         assertEquals(MentionDetector.Kind.Slash, empty!!.kind)
         assertEquals("", empty.text)
+    }
+
+    @Test
+    fun completedSkillCommandDoesNotTriggerSlashMenu() {
+        // N-R4-05：选中技能后写入的 `/skill:<name>` 是已完成的命令，不再当查询弹「没有匹配的技能」空浮层。
+        assertNull(MentionDetector.detectToken("/skill:web-research", 20))
+        // 删掉尾空格继续在命令后追加参数时同样不弹（token 仍以 /skill: 开头）。
+        assertNull(MentionDetector.detectToken("/skill:web-research 查法条", 15))
+        // 普通 `/` 查询不受影响。
+        assertEquals(
+            MentionDetector.Kind.Slash,
+            MentionDetector.detectToken("/web", 4)!!.kind,
+        )
     }
 
     @Test

@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -560,7 +561,9 @@ private fun BotComposerSection(
     val inputState = shellViewModel.input
     var reselectTarget by remember { mutableStateOf<DraftAttachment?>(null) }
     var attachMenuOpen by remember { mutableStateOf(false) }
-    var cameraFile by remember { mutableStateOf<java.io.File?>(null) }
+    // N-R4-02：拍照期间系统相机可能触发配置变化/页面重建，用 rememberSaveable 保存输出文件路径，
+    // 避免返回回调里的 File 引用丢失导致首拍附件消失。
+    var cameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
 
     // X3：进入 Bot 页（或切换归属）时预加载 @ 候选与 / 技能清单，失败静默（不阻塞对话）。
     LaunchedEffect(sessionScope.kind, sessionScope.refId) {
@@ -647,8 +650,8 @@ private fun BotComposerSection(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val file = cameraFile
-        cameraFile = null
+        val file = cameraFilePath?.let { java.io.File(it) }
+        cameraFilePath = null
         if (success && file != null) {
             coroutineScope.launch {
                 val result = withContext(Dispatchers.IO) {
@@ -738,7 +741,9 @@ private fun BotComposerSection(
                                     it.kind == candidate.kind && it.label == candidate.label &&
                                         it.subpath == candidate.subpath
                                 } + candidate
-                                draft.copy(mentions = next)
+                                // N-R4-01：替换后的文本必须与 mentions 同一次写入草稿——只改 mentions 会让
+                                // revision+1 但 draft.text 仍是旧 `@`，DraftSyncEffect → syncFromDraft 把输入框回退。
+                                draft.copy(text = replacement.text, mentions = next)
                             }
                         },
                     )
@@ -759,6 +764,8 @@ private fun BotComposerSection(
                             )
                             inputState.setTextAndPlaceCursorAtEnd(replacement.text)
                             inputState.edit { selection = TextRange(replacement.cursor.coerceAtMost(length)) }
+                            // 与 @ 选中同口径：把替换后的文本同步落草稿，避免其它 editDraft 用旧 text 覆盖输入框。
+                            store.editDraft { draft -> draft.copy(text = replacement.text) }
                         },
                     )
                 }
@@ -948,7 +955,7 @@ private fun BotComposerSection(
                             onClick = {
                                 attachMenuOpen = false
                                 val file = AttachmentFlow.newCameraFile(context, System.currentTimeMillis())
-                                cameraFile = file
+                                cameraFilePath = file.absolutePath
                                 cameraLauncher.launch(AttachmentFlow.newCameraTarget(context, file))
                             },
                             modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_ATTACH_CAMERA),

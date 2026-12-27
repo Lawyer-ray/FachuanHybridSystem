@@ -47,6 +47,9 @@ object MentionDetector {
             // 拒绝把 `//` 与 `https:/` 这类 URL 片段当成 `/` 命令。
             if (ch == '/' && (before == '/' || before == ':')) return null
             val query = text.substring(index + 1, caret)
+            // N-R4-05：`/skill:<name>` 是已选技能插入后的完整命令，不是待补全查询；
+            // 用户删掉尾空格继续编辑时不再弹「没有匹配的技能」空浮层。
+            if (ch == '/' && query.startsWith("skill:")) return null
             return MentionQuery(
                 kind = if (ch == '@') Kind.At else Kind.Slash,
                 start = index,
