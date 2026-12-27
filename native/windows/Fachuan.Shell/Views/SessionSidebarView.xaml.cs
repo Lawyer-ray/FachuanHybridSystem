@@ -93,6 +93,7 @@ public sealed partial class SessionSidebarView : UserControl
     private readonly MenuFlyout _rowMenu;
     private SessionRowVm? _menuTarget;
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
+    private IReadOnlyList<ScopeOption> _scopeOptions = Array.Empty<ScopeOption>();
     private string? _activeSessionId;
     private string _searchQuery = "";
     private readonly ImeGuard _searchIme = new();
@@ -182,6 +183,41 @@ public sealed partial class SessionSidebarView : UserControl
         SidebarAvatar.Text = initial;
     }
 
+    /// <summary>
+    /// Wipes every per-account sidebar field (sessions, active id, search box text/query, filtered-
+    /// empty announce latch, user badge, scope menu) so the next account's first frame can never
+    /// flash the previous account's session titles or search term (audit R1 T1). The set of
+    /// cleared fields is defined by <see cref="SidebarResetPolicy.ResetForAccountSwitch"/> in Core
+    /// and locked by SidebarResetPolicyTests.
+    /// </summary>
+    public void ResetForAccountSwitch()
+    {
+        var state = SidebarResetPolicy.ResetForAccountSwitch(new SessionSidebarState
+        {
+            Sessions = _allSessions,
+            ActiveSessionId = _activeSessionId,
+            SearchQuery = _searchQuery,
+            SearchBoxText = SearchBox.Text ?? "",
+            AnnouncedFilteredEmpty = _announcedFilteredEmpty,
+            UserName = SidebarUserName.Text ?? "",
+            UserInitial = SidebarAvatar.Text ?? "",
+            ScopeOptions = _scopeOptions,
+        });
+        _searchDebounce?.Stop();
+        _searchIme.Reset();
+        // Assign the backing fields first so the TextChanged handler fired by clearing SearchBox
+        // below sees the empty session list (never re-ranks the previous account's sessions).
+        _scopeOptions = state.ScopeOptions;
+        _allSessions = state.Sessions;
+        _activeSessionId = state.ActiveSessionId;
+        _searchQuery = state.SearchQuery;
+        _announcedFilteredEmpty = state.AnnouncedFilteredEmpty;
+        SetUser(state.UserName, state.UserInitial);
+        UpdateScopeOptions(state.ScopeOptions);
+        if ((SearchBox.Text ?? "").Length > 0) SearchBox.Text = state.SearchBoxText;
+        ApplyFilter();
+    }
+
     public void FocusSearch()
     {
         // Defer to Low so it lands after any sidebar-expand layout/animation pass, and verify the
@@ -207,8 +243,12 @@ public sealed partial class SessionSidebarView : UserControl
 
     public void UpdateScopeOptions(IReadOnlyList<ScopeOption> options)
     {
+        _scopeOptions = options;
         if (options.Count == 0)
         {
+            // Drop the previous account's flyout (case/contract names) instead of keeping it
+            // reachable through the collapsed button.
+            NewScopedButton.Flyout = null;
             NewScopedButton.Visibility = Visibility.Collapsed;
             return;
         }
