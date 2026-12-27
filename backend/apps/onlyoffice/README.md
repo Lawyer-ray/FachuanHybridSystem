@@ -178,7 +178,7 @@ DS 回调实际走 `load_session_by_key()` **从库里重新取**，取到的已
 | 镜像 | `onlyoffice/documentserver:9.4.0.1` |
 | 社区版并发 | 9.4 起**无并发限制**（9.3 及以前有 20 连接限制） |
 | 架构 | arm64 原生（OrbStack / Apple Silicon，无模拟） |
-| 端口 | `9980:80` |
+| 端口 | `127.0.0.1:9980:80`（仅回环；2026-12-27 从全接口 `9980:80` 收紧） |
 | 编排文件 | 仓库内 `deploy/onlyoffice/compose.yaml`（源），实际运行目录 `~/Downloads/Coding/AI/onlyoffice-dev/` |
 | 数据卷 | `onlyoffice-dev_onlyoffice_data`（DS 缓存）、`onlyoffice-dev_onlyoffice_log` |
 | 容器 | `onlyoffice`，`restart: unless-stopped` |
