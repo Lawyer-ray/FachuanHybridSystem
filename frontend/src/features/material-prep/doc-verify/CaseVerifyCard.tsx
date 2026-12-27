@@ -118,7 +118,7 @@ async function fetchRunsPage(
   }
 }
 
-/** 筛选小段按钮：与案件卡里「日志 / 文件夹」的段按钮同一套尺寸与配色。 */
+/** 筛选小段按钮：与案件卡里「日志 / 文件夹 / 证据」的 tab 胶囊同一套尺寸与配色。 */
 function FilterBtn({
   active,
   hint,
@@ -137,10 +137,10 @@ function FilterBtn({
       aria-pressed={active}
       onClick={onClick}
       className={
-        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors ' +
+        'cursor-pointer rounded-card px-2.5 py-1 text-small leading-[1.5] whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
         (active
-          ? 'bg-secondary font-[620] text-secondary-foreground'
-          : 'text-muted-foreground hover:text-foreground')
+          ? 'bg-secondary font-semibold text-foreground'
+          : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground')
       }
     >
       {children}
@@ -166,7 +166,13 @@ export function CaseVerifyCard({
   standalone = false,
 }: {
   caseId: number
-  /** 独立页签渲染时传 true：去掉嵌入项目页案件卡时补的外边距（mt-2.5 mr-5 mb-5），与上下卡片左右齐边 */
+  /**
+   * 独立页签渲染时传 true：此时本组件不在外层 `Card` 里，自己要有面板壳
+   * （`rounded-panel border bg-card shadow-sm` + 四边内边距）。
+   * 默认 false = 嵌在项目页案件卡里的**内嵌分区**：无圆角无描边无阴影，
+   * 只留一条 `border-t border-border-light` 与上面的案件内容分开（此前与外层
+   * Card 完全同壳 + 手工 `mr-5 mb-5` 补边，读起来是卡中卡）。
+   */
   standalone?: boolean
 }) {
   const [filterKey, setFilterKey] = useState<RunFilter['key']>('all')
@@ -215,13 +221,14 @@ export function CaseVerifyCard({
   return (
     <section
       aria-label="回传件核对"
-      /* 这一块是 `CaseSection` 的**兄弟**，而外层案件卡的内边距只加在 `CaseSection`
-         自己的内容上（`pr-5`）。所以本卡的右边框、下边框会直接贴住外层案件卡的边框：
-         - `mr-5`：补右侧留白（左边有 40px 时间轴列挡着，不会贴边）；
-         - `mb-5`：本卡是那一段的**最后一个子节点**，不补就贴底边（手机档同口径）。 */
+      /* 嵌在项目页案件卡里时是**内嵌分区**（不是第二张卡）：无圆角/描边/阴影，只用一条
+         上发丝线与上面的案件内容分层。水平内边距与外层 `CaseSection` 的 `CASE_BODY_PAD`
+         同口径（右 16、窄屏 12；左 0 齐内容列起点），不再用 `mr-5 mb-5` 手工补边。
+         独立页签（`standalone`）才自带面板壳，因为那里没有外层 Card。 */
       className={
-        'rounded-panel border border-border bg-card px-5 py-3 shadow-sm max-[680px]:px-3.5 ' +
-        (standalone ? '' : 'mt-2.5 mr-5 mb-5 max-[680px]:mr-3 max-[680px]:mb-3.5')
+        standalone
+          ? 'rounded-panel border border-border bg-card px-5 py-3 shadow-sm max-[680px]:px-3.5'
+          : 'border-t border-border-light pt-3 pb-4 pr-4 max-[680px]:pr-3'
       }
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -243,7 +250,7 @@ export function CaseVerifyCard({
 
       {query.isPending && (
         <div className="mt-1.5 flex items-center gap-2 text-small text-muted-foreground">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" /> 加载中…
+          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> 加载中…
         </div>
       )}
       {query.isError && (

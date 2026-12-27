@@ -52,12 +52,12 @@ export function ActionButton({
 }) {
   const size = sm ? 'h-[27px] px-2.5 text-meta ' : 'h-[31px] px-[13px] text-small '
   const tone = disabled
-    ? 'cursor-not-allowed border-border bg-secondary/50 font-[550] text-muted-foreground/55'
+    ? 'cursor-not-allowed border-border bg-secondary/50 font-[550] text-muted-foreground'
     : dark
       ? 'border-foreground bg-foreground font-semibold text-background hover:opacity-85'
       : 'border-border bg-card font-[550] text-secondary-foreground hover:border-input hover:bg-secondary'
   const cls =
-    'inline-flex flex-none items-center rounded-card border whitespace-nowrap transition-all pointer-coarse:min-h-11 ' +
+    'inline-flex flex-none items-center rounded-card border whitespace-nowrap transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
     size +
     tone
   if (to) {
@@ -98,22 +98,19 @@ export function CaseNo({ children }: { children: ReactNode }) {
 }
 
 /**
- * 段头标题（「一审 / 二审 / 执行」那行）的行盒中心，距段头行顶的像素数。
+ * 段头定位层标题行盒中心距段头顶的像素数（`ChainDot` 按它把圆圈与标题对齐）。
  *
- * = 段头 `pt-[18px]`(18) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
- * 段头的内边距或标题字号一变，这里必须跟着改（段头 className 在 `CaseSection`）。
- * 2026-12-02：段头上内边距从 14 提到 18（去掉整段底色后，靠留白与加重的段间线分层），
- * 这个常数同步 26 → 30；不同步的后果是时间轴圆点比标题矮半行，一眼看得出没对齐。
+ * = 定位层 `pt-3.5`(14px) + 标题 `text-lead leading-6` 行盒 24px 的一半(12) = 26。
+ * 定位层内边距或标题字号/行高一变，这里必须跟着改（段头在 `CaseSection`）。
  */
-const SEG_TITLE_CENTER = 30
+const SEG_TITLE_CENTER = 26
 
 /**
  * 程序链的时间轴点 + 上下连接线（几段靠它连成一条链，而不是几张互不相干的卡）。
  *
- * 对齐的是段头**标题行的行盒中心**，不是段头块的中心：段头用 `items-baseline` 把标题
- * 和右侧 27px 的按钮对齐基线，标题被顶在段头最上面——按块中心摆点时，圆圈会落在标题
- * 下方半个头（实测差 5.5px，看着就是「圆圈和文案没对齐」）。
- * 线的两根端点也跟着点算，点的直径换了（已结 10 / 在办 13）线也不会错位。
+ * 对齐的是段头定位层**标题行的行盒中心**，不是整个段头块的中心：段头拆成定位层与
+ * 操作层两行后，按块中心摆点会落进两行之间（看着就是「圆圈和标题没对齐」）。
+ * 线的两根端点也跟着点算，点的直径换了（已结 9 / 在办 13）线也不会错位。
  */
 export function ChainDot({
   state,
@@ -204,7 +201,7 @@ export function RailSection({ title, action, children }: { title: string; action
   return (
     <div className="border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px] max-[680px]:px-3.5">
       <div className="mb-[9px] flex items-center gap-2">
-        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground">{title}</h4>
         {action && <span className="ml-auto">{action}</span>}
       </div>
       {children}
@@ -213,20 +210,36 @@ export function RailSection({ title, action, children }: { title: string; action
 }
 
 /**
- * 视图切换小段按钮（日志/文件夹、按案由/按程序）。
+ * 内容视图切换的 tab 胶囊（日志 / 文件夹 / 证据）。
  *
- * 从 `CaseSection` 提上来：案件总览的分组开关用的是同一个控件，同一页里出现两种
- * 长着不一样的分段按钮，读起来就像两套设计。
+ * 语义是 `role="tab"` + `aria-selected`（外层由 `CaseSection` 提供 `role="tablist"`）：
+ * 这三个按钮切的是**同一张卡里看哪一块内容**，不是三个独立动作；此前是裸文字按钮 +
+ * `aria-pressed` 都没有，读屏器只念「按钮」。视觉沿用独立页 `CaseDetailTabs` 的胶囊口径
+ * （无外框、选中换底加粗、gap 小）。
  */
-export function SegBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+export function SegBtn({
+  active,
+  onClick,
+  controls,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  /** 对应 tabpanel 的 id（可选，给了就读屏器能关联内容区） */
+  controls?: string
+  children: string
+}) {
   return (
     <button
       type="button"
+      role="tab"
+      aria-selected={active}
+      aria-controls={controls}
       onClick={onClick}
-      className={
-        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors pointer-coarse:min-h-11 pointer-coarse:px-3 ' +
-        (active ? 'bg-secondary font-[620] text-secondary-foreground' : 'text-muted-foreground hover:text-foreground')
-      }
+      className={cn(
+        'cursor-pointer rounded-card px-2.5 py-1 text-small leading-[1.5] whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-3',
+        active ? 'bg-secondary font-semibold text-foreground' : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground',
+      )}
     >
       {children}
     </button>
@@ -236,7 +249,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
 /** 右栏文字小动作（＋ 新增） */
 export function RailAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:px-2" onClick={onClick}>
+    <button type="button" className="rounded-tag text-meta text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:px-2" onClick={onClick}>
       {children}
     </button>
   )
@@ -247,7 +260,7 @@ export function CopyText({ text, label = '复制', onCopy }: { text: string; lab
   return (
     <button
       type="button"
-      className="flex-none px-0.5 text-micro text-muted-foreground/70 transition-colors hover:text-foreground pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
+      className="flex-none rounded-tag px-0.5 text-micro text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center"
       onClick={() => onCopy(text)}
     >
       {label}
@@ -261,12 +274,70 @@ export function MetaLine({ parts, className = '' }: { parts: MetaPart[]; classNa
     <div className={className}>
       {parts.map((p, i) => (
         <span key={(p.k ?? '') + p.v} className="whitespace-nowrap max-[680px]:whitespace-normal">
-          {i > 0 && <span className="mx-[7px] text-muted-foreground/45">·</span>}
+          {i > 0 && <span className="mx-[7px] text-muted-foreground">·</span>}
           {p.k && <span>{p.k} </span>}
           {p.strong ? <b className="font-[620] text-secondary-foreground">{p.v}</b> : p.v}
         </span>
       ))}
     </div>
+  )
+}
+
+/**
+ * 区块标题（DESIGN.md §4「同一类结构只有一个写法」的 `SectionHead`）：
+ * meta 档小标题 + 可选计数 + 右侧动作槽。给后续各节（文件夹 / 收费 / 案件页）复用；
+ * 存量 5 处手抄的 `text-meta font-[650] tracking-[0.07em]` 可按需逐步换到这一处。
+ */
+export function SectionHead({
+  title,
+  count,
+  action,
+  className,
+}: {
+  title: string
+  count?: ReactNode
+  action?: ReactNode
+  className?: string
+}) {
+  return (
+    <div className={cn('mb-2 flex items-center gap-2', className)}>
+      <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground">{title}</h4>
+      {count != null && <span className="text-meta text-muted-foreground tabular-nums">{count}</span>}
+      {action && <span className="ml-auto flex flex-none items-center gap-1">{action}</span>}
+    </div>
+  )
+}
+
+/**
+ * 节头 / 工具行的小文字动作：图标 + 文案 + hover 底，统一 `RailAction` 与文件夹工具行的
+ * 两套写法。传 `to` 渲染成真锚点（可中键开新标签）。
+ */
+export function HeaderAction({
+  onClick,
+  to,
+  title,
+  disabled,
+  children,
+}: {
+  onClick?: () => void
+  to?: string
+  title?: string
+  disabled?: boolean
+  children: ReactNode
+}) {
+  const cls =
+    'inline-flex flex-none cursor-pointer items-center gap-1 rounded-tag px-1.5 py-1 text-meta whitespace-nowrap text-secondary-foreground transition-colors outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-2 disabled:cursor-not-allowed disabled:opacity-55'
+  if (to) {
+    return (
+      <Link to={to} title={title} className={cls}>
+        {children}
+      </Link>
+    )
+  }
+  return (
+    <button type="button" title={title} disabled={disabled} onClick={onClick} className={cls}>
+      {children}
+    </button>
   )
 }
 
