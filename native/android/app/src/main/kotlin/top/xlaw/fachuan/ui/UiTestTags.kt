@@ -32,6 +32,9 @@ object UiTestTags {
 
     fun sessionRow(sessionId: String): String = "shell.session.$sessionId"
 
+    const val SNACKBAR = "snackbar"
+    const val SNACKBAR_TEXT = "snackbar.text"
+
     const val SHELL_SESSION_MENU = "shell.session.menu"
     const val SHELL_SESSION_RENAME = "shell.session.rename"
     const val SHELL_SESSION_DELETE = "shell.session.delete"

@@ -3503,6 +3503,77 @@ class StateAppSessionStoreTest {
     }
 
     @Test
+    fun selectSessionKeepsCouncilKindsAndDoesNotOverwriteSelectedBackend() {
+        assertNull(loginBlocking("alice"))
+        api.sessions = listOf(
+            AgentSession(
+                sessionId = "s-council",
+                title = "合议会话",
+                origin = "chat",
+                agentKind = "qoder",
+                llmModel = "qwen-max",
+            ),
+            AgentSession(
+                sessionId = "s-other",
+                title = "另一会话",
+                origin = "chat",
+                agentKind = "dsh",
+                llmModel = "m-dsh",
+            ),
+        )
+        store.refreshSessions()
+        pump()
+        awaitUntil { store.state.value.sessions.size == 2 }
+        store.debugUpdateState {
+            it.copy(
+                backends = listOf(
+                    BackendOption(kind = "pi", available = true, defaultModel = "m-pi"),
+                    BackendOption(kind = "dsh", available = true, defaultModel = "m-dsh"),
+                    BackendOption(kind = "qoder", available = true, defaultModel = "m-qwen"),
+                ),
+                selectedBackend = "pi",
+                selectedModel = "m-pi",
+            )
+        }
+        assertTrue(store.toggleAgentKind("dsh"))
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+        assertEquals("pi", store.state.value.selectedBackend)
+
+        // N-R4-06：切到历史会话（其 agent_kind=qoder）不清空合议选择，也不把单选主栏改写成 qoder。
+        store.selectSession("s-council")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+        assertEquals("pi", store.state.value.selectedBackend)
+        assertEquals("m-pi", store.state.value.selectedModel)
+        assertEquals(listOf("pi", "dsh"), store.debugSelectedAgents().map { it.kind })
+
+        // 再切另一个会话（agent_kind=dsh）同样保留合议；新对话（newLocalDraft）也保留。
+        store.selectSession("s-other")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+        assertEquals("pi", store.state.value.selectedBackend)
+
+        store.newLocalDraft()
+        pump()
+        assertEquals(listOf("pi", "dsh"), store.state.value.selectedAgentKinds)
+        assertEquals("pi", store.state.value.selectedBackend)
+
+        // 退出合议后，切会话恢复 D-16 的会话级回填语义（selectedBackend 跟随会话 agent_kind）。
+        store.clearAgentKinds()
+        store.selectSession("s-council")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.selectedAgentKinds.isEmpty())
+        assertEquals("qoder", store.state.value.selectedBackend)
+        assertEquals("qwen-max", store.state.value.selectedModel)
+    }
+
+    @Test
     fun sendWithTwoCouncilKindsCreatesTwoBubblesAndRoutesDeltasByLane() {
         assertNull(loginBlocking("alice"))
         seedSessions(session("sA"))

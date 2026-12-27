@@ -986,8 +986,8 @@ class AppSessionStore internal constructor(
                 recoverableSends = book.recoverable,
                 pendingTab = "bot",
                 streaming = streaming,
-                // 多专家合议（L1）是单次草稿内的选择：切会话回到该会话自身的单栏口径。
-                selectedAgentKinds = emptyList(),
+                // N-R4-06：selectedAgentKinds 是跨会话保留的用户选择（对齐 Apple selectedAgents
+                // 只在 invalidate/登出清）。切会话不再清空；只在用户显式单选某个后端时退出合议。
             )
             _state.update { appDebugBridge.preserveDebugMocks(it, next) }
         }
@@ -1000,6 +1000,9 @@ class AppSessionStore internal constructor(
      * - 后端切换时按新后端的 `thinkingLevels` 白名单清理非法档位（与 Apple 同口径）。
      */
     private fun syncSelectionFromSession(session: AgentSession) {
+        // 合议进行中不回填会话单栏引擎：否则 selectedBackend 会被会话 agent_kind 改写成第二套口径，
+        // 与 selectedAgentKinds[0]（主栏）冲突（N-R4-06）。退出合议由用户单选 / 清除按钮触发。
+        if (_state.value.selectedAgentKinds.isNotEmpty()) return
         val sessionKind = session.agentKind.trim().takeIf { it.isNotEmpty() }
         val sessionModel = session.llmModel.trim().takeIf { it.isNotEmpty() }
         if (sessionKind == null && sessionModel == null) return
@@ -1182,7 +1185,7 @@ class AppSessionStore internal constructor(
                 lastEventId = 0,
                 streaming = isStreamingViewLocked(currentViewKey),
                 offline = false,
-                selectedAgentKinds = emptyList(),
+                // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
         }

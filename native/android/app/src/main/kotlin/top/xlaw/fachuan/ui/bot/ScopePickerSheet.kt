@@ -1,5 +1,6 @@
 package top.xlaw.fachuan.ui.bot
 
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -28,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +42,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
 import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.state.ScopeOptionFilter
@@ -71,12 +76,35 @@ fun ScopePickerSheet(
     }
     val (projects, cases) = grouped
     val noMatches = query.isNotBlank() && projects.isEmpty() && cases.isEmpty()
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun pick(scope: SessionScope) {
+        keyboard?.hide()
+        onPick(scope)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier.semantics { testTagsAsResourceId = true },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
+        // N-R4-10：M3 ModalBottomSheet 在 Android 11+ 把弹窗窗口设为 SOFT_INPUT_ADJUST_NOTHING，
+        // 部分 ROM（真机小米平板）因此不再向弹窗派发 IME insets，`imePadding()` 失效、结果项被键盘遮住。
+        // 这里把弹窗窗口改回 ADJUST_RESIZE（配 edge-to-edge 仅恢复 insets 派发，不重排窗口），
+        // 同时选中即收起键盘。`LocalView` 必须从 sheet 内容内部取（才是 DialogWindowProvider 的窗口）。
+        val sheetView = LocalView.current
+        DisposableEffect(sheetView) {
+            val window = (sheetView as? DialogWindowProvider)?.window
+            val previous = window?.attributes?.softInputMode
+            runCatching {
+                window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            onDispose {
+                if (previous != null) {
+                    runCatching { window?.setSoftInputMode(previous) }
+                }
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -109,7 +137,7 @@ fun ScopePickerSheet(
                     ScopePickerRow(
                         title = "通用对话",
                         selected = selected.isChat,
-                        onClick = { onPick(SessionScope.chat) },
+                        onClick = { pick(SessionScope.chat) },
                         modifier = Modifier.testTag(UiTestTags.SCOPE_ITEM_CHAT),
                     )
                 }
@@ -140,7 +168,7 @@ fun ScopePickerSheet(
                             title = option.name,
                             selected = selected.kind == SessionScope.Kind.Contract && selected.refId == refId,
                             onClick = {
-                                onPick(SessionScope(SessionScope.Kind.Contract, refId, option.name))
+                                pick(SessionScope(SessionScope.Kind.Contract, refId, option.name))
                             },
                             modifier = Modifier.testTag(UiTestTags.scopeItem("contract", refId)),
                         )
@@ -160,7 +188,7 @@ fun ScopePickerSheet(
                             title = option.name,
                             selected = selected.kind == SessionScope.Kind.Case && selected.refId == refId,
                             onClick = {
-                                onPick(SessionScope(SessionScope.Kind.Case, refId, option.name))
+                                pick(SessionScope(SessionScope.Kind.Case, refId, option.name))
                             },
                             modifier = Modifier.testTag(UiTestTags.scopeItem("case", refId)),
                         )
