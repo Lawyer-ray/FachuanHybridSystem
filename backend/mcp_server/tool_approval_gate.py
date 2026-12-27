@@ -50,6 +50,21 @@ TTL 600s，**单次消费**（删掉才算命中）。原因：pi 的 MCP client
   用户审批策略层（high→allow / deny）与去重键、DB 台账标识均以它为操作者。
   无验签身份（stdio / 调试模式）时保持 ``None``：用户策略不生效（严格性等同
   「该用户没有任何 allow 策略」），去重键与旧行为逐字一致。
+
+## 外部内容后置审批（B-INJ-11 遗留）
+
+同一会话「先读外部内容 → 再调写工具」是被提示注入诱导落库的主路。本闸门在
+``call_next`` 返回后用 :func:`mcp_server.untrusted_content.result_has_untrusted_content`
+检查结果是否携带 B-INJ-11 外部内容标记（``content_policy`` / ``external_content_nonce`` /
+``〔EXTERNAL-CONTENT:<nonce>``）；命中则给该会话打上**外部内容读取标记**
+（:mod:`mcp_server.untrusted_taint`，只存进程内布尔、不存内容、30 分钟 TTL）。
+后续同一会话内调用 **MEDIUM** 级工具（写前缀/注解非只读）时，升级为人工审批
+（传 ``force_ask=True`` 给 ``request_approval``，否则 MEDIUM 会被它的免审批短路
+直接放行）。HIGH/CRITICAL 本来就拦，不受影响；LOW 读工具不受限。
+
+边界：标记只在共享 MCP 单进程内存里（多 worker/蓝绿切换各自独立，切换后丢失，
+下一次外部读取会重新置位）；无会话头且无验签身份（stdio 手工调试）时作用域退为
+进程键 ``stdio``。开关：``FACHUAN_MCP_UNTRUSTED_TAINT=0`` 可关闭这层升级。
 """
 
 from __future__ import annotations
@@ -64,7 +79,7 @@ from contextlib import suppress
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.db import close_old_connections
+from django.db import DatabaseError, close_old_connections
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.types import CallToolResult, TextContent
 
@@ -82,7 +97,9 @@ from apps.agent.services.approval.risk import short_tool_name
 # 事后无法回答。audit 模块顶层只有 stdlib，导入它不会把 Django 拖进本文件。
 from apps.agent.services.ui_action.audit import record_denial
 from mcp_server.approval_context import clear_tool_approved, enter_tool_call, exit_tool_call, mark_tool_approved
-from mcp_server.identity import current_user_id, request_authorization, verified_session_id
+from mcp_server.identity import current_run_id, current_user_id, request_authorization, verified_session_id
+from mcp_server.untrusted_content import result_has_untrusted_content
+from mcp_server.untrusted_taint import is_untrusted_tainted, mark_untrusted_read, taint_scope
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +124,22 @@ GRANT_TTL = 600
 #: 需要人工审批的等级（与 ``approval.flow.request_approval`` 的免审批口径一致：
 #: LOW/MEDIUM 直接执行，MEDIUM 由服务端留审计标记）。
 BLOCKING_LEVELS: frozenset[RiskLevel] = frozenset({RiskLevel.HIGH, RiskLevel.CRITICAL})
+
+#: 开关：读过外部内容后把 MEDIUM 工具升级为人工审批（B-INJ-11 遗留）。``off``/``0`` 关闭。
+UNTRUSTED_TAINT_ENV = "FACHUAN_MCP_UNTRUSTED_TAINT"
+
+#: 升级审批时给审批卡的说明（传给 ``request_approval(reason=...)``，
+#: 前端审批卡与 AgentApproval.reason 都看得到）。
+TAINTED_APPROVAL_REASON = (
+    "本会话刚刚读取过外部内容（网页/收件箱/法院短信/附件正文），为防提示注入诱导落库，这次写操作需要你人工确认"
+)
+
+
+def untrusted_taint_enabled() -> bool:
+    """外部内容读取标记升级审批是否启用（默认启用；``off``/``0`` 一键回滚）。"""
+    raw = (os.environ.get(UNTRUSTED_TAINT_ENV, "on") or "").strip().lower()
+    return raw not in (MODE_OFF, "0", "false", "no")
+
 
 #: stdio 模式没有请求头可用，用进程常量区分（每进程一份 MCP，台账本就互不可见）。
 _PROCESS_IDENT = f"stdio-{uuid.uuid4().hex[:12]}"
@@ -359,8 +392,14 @@ async def _await_approval(
     *,
     session_id: str | None,
     user_id: int | None,
+    force_ask: bool = False,
+    reason: str = "",
 ) -> tuple[bool, str, str]:
-    """发起并等待人工审批，返回 ``(approved, approval_id, reason)``。"""
+    """发起并等待人工审批，返回 ``(approved, approval_id, reason)``。
+
+    ``force_ask=True``（外部内容后置审批）必须透传给 ``request_approval``：
+    否则 MEDIUM 级工具会被那里「非 force_ask 且 LOW/MEDIUM → 免审批放行」短路掉。
+    """
     await _recycle_db_connections()
     try:
         cap = wait_seconds()
@@ -372,6 +411,8 @@ async def _await_approval(
             user_id=user_id,
             # 已经过归属校验的 session_id（C-07）；越权 / 无身份时为 None。
             session_id=session_id,
+            reason=reason,
+            force_ask=force_ask,
             timeout=cap,
             # **离线等待也必须压到同一个上限**：没人开着 SSE 时
             # ``request_approval`` 会走离线挂起（默认 7200s），而客户端工具超时
@@ -437,9 +478,14 @@ class ToolApprovalGateMiddleware:
         # 业务错误）要原样上抛，不能被上面的 fail-closed 改写成「审批闸门异常」。
         # 工具执行期间保留 in_tool_call 上下文（client 据此附带 MCP 来源头）。
         try:
-            return await call_next(ctx)
+            result = await call_next(ctx)
         finally:
             exit_tool_call(tool_call_token)
+        # B-INJ-11 遗留：工具结果带外部内容标记 → 给本会话打「已读外部内容」标记，
+        # 后续同一会话的 MEDIUM 写工具在 _guarded 里升级为人工审批。标记失败
+        # 只能 warning，不能把工具结果吃掉（结果已经执行完了）。
+        await _maybe_mark_untrusted_result(result)
+        return result
 
     async def _guarded(
         self,
@@ -456,8 +502,13 @@ class ToolApprovalGateMiddleware:
             return None
         # 注解显式传入：不能用 classify_risk 内部懒加载（事件循环里要起线程 join 10s）。
         level = classify_risk(tool_name, tool_args, annotations=annotations_for(tool_name))
+        taint_escalation = False
         if level not in BLOCKING_LEVELS:
-            return None
+            # B-INJ-11 遗留：本会话读过外部内容后，MEDIUM 写工具也要人工审批；
+            # LOW（只读）与 MEDIUM 在未染毒时仍直接放行（与改造前一致）。
+            if level != RiskLevel.MEDIUM or not untrusted_taint_enabled():
+                return None
+            taint_escalation = True
         short_name = short_tool_name(tool_name)
         if mode == MODE_DRY:
             logger.warning("[dry] 审批闸门只记录不拦截: tool=%s level=%s", short_name, level.value)
@@ -466,6 +517,15 @@ class ToolApprovalGateMiddleware:
         # 否则按无会话 fail-closed（不向他人 SSE 通道投审批卡 / 不挂他人会话）。
         user_id = current_user_id()
         session_id = await verified_session_id() or None
+        if taint_escalation and not is_untrusted_tainted(
+            scope=taint_scope(session_id=session_id or "", user_id=user_id, run_id=current_run_id())
+        ):
+            return None
+        if taint_escalation:
+            logger.info(
+                "外部内容后置审批：本会话已读过外部内容，MEDIUM 写工具升级为人工确认 tool=%s",
+                short_name,
+            )
         # 第一优先：数据库台账（入口 A 批准的卡在这里兑付，两个入口共用一张）。
         # dedupe 含 user_id（D-BENCHMARK §2.8）：不含操作者时，拿到他人 session_id 可
         # 凭同会话同工具同参数兑付别人已批准未消费的台账。
@@ -490,6 +550,8 @@ class ToolApprovalGateMiddleware:
             tool_args,
             session_id=session_id,
             user_id=user_id,
+            force_ask=taint_escalation,
+            reason=TAINTED_APPROVAL_REASON if taint_escalation else "",
         )
         if not approved:
             logger.info(
@@ -522,6 +584,27 @@ class ToolApprovalGateMiddleware:
         mark_tool_approved()
         logger.info("审批通过，放行: tool=%s approval=%s", short_name, approval_id or "-")
         return None
+
+
+async def _maybe_mark_untrusted_result(result: Any) -> None:
+    """工具结果带 B-INJ-11 外部内容标记 → 给本会话记「已读外部内容」标记。
+
+    只在结果真的带标记时才去查验证会话归属（多一次 EXISTS 查询）；任何失败只
+    warning，不影响工具结果的返回（工具已经执行完了，结果必须完整交付）。
+    """
+    if not untrusted_taint_enabled():
+        return
+    try:
+        if not result_has_untrusted_content(result):
+            return
+        user_id = current_user_id()
+        session_id = await verified_session_id() or ""
+        scope = taint_scope(session_id=session_id, user_id=user_id, run_id=current_run_id())
+        mark_untrusted_read(scope=scope)
+        logger.info("工具结果携带外部内容 -> 已记录会话外部内容读取标记 scope=%s", scope)
+    except (DatabaseError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        # 标记失败只能 warning：读工具已经执行，结果必须完整交付；闸门退化为改造前行为。
+        logger.warning("记录外部内容读取标记失败（后续写工具将不被升级审批）", exc_info=True)
 
 
 #: 进程级单例：幂等挂载的判据（与 ``tool_tier_gate`` 同一套做法）。

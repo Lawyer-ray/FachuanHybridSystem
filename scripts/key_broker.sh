@@ -45,6 +45,8 @@ BROKER_TOKEN="${FACHUAN_KEY_BROKER_TOKEN:-$(_read_env_val FACHUAN_KEY_BROKER_TOK
 if [[ -z "${BROKER_TOKEN}" ]]; then
   BROKER_TOKEN="${FACHUAN_PI_GATEWAY_KEY:-$(_read_env_val FACHUAN_PI_GATEWAY_KEY)}"
 fi
+# 每客户端独立凭据（C-08 增强，可选）：非空时即使没配单令牌也视为已配置鉴权。
+BROKER_TOKENS="${FACHUAN_KEY_BROKER_TOKENS:-$(_read_env_val FACHUAN_KEY_BROKER_TOKENS)}"
 BROKER_ALLOW_UNAUTH="${FACHUAN_KEY_BROKER_ALLOW_UNAUTH:-$(_read_env_val FACHUAN_KEY_BROKER_ALLOW_UNAUTH)}"
 BROKER_ALLOW_UNAUTH="$(printf '%s' "${BROKER_ALLOW_UNAUTH}" | tr '[:upper:]' '[:lower:]')"
 
@@ -68,6 +70,8 @@ cmd_status() {
   say "log       : ${LOG_FILE}"
   if [[ -n "${BROKER_TOKEN}" ]]; then
     say "鉴权      : 令牌已配置（${FACHUAN_KEY_BROKER_TOKEN:+env}${FACHUAN_KEY_BROKER_TOKEN:-.env}）"
+  elif [[ -n "${BROKER_TOKENS}" ]]; then
+    say "鉴权      : 多令牌已配置（FACHUAN_KEY_BROKER_TOKENS）"
   elif [[ "${BROKER_ALLOW_UNAUTH}" == "1" || "${BROKER_ALLOW_UNAUTH}" == "true" || "${BROKER_ALLOW_UNAUTH}" == "yes" || "${BROKER_ALLOW_UNAUTH}" == "on" ]]; then
     say "鉴权      : ⚠ 无鉴权（显式 FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1，仅限本机临时调试）"
   else
@@ -124,8 +128,8 @@ cmd_start() {
     cmd_status
     return 0
   fi
-  if [[ -z "${BROKER_TOKEN}" ]] && [[ "${BROKER_ALLOW_UNAUTH}" != "1" && "${BROKER_ALLOW_UNAUTH}" != "true" && "${BROKER_ALLOW_UNAUTH}" != "yes" && "${BROKER_ALLOW_UNAUTH}" != "on" ]]; then
-    die "未配置 FACHUAN_KEY_BROKER_TOKEN（回环监听同样必填，C-08）。请在 backend/.env 写入令牌（如 openssl rand -hex 32）后重试；仅本机临时调试可显式设 FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1（启动日志会告警）。"
+  if [[ -z "${BROKER_TOKEN}" ]] && [[ -z "${BROKER_TOKENS}" ]] && [[ "${BROKER_ALLOW_UNAUTH}" != "1" && "${BROKER_ALLOW_UNAUTH}" != "true" && "${BROKER_ALLOW_UNAUTH}" != "yes" && "${BROKER_ALLOW_UNAUTH}" != "on" ]]; then
+    die "未配置 FACHUAN_KEY_BROKER_TOKEN / FACHUAN_KEY_BROKER_TOKENS（回环监听同样必填，C-08）。请在 backend/.env 写入令牌（如 openssl rand -hex 32）后重试；仅本机临时调试可显式设 FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1（启动日志会告警）。"
   fi
   mkdir -p "$(dirname "${LOG_FILE}")"
   (
