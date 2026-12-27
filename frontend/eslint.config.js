@@ -110,6 +110,11 @@ export default defineConfig([
                 // 页面 `import()` 也拆不出独立 chunk——所以这一条必须放行。
                 '!@/features/*/lazy',
                 '!@/features/copilot/launch',
+                // material-prep/message-content：首屏小出口（只有收件箱消息内容组件）。
+                // 首页收件箱卡是首屏，只能从这里取——桶出口静态 re-export `DeskPage`，
+                // 而材料预处理域静态引 `@/lib/pdf`，经桶取会把 pdf.js 436K +
+                // material-prep 329K 钉进首页 chunk（首页冷加载 2,385KiB 的主因）。
+                '!@/features/material-prep/message-content',
                 '!@/features/copilot/ui-tools',
                 '@/features/copilot/ui-tools/*',
                 '!@/features/copilot/ui-tools/contract',

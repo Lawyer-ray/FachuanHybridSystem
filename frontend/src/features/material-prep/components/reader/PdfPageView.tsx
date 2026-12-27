@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { canvasToRetainedImg, loadPdfDocument, pdfRenderWidthFor, releaseRetainedImg, renderPdfPage } from '@/lib/pdf'
+import { loadPdfDocument, pdfRenderWidthFor, renderPdfPage } from '@/lib/pdf'
+// 驻留图登记表不经 `@/lib/pdf` 桶再导出：桶的 re-export 会让 pdf 与 material-prep
+// 两个 chunk 互为依赖，rolldown 因此放弃折叠（构建告警 INEFFECTIVE_CHUNK_OPTIMIZATION）
+import { canvasToRetainedImg, releaseRetainedImg } from '@/lib/pdf/retained-img'
 import { fetchAttachmentBytes } from '../../api'
 
 import type { RotDeg } from '../../types'

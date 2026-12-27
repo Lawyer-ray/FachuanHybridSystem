@@ -4,34 +4,37 @@
  */
 
 import { hasToken } from '@/lib/token'
+import { resetViewModePreference } from './components/view-mode-pref'
+import { flushPendingSave } from './draft-persistence'
+import { resetInboxSourcePreference } from './inbox/default-source'
+import { useReader } from './store'
 
 export { DeskPage } from './components/DeskPage'
 
 /**
  * 全局重置材料预处理阅读器状态与 PDF/字节缓存（登出清理用，换账号不得残留
- * 上一账号的材料内容）。走动态 import：这条依赖链上有 pdfjs-dist（~1MB 懒加载
- * chunk），静态引会把整个材料预处理域拖进首屏包（AppNavbar 经 HomePage 进
- * entry chunk）——调用方（AppNavbar）应经本出口调用，不再穿透内部 store 路径。
+ * 上一账号的材料内容）。
+ *
+ * 「不得把材料预处理域拖进首屏」靠的是**调用方的动态 import**：`lib/reset-client-state`
+ * 走 `import('@/features/material-prep')`，本桶不进 entry chunk。这里不需要（也做不到）
+ * 靠内部动态 import：本桶静态 re-export 着 `DeskPage`，而 `DeskPage` 的静态依赖里已经
+ * 有 store / draft-persistence / inbox/default-source / view-mode-pref 四个模块——它们
+ * 本来就在同一个 material-prep chunk 里，写 `await import()` 只会是空转，并让 rolldown 在
+ * chunk 折叠分析真正跑起来时报 3 条 INEFFECTIVE_DYNAMIC_IMPORT（2026-12 首页拆包时清掉）。
  *
  * 重置前先把防抖窗口内的最后一次编辑落盘：律师改完最后一个字就点退出时，
  * 那 450ms 内的改动不该被丢掉。**凭证仍在才存得进去**——调用方若已先清 token，
  * 这里只能按丢弃处理（lib/reset-client-state 的顺序调整见交接报告）。
  */
 export async function resetMaterialPrepState(): Promise<void> {
-  const [store, persistence, inboxSource, viewModePref] = await Promise.all([
-    import('./store'),
-    import('./draft-persistence'),
-    import('./inbox/default-source'),
-    import('./components/view-mode-pref'),
-  ])
-  if (hasToken()) await persistence.flushPendingSave()?.catch(() => {})
-  store.useReader.getState().resetAll()
+  if (hasToken()) await flushPendingSave()?.catch(() => {})
+  useReader.getState().resetAll()
   // 收件箱的档位偏好是「本次会话记住用户自己选过的那一档」——换人登录必须清掉，
   // 否则下一个人进来看到的是上一个人习惯的档位（同 reset-client-state 的主旨）
-  inboxSource.resetInboxSourcePreference()
+  resetInboxSourcePreference()
   // 「列表 / 卡片」的形态偏好同样是模块级、同样是「记住用户自己选过的那个」，
   // 同一条规矩：换人登录必须清掉，否则下一个人进来直接继承上一个人的形态。
-  viewModePref.resetViewModePreference()
+  resetViewModePreference()
 }
 
 /**
@@ -50,9 +53,12 @@ export type { InboxMessage } from './types'
 /**
  * 单条收件箱消息的就地详情（正文 + 附件 + 进材料预处理/转材料包）。
  *
- * 首页收件箱卡的「点一行就地展开」消费它：那里的消息就是 InboxMessageOut，
  * 与收件箱页的行同形，因此直接复用 `InboxRow`，不另设一套投影类型。
  * 抽屉外壳（MessageDrawer）不对外——首页展开是手风琴，不是滑出抽屉。
+ *
+ * **首屏消费方（首页收件箱卡）不要从这里取**：本桶静态 re-export 着 `DeskPage`，
+ * 材料预处理域又静态引 `@/lib/pdf`，经桶取会把 pdf.js + 整个域钉进首页 chunk。
+ * 首屏走专职小出口 `@/features/material-prep/message-content`（同一个组件）。
  */
 export { MessageContent as InboxMessageContent } from './inbox'
 export type { MessageContentRow } from './inbox'

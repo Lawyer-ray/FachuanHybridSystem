@@ -5,7 +5,9 @@ import { useQuery } from '@tanstack/react-query'
 import { HOME_INBOX_KEY, listInbox } from '../api'
 import type { InboxItem } from '../types'
 import { PANEL } from '../ui'
-import { InboxMessageContent } from '@/features/material-prep'
+// 只走 material-prep 的首屏专用小出口：桶出口静态带 DeskPage→pdf.js，会把
+// pdf 436K + material-prep 329K 拖进首页 chunk（见该出口文件头）
+import { InboxMessageContent } from '@/features/material-prep/message-content'
 import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { CardHead } from '@/components/shared/CardHead'
