@@ -1073,6 +1073,11 @@ public sealed partial class WebTabView : UserControl
                 var auth = _auth;
                 var startEpoch = Interlocked.Read(ref _sessionEpoch);
                 var candidate = new TokenPair { Access = message.Access, Refresh = message.Refresh };
+                // Capture the auth write generation BEFORE the async /organization/me check: if a
+                // native refresh rotation, login, logout or another tokenUpdate lands while the
+                // verification is in flight, SaveTokensIfNewer rejects this (older) candidate
+                // instead of overwriting a fresher refresh token (audit R1 T7).
+                var observedGeneration = auth.CaptureTokenGeneration();
                 // C-11: a page script (or a different Web account signing in) can post arbitrary
                 // tokens. Confirm whose tokens they are BEFORE saving them, so a Web account switch
                 // can never inherit the old user's native CopilotStore/sessions/drafts, and a
@@ -1124,7 +1129,14 @@ public sealed partial class WebTabView : UserControl
                         return;
                     }
                 }
-                await auth.SaveTokensAsync(candidate);
+                // Same-account page tokens: only persist when no newer token write happened while
+                // verification was in flight. A stale candidate is dropped (the native side keeps
+                // the fresher pair); PushTokensAsync pushes whatever pair is current so the page
+                // cookies catch up either way.
+                if (!auth.SaveTokensIfNewer(candidate, observedGeneration))
+                {
+                    AppLogger.Warn("web", "Ignored stale tokenUpdate: a newer token write landed during verification");
+                }
                 await PushTokensAsync();
                 return;
             }

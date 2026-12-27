@@ -948,13 +948,12 @@ public sealed partial class BotChatView : UserControl
             if (handles.ThinkingHeader.Text != header) handles.ThinkingHeader.Text = header;
         }
 
-        var full = streaming.Content;
+        // Message-aware pacing (audit R1 T4): read the O(1) length and the live buffer directly
+        // instead of materializing the whole answer via streaming.Content every tick; a broken
+        // prefix invariant (rewrite/shrink) is detected inside NextVisible via ContentStartsWith.
+        var fullLength = streaming.ContentLength;
         var shown = handles.VisibleContent;
-        if (shown.Length > full.Length || !full.StartsWith(shown, StringComparison.Ordinal))
-        {
-            shown = "";
-        }
-        var visible = SmoothStream.NextVisible(full, shown);
+        var visible = SmoothStream.NextVisible(streaming, shown);
         handles.VisibleContent = visible;
 
         if (handles.RenderedContent != visible || handles.CitationCount != streaming.Citations.Count)
@@ -982,6 +981,7 @@ public sealed partial class BotChatView : UserControl
                 _markdown.Patch(
                     handles.BodyPanel,
                     handles.MarkdownState,
+                    streaming,
                     visible,
                     citationsSnapshot,
                     streaming.Streaming,
@@ -991,7 +991,7 @@ public sealed partial class BotChatView : UserControl
             }
         }
 
-        EnsureSmoothTimer(visible.Length < full.Length && streaming.Streaming);
+        EnsureSmoothTimer(visible.Length < streaming.ContentLength && streaming.Streaming);
 
         if (_stickToBottom)
         {
@@ -999,7 +999,7 @@ public sealed partial class BotChatView : UserControl
             // or when rendered content grew taller than the throttle would notice, e.g. line wraps).
             var delta = visible.Length - _lastScrolledLength;
             var behind = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold;
-            if (visible.Length >= full.Length || delta < 0 || delta >= 24 || behind)
+            if (visible.Length >= fullLength || delta < 0 || delta >= 24 || behind)
             {
                 _lastScrolledLength = visible.Length;
                 ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
@@ -1729,15 +1729,7 @@ public sealed partial class BotChatView : UserControl
             return;
         }
         if (files == null || files.Count == 0) return;
-        foreach (var file in files)
-        {
-            if (!UploadLimits.IsAllowedAttachment(file.Name))
-            {
-                ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
-                continue;
-            }
-            await UploadStorageFileAsync(file);
-        }
+        await UploadFilesSequentiallyAsync(files);
     }
 
     private void DropTarget_DragOver(object sender, DragEventArgs e)
@@ -1795,45 +1787,78 @@ public sealed partial class BotChatView : UserControl
 
     private async Task AttachStorageItemsAsync(IReadOnlyList<IStorageItem> items)
     {
+        var files = new List<StorageFile>(items.Count);
         foreach (var item in items)
         {
-            if (item is not StorageFile file) continue;
+            if (item is StorageFile file) files.Add(file);
+        }
+        if (files.Count > 0) await UploadFilesSequentiallyAsync(files);
+    }
+
+    /// <summary>
+    /// Uploads a batch of files one at a time. A single failure (file locked by another app,
+    /// permission denied, dropped network share) is logged and counted without aborting the files
+    /// after it (audit R1 T14). Local skips (unsupported type / empty / over 20 MB) report their
+    /// own status inside <see cref="UploadStorageFileAsync"/> and are not counted as failures.
+    /// Shows an aggregate status when anything failed or more than one file landed.
+    /// </summary>
+    private async Task<int> UploadFilesSequentiallyAsync(IReadOnlyList<StorageFile> files)
+    {
+        var succeeded = 0;
+        var failed = 0;
+        string? firstFailedName = null;
+        foreach (var file in files)
+        {
             try
             {
-                await UploadStorageFileAsync(file);
+                if (await UploadStorageFileAsync(file)) succeeded++;
             }
             catch (Exception ex)
             {
+                failed++;
+                firstFailedName ??= file.Name;
                 AppLogger.Error("upload", $"Attachment upload failed: {ex.GetType().Name}", ex);
-                ShowTransientStatus($"「{file.Name}」添加失败，请重试");
             }
         }
+        if (failed > 0)
+        {
+            var first = firstFailedName ?? "文件";
+            ShowTransientStatus(succeeded > 0
+                ? $"{succeeded} 个成功，{failed} 个失败（首个：「{first}」）"
+                : $"{failed} 个失败（首个：「{first}」），请重试");
+        }
+        else if (succeeded > 1)
+        {
+            ShowTransientStatus($"已添加 {succeeded} 个附件");
+        }
+        return succeeded;
     }
 
-    private async Task UploadStorageFileAsync(StorageFile file)
+    private async Task<bool> UploadStorageFileAsync(StorageFile file)
     {
-        if (_store == null) return;
+        if (_store == null) return false;
         if (!UploadLimits.IsAllowedAttachment(file.Name))
         {
             ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
-            return;
+            return false;
         }
         var props = await file.GetBasicPropertiesAsync();
         if (props.Size == 0)
         {
             ShowTransientStatus($"文件「{file.Name}」为空，已跳过");
-            return;
+            return false;
         }
         if (props.Size > (ulong)MaxUploadBytes)
         {
             ShowTransientStatus($"文件「{file.Name}」超过 20 MB 限制，已跳过");
-            return;
+            return false;
         }
         using var stream = await file.OpenStreamForReadAsync();
         using var ms = new MemoryStream((int)props.Size);
         await stream.CopyToAsync(ms);
         var mime = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
-        await _store.UploadAttachmentAsync(file.Name, mime, ms.ToArray());
+        var item = await _store.UploadAttachmentAsync(file.Name, mime, ms.ToArray());
+        return item != null;
     }
 
     private async Task TryPasteClipboardImageAsync()
@@ -1872,7 +1897,17 @@ public sealed partial class BotChatView : UserControl
             return;
         }
         var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
-        var item = await _store.UploadAttachmentAsync(name, "image/png", bytes);
+        PendingAttachment? item;
+        try
+        {
+            item = await _store.UploadAttachmentAsync(name, "image/png", bytes);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("upload", $"Clipboard image upload failed: {ex.GetType().Name}", ex);
+            ShowTransientStatus("粘贴图片失败，请重试");
+            return;
+        }
         if (item != null) ShowTransientStatus("已粘贴剪贴板图片为附件");
     }
 
