@@ -19,6 +19,11 @@ APPLE_DIR = SCRIPTS.parent
 RELEASE_SCRIPT = SCRIPTS / "release-macos.sh"
 PROJECT_YML = APPLE_DIR / "project.yml"
 VERSION_XCCONFIG = APPLE_DIR / "Version.xcconfig"
+#: R2-010：`MARKETING_VERSION` 的钉死值。它必须等于 bump 当时的产品 changelog 最新版本号。
+#: 不写成「扫描 changelog 取最大值」：并行 PR 各自的 changelog 号会持续增长，逐 PR 相等的
+#: 断言会把所有后续 PR 的 Apple CI 打红（未改 Version.xcconfig 就被判不一致）。这里只钉固定值，
+#: 下次 bump 时与 Version.xcconfig 一起改。
+EXPECTED_MARKETING_VERSION = "27.94.3"
 
 
 def extract_shell_function(source: str, name: str) -> str:
@@ -55,6 +60,18 @@ class VersionSourceTests(unittest.TestCase):
             f"Version.xcconfig 仍是占位版本 {versions[0]}",
         )
         self.assertGreater(int(builds[0]), 0)
+
+    def test_xcconfig_marketing_version_was_bumped_from_stale_value(self) -> None:
+        """R2-010：Version.xcconfig 不能退回停了一个月的 27.75.1（曾显示 v27.75.1 而产品为 27.94.x）。"""
+        versions = parse_xcconfig(VERSION_XCCONFIG, "MARKETING_VERSION")
+        self.assertEqual(len(versions), 1, versions)
+        self.assertNotEqual(versions[0], "27.75.1", "Version.xcconfig 又回到了未 bump 的 27.75.1")
+        self.assertEqual(
+            versions[0],
+            EXPECTED_MARKETING_VERSION,
+            f"Version.xcconfig 的 MARKETING_VERSION={versions[0]} 与钉死值 {EXPECTED_MARKETING_VERSION} 不一致；"
+            "bump 时请同步 EXPECTED_MARKETING_VERSION",
+        )
 
     def test_project_yml_inherits_version_from_xcconfig_without_hardcoding(self) -> None:
         project = PROJECT_YML.read_text(encoding="utf-8")
