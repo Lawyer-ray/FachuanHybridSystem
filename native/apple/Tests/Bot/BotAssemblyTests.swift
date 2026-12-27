@@ -380,11 +380,19 @@ final class BotAssemblyTests: XCTestCase {
             }
             let item = try XCTUnwrap(sidebar(in: content))
             // 测系统的分栏项而不是 SwiftUI 声明值；工具栏修饰顺序曾让实际宽度回落到 140 pt。
-            XCTAssertEqual(item.minimumThickness, 272, accuracy: 1)
-            XCTAssertEqual(item.maximumThickness, 368, accuracy: 1)
+            let policy = ChatLayoutPolicy.default
+            XCTAssertEqual(item.minimumThickness, policy.sidebarMinimumWidth, accuracy: 1)
+            // 侧栏上限随可用宽度夹紧（给聊天保底 520 + 分栏 chrome），不得硬hover 在 368 把分栏撑出窗口。
+            let expectedMax = min(
+                policy.sidebarMaximumWidth,
+                size.width - policy.layoutChromeAllowance - policy.dividerWidth - policy.chatMinimumWidth
+            )
+            XCTAssertEqual(item.maximumThickness, expectedMax, accuracy: 1)
+            XCTAssertLessThanOrEqual(item.maximumThickness, policy.sidebarMaximumWidth + 1)
             let measured = item.viewController.view.bounds.width
-            XCTAssertGreaterThanOrEqual(measured, 272)
-            XCTAssertGreaterThanOrEqual(size.width - measured, 520)
+            XCTAssertGreaterThanOrEqual(measured, policy.sidebarMinimumWidth - 1)
+            XCTAssertLessThanOrEqual(measured, policy.sidebarMaximumWidth + 1)
+            XCTAssertGreaterThanOrEqual(size.width - measured, policy.chatMinimumWidth)
             XCTAssertEqual(store.draft, initial)
         }
         await app.logout()

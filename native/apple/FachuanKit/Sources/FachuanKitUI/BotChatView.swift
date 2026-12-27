@@ -119,7 +119,17 @@ public struct BotChatView: View {
         ChatLayout.decide(width: layoutWidth ?? measuredWidth,
                           sidebarPreferred: layoutPreferences.sidebarVisible,
                           inspectorOpen: workspace.isOpen,
+                          sidebarPreferredWidth: layoutPreferences.sidebarWidth,
+                          inspectorPreferredWidth: layoutPreferences.inspectorWidth,
                           policy: layoutPolicy)
+    }
+
+    /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽：
+    /// 持久化偏好可能到 368，窄窗下必须夹到 `layoutDecision.sidebarMaximumWidth`，
+    /// 否则分栏内禀最小宽大于可用宽度，AppKit 会把分栏居中导致侧栏左侧被裁。
+    var sidebarColumnIdealWidth: CGFloat {
+        max(layoutPolicy.sidebarMinimumWidth,
+            min(layoutPreferences.sidebarWidth, layoutDecision.sidebarMaximumWidth))
     }
 
     /// 系统 `.inspector` 的开关绑定：读 `showsDockedInspector`，关闭时沿用「记住上次选中再 close」。
@@ -159,9 +169,11 @@ public struct BotChatView: View {
     }
 
     /// 侧栏列宽由系统分栏拖拽产生，只能用 GeometryReader 观测后回写；写入前 clamp 到 policy 区间。
+    /// 窗口变窄时列宽会被决策夹到 `layoutDecision.sidebarWidth`，那不是用户拖拽的结果，不回写偏好。
     private func persistSidebarWidth(_ width: CGFloat) {
         guard layoutPreferencesLoaded, layoutOwnerIdentifier(workspaceAccount) != nil,
               width.isFinite, width >= 1 else { return }
+        if abs(width - layoutDecision.sidebarWidth) < 1 { return }
         let clamped = min(max(width, layoutPolicy.sidebarMinimumWidth), layoutPolicy.sidebarMaximumWidth)
         guard abs(clamped - layoutPreferences.sidebarWidth) >= 1 else { return }
         layoutPreferences.sidebarWidth = clamped
@@ -301,10 +313,10 @@ public struct BotChatView: View {
                         // 后台的 Bot 仍保留草稿；要在侧栏这一列移除系统按钮，禁用视图只会把它变灰。
                         .toolbar(removing: isEnabled ? nil : .sidebarToggle)
                         // 列宽放在 toolbar(removing:) 外层，否则系统分栏会回落到 140 pt。
-                        // 列宽全部读 ChatLayoutPolicy：ideal 来自持久化偏好，max 随可用宽度夹紧。
+                        // 列宽全部读 ChatLayoutPolicy：ideal 取持久化偏好并按可用宽度夹紧，max 同源。
                         .navigationSplitViewColumnWidth(
                             min: layoutPolicy.sidebarMinimumWidth,
-                            ideal: layoutPreferences.sidebarWidth,
+                            ideal: sidebarColumnIdealWidth,
                             max: layoutDecision.sidebarMaximumWidth
                         )
                         .background(GeometryReader { proxy in
@@ -314,17 +326,7 @@ public struct BotChatView: View {
                                 }
                         })
                 } detail: {
-                    macOSDetailPane
-                        .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
-                        // 系统 inspector：可拖拽列宽、随系统分栏渲染，取代手写 HStack + 1pt 分隔线 + 固定 frame。
-                        .inspector(isPresented: dockedInspectorBinding) {
-                            workspaceInspectorView
-                                .inspectorColumnWidth(
-                                    min: layoutPolicy.inspectorMinimumWidth,
-                                    ideal: layoutPreferences.inspectorWidth,
-                                    max: layoutPolicy.inspectorMaximumWidth
-                                )
-                        }
+                    macOSDetailPaneWithOptionalInspector
                 }
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
@@ -344,6 +346,33 @@ public struct BotChatView: View {
         .sheet(isPresented: $showSessions) { sessionListView }
         #endif
     }
+
+    #if os(macOS)
+    /// 检查器只在能真正停靠时挂 `.inspector` 修饰符。
+    ///
+    /// AppKit `NSSplitView` 会把所有挂载列的 ideal 之和当作分栏内禀最小宽（即使 isPresented=false）；
+    /// 挂着 `.inspector` 而窗口又放不下三列时，系统不会压缩列，而是把整张分栏居中（origin.x < 0），
+    /// 侧栏左侧被裁掉。因此 `canShowInspector == false` 时根本不挂修饰符，由既有的 sheet 分支展示成果区；
+    /// 停靠时也不给详情硬加 `minWidth: chatMinimumWidth`——聊天可用宽度由 `ChatLayout` 的列宽夹紧保证。
+    @ViewBuilder
+    var macOSDetailPaneWithOptionalInspector: some View {
+        if layoutDecision.canShowInspector {
+            macOSDetailPane
+                .frame(maxWidth: .infinity)
+                .inspector(isPresented: dockedInspectorBinding) {
+                    workspaceInspectorView
+                        .inspectorColumnWidth(
+                            min: layoutPolicy.inspectorMinimumWidth,
+                            ideal: layoutDecision.inspectorWidth,
+                            max: layoutDecision.inspectorMaximumWidth
+                        )
+                }
+        } else {
+            macOSDetailPane
+                .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
+        }
+    }
+    #endif
 
     /// macOS 空对话且无阻塞提示/审批时采用居中迎宾画布，将悬浮输入框直接置于问候语与快捷胶囊之间。
     var usesCenteredEmptyHero: Bool {
