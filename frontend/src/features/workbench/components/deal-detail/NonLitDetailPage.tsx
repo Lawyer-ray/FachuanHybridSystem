@@ -31,6 +31,7 @@ import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
 import { NonLitDetailDialogs } from './NonLitDetailDialogs'
 import { NonLitTermBar } from './NonLitTermBar'
+import { NonLitIntakeSlot, NonLitProposalSlot } from './NonLitIntakeSlot'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
 import { usePhaseFileActions } from './use-phase-file-actions'
@@ -281,6 +282,7 @@ export function NonLitDetailPage() {
             原先这里另挂一张只读的「阶段进度」卡，下半截又把同一棵阶段树列了一遍，
             与下面的 `PhaseTable` 逐行重复，2026-12 整体并表、不再套一层版面。 */}
         <div className={NONLIT_STACK}>
+          <NonLitIntakeSlot />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
@@ -352,6 +354,9 @@ export function NonLitDetailPage() {
             onAdd={() => setLogOpen(true)}
           />
         )}
+
+        {/* 待确认推进建议：放在阶段 / 服务事项区下方，应用前人点确认才生效 */}
+        <NonLitProposalSlot />
 
         {/* 记事项：一条日志 + 可选的往来素材（落进合同根的「邮件往来」，不建办案目录） */}
         <ServiceLogDialog
