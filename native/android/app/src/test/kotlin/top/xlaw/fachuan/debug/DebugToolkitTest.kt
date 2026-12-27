@@ -193,10 +193,12 @@ class DebugToolkitTest {
     }
 
     @Test
-    fun `env preset resolves local emulator prod and lan hosts`() {
+    fun `env preset resolves local emulator and lan but never product domain`() {
         assertEquals(DebugEnvStore.LOCAL_API to DebugEnvStore.LOCAL_WEB, DebugEnvStore.resolvePreset("local"))
         assertEquals(DebugEnvStore.EMULATOR_API to DebugEnvStore.EMULATOR_WEB, DebugEnvStore.resolvePreset("avd"))
-        assertEquals(DebugEnvStore.PROD_API to DebugEnvStore.PROD_WEB, DebugEnvStore.resolvePreset("prod"))
+        // C-15：Debug 包禁止连生产域，prod/release 预设已移除。
+        assertNull(DebugEnvStore.resolvePreset("prod"))
+        assertNull(DebugEnvStore.resolvePreset("release"))
         assertEquals(
             "http://192.168.1.50:8002/api/v1" to "http://192.168.1.50:5090",
             DebugEnvStore.resolvePreset("lan", "http://192.168.1.50/"),
@@ -209,12 +211,18 @@ class DebugToolkitTest {
 
     @Test
     fun `override validation rejects plaintext public http and bad url shapes`() {
-        // 合法：生产 HTTPS、回环 http、模拟器网关 http、RFC1918 私网 http。
-        assertNull(DebugEnvStore.validateOverride(DebugEnvStore.PROD_API, DebugEnvStore.PROD_WEB))
+        // 合法：回环 http、模拟器网关 http、RFC1918 私网 http。
         assertNull(DebugEnvStore.validateOverride(DebugEnvStore.LOCAL_API, DebugEnvStore.LOCAL_WEB))
         assertNull(DebugEnvStore.validateOverride(DebugEnvStore.EMULATOR_API, DebugEnvStore.EMULATOR_WEB))
         assertNull(DebugEnvStore.validateOverride("http://192.168.1.50:8002/api/v1", "http://192.168.1.50:5090"))
         assertNull(DebugEnvStore.validateOverride("http://10.0.0.5:8002/api/v1", "http://172.16.1.2:5090"))
+
+        // C-15：Debug 包禁止连接生产域（即使 HTTPS 也拒绝），防止真实账号 token 落到联调包/调试桥。
+        assertNotNull(DebugEnvStore.validateOverride(DebugEnvStore.PROD_API, DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride(DebugEnvStore.PROD_API, DebugEnvStore.LOCAL_WEB))
+        assertNotNull(DebugEnvStore.validateOverride(DebugEnvStore.LOCAL_API, DebugEnvStore.PROD_WEB))
+        assertNotNull(DebugEnvStore.validateOverride("https://APP.xlaw.top./api/v1", "https://app.xlaw.top"))
+        assertNotNull(DebugEnvStore.validateOverride("https://app.xlaw.top/api/v1", "http://127.0.0.1:5090"))
 
         // 拒绝：公网明文 http（API 或 Web 任一）、userinfo、query/fragment、非 http(s) scheme、空 host。
         assertNotNull(DebugEnvStore.validateOverride("http://app.xlaw.top/api/v1", DebugEnvStore.PROD_WEB))
@@ -243,7 +251,7 @@ class DebugToolkitTest {
 
     @Test
     fun `stale invalid override falls back to build config defaults`() {
-        val fallback = AppConfig(apiBaseUrl = DebugEnvStore.PROD_API, webBaseUrl = DebugEnvStore.PROD_WEB)
+        val fallback = AppConfig(apiBaseUrl = DebugEnvStore.LOCAL_API, webBaseUrl = DebugEnvStore.LOCAL_WEB)
         // 历史遗留的明文公网覆盖被忽略（fail-closed）→ 回落默认配置。
         assertEquals(
             fallback,
@@ -252,6 +260,11 @@ class DebugToolkitTest {
         assertEquals(
             fallback,
             DebugEnvStore.resolveOverride("https://app.xlaw.top/api/v1", "https://app.xlaw.top?x=1", fallback),
+        )
+        // C-15：历史遗留的生产域覆写（即使 HTTPS 合法形状）也必须忽略并回落本地默认，不能再把 Debug 包指向线上。
+        assertEquals(
+            fallback,
+            DebugEnvStore.resolveOverride(DebugEnvStore.PROD_API, DebugEnvStore.PROD_WEB, fallback),
         )
         // 缺失任一项也不采用。
         assertEquals(fallback, DebugEnvStore.resolveOverride(null, DebugEnvStore.PROD_WEB, fallback))

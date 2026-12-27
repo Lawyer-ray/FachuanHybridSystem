@@ -127,6 +127,7 @@ private class DebugBridgeImpl : DebugBridge {
     private var sheetVisible by mutableStateOf(false)
     private var shakeEnabled by mutableStateOf(true)
     private var strictDiskEnabled by mutableStateOf(false)
+    private var webViewRemoteDebugEnabled by mutableStateOf(false)
     private var lastStreaming = false
 
     @Volatile
@@ -144,6 +145,7 @@ private class DebugBridgeImpl : DebugBridge {
         hudVisible = DebugEnvStore.isHudVisible(app)
         shakeEnabled = DebugEnvStore.isShakeEnabled(app)
         strictDiskEnabled = DebugEnvStore.isStrictDiskEnabled(app)
+        webViewRemoteDebugEnabled = DebugEnvStore.isWebViewRemoteDebuggingEnabled(app)
         applyStrictMode(strictDiskEnabled)
 
         app.registerActivityLifecycleCallbacks(
@@ -180,6 +182,9 @@ private class DebugBridgeImpl : DebugBridge {
     }
 
     override fun resolveConfig(context: Context): AppConfig = DebugEnvStore.resolveConfig(context)
+
+    override fun isWebViewRemoteDebuggingEnabled(context: Context): Boolean =
+        BuildConfig.DEBUG && DebugEnvStore.isWebViewRemoteDebuggingEnabled(context)
 
     override fun networkInterceptors(): List<Interceptor> = listOf(DebugNetInspector.interceptor)
 
@@ -357,6 +362,7 @@ private class DebugBridgeImpl : DebugBridge {
                 hudVisible = hudVisible,
                 shakeEnabled = shakeEnabled,
                 strictDiskEnabled = strictDiskEnabled,
+                webViewRemoteDebugEnabled = webViewRemoteDebugEnabled,
                 onToggleHud = { visible ->
                     hudVisible = visible
                     DebugEnvStore.setHudVisible(context, visible)
@@ -371,6 +377,10 @@ private class DebugBridgeImpl : DebugBridge {
                     strictDiskEnabled = enabled
                     DebugEnvStore.setStrictDiskEnabled(context, enabled)
                     applyStrictMode(enabled)
+                },
+                onToggleWebViewRemoteDebug = { enabled ->
+                    webViewRemoteDebugEnabled = enabled
+                    DebugEnvStore.setWebViewRemoteDebuggingEnabled(context, enabled)
                 },
                 onDispatch = { cmd -> DebugCommandBus.emit(cmd) },
                 onBuildDiagnosticJson = {

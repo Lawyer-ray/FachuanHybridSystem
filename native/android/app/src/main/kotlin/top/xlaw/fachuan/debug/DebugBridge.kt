@@ -53,6 +53,12 @@ interface DebugBridge {
     /** 处理 `fachuan-debug://` 调试深链；返回 true 表示已消费，主流程不再继续路由。 */
     fun handleDebugIntent(context: Context, intent: Intent?): Boolean = false
 
+    /**
+     * 是否允许 WebView 远程调试（CDP，安全审计 C-23）：仅 Debug 变体且用户在调试台显式开启时为 true；
+     * Release 恒 false（即使误写开关也不能打开）。
+     */
+    fun isWebViewRemoteDebuggingEnabled(context: Context): Boolean = false
+
     /** 仅 Debug 变体拦截模拟审批卡片决策，避免向真实后端发 404 请求；Release 恒返回 false。 */
     fun interceptMockApproval(store: AppSessionStore, approvalId: String, approved: Boolean): Boolean = false
 

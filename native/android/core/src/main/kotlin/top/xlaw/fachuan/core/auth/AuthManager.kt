@@ -27,6 +27,7 @@ import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.TokenRefreshResponse
 import top.xlaw.fachuan.core.net.ApiError
 import top.xlaw.fachuan.core.net.CloudflareAccessPolicy
+import top.xlaw.fachuan.core.security.CryptoUnavailableException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -95,7 +96,13 @@ class AuthManager(
             memoryFallback?.let { return it }
             cachedTokens?.let { return it }
             if (tokensLoaded) return null
-            val loaded = store.load()
+            // 密钥暂不可用（C-16：设备未解锁时 Keystore 拒绝解密）：本次返回 null，但**不**把
+            // tokensLoaded 置为 true（否则会永久负缓存，解锁后 restoreSession 仍判未登录）。
+            val loaded = try {
+                store.load()
+            } catch (_: CryptoUnavailableException) {
+                return null
+            }
             cachedTokens = loaded
             tokensLoaded = true
             return loaded

@@ -106,7 +106,8 @@ class WebTabController {
  *   保存 `ScriptHandler` 并在 token 变化时 remove → 重加（主线程串行单句柄）
  * - 安全基线：`allowFileAccess/allowContentAccess=false`、`MIXED_CONTENT_NEVER_ALLOW`、
  *   `setSupportMultipleWindows(true)`、`setAcceptThirdPartyCookies=false`、`SafeBrowsing=true`、
- *   SSL 错误一律 `handler.cancel()`、`setWebContentsDebuggingEnabled(BuildConfig.DEBUG)`
+ *   SSL 错误一律 `handler.cancel()`；`setWebContentsDebuggingEnabled` 仅 Debug 构建且用户在调试台显式
+ *   开启「WebView 远程调试」时为 true（默认关，Release 恒 false，C-23）
  * - 内核门禁：`WEB_MESSAGE_LISTENER` 不支持时 fail-closed 显示错误占位（不加载网页），并展示当前
  *   `WebViewCompat.getCurrentWebViewPackage(context)?.versionName`
  * - 导航 / 新窗口：非 http(s) scheme 拦截（`about:`/`blob:` 放行）；站外 http(s) 主帧交
@@ -340,7 +341,12 @@ fun FachuanWebTab(
 
         AndroidView(
             factory = { viewContext ->
-                WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+                WebView.setWebContentsDebuggingEnabled(
+                    shouldEnableWebContentsDebugging(
+                        isDebugBuild = BuildConfig.DEBUG,
+                        optedIn = appDebugBridge.isWebViewRemoteDebuggingEnabled(viewContext),
+                    ),
+                )
                 val initialUrl = WebViewLifecyclePolicy.resolveInitialUrl(
                     webUrl = webUrl,
                     lastUrl = lastUrl,
@@ -495,9 +501,26 @@ private class FileCallbackSlot {
     var callback: ValueCallback<Array<Uri>>? = null
 }
 
+/**
+ * WebView 调试（CDP）总闸（安全审计 C-23）：只有 Debug 构建且用户显式开启调试开关时才允许；
+ * Release 构建即使误开开关也必须为 false。
+ */
+internal fun shouldEnableWebContentsDebugging(isDebugBuild: Boolean, optedIn: Boolean): Boolean =
+    isDebugBuild && optedIn
+
+/**
+ * `onCreateWindow` 新建的 popup WebView：先过统一安全基线再交给 WebViewTransport（C-18）。
+ * 单独拆成 internal 工厂便于 Robolectric 直接断言 popup 路径的设置。
+ */
+internal fun newSecurePopupWebView(context: Context): WebView = WebView(context).also { configureWebSettings(it) }
+
+/**
+ * 统一 WebSettings 安全基线：主 WebView、`onCreateWindow` 新建的 popup 与重建 WebView 一律走这里，
+ * 不依赖系统默认设置（安全审计 C-18）。
+ */
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
-private fun configureWebSettings(webView: WebView) {
+internal fun configureWebSettings(webView: WebView) {
     val settings = webView.settings
     settings.setJavaScriptEnabled(true)
     settings.setDomStorageEnabled(true)
@@ -711,7 +734,9 @@ private class FachuanWebChromeClient(
         val hostView = view ?: return false
         val message = resultMsg ?: return false
         val transport = message.obj as? WebView.WebViewTransport ?: return false
-        val popup = WebView(hostView.context)
+        // C-18：popup 必须与主 WebView 共用同一套安全基线（禁 file/content access、mixed content never、
+        // 第三方 cookie 关、SafeBrowsing、多窗口开关），不依赖系统默认设置。
+        val popup = newSecurePopupWebView(hostView.context)
         popup.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(popupView: WebView, detail: RenderProcessGoneDetail): Boolean {
                 mainHandler.post { popupView.destroy() }

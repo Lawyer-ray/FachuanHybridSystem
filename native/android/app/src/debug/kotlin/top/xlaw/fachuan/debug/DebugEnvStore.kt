@@ -19,6 +19,10 @@ import java.util.Locale
  * - `network_security_config.xml` 同时把全局明文关掉，只放行 127.0.0.1 / localhost / 10.0.2.2
  *   （所以私网 LAN 的 http 地址虽能通过本校验，仍会被系统网络栈拦截——真机联调请用 adb reverse 或 HTTPS）；
  * - 启动时读到历史遗留的非法覆写一律忽略并回落到 BuildConfig 默认配置（fail-closed）。
+ *
+ * C-15（Debug 包禁止连生产域）：Debug 包是联调包，WebView 远程调试/调试广播等能力只在该包里存在，
+ * 若允许切到线上 `app.xlaw.top` 会把真实律师账号 token 暴露给调试包与测试设备；因此本对象
+ * （连同 `DebugSheet` 预设与 `set_env` 广播）**无条件拒绝**生产域与历史残留的生产域覆写。
  */
 object DebugEnvStore {
     private const val PREFS_NAME = "fachuan_debug_prefs"
@@ -27,6 +31,10 @@ object DebugEnvStore {
     private const val KEY_HUD_VISIBLE = "hud_visible"
     private const val KEY_SHAKE_ENABLED = "shake_enabled"
     private const val KEY_STRICT_DISK = "strict_disk"
+    private const val KEY_WEBVIEW_REMOTE_DEBUG = "webview_remote_debug"
+
+    /** 生产部署域名（Debug 包禁止访问，C-15）；比较时小写并去末尾点。 */
+    val FORBIDDEN_PROD_HOSTS: Set<String> = setOf("app.xlaw.top")
 
     const val LOCAL_API = "http://127.0.0.1:8002/api/v1"
     const val LOCAL_WEB = "http://127.0.0.1:5090"
@@ -80,12 +88,13 @@ object DebugEnvStore {
             .commit()
     }
 
+    /**
+     * 解析快速预设。C-15：`prod` / `release` 预设已从 Debug 包移除，不再返回生产域地址。
+     */
     fun resolvePreset(preset: String?, lanHost: String? = null): Pair<String, String>? = when (preset?.lowercase()) {
         "local", "adb" -> LOCAL_API to LOCAL_WEB
 
         "emulator", "avd" -> EMULATOR_API to EMULATOR_WEB
-
-        "prod", "release" -> PROD_API to PROD_WEB
 
         "lan" -> {
             val host = lanHost?.trim()?.removePrefix("http://")?.removePrefix("https://")?.trimEnd('/')
@@ -111,8 +120,11 @@ object DebugEnvStore {
         if (scheme != "http" && scheme != "https") return "$label 只支持 http / https"
         if (!uri.rawUserInfo.isNullOrEmpty()) return "$label 不能包含用户名或密码"
         if (!uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) return "$label 不能包含 ? 或 #"
-        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty().trimEnd('.')
         if (host.isEmpty()) return "$label 缺少主机名"
+        if (host in FORBIDDEN_PROD_HOSTS) {
+            return "$label 不能指向生产域（Debug 包禁止连接线上环境，C-15）"
+        }
         if (uri.port == 0) return "$label 端口无效"
         if (scheme == "http" && !isLocalOrPrivateHost(host)) {
             return "$label 非本机地址必须使用 https（明文 http 仅允许回环/私网）"
@@ -170,6 +182,22 @@ object DebugEnvStore {
             .edit()
             .putBoolean(KEY_STRICT_DISK, enabled)
             .apply()
+    }
+
+    /**
+     * WebView 远程调试（CDP）开关（安全审计 C-23）：**默认关**；只在 Debug 包里由调试台显式开启，
+     * 开启后需重启进程才生效（`setWebContentsDebuggingEnabled` 为进程级静态开关）。
+     */
+    fun isWebViewRemoteDebuggingEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WEBVIEW_REMOTE_DEBUG, false)
+
+    @SuppressLint("ApplySharedPref")
+    fun setWebViewRemoteDebuggingEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WEBVIEW_REMOTE_DEBUG, enabled)
+            .commit()
     }
 
     /** 重启应用进程使 Koin 单例（AppConfig / ApiClient / AuthManager）按新地址重新装配。 */

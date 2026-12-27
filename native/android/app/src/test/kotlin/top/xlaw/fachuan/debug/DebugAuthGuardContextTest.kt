@@ -88,6 +88,32 @@ class DebugAuthGuardContextTest {
     }
 
     @Test
+    fun webViewRemoteDebuggingDefaultsOffAndTogglesExplicitly() {
+        // C-23：Debug 包默认也不开 WebView CDP，只有调试台显式开启才生效
+        assertFalse(DebugEnvStore.isWebViewRemoteDebuggingEnabled(context))
+        DebugEnvStore.setWebViewRemoteDebuggingEnabled(context, true)
+        assertTrue(DebugEnvStore.isWebViewRemoteDebuggingEnabled(context))
+        DebugEnvStore.setWebViewRemoteDebuggingEnabled(context, false)
+        assertFalse(DebugEnvStore.isWebViewRemoteDebuggingEnabled(context))
+    }
+
+    @Test
+    fun debugEnvStoreRefusesPersistingProductionOverrideAndIgnoresStaleOne() {
+        // C-15：Debug 包不能存下生产域覆写，历史遗留的生产域覆写启动时也回落 BuildConfig 默认
+        assertFalse(DebugEnvStore.saveOverride(context, DebugEnvStore.PROD_API, DebugEnvStore.PROD_WEB))
+        context.getSharedPreferences("fachuan_debug_prefs", android.content.Context.MODE_PRIVATE).edit()
+            .putString("api_base_url", DebugEnvStore.PROD_API)
+            .putString("web_base_url", DebugEnvStore.PROD_WEB)
+            .commit()
+        val resolved = DebugEnvStore.resolveConfig(context)
+        assertEquals("http://127.0.0.1:8002/api/v1", resolved.apiBaseUrl)
+        assertEquals("http://127.0.0.1:5090", resolved.webBaseUrl)
+        // 合法本机覆写仍可保存生效
+        assertTrue(DebugEnvStore.saveOverride(context, DebugEnvStore.LOCAL_API + "/", DebugEnvStore.LOCAL_WEB + "/"))
+        assertEquals("http://127.0.0.1:8002/api/v1", DebugEnvStore.resolveConfig(context).apiBaseUrl)
+    }
+
+    @Test
     fun deepLinkEntryRequiresTokenForEveryCommand() {
         val token = DebugAuthGuard.ensureToken(context)
         listOf(
