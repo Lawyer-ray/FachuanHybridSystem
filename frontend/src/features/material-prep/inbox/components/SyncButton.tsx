@@ -62,7 +62,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         disabled
         aria-label={sync.disabledReason ?? `同步${name}`}
         title={sync.disabledReason}
-        className="flex h-[28px] w-[28px] flex-none cursor-not-allowed items-center justify-center rounded-ctl border border-dashed border-border bg-secondary/40 text-muted-foreground"
+        className="flex h-[28px] w-[28px] flex-none cursor-not-allowed items-center justify-center rounded-ctl border border-dashed border-border bg-secondary/40 text-muted-foreground pointer-coarse:h-11 pointer-coarse:w-11"
       >
         <RefreshCw className="h-3.5 w-3.5 flex-none opacity-40" aria-hidden />
       </button>
@@ -83,7 +83,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         aria-busy={syncing}
         title={syncing ? `正在同步${name}` : `同步${name} · 最近 ${sync.lastWindowDays} 天`}
         className={cn(
-          'flex h-[28px] w-[28px] flex-none items-center justify-center rounded-l-ctl border border-r-0 transition-colors',
+          'flex h-[28px] w-[28px] flex-none items-center justify-center rounded-l-ctl border border-r-0 transition-colors pointer-coarse:h-11 pointer-coarse:w-11',
           syncing
             ? 'cursor-wait border-border bg-secondary/40 text-muted-foreground'
             : 'border-input bg-background text-secondary-foreground hover:bg-secondary hover:text-foreground',
@@ -101,7 +101,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
           disabled={syncing}
           aria-label="选择同步时间范围"
           className={cn(
-            'flex h-[28px] w-[26px] items-center justify-center rounded-r-ctl border transition-colors',
+            'flex h-[28px] w-[26px] items-center justify-center rounded-r-ctl border transition-colors pointer-coarse:h-11 pointer-coarse:w-11',
             syncing
               ? 'cursor-not-allowed border-border bg-secondary/40 text-muted-foreground'
               : 'border-input bg-background text-secondary-foreground hover:bg-secondary hover:text-foreground',
