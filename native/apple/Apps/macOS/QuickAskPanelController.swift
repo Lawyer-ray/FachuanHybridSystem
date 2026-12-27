@@ -16,10 +16,20 @@ final class QuickAskPanelController {
             dismiss()
             return
         }
+        // C-12：系统锁屏 / 生物识别锁 / lockOnInactive 切后台时，全局热键不得唤出速问面板。
+        guard model.canUseQuickAsk else {
+            dismiss()
+            return
+        }
         show(model: model)
     }
 
     func show(model: AppModel) {
+        // C-12：纵深防御——非热键调用方（菜单/服务）同样不得在遮罩态显示面板。
+        guard model.canUseQuickAsk else {
+            dismiss()
+            return
+        }
         let content = QuickAskPanelView(model: model) { [weak self] in
             self?.dismiss()
         }
@@ -102,8 +112,14 @@ private struct QuickAskPanelView: View {
         )
     }
 
+    /// C-12：隐私遮罩（系统锁屏 / 生物识别锁 / lockOnInactive 切后台）生效时，
+    /// 面板内只显示不可用提示，不渲染输入框，也不允许任何发送/带入草稿。
+    private var isPrivacyBlocked: Bool {
+        !model.canUseQuickAsk
+    }
+
     private var canDirectSend: Bool {
-        guard let store = model.store else { return false }
+        guard !isPrivacyBlocked, let store = model.store else { return false }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty
             && store.isScopeConfirmed
@@ -129,7 +145,13 @@ private struct QuickAskPanelView: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
 
-            if model.user == nil {
+            if isPrivacyBlocked {
+                Text(verbatim: "当前已锁定，解锁后可使用全局速问。")
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("quickAsk.privacyLocked")
+            } else if model.user == nil {
                 Text("尚未登录，请先打开主窗口登录后使用全局速问。")
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
@@ -199,6 +221,12 @@ private struct QuickAskPanelView: View {
     }
 
     private func sendToDraft() {
+        // C-12：发送入口再次校验隐私锁状态（按钮禁用与状态切换之间存在竞态窗口）。
+        guard !isPrivacyBlocked else {
+            prompt = ""
+            onDismiss()
+            return
+        }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         model.ingestEcosystemPrompt(trimmed, autoSend: false)
@@ -207,6 +235,12 @@ private struct QuickAskPanelView: View {
     }
 
     private func sendDirectly() {
+        // C-12：直接发送入口再次校验隐私锁状态，锁定时绝不向已登录 Store 提交消息。
+        guard !isPrivacyBlocked else {
+            prompt = ""
+            onDismiss()
+            return
+        }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canDirectSend else { return }
         model.ingestEcosystemPrompt(trimmed, autoSend: true)
