@@ -106,7 +106,6 @@ import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.core.state.SteerPolicy
-import top.xlaw.fachuan.core.state.UiActionPolicy
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -198,8 +197,6 @@ fun BotChatScreen(
         BotMetaRow(store = store, actions = actions)
 
         BotErrorBanner(store = store)
-
-        BotUiActionBanner(store = store)
 
         BotRecoverableBar(store = store)
 
@@ -314,56 +311,6 @@ private fun handleBotShortcut(
         BotShortcut.Stop -> actions.onStop()
     }
     return true
-}
-
-/**
- * `ui_action` 反馈条（对齐 Apple `uiActionBannerView`）：收到动作亮「AI 正在操作：…」，
- * 回执后 ok（1.2s 消失）/ error（8s，右侧带「在 Web 标签打开」兜底按钮）。
- */
-@Composable
-private fun BotUiActionBanner(store: AppSessionStore) {
-    val banner by store.stateSlice { it.uiActionBanner }
-    val current = banner ?: return
-    val isError = current.state == UiActionPolicy.BANNER_ERROR
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .testTag(UiTestTags.BOT_UI_ACTION_BANNER)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        shape = RoundedCornerShape(10.dp),
-        color = if (isError) colors.errorContainer else colors.secondaryContainer,
-        contentColor = if (isError) colors.onErrorContainer else colors.onSecondaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = UiActionPolicy.uiActionBannerText(current.action, current.state),
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (isError) {
-                TextButton(
-                    onClick = { store.openWebPath(current.webPath ?: "/") },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag(UiTestTags.BOT_UI_ACTION_OPEN_WEB),
-                ) {
-                    Text(
-                        text = "在 Web 标签打开",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
 }
 
 /**
