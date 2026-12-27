@@ -49,6 +49,9 @@ class SettingsStoreTest {
         assertEquals("pi", settings.defaultAgentKind)
         assertNull(settings.defaultModel)
         assertEquals("", settings.defaultThinkingLevel)
+        assertEquals("system", settings.appearance)
+        // 动态取色默认关闭：保持与 Apple/macOS 同源的品牌色
+        assertFalse(settings.dynamicColor)
     }
 
     @Test
@@ -59,6 +62,7 @@ class SettingsStoreTest {
                 defaultAgentKind = "pydantic-ai",
                 defaultModel = "kimi-2.6",
                 defaultThinkingLevel = "high",
+                dynamicColor = true,
             )
         }
         val settings = store.flow.first()
@@ -66,6 +70,7 @@ class SettingsStoreTest {
         assertEquals("pydantic-ai", settings.defaultAgentKind)
         assertEquals("kimi-2.6", settings.defaultModel)
         assertEquals("high", settings.defaultThinkingLevel)
+        assertTrue(settings.dynamicColor)
         assertEquals(settings, store.latest)
         assertEquals(settings, SettingsMirror.latest)
         assertTrue(SettingsMirror.notificationsEnabledSnapshot())
@@ -108,6 +113,7 @@ class SettingsStoreTest {
                 defaultAgentKind = "pi",
                 defaultModel = "m-persisted",
                 defaultThinkingLevel = "high",
+                dynamicColor = true,
             )
         }
         // 用拷贝文件另开一个 DataStore 验证确实落盘（同路径不能并存两个 DataStore 实例）。
@@ -120,8 +126,20 @@ class SettingsStoreTest {
             assertTrue(settings.notificationsEnabled)
             assertEquals("m-persisted", settings.defaultModel)
             assertEquals("high", settings.defaultThinkingLevel)
+            assertTrue("dynamicColor 应写入磁盘", settings.dynamicColor)
         } finally {
             secondScope.cancel()
         }
+    }
+
+    @Test
+    fun dynamicColorCanBeToggledBackOffAndMirrorsLatest() = runBlocking {
+        store.update { it.copy(dynamicColor = true) }
+        assertTrue(store.flow.first().dynamicColor)
+        store.update { it.copy(dynamicColor = false) }
+        val settings = store.flow.first()
+        assertFalse(settings.dynamicColor)
+        assertFalse(store.latest.dynamicColor)
+        assertFalse(SettingsMirror.latest.dynamicColor)
     }
 }

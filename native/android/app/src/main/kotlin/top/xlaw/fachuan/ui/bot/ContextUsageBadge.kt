@@ -62,6 +62,38 @@ internal fun contextUsageLevel(percent: Int?): ContextUsageLevel = when {
 
 internal enum class ContextUsageLevel { Normal, Warning, Critical }
 
+/** 把 token 数按千分位分组（176000 → `176,000`），避免长数字难读。 */
+internal fun formatTokenCount(value: Int): String {
+    val negative = value < 0
+    val digits = kotlin.math.abs(value.toLong()).toString()
+    val grouped = buildString {
+        for ((index, ch) in digits.withIndex()) {
+            if (index > 0 && (digits.length - index) % 3 == 0) append(',')
+            append(ch)
+        }
+    }
+    return if (negative) "-$grouped" else grouped
+}
+
+/**
+ * 上下文弹窗的明细行（基于 [ContextUsage] 现有字段）：已用 / 总窗口 / 剩余 / 占用比例。
+ *
+ * 说明：输入/输出/缓存读写 4 类 token 与缓存命中率存在 `SessionStats`，但 `BotUiState` 目前只
+ * 透传 `contextUsage`（used/total）；待 store 补字段后再扩展此处，不在本类伪造数据。
+ */
+internal fun contextDetailLines(usage: ContextUsage): List<String> {
+    val used = usage.used
+    val total = usage.total
+    val lines = mutableListOf<String>()
+    lines += "已用：${used?.let(::formatTokenCount) ?: "—"} tokens"
+    lines += "总窗口：${total?.let(::formatTokenCount) ?: "—"} tokens"
+    if (used != null && total != null && total > 0) {
+        lines += "剩余：${formatTokenCount((total - used).coerceAtLeast(0))} tokens"
+    }
+    lines += "占用：${contextPercentText(usage)}"
+    return lines
+}
+
 private const val MIN_RING_ARC_FRACTION = 0.04f
 
 /**
@@ -166,8 +198,16 @@ fun ContextUsageBadge(
             title = { Text("上下文窗口占用") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(current.tokenDetailText ?: "token 统计暂未返回")
-                    Text("当前占用 $percentText")
+                    if (current.tokenDetailText == null) {
+                        Text("token 统计暂未返回")
+                    }
+                    contextDetailLines(current).forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         when (contextUsageLevel(percent)) {
                             ContextUsageLevel.Critical -> "占用已超过 90%，建议尽快压缩上下文"

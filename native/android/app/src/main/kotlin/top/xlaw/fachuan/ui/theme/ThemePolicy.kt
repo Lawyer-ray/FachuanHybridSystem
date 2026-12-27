@@ -11,5 +11,8 @@ package top.xlaw.fachuan.ui.theme
 internal object ThemePolicy {
     const val MIN_DYNAMIC_COLOR_SDK: Int = 31 // Build.VERSION_CODES.S
 
-    fun shouldUseDynamicColor(requested: Boolean, sdkInt: Int): Boolean = requested && sdkInt >= MIN_DYNAMIC_COLOR_SDK
+    fun shouldUseDynamicColor(requested: Boolean, sdkInt: Int): Boolean = requested && isDynamicColorSupported(sdkInt)
+
+    /** 当前系统是否支持动态取色（Android 12 / API 31+），供设置页开关的可用态使用。 */
+    fun isDynamicColorSupported(sdkInt: Int): Boolean = sdkInt >= MIN_DYNAMIC_COLOR_SDK
 }
