@@ -20,10 +20,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +47,13 @@ import top.xlaw.fachuan.ui.theme.FachuanTheme
  * 2. `applySoftInputResize` 只改 adjust 位、保留 state 位，幂等且 null 安全；
  * 3. Robolectric 下真实打开 M3 `ModalBottomSheet`（`ScopePickerSheet`）：弹窗窗口 softInputMode 的
  *    adjust 位必须是 `ADJUST_RESIZE`（输入搜索词触发内容重组后依然成立），结果项可点并回调正确 scope。
+ *
+ * N-R6-01（#924 未闭环返工）：
+ * 4. `applyScopePickerInsetsListener` 在 DecorView 上注册监听，`ViewCompat.dispatchApplyWindowInsets`
+ *    派发 IME/导航栏 insets 时把底部高度回调出去；返回的移除函数必须解绑监听；
+ * 5. `scopePickerBottomInsetPx` = max(IME, 导航栏)，不叠加双倍；
+ * 6. 真实 `ScopePickerSheet` 弹窗：向 DecorView 派发 IME insets 后，内容区底部收在键盘顶之上
+ *    （键盘弹起时结果列表被压缩到键盘上方并可滚动；键盘收起后恢复），且选中回调仍正确。
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], application = Application::class)
@@ -187,5 +198,105 @@ class ScopePickerImeTest {
         assertEquals(dialog.window, resolved)
         // LocalView 自身不是 DialogWindowProvider（R5 真机根因），必须靠 parent 链查找
         assertEquals(true, hasProvider)
+    }
+
+    // ── N-R6-01：DecorView 系统窗口 insets 监听（A）与底部 padding 计算 ──────────
+
+    private fun compatInsets(imeBottom: Int, navBottom: Int): WindowInsetsCompat = WindowInsetsCompat.Builder()
+        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, imeBottom))
+        .setVisible(WindowInsetsCompat.Type.ime(), imeBottom > 0)
+        .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navBottom))
+        .setVisible(WindowInsetsCompat.Type.navigationBars(), navBottom > 0)
+        .build()
+
+    @Test
+    fun readImeAndNavigationBottomReadsBothTypes() {
+        val insets = compatInsets(imeBottom = 789, navBottom = 48)
+        assertEquals(789 to 48, readImeAndNavigationBottom(insets))
+        assertEquals(0 to 0, readImeAndNavigationBottom(compatInsets(0, 0)))
+    }
+
+    @Test
+    fun scopePickerBottomInsetUsesMaxOfImeAndNavigationBars() {
+        assertEquals(789, scopePickerBottomInsetPx(imeBottomPx = 789, navigationBarsBottomPx = 48))
+        assertEquals(48, scopePickerBottomInsetPx(imeBottomPx = 0, navigationBarsBottomPx = 48))
+        assertEquals(0, scopePickerBottomInsetPx(imeBottomPx = -5, navigationBarsBottomPx = -1))
+    }
+
+    @Test
+    fun applyScopePickerInsetsListenerDispatchesImeInsetsAndRemovesCleanly() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val decor = FrameLayout(activity)
+        val received = mutableListOf<Pair<Int, Int>>()
+        val remove = applyScopePickerInsetsListener(decor) { ime, nav -> received.add(ime to nav) }
+
+        // 派发一次系统窗口 insets（IME 高 700px，导航栏 40px）→ 监听必须收到并回传
+        ViewCompat.dispatchApplyWindowInsets(decor, compatInsets(imeBottom = 700, navBottom = 40))
+        assertTrue("insets 监听应回调 IME/导航栏底部高度: $received", received.contains(700 to 40))
+
+        // 键盘收起（IME bottom=0）→ 回调归零
+        ViewCompat.dispatchApplyWindowInsets(decor, compatInsets(imeBottom = 0, navBottom = 40))
+        assertTrue("IME 收起后应回调 0/40: $received", received.contains(0 to 40))
+        assertTrue("回调次数应递增: $received", received.size >= 2)
+
+        // 移除后不再回调（DisposableEffect onDispose 解绑）
+        val countBeforeRemove = received.size
+        remove()
+        ViewCompat.dispatchApplyWindowInsets(decor, compatInsets(imeBottom = 600, navBottom = 40))
+        assertEquals("移除监听后不应再收到 insets", countBeforeRemove, received.size)
+    }
+
+    @Test
+    fun scopePickerSheetInsetsListenerIsRegisteredOnDialogDecorViewAndUpdatesOnDispatch() {
+        var picked: SessionScope? = null
+        val options = listOf(
+            ScopeOption(id = "case:515", kind = "case", name = "示例案件 515"),
+            ScopeOption(id = "contract:7", kind = "contract", name = "示例合同 7"),
+        )
+        composeRule.setContent {
+            FachuanTheme(darkTheme = false) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    ScopePickerSheet(
+                        scopeOptions = options,
+                        selected = SessionScope.chat,
+                        onPick = { picked = it },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull("ScopePickerSheet 应展示 ModalBottomSheet 弹窗", dialog)
+        val decor = dialog.window!!.decorView
+        val searchBefore = composeRule.onNodeWithTag(UiTestTags.SCOPE_SEARCH).fetchSemanticsNode().boundsInRoot
+        val root = composeRule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes()
+            .maxOf { it.boundsInRoot.height }
+        val imeBottom = 300
+
+        // 向弹窗 DecorView 派发 IME insets（模拟键盘弹起，ime bottom=300px）：
+        // DecorView 监听把 imeBottomPx 写入 Compose state → Column 底部 padding = max(ime, nav) →
+        // 内容区被压缩到「键盘顶 y = rootHeight - imeBottom」之上。
+        ViewCompat.dispatchApplyWindowInsets(decor, compatInsets(imeBottom = imeBottom, navBottom = 40))
+        composeRule.waitForIdle()
+        val searchAfter = composeRule.onNodeWithTag(UiTestTags.SCOPE_SEARCH).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "IME insets 派发后内容区必须收在键盘顶之上（root=$root ime=$imeBottom search=$searchAfter）",
+            searchAfter.bottom <= root - imeBottom,
+        )
+        assertTrue(
+            "IME 避让应把底部可用高度收走（before=$searchBefore after=$searchAfter）",
+            searchAfter.bottom < searchBefore.bottom,
+        )
+        // 键盘再次收起（ime=0）：底部 padding 回到导航栏高度（40px），内容恢复
+        ViewCompat.dispatchApplyWindowInsets(decor, compatInsets(imeBottom = 0, navBottom = 40))
+        composeRule.waitForIdle()
+        val searchRestored = composeRule.onNodeWithTag(UiTestTags.SCOPE_SEARCH).fetchSemanticsNode().boundsInRoot
+        assertEquals("IME 收起后内容应恢复（列表区满高）", searchBefore.bottom, searchRestored.bottom)
+        // 结果项仍可选中（选中回调正确）
+        composeRule.onNodeWithTag(UiTestTags.scopeItem("case", 515))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(SessionScope(SessionScope.Kind.Case, 515, "示例案件 515"), picked)
     }
 }
