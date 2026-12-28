@@ -4610,6 +4610,10 @@ class AppSessionStore internal constructor(
             view.contextUsage = ContextUsage(
                 used = stats.contextUsedTokens ?: view.contextUsage?.used,
                 total = stats.contextTotalTokens ?: view.contextUsage?.total,
+                inputTokens = stats.inputTokens,
+                outputTokens = stats.outputTokens,
+                cacheReadTokens = stats.cacheReadTokens,
+                cacheWriteTokens = stats.cacheWriteTokens,
             )
             if (viewKey == currentViewKey) projectLocked(epoch)
         }

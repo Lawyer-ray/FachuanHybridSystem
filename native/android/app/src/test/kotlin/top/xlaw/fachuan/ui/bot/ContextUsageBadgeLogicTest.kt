@@ -85,4 +85,55 @@ class ContextUsageBadgeLogicTest {
         assertTrue(over.contains("剩余：0 tokens"))
         assertTrue(over.contains("占用：150%"))
     }
+
+    // ── 批12：上下文弹窗四类 token 明细 + 缓存命中率 ─────────────────────
+
+    @Test
+    fun detailLinesAppendFourTokenBucketsAndCacheHitRateWhenStatsPresent() {
+        val usage =
+            ContextUsage(
+                used = 176_000,
+                total = 200_000,
+                inputTokens = 5_000,
+                outputTokens = 2_340,
+                cacheReadTokens = 18_000,
+                cacheWriteTokens = 1_000,
+            )
+        val lines = contextDetailLines(usage)
+        assertEquals(
+            listOf(
+                "已用：176,000 tokens",
+                "总窗口：200,000 tokens",
+                "剩余：24,000 tokens",
+                "占用：88%",
+                "输入：5,000",
+                "输出：2,340",
+                "缓存读：18,000",
+                "缓存写：1,000",
+                "缓存命中率：75%",
+            ),
+            lines,
+        )
+        // 命中率 = 18000 / (5000 + 18000 + 1000) = 75%
+        assertEquals(75, contextCacheHitPercent(usage))
+    }
+
+    @Test
+    fun cacheHitRateIsDashWhenDenominatorZeroAndNullStatsKeepOriginalLines() {
+        val zero = ContextUsage(inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0)
+        assertEquals(null, contextCacheHitPercent(zero))
+        assertTrue(contextDetailLines(zero).contains("缓存命中率：—"))
+        // 4 类全 null → 保持原 4 行不变（既有契约）
+        val plain = ContextUsage(used = 176_000, total = 200_000)
+        assertEquals(
+            listOf(
+                "已用：176,000 tokens",
+                "总窗口：200,000 tokens",
+                "剩余：24,000 tokens",
+                "占用：88%",
+            ),
+            contextDetailLines(plain),
+        )
+        assertTrue(!contextDetailLines(plain).any { it.startsWith("输入：") || it.startsWith("缓存命中率") })
+    }
 }

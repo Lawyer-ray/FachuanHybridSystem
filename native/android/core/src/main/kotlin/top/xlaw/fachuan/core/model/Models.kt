@@ -186,7 +186,15 @@ data class CompactReceipt(
 )
 
 @Serializable
-data class ContextUsage(val used: Int? = null, val total: Int? = null) {
+data class ContextUsage(
+    val used: Int? = null,
+    val total: Int? = null,
+    // 会话累计（最新一轮 SessionStats 快照）四类 token 明细：旧构造/流式增量未刷新时为 null，不伪造 0。
+    @SerialName("input_tokens") val inputTokens: Int? = null,
+    @SerialName("output_tokens") val outputTokens: Int? = null,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Int? = null,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Int? = null,
+) {
     val percent: Int?
         get() {
             val u = used ?: return null
