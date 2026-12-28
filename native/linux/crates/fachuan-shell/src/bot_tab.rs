@@ -412,6 +412,16 @@ impl BotTab {
                 bot.open_question_dialog(question)
             }),
             on_quick_prompt: weak_cb(&slot, |bot, prompt: String| bot.quick_prompt(prompt)),
+            // 本机假名化还原：回答进渲染前把占位符换回原文（映射在 composer 里，只在内存）。
+            restore_text: {
+                let slot = slot.clone();
+                Rc::new(move |text: &str| {
+                    slot.borrow()
+                        .upgrade()
+                        .map(|inner| BotTab { inner }.composer.restore_incoming(text))
+                        .unwrap_or_else(|| text.to_string())
+                })
+            },
         };
         let messages = Rc::new(MessageList::new(ctx.clone(), message_callbacks));
 
@@ -576,6 +586,7 @@ impl BotTab {
             for (label, kind) in [
                 ("导出 Markdown…", Some(ExportKind::Markdown)),
                 ("导出纯文本…", Some(ExportKind::PlainText)),
+                ("导出 Word（修订）…", Some(ExportKind::Docx)),
                 ("复制纯文本", None),
             ] {
                 let button = gtk4::Button::with_label(label);
@@ -647,6 +658,8 @@ impl BotTab {
             state.expanded_groups.clear();
             state.archived_expanded = false;
         }
+        // 换账号：重读该账号的假名化开关，丢掉上一账号的占位符映射。
+        self.composer.reset_pseudonym_state();
         // 登录/重启后按 last_draft_key 恢复上次本地草稿（UX-226；对标 Apple AppModel.swift:520-529）。
         // 仅当该 key 是本地草稿（session_id 为 None）且确实在 local_drafts 里（非当前新空书）才恢复；
         // `select_local_draft` 内部已校验 active/存在/scope 可解析，失败静默保持新草稿。
@@ -1428,8 +1441,8 @@ impl BotTab {
     /// 把输入框正文与底部选项同步进 store，返回本次发送的 intent。
     /// 发送与预览共用同一份同步逻辑（UX-249，对齐 Apple 的 send intent）。
     fn prepare_send_intent(&self) -> Option<fachuan_core::draft::SendIntent> {
-        let text = self.composer.text().trim().to_string();
-        if text.is_empty() {
+        let plain_text = self.composer.text().trim().to_string();
+        if plain_text.is_empty() {
             return None;
         }
         if self.ctx.store.is_streaming() {
@@ -1437,6 +1450,9 @@ impl BotTab {
             return None;
         }
         let state = self.state.borrow().clone();
+        // 草稿文本边界 = 线上文本边界：假名化开着时写进 store 的是占位符版
+        // （store 从草稿正文拼线上文本，无其它改写钩子）。
+        let text = self.composer.pseudonymize_outgoing(&plain_text);
         let draft_state = state.draft.clone();
         let owner = self.ctx.store.draft_owner();
         if self.ctx.store.draft().text != text {
@@ -1516,6 +1532,8 @@ impl BotTab {
         let Some(intent) = self.prepare_send_intent() else {
             return;
         };
+        let plain_text = self.composer.text().trim().to_string();
+        let pseudonymized = self.composer.pseudonymize_enabled();
         let ok = self.ctx.store.submit_send(intent);
         if ok {
             // 发送成功：清空输入框并取消挂起的自动保存定时器。否则 1.5s 后它会把 "" 写回 store，
@@ -1532,6 +1550,12 @@ impl BotTab {
                 .error_message()
                 .unwrap_or_else(|| "当前无法发送，请稍后重试".to_string());
             self.show_notice(message);
+            // 发送被拒：把 store 草稿改回用户原文，免得下一次「从 store 同步草稿」
+            // 把输入框里的原文换成占位符版。
+            if pseudonymized && !plain_text.is_empty() {
+                let owner = self.ctx.store.draft_owner();
+                self.ctx.store.set_draft_text(&plain_text, &owner);
+            }
         }
     }
 
@@ -1697,7 +1721,13 @@ impl BotTab {
     // MARK: - Export / drawers
 
     fn export_session(&self, kind: Option<ExportKind>) {
-        let messages = self.ctx.store.messages();
+        let mut messages = self.ctx.store.messages();
+        // 与消息渲染同口径：假名化过的回答在导出前还原回本机原文。
+        for message in &mut messages {
+            if message.role == fachuan_core::MessageRole::Assistant && !message.content.is_empty() {
+                message.content = self.composer.restore_incoming(&message.content);
+            }
+        }
         if messages.is_empty() {
             self.show_notice("当前会话还没有可导出的消息");
             return;

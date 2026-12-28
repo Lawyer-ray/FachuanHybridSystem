@@ -11,6 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fachuan_core::mcp::GlobalApprovalMode;
 use fachuan_core::mention::{Mention, MentionCandidate, MentionMenuStatus, MentionToken};
+use fachuan_core::pseudonym::{
+    LocalPseudonymizer, PseudonymCategory, PseudonymSessionMap, StreamingDePseudonymizer,
+};
 use fachuan_core::slash_command::{SlashCommand, SlashItem};
 use fachuan_core::SessionScope;
 use gtk4::prelude::*;
@@ -105,6 +108,11 @@ pub struct ComposerInner {
     /// 「预览」按钮：非流式且正文非空时显示（Apple `onPreview`，UX-249）。
     preview_button: gtk4::Button,
     background_check: gtk4::CheckButton,
+    /// 「假名化」开关：发送前把公司/自然人/证件号/手机号换成本机占位符。
+    pseudonym_toggle: gtk4::ToggleButton,
+    /// 当前会话的原文 ↔ 占位符映射。**只在内存里**（不落盘、不写日志），
+    /// 进程退出即丢；开关布尔本身另存 `pseudonym.json`。
+    pseudonym_map: RefCell<PseudonymSessionMap>,
     attach_button: gtk4::Button,
     folder_button: gtk4::Button,
     mention_popover: gtk4::Popover,
@@ -293,6 +301,24 @@ impl Composer {
         let background_check = gtk4::CheckButton::with_label("后台");
         background_check.set_tooltip_text(Some("后台模式发送：任务在服务端持续运行"));
 
+        // 本机假名化开关（对齐 Apple `LocalPseudonymizer`）：布尔按账号落盘，映射只留内存。
+        let pseudonym_toggle = gtk4::ToggleButton::with_label("假名化");
+        pseudonym_toggle.add_css_class("flat");
+        pseudonym_toggle.set_tooltip_text(Some(
+            "发送前本机假名化：公司/自然人/证件号/手机号替换为占位符，回复自动还原",
+        ));
+        pseudonym_toggle.update_property(&[gtk4::accessible::Property::Label("本机假名化")]);
+        {
+            let account = state.borrow().account_key.clone();
+            pseudonym_toggle.set_active(load_pseudonym_enabled(&account));
+            // 账号在运行中才确定（`set_account`）：开关落盘时现读账号，不写死在闭包里。
+            let state_for_toggle = state.clone();
+            pseudonym_toggle.connect_toggled(move |button| {
+                let account = state_for_toggle.borrow().account_key.clone();
+                save_pseudonym_enabled(&account, button.is_active());
+            });
+        }
+
         let context_button = gtk4::Button::with_label("");
         context_button.add_css_class("flat");
         context_button.set_visible(false);
@@ -324,6 +350,7 @@ impl Composer {
         controls.append(&thinking_dropdown);
         controls.append(&approval_button);
         controls.append(&background_check);
+        controls.append(&pseudonym_toggle);
         controls.append(&context_button);
         controls.append(&spacer);
         controls.append(&follow_up_button);
@@ -391,6 +418,8 @@ impl Composer {
                 context_button,
                 preview_button,
                 background_check,
+                pseudonym_toggle,
+                pseudonym_map: RefCell::new(PseudonymSessionMap::new()),
                 attach_button,
                 folder_button,
                 mention_popover,
@@ -529,6 +558,46 @@ impl Composer {
 
     pub fn focus_input(&self) {
         self.input_view.grab_focus();
+    }
+
+    // MARK: - 本机假名化
+
+    /// 假名化开关是否打开（底部「假名化」按钮）。
+    pub fn pseudonymize_enabled(&self) -> bool {
+        self.pseudonym_toggle.is_active()
+    }
+
+    /// 换账号/换会话后重读该账号的开关，并丢掉上一份占位符映射（原文不跨账号留存）。
+    pub fn reset_pseudonym_state(&self) {
+        self.pseudonym_map.replace(PseudonymSessionMap::new());
+        let enabled = load_pseudonym_enabled(&self.state.borrow().account_key);
+        if self.pseudonym_toggle.is_active() != enabled {
+            self.pseudonym_toggle.set_active(enabled);
+        }
+    }
+
+    /// 输入框原文 → 线上文本：开关打开时把公司/自然人/证件号/手机号换成占位符，
+    /// 并把本次新增的映射记进会话映射（内存）。开关关闭或空文本原样返回。
+    /// 原文不落盘、不写日志：映射只在内存，进程退出即丢。
+    pub fn pseudonymize_outgoing(&self, text: &str) -> String {
+        if !self.pseudonym_toggle.is_active() || text.trim().is_empty() {
+            return text.to_string();
+        }
+        let map = self.pseudonym_map.borrow().clone();
+        let result = LocalPseudonymizer.pseudonymize(text, &[], &map, &[]);
+        self.pseudonym_map.replace(result.updated_map);
+        result.outgoing_text
+    }
+
+    /// 回答里的占位符 → 本机原文。映射为空（本次会话没假名化过）时原样返回；
+    /// 尾部可能是被流式切半的占位符（`[公司_`），先扣住不显示，下次刷新再补齐。
+    pub fn restore_incoming(&self, text: &str) -> String {
+        let map = self.pseudonym_map.borrow();
+        if map.reverse().is_empty() {
+            return text.to_string();
+        }
+        let (visible, _pending) = split_incomplete_placeholder(text);
+        map.restore(visible)
     }
 
     // MARK: - Wiring
@@ -2450,9 +2519,123 @@ fn placeholder_text(
     }
 }
 
+// MARK: - 假名化：尾部占位符扣留与开关落盘
+
+/// 切出尾部「未闭合占位符」片段（`[公司_甲`）：无 `]`、长度 ≤ [`StreamingDePseudonymizer::MAX_TOKEN_LENGTH`]
+/// 且形似占位符开头（含 `_` 或是某个类别标签的前缀）。
+/// 返回 `(可见部分, 被扣住的尾巴)`；不像占位符时原样返回全文。
+fn split_incomplete_placeholder(text: &str) -> (&str, &str) {
+    let Some(open) = text.rfind('[') else {
+        return (text, "");
+    };
+    let tail = &text[open..];
+    if tail.contains(']') || tail.len() > StreamingDePseudonymizer::MAX_TOKEN_LENGTH {
+        return (text, "");
+    }
+    let body = &tail[1..];
+    if body.is_empty() {
+        return (text, "");
+    }
+    let looks_like_placeholder = body.contains('_')
+        || PseudonymCategory::ALL
+            .iter()
+            .any(|category| category.label().starts_with(body));
+    if looks_like_placeholder {
+        (&text[..open], tail)
+    } else {
+        (text, "")
+    }
+}
+
+/// 假名化开关落盘文件：`$XDG_STATE_HOME/top.xlaw.fachuan/pseudonym.json`（0600）。
+/// 只存「哪个账号开着开关」这一个布尔，占位符映射本身只留内存。
+fn pseudonym_pref_path() -> Option<PathBuf> {
+    crate::logging::state_dir().map(|dir| dir.join("pseudonym.json"))
+}
+
+/// 纯解析：某账号是否开着假名化；文件缺失/损坏/字段异常一律当关闭。
+fn parse_pseudonym_enabled(text: &str, account: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("enabled")
+                .and_then(|accounts| accounts.get(account))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 纯合并：把某账号的开关写回 `pseudonym.json` 文本，其它账号保持不变。
+fn with_pseudonym_enabled(text: &str, account: &str, enabled: bool) -> String {
+    let mut root = serde_json::from_str::<Value>(text)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    if let Some(object) = root.as_object_mut() {
+        let accounts = object
+            .entry("enabled".to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !accounts.is_object() {
+            *accounts = Value::Object(serde_json::Map::new());
+        }
+        if let Some(accounts) = accounts.as_object_mut() {
+            accounts.insert(account.to_string(), Value::Bool(enabled));
+        }
+    }
+    serde_json::to_string_pretty(&root).unwrap_or_default()
+}
+
+fn load_pseudonym_enabled(account: &str) -> bool {
+    let Some(path) = pseudonym_pref_path() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    parse_pseudonym_enabled(&text, account)
+}
+
+fn save_pseudonym_enabled(account: &str, enabled: bool) {
+    let Some(path) = pseudonym_pref_path() else {
+        return;
+    };
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = with_pseudonym_enabled(&existing, account, enabled);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = write_private_file(&path, text.as_bytes());
+}
+
+/// 以 `0600` 写文件：新建即私密（`OpenOptionsExt::mode`），写完再显式收紧一次权限。
+#[cfg(unix)]
+fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    file.write_all(data)?;
+    file.sync_all()
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{input_height_metrics, placeholder_text, InputHeightMetrics};
+    use super::{
+        input_height_metrics, parse_pseudonym_enabled, placeholder_text, split_incomplete_placeholder,
+        with_pseudonym_enabled, InputHeightMetrics,
+    };
     use fachuan_core::ScopeKind;
 
     /// 全局审批开关：两态各对应固定文案与 tooltip，且切换目标是彼此（对齐 Apple pill）。
@@ -2600,6 +2783,51 @@ mod tests {
         assert_eq!(slash_highlight_after_filter(4, false, 2), 1);
         assert_eq!(slash_highlight_after_filter(3, false, 0), 0);
         assert_eq!(slash_highlight_after_filter(0, true, 0), 0);
+    }
+
+    /// 尾部的未闭合占位符（`[公司_`）扣住不显；闭合了的、不像占位符的 `[` 原样保留。
+    #[test]
+    fn split_incomplete_placeholder_holds_only_placeholder_like_tail() {
+        assert_eq!(
+            split_incomplete_placeholder("甲方为[公司_"),
+            ("甲方为", "[公司_")
+        );
+        assert_eq!(
+            split_incomplete_placeholder("甲方为[公司_甲]"),
+            ("甲方为[公司_甲]", "")
+        );
+        // 括号后跟普通文本（引用标记 `[注`）不是占位符，不能扣。
+        assert_eq!(split_incomplete_placeholder("依据[注"), ("依据[注", ""));
+        // 单个 `[`、无括号、超长尾巴都不扣。
+        assert_eq!(split_incomplete_placeholder("依据["), ("依据[", ""));
+        assert_eq!(split_incomplete_placeholder("无括号"), ("无括号", ""));
+        assert_eq!(
+            split_incomplete_placeholder("[公司_甲_乙_丙_丁_戊_己_庚_辛_壬_癸_子_丑"),
+            ("[公司_甲_乙_丙_丁_戊_己_庚_辛_壬_癸_子_丑", "")
+        );
+        // 多段文字：只看最后一个 `[`。
+        assert_eq!(
+            split_incomplete_placeholder("依据[1]，被告[自然人_"),
+            ("依据[1]，被告", "[自然人_")
+        );
+    }
+
+    /// 开关按账号存：其它账号互不影响，重写后再读回一致。
+    #[test]
+    fn pseudonym_preference_round_trips_per_account() {
+        let text = with_pseudonym_enabled("", "alice", true);
+        assert!(parse_pseudonym_enabled(&text, "alice"));
+        assert!(!parse_pseudonym_enabled(&text, "bob"));
+        let text = with_pseudonym_enabled(&text, "bob", true);
+        assert!(parse_pseudonym_enabled(&text, "alice"));
+        let text = with_pseudonym_enabled(&text, "alice", false);
+        assert!(!parse_pseudonym_enabled(&text, "alice"));
+        assert!(parse_pseudonym_enabled(&text, "bob"));
+        // 旧文件损坏 / 字段类型不对时不能崩，一律当关闭。
+        assert!(!parse_pseudonym_enabled("not json", "alice"));
+        assert!(!parse_pseudonym_enabled("{\"enabled\":true}", "alice"));
+        let repaired = with_pseudonym_enabled("{\"enabled\":true}", "alice", true);
+        assert!(parse_pseudonym_enabled(&repaired, "alice"));
     }
 
     /// 压缩中上下文控件显示「正在压缩上下文…」，其余按用量；空用量 + 非压缩为空串（UX-254）。
