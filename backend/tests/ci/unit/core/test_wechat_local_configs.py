@@ -106,6 +106,11 @@ class TestSeedConfigs:
         """这些配置没有凭证（路径、会话名、秒数、开关），标成 secret 只会让 admin 掩码掉可读值。"""
         assert [item["key"] for item in _seeded_items() if item["is_secret"]] == []
 
+    def test_wechat_local_enabled_defaults_to_false(self) -> None:
+        """个人电脑版微信推送开关在种子配置中必须显式默认关闭（false）。"""
+        enabled_item = next(item for item in _seeded_items() if item["key"] == "WECHAT_LOCAL_ENABLED")
+        assert enabled_item.get("value") == "false"
+
     @pytest.mark.parametrize(("key", "hint"), sorted(EXPECTED_DEFAULT_HINTS.items()))
     def test_description_states_the_default_value(self, key: str, hint: str) -> None:
         """默认值只写在描述里（``value`` 留空），描述与契约默认值必须一致。"""
