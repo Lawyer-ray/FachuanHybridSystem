@@ -673,6 +673,9 @@ pub struct AgentStreamEvent {
     pub question_id: Option<String>,
     pub questions: Vec<QuestionSpec>,
     pub timeout_seconds: Option<f64>,
+    /// `device_tool_call` 帧的确认条提示标记（MAC-15：本机白名单工具必须弹确认条）。
+    /// 客户端始终按 `true` 处理，不因该字段缺省/为假而跳过确认。
+    pub requires_approval: Option<bool>,
     pub call_id: Option<String>,
     pub request_id: Option<String>,
     pub action: Option<String>,
@@ -723,6 +726,7 @@ impl AgentStreamEvent {
             question_id: None,
             questions: Vec::new(),
             timeout_seconds: None,
+            requires_approval: None,
             call_id: None,
             request_id: None,
             action: None,
@@ -785,6 +789,7 @@ impl AgentStreamEvent {
         event.question_id = str_field("question_id");
         event.questions = parse_array(obj.get("questions"));
         event.timeout_seconds = f64_field("timeout_seconds");
+        event.requires_approval = bool_field("requires_approval");
         event.call_id = str_field("call_id");
         event.request_id = str_field("request_id");
         event.action = str_field("action");
@@ -904,6 +909,35 @@ pub struct SkillToggleReceipt {
     pub key: String,
     #[serde(default, deserialize_with = "de_bool_or_false")]
     pub enabled: bool,
+}
+
+/// `POST /agent/skills` 的请求体（新建个人技能；`scope=law_firm` / `team` 需对应管理权限）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillCreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub body: String,
+    #[serde(default = "default_skill_scope")]
+    pub scope: String,
+}
+
+fn default_skill_scope() -> String {
+    "lawyer".to_string()
+}
+
+impl SkillCreateRequest {
+    pub fn new(title: &str, description: &str, body: &str) -> Self {
+        Self {
+            name: None,
+            title: title.to_string(),
+            description: description.to_string(),
+            body: body.to_string(),
+            scope: default_skill_scope(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1135,6 +1169,54 @@ mod tests {
             event.tool_args,
             Some(serde_json::json!({"path": "a.txt"}))
         );
+    }
+
+    /// `device_tool_call` 帧的形状：`requires_approval` / `call_id` / `tool_name` / `tool_args`
+    /// 都要落到事件上；旧后端缺 `requires_approval` 时保持 `None`，不报错。
+    #[test]
+    fn agent_stream_event_parses_device_tool_call_fields() {
+        let data = r#"{
+            "type": "device_tool_call",
+            "call_id": "call-1",
+            "tool_name": "local_folder_list_and_grep",
+            "tool_args": {"subpath": "参考", "keyword": "条款"},
+            "requires_approval": true
+        }"#;
+        let event = AgentStreamEvent::parse(data).expect("parse");
+        assert_eq!(event.event_type, "device_tool_call");
+        assert_eq!(event.call_id.as_deref(), Some("call-1"));
+        assert_eq!(event.tool_name.as_deref(), Some("local_folder_list_and_grep"));
+        assert_eq!(event.requires_approval, Some(true));
+        assert_eq!(
+            event.tool_args,
+            Some(serde_json::json!({"subpath": "参考", "keyword": "条款"}))
+        );
+
+        let legacy = AgentStreamEvent::parse(
+            r#"{"type":"device_tool_call","call_id":"call-2","tool_name":"local_folder_list_and_grep"}"#,
+        )
+        .expect("parse");
+        assert_eq!(legacy.requires_approval, None);
+        assert_eq!(legacy.tool_args, None);
+    }
+
+    /// 新建技能请求：`name` 可选（缺省不序列化），`scope` 缺省为 `lawyer`。
+    #[test]
+    fn skill_create_request_defaults_and_omits_absent_name() {
+        let encoded = serde_json::to_value(SkillCreateRequest::new("虚构技能", "说明", "正文")).unwrap();
+        assert_eq!(encoded["scope"], "lawyer");
+        assert!(encoded.get("name").is_none());
+        let named = serde_json::to_value(SkillCreateRequest {
+            name: Some("fictional-skill".into()),
+            ..SkillCreateRequest::new("虚构技能", "说明", "正文")
+        })
+        .unwrap();
+        assert_eq!(named["name"], "fictional-skill");
+        let decoded: SkillCreateRequest =
+            serde_json::from_str(r#"{"title":"t","body":"b"}"#).expect("decode");
+        assert_eq!(decoded.scope, "lawyer");
+        assert_eq!(decoded.description, "");
+        assert_eq!(decoded.name, None);
     }
 
     #[test]

@@ -540,6 +540,8 @@ impl MessageList {
         let active_live = self.active_live.clone();
         let flag = self.smooth_timer_active.clone();
         let on_notice = self.callbacks.on_notice.clone();
+        // 定时器只重建流式块，代码块/表格卡菜单的启停判据只看内容与隐私遮罩，不随登录态变。
+        let block_capabilities = menu_capabilities(&self.ctx, false);
         glib::timeout_add_local(Duration::from_millis(33), move || {
             let maybe_live = active_live.borrow().clone();
             let Some(live) = maybe_live else {
@@ -573,6 +575,7 @@ impl MessageList {
                     &citations,
                     streaming_now,
                     &on_notice,
+                    block_capabilities,
                 );
             }
             if !live.streaming.get() && *live.rendered_text.borrow() == target {
@@ -847,6 +850,7 @@ impl MessageList {
             &message.citations,
             message.streaming,
             &self.callbacks.on_notice,
+            menu_capabilities(&self.ctx, false),
         );
         bubble.append(&content_box);
 
@@ -943,6 +947,7 @@ impl MessageList {
                     &message.citations,
                     false,
                     &self.callbacks.on_notice,
+                    menu_capabilities(&self.ctx, false),
                 );
                 // 最终全量重建后同步块基准，避免后续增量 diff 错位（UX-113）。
                 live.rendered_blocks
@@ -968,6 +973,7 @@ impl MessageList {
                 &message.citations,
                 true,
                 &self.callbacks.on_notice,
+                menu_capabilities(&self.ctx, false),
             );
         }
 
@@ -1004,6 +1010,35 @@ impl MessageList {
             button.connect_clicked(move |button| {
                 show_citation_popover(button.upcast_ref::<gtk4::Widget>(), &citation);
             });
+        }
+        // 右键菜单：复制标准法律引注（启停判据见 `context_menu::citation_chip`）。
+        {
+            let citation = citation.clone();
+            let ctx = self.ctx.clone();
+            let on_notice = self.callbacks.on_notice.clone();
+            let click = gtk4::GestureClick::new();
+            click.set_propagation_phase(context_menu_gesture_phase());
+            click.set_button(3);
+            click.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                let Some(widget) = gesture.widget() else {
+                    return;
+                };
+                let items = context_menu::citation_chip(&citation, menu_capabilities(&ctx, true));
+                let text = context_menu::legal_citation(&citation);
+                let on_notice = on_notice.clone();
+                let actions: Vec<(&'static str, Box<dyn Fn()>)> = vec![(
+                    "citation.copyLegalCitation",
+                    Box::new(move || {
+                        if let Some(text) = text.as_ref() {
+                            copy_to_clipboard(text);
+                            on_notice("已复制标准法律引注".to_string());
+                        }
+                    }),
+                )];
+                popup_menu_at(&widget, pair_menu_entries(items, actions), x, y);
+            });
+            button.add_controller(click);
         }
         button.upcast()
     }
@@ -1060,110 +1095,99 @@ impl MessageList {
         menu.set_margin_start(6);
         menu.set_margin_end(6);
 
-        let mut items: Vec<(String, Box<dyn Fn()>)> = Vec::new();
-        items.push((
-            "重新生成".to_string(),
-            {
-                let on_regenerate = self.callbacks.on_regenerate.clone();
-                let message = message.clone();
-                let popover = popover.downgrade();
-                Box::new(move || {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    on_regenerate(message.clone());
-                })
-            },
-        ));
-        let can_continue = message
-            .finish_reason
-            .as_deref()
-            .map(|reason| matches!(reason, "cancelled" | "truncated" | "length" | "max_tokens"))
-            .unwrap_or(false)
-            || !message.content.trim().is_empty();
-        if can_continue {
-            items.push((
-                "继续写".to_string(),
+        let server_id = message.server_id.filter(|id| *id > 0);
+        // 菜单项与启停判据全部来自纯值规划器；这里只提供「本界面提供哪些动作」的闭包。
+        // 助手行的取回通道只有「取回到草稿」，所以 `can_edit_and_resend` 传 false，
+        // 「编辑后另发」留在原位但置灰并给出原因，不与「取回到草稿」重复。
+        let items = context_menu::assistant_row(
+            !message.content.trim().is_empty(),
+            server_id.is_some(),
+            true,
+            context_menu::can_continue_answer(message),
+            true,
+            true,
+            menu_capabilities(&self.ctx, false),
+        );
+        let actions: Vec<(&'static str, Box<dyn Fn()>)> = vec![
+            (
+                "assistant.copyMarkdown",
+                {
+                    let text = message.content.clone();
+                    let on_notice = self.callbacks.on_notice.clone();
+                    Box::new(move || {
+                        copy_to_clipboard(&text);
+                        on_notice("已复制 Markdown".to_string());
+                    })
+                },
+            ),
+            (
+                "assistant.copyPlainText",
+                {
+                    let text = fachuan_core::plain_text::MarkdownPlainText::render(&message.content);
+                    let on_notice = self.callbacks.on_notice.clone();
+                    Box::new(move || {
+                        copy_to_clipboard(&text);
+                        on_notice("已复制纯文本".to_string());
+                    })
+                },
+            ),
+            (
+                "assistant.insertToDraft",
+                {
+                    let on_edit = self.callbacks.on_edit_resend.clone();
+                    let message = message.clone();
+                    Box::new(move || on_edit(message.clone()))
+                },
+            ),
+            (
+                "assistant.copyToNewSession",
+                {
+                    let on_new = self.callbacks.on_copy_new_session.clone();
+                    let message = message.clone();
+                    Box::new(move || on_new(message.clone()))
+                },
+            ),
+            (
+                "assistant.regenerate",
+                {
+                    let on_regenerate = self.callbacks.on_regenerate.clone();
+                    let message = message.clone();
+                    Box::new(move || on_regenerate(message.clone()))
+                },
+            ),
+            (
+                "assistant.continueWriting",
                 {
                     let on_continue = self.callbacks.on_continue.clone();
                     let message = message.clone();
-                    let popover = popover.downgrade();
+                    Box::new(move || on_continue(message.clone()))
+                },
+            ),
+            (
+                "assistant.rateUp",
+                {
+                    let on_rate = self.callbacks.on_rate.clone();
                     Box::new(move || {
-                        if let Some(popover) = popover.upgrade() {
-                            popover.popdown();
+                        if let Some(server_id) = server_id {
+                            on_rate(server_id, "up");
                         }
-                        on_continue(message.clone());
                     })
                 },
-            ));
-        }
-        items.push((
-            "复制 Markdown".to_string(),
-            {
-                let text = message.content.clone();
-                let on_notice = self.callbacks.on_notice.clone();
-                let popover = popover.downgrade();
-                Box::new(move || {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    copy_to_clipboard(&text);
-                    on_notice("已复制 Markdown".to_string());
-                })
-            },
-        ));
-        items.push((
-            "复制纯文本".to_string(),
-            {
-                let text = fachuan_core::plain_text::MarkdownPlainText::render(&message.content);
-                let on_notice = self.callbacks.on_notice.clone();
-                let popover = popover.downgrade();
-                Box::new(move || {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    copy_to_clipboard(&text);
-                    on_notice("已复制纯文本".to_string());
-                })
-            },
-        ));
-        items.push((
-            "取回到草稿".to_string(),
-            {
-                let on_edit = self.callbacks.on_edit_resend.clone();
-                let message = message.clone();
-                let popover = popover.downgrade();
-                Box::new(move || {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    on_edit(message.clone());
-                })
-            },
-        ));
-        items.push((
-            "复制到新会话".to_string(),
-            {
-                let on_new = self.callbacks.on_copy_new_session.clone();
-                let message = message.clone();
-                let popover = popover.downgrade();
-                Box::new(move || {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    on_new(message.clone());
-                })
-            },
-        ));
-        for (label, action) in items {
-            let button = gtk4::Button::with_label(&label);
-            button.add_css_class("flat");
-            button.set_halign(Align::Fill);
-            if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
-                inner.set_xalign(0.0);
-            }
-            button.connect_clicked(move |_| action());
-            menu.append(&button);
+            ),
+            (
+                "assistant.rateDown",
+                {
+                    let on_rate = self.callbacks.on_rate.clone();
+                    Box::new(move || {
+                        if let Some(server_id) = server_id {
+                            on_rate(server_id, "down");
+                        }
+                    })
+                },
+            ),
+        ];
+        for (item, action) in pair_menu_entries(items, actions) {
+            menu.append(&menu_item_button(&item, action, &popover));
         }
         popover.set_child(Some(&menu));
         menu_button.set_popover(Some(&popover));
@@ -1172,13 +1196,16 @@ impl MessageList {
         row.upcast()
     }
 
-    /// Right-click context menu on a user bubble: 复制 / 编辑后另发 / 复制到新会话.
+    /// Right-click context menu on a user bubble: 复制提问正文 / 编辑后另发 /
+    /// 复制引用材料清单 / 复制到新会话（启停判据见 `context_menu::user_bubble`）。
     fn attach_message_menu(&self, bubble: &gtk4::Box, message: &CopilotMessage) {
         let on_edit = self.callbacks.on_edit_resend.clone();
         let on_new = self.callbacks.on_copy_new_session.clone();
         let on_notice = self.callbacks.on_notice.clone();
         let message = message.clone();
         let widget = bubble.clone().upcast::<gtk4::Widget>();
+        let materials = context_menu::materials_text(&message);
+        let ctx = self.ctx.clone();
         let click = gtk4::GestureClick::new();
         // 右键落在可选文本 Label 上时，GtkLabel 自带的右键菜单（剪切/复制/粘贴）会先吞掉事件：
         // 必须在 Capture 阶段（自根向叶，先于子 Label 的 Bubble 阶段）拿到并 Claim 事件序列，
@@ -1188,10 +1215,17 @@ impl MessageList {
         click.connect_pressed(move |gesture, _, x, y| {
             // 抢占事件序列：子 Label 的文本菜单 / 手势收到 Denied 后不再弹原生菜单。
             gesture.set_state(gtk4::EventSequenceState::Claimed);
+            // 登录态/流式态在右键当下现算，不用气泡构建时的快照，避免挂着一个过期菜单。
+            let items = context_menu::user_bubble(
+                !message.content.trim().is_empty(),
+                materials.is_some(),
+                true,
+                menu_capabilities(&ctx, true),
+            );
             let text = message.content.clone();
-            let items: Vec<(String, Box<dyn Fn()>)> = vec![
+            let actions: Vec<(&'static str, Box<dyn Fn()>)> = vec![
                 (
-                    "复制".to_string(),
+                    "user.copyText",
                     {
                         let text = text.clone();
                         let on_notice = on_notice.clone();
@@ -1202,7 +1236,7 @@ impl MessageList {
                     },
                 ),
                 (
-                    "编辑后另发".to_string(),
+                    "user.editAndResend",
                     {
                         let on_edit = on_edit.clone();
                         let message = message.clone();
@@ -1210,7 +1244,20 @@ impl MessageList {
                     },
                 ),
                 (
-                    "复制到新会话".to_string(),
+                    "user.copyMaterials",
+                    {
+                        let materials = materials.clone();
+                        let on_notice = on_notice.clone();
+                        Box::new(move || {
+                            if let Some(materials) = materials.as_ref() {
+                                copy_to_clipboard(materials);
+                                on_notice("已复制引用材料清单".to_string());
+                            }
+                        })
+                    },
+                ),
+                (
+                    "user.copyToNewSession",
                     {
                         let on_new = on_new.clone();
                         let message = message.clone();
@@ -1218,7 +1265,7 @@ impl MessageList {
                     },
                 ),
             ];
-            popup_menu_at(&widget, items, x, y);
+            popup_menu_at(&widget, pair_menu_entries(items, actions), x, y);
         });
         bubble.add_controller(click);
     }
@@ -1693,6 +1740,7 @@ fn block_widget(
     known_opt: Option<&HashSet<i32>>,
     citations: &[Citation],
     on_notice: &Rc<dyn Fn(String)>,
+    capabilities: context_menu::ContextMenuCapabilities,
 ) -> gtk4::Widget {
     match block {
         MarkdownBlock::Heading { level, text } => {
@@ -1742,9 +1790,11 @@ fn block_widget(
             }
             list.upcast()
         }
-        MarkdownBlock::Code { language, text } => code_block_widget(language, text, on_notice),
+        MarkdownBlock::Code { language, text } => {
+            code_block_widget(language, text, on_notice, capabilities)
+        }
         MarkdownBlock::Table { header, rows } => {
-            table_block_widget(header, rows, known_opt, citations, on_notice)
+            table_block_widget(header, rows, known_opt, citations, on_notice, capabilities)
         }
         MarkdownBlock::Divider => {
             let sep = gtk4::Separator::new(Orientation::Horizontal);
@@ -1761,6 +1811,7 @@ fn render_markdown_into(
     citations: &[Citation],
     streaming: bool,
     on_notice: &Rc<dyn Fn(String)>,
+    capabilities: context_menu::ContextMenuCapabilities,
 ) {
     clear_box(container);
     if text.is_empty() {
@@ -1777,7 +1828,7 @@ fn render_markdown_into(
     let blocks = parse_blocks(text, streaming);
 
     for block in &blocks {
-        container.append(&block_widget(block, known_opt, citations, on_notice));
+        container.append(&block_widget(block, known_opt, citations, on_notice, capabilities));
     }
 }
 
@@ -1794,6 +1845,7 @@ fn render_markdown_blocks_incremental(
     citations: &[Citation],
     streaming: bool,
     on_notice: &Rc<dyn Fn(String)>,
+    capabilities: context_menu::ContextMenuCapabilities,
 ) {
     if text.is_empty() {
         clear_box(container);
@@ -1825,7 +1877,7 @@ fn render_markdown_blocks_incremental(
     }
 
     for block in &blocks[keep..] {
-        container.append(&block_widget(block, known_opt, citations, on_notice));
+        container.append(&block_widget(block, known_opt, citations, on_notice, capabilities));
     }
     *prev_blocks = blocks;
 }
@@ -1872,6 +1924,7 @@ fn code_block_widget(
     language: &str,
     code: &str,
     on_notice: &Rc<dyn Fn(String)>,
+    capabilities: context_menu::ContextMenuCapabilities,
 ) -> gtk4::Widget {
     let card = gtk4::Box::new(Orientation::Vertical, 0);
     card.add_css_class("md-code-block");
@@ -1888,8 +1941,18 @@ fn code_block_widget(
     lang_label.set_hexpand(true);
     header.append(&lang_label);
 
+    let copy_item = context_menu::code_block(!code.trim().is_empty(), capabilities)
+        .into_iter()
+        .next();
     let copy_btn = gtk4::Button::with_label("复制代码");
     copy_btn.add_css_class("flat");
+    if let Some(item) = &copy_item {
+        // 空代码块也能看出为什么点不了（对齐右键菜单的禁用原因口径）。
+        copy_btn.set_sensitive(item.is_enabled);
+        let label = item.a11y_label();
+        copy_btn.set_tooltip_text(Some(&label));
+        copy_btn.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    }
     {
         let code_owned = code.to_string();
         let on_notice = on_notice.clone();
@@ -1921,6 +1984,7 @@ fn table_block_widget(
     known: Option<&HashSet<i32>>,
     citations: &[Citation],
     on_notice: &Rc<dyn Fn(String)>,
+    capabilities: context_menu::ContextMenuCapabilities,
 ) -> gtk4::Widget {
     let wrap = gtk4::Box::new(Orientation::Vertical, 0);
     wrap.add_css_class("md-table-wrap");
@@ -1933,10 +1997,20 @@ fn table_block_widget(
     title.set_hexpand(true);
     bar.append(&title);
 
+    let tsv = table_to_tsv(header, rows);
+    let copy_item = context_menu::table_card(&tsv, capabilities)
+        .into_iter()
+        .next();
     let copy_tsv = gtk4::Button::with_label("复制表格");
     copy_tsv.add_css_class("flat");
+    if let Some(item) = &copy_item {
+        copy_tsv.set_sensitive(item.is_enabled);
+        let label = item.a11y_label();
+        copy_tsv.set_tooltip_text(Some(&label));
+        copy_tsv.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    }
     {
-        let tsv = table_to_tsv(header, rows);
+        let tsv = tsv.clone();
         let on_notice = on_notice.clone();
         copy_tsv.connect_clicked(move |_| {
             copy_to_clipboard(&tsv);
@@ -2103,10 +2177,70 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
+/// 右键菜单能力开关：登录态取「本地是否还有可恢复会话」（`refresh_token` 只读本地缓存，
+/// 不发网络请求），流式态取 store；隐私遮罩是 Apple 端机制，Linux 壳层暂无，恒 false。
+/// `can_edit_and_resend` 由调用方传：用户气泡沿用「编辑后另发」；助手行只提供「取回到草稿」。
+fn menu_capabilities(
+    ctx: &AppContext,
+    can_edit_and_resend: bool,
+) -> context_menu::ContextMenuCapabilities {
+    context_menu::ContextMenuCapabilities {
+        is_logged_in: ctx.auth.refresh_token().is_some(),
+        is_streaming: ctx.store.is_streaming(),
+        is_privacy_shielded: false,
+        can_edit_and_resend,
+    }
+}
+
+/// 渲染单个右键菜单项：禁用项不静默消失，而是留在原位、置灰，并把原因写进悬停提示与
+/// 读屏名称（对齐 Apple `FachuanContextMenuContent` 的 `.disabled` + `.help`）。
+fn menu_item_button(
+    item: &context_menu::ContextActionItem,
+    action: Box<dyn Fn()>,
+    popover: &gtk4::Popover,
+) -> gtk4::Button {
+    let button = gtk4::Button::with_label(item.title);
+    button.add_css_class("flat");
+    button.set_halign(Align::Fill);
+    if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
+        inner.set_xalign(0.0);
+    }
+    button.set_sensitive(item.is_enabled);
+    if !item.is_enabled {
+        let label = item.a11y_label();
+        button.set_tooltip_text(Some(&label));
+        button.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    }
+    // 弱引用：闭包挂在按钮上，按钮是 popover 子树 → 强持有 popover 会成环（审计 P2-1）。
+    let popover_ref = popover.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(popover) = popover_ref.upgrade() {
+            popover.popdown();
+        }
+        action();
+    });
+    button
+}
+
+/// 把规划出的菜单项与执行闭包按 `id` 配对：渲染顺序仍取规划顺序，规划器没给的动作不渲染。
+fn pair_menu_entries(
+    items: Vec<context_menu::ContextActionItem>,
+    mut actions: Vec<(&'static str, Box<dyn Fn()>)>,
+) -> Vec<(context_menu::ContextActionItem, Box<dyn Fn()>)> {
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let index = actions.iter().position(|(id, _)| *id == item.id)?;
+            let (_, action) = actions.remove(index);
+            Some((item, action))
+        })
+        .collect()
+}
+
 /// Popup a button menu anchored to `widget` at (x, y).
 pub fn popup_menu_at(
     widget: &gtk4::Widget,
-    items: Vec<(String, Box<dyn Fn()>)>,
+    items: Vec<(context_menu::ContextActionItem, Box<dyn Fn()>)>,
     x: f64,
     y: f64,
 ) {
@@ -2116,22 +2250,8 @@ pub fn popup_menu_at(
     menu.set_margin_bottom(6);
     menu.set_margin_start(6);
     menu.set_margin_end(6);
-    for (label, action) in items {
-        let button = gtk4::Button::with_label(&label);
-        button.add_css_class("flat");
-        button.set_halign(Align::Fill);
-        if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
-            inner.set_xalign(0.0);
-        }
-        // 弱引用：闭包挂在按钮上，按钮是 popover 子树 → 强持有 popover 会成环（审计 P2-1）。
-        let popover_ref = popover.downgrade();
-        button.connect_clicked(move |_| {
-            if let Some(popover) = popover_ref.upgrade() {
-                popover.popdown();
-            }
-            action();
-        });
-        menu.append(&button);
+    for (item, action) in items {
+        menu.append(&menu_item_button(&item, action, &popover));
     }
     popover.set_child(Some(&menu));
     popover.set_parent(widget);
@@ -2231,13 +2351,652 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
+/// 右键菜单能力矩阵（对齐 Apple `FachuanKit.ContextMenuPlanner`）：业务启停判据全部在这里
+/// 按纯值规划，GTK 侧只负责渲染、禁用原因提示与执行动作。
+///
+/// 与 Apple 的差别只来自 Linux 侧可得数据：`CopilotMessage` / `Citation` 没有来源编号冲突、
+/// 附件原件、代码块另存脚本等字段，对应动作就不进矩阵，而不是留一个永远点不动的占位项。
+pub mod context_menu {
+    use fachuan_core::{Citation, CopilotMessage, Transcript};
+
+    /// 禁用但没给原因时的兜底文案（对齐 Apple `disabledReason ?? "当前不可用"`）。
+    pub const DISABLED_FALLBACK_REASON: &str = "当前不可用";
+    /// 未登录时非本地只读动作的统一禁用原因。
+    pub const LOGIN_BLOCKER: &str = "请先登录";
+    /// 流式生成中时写入类动作的统一禁用原因。
+    pub const STREAMING_BLOCKER: &str = "回答生成中，完成后可用";
+
+    /// 单个右键菜单项（纯值）：禁用时 `disabled_reason` 必为 `Some`。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ContextActionItem {
+        pub id: &'static str,
+        pub title: &'static str,
+        pub is_enabled: bool,
+        pub disabled_reason: Option<&'static str>,
+    }
+
+    impl ContextActionItem {
+        /// 禁用态把原因并进名称，读屏与悬停提示都不会只剩一个点不动的标题
+        /// （对齐 Apple `FachuanContextMenuContent` 的 `.help` / `.accessibilityLabel`）。
+        pub fn a11y_label(&self) -> String {
+            match (self.is_enabled, self.disabled_reason) {
+                (false, Some(reason)) => format!("{}（{reason}）", self.title),
+                _ => self.title.to_string(),
+            }
+        }
+    }
+
+    /// 右键菜单能力开关（壳层按运行态组装，全部规划器共用）：
+    /// - `is_privacy_shielded == true`：规划器一律返回空数组（菜单隐藏），绝不暴露案名/正文相关动作；
+    /// - 复制文字类本地只读动作离线可用，其余动作按登录/流式/能力开关禁用并给出原因。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct ContextMenuCapabilities {
+        pub is_logged_in: bool,
+        pub is_streaming: bool,
+        pub is_privacy_shielded: bool,
+        pub can_edit_and_resend: bool,
+    }
+
+    // MARK: - 1. 用户提问气泡
+
+    /// 用户提问气泡：复制提问正文 / 编辑后另发 / 复制引用材料清单 / 复制到新会话。
+    ///
+    /// `has_materials` 与 [`materials_text`] 同源解析，`Some` 即表示清单可复制。
+    pub fn user_bubble(
+        has_text: bool,
+        has_materials: bool,
+        can_copy_to_new_session: bool,
+        capabilities: ContextMenuCapabilities,
+    ) -> Vec<ContextActionItem> {
+        if capabilities.is_privacy_shielded {
+            return Vec::new();
+        }
+        let login = login_blocker(capabilities);
+        let streaming = streaming_blocker(capabilities);
+        vec![
+            item(
+                "user.copyText",
+                "复制提问正文",
+                has_text,
+                Some("没有可复制的提问正文"),
+                &[],
+            ),
+            item(
+                "user.editAndResend",
+                "编辑后另发",
+                has_text && capabilities.can_edit_and_resend,
+                Some("当前提问不可编辑重发"),
+                &[login, streaming],
+            ),
+            item(
+                "user.copyMaterials",
+                "复制引用材料清单",
+                has_materials,
+                Some("这条提问没有引用材料"),
+                &[],
+            ),
+            item(
+                "user.copyToNewSession",
+                "复制到新会话",
+                has_text && can_copy_to_new_session,
+                Some("当前界面未提供复制到新会话"),
+                &[login, streaming],
+            ),
+        ]
+    }
+
+    /// 提问引用材料清单文本：与气泡 meta 行同源（`Transcript::user_bubble` 解析出的引用文件 /
+    /// 选段 / 附件，附件空时回落到消息自带名单）；没有任何材料时返回 `None`。
+    pub fn materials_text(message: &CopilotMessage) -> Option<String> {
+        let parsed = Transcript::user_bubble(&message.id, &message.content);
+        let attachments: Vec<String> = if parsed.attachment_names.is_empty() {
+            message.attachment_names.clone()
+        } else {
+            parsed.attachment_names.clone()
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for reference in &parsed.refs {
+            let kind = if reference.is_folder { "目录" } else { "文件" };
+            lines.push(format!("引用{kind}：{}", reference.name));
+        }
+        if let Some(quote) = &parsed.quote {
+            let excerpt = super::truncate_chars(&quote.text.replace('\n', " "), 60);
+            lines.push(format!("选段：{excerpt}（{}）", quote.name));
+        }
+        if !attachments.is_empty() {
+            lines.push(format!("附件：{}", attachments.join("、")));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    // MARK: - 2. 助手整行
+
+    /// 助手整行：复制 Markdown / 复制纯文本 / 取回到草稿 / 编辑后另发 / 复制到新会话 /
+    /// 重新生成 / 继续写 / 有帮助 / 没帮助。
+    ///
+    /// `has_server_id` 是「已落库」判据：未落库的回答不能重生成 / 续写 / 评价，与
+    /// `BotTab::regenerate` 等运行期守卫同一口径。
+    #[allow(clippy::too_many_arguments)]
+    pub fn assistant_row(
+        has_content: bool,
+        has_server_id: bool,
+        can_regenerate: bool,
+        can_continue: bool,
+        can_insert_to_draft: bool,
+        can_copy_to_new_session: bool,
+        capabilities: ContextMenuCapabilities,
+    ) -> Vec<ContextActionItem> {
+        if capabilities.is_privacy_shielded {
+            return Vec::new();
+        }
+        let login = login_blocker(capabilities);
+        let streaming = streaming_blocker(capabilities);
+        let copy_reason = "这条回答没有可复制的正文";
+        let regenerate_reason = if has_server_id {
+            "当前回答不可重新生成"
+        } else {
+            "这条回答还没落库，暂时不能重新生成"
+        };
+        let continue_reason = if has_server_id {
+            "当前回答不可继续写"
+        } else {
+            "这条回答还没落库，暂时不能续写"
+        };
+        vec![
+            item(
+                "assistant.copyMarkdown",
+                "复制 Markdown",
+                has_content,
+                Some(copy_reason),
+                &[],
+            ),
+            item(
+                "assistant.copyPlainText",
+                "复制纯文本",
+                has_content,
+                Some(copy_reason),
+                &[],
+            ),
+            item(
+                "assistant.insertToDraft",
+                "取回到草稿",
+                has_content && can_insert_to_draft,
+                Some("当前界面未提供取回到草稿"),
+                &[login, streaming],
+            ),
+            item(
+                "assistant.editAndResend",
+                "编辑后另发",
+                has_content && capabilities.can_edit_and_resend,
+                Some("当前界面未提供编辑后另发"),
+                &[login, streaming],
+            ),
+            item(
+                "assistant.copyToNewSession",
+                "复制到新会话",
+                has_content && can_copy_to_new_session,
+                Some("当前界面未提供复制到新会话"),
+                &[login, streaming],
+            ),
+            item(
+                "assistant.regenerate",
+                "重新生成",
+                has_server_id && can_regenerate,
+                Some(regenerate_reason),
+                &[login, streaming],
+            ),
+            item(
+                "assistant.continueWriting",
+                "继续写",
+                has_server_id && can_continue,
+                Some(continue_reason),
+                &[login, streaming],
+            ),
+            item(
+                "assistant.rateUp",
+                "👍 有帮助",
+                has_server_id,
+                Some("当前回答不可评价"),
+                &[login],
+            ),
+            item(
+                "assistant.rateDown",
+                "👎 没帮助",
+                has_server_id,
+                Some("当前回答不可评价"),
+                &[login],
+            ),
+        ]
+    }
+
+    /// 回答是否满足「继续写」前置条件：结束原因为截断/取消，或已有正文。
+    pub fn can_continue_answer(message: &CopilotMessage) -> bool {
+        message
+            .finish_reason
+            .as_deref()
+            .map(|reason| matches!(reason, "cancelled" | "truncated" | "length" | "max_tokens"))
+            .unwrap_or(false)
+            || !message.content.trim().is_empty()
+    }
+
+    // MARK: - 3. 代码块
+
+    /// 代码块：复制代码（Linux 暂不支持另存为脚本文件，对应项不进矩阵）。
+    pub fn code_block(
+        has_code: bool,
+        capabilities: ContextMenuCapabilities,
+    ) -> Vec<ContextActionItem> {
+        if capabilities.is_privacy_shielded {
+            return Vec::new();
+        }
+        vec![item(
+            "code.copy",
+            "复制代码",
+            has_code,
+            Some("这个代码块没有可复制的代码"),
+            &[],
+        )]
+    }
+
+    // MARK: - 4. 表格卡
+
+    /// 表格卡：复制整表（TSV）。
+    pub fn table_card(
+        tsv_text: &str,
+        capabilities: ContextMenuCapabilities,
+    ) -> Vec<ContextActionItem> {
+        if capabilities.is_privacy_shielded {
+            return Vec::new();
+        }
+        vec![item(
+            "table.copyTSV",
+            "复制表格（TSV）",
+            !tsv_text.trim().is_empty(),
+            Some("表格为空"),
+            &[],
+        )]
+    }
+
+    // MARK: - 5. [Kn] 引用胶囊
+
+    /// 引用胶囊：复制标准法律引注（`Citation` 没有冲突/原件标记，这两类门禁不进矩阵）。
+    pub fn citation_chip(
+        citation: &Citation,
+        capabilities: ContextMenuCapabilities,
+    ) -> Vec<ContextActionItem> {
+        if capabilities.is_privacy_shielded {
+            return Vec::new();
+        }
+        vec![item(
+            "citation.copyLegalCitation",
+            "复制标准法律引注",
+            legal_citation(citation).is_some(),
+            Some("这条来源没有可复制的引注"),
+            &[],
+        )]
+    }
+
+    /// 标准法律引注文本（对齐 Apple `LegalCitationFormatter.format(citation:)`）：
+    /// `见证据3《购销合同》第12.2条`。条款优先于页码（Linux `Citation` 没有 Apple 的 PDF 页锚，
+    /// 故无「第 N 页第 X 条」这种组合）；仅 statute / judgment 的页码
+    /// 是打印页（第 N 页），其余 kind 的页码是解析分段（第 N 段）；没有可信定位时只列编号与名称。
+    pub fn legal_citation(citation: &Citation) -> Option<String> {
+        let number = citation.cite_no.max(0);
+        let name = sanitized_inline(&citation.name, MAX_NAME_LENGTH);
+        if number == 0 && name.is_none() {
+            return None;
+        }
+        let prefix = if number > 0 {
+            format!("见证据{number}")
+        } else {
+            "见证据".to_string()
+        };
+        let titled = name.map(|name| format!("《{name}》")).unwrap_or_default();
+        let location = citation_location_text(
+            &citation.kind,
+            citation.page,
+            citation.clause.as_deref(),
+        );
+        Some(format!("{prefix}{titled}{location}"))
+    }
+
+    /// 引用名称最大长度（超出以省略号截断，对齐 Apple `LegalCitationFormatter.maxNameLength`）。
+    pub const MAX_NAME_LENGTH: usize = 80;
+    /// 条款最大长度（超出以省略号截断，对齐 Apple `LegalCitationFormatter` 的条款口径）。
+    pub const MAX_CLAUSE_LENGTH: usize = 24;
+
+    fn citation_location_text(kind: &str, page: Option<i32>, clause: Option<&str>) -> String {
+        if let Some(clause) = sanitized_inline(clause.unwrap_or(""), MAX_CLAUSE_LENGTH) {
+            return clause_text(&clause);
+        }
+        let Some(page) = page.filter(|page| *page > 0) else {
+            return String::new();
+        };
+        if is_printed_page_kind(kind) {
+            format!("第{page}页")
+        } else {
+            format!("第{page}段")
+        }
+    }
+
+    fn is_printed_page_kind(kind: &str) -> bool {
+        let normalized = kind.trim().to_lowercase();
+        normalized == "statute" || normalized == "judgment"
+    }
+
+    fn clause_text(cleaned: &str) -> String {
+        if cleaned.starts_with('第') {
+            return cleaned.to_string();
+        }
+        if cleaned.ends_with('条') {
+            return format!("第{cleaned}");
+        }
+        format!("第{cleaned}条")
+    }
+
+    /// 单行化清洗 + 控制字符过滤 + 超长截断（含省略号，总长不超过 `max_length`）。
+    fn sanitized_inline(raw: &str, max_length: usize) -> Option<String> {
+        let collapsed = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let cleaned: String = collapsed
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect();
+        if cleaned.is_empty() {
+            return None;
+        }
+        let limit = max_length.max(1);
+        if cleaned.chars().count() <= limit {
+            return Some(cleaned);
+        }
+        if limit == 1 {
+            return Some("…".to_string());
+        }
+        let mut truncated: String = cleaned.chars().take(limit - 1).collect();
+        truncated.push('…');
+        Some(truncated)
+    }
+
+    // MARK: - 共用门禁
+
+    /// 组装单个菜单项：`enabled` 与各 `blockers` 全部通过才可点；禁用原因先取第一个 blocker，
+    /// 再落到 `reason`，最后落到兜底文案（对齐 Apple `ContextMenuPlanner.item`）。
+    fn item(
+        id: &'static str,
+        title: &'static str,
+        enabled: bool,
+        reason: Option<&'static str>,
+        blockers: &[Option<&'static str>],
+    ) -> ContextActionItem {
+        let blocker = blockers.iter().flatten().copied().next();
+        let is_enabled = enabled && blocker.is_none();
+        ContextActionItem {
+            id,
+            title,
+            is_enabled,
+            disabled_reason: (!is_enabled).then(|| blocker.or(reason).unwrap_or(DISABLED_FALLBACK_REASON)),
+        }
+    }
+
+    fn login_blocker(capabilities: ContextMenuCapabilities) -> Option<&'static str> {
+        (!capabilities.is_logged_in).then_some(LOGIN_BLOCKER)
+    }
+
+    fn streaming_blocker(capabilities: ContextMenuCapabilities) -> Option<&'static str> {
+        capabilities.is_streaming.then_some(STREAMING_BLOCKER)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        context_menu_gesture_phase, content_fingerprint, message_digest, should_pace_stream,
-        shows_loading_history,
+        context_menu, context_menu_gesture_phase, content_fingerprint, message_digest,
+        should_pace_stream, shows_loading_history,
     };
     use fachuan_core::{Citation, CopilotMessage};
+
+    /// 已登录、空闲、可编辑重发的能力基准；各用例只改自己关心的位。
+    fn signed_in() -> context_menu::ContextMenuCapabilities {
+        context_menu::ContextMenuCapabilities {
+            is_logged_in: true,
+            is_streaming: false,
+            is_privacy_shielded: false,
+            can_edit_and_resend: true,
+        }
+    }
+
+    fn item<'a>(
+        items: &'a [context_menu::ContextActionItem],
+        id: &str,
+    ) -> &'a context_menu::ContextActionItem {
+        items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap_or_else(|| panic!("菜单里没有 {id}"))
+    }
+
+    /// 隐私遮罩下所有规划器一律返回空（菜单隐藏），绝不暴露案名/正文相关动作（对齐 Apple）。
+    #[test]
+    fn privacy_shield_hides_every_menu() {
+        let caps = context_menu::ContextMenuCapabilities {
+            is_privacy_shielded: true,
+            ..signed_in()
+        };
+        assert!(context_menu::user_bubble(true, true, true, caps).is_empty());
+        assert!(context_menu::assistant_row(true, true, true, true, true, true, caps).is_empty());
+        assert!(context_menu::code_block(true, caps).is_empty());
+        assert!(context_menu::table_card("a\tb", caps).is_empty());
+        let citation = Citation {
+            cite_no: 1,
+            name: "民法典".to_string(),
+            ..Citation::default()
+        };
+        assert!(context_menu::citation_chip(&citation, caps).is_empty());
+    }
+
+    /// 用户气泡：本地只读的复制不靠登录；写入类动作未登录一律禁用并给出「请先登录」，
+    /// 没有引用材料 / 没有正文时各自给出具体原因。
+    #[test]
+    fn user_bubble_menu_reasons_and_login_gate() {
+        let items = context_menu::user_bubble(true, false, true, signed_in());
+        assert!(item(&items, "user.copyText").is_enabled);
+        assert!(item(&items, "user.editAndResend").is_enabled);
+        assert!(item(&items, "user.copyToNewSession").is_enabled);
+        let materials = item(&items, "user.copyMaterials");
+        assert!(!materials.is_enabled);
+        assert_eq!(materials.disabled_reason, Some("这条提问没有引用材料"));
+
+        let logged_out = context_menu::ContextMenuCapabilities {
+            is_logged_in: false,
+            ..signed_in()
+        };
+        let items = context_menu::user_bubble(false, false, true, logged_out);
+        let copy = item(&items, "user.copyText");
+        assert!(!copy.is_enabled);
+        assert_eq!(copy.disabled_reason, Some("没有可复制的提问正文"));
+        let edit = item(&items, "user.editAndResend");
+        assert_eq!(edit.disabled_reason, Some(context_menu::LOGIN_BLOCKER));
+        assert_eq!(
+            item(&items, "user.copyToNewSession").disabled_reason,
+            Some(context_menu::LOGIN_BLOCKER)
+        );
+
+        // 流式生成中 blocker 优先于「当前界面未提供」类原因（对齐 Apple blockers 顺序）。
+        let streaming = context_menu::ContextMenuCapabilities {
+            is_streaming: true,
+            ..signed_in()
+        };
+        let items = context_menu::user_bubble(true, true, true, streaming);
+        assert_eq!(
+            item(&items, "user.editAndResend").disabled_reason,
+            Some(context_menu::STREAMING_BLOCKER)
+        );
+    }
+
+    /// 助手行：未落库（无 server_id）的回答不能重生成 / 续写 / 评价，禁用原因是
+    /// 与 `BotTab::regenerate` 守卫同一口径的「还没落库」而不是笼统的不可用。
+    #[test]
+    fn assistant_row_gates_on_server_id_and_capabilities() {
+        let local = context_menu::assistant_row(true, false, true, true, true, true, signed_in());
+        assert!(item(&local, "assistant.copyMarkdown").is_enabled);
+        assert!(item(&local, "assistant.copyPlainText").is_enabled);
+        assert!(item(&local, "assistant.insertToDraft").is_enabled);
+        assert!(item(&local, "assistant.copyToNewSession").is_enabled);
+        for id in [
+            "assistant.regenerate",
+            "assistant.continueWriting",
+            "assistant.rateUp",
+            "assistant.rateDown",
+        ] {
+            assert!(!item(&local, id).is_enabled, "{id} 未落库不应可点");
+        }
+        assert_eq!(
+            item(&local, "assistant.regenerate").disabled_reason,
+            Some("这条回答还没落库，暂时不能重新生成")
+        );
+        assert_eq!(
+            item(&local, "assistant.continueWriting").disabled_reason,
+            Some("这条回答还没落库，暂时不能续写")
+        );
+
+        // 落库后：重生成 / 继续写看能力开关，「继续写」不可用时留在原位并给出原因（不再默默消失）。
+        let settled =
+            context_menu::assistant_row(true, true, false, false, true, true, signed_in());
+        assert!(!item(&settled, "assistant.regenerate").is_enabled);
+        assert_eq!(
+            item(&settled, "assistant.regenerate").disabled_reason,
+            Some("当前回答不可重新生成")
+        );
+        assert_eq!(
+            item(&settled, "assistant.continueWriting").disabled_reason,
+            Some("当前回答不可继续写")
+        );
+        assert!(item(&settled, "assistant.rateUp").is_enabled);
+
+        // 助手行不提供「编辑后另发」通道：留在原位、置灰、原因写进 a11y 文案。
+        let no_edit = context_menu::ContextMenuCapabilities {
+            can_edit_and_resend: false,
+            ..signed_in()
+        };
+        let items = context_menu::assistant_row(true, true, true, true, true, true, no_edit);
+        let edit = item(&items, "assistant.editAndResend");
+        assert!(!edit.is_enabled);
+        assert_eq!(edit.a11y_label(), "编辑后另发（当前界面未提供编辑后另发）");
+        assert_eq!(item(&items, "assistant.insertToDraft").a11y_label(), "取回到草稿");
+    }
+
+    /// 空代码块 / 空表格的复制项禁用并给出具体原因；有内容则可用。
+    #[test]
+    fn code_block_and_table_copy_items_explain_empty_content() {
+        let empty_code = context_menu::code_block(false, signed_in());
+        let copy = item(&empty_code, "code.copy");
+        assert!(!copy.is_enabled);
+        assert_eq!(copy.disabled_reason, Some("这个代码块没有可复制的代码"));
+        assert!(item(&context_menu::code_block(true, signed_in()), "code.copy").is_enabled);
+
+        let blank_table = context_menu::table_card("  \n\t ", signed_in());
+        let copy_tsv = item(&blank_table, "table.copyTSV");
+        assert!(!copy_tsv.is_enabled);
+        assert_eq!(copy_tsv.disabled_reason, Some("表格为空"));
+        assert!(
+            item(&context_menu::table_card("列\t值", signed_in()), "table.copyTSV").is_enabled
+        );
+    }
+
+    /// 引用胶囊：标准法律引注按 Apple `LegalCitationFormatter` 的口径格式化；
+    /// 没有编号也没有名称的引用没有可复制引注，禁用并给出原因。
+    #[test]
+    fn citation_chip_formats_legal_citation_and_explains_empty() {
+        let statute = Citation {
+            cite_no: 3,
+            kind: "statute".to_string(),
+            name: "购销合同".to_string(),
+            page: Some(4),
+            clause: Some("12.2".to_string()),
+            ..Citation::default()
+        };
+        assert_eq!(
+            context_menu::legal_citation(&statute).as_deref(),
+            Some("见证据3《购销合同》第12.2条")
+        );
+        assert!(item(
+            &context_menu::citation_chip(&statute, signed_in()),
+            "citation.copyLegalCitation"
+        )
+        .is_enabled);
+
+        // 无条款时：statute / judgment 的页码是打印页，其余 kind 是解析分段。
+        let printed = Citation {
+            cite_no: 2,
+            kind: "judgment".to_string(),
+            name: "判决书".to_string(),
+            page: Some(7),
+            ..Citation::default()
+        };
+        assert_eq!(
+            context_menu::legal_citation(&printed).as_deref(),
+            Some("见证据2《判决书》第7页")
+        );
+        let excerpt = Citation {
+            cite_no: 2,
+            kind: "excerpt".to_string(),
+            name: "笔录".to_string(),
+            page: Some(7),
+            ..Citation::default()
+        };
+        assert_eq!(
+            context_menu::legal_citation(&excerpt).as_deref(),
+            Some("见证据2《笔录》第7段")
+        );
+
+        let blank = Citation::default();
+        assert_eq!(context_menu::legal_citation(&blank), None);
+        let items = context_menu::citation_chip(&blank, signed_in());
+        let copy = item(&items, "citation.copyLegalCitation");
+        assert!(!copy.is_enabled);
+        assert_eq!(copy.disabled_reason, Some("这条来源没有可复制的引注"));
+    }
+
+    /// 提问引用材料清单与气泡 meta 行同源：引用块、选段、附件各自成行；无材料返回 None。
+    #[test]
+    fn materials_text_matches_bubble_metadata() {
+        let plain = CopilotMessage {
+            id: "u1".to_string(),
+            content: "请帮我总结".to_string(),
+            ..CopilotMessage::default()
+        };
+        assert_eq!(context_menu::materials_text(&plain), None);
+
+        let with_materials = CopilotMessage {
+            id: "u2".to_string(),
+            content: "请帮我总结\n[已引用文件：虚构材料.txt (attachment_id=att-1, contract_id=7, subpath=\"dir/a.txt\")]\n[已上传附件：虚构附件.docx (attachment_id=att-2)]"
+                .to_string(),
+            ..CopilotMessage::default()
+        };
+        let text = context_menu::materials_text(&with_materials).expect("materials");
+        assert!(text.contains("引用文件：虚构材料.txt"), "{text}");
+        assert!(text.contains("附件：虚构附件.docx"), "{text}");
+    }
+
+    /// 「继续写」前置条件：截断/取消结束原因或已有正文；空回答且正常结束不可续写。
+    #[test]
+    fn can_continue_answer_reads_finish_reason_and_content() {
+        let empty = CopilotMessage::default();
+        assert!(!context_menu::can_continue_answer(&empty));
+        let truncated = CopilotMessage {
+            finish_reason: Some("truncated".to_string()),
+            ..CopilotMessage::default()
+        };
+        assert!(context_menu::can_continue_answer(&truncated));
+        let with_content = CopilotMessage {
+            content: "结论".to_string(),
+            finish_reason: Some("ok".to_string()),
+            ..CopilotMessage::default()
+        };
+        assert!(context_menu::can_continue_answer(&with_content));
+    }
 
     /// 正在加载历史时显示加载占位；草稿页不算加载（UX-252/252b）。
     #[test]

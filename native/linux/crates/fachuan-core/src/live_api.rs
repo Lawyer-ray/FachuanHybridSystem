@@ -3,20 +3,30 @@
 use std::sync::Arc;
 
 use futures_util::stream::BoxStream;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
 use crate::api::APIClient;
 use crate::auth::{AuthManager, BoxFuture};
+use crate::device_tool::{
+    DeviceToolCallId, DeviceToolResultReceipt, LocalDeviceToolResult,
+};
 use crate::error::FachuanError;
+use crate::mcp::{
+    ExternalMcpServerOut, GlobalApprovalMode, GlobalApprovalModeOut, GlobalApprovalModeRequest,
+    McpServerCreateRequest, McpServerListOut, McpServerProbeOut, McpServerToggleRequest,
+    McpServerUpdateRequest,
+};
 use crate::models::{
     AbortReceipt, AgentHistoryMessage, AgentSession, AgentSpec, AgentStreamEvent,
     AgentTaskReceipt, ApprovalDecideResult, AttachmentReceipt, BackendOption, BackgroundOut,
     ClearQueueReceipt, CompactReceipt, FolderEntries, GlobalSearchResult, PendingApproval,
     PendingQuestion, QuestionAnswerItem, QuestionAnswerReceipt, RegenerateMode, ScopeKind,
-    ScopeOption, SessionScope, SessionStats, SkillOut, SkillListOut, SkillToggleReceipt,
-    SteerReceipt, TaskCancelReceipt, ToolCancelReceipt, UsageSummary, SSEFrame,
+    ScopeOption, SessionScope, SessionStats, SkillCreateRequest, SkillOut, SkillListOut,
+    SkillToggleReceipt, SteerReceipt, TaskCancelReceipt, ToolCancelReceipt, UsageSummary,
+    SSEFrame,
 };
 use crate::sse::{parse_sse_stream, SseRetry};
 
@@ -305,6 +315,79 @@ pub trait CopilotAPI: Send + Sync {
         blocked_actions: &'a [String],
         private_state: &'a serde_json::Map<String, Value>,
     ) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    // MARK: - 外部 MCP 服务管理 / 全局审批模式
+
+    fn fetch_mcp_servers(&self) -> BoxFuture<'_, Result<McpServerListOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn create_mcp_server<'a>(
+        &'a self,
+        payload: &'a McpServerCreateRequest,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn update_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+        payload: &'a McpServerUpdateRequest,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn toggle_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+        enabled: bool,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn probe_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<McpServerProbeOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn delete_mcp_server<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn fetch_global_approval_mode(&self) -> BoxFuture<'_, Result<GlobalApprovalModeOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn set_global_approval_mode<'a>(
+        &'a self,
+        mode: &'a GlobalApprovalMode,
+    ) -> BoxFuture<'a, Result<GlobalApprovalModeOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    // MARK: - 技能新建 / 删除（列表与开关见上方的 `fetch_skills` / `toggle_skill`）
+
+    fn create_skill<'a>(
+        &'a self,
+        payload: &'a SkillCreateRequest,
+    ) -> BoxFuture<'a, Result<SkillOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn delete_skill<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    // MARK: - 端侧白名单工具回执
+
+    fn submit_device_tool_result<'a>(
+        &'a self,
+        result: &'a LocalDeviceToolResult,
+    ) -> BoxFuture<'a, Result<DeviceToolResultReceipt, FachuanError>> {
         Box::pin(async { Err(FachuanError::Network("未实现".into())) })
     }
 }
@@ -908,6 +991,169 @@ impl LiveCopilotAPI {
             .await?;
         Ok(())
     }
+
+    // MARK: - 外部 MCP 服务管理 / 全局审批模式
+
+    /// `GET /api/v1/agent/mcp-servers`：内置 + 外部 MCP 服务概览。
+    pub async fn fetch_mcp_servers(&self) -> Result<McpServerListOut, FachuanError> {
+        self.client.get("agent/mcp-servers", &[]).await
+    }
+
+    /// `POST /api/v1/agent/mcp-servers`。
+    pub async fn create_mcp_server(
+        &self,
+        payload: &McpServerCreateRequest,
+    ) -> Result<ExternalMcpServerOut, FachuanError> {
+        self.client.post("agent/mcp-servers", payload).await
+    }
+
+    /// `PATCH /api/v1/agent/mcp-servers/{id}`（只发已设置的字段）。
+    pub async fn update_mcp_server(
+        &self,
+        id: &str,
+        payload: &McpServerUpdateRequest,
+    ) -> Result<ExternalMcpServerOut, FachuanError> {
+        self.client
+            .patch(&format!("agent/mcp-servers/{id}"), payload)
+            .await
+    }
+
+    /// `POST /api/v1/agent/mcp-servers/{id}/toggle`（开关是 POST，不是 PATCH）。
+    pub async fn toggle_mcp_server(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<ExternalMcpServerOut, FachuanError> {
+        self.client
+            .post(
+                &format!("agent/mcp-servers/{id}/toggle"),
+                &McpServerToggleRequest { enabled },
+            )
+            .await
+    }
+
+    /// `POST /api/v1/agent/mcp-servers/{id}/probe`：无请求体。
+    pub async fn probe_mcp_server(&self, id: &str) -> Result<McpServerProbeOut, FachuanError> {
+        self.client
+            .post_empty(&format!("agent/mcp-servers/{id}/probe"))
+            .await
+    }
+
+    /// `DELETE /api/v1/agent/mcp-servers/{id}`：回执只有 `{"deleted": true}`，这里只看成功与否。
+    pub async fn delete_mcp_server(&self, id: &str) -> Result<(), FachuanError> {
+        let _: Value = self
+            .client
+            .delete(&format!("agent/mcp-servers/{id}"))
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /api/v1/agent/approval/mode`。
+    pub async fn fetch_global_approval_mode(&self) -> Result<GlobalApprovalModeOut, FachuanError> {
+        self.client.get("agent/approval/mode", &[]).await
+    }
+
+    /// `PUT /api/v1/agent/approval/mode`：后端只有 PUT，没有 PATCH。
+    pub async fn set_global_approval_mode(
+        &self,
+        mode: &GlobalApprovalMode,
+    ) -> Result<GlobalApprovalModeOut, FachuanError> {
+        self.put_json(
+            "agent/approval/mode",
+            &GlobalApprovalModeRequest::new(*mode),
+        )
+        .await
+    }
+
+    /// `PUT` 在 `APIClient` 上没有对应方法（只有 GET/POST/PATCH/DELETE），
+    /// 而全局审批模式端点只收 PUT：这里复用同一个 client / 令牌刷新链路自己发一次。
+    async fn put_json<T: DeserializeOwned, B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, FachuanError> {
+        let url = self.client.build_url(path, &[])?;
+        let payload = serde_json::to_vec(body)
+            .map_err(|_| FachuanError::Decoding("请求体编码失败".into()))?;
+        let store = self.client.token_store();
+        let mut access = store.access_token().await;
+        for attempt in 0..2 {
+            let mut request = self
+                .client
+                .http()
+                .request(reqwest::Method::PUT, url.clone())
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload.clone());
+            if let Some(token) = access.as_deref().filter(|token| !token.is_empty()) {
+                request = request.bearer_auth(token);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| FachuanError::Network(e.to_string()))?;
+            let status = response.status();
+            if status.as_u16() == 401 {
+                if attempt == 0 {
+                    let refreshed = store.refresh_tokens().await?;
+                    access = Some(refreshed.access.clone());
+                    continue;
+                }
+                return Err(FachuanError::Unauthorized);
+            }
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|e| FachuanError::Network(e.to_string()))?;
+            if !status.is_success() {
+                return Err(FachuanError::Http {
+                    status: status.as_u16(),
+                    body: crate::error::truncate_utf8_bytes(&bytes, 2000),
+                });
+            }
+            return serde_json::from_slice::<T>(&bytes)
+                .map_err(|_| FachuanError::Decoding("响应解析失败".into()));
+        }
+        Err(FachuanError::Unauthorized)
+    }
+
+    // MARK: - 技能新建 / 删除
+
+    /// `POST /api/v1/agent/skills`：回执是完整的 `SkillOut`。
+    pub async fn create_skill(
+        &self,
+        payload: &SkillCreateRequest,
+    ) -> Result<SkillOut, FachuanError> {
+        self.client.post("agent/skills", payload).await
+    }
+
+    /// `DELETE /api/v1/agent/skills/{key}`；`key` 形如 `builtin:web-research` / `skill:<uuid>`。
+    pub async fn delete_skill(&self, key: &str) -> Result<(), FachuanError> {
+        let _: Value = self
+            .client
+            .delete(&format!("agent/skills/{key}"))
+            .await?;
+        Ok(())
+    }
+
+    // MARK: - 端侧白名单工具回执
+
+    /// `POST /api/v1/agent/device-tool-results/{call_id}`。
+    /// `call_id` 先按后端 `_CALL_ID_RE` 复检，不合法的 id 根本不上路（防路径注入）。
+    pub async fn submit_device_tool_result(
+        &self,
+        result: &LocalDeviceToolResult,
+    ) -> Result<DeviceToolResultReceipt, FachuanError> {
+        if !DeviceToolCallId::is_valid(&result.call_id) {
+            return Err(FachuanError::Network("本地工具 call_id 不合法".into()));
+        }
+        self.client
+            .post(
+                &format!("agent/device-tool-results/{}", result.call_id),
+                result,
+            )
+            .await
+    }
 }
 
 impl CopilotAPI for LiveCopilotAPI {
@@ -1222,6 +1468,75 @@ impl CopilotAPI for LiveCopilotAPI {
             )
             .await
         })
+    }
+
+    fn fetch_mcp_servers(&self) -> BoxFuture<'_, Result<McpServerListOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_mcp_servers(self).await })
+    }
+
+    fn create_mcp_server<'a>(
+        &'a self,
+        payload: &'a McpServerCreateRequest,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::create_mcp_server(self, payload).await })
+    }
+
+    fn update_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+        payload: &'a McpServerUpdateRequest,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::update_mcp_server(self, id, payload).await })
+    }
+
+    fn toggle_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+        enabled: bool,
+    ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::toggle_mcp_server(self, id, enabled).await })
+    }
+
+    fn probe_mcp_server<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<McpServerProbeOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::probe_mcp_server(self, id).await })
+    }
+
+    fn delete_mcp_server<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::delete_mcp_server(self, id).await })
+    }
+
+    fn fetch_global_approval_mode(
+        &self,
+    ) -> BoxFuture<'_, Result<GlobalApprovalModeOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_global_approval_mode(self).await })
+    }
+
+    fn set_global_approval_mode<'a>(
+        &'a self,
+        mode: &'a GlobalApprovalMode,
+    ) -> BoxFuture<'a, Result<GlobalApprovalModeOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::set_global_approval_mode(self, mode).await })
+    }
+
+    fn create_skill<'a>(
+        &'a self,
+        payload: &'a SkillCreateRequest,
+    ) -> BoxFuture<'a, Result<SkillOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::create_skill(self, payload).await })
+    }
+
+    fn delete_skill<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::delete_skill(self, key).await })
+    }
+
+    fn submit_device_tool_result<'a>(
+        &'a self,
+        result: &'a LocalDeviceToolResult,
+    ) -> BoxFuture<'a, Result<DeviceToolResultReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::submit_device_tool_result(self, result).await })
     }
 }
 
@@ -1920,4 +2235,186 @@ mod tests {
         }
     }
 
+    /// MCP 服务管理：列表 / 新建 / 更新 / 开关 / 拨测 / 删除的路径、方法与载荷逐个对后端。
+    #[tokio::test]
+    async fn mcp_server_management_hits_documented_paths_and_bodies() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/agent/mcp-servers") => MockResponse::json(
+                200,
+                json!({
+                    "builtin_servers": [{"id": "b1", "name": "builtin_docs", "title": "内置文档", "direct_tool_count": 3}],
+                    "external_servers": [{"id": "s1", "name": "fictional", "title": "虚构服务", "url": "https://example.invalid/mcp", "approval_mode": "confirm_all", "tool_count": 2}],
+                    "can_manage_firm": true
+                })
+                .to_string(),
+            ),
+            ("POST", "/api/v1/agent/mcp-servers") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("create body");
+                assert_eq!(body["scope"], "lawyer");
+                assert_eq!(body["title"], "虚构新服务");
+                assert_eq!(body["url"], "https://example.invalid/mcp");
+                assert_eq!(body["transport"], "streamable_http");
+                MockResponse::json(
+                    200,
+                    json!({"id": "s2", "name": "fictional2", "title": "虚构新服务", "url": "https://example.invalid/mcp"}).to_string(),
+                )
+            }
+            ("PATCH", "/api/v1/agent/mcp-servers/s1") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("patch body");
+                assert_eq!(body, json!({"title": "改过的标题", "clear_secret": true}));
+                MockResponse::json(200, json!({"id": "s1", "title": "改过的标题"}).to_string())
+            }
+            ("POST", "/api/v1/agent/mcp-servers/s1/toggle") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("toggle body");
+                assert_eq!(body, json!({"enabled": false}));
+                MockResponse::json(200, json!({"id": "s1", "enabled": false, "server_enabled": true}).to_string())
+            }
+            ("POST", "/api/v1/agent/mcp-servers/s1/probe") => {
+                assert!(req.body.is_empty());
+                MockResponse::json(
+                    200,
+                    json!({"ok": true, "tool_count": 5, "error": "", "server": {"id": "s1", "tool_count": 5}}).to_string(),
+                )
+            }
+            ("DELETE", "/api/v1/agent/mcp-servers/s1") => MockResponse::json(200, r#"{"deleted": true}"#),
+            _ => MockResponse::json(404, "{}"),
+        });
+        let (api, _auth) = api_with_token(&server, &future_jwt()).await;
+
+        let list = api.fetch_mcp_servers().await.expect("list");
+        assert_eq!(list.builtin_servers.len(), 1);
+        assert_eq!(list.builtin_servers[0].direct_tool_count, 3);
+        assert_eq!(list.external_servers.len(), 1);
+        assert_eq!(
+            list.external_servers[0].resolved_approval_mode(),
+            crate::mcp::McpApprovalMode::ConfirmAll
+        );
+        assert!(list.can_manage_firm);
+
+        let created = api
+            .create_mcp_server(&McpServerCreateRequest::new(
+                "虚构新服务",
+                "https://example.invalid/mcp",
+            ))
+            .await
+            .expect("create");
+        assert_eq!(created.id, "s2");
+
+        let updated = api
+            .update_mcp_server(
+                "s1",
+                &McpServerUpdateRequest {
+                    title: Some("改过的标题".into()),
+                    clear_secret: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update");
+        assert_eq!(updated.title, "改过的标题");
+
+        let toggled = api.toggle_mcp_server("s1", false).await.expect("toggle");
+        assert!(!toggled.enabled);
+
+        let probe = api.probe_mcp_server("s1").await.expect("probe");
+        assert!(probe.ok);
+        assert_eq!(probe.tool_count, 5);
+        assert_eq!(probe.server.id, "s1");
+
+        api.delete_mcp_server("s1").await.expect("delete");
+    }
+
+    /// 全局审批模式读 GET、写 PUT（后端只有 PUT，发 PATCH 会 405）。
+    #[tokio::test]
+    async fn global_approval_mode_reads_get_and_writes_put() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/agent/approval/mode") => MockResponse::json(
+                200,
+                r#"{"mode":"ask","critical_protected":true}"#,
+            ),
+            ("PUT", "/api/v1/agent/approval/mode") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("put body");
+                assert_eq!(body, json!({"mode": "allow_all"}));
+                MockResponse::json(
+                    200,
+                    r#"{"mode":"allow_all","critical_protected":true}"#,
+                )
+            }
+            _ => MockResponse::json(404, "{}"),
+        });
+        let (api, _auth) = api_with_token(&server, &future_jwt()).await;
+
+        let current = api.fetch_global_approval_mode().await.expect("mode");
+        assert_eq!(current.resolved_mode(), GlobalApprovalMode::Ask);
+        assert!(current.critical_protected);
+
+        let saved = api
+            .set_global_approval_mode(&GlobalApprovalMode::AllowAll)
+            .await
+            .expect("set mode");
+        assert_eq!(saved.mode, "allow_all");
+        assert_eq!(saved.resolved_mode(), GlobalApprovalMode::AllowAll);
+    }
+
+    /// 技能新建 / 删除与本地工具回执：路径、方法与体都要对上；非法 call_id 不上路。
+    #[tokio::test]
+    async fn skill_create_delete_and_device_tool_result_paths() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/v1/agent/skills") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("skill body");
+                assert_eq!(body["title"], "虚构技能");
+                assert_eq!(body["scope"], "lawyer");
+                MockResponse::json(
+                    200,
+                    json!({"key": "skill:new-1", "name": "fictional", "title": "虚构技能", "scope": "lawyer", "editable": true}).to_string(),
+                )
+            }
+            ("DELETE", "/api/v1/agent/skills/skill:new-1") => {
+                MockResponse::json(200, r#"{"deleted": true}"#)
+            }
+            ("POST", "/api/v1/agent/device-tool-results/call-1") => {
+                let body: Value = serde_json::from_slice(&req.body).expect("tool body");
+                assert_eq!(body["tool_name"], "local_folder_list_and_grep");
+                assert_eq!(body["status"], "ok");
+                assert_eq!(body["call_id"], "call-1");
+                assert_eq!(body["duration_ms"], 12);
+                MockResponse::json(
+                    200,
+                    r#"{"accepted": true, "success": true, "note": ""}"#,
+                )
+            }
+            _ => MockResponse::json(404, "{}"),
+        });
+        let (api, _auth) = api_with_token(&server, &future_jwt()).await;
+
+        let created = api
+            .create_skill(&SkillCreateRequest::new("虚构技能", "说明", "正文"))
+            .await
+            .expect("create skill");
+        assert_eq!(created.key, "skill:new-1");
+        api.delete_skill("skill:new-1").await.expect("delete skill");
+
+        let result = LocalDeviceToolResult::new(
+            "call-1",
+            "local_folder_list_and_grep",
+            crate::device_tool::LocalDeviceToolResultStatus::Ok,
+            "参考/notes.md\t10 字节",
+            12,
+        );
+        let receipt = api
+            .submit_device_tool_result(&result)
+            .await
+            .expect("device tool receipt");
+        assert!(receipt.accepted);
+        assert!(receipt.success);
+
+        let bad = LocalDeviceToolResult::new(
+            "call/1",
+            "local_folder_list_and_grep",
+            crate::device_tool::LocalDeviceToolResultStatus::Ok,
+            "",
+            0,
+        );
+        assert!(api.submit_device_tool_result(&bad).await.is_err());
+    }
 }

@@ -30,6 +30,50 @@ pub const MIN_WINDOW_HEIGHT: i32 = 580;
 /// 与 `app.rs` 里的 `AdwBreakpoint` 条件同源，避免两处字面量漂移。
 pub const NARROW_BREAKPOINT_WIDTH: u32 = 700;
 
+/// 应用内界面字号倍率（对齐 macOS `FachuanTextScale`）：默认 1.0 与既有界面一致，
+/// 1.0 落在 0.1 步进网格上；纯函数供设置页按钮、样式表生成与单测共用。
+pub mod text_scale {
+    /// 默认倍率（100%）。
+    pub const DEFAULT: f64 = 1.0;
+    /// 用户可调区间：下限 0.9 保住最小字号不跌破可读基线。
+    pub const MIN: f64 = 0.9;
+    /// 用户可调区间上限。
+    pub const MAX: f64 = 1.6;
+    /// 防御性 clamp 下限（吸收越界持久化值 / NaN）。
+    pub const CLAMP_MIN: f64 = 0.85;
+    /// 防御性 clamp 上限。
+    pub const CLAMP_MAX: f64 = 1.65;
+    /// 步进：−/+ 每次 0.1。
+    pub const STEP: f64 = 0.1;
+
+    /// 持久化值入界；非有限值（NaN / inf）回落默认。
+    pub fn clamped(value: f64) -> f64 {
+        if !value.is_finite() {
+            return DEFAULT;
+        }
+        value.clamp(CLAMP_MIN, CLAMP_MAX)
+    }
+
+    /// 步进后吸附到 0.1 网格并钳在用户可调区间（对齐 Apple `stepped(_:by:)`）。
+    pub fn stepped(value: f64, delta: f64) -> f64 {
+        if !value.is_finite() || !delta.is_finite() {
+            return DEFAULT;
+        }
+        let snapped = ((value + delta) / STEP).round() * STEP;
+        snapped.clamp(MIN, MAX)
+    }
+
+    /// 百分比整数显示（1.0 → 100，1.6 → 160）。
+    pub fn percent(value: f64) -> i32 {
+        (value * 100.0).round() as i32
+    }
+
+    /// 是否就是默认倍率（步进后的浮点误差内）。
+    pub fn is_default(value: f64) -> bool {
+        (value - DEFAULT).abs() < 0.001
+    }
+}
+
 /// 侧栏开合是否需要写回 `sidebar_visible` 偏好（UX-210b）。
 ///
 /// 折叠态（窄窗断点自动 collapsed）下开合侧栏是覆盖层瞬态，不写偏好；
@@ -98,6 +142,8 @@ pub struct Settings {
     pub window_height: i32,
     pub window_maximized: bool,
     pub sidebar_visible: bool,
+    /// 应用内界面字号倍率（对齐 macOS `FachuanTextScale`，见 [`text_scale`]）。
+    pub text_scale: f64,
     /// 上次会话是否正常退出：启动时置 false，窗口正常关闭时置 true。
     /// 进程被强杀 / 崩溃时该值会停留在 false。
     pub clean_shutdown: bool,
@@ -112,12 +158,15 @@ pub struct Settings {
     stored_web_url: String,
 }
 
-/// 「恢复默认设置」的 5 项目标值（见 `Settings::reset_defaults`）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 「恢复默认设置」的 6 项目标值（见 `Settings::reset_defaults`）。
+///
+/// `text_scale` 是 `f64`，所以这里只派生 `PartialEq`（不再有 `Eq`）。
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResetDefaults {
     pub appearance: Appearance,
     pub notifications_enabled: bool,
     pub default_backend: String,
+    pub text_scale: f64,
     pub stored_api_base_url: String,
     pub stored_web_url: String,
 }
@@ -194,6 +243,12 @@ impl Settings {
             .get("clean_shutdown")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        // 旧配置文件没有 `text_scale`：按默认 1.0；越界/手改值走 clamp 入界。
+        let text_scale = stored
+            .get("text_scale")
+            .and_then(Value::as_f64)
+            .map(text_scale::clamped)
+            .unwrap_or(text_scale::DEFAULT);
 
         let env_api = env("FACHUAN_API_BASE_URL")
             .map(|value| value.trim().to_string())
@@ -250,6 +305,7 @@ impl Settings {
             window_height,
             window_maximized,
             sidebar_visible,
+            text_scale,
             clean_shutdown,
             api_base_from_env: api_resolution.from_env,
             web_url_from_env: web_from_env,
@@ -290,20 +346,21 @@ impl Settings {
         Ok(())
     }
 
-    /// 「恢复默认设置」的目标值（纯函数，便于单测）：设置页里用户可改的 5 项回到默认——
-    /// 外观跟随系统、通知开启、默认后端留空（自动）、两个已存地址回到默认部署地址。
+    /// 「恢复默认设置」的目标值（纯函数，便于单测）：设置页里用户可改的 6 项回到默认——
+    /// 外观跟随系统、通知开启、默认后端留空（自动）、界面字号 100%、两个已存地址回到默认部署地址。
     /// 窗口尺寸/最大化/侧栏可见等非设置页项不参与重置（R1 P2④）。
     pub fn reset_defaults() -> ResetDefaults {
         ResetDefaults {
             appearance: Appearance::System,
             notifications_enabled: true,
             default_backend: String::new(),
+            text_scale: text_scale::DEFAULT,
             stored_api_base_url: default_api_base_url(debug_local_default()),
             stored_web_url: default_web_url(debug_local_default()),
         }
     }
 
-    /// 应用「恢复默认」：只改设置页可改的 5 项；环境变量覆盖的**生效**地址不被覆盖
+    /// 应用「恢复默认」：只改设置页可改的 6 项；环境变量覆盖的**生效**地址不被覆盖
     ///（只重置 `stored_*`，下次无 env 时生效）；清掉 URL 校验 issue。返回是否真的发生了变化。
     pub fn apply_reset_defaults(&mut self, defaults: &ResetDefaults) -> bool {
         let mut changed = false;
@@ -317,6 +374,10 @@ impl Settings {
         }
         if self.default_backend != defaults.default_backend {
             self.default_backend = defaults.default_backend.clone();
+            changed = true;
+        }
+        if self.text_scale != defaults.text_scale {
+            self.text_scale = defaults.text_scale;
             changed = true;
         }
         if self.stored_api_base_url != defaults.stored_api_base_url
@@ -352,6 +413,7 @@ impl Settings {
             "window_height": self.window_height,
             "window_maximized": self.window_maximized,
             "sidebar_visible": self.sidebar_visible,
+            "text_scale": self.text_scale,
             "clean_shutdown": self.clean_shutdown,
         });
         let path = dir.join("settings.json");
@@ -601,7 +663,7 @@ mod tests {
         assert_eq!(Appearance::parse("unknown"), Appearance::System);
     }
 
-    /// 「恢复默认」：5 项回到默认，窗口/侧栏/退出标记不动；再点一次返回未变化（幂等）。
+    /// 「恢复默认」：6 项回到默认，窗口/侧栏/退出标记不动；再点一次返回未变化（幂等）。
     #[test]
     fn apply_reset_defaults_resets_only_settings_page_fields() {
         let mut settings = Settings::from_json_with_env(
@@ -609,6 +671,7 @@ mod tests {
                 "appearance": "dark",
                 "notifications_enabled": false,
                 "default_backend": "pi",
+                "text_scale": 1.4,
                 "window_width": 1600,
                 "window_height": 1000,
                 "window_maximized": true,
@@ -626,6 +689,7 @@ mod tests {
         assert_eq!(settings.appearance, Appearance::System);
         assert!(settings.notifications_enabled);
         assert_eq!(settings.default_backend, "");
+        assert_eq!(settings.text_scale, text_scale::DEFAULT);
         assert_eq!(settings.stored_api_base_url(), defaults.stored_api_base_url);
         assert_eq!(settings.stored_web_url(), defaults.stored_web_url);
         assert!(settings.api_base_issue.is_none());
@@ -673,6 +737,63 @@ mod tests {
         assert!(settings.apply_reset_defaults(&defaults));
         assert!(settings.web_url_issue.is_none());
         assert_eq!(settings.web_url, defaults.stored_web_url);
+    }
+
+    /// 字号纯函数与 Apple `FachuanTextScale` 同契约：默认 1.0、可调 0.9..1.6、
+    /// clamp 0.85..1.65、步进 0.1、百分比与默认判定。
+    #[test]
+    fn text_scale_helpers_mirror_apple_fachuan_text_scale() {
+        assert_eq!(text_scale::DEFAULT, 1.0);
+        assert_eq!((text_scale::MIN, text_scale::MAX), (0.9, 1.6));
+        assert_eq!((text_scale::CLAMP_MIN, text_scale::CLAMP_MAX), (0.85, 1.65));
+        assert_eq!(text_scale::STEP, 0.1);
+
+        // clamped：越界入界，NaN / inf 回落默认。
+        assert_eq!(text_scale::clamped(3.0), 1.65);
+        assert_eq!(text_scale::clamped(0.1), 0.85);
+        assert_eq!(text_scale::clamped(f64::NAN), 1.0);
+        assert_eq!(text_scale::clamped(f64::INFINITY), 1.0);
+        assert_eq!(text_scale::clamped(1.3), 1.3);
+
+        // stepped：吸附到 0.1 网格并钳在可调区间（不回落到 1.65 / 0.85）。
+        assert!((text_scale::stepped(1.0, 0.1) - 1.1).abs() < 1e-9);
+        assert!((text_scale::stepped(1.3, -0.1) - 1.2).abs() < 1e-9);
+        assert_eq!(text_scale::stepped(1.6, 0.1), 1.6);
+        assert_eq!(text_scale::stepped(0.9, -0.1), 0.9);
+        assert_eq!(text_scale::stepped(f64::NAN, 0.1), 1.0);
+
+        // 逐次步进仍在网格上，且从 0.9 走到 1.0 会被认作默认。
+        let mut value = text_scale::DEFAULT;
+        for _ in 0..6 {
+            value = text_scale::stepped(value, text_scale::STEP);
+        }
+        assert_eq!(text_scale::percent(value), 160);
+        assert!(!text_scale::is_default(value));
+        assert!(text_scale::is_default(text_scale::stepped(0.9, 0.1)));
+
+        assert_eq!(text_scale::percent(1.0), 100);
+        assert_eq!(text_scale::percent(1.25), 125);
+        assert_eq!(text_scale::percent(0.9), 90);
+    }
+
+    /// `text_scale` 持久化：缺省 1.0；字节越界走 clamp；旧配置（无该键）不报错。
+    #[test]
+    fn settings_text_scale_defaults_and_clamps_from_json() {
+        let default = Settings::from_json_with_env(&json!({}), |_| None, false);
+        assert_eq!(default.text_scale, 1.0);
+
+        let stored = Settings::from_json_with_env(&json!({ "text_scale": 1.3 }), |_| None, false);
+        assert_eq!(stored.text_scale, 1.3);
+
+        let too_big = Settings::from_json_with_env(&json!({ "text_scale": 9.0 }), |_| None, false);
+        assert_eq!(too_big.text_scale, text_scale::CLAMP_MAX);
+
+        let too_small = Settings::from_json_with_env(&json!({ "text_scale": 0.2 }), |_| None, false);
+        assert_eq!(too_small.text_scale, text_scale::CLAMP_MIN);
+
+        // 非数字（如旧版手写的字符串）回落默认。
+        let malformed = Settings::from_json_with_env(&json!({ "text_scale": "big" }), |_| None, false);
+        assert_eq!(malformed.text_scale, 1.0);
     }
 
     #[test]
