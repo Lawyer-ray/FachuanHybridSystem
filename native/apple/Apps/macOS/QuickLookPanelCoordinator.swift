@@ -192,14 +192,10 @@ final class QuickLookPanelCoordinator: NSObject {
     }
 
     /// 面板自身为 key window 时的按键兜底：Space / Esc 关闭，↑/↓ 切换同组条目。
-    func handlePanelEvent(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown else { return false }
-        let blocking: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        guard flags.intersection(blocking).isEmpty else { return false }
-        switch event.keyCode {
+    func handlePanelKeyDown(keyCode: UInt16, isARepeat: Bool) -> Bool {
+        switch keyCode {
         case 49, 53: // Space / Esc
-            guard !event.isARepeat else { return true }
+            guard !isARepeat else { return true }
             endPreview()
             return true
         case 126: // ↑
@@ -443,24 +439,40 @@ final class QuickLookPanelCoordinator: NSObject {
     }
 }
 
+private struct QuickLookPreviewItemBox: @unchecked Sendable {
+    let item: QLPreviewItem
+}
+
 /// 系统 QuickLook 面板的 dataSource / delegate 适配层。
-/// QuickLookUI 的 ObjC 协议未标注 `@MainActor`：方法保持 nonisolated，
-/// 回调实际都在主线程，用 `MainActor.assumeIsolated` 转回 coordinator（Swift 6 严格并发）。
+/// QuickLookUI 的 ObjC 协议未标注 `@MainActor`：协议回调标注 `nonisolated`，
+/// 实际回调都在主线程，用 `MainActor.assumeIsolated` 转回 coordinator（Swift 6 严格并发，零 `@preconcurrency` 告警）。
 @MainActor
-private final class QuickLookPanelProxy: NSObject, @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
+private final class QuickLookPanelProxy: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     weak var coordinator: QuickLookPanelCoordinator?
 
-    func numberOfPreviewItems(in panel: QLPreviewPanel) -> Int {
-        coordinator?.previewItemCount ?? 0
+    nonisolated func numberOfPreviewItems(in panel: QLPreviewPanel) -> Int {
+        MainActor.assumeIsolated {
+            coordinator?.previewItemCount ?? 0
+        }
     }
 
-    func previewPanel(_ panel: QLPreviewPanel, previewItemAt index: Int) -> QLPreviewItem {
-        guard let coordinator else { return QuickLookPreviewNSItem(url: nil, title: "") }
-        return coordinator.previewItem(at: index)
+    nonisolated func previewPanel(_ panel: QLPreviewPanel, previewItemAt index: Int) -> QLPreviewItem {
+        MainActor.assumeIsolated {
+            let item = coordinator?.previewItem(at: index) ?? QuickLookPreviewNSItem(url: nil, title: "")
+            return QuickLookPreviewItemBox(item: item)
+        }.item
     }
 
-    func previewPanel(_ panel: QLPreviewPanel, handle event: NSEvent) -> Bool {
-        coordinator?.handlePanelEvent(event) ?? false
+    nonisolated func previewPanel(_ panel: QLPreviewPanel, handle event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let blocking: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.intersection(blocking).isEmpty else { return false }
+        let keyCode = event.keyCode
+        let isARepeat = event.isARepeat
+        return MainActor.assumeIsolated {
+            coordinator?.handlePanelKeyDown(keyCode: keyCode, isARepeat: isARepeat) ?? false
+        }
     }
 }
 
