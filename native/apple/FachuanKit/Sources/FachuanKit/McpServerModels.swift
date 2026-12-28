@@ -327,6 +327,57 @@ public struct McpServerProbeOut: Codable, Equatable, Sendable {
     }
 }
 
+/// 全局工具审批模式（复用后端 `AgentApprovalPolicy` 的 `*` 通配策略，零迁移）。
+public enum GlobalApprovalMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case ask = "ask"
+    case allowAll = "allow_all"
+
+    public var displayLabel: String {
+        switch self {
+        case .ask: return "默认需审批"
+        case .allowAll: return "放开全部权限（免审批）"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .ask: return "需审批"
+        case .allowAll: return "免审批"
+        }
+    }
+
+    public var detailText: String {
+        switch self {
+        case .ask:
+            return "推荐默认：高风险操作、写文件与未标注外部工具执行前弹出人工确认。"
+        case .allowAll:
+            return "已放开全部常规审批：高风险与外部 MCP 工具直接自动放行；批量清空/全删等紧急操作仍保留二次确认底线。"
+        }
+    }
+}
+
+public struct GlobalApprovalModeRequest: Codable, Equatable, Sendable {
+    public var mode: String
+
+    public init(mode: String) {
+        self.mode = mode
+    }
+}
+
+public struct GlobalApprovalModeOut: Codable, Equatable, Sendable {
+    public var mode: String
+    public var criticalProtected: Bool
+
+    public init(mode: String = GlobalApprovalMode.ask.rawValue, criticalProtected: Bool = true) {
+        self.mode = mode
+        self.criticalProtected = criticalProtected
+    }
+
+    public var resolvedMode: GlobalApprovalMode {
+        GlobalApprovalMode(rawValue: mode) ?? .ask
+    }
+}
+
 /// 外部 MCP slug 规范化辅助（对齐后端 `services/mcp_servers/validation.normalize_slug`）。
 public enum McpServerSlug {
     public static func sanitize(_ raw: String) -> String {

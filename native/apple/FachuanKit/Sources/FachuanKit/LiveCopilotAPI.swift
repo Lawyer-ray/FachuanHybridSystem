@@ -444,6 +444,14 @@ public struct LiveCopilotAPI: CopilotAPI {
         try await client.deleteVoid("agent/mcp-servers/\(id)")
     }
 
+    public func fetchGlobalApprovalMode() async throws -> GlobalApprovalModeOut {
+        try await client.get("agent/approval/mode")
+    }
+
+    public func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws -> GlobalApprovalModeOut {
+        try await client.put("agent/approval/mode", body: GlobalApprovalModeRequest(mode: mode.rawValue))
+    }
+
     public func fetchUsage(days: Int) async throws -> UsageSummary {
         try await client.get("agent/usage", query: ["days": String(days)])
     }

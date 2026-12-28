@@ -11,6 +11,10 @@ extension BotChatView {
             .environment(\.taskCenterPendingOpen, TaskCenterPendingOpenHandler { kind, itemID, sessionID in
                 openPendingFromTaskCenter(kind: kind, itemID: itemID, sessionID: sessionID)
             })
+            .environment(\.fachuanGlobalApproval, FachuanGlobalApprovalContext(
+                mode: mcpSlice.globalApprovalMode,
+                onSetMode: mcpSlice.onSetGlobalApprovalMode
+            ))
             .background(GeometryReader { proxy in
                 Color.clear
                     .onAppear { measuredWidth = proxy.size.width }

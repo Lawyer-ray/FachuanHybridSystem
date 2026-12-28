@@ -122,6 +122,8 @@ public final class CopilotStore {
     public var skills: [SkillOut] = []
     /// MCP 服务概览（内置 + 个人/所内外部 MCP，loadMcpServers 回填）。
     public var mcpOverview: McpServerListOut = McpServerListOut()
+    /// 全局审批模式（默认 `ask` 需审批；可一键切换 `allowAll` 放开全部权限）。
+    public var globalApprovalMode: GlobalApprovalMode = .ask
     /// 专业 Bot 清单（loadBots 回填）。
     public var bots: [AgentBotSummary] = []
     /// 微信来件最近记录（loadWeChatIntake 回填）。

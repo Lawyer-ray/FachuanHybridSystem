@@ -55,6 +55,7 @@ public struct SkillDrawerSheet: View {
     @State var deletingMcpServer: ExternalMcpServerOut?
     @State var probingMcpIDs: Set<String> = []
     @State var updatingMcpApprovalIDs: Set<String> = []
+    @State var isUpdatingGlobalApproval = false
     @State var isRefreshingMcp = false
 
     public init(
@@ -333,11 +334,15 @@ public struct SkillDrawerSheet: View {
                 case .mcp:
                     McpServersSectionView(
                         overview: mcp.overview,
+                        globalApprovalMode: mcp.globalApprovalMode,
+                        isUpdatingGlobalApproval: isUpdatingGlobalApproval,
+                        canSetGlobalApproval: mcp.onSetGlobalApprovalMode != nil,
                         canCreate: mcp.onCreate != nil,
                         canUpdate: mcp.onUpdate != nil,
                         canToggle: mcp.onToggle != nil,
                         canProbe: mcp.onProbe != nil,
                         canDelete: mcp.onDelete != nil,
+                        onSetGlobalApprovalMode: { mode in handleSetGlobalApprovalMode(mode) },
                         onAddNew: { openMcpEditor(for: nil) },
                         onEdit: { openMcpEditor(for: $0) },
                         onToggle: { server, enabled in handleToggleMcp(server, enabled: enabled) },
@@ -746,6 +751,28 @@ public struct SkillDrawerSheet: View {
             )
             await MainActor.run {
                 installBannerMessage = "已添加外部 MCP「\(created.title)」（默认\(created.resolvedApprovalMode.displayLabel)）"
+            }
+        }
+    }
+
+    private func handleSetGlobalApprovalMode(_ mode: GlobalApprovalMode) {
+        guard let setter = mcp.onSetGlobalApprovalMode, !isUpdatingGlobalApproval else { return }
+        importErrorMessage = nil
+        isUpdatingGlobalApproval = true
+        Task {
+            do {
+                try await setter(mode)
+                await MainActor.run {
+                    isUpdatingGlobalApproval = false
+                    installBannerMessage = mode == .allowAll
+                        ? "已放开全部常规审批权限（批量清空/全删等紧急操作仍需二次确认）"
+                        : "已恢复默认需审批模式"
+                }
+            } catch {
+                await MainActor.run {
+                    isUpdatingGlobalApproval = false
+                    importErrorMessage = error.localizedDescription
+                }
             }
         }
     }

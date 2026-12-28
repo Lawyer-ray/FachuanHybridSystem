@@ -628,7 +628,7 @@ class PydanticAiBackend:
                         session_id=str(ctx.session.session_id),
                         run_id=ctx.run_id,
                         tool_call_id=call.tool_call_id,
-                        force_ask=True,
+                        force_ask=ctx.ask_all,
                     )
                     if approved:
                         approvals[call.tool_call_id] = True

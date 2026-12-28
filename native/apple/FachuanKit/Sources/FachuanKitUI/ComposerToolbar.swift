@@ -70,6 +70,7 @@ struct ComposerToolbar: View {
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.fachuanTextScale) var textScale
+    @Environment(\.fachuanGlobalApproval) var globalApproval
 
     /// 底栏 36–40 高随字号小步放大（Gemini 节奏）。
     var toolbarHeight: CGFloat { FachuanGeometryScale.scaled(32, textScale: textScale) }
@@ -77,6 +78,7 @@ struct ComposerToolbar: View {
     @State var showScopePicker = false
     @State var scopePickerAvailableHeight: CGFloat?
     @State var isPlusHovered = false
+    @State var isUpdatingGlobalApproval = false
 
     var controlsDisabled: Bool { !isEnabled || isStreaming || isSteering }
 
@@ -139,10 +141,56 @@ struct ComposerToolbar: View {
             if let onSelectScope {
                 scopePickerButton(onSelectScope: onSelectScope)
             }
+            if globalApproval.onSetMode != nil {
+                globalApprovalPill
+            }
             if bgMode {
                 activeBackgroundPill
             }
         }
+    }
+
+    private var globalApprovalPill: some View {
+        let isAllowAll = globalApproval.mode == .allowAll
+        return Button {
+            guard let setter = globalApproval.onSetMode, !isUpdatingGlobalApproval else { return }
+            let next: GlobalApprovalMode = isAllowAll ? .ask : .allowAll
+            isUpdatingGlobalApproval = true
+            Task {
+                try? await setter(next)
+                await MainActor.run { isUpdatingGlobalApproval = false }
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                if isUpdatingGlobalApproval {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: isAllowAll ? "lock.open.fill" : "checkmark.shield")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .accessibilityHidden(true)
+                }
+                Text(globalApproval.mode.shortLabel)
+                    .fachuanFont(.meta, weight: isAllowAll ? .semibold : .regular)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isAllowAll ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
+            .padding(.horizontal, 8.5)
+            .frame(height: actionSize)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(ComposerIconButtonStyle(
+            activeFill: isAllowAll ? FachuanColor.statusYellowBg : FachuanColor.muted.opacity(0.60),
+            activeBorder: isAllowAll ? FachuanColor.statusYellowFg.opacity(0.35) : nil,
+            cornerRadius: FachuanRadius.pill
+        ))
+        .disabled(isUpdatingGlobalApproval || !isEnabled)
+        .accessibilityIdentifier("bot.composer.approvalMode")
+        .accessibilityLabel(isAllowAll ? "当前免审批模式，点击恢复默认审批" : "当前需审批模式，点击放开全部权限")
+        .help(
+            isAllowAll
+                ? "已放开全部常规审批（紧急操作仍保留二次确认）；点击恢复默认需审批"
+                : "默认需审批（高危操作会弹窗确认）；点击一键放开全部权限（免审批）"
+        )
     }
 
     private var unifiedPlusMenu: some View {

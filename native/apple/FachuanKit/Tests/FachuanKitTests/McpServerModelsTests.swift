@@ -104,4 +104,39 @@ final class McpServerModelsTests: XCTestCase {
         )
         XCTAssertTrue(nav.contains("Text(\"技能与 MCP\")"))
     }
+
+    func testGlobalApprovalModeDecodingAndAmbientBackdropPresence() throws {
+        let decoded = try FachuanJSON.decoder().decode(
+            GlobalApprovalModeOut.self,
+            from: Data(#"{"mode":"allow_all","critical_protected":true}"#.utf8)
+        )
+        XCTAssertEqual(decoded.resolvedMode, .allowAll)
+        XCTAssertTrue(decoded.criticalProtected)
+        XCTAssertEqual(GlobalApprovalMode.ask.shortLabel, "需审批")
+        XCTAssertEqual(GlobalApprovalMode.allowAll.shortLabel, "免审批")
+
+        let appleRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let emptySrc = try String(
+            contentsOf: appleRoot.appendingPathComponent("FachuanKit/Sources/FachuanKitUI/ChatEmptyStateView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(emptySrc.contains("TimelineView(.animation(minimumInterval: 1.0 / 24.0"))
+        XCTAssertTrue(emptySrc.contains("Canvas { ctx, size in"))
+
+        let toolbarSrc = try String(
+            contentsOf: appleRoot.appendingPathComponent("FachuanKit/Sources/FachuanKitUI/ComposerToolbar.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(toolbarSrc.contains("globalApprovalPill"))
+
+        let mcpSrc = try String(
+            contentsOf: appleRoot.appendingPathComponent("FachuanKit/Sources/FachuanKitUI/McpServersSectionView.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(mcpSrc.contains("globalApprovalCard"))
+    }
 }

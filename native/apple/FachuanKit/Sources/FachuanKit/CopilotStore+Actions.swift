@@ -422,6 +422,18 @@ extension CopilotStore {
         mcpOverview.externalServers.removeAll { $0.id == id }
     }
 
+    public func loadGlobalApprovalMode() async {
+        if drafts.isActive, let result = try? await api.fetchGlobalApprovalMode(), drafts.isActive {
+            globalApprovalMode = result.resolvedMode
+        }
+    }
+
+    public func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let saved = try await api.setGlobalApprovalMode(mode)
+        globalApprovalMode = saved.resolvedMode
+    }
+
     public func loadUsage(days: Int = 30) async {
         if drafts.isActive, let result = try? await api.fetchUsage(days: days), drafts.isActive {
             usage = result

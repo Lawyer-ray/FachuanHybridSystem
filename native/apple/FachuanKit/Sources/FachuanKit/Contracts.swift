@@ -129,6 +129,8 @@ public protocol CopilotAPI: Sendable {
     func toggleMcpServer(id: String, enabled: Bool) async throws -> ExternalMcpServerOut
     func probeMcpServer(id: String) async throws -> McpServerProbeOut
     func deleteMcpServer(id: String) async throws
+    func fetchGlobalApprovalMode() async throws -> GlobalApprovalModeOut
+    func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws -> GlobalApprovalModeOut
     func fetchUsage(days: Int) async throws -> UsageSummary
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries
     func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile
@@ -210,6 +212,14 @@ public extension CopilotAPI {
     }
 
     func deleteMcpServer(id: String) async throws {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchGlobalApprovalMode() async throws -> GlobalApprovalModeOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws -> GlobalApprovalModeOut {
         throw FachuanAPIError.network("未实现")
     }
 

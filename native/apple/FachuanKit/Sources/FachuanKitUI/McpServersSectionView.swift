@@ -6,11 +6,15 @@ import FachuanKit
 
 struct McpServersSectionView: View {
     let overview: McpServerListOut
+    let globalApprovalMode: GlobalApprovalMode
+    let isUpdatingGlobalApproval: Bool
+    let canSetGlobalApproval: Bool
     let canCreate: Bool
     let canUpdate: Bool
     let canToggle: Bool
     let canProbe: Bool
     let canDelete: Bool
+    let onSetGlobalApprovalMode: (GlobalApprovalMode) -> Void
     let onAddNew: () -> Void
     let onEdit: (ExternalMcpServerOut) -> Void
     let onToggle: (ExternalMcpServerOut, Bool) -> Void
@@ -48,9 +52,93 @@ struct McpServersSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
+            globalApprovalCard
             builtinSection
             externalSection
         }
+    }
+
+    // MARK: - 全局审批模式（默认需审批 ↔ 一键放开全部权限）
+
+    private var globalApprovalCard: some View {
+        let isAllowAll = globalApprovalMode == .allowAll
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+                        .fill(isAllowAll ? FachuanColor.statusYellowBg : FachuanColor.statusGreenBg)
+                    Image(systemName: isAllowAll ? "lock.open.fill" : "checkmark.shield.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(isAllowAll ? FachuanColor.statusYellowFg : FachuanColor.statusGreenFg)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text("全局审批模式")
+                            .fachuanFont(.lead, weight: .semibold)
+                            .foregroundStyle(FachuanColor.foreground)
+                        tagPill(
+                            isAllowAll ? "已放开全部权限" : "默认需审批",
+                            bg: isAllowAll ? FachuanColor.statusYellowBg : FachuanColor.statusGreenBg,
+                            fg: isAllowAll ? FachuanColor.statusYellowFg : FachuanColor.statusGreenFg
+                        )
+                    }
+                    Text(globalApprovalMode.detailText)
+                        .fachuanFont(.small)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 10)
+
+                if canSetGlobalApproval {
+                    Button {
+                        onSetGlobalApprovalMode(isAllowAll ? .ask : .allowAll)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isUpdatingGlobalApproval {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: isAllowAll ? "checkmark.shield" : "lock.open")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .accessibilityHidden(true)
+                            }
+                            Text(isAllowAll ? "恢复默认审批" : "放开全部审批")
+                                .fachuanFont(.small, weight: .medium)
+                        }
+                        .foregroundStyle(isAllowAll ? FachuanColor.foreground : FachuanColor.primaryForeground)
+                        .padding(.horizontal, 13)
+                        .frame(height: 30)
+                        .background(
+                            isAllowAll ? FachuanColor.card : FachuanColor.primary,
+                            in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+                                .strokeBorder(isAllowAll ? FachuanColor.border : Color.clear, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUpdatingGlobalApproval)
+                    .fachuanInteractivePointer()
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            (isAllowAll ? FachuanColor.statusYellowBg.opacity(colorScheme == .dark ? 0.25 : 0.42) : FachuanColor.card.opacity(colorScheme == .dark ? 0.65 : 0.90)),
+            in: RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+                .strokeBorder(
+                    isAllowAll ? FachuanColor.statusYellowFg.opacity(0.45) : FachuanColor.border.opacity(0.85),
+                    lineWidth: 0.75
+                )
+        )
     }
 
     // MARK: - 内置本地 MCP（自动懒加载）
