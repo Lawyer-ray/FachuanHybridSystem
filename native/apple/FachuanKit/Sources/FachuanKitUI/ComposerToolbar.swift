@@ -127,6 +127,7 @@ struct ComposerToolbar: View {
                 trailingActionCluster
             }
         }
+        .fachuanChromeScale()
         .frame(minHeight: toolbarHeight)
         .padding(.horizontal, 10)
         .padding(.top, 2)

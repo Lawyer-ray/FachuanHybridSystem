@@ -208,7 +208,7 @@ extension AppModel {
     }
 
     /// `fachuan://` 与 LaunchServices `file://` 外部唤起入口：只做导航或带入附件，不直接审批、删除或写回。
-    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；解析与校验交给 `FachuanDeepLink`。
+    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；`fachuan://menubar/*` 由 `handleMenuBarDeepLink` 先行分流，其余交 `FachuanDeepLink`。
     func handleOpenURL(_ url: URL) {
         enqueueOpenURLs([url])
     }
@@ -217,6 +217,7 @@ extension AppModel {
         let files = urls.filter(\.isFileURL)
         let links = urls.filter { !$0.isFileURL }
         for link in links {
+            if handleMenuBarDeepLink(link) { continue }
             guard let destination = FachuanDeepLink.parse(link) else { continue }
             enqueueOpenEvent(.destination(destination))
         }
@@ -289,17 +290,13 @@ extension AppModel {
             }
         case .shareIntake(let batchID):
             guard let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
-            requestedTab = (UUID(), true)
-            if !batch.attachments.isEmpty {
-                ingestEcosystemAttachments(batch.attachments)
-            }
-            if let text = batch.text, !text.isEmpty {
-                ingestEcosystemPrompt(text, autoSend: false)
-            }
+            routeSharedBatch(batch)
         }
     }
 
     func drainPendingOpenEvents() {
+        syncWidgetSnapshot()  // MAC-13：登录 attach 后写小组件快照（并同步 Dock 角标）
+        consumePendingMenuBarDeepLink()  // MAC-13/14：补消费冷启动挂起的 fachuan://menubar/* 深链
         guard isReadyForOpenEvents, !pendingOpenEvents.isEmpty else { return }
         let events = pendingOpenEvents
         pendingOpenEvents.removeAll()
@@ -407,6 +404,7 @@ extension AppModel {
     func applyMacScreenLockState(_ locked: Bool) {
         #if os(macOS)
         isScreenLocked = locked
+        syncWidgetSnapshot()
         #endif
         guard locked else { return }
         menuBarStore?.clearSensitiveContentForPrivacyShield()
@@ -418,6 +416,7 @@ extension AppModel {
     /// 磁盘密文与 Keychain 项保留，解锁后读写按需重取；仅在确实会要求重新解锁（生物识别锁或
     /// 切后台遮罩）时生效，避免普通切窗多一次 Keychain 读取。
     func evictSensitiveMemoryKeys() {
+        handlePrivacyShieldActivated()
         guard settings.biometricLockEnabled || settings.lockOnInactive else { return }
         if let account = currentAccount {
             Task { [cacheStore] in await cacheStore.evictKey(for: account) }

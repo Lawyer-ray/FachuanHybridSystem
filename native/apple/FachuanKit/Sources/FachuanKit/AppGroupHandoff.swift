@@ -5,8 +5,44 @@ import Foundation
 /// 共享扩展将用户从微信/邮件/Safari 分享的文本或材料暂存到 App Group 私有目录，
 /// 通过 `fachuan://share-intake/<batchID>` 唤起主 App，主 App 导入草稿后立即销毁暂存批次。
 public enum AppGroupHandoff {
+    /// iOS App Group 标识保持 `group.top.xlaw.fachuan` 不变。
     public static let suiteName = "group.top.xlaw.fachuan"
+    /// macOS 宿主与扩展 Info.plist 的 App Group 标识键（值为 `$(TeamIdentifierPrefix)top.xlaw.fachuan`）。
+    public static let appGroupIdentifierInfoPlistKey = "FachuanAppGroupIdentifier"
     public static let inboxFolderName = "SharedInbox"
+
+    /// 分享入口（Share Extension / Finder 快速操作）在归属确认小窗里选择的落点。
+    public enum ShareBatchDestination: String, Codable, Equatable, Sendable {
+        case activeCase
+        case newChatDraft
+        case courtSmsMaterial
+    }
+
+    /// 当前进程实际使用的 App Group 标识：
+    /// - iOS：既有 `suiteName`；
+    /// - macOS：必须从 `Bundle.main` 的 `FachuanAppGroupIdentifier` 读取
+    ///   （`$(TeamIdentifierPrefix)top.xlaw.fachuan`），缺失/空白/`group.*` 一律 nil（fail-closed）。
+    public static var effectiveSuiteName: String? {
+        effectiveSuiteName(
+            infoPlistValue: Bundle.main.object(forInfoDictionaryKey: appGroupIdentifierInfoPlistKey) as? String
+        )
+    }
+
+    /// 平台分流纯函数（单测入口）。
+    static func effectiveSuiteName(infoPlistValue: String?) -> String? {
+        #if os(iOS)
+        return suiteName
+        #elseif os(macOS)
+        guard let raw = infoPlistValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.lowercased().hasPrefix("group."),
+              !raw.contains("/") else { return nil }
+        return raw
+        #else
+        _ = infoPlistValue
+        return nil
+        #endif
+    }
 
     public struct SharedFileItem: Codable, Equatable, Sendable {
         public let storedName: String
@@ -27,12 +63,20 @@ public enum AppGroupHandoff {
         public let createdAt: Date
         public let text: String?
         public let files: [SharedFileItem]
+        public let destination: ShareBatchDestination?
 
-        public init(batchID: String, createdAt: Date = Date(), text: String?, files: [SharedFileItem]) {
+        public init(
+            batchID: String,
+            createdAt: Date = Date(),
+            text: String?,
+            files: [SharedFileItem],
+            destination: ShareBatchDestination? = nil
+        ) {
             self.batchID = batchID
             self.createdAt = createdAt
             self.text = text
             self.files = files
+            self.destination = destination
         }
     }
 
@@ -40,11 +84,18 @@ public enum AppGroupHandoff {
         public let batchID: String
         public let text: String?
         public let attachments: [OutgoingAttachment]
+        public let destination: ShareBatchDestination?
 
-        public init(batchID: String, text: String?, attachments: [OutgoingAttachment]) {
+        public init(
+            batchID: String,
+            text: String?,
+            attachments: [OutgoingAttachment],
+            destination: ShareBatchDestination? = nil
+        ) {
             self.batchID = batchID
             self.text = text
             self.attachments = attachments
+            self.destination = destination
         }
     }
 
@@ -60,11 +111,12 @@ public enum AppGroupHandoff {
     }
 
     public static func defaultContainerURL() -> URL? {
-        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) else {
+        guard let identifier = effectiveSuiteName,
+              let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) else {
             return nil
         }
         #if os(macOS)
-        // macOS 主 App 当前不声明 application-groups（无 macOS 扩展共享需求），这里必须 fail-closed 返回 nil。
+        // macOS 上即使 App Group 无效，containerURL 仍可能返回非 nil URL；必须验证目录真实可写。
         guard isUsableContainer(url) else { return nil }
         #endif
         return url
@@ -122,6 +174,7 @@ public enum AppGroupHandoff {
     public static func stageBatch(
         text: String?,
         attachments: [OutgoingAttachment],
+        destination: ShareBatchDestination? = nil,
         containerURL: URL? = defaultContainerURL()
     ) throws -> String {
         guard let root = containerURL else {
@@ -145,7 +198,8 @@ public enum AppGroupHandoff {
 
         var items: [SharedFileItem] = []
         for (idx, att) in attachments.prefix(10).enumerated() {
-            guard !att.data.isEmpty, att.data.count <= DraftAttachment.maxBytes else { continue }
+            // 分享入口按 50MB 准入（见 ShareItemExtractor）；输入框附件仍保持 20MB 上限。
+            guard !att.data.isEmpty, att.data.count <= ShareItemExtractor.maxBytes else { continue }
             let cleanName = sanitizedFilename(att.filename)
             let ext = URL(fileURLWithPath: cleanName).pathExtension.lowercased()
             guard ext.isEmpty || DraftAttachment.allowedExtensions.contains(ext) else { continue }
@@ -169,7 +223,8 @@ public enum AppGroupHandoff {
         let manifest = SharedBatchManifest(
             batchID: batchID,
             text: (trimmedText?.isEmpty == false) ? trimmedText : nil,
-            files: items
+            files: items,
+            destination: destination
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -209,14 +264,19 @@ public enum AppGroupHandoff {
             let fileURL = dir.appending(path: item.storedName)
             guard let data = try? Data(contentsOf: fileURL),
                   !data.isEmpty,
-                  data.count <= DraftAttachment.maxBytes else { continue }
+                  data.count <= ShareItemExtractor.maxBytes else { continue }
             loaded.append(OutgoingAttachment(
                 filename: sanitizedFilename(item.originalFilename),
                 mime: item.mime,
                 data: data
             ))
         }
-        return LoadedBatch(batchID: manifest.batchID, text: manifest.text, attachments: loaded)
+        return LoadedBatch(
+            batchID: manifest.batchID,
+            text: manifest.text,
+            attachments: loaded,
+            destination: manifest.destination
+        )
     }
 
     /// 清理超过 24 小时未被消费的过期共享批次。

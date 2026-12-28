@@ -47,6 +47,7 @@ public struct WorkspaceView: View {
     @State private var draftSaveNotice: String?
     /// 每次点「在原件中定位」递增，驱动 PDF 预览重新跳到锚点位置。
     @State private var locateRequest = 0
+    @Environment(\.fachuanPrivacyShielded) private var fachuanPrivacyShielded
 
     public init(
         state: WindowWorkspaceState,
@@ -122,7 +123,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     private var targetTitle: String {
         switch state.selection?.target {
         case .citation(let key): return "来源 K\(key.citeNo)"
@@ -164,7 +164,6 @@ public struct WorkspaceView: View {
         }
         .padding(FachuanSpacing.md)
     }
-
     private func tabBar(_ selection: WorkspaceSelection) -> some View {
         HStack(spacing: FachuanSpacing.xs) {
             ForEach(WorkspaceTab.allCases, id: \.self) { tab in
@@ -189,7 +188,6 @@ public struct WorkspaceView: View {
         .padding(.horizontal, FachuanSpacing.sm)
         .padding(.vertical, FachuanSpacing.xs)
     }
-
     @ViewBuilder
     private func content(_ selection: WorkspaceSelection) -> some View {
         switch selection.tab {
@@ -222,7 +220,6 @@ public struct WorkspaceView: View {
     private func fileAnchorKey(_ anchor: (ownerKind: String, ownerId: Int, subpath: String)) -> String {
         "\(anchor.ownerKind):\(anchor.ownerId):\(anchor.subpath)"
     }
-
     @ViewBuilder
     private func originalTab(_ selection: WorkspaceSelection) -> some View {
         let anchor = trustedFileAnchor
@@ -268,6 +265,8 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                LocalWordEditActionHost(anchor: anchor, accountIdentifier: state.account.identifier, loadedFile: loadedFileKey == currentKey ? loadedFile : nil, baseVersion: draftPreview?.baseVersion)
+                EvidenceBinderActionHost()
 
                 if let fileLoadError {
                     Text(fileLoadError)
@@ -280,9 +279,11 @@ public struct WorkspaceView: View {
                         file: loadedFile,
                         searchQuery: bodyState.text ?? sourceCitation?.text,
                         pageAnchor: evidenceAnchor,
-                        locateRequest: locateRequest
+                        locateRequest: locateRequest,
+                        visionAccount: state.account,
+                        onQuoteVisionText: onInsertExcerpt
                     )
-                    .frame(minHeight: 340)
+                    .frame(minHeight: 340).modifier(WorkspaceSpaceQuickLookModifier(file: loadedFile))
                 }
 
                 if let snapshotTimeline, anchor != nil {
@@ -307,7 +308,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     /// 点「在原件中定位」：原件未打开时先读取，已打开时只递增定位令牌让 PDF 重新跳转。
     private func locateAction(
         anchor: (ownerKind: String, ownerId: Int, subpath: String)?,
@@ -344,7 +344,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     /// C2：成果区里的引用动作。引用载荷带可信归属+路径且目标匹配时才能组成选段，
     /// 否则只能显式作为文字摘录插入或复制，不伪造结构化引用。
     /// 按钮实现统一在 `EvidenceActionBar`（与证据卡 `EvidenceView` 共用）。
@@ -495,7 +494,8 @@ public struct WorkspaceView: View {
                         onSaveAs: { text in
                             let name = fachuanDraftSaveName(documentKey: draftPreview.documentKey, draftRevision: draftPreview.draftRevision)
                             draftSaveNotice = fachuanSaveText(text, suggestedName: name).map { "已另存为 \($0)（不覆盖原文件）" } ?? "已取消另存"
-                        }
+                        },
+                        onExportTrackedDocx: { draftSaveNotice = fachuanExportTrackedDocx($0, isPrivacyShielded: fachuanPrivacyShielded) }
                     )
                     if let draftSaveNotice {
                         Text(draftSaveNotice)

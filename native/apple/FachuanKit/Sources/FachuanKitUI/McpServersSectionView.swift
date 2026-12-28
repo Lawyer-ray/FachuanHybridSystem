@@ -464,7 +464,7 @@ struct McpServersSectionView: View {
                                  ? "\(server.authHeaderName) \(server.secretHint)"
                                  : "Bearer \(server.secretHint)")
                                 .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
+                                .foregroundStyle(FachuanColor.mutedForeground)
                                 .lineLimit(1)
                         }
                     }

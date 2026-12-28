@@ -35,6 +35,7 @@ function row(over: Partial<InboxRow> & { id: number; received_at: string }): Inb
     attachment_count: 0,
     uploaded_by_id: null,
     uploaded_by_name: '',
+  urgency_tag: '',
     created_at: over.received_at,
     status: 'todo',
     segs: 0,

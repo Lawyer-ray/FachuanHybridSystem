@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from ninja import Field, Schema
+
+from .domain.captures import MAX_CANONICAL_URL_CHARS, MAX_CONTENT_MARKDOWN_CHARS
 
 
 class ClientActivityEventIn(Schema):
@@ -63,3 +65,61 @@ class ActivitySummaryOut(Schema):
     by_source: dict[str, int]
     by_kind: dict[str, int]
     active_case_ids: list[int]
+
+
+class CapturedSourceIn(Schema):
+    """网页一键固证入参（清洗正文 + 元数据）。"""
+
+    case_id: int | None = Field(default=None, ge=1, description="关联案件 ID")
+    contract_id: int | None = Field(default=None, ge=1, description="关联合同 ID")
+    canonical_url: str = Field(
+        min_length=1,
+        max_length=MAX_CANONICAL_URL_CHARS,
+        description="页面规范链接（仅 http/https，拒绝内网/回环/保留地址）",
+    )
+    page_title: str = Field(default="", max_length=500, description="页面标题")
+    site_name: str = Field(default="", max_length=255, description="站点名称")
+    selected_excerpt: str = Field(default="", description="用户选中文本")
+    content_markdown: str = Field(
+        default="",
+        max_length=MAX_CONTENT_MARKDOWN_CHARS,
+        description="清洗后的正文 Markdown（上限约 200KB）",
+    )
+    screenshot_file: str = Field(default="", max_length=500, description="可选可视区快照图路径")
+    status: Literal["complete", "degraded"] = Field(
+        default="complete",
+        description="complete=正文完整；degraded=降级（无正文但必须保留 URL/标题/选段）",
+    )
+
+
+class CapturedSourceOut(Schema):
+    id: int
+    case_id: int | None
+    contract_id: int | None
+    canonical_url: str
+    page_title: str
+    site_name: str
+    selected_excerpt: str
+    content_sha256: str
+    screenshot_file: str
+    status: str
+    captured_at: str
+    deduplicated: bool
+    archive_path: str
+    archived_to_case_folder: bool
+
+
+class NudgeOut(Schema):
+    nudge_dedupe_key: str
+    category: str
+    severity: str
+    title: str
+    body: str
+    action_label: str
+    case_id: int | None = None
+    created_at: str
+
+
+class NudgeListOut(Schema):
+    items: list[NudgeOut]
+    count: int

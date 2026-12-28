@@ -19394,7 +19394,7 @@
             }
           }
         },
-        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``\n（前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，\noffset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取\n（同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。\n传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。\n\n``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归\n``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。",
+        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``\n（前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，\noffset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取\n（同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。\n传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。\n\n``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归\n``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。\n\n``source_type``：逗号分隔多值，每项必须是在册 ``SourceType``（菜单栏「一张网」\n统一口径传 ``court,court_notice,imap`` 或 ``court,court_notice``）；非法值抛\n``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。",
         "tags": [
           "收件箱"
         ],
@@ -32251,6 +32251,47 @@
         ]
       }
     },
+    "/api/v1/agent/device-tool-results/{call_id}": {
+      "post": {
+        "operationId": "apps_agent_api_device_tool_api_submit_device_tool_result",
+        "summary": "Submit Device Tool Result",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "call_id",
+            "schema": {
+              "title": "Call Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "客户端回传一次端侧白名单工具的执行结果（仅会话所有者）。\n\n``success=False`` 不是失败：等待方可能已经超时（律师确认慢了一步），结果仍记在\n缓存里但模型已按「没拿到」继续——前端不要把它弹成失败重试。",
+        "tags": [
+          "Agent UI 动作"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceToolResultIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/review/options": {
       "get": {
         "operationId": "apps_agent_api_review_api_review_options",
@@ -35301,6 +35342,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActivitySummaryOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/captures": {
+      "post": {
+        "operationId": "apps_insight_api_create_capture",
+        "summary": "保存网页一键固证快照（幂等去重）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapturedSourceOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CapturedSourceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/nudges": {
+      "get": {
+        "operationId": "apps_insight_api_list_nudges",
+        "summary": "查询当前律师的主动态势提醒（纯规则、零 LLM）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NudgeListOut"
                 }
               }
             }
@@ -57132,6 +57237,11 @@
             ],
             "title": "Converted Message Id"
           },
+          "urgency_tag": {
+            "default": "",
+            "title": "Urgency Tag",
+            "type": "string"
+          },
           "upload_link_id": {
             "anyOf": [
               {
@@ -57358,6 +57468,11 @@
               }
             ],
             "title": "Converted Message Id"
+          },
+          "urgency_tag": {
+            "default": "",
+            "title": "Urgency Tag",
+            "type": "string"
           },
           "upload_link_id": {
             "anyOf": [
@@ -71801,6 +71916,59 @@
         "title": "UiSnapshotIn",
         "type": "object"
       },
+      "DeviceToolResultIn": {
+        "description": "客户端回传的一次本地白名单工具执行结果（``POST /agent/device-tool-results/{call_id}``）。\n\n``status`` 用 ``Literal`` 而不是自由字符串：它是等待方（工具返回值）的分支输入，\n``ok`` 才允许对律师说「已完成」。``output`` 接受字符串或 JSON 结构，服务端按\n:func:`_normalize_output` 统一脱敏并截断。``call_id`` 在 body 里可选（路径是权威值），\n但两者都给且不一致时端点直接拒收。",
+        "properties": {
+          "call_id": {
+            "default": "",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "error",
+              "denied"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool_name",
+          "status"
+        ],
+        "title": "DeviceToolResultIn",
+        "type": "object"
+      },
       "ReviewOptions": {
         "description": "触发评审前前端要问的可选项（契约 §C1）。",
         "properties": {
@@ -75231,6 +75399,260 @@
           "active_case_ids"
         ],
         "title": "ActivitySummaryOut",
+        "type": "object"
+      },
+      "CapturedSourceOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "canonical_url": {
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "page_title": {
+            "title": "Page Title",
+            "type": "string"
+          },
+          "site_name": {
+            "title": "Site Name",
+            "type": "string"
+          },
+          "selected_excerpt": {
+            "title": "Selected Excerpt",
+            "type": "string"
+          },
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "screenshot_file": {
+            "title": "Screenshot File",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "captured_at": {
+            "title": "Captured At",
+            "type": "string"
+          },
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "archive_path": {
+            "title": "Archive Path",
+            "type": "string"
+          },
+          "archived_to_case_folder": {
+            "title": "Archived To Case Folder",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "case_id",
+          "contract_id",
+          "canonical_url",
+          "page_title",
+          "site_name",
+          "selected_excerpt",
+          "content_sha256",
+          "screenshot_file",
+          "status",
+          "captured_at",
+          "deduplicated",
+          "archive_path",
+          "archived_to_case_folder"
+        ],
+        "title": "CapturedSourceOut",
+        "type": "object"
+      },
+      "CapturedSourceIn": {
+        "description": "网页一键固证入参（清洗正文 + 元数据）。",
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "关联案件 ID",
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "关联合同 ID",
+            "title": "Contract Id"
+          },
+          "canonical_url": {
+            "description": "页面规范链接（仅 http/https，拒绝内网/回环/保留地址）",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "page_title": {
+            "default": "",
+            "description": "页面标题",
+            "maxLength": 500,
+            "title": "Page Title",
+            "type": "string"
+          },
+          "site_name": {
+            "default": "",
+            "description": "站点名称",
+            "maxLength": 255,
+            "title": "Site Name",
+            "type": "string"
+          },
+          "selected_excerpt": {
+            "default": "",
+            "description": "用户选中文本",
+            "title": "Selected Excerpt",
+            "type": "string"
+          },
+          "content_markdown": {
+            "default": "",
+            "description": "清洗后的正文 Markdown（上限约 200KB）",
+            "maxLength": 200000,
+            "title": "Content Markdown",
+            "type": "string"
+          },
+          "screenshot_file": {
+            "default": "",
+            "description": "可选可视区快照图路径",
+            "maxLength": 500,
+            "title": "Screenshot File",
+            "type": "string"
+          },
+          "status": {
+            "default": "complete",
+            "description": "complete=正文完整；degraded=降级（无正文但必须保留 URL/标题/选段）",
+            "enum": [
+              "complete",
+              "degraded"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canonical_url"
+        ],
+        "title": "CapturedSourceIn",
+        "type": "object"
+      },
+      "NudgeListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NudgeOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "count"
+        ],
+        "title": "NudgeListOut",
+        "type": "object"
+      },
+      "NudgeOut": {
+        "properties": {
+          "nudge_dedupe_key": {
+            "title": "Nudge Dedupe Key",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "action_label": {
+            "title": "Action Label",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nudge_dedupe_key",
+          "category",
+          "severity",
+          "title",
+          "body",
+          "action_label",
+          "created_at"
+        ],
+        "title": "NudgeOut",
         "type": "object"
       },
       "JobSubmitOut": {

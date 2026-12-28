@@ -416,7 +416,9 @@ struct SettingsView: View {
                     case .account: accountContent
                     case .general: generalContent
                     case .workspace: workspaceContent
-                    case .privacy: privacyContent
+                    case .privacy:
+                        privacyContent
+                        privacySecurityExtensionsContent
                     case .permissions: permissionsContent
                     case .connection: connectionContent
                     case .data: dataContent

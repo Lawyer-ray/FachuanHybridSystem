@@ -205,6 +205,8 @@ extension BotChatView {
             // 不再悬在滚动区左下角。
         }
         .id(input.owner?.selection)
+        // FIX-5：⌘F 查找词沿环境下发到 TextKit 2 正文容器做黄色高亮（不改各层消息行签名）。
+        .fachuanSearchQuery(findQuery)
     }
 
     @ViewBuilder

@@ -13,8 +13,16 @@ from ninja import Query, Router
 
 from apps.core.security.auth import JWTOrSessionAuth
 
-from .schemas import ActivityEventListOut, ActivitySummaryOut, ClientEventBatchIn, ClientEventBatchOut
-from .services import activity_service
+from .schemas import (
+    ActivityEventListOut,
+    ActivitySummaryOut,
+    CapturedSourceIn,
+    CapturedSourceOut,
+    ClientEventBatchIn,
+    ClientEventBatchOut,
+    NudgeListOut,
+)
+from .services import activity_service, capture_service, nudge_service
 
 router = Router(auth=JWTOrSessionAuth(), tags=["办案洞察"])
 
@@ -25,6 +33,11 @@ def _current_lawyer_id(request: Any) -> int:
     if isinstance(auth_pk, int) and auth_pk > 0:
         return auth_pk
     return int(request.user.pk)
+
+
+def _current_lawyer(request: Any) -> Any:
+    """当前认证用户对象（用于可选案卷文件夹同步的同源访问权校验）。"""
+    return getattr(request, "auth", None) or getattr(request, "user", None)
 
 
 @router.post("/events", response=ClientEventBatchOut, summary="批量上报前端焦点与路由事件")
@@ -67,3 +80,18 @@ def get_activity_summary(
         lawyer_id=_current_lawyer_id(request),
         hours=hours,
     )
+
+
+@router.post("/captures", response=CapturedSourceOut, summary="保存网页一键固证快照（幂等去重）")
+def create_capture(request: Any, payload: CapturedSourceIn) -> dict[str, Any]:
+    return capture_service.create_captured_source(
+        lawyer_id=_current_lawyer_id(request),
+        payload=payload.model_dump(),
+        user=_current_lawyer(request),
+    )
+
+
+@router.get("/nudges", response=NudgeListOut, summary="查询当前律师的主动态势提醒（纯规则、零 LLM）")
+def list_nudges(request: Any) -> dict[str, Any]:
+    items = nudge_service.list_lawyer_nudges(lawyer_id=_current_lawyer_id(request))
+    return {"items": items, "count": len(items)}

@@ -523,21 +523,18 @@ public struct CaseDeadlineSlice {
     public var hasLoaded: Bool
     public var errorMessage: String?
     public var onRetry: (() -> Void)?
+    public var onSyncToCalendar: (() -> Void)?
 
     public init(
         caseId: Int? = nil,
         deadlines: [CaseDeadline] = [],
         isLoading: Bool = false,
         hasLoaded: Bool = false,
-        errorMessage: String? = nil,
-        onRetry: (() -> Void)? = nil
+        errorMessage: String? = nil, onRetry: (() -> Void)? = nil, onSyncToCalendar: (() -> Void)? = nil
     ) {
-        self.caseId = caseId
-        self.deadlines = deadlines
-        self.isLoading = isLoading
-        self.hasLoaded = hasLoaded
-        self.errorMessage = errorMessage
-        self.onRetry = onRetry
+        self.caseId = caseId; self.deadlines = deadlines; self.isLoading = isLoading
+        self.hasLoaded = hasLoaded; self.errorMessage = errorMessage
+        self.onRetry = onRetry; self.onSyncToCalendar = onSyncToCalendar
     }
 }
 

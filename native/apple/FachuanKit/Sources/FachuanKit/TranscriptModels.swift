@@ -271,6 +271,8 @@ public struct AgentStreamEvent: Equatable, Sendable {
     public var detail: [String: JSONValue]?
     /// `unknown.raw`（未识别事件的原始载荷）
     public var raw: [String: JSONValue]?
+    /// `device_tool_call.requires_approval`（MAC-15：本机白名单工具必须弹确认条）
+    public var requiresApproval: Bool?
 
     public init(type: String) {
         self.type = type
@@ -362,6 +364,7 @@ extension AgentStreamEvent: Decodable {
         contextTotalTokens = int("context_total_tokens")
         detail = object("detail")
         raw = object("raw")
+        requiresApproval = bool("requires_approval")
     }
 }
 

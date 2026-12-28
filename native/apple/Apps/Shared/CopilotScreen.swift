@@ -493,7 +493,7 @@ struct CopilotScreen: View {
             onRetry: retryDeadlines
         )
 
-        let chatView = BotChatView(config: BotChatConfiguration(
+        let chatView = attachRuntimeBridges(to: BotChatView(config: BotChatConfiguration(
             session: sessionSlice,
             conversation: conversationSlice,
             workspace: workspaceSlice,
@@ -503,8 +503,7 @@ struct CopilotScreen: View {
             focusComposerTrigger: composerFocusTrigger,
             deadline: deadlineSlice
         ))
-        .environment(\.sessionCommandContext, commandContext)
-        // 隐私遮罩已上移到 AppRootView 根层（同时覆盖 Web / 认证页 / secondary-bot 窗口），此处不再叠局部 overlay。
+        .environment(\.sessionCommandContext, commandContext))
 
         let withSheets = attachSheets(to: chatView, accountKey: accountKey)
         return attachLifecycle(

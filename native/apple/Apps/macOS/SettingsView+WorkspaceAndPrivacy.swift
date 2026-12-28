@@ -1,11 +1,10 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import FachuanKit
 import FachuanKitUI
-
 extension SettingsView {
     // MARK: - 3. 桌面与文书
-
     @ViewBuilder
     var workspaceContent: some View {
         SettingsGroup(title: "全局悬浮速问") {
@@ -17,7 +16,6 @@ extension SettingsView {
                     .labelsHidden()
                     .toggleStyle(.switch)
             }
-
             hotKeyStatusRow
                 .padding(.vertical, 14)
         }
@@ -100,6 +98,18 @@ extension SettingsView {
             }
         }
 
+        SettingsGroup(title: "访达云盘") {
+            SettingsRow(
+                title: "在访达侧边栏挂载「法穿案卷」云盘",
+                description: "默认关闭。开启并在访达侧边栏「位置」中查看按需拉取的项目与案件案卷；退登或关闭会自动卸载并清除本机缓存。",
+                showsDivider: false
+            ) {
+                Toggle("在访达侧边栏挂载「法穿案卷」云盘", isOn: $settings.fileProviderEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+        }
+
         SettingsGroup(title: "文书工作区") {
             SettingsRow(
                 title: "允许候选稿经确认后写回原 DOCX",
@@ -127,6 +137,19 @@ extension SettingsView {
                     Text("开启后，每次写回仍会请你确认；系统会先核对原文件是否被改动，有冲突会停下来，不会静默覆盖。")
                 }
             }
+        }
+
+        SettingsGroup(title: "审限与系统日历") {
+            SettingsRow(title: "同步法定期限到系统日历与提醒事项", description: DeadlineCalendarSyncController.shared.settingsDetailText, showsDivider: false) {
+                DeadlineCalendarSyncSettingsToggle(model: model)
+            }
+        }
+
+        SettingsGroup(title: "程序坞与快捷键") {
+            SettingsRow(title: "在程序坞图标显示待办角标", description: "默认关闭。开启后在程序坞图标显示菜单栏三合一待办总数（>99 显示 99+）；隐私锁与未登录时自动清零。") {
+                Toggle("在程序坞图标显示待办角标", isOn: Binding(get: { settings.dockBadgeEnabled }, set: { settings.dockBadgeEnabled = $0; model.syncDockBadge() })).labelsHidden().toggleStyle(.switch).accessibilityIdentifier("settings.dockBadgeEnabled")
+            }
+            ShortcutCustomizationSettingsRow()
         }
     }
 
@@ -230,6 +253,30 @@ extension SettingsView {
                     .labelsHidden()
                     .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
                 }
+            }
+        }
+
+        // MAC-19：屏幕共享隐身护盾 + 剪贴板防窃取。
+        SettingsGroup(title: "屏幕共享与剪贴板防护") {
+            SettingsRow(
+                title: "屏幕共享隐身护盾",
+                description: "线上开庭或会议共享屏幕时，把法穿全部窗口从共享与录屏画面中剔除（⌃⌥⌘H 一键开关）；系统通知横幅同步静默。"
+            ) {
+                Toggle("开启屏幕共享隐身护盾", isOn: $settings.screenShareStealthEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.screenShareStealthEnabled")
+            }
+
+            SettingsRow(
+                title: "复制内容免记入第三方剪贴板历史",
+                description: "默认开启。复制内容会写入 Concealed / Transient 隐形标记，让 Paste、Raycast、Alfred、Maccy 等剪贴板历史工具跳过；极高敏内容 60 秒后自动清空。",
+                showsDivider: false
+            ) {
+                Toggle("复制内容免记入第三方剪贴板历史", isOn: $settings.pasteboardHistoryOptOutEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.pasteboardHistoryOptOutEnabled")
             }
         }
 
@@ -387,6 +434,66 @@ extension SettingsView {
         case .blockedBySystem:
             return "macOS 15.0 / 15.1 的沙盒应用不允许仅 Option 的组合键；请升级到最新版 macOS 后点「重新检测」。也可从菜单栏图标使用速问。"
         }
+    }
+}
+
+// MARK: - MAC-04：快捷键定制入口（录制与冲突判定委托 ShortcutCustomizationStore）
+
+@MainActor
+private struct ShortcutCustomizationSettingsRow: View {
+    @State private var store = ShortcutCustomizationStore.shared
+    @State private var recording: ShortcutAction?
+    @State private var monitor: Any?
+    @State private var showSheet = false
+
+    var body: some View {
+        SettingsRow(title: "自定义快捷键", description: "为全局速问、命令面板、新建会话等动作改用个人顺手的组合键；冲突会被拒绝并保留原键位。", showsDivider: false) {
+            Button("自定义快捷键…") { showSheet = true }.controlSize(.small).accessibilityLabel("打开快捷键自定义")
+        }
+        .sheet(isPresented: $showSheet) { sheet }
+    }
+
+    private var sheet: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("自定义快捷键").fachuanFont(.title, weight: .semibold)
+            if let conflict = store.lastConflict, let message = ShortcutCustomizationStore.conflictMessage(conflict) {
+                Text(message).fachuanFont(.small).foregroundStyle(FachuanColor.statusRedFg)
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(ShortcutAction.allCases) { action in
+                        HStack(spacing: 8) {
+                            Text(action.title).fachuanFont(.body)
+                            Spacer(minLength: 8)
+                            Text(recording == action ? "请按新组合键…" : store.binding(for: action).displayString)
+                                .fachuanFont(.small, weight: .medium)
+                                .foregroundStyle(recording == action ? FachuanColor.statusBlueFg : FachuanColor.foreground)
+                            Button("恢复默认") { store.reset(action) }.controlSize(.small).disabled(!store.isCustomized(action))
+                        }
+                        .padding(.vertical, 6).contentShape(Rectangle())
+                        .onTapGesture { recording = recording == action ? nil : action }
+                        Divider()
+                    }
+                }
+            }
+            HStack {
+                Button("全部恢复默认") { store.resetAll(); recording = nil }.controlSize(.small)
+                Spacer()
+                Button("完成") { showSheet = false }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 460, height: 420)
+        .onAppear { monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in handle(event) } }
+        .onDisappear { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
+    }
+
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard let action = recording else { return event }
+        if event.keyCode == 53 { recording = nil; return nil }
+        let binding = ShortcutCustomizationStore.binding(from: event)
+        guard binding.isValid else { return nil }
+        if store.setBinding(binding, for: action) == .none { recording = nil }
+        return nil
     }
 }
 #endif

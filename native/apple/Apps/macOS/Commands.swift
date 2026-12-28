@@ -41,6 +41,7 @@ struct FachuanCommands: Commands {
     let settings: SettingsStore
     let model: AppModel
     @FocusedValue(\.fachuanWindowCommands) private var windowCommands
+    @FocusedValue(\.fachuanSplitCommands) private var splitCommands
     @FocusedValue(\.fachuanSwitchTab) private var switchTab
     @FocusedValue(\.fachuanOpenSettings) private var openInWindowSettings
     @Environment(\.openWindow) private var openWindow
@@ -81,6 +82,12 @@ struct FachuanCommands: Commands {
                 performOpenSecondaryWindow()
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
+
+            // MAC-03：原生窗口标签页（同组标签写独立 draft_key）。
+            Button("新建标签页") {
+                performNewTab()
+            }
+            .keyboardShortcut("t", modifiers: .command)
 
             Button("命令面板") {
                 performOpenCommandPalette()
@@ -126,6 +133,19 @@ struct FachuanCommands: Commands {
             .keyboardShortcut("i", modifiers: [.option, .command])
             .disabled(!canToggleInspector)
 
+            // MAC-03：同窗双会话分屏对照（⌘D / ⌘⇧W）。
+            Button(splitCommands?.isSplitEnabled == true ? "退出双会话分屏" : "双会话分屏对照") {
+                performToggleSplitConversation()
+            }
+            .keyboardShortcut("d", modifiers: .command)
+
+            if splitCommands?.isSplitEnabled == true {
+                Button("关闭对照分屏") {
+                    splitCommands?.exitSplit()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+            }
+
             Divider()
 
             Button("切换到 Bot") {
@@ -137,10 +157,35 @@ struct FachuanCommands: Commands {
                 performSwitchTab(isBot: false)
             }
             .keyboardShortcut("2", modifiers: .command)
+
+            Button("切换到并排") {
+                NotificationCenter.default.post(name: .fachuanSwitchTab, object: nil, userInfo: ["tab": "split"])
+            }
+            .keyboardShortcut("3", modifiers: .command)
+
+            Divider()
+
+            Button("置顶当前窗口") {
+                performTogglePin()
+            }
+            .keyboardShortcut("p", modifiers: [.control, .command])
         }
 
         // View：界面字号（B0：只改原生 SwiftUI 界面乘数，默认 100%；⌘+ / ⌘− / ⌘0 到边界置灰）。
         CommandGroup(after: .toolbar) {
+            // MAC-18：双屏质证投屏（⌃⌘F）。
+            Button(CourtroomPresenterController.shared.isPresenting ? "结束双屏质证投屏" : "开启双屏质证投屏") {
+                if CourtroomPresenterController.shared.isPresenting {
+                    CourtroomPresenterController.shared.stopPresentation()
+                } else {
+                    _ = CourtroomPresenterController.shared.startPresentation()
+                }
+            }
+            .keyboardShortcut("f", modifiers: [.control, .command])
+            .disabled(!CourtroomPresenterController.shared.canEnableDualScreen && !CourtroomPresenterController.shared.isPresenting)
+
+            Divider()
+
             Button("增大界面字号") {
                 settings.textScale = FachuanTextScale.stepped(settings.textScale, by: FachuanTextScale.step)
             }
@@ -158,6 +203,14 @@ struct FachuanCommands: Commands {
             }
             .keyboardShortcut("0", modifiers: .command)
             .disabled(FachuanTextScale.isDefault(settings.textScale))
+
+            Divider()
+
+            // MAC-19：线上会议屏幕共享隐身护盾一键开关（⌃⌥⌘H）。
+            Button(settings.screenShareStealthEnabled ? "关闭屏幕共享隐身护盾" : "开启屏幕共享隐身护盾") {
+                settings.screenShareStealthEnabled.toggle()
+            }
+            .keyboardShortcut("h", modifiers: [.control, .option, .command])
         }
     }
 
@@ -171,6 +224,35 @@ struct FachuanCommands: Commands {
 
     private func performOpenSecondaryWindow() {
         openWindow(id: "secondary-bot")
+    }
+
+    /// MAC-03：新建同组标签页（优先并入当前 key window 的 tabGroup）。
+    private func performNewTab() {
+        WindowTabbingCoordinator.shared.configure()
+        guard let host = NSApp.keyWindow else {
+            openWindow(id: "secondary-bot")
+            return
+        }
+        let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+        openWindow(id: "secondary-bot")
+        Task { @MainActor in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(25))
+                if let fresh = NSApp.windows.first(where: {
+                    !existing.contains(ObjectIdentifier($0))
+                        && $0.identifier?.rawValue.hasPrefix("secondary-bot-AppWindow") == true
+                }) {
+                    _ = WindowTabbingCoordinator.shared.addTab(to: host, newWindow: fresh)
+                    return
+                }
+            }
+        }
+    }
+
+    /// MAC-03：切换当前窗口置顶（floating / normal）。
+    private func performTogglePin() {
+        guard let window = NSApp.keyWindow else { return }
+        _ = WindowTabbingCoordinator.shared.togglePin(window: window)
     }
 
     private func performOpenCommandPalette() {
@@ -211,6 +293,14 @@ struct FachuanCommands: Commands {
             return
         }
         postFallback(.fachuanToggleInspector)
+    }
+
+    private func performToggleSplitConversation() {
+        if let splitCommands {
+            splitCommands.toggleSplit()
+            return
+        }
+        postFallback(.fachuanToggleSplitConversation)
     }
 
     private func performOpenTaskCenter() {

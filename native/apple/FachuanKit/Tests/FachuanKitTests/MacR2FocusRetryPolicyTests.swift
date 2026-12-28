@@ -77,7 +77,7 @@ final class MacR2FocusRetryPolicyTests: XCTestCase {
     }
 
     func testBecameKeyRetryRespectsGuards() {
-        var gate = ComposerFocusGate()
+        let gate = ComposerFocusGate()
         let token = UUID()
 
         // 禁用态不抢

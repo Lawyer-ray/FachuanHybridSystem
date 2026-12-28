@@ -33,6 +33,7 @@ function message(id: number): InboxRow {
     })),
     uploaded_by_id: null,
     uploaded_by_name: '',
+  urgency_tag: '',
     status: 'todo',
     segs: 0,
     named: 0,

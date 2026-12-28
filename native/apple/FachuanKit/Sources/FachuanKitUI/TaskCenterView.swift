@@ -18,14 +18,12 @@ public struct TaskCenterPendingOpenHandler: @unchecked Sendable {
 private struct TaskCenterPendingOpenKey: EnvironmentKey {
     static let defaultValue: TaskCenterPendingOpenHandler? = nil
 }
-
 public extension EnvironmentValues {
     var taskCenterPendingOpen: TaskCenterPendingOpenHandler? {
         get { self[TaskCenterPendingOpenKey.self] }
         set { self[TaskCenterPendingOpenKey.self] = newValue }
     }
 }
-
 public struct TaskCenterView: View {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
@@ -49,6 +47,8 @@ public struct TaskCenterView: View {
     @State private var cancelling: Set<String> = []
     @State var intakeExpanded = false
     @State var showIntake = true
+    @State private var keyboardSelectedEntryId: String?
+    /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
     @State private var lastSyncedAt: Date?
     @State private var isBackHovered = false
     @State private var isResyncHovered = false
@@ -92,7 +92,6 @@ public struct TaskCenterView: View {
     }
 
     private var isEmbedded: Bool { onClose != nil }
-
     private var model: TaskCenterModel {
         TaskCenterModel(
             tasks: tasks,
@@ -146,6 +145,9 @@ public struct TaskCenterView: View {
             if wasResyncing && !nowResyncing {
                 lastSyncedAt = Date()
             }
+        }
+        .fachuanTaskCenterKeyboardTriage(entries: entries, selectedEntryID: $keyboardSelectedEntryId) { entry in
+            if entry.canOpenSession, let sessionId = entry.sessionId { onOpenSession(sessionId) }
         }
     }
 
@@ -426,6 +428,7 @@ public struct TaskCenterView: View {
 
     private func taskCard(_ entry: TaskCenterEntry) -> some View {
         let isHovered = hoveredEntryID == entry.id
+        let isKeyboardSelected = keyboardSelectedEntryId == entry.id
         return VStack(alignment: .leading, spacing: 10) {
             Button {
                 if let sessionId = entry.sessionId, !sessionId.isEmpty {
@@ -465,7 +468,7 @@ public struct TaskCenterView: View {
                         }
                     }
                     .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
+                    .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -484,12 +487,15 @@ public struct TaskCenterView: View {
         .overlay(
             RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
                 .strokeBorder(
-                    entry.isFailed
-                        ? FachuanColor.statusRed.opacity(0.45)
-                        : (isHovered ? FachuanColor.borderStrong.opacity(0.45) : FachuanColor.border.opacity(0.85)),
-                    lineWidth: 0.75
+                    isKeyboardSelected
+                        ? FachuanColor.primary
+                        : (entry.isFailed
+                            ? FachuanColor.statusRed.opacity(0.45)
+                            : (isHovered ? FachuanColor.borderStrong.opacity(0.45) : FachuanColor.border.opacity(0.85))),
+                    lineWidth: isKeyboardSelected ? 1.5 : 0.75
                 )
         )
+        .accessibilityAddTraits(isKeyboardSelected ? [.isSelected] : [])
         #if os(macOS)
         .onHover { hovering in
             hoveredEntryID = hovering ? entry.id : (hoveredEntryID == entry.id ? nil : hoveredEntryID)
@@ -497,6 +503,7 @@ public struct TaskCenterView: View {
         #endif
     }
 
+    /// 显式参数优先，其次用环境注入的壳层回调（macOS 侧栏画布调用点未直接传参）。
     private var resolvedPendingOpen: ((PendingKind, String, String?) -> Void)? {
         onOpenPending ?? pendingOpenHandler?.open
     }

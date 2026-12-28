@@ -117,8 +117,14 @@ extension CopilotStore {
         if let id = event.questionId, session.answered.contains(id) { return }
         let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
         if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
-            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
+            let restored = dePseudonymizedInbound(chunk, sessionID: sessionID, type: event.type)
+            if !restored.isEmpty {
+                enqueueStreamText(type: event.type, chunk: restored, bubbleID: bubbleID, in: session, run: run)
+            }
             return
+        }
+        if !replay && (event.type == "done" || event.type == "error") {
+            flushDePseudonymTail(sessionID: sessionID, bubbleID: bubbleID, in: session, run: run)
         }
         let mutatesTranscript = ["done", "error", "citations", "tool_call", "tool_result", "tool_cancelled"].contains(event.type)
         if mutatesTranscript && (!run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty) {
@@ -265,6 +271,12 @@ extension CopilotStore {
                     session.uiActionPath = nil
                 }
             }
+        case "device_tool_call":
+            // MAC-15：白名单解析（未知工具 fail-closed 丢弃）→ 入确认队列 → 授权执行并回执后端。
+            guard let sessionID = session.key.sessionID,
+                  enqueueDeviceToolCall(event, sessionID: sessionID, run: run),
+                  let request = LocalDeviceToolRequest(event: event) else { return }
+            session.uiActionBanner = ("本地工具待确认：\(request.tool.displayName)", "pending")
         case "ui_snapshot_request":
             guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
             Task { [weak self] in

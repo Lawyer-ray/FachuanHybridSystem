@@ -283,65 +283,7 @@ extension BotChatView {
     }
 
     var macOSCommandPaletteOverlay: some View {
-        let localKey = (accountKey ?? userName ?? "anonymous").trimmingCharacters(in: .whitespacesAndNewlines)
-        let archived = SessionLocalStore(accountKey: localKey.isEmpty ? "anonymous" : localKey).load().archivedIDs
-        return ZStack(alignment: .top) {
-            Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
-                        showCommandPaletteOverlay = false
-                    }
-                }
-
-            SessionCommandPaletteView(
-                sessions: sessions,
-                scopeOptions: scopeOptions,
-                selectedScope: selectedScope,
-                pendingSessionIds: pendingSessionIds,
-                runningSessionIds: runningSessionIds,
-                archivedIDs: archived,
-                includeOpenMaterials: onLoadFolder != nil && selectedScope.refId != nil,
-                onPickSession: { sessionId in
-                    activeDetailSection = .chat
-                    onSelectSession(sessionId)
-                },
-                onPickScope: { option in
-                    guard let scope = SessionFilter.scope(from: option) else { return }
-                    activeDetailSection = .chat
-                    onSelectScope?(scope)
-                },
-                onAction: { action in
-                    switch action {
-                    case .newSessionInScope:
-                        activeDetailSection = .chat
-                        onNewSession(selectedScope)
-                    case .openTaskCenter:
-                        openTaskCenterView()
-                    case .openMaterials:
-                        if onLoadFolder != nil, selectedScope.refId != nil {
-                            showFolderSheet = true
-                        }
-                    }
-                },
-                onDismiss: {
-                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
-                        showCommandPaletteOverlay = false
-                    }
-                }
-            )
-            .background {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {}
-            }
-            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
-            .padding(.top, 84)
-            .padding(.horizontal, 24)
-        }
-        .transition(.opacity)
-        .zIndex(50)
+        macOSOmnibarOverlay
     }
 
     @ViewBuilder

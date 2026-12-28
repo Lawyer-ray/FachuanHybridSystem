@@ -11,6 +11,8 @@ public struct CaseDeadlineStrip: View {
     public let errorMessage: String?
     public let onRetry: (() -> Void)?
     public let onOpenWeb: (() -> Void)?
+    /// MAC-13：「同步到系统日历」一键快捷钮回调；nil 时隐藏按钮。
+    public let onSyncToCalendar: (() -> Void)?
 
     public init(
         deadlines: [CaseDeadline],
@@ -18,7 +20,8 @@ public struct CaseDeadlineStrip: View {
         hasLoaded: Bool = true,
         errorMessage: String? = nil,
         onRetry: (() -> Void)? = nil,
-        onOpenWeb: (() -> Void)? = nil
+        onOpenWeb: (() -> Void)? = nil,
+        onSyncToCalendar: (() -> Void)? = nil
     ) {
         self.deadlines = deadlines
         self.isLoading = isLoading
@@ -26,6 +29,7 @@ public struct CaseDeadlineStrip: View {
         self.errorMessage = errorMessage
         self.onRetry = onRetry
         self.onOpenWeb = onOpenWeb
+        self.onSyncToCalendar = onSyncToCalendar
     }
 
     public var body: some View {
@@ -82,6 +86,15 @@ public struct CaseDeadlineStrip: View {
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .lineLimit(1)
             Spacer(minLength: FachuanSpacing.sm)
+            if let onSyncToCalendar {
+                Button("同步到日历", action: onSyncToCalendar)
+                    .fachuanFont(.meta)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(FachuanColor.statusBlueFg)
+                    .accessibilityIdentifier("bot.deadline.syncToCalendar")
+                    .accessibilityLabel("同步本案期限到系统日历")
+                    .help("把本案法定期限同步到系统日历与提醒事项（提前 7 天 / 3 天 / 当天提醒）")
+            }
             if let onOpenWeb {
                 Button("去 Web 核对", action: onOpenWeb)
                     .fachuanFont(.meta)

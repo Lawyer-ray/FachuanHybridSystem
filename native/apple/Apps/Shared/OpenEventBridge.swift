@@ -37,7 +37,11 @@ final class OpenEventBridge {
     private var pendingURLs: [URL] = []
     #if os(macOS)
     private var openMainWindow: (() -> Void)?
+    private var openSecondaryWindow: (() -> Void)?
     #endif
+
+    /// MAC-01：Dock 右键菜单只读访问当前 AppModel（壳层登记，未登记时返回 nil）。
+    var currentModel: AppModel? { model }
     private let terminationHooks = AppTerminationHooks()
 
     init() {}
@@ -67,6 +71,14 @@ final class OpenEventBridge {
     #if os(macOS)
     func registerOpenMainWindow(_ action: @escaping () -> Void) {
         openMainWindow = action
+    }
+
+    func registerOpenSecondaryWindow(_ action: @escaping () -> Void) {
+        openSecondaryWindow = action
+    }
+
+    func openSecondaryWindowIfAvailable() {
+        openSecondaryWindow?()
     }
 
     /// 菜单栏常驻 / 主窗已关闭 / `fachuan://` 深链唤起主窗（R2-005）：

@@ -24,6 +24,9 @@ struct FachuanApp: App {
         _model = State(initialValue: model)
         NotificationCenterBridge.installSystemDelegate()
         OpenEventBridge.shared.register(model: model)
+        #if os(macOS)
+        fachuanInstallMacServiceBridge(model: model)
+        #endif
     }
 
     @SceneBuilder
@@ -97,6 +100,7 @@ struct FachuanApp: App {
 /// 顶层标签：Bot（原生会话） / Web（内嵌前端）。
 private enum AppTab: Hashable {
     case bot
+    case split
     case web
 }
 
@@ -108,10 +112,11 @@ private struct AppRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
-
+    @State private var webLifecycleGlue = FachuanWebLifecycleGlue()
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
     @State private var hasOpenedWeb = false
+    @State private var windowWidth: CGFloat = 0
     // 窗口内独立设置路由（对齐 Codex：左分类导航 + 右纯净画布，取代独立设置小弹窗）。
     @State private var showingSettings = false
     @State private var settingsCategory: SettingsCategory = .general
@@ -154,10 +159,9 @@ private struct AppRootView: View {
                     .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
                         guard !isSecondaryWindow,
                               let raw = note.userInfo?["tab"] as? String else { return }
-                        let isBot = raw == "bot"
                         showingSettings = false
-                        selectedTab = isBot ? .bot : .web
-                        if !isBot { hasOpenedWeb = true }
+                        selectedTab = raw == "bot" ? .bot : (raw == "split" ? .split : .web)
+                        if raw != "bot" { hasOpenedWeb = true }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenSettings)) { _ in
                         guard !isSecondaryWindow else { return }
@@ -171,7 +175,7 @@ private struct AppRootView: View {
             }
         }
         .overlay { privacyShieldOverlay }
-        .fachuanTextScale(settings.textScale)
+        .fachuanRootTextScale(settings.textScale, scaleChromeWithText: settings.scaleChromeWithText)
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             model.handleSpotlightActivity(activity)
         }
@@ -203,6 +207,13 @@ private struct AppRootView: View {
             }
         }
         #endif
+        .fachuanMacShellGlue(settings: settings, model: model, glue: webLifecycleGlue, isSecondaryWindow: isSecondaryWindow,
+            onHibernate: {
+                #if os(macOS)
+                model.requestedWebPath = nil; hasOpenedWeb = false
+                #endif
+            }
+        )
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
             #if os(macOS)
@@ -281,7 +292,7 @@ private struct AppRootView: View {
                 returnToLogin = model.needsAccessVerification
                 selectedTab = .web
             },
-            isActive: selectedTab == .bot && !showingSettings,
+            isActive: (selectedTab == .bot || selectedTab == .split) && !showingSettings,
             isSecondaryWindow: isSecondaryWindow,
             onOpenSettings: {
                 settingsCategory = .general
@@ -393,35 +404,32 @@ private struct AppRootView: View {
             dataStore: model.webDataStore,
             onAccessRequired: { model.needsAccessVerification = true },
             tokens: model.tokens,
-            onTokenReceived: { access, refresh in
-                Task { @MainActor in
-                    model.saveWebTokens(access: access, refresh: refresh)
-                }
-            },
-            onLogout: {
-                Task { @MainActor in
-                    model.webLogout()
-                }
-            },
-            refreshHandler: {
-                await model.refreshTokensForWeb()
-            },
+            onTokenReceived: { access, refresh in Task { @MainActor in model.saveWebTokens(access: access, refresh: refresh) } },
+            onLogout: { Task { @MainActor in model.webLogout() } },
+            refreshHandler: { await model.refreshTokensForWeb() },
             navigationRequest: model.requestedWebPath,
             isActive: {
                 #if os(macOS)
-                return selectedTab == .web && !showingSettings
+                return (selectedTab == .web || selectedTab == .split) && !showingSettings
                 #else
                 return selectedTab == .web
                 #endif
-            }()
+            }(),
+            lifecycle: webLifecycleGlue.lifecycle,
+            textScale: settings.textScale,
+            splitLayout: selectedTab == .split
         )
     }
 
     #if os(macOS)
     private var macOSTabs: some View {
         ZStack {
-            tabContent(.bot) { botTab }
-            if hasOpenedWeb || selectedTab == .web {
+            if selectedTab == .split {
+                FachuanSplitWorkbench(bot: { botTab }, web: { webTab })
+            } else {
+                tabContent(.bot) { botTab }
+            }
+            if selectedTab != .split, hasOpenedWeb || selectedTab == .web {
                 // 首次打开 Web 是「插入」：不带 transition 会直接盖在 Bot 上，淡出变硬切。
                 tabContent(.web) { webTab }
                     .transition(.opacity)
@@ -436,12 +444,19 @@ private struct AppRootView: View {
                 .transition(.opacity)
             }
         }
+        .fachuanWindowWidth($windowWidth)
         // Bot / Web / 设置互切统一 0.16s 纯透明度过渡（高频切换不加位移；Reduce Motion 直接切）。
         .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: selectedTab)
         .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: showingSettings)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             if !showingSettings {
+                // MAC-19：屏幕共享隐身护盾开启时顶栏常驻琥珀色胶囊徽标。
+                if settings.screenShareStealthEnabled {
+                    ToolbarItem(placement: .primaryAction) {
+                        ScreenShareStealthBadge()
+                    }
+                }
                 // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
                 ToolbarItem(placement: .primaryAction) { Spacer() }
                 ToolbarItem(placement: .primaryAction) {
@@ -450,7 +465,8 @@ private struct AppRootView: View {
             }
         }
         .onChange(of: selectedTab) { _, tab in
-            if tab == .web {
+            if tab == .web || tab == .split {
+                if let path = webLifecycleGlue.consumeHibernatedPath() { model.requestedWebPath = (UUID(), path) }
                 hasOpenedWeb = true
                 // 只在离开 Bot 时让出焦点：隐藏的 WebView 不应继续握着第一响应者。
                 // 切回 Bot 由 BotTabView.isActive → focusComposerTrigger 显式令牌异步拉回 Composer。
@@ -478,11 +494,12 @@ private struct AppRootView: View {
     private var tabSwitcherPicker: some View {
         Picker("视图切换", selection: $selectedTab) {
             Text("Bot").tag(AppTab.bot)
+            if fachuanSplitAvailable(width: windowWidth) { Text("并排").tag(AppTab.split) }
             Text("Web").tag(AppTab.web)
         }
         .labelsHidden()
-        .frame(width: 104)
-        .help("切换 Bot / Web")
+        .frame(width: fachuanSplitAvailable(width: windowWidth) ? 152 : 104)
+        .help("切换 Bot / 并排 / Web")
     }
 
     /// Bot 始终留在底层不透明（保证侧栏毛玻璃不吃到整窗实底、切换过程中不露窗口背板）；
@@ -623,6 +640,7 @@ private struct MenuBarIconLabel: View {
         .accessibilityLabel(Text(state.summary))
         .task {
             OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
+            OpenEventBridge.shared.registerOpenSecondaryWindow { openWindow(id: "secondary-bot") }
         }
     }
 }

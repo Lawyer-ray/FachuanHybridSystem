@@ -29,6 +29,7 @@ struct MessageUserBubbleView: View {
     let message: CopilotMessage
     var isScrolling: (() -> Bool)? = nil
     @Environment(\.attachmentDownloadHandler) private var attachmentDownloadHandler
+    @Environment(\.fachuanTextScale) private var textScale
 
     #if os(macOS)
     @State private var hoverBox = RowHoverBox()
@@ -47,13 +48,25 @@ struct MessageUserBubbleView: View {
                         .foregroundStyle(FachuanColor.foreground)
                         .textSelection(.enabled)
                         .multilineTextAlignment(.leading)
-                        .padding(.horizontal, FachuanSpacing.md)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, FachuanSpacing.md * FachuanGeometryScale.resolved(textScale))
+                        .padding(.vertical, 9 * FachuanGeometryScale.resolved(textScale))
                         .background(FachuanColor.userBubble, in: bubbleShape)
                         .overlay(
                             bubbleShape.strokeBorder(FachuanColor.border.opacity(0.55), lineWidth: 0.5)
                         )
                         .fixedSize(horizontal: false, vertical: true)
+                        // MAC-01：用户提问气泡右键（复制提问正文 / 复制引用材料清单 / 取回编辑重发等）。
+                        .fachuanContextMenu(
+                            items: ContextMenuPlanner.userBubble(
+                                hasText: !trimmed.isEmpty,
+                                hasAttachments: !message.attachmentNames.isEmpty,
+                                hasRefs: !message.refs.isEmpty,
+                                hasQuote: !(message.quote?.text.isEmpty ?? true),
+                                capabilities: ContextMenuCapabilities(isLoggedIn: true)
+                            )
+                        ) { action in
+                            if action == "user.copyText" { fachuanCopy(message.content) }
+                        }
                 }
                 if let createdAt = message.createdAt {
                     Text(fachuanClock(createdAt))
