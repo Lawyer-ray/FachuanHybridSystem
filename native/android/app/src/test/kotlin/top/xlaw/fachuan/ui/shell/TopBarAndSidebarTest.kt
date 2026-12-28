@@ -13,13 +13,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -71,7 +77,7 @@ import java.io.File
 @Config(sdk = [35], application = Application::class)
 class TopBarAndSidebarTest {
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
     @get:Rule
     val temp = TemporaryFolder()
@@ -123,6 +129,127 @@ class TopBarAndSidebarTest {
     }
 
     @Test
+    fun segmentTabSemanticsLandOnTheTaggedNodeItselfForAccessibility() {
+        // R14 P3：真机 a11y 节点（rid=shell.tab.bot/web）必须在**同一个节点**上同时拥有
+        // contentDescription / Role.Tab / selected / stateDescription；此前 mergeDescendants 下
+        // desc 落到子 View、Text 独立成 TextView。两层断言钉住：
+        //   1) Compose 语义树：testTag 节点标志 isClearingSemantics（平台据此 setContentDescription 到该节点自身）；
+        //   2) 直接读 Android AccessibilityNodeProvider 返回的节点信息（真机 uiautomator 走同一路径）。
+        var selected by mutableStateOf(ShellTab.Bot)
+        composeRule.setContent {
+            FachuanTheme(darkTheme = false) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("a11y-root")
+                        .semantics { testTagsAsResourceId = true },
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    ModeSegmentedPill(selectedTab = selected, onSelectTab = { selected = it })
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_BOT)
+            .assertIsSelected()
+            .assertContentDescriptionEquals("Bot")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已选中"))
+            .assert(
+                SemanticsMatcher("testTag 节点自身应 clearAndSetSemantics") {
+                    it.config.isClearingSemantics
+                },
+            )
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_WEB)
+            .assertIsNotSelected()
+            .assertContentDescriptionEquals("Web")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "未选中"))
+            .assert(
+                SemanticsMatcher("testTag 节点自身应 clearAndSetSemantics") {
+                    it.config.isClearingSemantics
+                },
+            )
+
+        val botNode = waitForTabA11yNode(UiTestTags.SHELL_TAB_BOT)
+        val webNode = waitForTabA11yNode(UiTestTags.SHELL_TAB_WEB)
+        assertTrue("应存在 rid=${UiTestTags.SHELL_TAB_BOT} 的 a11y 节点", botNode != null)
+        assertTrue("应存在 rid=${UiTestTags.SHELL_TAB_WEB} 的 a11y 节点", webNode != null)
+        assertEquals("Bot", botNode!!.contentDescription)
+        assertEquals("Web", webNode!!.contentDescription)
+        assertTrue("Bot 应为 selected", botNode.selected)
+        assertFalse("Web 不应为 selected", webNode.selected)
+        assertEquals("已选中", botNode.stateDescription)
+        assertEquals("未选中", webNode.stateDescription)
+        // 节点自身不应再持有 text，且不应再挂带文本的子 a11y 节点（此前 Text 是独立 TextView 子节点）
+        assertTrue("tab 节点自身 text 应为空，实际=[${botNode.text}]", botNode.text.isEmpty())
+        assertTrue("tab 节点不应有带文本的子节点，实际=${botNode.childTexts}", botNode.childTexts.none { it.isNotBlank() })
+
+        // 点击仍要生效：指针事件走外层 selectable，语义 click 走 clearAndSetSemantics 的 onClick
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_WEB).performClick()
+        composeRule.waitForIdle()
+        assertEquals(ShellTab.Web, selected)
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_WEB)
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已选中"))
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_BOT)
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "未选中"))
+    }
+
+    private data class A11yNodeSnapshot(
+        val viewId: String,
+        val contentDescription: String,
+        val text: String,
+        val stateDescription: String,
+        val selected: Boolean,
+        val childTexts: List<String>,
+    )
+
+    /**
+     * 等待并读取 Compose 暴露给 Android AccessibilityNodeProvider 的节点（与真机 uiautomator 同源）。
+     * 语义树 → 无障碍节点缓存是异步同步的（`onSemanticsChange` 帧回调），偶发首帧缓存未热时
+     * 逐帧重试直到拿到带期望内容的节点，避免整包跑测时的顺序敏感 flaky。
+     */
+    private fun waitForTabA11yNode(tag: String): A11yNodeSnapshot? {
+        val semId = composeRule.onNodeWithTag(tag).fetchSemanticsNode().id
+        var snapshot: A11yNodeSnapshot? = null
+        for (attempt in 0 until 30) {
+            composeRule.runOnUiThread {
+                val provider = composeAccessibilityProvider() ?: return@runOnUiThread
+                val info = runCatching { provider.createAccessibilityNodeInfo(semId) }.getOrNull()
+                    ?: return@runOnUiThread
+                val rid = info.viewIdResourceName.orEmpty()
+                if (rid.isEmpty()) return@runOnUiThread
+                val childTexts = (0 until info.childCount).mapNotNull { idx ->
+                    runCatching { info.getChild(idx)?.text?.toString() }.getOrNull()
+                }
+                snapshot = A11yNodeSnapshot(
+                    viewId = rid,
+                    contentDescription = info.contentDescription?.toString().orEmpty(),
+                    text = info.text?.toString().orEmpty(),
+                    stateDescription = info.stateDescription?.toString().orEmpty(),
+                    selected = info.isSelected,
+                    childTexts = childTexts,
+                )
+            }
+            if (snapshot != null) break
+            composeRule.waitForIdle()
+        }
+        return snapshot
+    }
+
+    private fun composeAccessibilityProvider(): android.view.accessibility.AccessibilityNodeProvider? {
+        val root = composeRule.activity.window.decorView
+        fun findCompose(v: android.view.View): android.view.View? {
+            if (v.accessibilityNodeProvider != null) return v
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) findCompose(v.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        return findCompose(root)?.accessibilityNodeProvider
+    }
+
+    @Test
     fun segmentIndicatorTargetOffsetMapsSelectionToStepAndClamps() {
         assertEquals(0f, segmentIndicatorTargetOffsetPx(selectedIndex = 0, stepPx = 200), 0f)
         assertEquals(200f, segmentIndicatorTargetOffsetPx(selectedIndex = 1, stepPx = 200), 0f)
@@ -142,6 +269,14 @@ class TopBarAndSidebarTest {
         assertTrue(WcagContrast.contrastRatio(0xECECF0, 0x2B2B34) >= 4.5)
         // 深色 thumb 必须明显亮于 track（非文本对比只作下限保护）
         assertTrue(WcagContrast.relativeLuminance(0x2B2B34) > WcagContrast.relativeLuminance(0x202026))
+    }
+
+    @Test
+    fun archiveMenuTagDistinguishesArchiveFromUnarchive() {
+        // R14：归档菜单项按当前状态区分 testTag，避免「取消归档」复用 shell.session.archive
+        assertEquals(UiTestTags.SHELL_SESSION_ARCHIVE, sessionArchiveMenuTag(archived = false))
+        assertEquals(UiTestTags.SHELL_SESSION_UNARCHIVE, sessionArchiveMenuTag(archived = true))
+        assertTrue(UiTestTags.SHELL_SESSION_ARCHIVE != UiTestTags.SHELL_SESSION_UNARCHIVE)
     }
 
     // ── 顶栏左侧按钮三态 ──────────────────────────────────────────────────
