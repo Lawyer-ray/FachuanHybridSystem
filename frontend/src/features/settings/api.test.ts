@@ -1,17 +1,32 @@
 /**
  * settings api 单测（node 环境）。
  *
- * 系统状态卡的数据来源，容易被当成「随便拼路径」——这里把四个端点的
- * 路径与参数形状钉住（尤其 /llm/models 的 `{models}` 信封要拆开、
- * probeBackend 的耗时是四舍五入的整数 ms）。
+ * 钉住所有状态卡端点与后端 SystemConfig CRUD/运维端点的真实路径与参数形状。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+const { get, post, patch, del } = vi.hoisted(() => ({
+  get: vi.fn(),
+  post: vi.fn(),
+  patch: vi.fn(),
+  del: vi.fn(),
+}))
 
-vi.mock('@/lib/api', () => ({ api: { get, post } }))
+vi.mock('@/lib/api', () => ({ api: { get, post, patch, delete: del } }))
 
-import { fetchAgentUsage, fetchLlmModels, fetchQClusterStatus, probeBackend, testLlmConnection } from './api'
+import {
+  clearSystemConfigCache,
+  createSystemConfig,
+  deleteSystemConfig,
+  fetchAgentUsage,
+  fetchLlmModels,
+  fetchQClusterStatus,
+  fetchSystemConfigs,
+  initDefaultSystemConfigs,
+  patchSystemConfig,
+  probeBackend,
+  testLlmConnection,
+} from './api'
 
 const reply = <T,>(value: T) => ({ json: () => Promise.resolve(value) })
 
@@ -98,5 +113,49 @@ describe('probeBackend', () => {
     vi.stubGlobal('performance', { now: () => 0 })
     get.mockReturnValue({ json: () => Promise.reject(new Error('网络错误')) })
     await expect(probeBackend()).rejects.toThrow('网络错误')
+  })
+})
+
+describe('system-configs API', () => {
+  it('GET config/system-configs?include_inactive=true 拉取全量分组与分类元数据', async () => {
+    const resp = { groups: [], categories: [{ value: 'general', label: '通用配置' }] }
+    get.mockReturnValue(reply(resp))
+    await expect(fetchSystemConfigs()).resolves.toEqual(resp)
+    expect(get).toHaveBeenCalledWith('config/system-configs', { searchParams: { include_inactive: 'true' } })
+  })
+
+  it('PATCH config/system-configs/{key} 局部更新', async () => {
+    patch.mockReturnValue(reply({ key: 'OCR_PROVIDER', value: 'paddleocr_api' }))
+    await patchSystemConfig('OCR_PROVIDER', { value: 'paddleocr_api' })
+    expect(patch).toHaveBeenCalledWith('config/system-configs/OCR_PROVIDER', {
+      json: { value: 'paddleocr_api' },
+    })
+  })
+
+  it('POST config/system-configs 创建配置项', async () => {
+    const payload = { key: 'CUSTOM_KEY', value: '1', category: 'general', description: '说明', is_secret: false }
+    post.mockReturnValue(reply(payload))
+    await createSystemConfig(payload)
+    expect(post).toHaveBeenCalledWith('config/system-configs', { json: payload })
+  })
+
+  it('DELETE config/system-configs/{key} 删除配置项', async () => {
+    del.mockReturnValue(reply({ success: true }))
+    await expect(deleteSystemConfig('CUSTOM_KEY')).resolves.toEqual({ success: true })
+    expect(del).toHaveBeenCalledWith('config/system-configs/CUSTOM_KEY')
+  })
+
+  it('POST init-defaults 与 clear-cache 走独立运维路由', async () => {
+    post.mockReturnValue(reply({ success: true, created_count: 2, created_keys: ['A', 'B'] }))
+    await expect(initDefaultSystemConfigs()).resolves.toEqual({
+      success: true,
+      created_count: 2,
+      created_keys: ['A', 'B'],
+    })
+    expect(post).toHaveBeenCalledWith('config/system-configs/init-defaults')
+
+    post.mockReturnValue(reply({ success: true, cleared_count: 52 }))
+    await expect(clearSystemConfigCache()).resolves.toEqual({ success: true, cleared_count: 52 })
+    expect(post).toHaveBeenCalledWith('config/system-configs/clear-cache')
   })
 })
