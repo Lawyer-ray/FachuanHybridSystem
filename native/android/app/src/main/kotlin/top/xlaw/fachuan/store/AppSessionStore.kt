@@ -2238,6 +2238,9 @@ class AppSessionStore internal constructor(
         } else {
             snapshot
         }
+        // R12：bindLocal 把 outbox 快照 key 重绑为真实会话 key，run.snapshot 必须同步更新，否则停止/对账收尾
+        // （finalizeReconciledRun）拿旧本地 key 调 book.finish/failedRunBubbles 会落空 → recoverable 残留。
+        synchronized(runLock) { run.snapshot = updatedSnapshot }
         synchronized(viewLock) {
             if (epoch != accountEpoch) return session.sessionId to updatedSnapshot
             val targetKey = viewKeyForSession(session.sessionId)
@@ -2783,7 +2786,9 @@ class AppSessionStore internal constructor(
         runEpochs[run] = epoch
     }
 
-    private fun finishRunOnce(run: SessionRun): Boolean = synchronized(runLock) { finishedRuns.add(run) }
+    private fun finishRunOnce(run: SessionRun): Boolean = synchronized(runLock) { finishRunOnceLocked(run) }
+
+    private fun finishRunOnceLocked(run: SessionRun): Boolean = finishedRuns.add(run)
 
     private fun runBubbleIdsLocked(run: SessionRun): Set<String> {
         val ids = HashSet<String>()
@@ -3137,7 +3142,6 @@ class AppSessionStore internal constructor(
     /** 对账完成后的 run/outbox 收尾：确认 → finish(true)；否则 hold + 落最终 phase。 */
     private fun finalizeReconciledRun(run: SessionRun, sessionId: String, viewKey: String, epoch: Long) {
         if (epoch != accountEpoch) return
-        if (!finishRunOnce(run)) return
         val confirmed: Boolean
         val failed: Boolean
         val stopRequested: Boolean
@@ -3146,7 +3150,12 @@ class AppSessionStore internal constructor(
         val mayHaveRun: Boolean
         val receivedFrame: Boolean
         val degraded: Boolean
+        val snapshot: SendSnapshot?
         synchronized(runLock) {
+            // R12：stop 已请求但 abort 回执未到（如取消 SSE 触发的异常分支先跑了对账）时不得消费
+            // finishRunOnce 锁死 run —— 否则 abortJob 拿到 409/确认后的 Cancelled 清理永远不执行。
+            if (run.stopRequested && !run.stopAcknowledged) return
+            if (!finishRunOnceLocked(run)) return
             confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
             failed = run.failed.isNotEmpty()
             stopRequested = run.stopRequested
@@ -3155,9 +3164,9 @@ class AppSessionStore internal constructor(
             mayHaveRun = run.mayHaveRun
             receivedFrame = run.receivedFrame
             degraded = run.degraded
+            snapshot = run.snapshot
         }
         val book = synchronized(runLock) { runBooks[run] }
-        val snapshot = run.snapshot
         if (confirmed) {
             if (book != null && draftBook === book && snapshot != null) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
@@ -3293,7 +3302,20 @@ class AppSessionStore internal constructor(
                         view.errorMessage = errorMessage
                     }
                 } else {
-                    settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
+                    // R12：用户主动停止已确认（Cancelled）必须显式清掉气泡可能残留的 failed 标记，
+                    // 不能因 failed=false 传 null 而保留旧的失败态/「本轮未完成」重试死路。
+                    settleRunBubblesLocked(
+                        view,
+                        run,
+                        streaming = false,
+                        failed = if (nextPhase == RunPhase.Cancelled) {
+                            false
+                        } else if (failed) {
+                            true
+                        } else {
+                            null
+                        },
+                    )
                     if (nextPhase == RunPhase.Cancelled) {
                         view.errorMessage = null
                     } else if (errorMessage != null) {

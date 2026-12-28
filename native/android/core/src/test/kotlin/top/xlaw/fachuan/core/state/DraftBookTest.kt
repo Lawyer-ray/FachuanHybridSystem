@@ -87,6 +87,37 @@ class DraftBookTest {
     }
 
     @Test
+    fun finishConfirmedRemovesOutboxByIdEvenAfterBindLocalAndRevisionDrift() {
+        // R12 回归：新对话发送后 bindLocal 把 outbox 项的 key 重绑为真实会话键，调用方持有的旧快照仍是本地 key；
+        // 发送后用户在编辑区继续输入也会让当前草稿 revision 漂移 —— 服务端已确认的收尾必须仍能按快照 id 清 outbox。
+        val book = newBook()
+        book.select(DraftKey.local(account, scope, "l1"), scope)
+        book.edit(book.owner) { it.copy(text = "原文") }
+        val snap = book.snapshotOfSelection(scope, SendMode.Message, emptyList())
+        book.stage(snap)
+        book.edit(book.owner) { it.copy(text = "发送后用户又输入了下一稿") }
+        assertNotNull(book.bindLocal(snap.draft.key, "sid-1", scope, snap.id))
+        assertEquals(1, book.outbox.size)
+        book.finish(snap, confirmed = true)
+        assertTrue(book.outbox.isEmpty())
+        assertEquals("发送后用户又输入了下一稿", book.current.text)
+    }
+
+    @Test
+    fun finishUnconfirmedStillRequiresMatchingKeyAndRevision() {
+        val book = newBook()
+        book.select(DraftKey.local(account, scope, "l1"), scope)
+        book.edit(book.owner) { it.copy(text = "原文") }
+        val snap = book.snapshotOfSelection(scope, SendMode.Message, emptyList())
+        book.stage(snap)
+        assertNotNull(book.bindLocal(snap.draft.key, "sid-1", scope, snap.id))
+        // 旧快照（本地 key）不匹配 outbox 项（会话 key）→ confirmed=false 不得误回滚/误删。
+        assertNull(book.finish(snap, confirmed = false))
+        assertEquals(1, book.outbox.size)
+        assertTrue(book.outbox.single().draft.key.sessionId == "sid-1")
+    }
+
+    @Test
     fun bindLocalMigratesDraftAndSnapshot() {
         val book = newBook()
         book.select(DraftKey.local(account, scope, "l1"), scope)
