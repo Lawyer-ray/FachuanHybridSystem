@@ -151,6 +151,9 @@ fun MessageList(
     streaming: Boolean = false,
     /** 朗读错误提示回调（上层可接 Snackbar）；为 null 时控制器内置 Toast（不依赖 BotChatScreen 改动）。 */
     onTtsError: ((String) -> Unit)? = null,
+    /** 会话内查找跳转目标（消息 id）：非空时定位到对应条目（含工具组内的工具消息）后回调 [onJumpHandled]。 */
+    jumpToMessageId: String? = null,
+    onJumpHandled: (() -> Unit)? = null,
 ) {
     val policy = remember { ChatScrollFollowPolicy() }
     val ttsController = rememberMessageTtsController(onError = onTtsError)
@@ -176,10 +179,43 @@ fun MessageList(
     val latestEntryCount by rememberUpdatedState(timelineEntries.size)
     val latestHeaderOffset by rememberUpdatedState(headerOffset)
     val latestLoadingMore by rememberUpdatedState(loadingMoreHistory)
+    val latestTimelineEntries by rememberUpdatedState(timelineEntries)
+    val latestOnJumpHandled by rememberUpdatedState(onJumpHandled)
 
     fun jumpToBottom() {
         if (timelineEntries.isEmpty()) return
         scope.launch { listState.scrollToItem(timelineEntries.lastIndex + headerOffset) }
+    }
+
+    // 会话内查找跳转：主动跳到命中的消息（非动画 scrollToItem）。跳到历史位置时先按用户上翻
+    // 语义解锁跟随底部，避免流式 delta 立刻把列表拉回底部（对齐 ChatScrollFollowPolicy 的用户拖动路径）；
+    // 跳到尾部则重新锁定贴底。未找到（如命中已被过滤）也回调 onJumpHandled，避免同 id 无法再次触发。
+    LaunchedEffect(jumpToMessageId) {
+        val targetId = jumpToMessageId ?: return@LaunchedEffect
+        val entries = latestTimelineEntries
+        val targetIndex = entries.indexOfFirst { entry ->
+            when (entry) {
+                is TimelineEntry.Single -> entry.message.id == targetId
+                is TimelineEntry.ToolGroup -> entry.group.items.any { it.id == targetId }
+            }
+        }
+        if (targetIndex >= 0) {
+            if (targetIndex == entries.lastIndex) {
+                policy.lockToBottom()
+                followingBottom = true
+            } else {
+                policy.onScrollObservation(
+                    ChatScrollObservation(
+                        isScrollInProgress = true,
+                        canScrollForward = true,
+                        isUserDragging = true,
+                    ),
+                )
+                followingBottom = policy.isFollowingBottom
+            }
+            listState.scrollToItem(targetIndex + latestHeaderOffset)
+        }
+        latestOnJumpHandled?.invoke()
     }
 
     // 滚动观测：用户拖动或以反向滚动（滚轮/按键/惯性）离开底部即解锁；回到底部重新锁定
