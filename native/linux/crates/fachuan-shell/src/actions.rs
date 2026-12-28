@@ -11,6 +11,8 @@ use gtk4::gdk::{Key, ModifierType};
 pub enum AppAction {
     NewDraft,
     FocusSearch,
+    /// 打开全局命令面板（Ctrl + P，对齐 macOS ⌘K 的 omnibar）。
+    OpenCommandPalette,
     ToggleSidebar,
     ShowBot,
     ShowWeb,
@@ -64,6 +66,13 @@ pub const ACCELS: &[Accel] = &[
         action: AppAction::FocusSearch,
         title: "搜索会话",
         keys: "Ctrl + F",
+        group: GROUP_NAVIGATION,
+        needs_main: true,
+    },
+    Accel {
+        action: AppAction::OpenCommandPalette,
+        title: "命令面板",
+        keys: "Ctrl + P",
         group: GROUP_NAVIGATION,
         needs_main: true,
     },
@@ -222,6 +231,7 @@ pub fn dispatch_key(key: Key, state: ModifierType, in_main: bool) -> Option<AppA
         match key {
             Key::n | Key::N => AppAction::NewDraft,
             Key::k | Key::K | Key::f | Key::F => AppAction::FocusSearch,
+            Key::p | Key::P => AppAction::OpenCommandPalette,
             Key::b | Key::B => AppAction::ToggleSidebar,
             Key::_1 => AppAction::ShowBot,
             Key::_2 => AppAction::ShowWeb,
@@ -262,9 +272,10 @@ pub fn shortcut_rows(group: &str) -> Vec<(&'static str, String)> {
 mod tests {
     use super::*;
 
-    const ALL_ACTIONS: [AppAction; 14] = [
+    const ALL_ACTIONS: [AppAction; 15] = [
         AppAction::NewDraft,
         AppAction::FocusSearch,
+        AppAction::OpenCommandPalette,
         AppAction::ToggleSidebar,
         AppAction::ShowBot,
         AppAction::ShowWeb,
@@ -279,7 +290,7 @@ mod tests {
         AppAction::Quit,
     ];
 
-    /// ACCELS 非空、覆盖全部 14 个动作（ShowShortcuts 与 TextScaleUp 各 2 条），且每条字段齐备。
+    /// ACCELS 非空、覆盖全部 15 个动作（ShowShortcuts 与 TextScaleUp 各 2 条），且每条字段齐备。
     #[test]
     fn accels_cover_every_action() {
         assert!(!ACCELS.is_empty());
@@ -334,6 +345,17 @@ mod tests {
             Some(AppAction::ShowShortcuts)
         );
         assert_eq!(dispatch_key(Key::q, ctrl, true), Some(AppAction::Quit));
+        // 命令面板：Ctrl + P（大小写同键）。
+        assert_eq!(
+            dispatch_key(Key::p, ctrl, true),
+            Some(AppAction::OpenCommandPalette)
+        );
+        assert_eq!(
+            dispatch_key(Key::P, ctrl, true),
+            Some(AppAction::OpenCommandPalette)
+        );
+        assert_eq!(dispatch_key(Key::p, ctrl, false), None);
+        assert_eq!(dispatch_key(Key::p, none, true), None);
         // 别名：Ctrl + F 同 Ctrl + K；F9 同 Ctrl + B；Ctrl + R 刷新 Web 页。
         assert_eq!(dispatch_key(Key::f, ctrl, true), Some(AppAction::FocusSearch));
         assert_eq!(dispatch_key(Key::F, ctrl, true), Some(AppAction::FocusSearch));
@@ -424,30 +446,31 @@ mod tests {
         assert_eq!(dispatch_key(Key::z, ctrl, true), None);
     }
 
-    /// 速查表「导航与窗口」渲染 12 行：同标题相邻记录合并（Ctrl + K / Ctrl + F、
+    /// 速查表「导航与窗口」渲染 13 行：同标题相邻记录合并（Ctrl + K / Ctrl + F、
     /// Ctrl + B / F9、Ctrl + 1 / Ctrl + 2、Alt + ← / Alt + →、F1 / Ctrl + ?、Ctrl + = / Ctrl + +）。
     #[test]
     fn shortcut_rows_merges_same_titled_accels() {
         let rows = shortcut_rows(GROUP_NAVIGATION);
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 13);
         assert_eq!(rows[0], ("新建对话", "Ctrl + N".to_string()));
         assert_eq!(rows[1], ("搜索会话", "Ctrl + K / Ctrl + F".to_string()));
-        assert_eq!(rows[2], ("折叠 / 展开侧栏", "Ctrl + B / F9".to_string()));
+        assert_eq!(rows[2], ("命令面板", "Ctrl + P".to_string()));
+        assert_eq!(rows[3], ("折叠 / 展开侧栏", "Ctrl + B / F9".to_string()));
         assert_eq!(
-            rows[3],
+            rows[4],
             ("切换到 Bot / Web", "Ctrl + 1 / Ctrl + 2".to_string())
         );
-        assert_eq!(rows[4], ("刷新 Web 页面", "Ctrl + R".to_string()));
+        assert_eq!(rows[5], ("刷新 Web 页面", "Ctrl + R".to_string()));
         assert_eq!(
-            rows[5],
+            rows[6],
             ("Web 后退 / 前进", "Alt + ← / Alt + →".to_string())
         );
-        assert_eq!(rows[6], ("打开设置", "Ctrl + ,".to_string()));
-        assert_eq!(rows[7], ("快捷键帮助", "F1 / Ctrl + ?".to_string()));
-        assert_eq!(rows[8], ("放大字号", "Ctrl + = / Ctrl + +".to_string()));
-        assert_eq!(rows[9], ("缩小字号", "Ctrl + -".to_string()));
-        assert_eq!(rows[10], ("恢复默认字号", "Ctrl + 0".to_string()));
-        assert_eq!(rows[11], ("退出应用", "Ctrl + Q".to_string()));
+        assert_eq!(rows[7], ("打开设置", "Ctrl + ,".to_string()));
+        assert_eq!(rows[8], ("快捷键帮助", "F1 / Ctrl + ?".to_string()));
+        assert_eq!(rows[9], ("放大字号", "Ctrl + = / Ctrl + +".to_string()));
+        assert_eq!(rows[10], ("缩小字号", "Ctrl + -".to_string()));
+        assert_eq!(rows[11], ("恢复默认字号", "Ctrl + 0".to_string()));
+        assert_eq!(rows[12], ("退出应用", "Ctrl + Q".to_string()));
         assert!(shortcut_rows("不存在分组").is_empty());
     }
 

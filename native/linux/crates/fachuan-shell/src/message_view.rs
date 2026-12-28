@@ -14,6 +14,7 @@ use fachuan_core::markdown::{
     first_changed_block, inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv,
     MarkdownBlock,
 };
+use fachuan_core::session_find::{self, SessionFindHit, SessionFindLayout, SessionFindNavigation};
 use fachuan_core::turn_outline::{
     LaneUsageChipPresentation, TurnLaneStats, TurnOutline, TurnOutlineActiveSelection,
     TurnOutlineItem, TurnOutlineVisibility, TurnRunStats, TurnStatsFormatting, TurnStatsLedger,
@@ -142,6 +143,8 @@ pub struct MessageList {
     scroll: gtk4::ScrolledWindow,
     /// 滚动内容的根（`clamp`）：相对它的 y 就是滚动内容坐标，与 vadj 的 value 同口径。
     content_root: libadwaita::Clamp,
+    /// 会话内查找（Ctrl+F）浮层：控件与状态在一处，默认收起。
+    find: Rc<FindPanel>,
     load_more_holder: gtk4::Box,
     messages_box: gtk4::Box,
     pending_box: gtk4::Box,
@@ -245,6 +248,12 @@ impl MessageList {
         root.add_overlay(&jump_button);
         root.add_overlay(&outline.root);
 
+        let row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let find = FindPanel::new(ctx.clone(), scroll.clone(), row_widgets.clone());
+        root.add_overlay(&find.root);
+        find.root.set_visible(false);
+
         let stick_to_bottom = Rc::new(Cell::new(true));
         let programmatic_scroll = Rc::new(Cell::new(false));
         let row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>> =
@@ -315,6 +324,7 @@ impl MessageList {
             root,
             scroll,
             content_root: clamp,
+            find,
             load_more_holder,
             messages_box,
             pending_box,
@@ -407,6 +417,8 @@ impl MessageList {
             self.clear_all_rows();
             self.stick_to_bottom.set(true);
             self.jump_button.set_visible(false);
+            // 切会话后旧命中不再属于当前会话：查找浮层直接收起，下次按最新消息重算。
+            self.find.root.set_visible(false);
         }
 
         let show_empty = draft_mode
@@ -454,10 +466,21 @@ impl MessageList {
         }
     }
 
+    /// 打开会话内查找浮层（Ctrl+F）：清空关键词，按当前已加载消息重算命中并聚焦输入框。
+    ///
+    /// 范围恒为「当前会话已加载的消息」（信息条明写「仅当前会话」），不发任何网络请求。
+    pub fn open_find(&self) {
+        self.find.root.set_visible(true);
+        self.find.entry.set_text("");
+        self.find.refresh_hits();
+        self.find.entry.grab_focus();
+    }
+
     fn clear_all_rows(&self) {
         clear_box(&self.messages_box);
         clear_box(&self.pending_box);
         self.rows.borrow_mut().clear();
+        self.row_widgets.borrow_mut().clear();
         self.pending_rows.borrow_mut().clear();
         self.countdowns.borrow_mut().clear();
         self.active_live.replace(None);
@@ -575,6 +598,7 @@ impl MessageList {
             self.row_widgets.borrow_mut().clear();
             self.layout_digest.replace(layout);
             rows.clear();
+            self.row_widgets.borrow_mut().clear();
             self.active_live.replace(None);
 
             let turns = turn_indices(messages);
@@ -591,6 +615,9 @@ impl MessageList {
                         self.active_live.replace(Some(live.clone()));
                     }
                 }
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(row.id.clone(), row.widget.clone());
                 rows.push(row);
             }
 
@@ -651,6 +678,9 @@ impl MessageList {
                         live_found = Some(live.clone());
                     }
                 }
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(replacement.id.clone(), replacement.widget.clone());
                 rows[idx] = replacement;
             } else {
                 let container = self.lane_container(turns[idx], message, &lanes);
@@ -664,6 +694,9 @@ impl MessageList {
                         live_found = Some(live.clone());
                     }
                 }
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(new_row.id.clone(), new_row.widget.clone());
                 rows.push(new_row);
             }
         }
@@ -2581,6 +2614,307 @@ fn table_block_widget(
     wrap.upcast()
 }
 
+// MARK: - 会话内查找浮层（Ctrl+F）
+
+/// 跳转时命中行顶部保留的滚动余量（逻辑像素）：不贴边，也不带入上一条消息。
+const FIND_SCROLL_LEADING: f64 = 72.0;
+
+/// 信息条三段文案（范围 / 命中数 / 序号徽标）——纯函数，钉住「仅当前会话」口径。
+fn find_info_texts(loaded_count: usize, hit_count: usize, index: i32) -> (String, String, String) {
+    (
+        SessionFindLayout::scope_text(loaded_count),
+        SessionFindLayout::hit_count_text(hit_count),
+        SessionFindLayout::index_badge_text(index, hit_count).unwrap_or_default(),
+    )
+}
+
+/// 命中行的角色前缀（用户消息 / 助手消息）。
+fn find_hit_role_prefix(is_user: bool) -> &'static str {
+    if is_user {
+        "你"
+    } else {
+        "助手"
+    }
+}
+
+/// 命中行的 Pango 标记：`SessionFindLayout::highlighted_segments` 的命中段套 `<b>`，
+/// 其余文本按 Pango 规则转义（snippet 是模型/用户原文，可能含 `&`、`<`）。
+fn find_hit_markup(snippet: &str, query: &str) -> String {
+    let mut out = String::new();
+    for segment in SessionFindLayout::highlighted_segments(snippet, query) {
+        let escaped = glib::markup_escape_text(&segment.text);
+        if segment.is_match {
+            out.push_str("<b>");
+            out.push_str(&escaped);
+            out.push_str("</b>");
+        } else {
+            out.push_str(&escaped);
+        }
+    }
+    out
+}
+
+/// 把命中的消息行滚进视野；行控件不可算尺寸（已脱离树）时返回 false，不报错。
+fn scroll_row_into_view(scroll: &gtk4::ScrolledWindow, row: &gtk4::Widget) -> bool {
+    let Some(bounds) = row.compute_bounds(scroll) else {
+        return false;
+    };
+    let adj = scroll.vadjustment();
+    let max = (adj.upper() - adj.page_size()).max(0.0);
+    let target = (adj.value() + bounds.y() as f64 - FIND_SCROLL_LEADING).clamp(0.0, max);
+    adj.set_value(target);
+    true
+}
+
+/// 会话内查找浮层：搜索输入 + 信息条（范围 / 命中数 / 序号）+ 命中列表。
+///
+/// 只读当前已加载消息（`session_find::hits`），命中后只滚动到对应行控件，
+/// 不改动消息列表、不发网络请求、不排定时器。
+struct FindPanel {
+    root: gtk4::Box,
+    entry: gtk4::SearchEntry,
+    scope_label: gtk4::Label,
+    count_label: gtk4::Label,
+    badge_label: gtk4::Label,
+    results_box: gtk4::Box,
+    scroll: gtk4::ScrolledWindow,
+    row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>>,
+    ctx: Arc<AppContext>,
+    query: RefCell<String>,
+    hits: RefCell<Vec<SessionFindHit>>,
+    rows: RefCell<Vec<gtk4::Button>>,
+    index: Cell<i32>,
+}
+
+impl FindPanel {
+    fn new(
+        ctx: Arc<AppContext>,
+        scroll: gtk4::ScrolledWindow,
+        row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>>,
+    ) -> Rc<Self> {
+        let root = gtk4::Box::new(Orientation::Vertical, 6);
+        root.add_css_class("card");
+        root.set_halign(Align::Center);
+        root.set_valign(Align::Start);
+        root.set_margin_top(10);
+        root.set_margin_start(12);
+        root.set_margin_end(12);
+        root.set_size_request(SessionFindLayout::MAC_WIDTH as i32, -1);
+
+        let entry = gtk4::SearchEntry::new();
+        entry.set_placeholder_text(Some("在当前会话中查找…"));
+        entry.update_property(&[gtk4::accessible::Property::Label("在当前会话中查找")]);
+        root.append(&entry);
+
+        let info_row = gtk4::Box::new(Orientation::Horizontal, 8);
+        info_row.set_margin_start(8);
+        info_row.set_margin_end(8);
+        let scope_label = gtk4::Label::new(None);
+        scope_label.add_css_class("dim-label");
+        scope_label.set_xalign(0.0);
+        scope_label.set_hexpand(true);
+        scope_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        info_row.append(&scope_label);
+        let count_label = gtk4::Label::new(None);
+        count_label.add_css_class("dim-label");
+        info_row.append(&count_label);
+        let badge_label = gtk4::Label::new(None);
+        badge_label.add_css_class("chip");
+        badge_label.add_css_class("chip-meta");
+        info_row.append(&badge_label);
+        root.append(&info_row);
+
+        let results_box = gtk4::Box::new(Orientation::Vertical, 3);
+        results_box.set_margin_bottom(6);
+        results_box.set_margin_start(6);
+        results_box.set_margin_end(6);
+        let results_scroll = gtk4::ScrolledWindow::new();
+        results_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        results_scroll.set_max_content_height(SessionFindLayout::RESULTS_MAX_HEIGHT as i32);
+        results_scroll.set_propagate_natural_height(true);
+        results_scroll.set_child(Some(&results_box));
+        root.append(&results_scroll);
+
+        let panel = Rc::new(Self {
+            root,
+            entry,
+            scope_label,
+            count_label,
+            badge_label,
+            results_box,
+            scroll,
+            row_widgets,
+            ctx,
+            query: RefCell::new(String::new()),
+            hits: RefCell::new(Vec::new()),
+            rows: RefCell::new(Vec::new()),
+            index: Cell::new(0),
+        });
+
+        {
+            let weak = Rc::downgrade(&panel);
+            panel.entry.connect_search_changed(move |entry| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.set_query(&entry.text());
+                }
+            });
+        }
+        {
+            // ↑ / ↓ 步进、Enter 跳转、Esc 收起；在 Capture 阶段拦下，先于 SearchEntry
+            // 自己的按键处理（否则 ↑↓ 会被输入框吃掉）。
+            let weak = Rc::downgrade(&panel);
+            let controller = gtk4::EventControllerKey::new();
+            controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            controller.connect_key_pressed(move |_, key, _, _| {
+                let Some(panel) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                match key {
+                    gtk4::gdk::Key::Down | gtk4::gdk::Key::KP_Down => {
+                        panel.step(1);
+                        glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::Up | gtk4::gdk::Key::KP_Up => {
+                        panel.step(-1);
+                        glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter => {
+                        panel.jump_to(panel.index.get());
+                        glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::Escape => {
+                        panel.root.set_visible(false);
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            panel.root.add_controller(controller);
+        }
+        panel
+    }
+
+    /// 按当前关键词重算命中（打开浮层时用最新已加载消息）。
+    fn refresh_hits(self: &Rc<Self>) {
+        let query = self.query.borrow().clone();
+        self.set_query(&query);
+    }
+
+    fn set_query(self: &Rc<Self>, query: &str) {
+        self.query.replace(query.to_string());
+        let messages = self.ctx.store.messages();
+        *self.hits.borrow_mut() = session_find::hits(&messages, query);
+        self.index.set(0);
+        self.render(messages.len());
+    }
+
+    fn step(self: &Rc<Self>, delta: i32) {
+        let count = self.hits.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let next = SessionFindNavigation::stepped(self.index.get(), delta, count) as i32;
+        self.jump_to(next);
+    }
+
+    /// 跳到第 `index` 条命中：高亮行 + 把对应消息行滚进视野。
+    fn jump_to(self: &Rc<Self>, index: i32) {
+        let count = self.hits.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let clamped = index.clamp(0, count as i32 - 1);
+        self.index.set(clamped);
+        let row_widget = {
+            let hits = self.hits.borrow();
+            let id = hits.get(clamped as usize).map(|hit| hit.id.clone());
+            id.and_then(|id| self.row_widgets.borrow().get(&id).cloned())
+        };
+        if let Some(widget) = row_widget {
+            scroll_row_into_view(&self.scroll, &widget);
+        }
+        self.highlight(clamped);
+    }
+
+    fn highlight(&self, index: i32) {
+        let count = self.hits.borrow().len();
+        let badge = SessionFindLayout::index_badge_text(index, count).unwrap_or_default();
+        self.badge_label.set_text(&badge);
+        for (i, row) in self.rows.borrow().iter().enumerate() {
+            if i as i32 == index {
+                row.add_css_class("suggested-action");
+            } else {
+                row.remove_css_class("suggested-action");
+            }
+        }
+    }
+
+    fn render(self: &Rc<Self>, loaded_count: usize) {
+        clear_box(&self.results_box);
+        self.rows.borrow_mut().clear();
+        let hits: Vec<SessionFindHit> = self.hits.borrow().clone();
+        let query = self.query.borrow().clone();
+        let (scope_text, count_text, badge_text) =
+            find_info_texts(loaded_count, hits.len(), self.index.get());
+        self.scope_label.set_text(&scope_text);
+        self.count_label.set_text(&count_text);
+        self.badge_label.set_text(&badge_text);
+
+        if hits.is_empty() {
+            let has_keyword = !query.trim().is_empty();
+            let hint = gtk4::Label::new(Some(SessionFindLayout::empty_hint(has_keyword)));
+            hint.add_css_class("dim-label");
+            hint.set_margin_top(8);
+            hint.set_margin_bottom(8);
+            self.results_box.append(&hint);
+            if !has_keyword {
+                let detail =
+                    gtk4::Label::new(Some(&SessionFindLayout::empty_hint_detail(loaded_count)));
+                detail.add_css_class("dim-label");
+                self.results_box.append(&detail);
+            }
+            return;
+        }
+
+        for (index, hit) in hits.iter().enumerate() {
+            let button = gtk4::Button::new();
+            button.add_css_class("flat");
+            button.set_halign(Align::Fill);
+            let row = gtk4::Box::new(Orientation::Horizontal, 8);
+            row.set_margin_start(6);
+            row.set_margin_end(6);
+            let role = gtk4::Label::new(Some(find_hit_role_prefix(hit.is_user)));
+            role.add_css_class("chip");
+            role.add_css_class("chip-meta");
+            role.set_valign(Align::Center);
+            row.append(&role);
+            let snippet = gtk4::Label::new(None);
+            snippet.set_markup(&find_hit_markup(&hit.snippet, &query));
+            snippet.set_xalign(0.0);
+            snippet.set_hexpand(true);
+            snippet.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            row.append(&snippet);
+            button.set_child(Some(&row));
+            button.update_property(&[gtk4::accessible::Property::Label(&format!(
+                "{}：{}",
+                find_hit_role_prefix(hit.is_user),
+                hit.snippet
+            ))]);
+            {
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(panel) = weak.upgrade() {
+                        panel.jump_to(index as i32);
+                    }
+                });
+            }
+            self.results_box.append(&button);
+            self.rows.borrow_mut().push(button);
+        }
+        self.highlight(self.index.get());
+    }
+}
+
 // MARK: - Helpers
 
 /// 表格导出的默认文件名：`表格-<时间戳>.xlsx`（纯函数，文件对话框的初始名）。
@@ -3707,11 +4041,11 @@ pub mod context_menu {
 mod tests {
     use super::{
         bubble_stats_text, content_fingerprint, context_menu, context_menu_gesture_phase,
-        device_tool_bar_text, lane_chip_presentation, lane_column_key, lane_layout_digest,
-        message_digest, multi_lane_turns, outline_a11y_label, outline_button_label,
-        outline_digest, pending_entries, resolve_outline_active, should_pace_stream,
-        shows_loading_history, stats_growth, turn_indices, xlsx_default_filename,
-        xlsx_workbook_bytes,
+        device_tool_bar_text, find_hit_markup, find_hit_role_prefix, find_info_texts,
+        lane_chip_presentation, lane_column_key, lane_layout_digest, message_digest,
+        multi_lane_turns, outline_a11y_label, outline_button_label, outline_digest,
+        pending_entries, resolve_outline_active, should_pace_stream, shows_loading_history,
+        stats_growth, turn_indices, xlsx_default_filename, xlsx_workbook_bytes,
     };
     use fachuan_core::device_tool::{LocalDeviceToolRequest, PendingDeviceToolCall};
     use fachuan_core::turn_outline::{TurnLaneStats, TurnOutlineItem, TurnStatsLedger};
@@ -4393,5 +4727,51 @@ mod tests {
         assert!(text.contains(">200.5<"));
         // 空表也要产出合法工作簿。
         assert_eq!(&xlsx_workbook_bytes(&[], &[])[..2], b"PK");
+    }
+
+    /// 查找信息条三段文案：范围必须明写「仅当前会话」，无命中时不显示序号徽标。
+    #[test]
+    fn find_info_texts_scope_count_and_badge_follow_session_find_layout() {
+        let (scope, count, badge) = find_info_texts(7, 3, 1);
+        assert_eq!(scope, "已加载 7 条 · 仅当前会话");
+        assert!(scope.contains("仅当前会话"));
+        assert_eq!(count, "找到 3 处");
+        assert_eq!(badge, "2 / 3");
+
+        // 无命中：命中数为 0，序号徽标留空（不伪造「0 / 0」）。
+        let (_, count, badge) = find_info_texts(7, 0, 0);
+        assert_eq!(count, "找到 0 处");
+        assert!(badge.is_empty());
+
+        // 越界序号被夹回末位，与 SessionFindNavigation 同口径。
+        let (_, _, badge) = find_info_texts(7, 3, 99);
+        assert_eq!(badge, "3 / 3");
+    }
+
+    /// 命中行 Pango 标记：命中段加粗、其余转义；查询为空或无命中时整段原样但已转义。
+    #[test]
+    fn find_hit_markup_bolds_matches_and_escapes_pango_markup() {
+        assert_eq!(
+            find_hit_markup("合同纠纷与合同解除", "合同"),
+            "<b>合同</b>纠纷与<b>合同</b>解除"
+        );
+        // 大小写不敏感命中保留原文大小写。
+        assert_eq!(find_hit_markup("abc ABC", "abc"), "<b>abc</b> <b>ABC</b>");
+        // 空关键词整段普通分段；无命中也是普通分段，但 Pango 保留字符必须转义。
+        assert_eq!(find_hit_markup("正文", "  "), "正文");
+        assert_eq!(find_hit_markup("A&B <tag>", "证据"), "A&amp;B &lt;tag&gt;");
+        // 命中词旁边的原文同样转义，不能把用户正文交给 Pango 当标记。
+        assert_eq!(
+            find_hit_markup("<i>合同</i>", "合同"),
+            "&lt;i&gt;<b>合同</b>&lt;/i&gt;"
+        );
+        assert!(find_hit_markup("", "合同").is_empty());
+    }
+
+    /// 命中行角色前缀：用户消息与助手消息必须能被一眼区分（与查找结果排序无关）。
+    #[test]
+    fn find_hit_role_prefix_distinguishes_user_and_assistant() {
+        assert_eq!(find_hit_role_prefix(true), "你");
+        assert_eq!(find_hit_role_prefix(false), "助手");
     }
 }
