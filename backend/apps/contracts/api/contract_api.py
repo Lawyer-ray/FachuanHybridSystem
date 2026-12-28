@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
@@ -87,6 +87,7 @@ def _get_access_policy() -> Any:
 async def list_contracts(  # pragma: no cover
     request: HttpRequest,
     case_type: str | None = None,
+    case_group: Literal["litigation", "nonlitigation"] | None = None,
     status: str | None = None,
     search: str | None = None,
     fee_mode: str | None = None,
@@ -104,6 +105,9 @@ async def list_contracts(  # pragma: no cover
 
     - page 默认 1（旧「不传 page 返回全量裸数组」口径已下线，前端消费方
       均显式传 page）；page_size 上限 500，需要大结果集的消费方显式传。
+    - case_group=litigation|nonlitigation：按诉讼/非诉分组筛选（litigation =
+      civil/criminal/administrative/labor/intl；nonlitigation = special/advisor），
+      与 case_type 同时传入时取交集；facets 计数同样按该组口径统计。
     - slim=true 剔除归档材料清单等重负载字段
     - include_facets=false 跳过 facets 的四次全表聚合（只回 total/items，
       三个 *_counts 为空）。facets 是全库口径、与页码无关，翻页时应传 false
@@ -123,6 +127,7 @@ async def list_contracts(  # pragma: no cover
             page=max(1, page),
             page_size=ps,
             case_type=case_type,
+            case_group=case_group,
             status=status,
             search=search,
             fee_mode=fee_mode,

@@ -219,8 +219,9 @@ class TestScriptExecutorMappings:
         assert result == ("KindType03_04", "")
 
     def test_map_kindtype_admin(self, svc):
+        # 行政（04）未命中行政案由关键词时兜底 KindType04_07（2026-12-28 OA 实测字典，见 c5554c1e4）
         result = svc._map_kindtype("04", [])
-        assert result == ("", "")
+        assert result == ("KindType04_07", "")
 
     def test_map_kindtype_criminal(self, svc):
         result = svc._map_kindtype("05", [])

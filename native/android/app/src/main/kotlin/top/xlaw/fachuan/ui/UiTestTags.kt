@@ -83,7 +83,18 @@ object UiTestTags {
     /** 会话头绑定的专业 Bot 只读胶囊（`BotMetaRow`；`bots` 清单匹配到名字才显示）。 */
     const val BOT_BOUND_BOT = "bot.boundBot"
     const val BOT_CONFIG_SYNC_PENDING = "bot.config.syncPending"
+
+    /** 配置面板「专业 Bot」节：流式回答进行中不可切换的提示行。 */
+    const val BOT_CONFIG_BOTS_BUSY = "bot.config.botsBusy"
     const val BOT_CONTEXT_BADGE = "bot.context.badge"
+
+    // 会话导出 / 复制整段答复（BotMetaRow 更多菜单 + 页面内提示条）
+    const val BOT_META_MORE = "bot.meta.more"
+    const val BOT_META_COPY_ALL = "bot.meta.copyAll"
+    const val BOT_META_EXPORT_MD = "bot.meta.exportMd"
+    const val BOT_META_EXPORT_TXT = "bot.meta.exportTxt"
+    const val BOT_META_EXPORT_JSON = "bot.meta.exportJson"
+    const val BOT_EXPORT_NOTICE = "bot.export.notice"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
     const val BOT_CONTEXT_COMPACT_CANCEL = "bot.context.compactCancel"
     const val BOT_ERROR_BANNER = "bot.error.banner"

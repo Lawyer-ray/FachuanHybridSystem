@@ -5437,4 +5437,44 @@ class StateAppSessionStoreTest {
         pump()
         assertEquals("失败保留旧清单", 1, store.state.value.bots.size)
     }
+
+    @Test
+    fun shareInboundNewLocalDraftKeepsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-shared", name = "分享处理助手"))
+        pump()
+        assertEquals("bot-shared", store.state.value.selectedBotId)
+        // 模拟分享入站：FachuanRoot share 分支 newLocalDraft(keepBotSelection = true) + 写入分享文案
+        store.newLocalDraft(keepBotSelection = true)
+        pump()
+        assertEquals("分享入站不得清掉刚选好的专业 Bot", "bot-shared", store.state.value.selectedBotId)
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(1, doneEvent(22, sessionId = sid)))
+        }
+        store.editDraft { it.copy(text = "请只回复：收到。") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "分享触发建会话带 bot_id 且收尾") {
+            api.createSessionBotCalls.isNotEmpty() && !store.state.value.streaming
+        }
+        pump()
+        assertEquals(listOf<String?>("bot-shared"), api.createSessionBotCalls.toList())
+    }
+
+    @Test
+    fun newLocalDraftDefaultsStillClearsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-clear"))
+        pump()
+        assertEquals("bot-clear", store.state.value.selectedBotId)
+        store.newLocalDraft()
+        pump()
+        assertNull("显式新对话（默认参数）仍清收件人槽", store.state.value.selectedBotId)
+    }
 }

@@ -1299,7 +1299,11 @@ class AppSessionStore internal constructor(
         }
     }
 
-    fun newLocalDraft(scope: SessionScope = SessionScope.chat) {
+    /**
+     * 开一份新本地草稿。默认清空专业 Bot 收件人槽（显式「新对话」不继承上次选的 Bot）；
+     * `keepBotSelection = true` 仅供分享入站等「接着用当前选好的 Bot 处理这段文字」场景。
+     */
+    fun newLocalDraft(scope: SessionScope = SessionScope.chat, keepBotSelection: Boolean = false) {
         val book = draftBook ?: return
         val epoch = accountEpoch
         val key = DraftKey.local(bookAccount(), scope, UUID.randomUUID().toString())
@@ -1330,7 +1334,8 @@ class AppSessionStore internal constructor(
                 isSteering = false,
                 uiActionBanner = null,
                 // 新对话从「不指定专业 Bot」起步（对齐 Apple startDraft 清收件人槽；selectBot 会在此后重新写回）。
-                selectedBotId = null,
+                // 分享入站 keepBotSelection=true：保留用户刚选/最近会话绑定的 Bot（R23-N1）。
+                selectedBotId = if (keepBotSelection) _state.value.selectedBotId else null,
                 // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
