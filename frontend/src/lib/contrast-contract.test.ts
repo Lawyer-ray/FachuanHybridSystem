@@ -211,22 +211,12 @@ function pairKey(pair: PairSpec, mode: Mode): string {
  * 修好之后必须删除对应行——下面有反向断言，留着旧行会挂红。
  */
 const ALLOWLIST: readonly string[] = [
-  // 4.40:1（浅色）。`--muted` #f4f4f5 比 `--card` 白更暗一点，4.83 → 4.40 掉到线下。
-  // 实际用途极少（全仓仅 PhotoPageView 一处 bg-muted 底上的灰字），改令牌或改底都会动到
-  // 其它页面的观感，留给 §8 中性色批次一起做（改令牌不归页面管）。
-  'muted-foreground on muted [light]',
-  // 4.48:1（浅色）。仅 `hover:bg-secondary` 的过渡态（ArchiveOASubmit 等），差 0.02。
-  // 与上一条同因（muted/secondary 同值 #f4f4f5），一并等令牌调值。
-  'status-yellow-fg on muted [light]',
-  // 3.76:1（浅色）。`text-destructive` 在卡片上不足 4.5（暗色 6.50 达标）。
-  // DESIGN.md §3 说「-fg 档对比度归规范管，不归页面管」——即改 `--destructive` 令牌本身，
-  // 但浅色 `#ef4444` 同时是 `--status-red` 与填充色，换值波及全站红字/红底，不属本 PR。
-  'destructive on card [light]',
-  // 1.10:1（浅色）。DESIGN.md §3 写的「与 --card 对比 ≥1.3:1」只对暗色 oklch(0.31)（1.32）成立，
-  // 浅色 `#f4f4f5` 对白实算 1.10——发丝线在浅色下本来就该极淡（它靠明暗差而非线条存在）。
-  // 要达标得把浅色改深到 zinc-200 附近（#e4e4e7 ≈ 1.27 仍差一点，zinc-300 #d4d4d8 ≈ 1.48），
-  // 这是视觉决策，留给设计侧拍板。
-  'border-light on card [light]',
+  // 已清零（2026-12-28）：4 条浅色不达标对全部通过调令牌修复，白名单为空。
+  // 修复方式留在 index.css 的 :root 注释里：
+  //   - muted-foreground on muted [light]：--muted-foreground #71717a → #6b6b73（4.40 → 4.81）
+  //   - status-yellow-fg on muted [light]：--status-yellow-fg #a16207 → #9c5d07（4.48 → 4.80）
+  //   - destructive on card [light]：--destructive #ef4444 → #dc2626（3.76 → 4.83）
+  //   - border-light on card [light]：--border-light #f4f4f5 → #d4d4d8（1.10 → 1.48）
 ] as const
 
 /** 每对在每个主题下算一次，供「达标」与「白名单」两组用例共用（只算一次，几毫秒）。 */
