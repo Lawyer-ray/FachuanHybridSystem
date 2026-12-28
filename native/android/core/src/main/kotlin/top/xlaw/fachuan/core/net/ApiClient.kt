@@ -16,6 +16,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -98,7 +99,7 @@ class ApiClient(
         return authorized { token -> getList("agent/sessions?$query", token, AgentSession.serializer()) }
     }
 
-    fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession {
+    fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String? = null): AgentSession {
         val body = buildString {
             append("{\"title\":\"").append(escape(title)).append("\",")
             append("\"origin\":\"").append(escape(scope.origin)).append("\"")
@@ -109,6 +110,10 @@ class ApiClient(
                 append(",\"contract_id\":${scope.refId}")
             }
             if (!agentKind.isNullOrEmpty()) append(",\"agent_kind\":\"").append(escape(agentKind)).append("\"")
+            val normalizedBotId = botId?.trim().orEmpty()
+            if (normalizedBotId.isNotEmpty()) {
+                append(",\"bot_id\":\"").append(escape(normalizedBotId)).append("\"")
+            }
             append("}")
         }
         return authorized { token -> postJson("agent/sessions", body, token, AgentSession.serializer()) }
@@ -144,6 +149,8 @@ class ApiClient(
 
     fun fetchBackends(): List<BackendOption> =
         authorized { token -> getList("agent/backends", token, BackendOption.serializer()) }
+
+    fun fetchBots(): List<AgentBot> = authorized { token -> getList("agent/bots", token, AgentBot.serializer()) }
 
     fun sessionStats(sessionId: String): SessionStats = authorized { token ->
         getJson("agent/sessions/${encodeSegment(sessionId)}/stats", token, SessionStats.serializer())

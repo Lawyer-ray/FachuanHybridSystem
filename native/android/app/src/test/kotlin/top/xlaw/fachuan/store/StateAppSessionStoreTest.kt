@@ -25,6 +25,7 @@ import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.auth.InMemoryTokenStore
 import top.xlaw.fachuan.core.auth.TokenStore
 import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -97,6 +98,14 @@ private class FakeApi : SessionApi {
 
     @Volatile
     var createSessionImpl: ((String, String?, SessionScope) -> AgentSession)? = null
+
+    @Volatile
+    var createSession4Impl: ((String, String?, SessionScope, String?) -> AgentSession)? = null
+
+    @Volatile
+    var fetchBotsImpl: (() -> List<AgentBot>)? = null
+
+    val createSessionBotCalls: MutableList<String?> = CopyOnWriteArrayList()
     val history: MutableMap<String, List<AgentHistoryMessage>> = java.util.concurrent.ConcurrentHashMap()
 
     @Volatile
@@ -193,6 +202,15 @@ private class FakeApi : SessionApi {
                 contractId = scope.refId.takeIf { scope.kind == SessionScope.Kind.Contract },
                 agentKind = agentKind ?: "pi",
             )
+
+    override fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession {
+        createSessionBotCalls.add(botId)
+        createSession4Impl?.let { return it(title, agentKind, scope, botId) }
+        val created = createSession(title, agentKind, scope)
+        return if (botId.isNullOrBlank()) created else created.copy(botId = botId)
+    }
+
+    override fun fetchBots(): List<AgentBot> = fetchBotsImpl?.invoke() ?: emptyList()
 
     override fun renameSession(sessionId: String, title: String): AgentSession {
         renamed.add(sessionId to title)
@@ -5269,5 +5287,154 @@ class StateAppSessionStoreTest {
             settingsScope.cancel()
             dir.deleteRecursively()
         }
+    }
+
+    // ── 专业 Bot 收件人选择（B23，对齐 Apple P2-6）────────────────────
+
+    private fun bot(
+        id: String,
+        name: String = "合同审查专家",
+        agentKind: String = "pi",
+        model: String = "",
+        scopeOrigin: String = "global",
+        scopeRefId: Int? = null,
+        scopeTitle: String = "",
+    ) = AgentBot(
+        botId = id,
+        name = name,
+        agentKind = agentKind,
+        model = model,
+        scopeOrigin = scopeOrigin,
+        scopeRefId = scopeRefId,
+        scopeTitle = scopeTitle,
+    )
+
+    @Test
+    fun selectBotOnNewDraftSetsSelectedBotAndCreatesSessionWithBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        val expert = bot("bot-expert")
+        store.selectBot(expert)
+        pump()
+        assertEquals("bot-expert", store.state.value.selectedBotId)
+        assertNull("新对话点选全局 Bot 不重开草稿", store.state.value.currentSessionId)
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(1, doneEvent(21, sessionId = sid)))
+        }
+        assertTrue(sendText("审查这份合同"))
+        pump()
+        awaitUntil(message = "建会话带 bot_id 且收尾") {
+            api.createSessionBotCalls.isNotEmpty() && !store.state.value.streaming
+        }
+        pump()
+        assertEquals(listOf<String?>("bot-expert"), api.createSessionBotCalls.toList())
+        assertEquals("bot-expert", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun selectBotWithCaseScopeStartsDraftInThatScope() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.selectBot(
+            bot("bot-case", name = "案件助手", scopeOrigin = "case", scopeRefId = 7, scopeTitle = "某合同纠纷"),
+        )
+        pump()
+        val state = store.state.value
+        assertNull("带范围 Bot 切到新本地草稿", state.currentSessionId)
+        assertEquals(SessionScope(SessionScope.Kind.Case, 7, "某合同纠纷"), state.scope)
+        assertEquals("bot-case", state.selectedBotId)
+    }
+
+    @Test
+    fun selectBotOnExistingSessionStartsNewDraft() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.selectBot(bot("bot-global"))
+        pump()
+        val state = store.state.value
+        assertNull("旧会话上点全局 Bot 必须开新稿，不能改绑既有会话", state.currentSessionId)
+        assertEquals("bot-global", state.selectedBotId)
+    }
+
+    @Test
+    fun selectSessionBackfillsSelectedBotIdFromSession() {
+        assertNull(loginBlocking("alice"))
+        val bound = AgentSession(
+            sessionId = "s-bot",
+            title = "带 Bot 会话",
+            origin = "chat",
+            botId = "bot-A",
+        )
+        val bare = AgentSession(sessionId = "s-bare", title = "裸会话", origin = "chat", botId = "  ")
+        seedSessions(bound, bare)
+        store.selectSession("s-bot")
+        pump()
+        assertEquals("bot-A", store.state.value.selectedBotId)
+        store.selectSession("s-bare")
+        pump()
+        assertNull("裸会话/空白 bot_id 必须清槽", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun newLocalDraftClearsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-1"))
+        pump()
+        assertEquals("bot-1", store.state.value.selectedBotId)
+        store.newLocalDraft()
+        pump()
+        assertNull("新对话不继承上次选的专业 Bot", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun selectBotWhileStreamingShowsErrorAndDoesNotChange() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(2, doneEvent(31, sessionId = sid)))
+        }
+        assertTrue(sendText("流式问题"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+        store.selectBot(bot("bot-late"))
+        pump()
+        assertEquals("请等本轮结束再切换专业 Bot", store.state.value.errorMessage)
+        assertNull("流式中拒绝切换，不改收件人槽", store.state.value.selectedBotId)
+        assertEquals("sA", store.state.value.currentSessionId)
+        release.countDown()
+        awaitUntil(message = "流式收尾") { !store.state.value.streaming }
+    }
+
+    @Test
+    fun loadBotsFetchesListAndKeepsOldOnFailure() {
+        assertNull(loginBlocking("alice"))
+        pump()
+        api.fetchBotsImpl = { listOf(bot("b-1", name = "合同审查专家")) }
+        store.loadBots()
+        pump()
+        awaitUntil(message = "bots 加载") { store.state.value.bots.size == 1 }
+        assertEquals("合同审查专家", store.state.value.bots.single().name)
+        api.fetchBotsImpl = { throw ApiError.Transport(IOException("offline")) }
+        store.loadBots()
+        pump()
+        Thread.sleep(20)
+        pump()
+        assertEquals("失败保留旧清单", 1, store.state.value.bots.size)
     }
 }

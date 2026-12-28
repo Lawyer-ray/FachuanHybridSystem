@@ -251,7 +251,18 @@
       "get": {
         "operationId": "apps_core_api_list_system_configs",
         "summary": "List System Configs",
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_inactive",
+            "schema": {
+              "default": false,
+              "title": "Include Inactive",
+              "type": "boolean"
+            },
+            "required": false
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -264,7 +275,7 @@
             }
           }
         },
-        "description": "返回所有启用的系统配置，按 category 分组。secret 字段的 value 返回 '******'。",
+        "description": "返回系统配置，按 category 分组。默认仅返回启用项；include_inactive=true 返回全部。secret 的 value 恒为 '******'。",
         "tags": [
           "系统配置"
         ],
@@ -340,6 +351,62 @@
           },
           "required": true
         },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/config/system-configs/init-defaults": {
+      "post": {
+        "operationId": "apps_core_api_init_default_system_configs",
+        "summary": "Init Default System Configs",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfigInitDefaultsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "初始化缺失的默认系统配置项（跳过由平台管理页负责的 ai / document_parsing）。",
+        "tags": [
+          "系统配置"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/config/system-configs/clear-cache": {
+      "post": {
+        "operationId": "apps_core_api_clear_system_config_cache",
+        "summary": "Clear System Config Cache",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfigClearCacheOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "清除全部系统配置缓存。",
+        "tags": [
+          "系统配置"
+        ],
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -37250,10 +37317,33 @@
   },
   "components": {
     "schemas": {
+      "SystemConfigCategoryOut": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "SystemConfigCategoryOut",
+        "type": "object"
+      },
       "SystemConfigGroupOut": {
         "properties": {
           "category": {
             "title": "Category",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
             "type": "string"
           },
           "items": {
@@ -37301,6 +37391,78 @@
             "default": true,
             "title": "Has Value",
             "type": "boolean"
+          },
+          "value_kind": {
+            "default": "text",
+            "title": "Value Kind",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/SystemConfigOptionOut"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "boolean_values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Boolean Values",
+            "type": "array"
+          },
+          "is_multi_key": {
+            "default": false,
+            "title": "Is Multi Key",
+            "type": "boolean"
+          },
+          "description_locked": {
+            "default": false,
+            "title": "Description Locked",
+            "type": "boolean"
+          },
+          "masked_display": {
+            "default": "",
+            "title": "Masked Display",
+            "type": "string"
+          },
+          "masked_segments": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Segments",
+            "type": "array"
+          },
+          "value_summary": {
+            "default": "",
+            "title": "Value Summary",
+            "type": "string"
+          },
+          "segment_count": {
+            "default": 0,
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "decrypt_failed": {
+            "default": false,
+            "title": "Decrypt Failed",
+            "type": "boolean"
+          },
+          "decrypt_error": {
+            "default": "",
+            "title": "Decrypt Error",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "required": [
@@ -37322,12 +37484,37 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/SystemConfigCategoryOut"
+            },
+            "title": "Categories",
+            "type": "array"
           }
         },
         "required": [
           "groups"
         ],
         "title": "SystemConfigListOut",
+        "type": "object"
+      },
+      "SystemConfigOptionOut": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "SystemConfigOptionOut",
         "type": "object"
       },
       "SystemConfigUpdateOut": {
@@ -37400,6 +37587,50 @@
           "key"
         ],
         "title": "SystemConfigCreateIn",
+        "type": "object"
+      },
+      "SystemConfigInitDefaultsOut": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "created_count": {
+            "title": "Created Count",
+            "type": "integer"
+          },
+          "created_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Created Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "created_count",
+          "created_keys"
+        ],
+        "title": "SystemConfigInitDefaultsOut",
+        "type": "object"
+      },
+      "SystemConfigClearCacheOut": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "cleared_count": {
+            "title": "Cleared Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "cleared_count"
+        ],
+        "title": "SystemConfigClearCacheOut",
         "type": "object"
       },
       "SystemConfigPatchIn": {

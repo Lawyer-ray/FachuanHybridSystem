@@ -235,7 +235,7 @@ export interface paths {
         };
         /**
          * List System Configs
-         * @description 返回所有启用的系统配置，按 category 分组。secret 字段的 value 返回 '******'。
+         * @description 返回系统配置，按 category 分组。默认仅返回启用项；include_inactive=true 返回全部。secret 的 value 恒为 '******'。
          */
         get: operations["apps_core_api_list_system_configs"];
         /**
@@ -248,6 +248,46 @@ export interface paths {
          * @description 创建新的系统配置项。
          */
         post: operations["apps_core_api_create_system_config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/system-configs/init-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Init Default System Configs
+         * @description 初始化缺失的默认系统配置项（跳过由平台管理页负责的 ai / document_parsing）。
+         */
+        post: operations["apps_core_api_init_default_system_configs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/system-configs/clear-cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear System Config Cache
+         * @description 清除全部系统配置缓存。
+         */
+        post: operations["apps_core_api_clear_system_config_cache"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16381,10 +16421,22 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** SystemConfigCategoryOut */
+        SystemConfigCategoryOut: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
+        };
         /** SystemConfigGroupOut */
         SystemConfigGroupOut: {
             /** Category */
             category: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
             /** Items */
             items: components["schemas"]["SystemConfigItemOut"][];
         };
@@ -16407,11 +16459,68 @@ export interface components {
              * @default true
              */
             has_value: boolean;
+            /**
+             * Value Kind
+             * @default text
+             */
+            value_kind: string;
+            /** Options */
+            options?: components["schemas"]["SystemConfigOptionOut"][];
+            /** Boolean Values */
+            boolean_values?: string[];
+            /**
+             * Is Multi Key
+             * @default false
+             */
+            is_multi_key: boolean;
+            /**
+             * Description Locked
+             * @default false
+             */
+            description_locked: boolean;
+            /**
+             * Masked Display
+             * @default
+             */
+            masked_display: string;
+            /** Masked Segments */
+            masked_segments?: string[];
+            /**
+             * Value Summary
+             * @default
+             */
+            value_summary: string;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count: number;
+            /**
+             * Decrypt Failed
+             * @default false
+             */
+            decrypt_failed: boolean;
+            /**
+             * Decrypt Error
+             * @default
+             */
+            decrypt_error: string;
+            /** Updated At */
+            updated_at?: string | null;
         };
         /** SystemConfigListOut */
         SystemConfigListOut: {
             /** Groups */
             groups: components["schemas"]["SystemConfigGroupOut"][];
+            /** Categories */
+            categories?: components["schemas"]["SystemConfigCategoryOut"][];
+        };
+        /** SystemConfigOptionOut */
+        SystemConfigOptionOut: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
         };
         /** SystemConfigUpdateOut */
         SystemConfigUpdateOut: {
@@ -16453,6 +16562,22 @@ export interface components {
              * @default false
              */
             is_secret: boolean;
+        };
+        /** SystemConfigInitDefaultsOut */
+        SystemConfigInitDefaultsOut: {
+            /** Success */
+            success: boolean;
+            /** Created Count */
+            created_count: number;
+            /** Created Keys */
+            created_keys: string[];
+        };
+        /** SystemConfigClearCacheOut */
+        SystemConfigClearCacheOut: {
+            /** Success */
+            success: boolean;
+            /** Cleared Count */
+            cleared_count: number;
         };
         /** SystemConfigPatchIn */
         SystemConfigPatchIn: {
@@ -36133,7 +36258,9 @@ export interface operations {
     };
     apps_core_api_list_system_configs: {
         parameters: {
-            query?: never;
+            query?: {
+                include_inactive?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -36195,6 +36322,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemConfigItemOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_init_default_system_configs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigInitDefaultsOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_clear_system_config_cache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigClearCacheOut"];
                 };
             };
         };
@@ -56413,4 +56580,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: de7e11be223a8c030bcb8d69596b48bdd2d992f030d2f68c74dba0e353c4f207
+// openapi-json-sha256: 5bdc3e9dfed850f255199a765dbf0e6d39769255d396c08e1163b49cd5245173
