@@ -3,6 +3,7 @@ package top.xlaw.fachuan.ui.shell
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -11,9 +12,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -99,6 +104,9 @@ class TopBarAndSidebarTest {
             ModeSegmentedPill(selectedTab = selected, onSelectTab = { selected = it })
         }
         composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_BOT).assertIsSelected()
+        // TalkBack / uiautomator：节点必须带非空 content-desc（Bot/Web），不能只有 selected=true
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_BOT).assertContentDescriptionEquals("Bot")
+        composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_WEB).assertContentDescriptionEquals("Web")
         composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_WEB).assertIsNotSelected()
         composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_TRACK).assertIsDisplayed()
         composeRule.onNodeWithTag(UiTestTags.SHELL_TAB_INDICATOR).assertIsDisplayed()
@@ -288,6 +296,53 @@ class TopBarAndSidebarTest {
         composeRule.onNodeWithText("main-content").assertIsDisplayed()
     }
 
+    // ── R13 P1 回归：侧栏宽度不得被双重 32% 压成 10.2% ────────────────────
+
+    @Test
+    fun twoPaneSidebarFrameFillsAdaptiveSlotAtThirtyTwoPercentOfScreen() {
+        var drawerSlotWidthPx by mutableStateOf(0)
+        var headerWidthPx by mutableStateOf(0)
+        setThemedContent {
+            // requiredSize：绕过 Robolectric 默认 320dp 窗口约束，强制 1200dp 宽的双栏画布
+            Box(modifier = Modifier.requiredSize(1200.dp, 600.dp)) {
+                AdaptiveBotShell(
+                    widthSizeClass = twoPaneClass(),
+                    heightSizeClass = twoPaneClass(),
+                    sidebarCollapsed = false,
+                    onToggleSidebar = {},
+                    drawer = {
+                        // 与 BotTabContent 同构：AdaptiveBotShell 限宽 32%，BotSidebarFrame 必须占满槽位
+                        BotSidebarFrame(modifier = Modifier.onSizeChanged { drawerSlotWidthPx = it.width }) {
+                            ShellDrawerHeader(
+                                showSidebarCollapse = true,
+                                onCollapseSidebar = {},
+                                onNewChat = {},
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onSizeChanged { headerWidthPx = it.width },
+                            )
+                        }
+                    },
+                    content = {
+                        androidx.compose.material3.Text("main-content")
+                    },
+                )
+            }
+        }
+        val density = composeRule.density
+        composeRule.runOnIdle {
+            val slotDp = with(density) { drawerSlotWidthPx.toDp().value }
+            val headerDp = with(density) { headerWidthPx.toDp().value }
+            // 1200dp × 0.32 = 384dp；旧回归（双重 0.32）只有 122.88dp
+            assertTrue("侧栏槽位应为 384dp 左右，实际 ${slotDp}dp", slotDp in 380f..390f)
+            // 头部占满侧栏内容区（扣掉 0.5dp 分隔线 + 外层水平 padding 8dp 后仍应 > 370dp）
+            assertTrue("侧栏头部宽度应接近槽位宽度，实际 ${headerDp}dp", headerDp > 370f)
+            assertTrue("侧栏头部不得再被二次 0.32 压缩到 ~123dp，实际 ${headerDp}dp", headerDp > 300f)
+        }
+        // 画布 1200dp 超出 Robolectric 默认窗口，只断言主内容区存在（不被收起逻辑吃掉）
+        composeRule.onNodeWithText("main-content").assertExists()
+    }
+
     // ── 侧栏头部收起按钮 ──────────────────────────────────────────────────
 
     @Test
@@ -303,8 +358,17 @@ class TopBarAndSidebarTest {
         }
         composeRule.onNodeWithTag(UiTestTags.SHELL_DRAWER_COLLAPSE).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("收起侧边栏").assertIsDisplayed()
+        // R13 P3-1：testTag 所在节点自身 content-desc 非空且触控区 ≥ 48×48dp（不再被 36dp 压掉）
+        composeRule.onNodeWithTag(UiTestTags.SHELL_DRAWER_COLLAPSE)
+            .assertContentDescriptionEquals("收起侧边栏")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithTag(UiTestTags.SHELL_DRAWER_COLLAPSE).performClick()
         assertEquals(1, collapses)
+        composeRule.onNodeWithTag(UiTestTags.SHELL_DRAWER_NEW_CHAT)
+            .assertContentDescriptionEquals("新对话")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithTag(UiTestTags.SHELL_DRAWER_NEW_CHAT).performClick()
         assertEquals(1, newChats)
     }
