@@ -230,7 +230,8 @@ fun FachuanRoot(
             }
 
             if (event.share != null || event.shareUris.isNotEmpty()) {
-                store.newLocalDraft()
+                // 分享入站沿用当前已选好的专业 Bot（或最近绑定 Bot 的会话回填值）；显式「新对话」才清槽。
+                store.newLocalDraft(keepBotSelection = true)
                 routed.draftText?.let { sharedText ->
                     store.editDraft { it.copy(text = sharedText) }
                 }
