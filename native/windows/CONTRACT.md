@@ -16,51 +16,61 @@ native/windows/
 ├── README.md                   # 构建 / 运行 / 环境变量说明
 ├── Fachuan.sln
 ├── Directory.Build.props       # Nullable enable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 41 个文件
+├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 54 个文件
 │   ├── AccountIdentity.cs      # 账号身份判定（换号 / tokenUpdate 决策）
-│   ├── ApiClient.cs            # Bearer 注入 + 401 单飞刷新后重放一次
+│   ├── ApiClient.cs            # Bearer 注入 + 401 单飞刷新后重放一次（含 PUT/DELETE 空体/GetRaw）
 │   ├── AppPaths.cs             # 数据目录（FACHUAN_DATA_DIR 覆盖）
 │   ├── AppVersion.cs           # 语义版本解析 / 比较（更新检查用）
 │   ├── Auth.cs                 # ICredentialStore / FileCredentialStore / AuthManager
 │   ├── CodeHighlighter.cs      # 轻量语法高亮 tokenizer（python/csharp/json/sql…）
+│   ├── ConflictCheck.cs        # 利冲三色模型 + /cc 解析 + 线缆/留痕模型
 │   ├── ContextBudget.cs        # 上下文水位 / 压缩提示计算
+│   ├── ContextMenuPlanner.cs   # 右键菜单规划（9+ 类对象 + 隐私锁/高风险不变量 + 图标常量）
 │   ├── CopilotStore.cs         # 会话/消息/发送/停止/审批/提问/重试/重生成/steer 状态
 │   ├── DebugBuildGate.cs       # FACHUAN_DEBUG_LOCAL / FACHUAN_DEV_LOGIN 门控
 │   ├── DeploymentUrl.cs        # 服务器 / Web 地址校验（非回环强制 https）
 │   ├── DisplayHelpers.cs       # 会话/文案/标题栏副标题/附件限制/消息动作辅助
+│   ├── DomainModels.cs         # 域补充线缆模型（后台任务/用量/文件夹/搜索/微信/Bot/folder-refs）
 │   ├── DraftStorage.cs         # 草稿持久化（DPAPI 加密 drafts.json）
 │   ├── Error.cs                # FachuanException
 │   ├── FachuanHttp.cs          # HttpClient 工厂（代理绕过内网/回环）
 │   ├── ImeGuard.cs             # IME 组合态守卫（搜索框 / 快捷键）
 │   ├── LaunchArguments.cs      # --session 启动参数 / 通知激活 id 白名单
+│   ├── LegalCitation.cs        # 法律引注格式化 + PDF 摘录 + 内联清洗
 │   ├── LiveCopilotApi.cs       # ICopilotApi + 真实后端端点 + ScopeOptionsApi
 │   ├── LogRedaction.cs         # 日志脱敏（secret/email/path/用户段，[GeneratedRegex]）
 │   ├── LoginForm.cs            # 登录表单校验纯逻辑
 │   ├── Markdown.cs             # Markdown 块解析 + MarkdownBlockCache
 │   ├── MarkdownIncremental.cs  # 流式增量块稳定前缀
 │   ├── MarkdownInlineCache.cs  # 行内 span 缓存
+│   ├── McpServerModels.cs      # 外部 MCP 管理 + 全局审批模式 + slug 归一化线缆模型
 │   ├── MessageHelpers.cs       # CitationView / ToolView / ChatLayout / TimeText
 │   ├── MessageReplay.cs        # 重生成 / 续写可行性
 │   ├── MessageSearch.cs        # 会话内消息搜索（缓存）
 │   ├── Models.cs               # 全部 wire 模型 + 宽容反序列化（FachuanJson）
+│   ├── MultiLaneModel.cs       # 多栏回答纯模型（目录/校验/选择/发前计划/运行投影）
 │   ├── OriginPolicy.cs         # WebView 允许 origin 判定（loopback 别名）
+│   ├── Pseudonymizer.cs        # 端侧假名化 + 流式还原 + AES-GCM 会话映射
 │   ├── ScopeMenuModel.cs       # 侧栏范围菜单纯模型（按 kind 分组 + 每类限额 + 截断提示）
 │   ├── ScrollAnchorMath.cs     # 贴底/锚点滚动纯数学
 │   ├── SessionListSync.cs      # 侧栏列表就地增量对账
 │   ├── SessionSidebarReset.cs  # 登出/换号时侧栏清态策略（SessionSidebarState / SidebarResetPolicy）
 │   ├── SessionSearch.cs        # 会话搜索排序 + 标题命中 span
 │   ├── SettingsSchema.cs       # settings.json 版本/字段校验
+│   ├── SkillModels.cs          # Skills 清单/详情分离模型 + 配额/校验/内容回执
 │   ├── SmoothStream.cs         # 流式平滑显示节流
 │   ├── Sse.cs                  # 字节级增量 SSE 解码器
 │   ├── StreamAccumulator.cs    # SSE 事件归并到气泡
 │   ├── ToastIdentity.cs        # 通知去重标识
 │   ├── Transcript.cs           # 引用块解析 / 历史 → 气泡
+│   ├── TurnOutline.cs          # 轮次大纲 + 输出速度/用量纯函数与格式分档
 │   ├── UpdateCheck.cs          # 手动检查更新清单（无自动下载）
 │   ├── WebBridge.cs            # WebView2 bootstrap 脚本 / 桥协议常量
 │   ├── WebBridgeProtocol.cs    # 桥消息解析（tokenUpdate/refresh/logout）
 │   ├── WebViewProfilePolicy.cs # WebView2 一次性 UDF 目录策略
 │   ├── WindowAccelerators.cs   # 窗口快捷键映射 + Web 转发脚本
-│   └── WindowPlacementEngine.cs# 多显示器 / 混合 DPI 窗口位置与最小尺寸
+│   ├── WindowPlacementEngine.cs# 多显示器 / 混合 DPI 窗口位置与最小尺寸
+│   └── XlsxExporter.cs         # 零依赖 .xlsx 导出（表格类型推断 + SUM 合计 + 中文列宽）
 ├── Fachuan.Core.Tests/         # xUnit 单测（net8.0，跨平台）
 └── Fachuan.Shell/              # WinUI 3 桌面壳（net8.0-windows10.0.19041.0，x64 / ARM64）
     ├── App.xaml(.cs)

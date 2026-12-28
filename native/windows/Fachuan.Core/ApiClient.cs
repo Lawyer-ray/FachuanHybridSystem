@@ -5,6 +5,13 @@ using System.Text.Json;
 namespace Fachuan.Core;
 
 /// <summary>
+/// A raw (non-JSON) download: body plus the two response headers the preview callers need.
+/// <see cref="Mime"/> is the bare media type (<c>text/html</c>, no parameters), or
+/// <c>application/octet-stream</c> when the server sent none.
+/// </summary>
+public sealed record RawResponse(byte[] Body, string Mime, string? LastModified, int Status);
+
+/// <summary>
 /// JSON API client with Bearer injection and one-shot 401 refresh/replay.
 /// </summary>
 public sealed class ApiClient : IDisposable
@@ -26,6 +33,9 @@ public sealed class ApiClient : IDisposable
     {
         if (_ownsHttp) _http.Dispose();
     }
+
+    /// <summary>Size ceiling for <see cref="GetRawAsync"/>; above it the download is refused.</summary>
+    public int MaxRawResponseBytes { get; init; } = 50 * 1024 * 1024;
 
     public string BaseUrl => _baseUrl;
 
@@ -65,6 +75,68 @@ public sealed class ApiClient : IDisposable
 
     public Task<T?> DeleteAsync<T>(string path, CancellationToken ct = default) where T : class =>
         RequestJsonAsync<T>(HttpMethod.Delete, path, null, null, ct);
+
+    public Task<T?> PutAsync<T>(string path, object body, CancellationToken ct = default) where T : class =>
+        RequestJsonAsync<T>(HttpMethod.Put, path, null, body, ct);
+
+    /// <summary>
+    /// DELETE for endpoints whose success carries no payload (<c>DELETE /agent/skills/{key}</c>
+    /// answers 204). A 200 with an empty or JSON body also counts as success, so the same call
+    /// works for <c>DELETE /agent/mcp-servers/{id}</c> (<c>{"deleted":true}</c>); use
+    /// <see cref="DeleteAsync{T}"/> instead when the receipt body is actually needed.
+    /// </summary>
+    public Task DeleteVoidAsync(string path, CancellationToken ct = default) =>
+        RequestVoidAsync(HttpMethod.Delete, path, ct);
+
+    /// <summary>
+    /// Raw GET (file downloads): Bearer injection plus the same one-shot 401 refresh/replay as the
+    /// JSON verbs. The body is streamed against <see cref="MaxRawResponseBytes"/> so a runaway
+    /// response cannot exhaust memory. Danger classification (inline HTML/SVG) is the caller's
+    /// policy, not the transport's — see <see cref="DownloadedFolderFile.FromRaw"/>.
+    /// </summary>
+    public async Task<RawResponse> GetRawAsync(string path, IDictionary<string, string>? query = null,
+        CancellationToken ct = default)
+    {
+        var url = BuildUrl(path, query);
+        var access = await _tokenStore.AccessTokenAsync(ct);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrEmpty(access))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            }
+            using var resp = await SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                if (attempt == 0)
+                {
+                    var refreshed = await _tokenStore.RefreshTokensAsync(ct);
+                    access = refreshed.Access;
+                    continue;
+                }
+                throw FachuanException.Unauthorized();
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                // Deliberately not reading the error body: it is business data and FachuanException
+                // must stay free of it.
+                throw FachuanException.Http((int)resp.StatusCode);
+            }
+            var body = await ReadBytesCappedAsync(resp, MaxRawResponseBytes, ct);
+            var mime = resp.Content.Headers.ContentType?.MediaType;
+            var lastModified = resp.Content.Headers.TryGetValues("Last-Modified", out var values)
+                ? values.FirstOrDefault()?.Trim()
+                : null;
+            return new RawResponse(
+                body,
+                string.IsNullOrWhiteSpace(mime) ? "application/octet-stream" : mime.Trim().ToLowerInvariant(),
+                lastModified,
+                (int)resp.StatusCode);
+        }
+        throw FachuanException.Unauthorized();
+    }
 
     public async Task<T?> UploadAsync<T>(string path, string filename, string mime, byte[] data, CancellationToken ct = default)
         where T : class
@@ -148,14 +220,17 @@ public sealed class ApiClient : IDisposable
         throw FachuanException.Unauthorized();
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+    private Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct) =>
+        // ResponseContentRead (not HeadersRead): HttpClient.Timeout must also cover reading the
+        // JSON/upload response body, otherwise a backend that stalls after headers hangs a store
+        // call forever with its state flag stuck (e.g. IsSubmitting / IsLoadingHistory).
+        SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, HttpCompletionOption completion, CancellationToken ct)
     {
         try
         {
-            // ResponseContentRead (not HeadersRead): HttpClient.Timeout must also cover reading the
-            // JSON/upload response body, otherwise a backend that stalls after headers hangs a store
-            // call forever with its state flag stuck (e.g. IsSubmitting / IsLoadingHistory).
-            return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+            return await _http.SendAsync(req, completion, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -171,6 +246,62 @@ public sealed class ApiClient : IDisposable
         {
             throw FachuanException.Network(e.Message);
         }
+    }
+
+    /// <summary>
+    /// DELETE-shaped call whose success has no payload: 204 with no body, or 200 with an empty or
+    /// JSON body, both count as success. Errors never echo the response body.
+    /// </summary>
+    private async Task RequestVoidAsync(HttpMethod method, string path, CancellationToken ct)
+    {
+        var url = BuildUrl(path);
+        var access = await _tokenStore.AccessTokenAsync(ct);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var req = new HttpRequestMessage(method, url);
+            if (!string.IsNullOrEmpty(access))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            }
+            using var resp = await SendAsync(req, ct);
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                if (attempt == 0)
+                {
+                    var refreshed = await _tokenStore.RefreshTokensAsync(ct);
+                    access = refreshed.Access;
+                    continue;
+                }
+                throw FachuanException.Unauthorized();
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw FachuanException.Http((int)resp.StatusCode);
+            }
+            return;
+        }
+        throw FachuanException.Unauthorized();
+    }
+
+    /// <summary>Reads a raw body, refusing anything over <paramref name="limit"/> bytes.</summary>
+    private static async Task<byte[]> ReadBytesCappedAsync(HttpResponseMessage resp, int limit, CancellationToken ct)
+    {
+        if (resp.Content.Headers.ContentLength is { } declared && declared > limit)
+        {
+            throw FachuanException.InvalidResponse("响应体超出上限");
+        }
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        while (true)
+        {
+            var read = await stream.ReadAsync(chunk, ct);
+            if (read <= 0) break;
+            if (buffer.Length + read > limit) throw FachuanException.InvalidResponse("响应体超出上限");
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
     }
 
     private static async Task<T?> ReadJsonAsync<T>(HttpResponseMessage resp, CancellationToken ct) where T : class
