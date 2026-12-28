@@ -107,10 +107,10 @@
                     <span><span class="gsxt-legend-dot manual"></span>{% trans "需手动验证码" %}</span>
                 </div>
                 <div class="gsxt-controls">
-                    <button class="flow-btn flow-btn-play" id="gsxtPlayBtn" onclick="startGsxtAnimation()">
+                    <button class="flow-btn flow-btn-play" id="gsxtPlayBtn">
                         <span>▶</span> {% trans "播放演示" %}
                     </button>
-                    <button class="flow-btn flow-btn-reset" id="gsxtResetBtn" onclick="resetGsxtAnimation()">
+                    <button class="flow-btn flow-btn-reset" id="gsxtResetBtn">
                         <span>↺</span> {% trans "重置" %}
                     </button>
                 </div>
@@ -407,7 +407,7 @@
         }
     </style>
 
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
     (function() {
         const STEPS = [
             { log: ['[INFO] page.goto("https://gsxt.gov.cn/login")', '[INFO] 等待登录页加载...'], cls: 'info', phase: '{% trans "打开登录页" %}', delay: 800 },
