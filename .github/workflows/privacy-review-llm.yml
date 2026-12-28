@@ -59,9 +59,21 @@ jobs:
         with:
           node-version-file: frontend/.nvmrc
 
-      - name: Install claude CLI
-        # 固定版本：上游是移动依赖，版本漂移会改变 --output-format json 的字段形状。
-        run: npm install -g @anthropic-ai/claude-code@2.1.353
+      - name: Install claude CLI (npm ci with lockfile integrity hashes)
+        # 固定版本 + 钉哈希（OpenSSF Scorecard Pinned-Dependencies）：
+        # 原写法 `npm install -g @anthropic-ai/claude-code@2.1.353` 只钉版本不钉完整性，
+        # Scorecard 报 `npmCommand not pinned by hash`。改为读仓内 `.github/claude-cli/`
+        # 的 package.json + package-lock.json，`npm ci` 按 lockfile 里的 sha512 integrity
+        # 校验每一个 tarball（含平台二进制包 @anthropic-ai/claude-code-linux-x64），
+        # 版本漂移会改变 --output-format json 字段形状，integrity 不符直接在安装步红。
+        # `--ignore-scripts`：跳过上游 postinstall（只需把平台包里的原生 claude 二进制
+        # 目录加入 PATH，不执行任何安装期脚本）。
+        working-directory: .github/claude-cli
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          echo "$PWD/node_modules/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
+          ./node_modules/@anthropic-ai/claude-code-linux-x64/claude --version
 
       - name: LLM privacy audit (strict, fail-closed)
         env:

@@ -58,6 +58,12 @@ data class AppSettings(
      * 仅在宽度 ≥ Expanded 且高度 ≥ Medium 的双栏形态生效；单栏 Modal 抽屉不使用此开关。
      */
     val sidebarCollapsed: Boolean = false,
+    /** 生物识别锁总开关（默认关闭：不打扰现有用户，开启后回前台/超时需验证身份）。 */
+    val biometricLockEnabled: Boolean = false,
+    /** 后台锁定超时（分钟；0=立即 / 1 / 5 / 15）。 */
+    val biometricLockTimeoutMinutes: Int = 5,
+    /** 切入后台时立即遮挡画面（Apple `lockOnInactive` 语义；默认关闭）。 */
+    val lockOnInactive: Boolean = false,
 )
 
 /**
@@ -179,6 +185,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         courtSmsLastScanAtMs = this[Keys.courtSmsLastScanAtMs] ?: 0L,
         courtSmsPhoneTail4 = this[Keys.courtSmsPhoneTail4] ?: "",
         sidebarCollapsed = this[Keys.sidebarCollapsed] ?: false,
+        biometricLockEnabled = this[Keys.biometricLockEnabled] ?: false,
+        biometricLockTimeoutMinutes = this[Keys.biometricLockTimeoutMinutes] ?: 5,
+        lockOnInactive = this[Keys.lockOnInactive] ?: false,
     )
 
     private fun MutablePreferences.write(settings: AppSettings) {
@@ -195,6 +204,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         this[Keys.courtSmsLastScanAtMs] = settings.courtSmsLastScanAtMs
         this[Keys.courtSmsPhoneTail4] = settings.courtSmsPhoneTail4
         this[Keys.sidebarCollapsed] = settings.sidebarCollapsed
+        this[Keys.biometricLockEnabled] = settings.biometricLockEnabled
+        this[Keys.biometricLockTimeoutMinutes] = settings.biometricLockTimeoutMinutes
+        this[Keys.lockOnInactive] = settings.lockOnInactive
         // L4 置顶/归档按账号命名空间存（[updateSessionOrganization]），全局键永不再写入；
         // 顺手清掉旧版本遗留的全局键，避免旧账号元数据长期留在磁盘上（R2-14）。
         remove(LegacyKeys.pinnedSessionIds)
@@ -223,6 +235,11 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val courtSmsLastScanAtMs = longPreferencesKey("court_sms_last_scan_at_ms")
         val courtSmsPhoneTail4 = stringPreferencesKey("court_sms_phone_tail4")
         val sidebarCollapsed = booleanPreferencesKey("sidebar_collapsed")
+        val biometricLockEnabled = booleanPreferencesKey("biometric_lock_enabled")
+        val biometricLockTimeoutMinutes = androidx.datastore.preferences.core.intPreferencesKey(
+            "biometric_lock_timeout_minutes",
+        )
+        val lockOnInactive = booleanPreferencesKey("lock_on_inactive")
     }
 
     /**

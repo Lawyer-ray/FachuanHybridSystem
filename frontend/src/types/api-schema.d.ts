@@ -13860,6 +13860,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/approval/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approval Mode
+         * @description 读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。
+         */
+        get: operations["apps_agent_api_approval_api_get_approval_mode"];
+        /**
+         * Update Approval Mode
+         * @description 切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。
+         */
+        put: operations["apps_agent_api_approval_api_update_approval_mode"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/approvals/export": {
         parameters: {
             query?: never;
@@ -14771,6 +14795,76 @@ export interface paths {
          * @description 放弃工作区：把线上已批准版回填到工作区，清掉待审/驳回态。
          */
         post: operations["apps_agent_api_skill_api_discard_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Mcp Servers */
+        get: operations["apps_agent_api_mcp_api_list_mcp_servers"];
+        put?: never;
+        /** Create Mcp Server */
+        post: operations["apps_agent_api_mcp_api_create_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Mcp Server */
+        delete: operations["apps_agent_api_mcp_api_delete_mcp_server"];
+        options?: never;
+        head?: never;
+        /** Update Mcp Server */
+        patch: operations["apps_agent_api_mcp_api_update_mcp_server"];
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}/toggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Toggle Mcp Server */
+        post: operations["apps_agent_api_mcp_api_toggle_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe Mcp Server */
+        post: operations["apps_agent_api_mcp_api_probe_mcp_server"];
         delete?: never;
         options?: never;
         head?: never;
@@ -33050,6 +33144,21 @@ export interface components {
             /** Waiter Dead */
             waiter_dead: boolean;
         };
+        /** ApprovalModeOut */
+        ApprovalModeOut: {
+            /** Mode */
+            mode: string;
+            /**
+             * Critical Protected
+             * @default true
+             */
+            critical_protected: boolean;
+        };
+        /** ApprovalModeIn */
+        ApprovalModeIn: {
+            /** Mode */
+            mode: string;
+        };
         /**
          * Status
          * @enum {string}
@@ -34173,6 +34282,275 @@ export interface components {
              * @default false
              */
             acknowledged_firm_wide: boolean;
+        };
+        /** BuiltinMcpServerOut */
+        BuiltinMcpServerOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Transport
+             * @default streamable_http
+             */
+            transport: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Direct Tool Count
+             * @default 0
+             */
+            direct_tool_count: number;
+            /**
+             * Approval Summary
+             * @default
+             */
+            approval_summary: string;
+        };
+        /** ExternalMcpServerOut */
+        ExternalMcpServerOut: {
+            /** Id */
+            id: string;
+            /** Scope */
+            scope: string;
+            /** Name */
+            name: string;
+            /** Runtime Key */
+            runtime_key: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Transport */
+            transport: string;
+            /** Url */
+            url: string;
+            /** Auth Type */
+            auth_type: string;
+            /**
+             * Auth Header Name
+             * @default
+             */
+            auth_header_name: string;
+            /**
+             * Has Secret
+             * @default false
+             */
+            has_secret: boolean;
+            /**
+             * Secret Hint
+             * @default
+             */
+            secret_hint: string;
+            /** Extra Header Names */
+            extra_header_names?: string[];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Server Enabled
+             * @default true
+             */
+            server_enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Approval Mode
+             * @default confirm_writes
+             */
+            approval_mode: string;
+            /**
+             * Last Probe Status
+             * @default unknown
+             */
+            last_probe_status: string;
+            /**
+             * Last Probe Error
+             * @default
+             */
+            last_probe_error: string;
+            /** Last Probed At */
+            last_probed_at?: string | null;
+            /**
+             * Tool Count
+             * @default 0
+             */
+            tool_count: number;
+            /** Cached Tools */
+            cached_tools?: components["schemas"]["McpToolPreviewOut"][];
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /**
+             * Can Delete
+             * @default false
+             */
+            can_delete: boolean;
+        };
+        /** McpServerListOut */
+        McpServerListOut: {
+            /** Builtin Servers */
+            builtin_servers?: components["schemas"]["BuiltinMcpServerOut"][];
+            /** External Servers */
+            external_servers?: components["schemas"]["ExternalMcpServerOut"][];
+            /**
+             * Can Manage Firm
+             * @default false
+             */
+            can_manage_firm: boolean;
+        };
+        /** McpToolPreviewOut */
+        McpToolPreviewOut: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Read Only */
+            read_only?: boolean | null;
+        };
+        /** McpServerCreateIn */
+        McpServerCreateIn: {
+            /**
+             * Scope
+             * @default lawyer
+             */
+            scope: string;
+            /** Name */
+            name?: string | null;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Transport
+             * @default streamable_http
+             */
+            transport: string;
+            /** Url */
+            url: string;
+            /**
+             * Auth Type
+             * @default none
+             */
+            auth_type: string;
+            /**
+             * Auth Header Name
+             * @default
+             */
+            auth_header_name: string;
+            /** Secret */
+            secret?: string | null;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Approval Mode
+             * @default confirm_writes
+             */
+            approval_mode: string;
+        };
+        /** McpServerUpdateIn */
+        McpServerUpdateIn: {
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Transport */
+            transport?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Auth Type */
+            auth_type?: string | null;
+            /** Auth Header Name */
+            auth_header_name?: string | null;
+            /** Secret */
+            secret?: string | null;
+            /**
+             * Clear Secret
+             * @default false
+             */
+            clear_secret: boolean;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            } | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Lazy Load */
+            lazy_load?: boolean | null;
+            /** Approval Mode */
+            approval_mode?: string | null;
+        };
+        /** McpServerDeleteOut */
+        McpServerDeleteOut: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+        };
+        /** McpServerToggleIn */
+        McpServerToggleIn: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** McpServerProbeOut */
+        McpServerProbeOut: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Tool Count
+             * @default 0
+             */
+            tool_count: number;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            server: components["schemas"]["ExternalMcpServerOut"];
         };
         /**
          * UsageOut
@@ -52994,6 +53372,50 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_approval_api_get_approval_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalModeOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_approval_api_update_approval_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalModeIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalModeOut"];
+                };
+            };
+        };
+    };
     apps_agent_api_approval_api_export_approvals: {
         parameters: {
             query?: {
@@ -53999,6 +54421,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillDetailOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_list_mcp_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerListOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_create_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerCreateIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_delete_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_update_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_toggle_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerToggleIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_probe_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerProbeOut"];
                 };
             };
         };
@@ -55851,4 +56413,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: a7d0e195078a99285bcc633fcac7be1cba77502138b10baf0f8c6e0ee05d79bd
+// openapi-json-sha256: de7e11be223a8c030bcb8d69596b48bdd2d992f030d2f68c74dba0e353c4f207

@@ -9,6 +9,49 @@ from .risk import short_tool_name
 
 logger = logging.getLogger(__name__)
 
+#: 用户级「放开全部审批（免审批）」通配策略键（复用既有 AgentApprovalPolicy 表，零迁移）。
+#: 安全底线：critical 级（批量清空 / delete_all）与多栏写冲突仍由 flow.py 强制拦截。
+GLOBAL_ALLOW_PATTERN = "*"
+
+
+def get_global_approval_mode(*, user_id: int | None) -> str:
+    """读取用户当前全局审批模式：``"allow_all"``（放开全部权限）或 ``"ask"``（默认需审批）。"""
+    if user_id is None:
+        return "ask"
+    action = (
+        AgentApprovalPolicy.objects.filter(
+            user_id=user_id,
+            is_prefix=True,
+            tool_pattern=GLOBAL_ALLOW_PATTERN,
+        )
+        .values_list("action", flat=True)
+        .first()
+    )
+    return "allow_all" if action == AgentApprovalPolicy.Action.ALLOW else "ask"
+
+
+def set_global_approval_mode(*, user_id: int, mode: str) -> str:
+    """切换用户全局审批模式（``"ask"`` / ``"allow_all"``）；``"ask"`` 时删除通配行恢复默认。"""
+    cleaned = (mode or "").strip().lower()
+    if cleaned not in ("ask", "allow_all"):
+        raise ValueError(f"不支持的审批模式：{mode}")
+    if cleaned == "allow_all":
+        AgentApprovalPolicy.objects.update_or_create(
+            user_id=user_id,
+            tool_pattern=GLOBAL_ALLOW_PATTERN,
+            defaults={
+                "is_prefix": True,
+                "action": AgentApprovalPolicy.Action.ALLOW,
+                "note": "用户一键放开全部审批权限（critical 级仍受保护）",
+            },
+        )
+        return "allow_all"
+    AgentApprovalPolicy.objects.filter(
+        user_id=user_id,
+        tool_pattern=GLOBAL_ALLOW_PATTERN,
+    ).delete()
+    return "ask"
+
 
 def lookup_approval_policy(*, user_id: int | None, tool_name: str) -> str | None:
     """查用户对某工具的审批策略（P2-5）。
@@ -16,7 +59,7 @@ def lookup_approval_policy(*, user_id: int | None, tool_name: str) -> str | None
     Returns:
         "allow" / "deny" / None（无策略或 ask——走系统默认分级）。
 
-    查询优先级：精确匹配 > 前缀匹配；同步函数（request_approval 内
+    查询优先级：精确匹配 > 具体前缀匹配 > 全局通配 ``*``；同步函数（request_approval 内
     经 sync_to_async 调用）。
     """
     if user_id is None:
@@ -31,14 +74,18 @@ def lookup_approval_policy(*, user_id: int | None, tool_name: str) -> str | None
     )
     if exact is not None:
         return exact
-    # 前缀匹配：策略表里 is_prefix=True 的行，tool_pattern 是前缀
-    prefix_rows = AgentApprovalPolicy.objects.filter(user_id=user_id, is_prefix=True).values_list(
-        "tool_pattern", "action"
+    # 前缀匹配：策略表里 is_prefix=True 的行，tool_pattern 是前缀；``*`` 为最低优先级全局通配
+    prefix_rows = list(
+        AgentApprovalPolicy.objects.filter(user_id=user_id, is_prefix=True).values_list("tool_pattern", "action")
     )
+    global_action: str | None = None
     for pattern, action in prefix_rows:
+        if pattern == GLOBAL_ALLOW_PATTERN:
+            global_action = action
+            continue
         if tool_name.startswith(pattern) or short_name.startswith(pattern):
             return action
-    return None
+    return global_action
 
 
 # ───────────────────── 多栏并答：写类工具一律拒写 ─────────────────────

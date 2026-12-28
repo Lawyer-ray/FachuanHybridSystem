@@ -196,26 +196,32 @@ class PlaywrightFilingMixin:  # pragma: no cover
     # 案件信息
     # ------------------------------------------------------------------
 
-    async def _set_select_chosen(self: Any, page: Page, element_id: str, value: str) -> None:  # pragma: no cover
-        """设置主页面上 Chosen.js 下拉框的值并刷新 UI。
+    async def _set_select_chosen(self: Any, page: Page, element_id: str, value: str) -> bool:  # pragma: no cover
+        """设置主页面上 Chosen.js 下拉框的值并刷新 UI，返回是否成功选中目标值。
 
         OA 立案页的 category/stage/which_side/kindtype* 均带 chosenselect 类，
         由 Chosen.js 接管渲染。仅发 change 事件不会重绘选中项（UI 仍显示
         “请选择”），服务端取到的也可能因 Chosen 缓存而为空，故必须
         trigger 'chosen:updated'。
         """
-        await page.evaluate(
-            f"""(val) => {{
-            const el = document.getElementById('{element_id}');
-            if (!el) return;
-            el.value = val;
-            if (window.jQuery && window.jQuery.fn && window.jQuery.fn.chosen) {{
-                window.jQuery(el).trigger('chosen:updated');
-            }}
-            el.dispatchEvent(new Event('change', {{bubbles: true}}));
-        }}""",
-            value,
+        matched = bool(
+            await page.evaluate(
+                """(payload) => {
+                const el = document.getElementById(payload.id);
+                if (!el) return false;
+                el.value = payload.val;
+                if (window.jQuery && window.jQuery.fn && window.jQuery.fn.chosen) {
+                    window.jQuery(el).trigger('chosen:updated');
+                }
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+                return el.value === payload.val;
+            }""",
+                {"id": element_id, "val": value},
+            )
         )
+        if value and not matched:
+            logger.warning("下拉框 %s 设置值 %s 未生效（选项可能未加载或值不在列表中）", element_id, value)
+        return matched
 
     async def _fill_case_contact(self: Any, info: CaseInfo) -> None:  # pragma: no cover
         """填写客户本案联系人（必填，缺失填 "/"）。
@@ -271,51 +277,104 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
         logger.info("填写案件信息: %s", info.case_name)
 
-        # 案件负责人（触发 category 加载）
+        # 案件负责人（触发 category 加载；若已是目标负责人则跳过重复触发，直接等 category 就绪）
         # 优先按 empid 匹配，匹配不到按名字匹配
         if info.manager_id:
-            await self._settle_project_ajax(page, lambda: self._set_select(page, f"{_p}manager_id", info.manager_id))
-        else:
-
-            async def _set_manager_by_name() -> None:
+            changed = bool(
                 await page.evaluate(
-                    f"""(name) => {{
-                    const sel = document.getElementById('{_p}manager_id');
-                    if (!sel) return;
-                    for (let i = 0; i < sel.options.length; i++) {{
-                        if (sel.options[i].text.trim() === name) {{
-                            sel.value = sel.options[i].value;
-                            sel.dispatchEvent(new Event('change', {{bubbles: true}}));
-                            break;
-                        }}
-                    }}
-                }}""",
-                    info.manager_name,
+                    """(payload) => {
+                        const sel = document.getElementById(payload.id);
+                        if (!sel || sel.value === payload.val) return false;
+                        return true;
+                    }""",
+                    {"id": f"{_p}manager_id", "val": info.manager_id},
+                )
+            )
+            if changed:
+                await self._settle_project_ajax(
+                    page,
+                    lambda: self._set_select_chosen(page, f"{_p}manager_id", info.manager_id),
+                    url_keyword="ProCategoryGetList",
+                )
+        elif info.manager_name:
+            target_manager_id: str = str(
+                await page.evaluate(
+                    """(payload) => {
+                        const sel = document.getElementById(payload.id);
+                        if (!sel) return '';
+                        for (let i = 0; i < sel.options.length; i++) {
+                            if (sel.options[i].text.trim() === payload.name) {
+                                return sel.value === sel.options[i].value ? '' : sel.options[i].value;
+                            }
+                        }
+                        return '';
+                    }""",
+                    {"id": f"{_p}manager_id", "name": info.manager_name},
+                )
+                or ""
+            )
+            if target_manager_id:
+                await self._settle_project_ajax(
+                    page,
+                    lambda: self._set_select_chosen(page, f"{_p}manager_id", target_manager_id),
+                    url_keyword="ProCategoryGetList",
                 )
 
-            await self._settle_project_ajax(page, _set_manager_by_name)
+        # 等待案件类型下拉框填充完成，再选中案件类型
+        # changeProjCateGory 同时发 ProCategoryGetList + StageGetList + WhichSideGetList("-99") 三个请求：
+        # 先等 WhichSideGetList 回包（防止其迟到冲掉后续 stage 触发的 which_side 列表），
+        # 再轮询等待 stage_id / kindtype_id 的目标 <option> 真实落入 DOM。
+        await self._wait_select_option(page, f"{_p}category_id", info.category)
+        if info.category in ("03", "04", "05", "06", "07"):
+            await self._settle_project_ajax(
+                page,
+                lambda: self._set_select_chosen(page, f"{_p}category_id", info.category),
+                url_keyword="WhichSideGetList",
+            )
+        else:
+            await self._settle_project_ajax(
+                page,
+                lambda: self._set_select_chosen(page, f"{_p}category_id", info.category),
+                url_keyword="ProCategoryGetList",
+            )
 
-        # 案件类型（触发 stage + kindtype 加载）
-        await self._settle_project_ajax(page, lambda: self._set_select_chosen(page, f"{_p}category_id", info.category))
-
-        # 案件阶段（触发 which_side 加载）— 非诉类型无阶段
+        # 案件阶段（触发 WhichSideGetList(stage) 加载）— 非诉/仲裁无阶段
         if info.stage:
-            await self._settle_project_ajax(page, lambda: self._set_select_chosen(page, f"{_p}stage_id", info.stage))
+            await self._wait_select_option(page, f"{_p}stage_id", info.stage)
+            await self._settle_project_ajax(
+                page,
+                lambda: self._set_select_chosen(page, f"{_p}stage_id", info.stage),
+                url_keyword="WhichSideGetList",
+            )
 
-        # 代理何方 — 非诉类型无此字段
-        if info.stage:
+        # 代理何方 — 诉讼/仲裁/刑事均有此字段；等目标 <option> 落入 DOM 再选中
+        if info.which_side and (info.stage or info.category in ("06", "07")):
+            await self._wait_select_option(page, f"{_p}which_side", info.which_side)
             await self._set_select_chosen(page, f"{_p}which_side", info.which_side)
 
-        # 业务类型三级级联
+        # 刑事案件专属字段（#xsTypeId）：必须在 category_id 切换完成后填写（changeProjCateGory 会清空其 input）
+        if info.criminal_party_name:
+            await self._set_field(page, f"{_p}fzxyr", info.criminal_party_name)
+        if info.criminal_client_relation:
+            await self._set_field(page, f"{_p}wtr_relation", info.criminal_client_relation)
+
+        # 业务类型三级级联（每级先等对应 <option> 渲染入 DOM 再选中，避免异步覆盖）
         if info.kindtype:
+            await self._wait_select_option(page, f"{_p}kindtype_id", info.kindtype)
             await self._settle_project_ajax(
-                page, lambda: self._set_select_chosen(page, f"{_p}kindtype_id", info.kindtype)
+                page,
+                lambda: self._set_select_chosen(page, f"{_p}kindtype_id", info.kindtype),
+                url_keyword="ProCategoryGetList",
             )
         if info.kindtype_sed:
+            await self._wait_select_option(page, f"{_p}kindtypeSed_id", info.kindtype_sed)
             await self._settle_project_ajax(
-                page, lambda: self._set_select_chosen(page, f"{_p}kindtypeSed_id", info.kindtype_sed)
+                page,
+                lambda: self._set_select_chosen(page, f"{_p}kindtypeSed_id", info.kindtype_sed),
+                url_keyword="ProCategoryGetList",
             )
         if info.kindtype_thr:
+            await self._wait_select_option(page, f"{_p}kindtypeThr_id", info.kindtype_thr)
             await self._set_select_chosen(page, f"{_p}kindtypeThr_id", info.kindtype_thr)
 
         # 简单下拉框
@@ -341,13 +400,13 @@ class PlaywrightFilingMixin:  # pragma: no cover
         await self._set_field(page, f"{_p}name", info.case_name)
         await self._set_field(page, f"{_p}desc", info.case_desc)
 
-        # 收案日期（必填，空则取当天）
+        # 收案日期（必填，空则取当天；字段 id 为 project_date，project_start_date 是合同页顾问开始日期）
         start_date: str = info.start_date
         if not start_date:
             from django.utils import timezone as _timezone
 
             start_date = _timezone.localdate().isoformat()
-        await self._set_field(page, f"{_p}start_date", start_date)
+        await self._set_field(page, f"{_p}date", start_date)
 
         # 客户联系人（name 带动态 GUID，按 name 前缀匹配；必填缺失填 "/"）
         await self._fill_case_contact(info)
@@ -558,9 +617,19 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
             initial_url = page.url
             await page.click("#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_btnSave")
-            await wait_for_save_feedback(page, dialog_messages, initial_url)
+            # 含合同附件的表单存草稿在 OA 服务端可能耗时数秒，给足反馈等待预算；
+            # 若期间触发 ASP.NET postback 跳页，wait_for_save_feedback 会把上下文销毁视为导航信号返回。
+            await wait_for_save_feedback(page, dialog_messages, initial_url, timeout=15.0)
 
             await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+            # OA 保存成功响应常为 <script>alert('案件已保存未提交...');location.href='../projflw/index.aspx';</script>，
+            # 若刚到达 domcontentloaded 尚未弹出 alert 或尚未完成 location.href，再短等一拍捕获结果。
+            if not dialog_messages and "ProjectAppRegNew" in page.url:
+
+                async def _saved_signal() -> bool:
+                    return bool(dialog_messages) or "ProjectAppRegNew" not in page.url
+
+                await poll_until(_saved_signal, timeout=5.0, interval=0.2)
         finally:
             page.remove_listener("dialog", _record_dialog)
 

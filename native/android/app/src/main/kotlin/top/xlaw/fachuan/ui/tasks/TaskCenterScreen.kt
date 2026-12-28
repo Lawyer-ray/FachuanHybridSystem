@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.xlaw.fachuan.core.model.TaskCenterModel
 import top.xlaw.fachuan.core.model.TaskItem
+import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.stateSlice
@@ -77,7 +79,10 @@ object TaskCenterTags {
     const val EMPTY = "task.center.empty"
     const val ERROR = "task.center.error"
     const val USAGE = "task.center.usage"
+    const val USAGE_TREND = "task.center.usage.trend"
     const val LOADING = "task.center.loading"
+
+    fun usageTrendBar(day: String): String = "task.center.usage.trend.bar.$day"
 
     fun row(sessionId: String): String = "task.center.row.$sessionId"
 
@@ -155,6 +160,7 @@ fun TaskCenterScreen(store: AppSessionStore, onBack: () -> Unit, onOpenSession: 
     val cancelling by store.stateSlice { it.cancellingTaskIds }
     val usage by store.stateSlice { it.usageSummary }
     val usageByModel by store.stateSlice { it.usageByModel }
+    val usageDaily by store.stateSlice { it.usageDaily }
     val usageLoading by store.stateSlice { it.usageLoading }
     val semantic = LocalFachuanColors.current
     val orderedItems = remember(items) { orderTasksForDisplay(items) }
@@ -277,6 +283,7 @@ fun TaskCenterScreen(store: AppSessionStore, onBack: () -> Unit, onOpenSession: 
                 UsageSummaryCard(
                     summary = usage,
                     byModel = usageByModel,
+                    daily = usageDaily,
                     loading = usageLoading,
                 )
             }
@@ -415,6 +422,7 @@ private fun TaskRow(item: TaskItem, cancelling: Boolean, onOpen: () -> Unit, onC
 private fun UsageSummaryCard(
     summary: UsageSummary?,
     byModel: List<top.xlaw.fachuan.core.model.UsageByModelRow>,
+    daily: List<UsageDailyRow>,
     loading: Boolean,
 ) {
     val semantic = LocalFachuanColors.current
@@ -457,13 +465,21 @@ private fun UsageSummaryCard(
                             text = byModel.take(3).joinToString(" · ") { row ->
                                 "${row.model.ifBlank {
                                     "未记录模型"
-                                }} ${usageTokenLabel(row.inputTokens + row.outputTokens)}"
+                                }} ${
+                                    usageTokenLabel(
+                                        usageBilledTokens(row.inputTokens, row.outputTokens, row.cacheWriteTokens),
+                                    )
+                                }"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    val trendBars = remember(daily) { usageTrendBars(daily) }
+                    if (trendBars.isNotEmpty()) {
+                        UsageTrendSection(trendBars)
                     }
                     if (summary.budgetWarn) {
                         Text(
@@ -474,6 +490,118 @@ private fun UsageSummaryCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 趋势图单根柱（纯函数数据）：`fraction` 为相对当日最大值的 0f..1f。 */
+data class UsageTrendBar(val day: String, val tokens: Long, val fraction: Float)
+
+/**
+ * 计费口径 token（纯函数）：与后端 `UsageSummary.total_tokens`（`usage_stats.py`）一致，
+ * 即 `input + output + cacheWrite`，**不含** `cacheRead`（重读的累计前缀，计入会让花费虚高数倍）。
+ */
+internal fun usageBilledTokens(inputTokens: Long, outputTokens: Long, cacheWriteTokens: Long): Long =
+    inputTokens + outputTokens + cacheWriteTokens
+
+/**
+ * 近 N 天 token 趋势（纯函数）：忽略 `day` 为空的脏行，同一天重复行合并求和，
+ * 按 `day` 字符串升序后取最后 [maxBars] 条；`maxBars <= 0` 回退 7。
+ * 每日 token 口径与卡头 `UsageSummary.total_tokens` 对齐（[usageBilledTokens]，不含 cacheRead）。
+ */
+internal fun usageTrendBars(rows: List<UsageDailyRow>, maxBars: Int = 7): List<UsageTrendBar> {
+    val limit = if (maxBars <= 0) 7 else maxBars
+    val totals = LinkedHashMap<String, Long>()
+    rows.forEach { row ->
+        val day = row.day.trim()
+        if (day.isEmpty()) return@forEach
+        val tokens = usageBilledTokens(row.inputTokens, row.outputTokens, row.cacheWriteTokens)
+        totals[day] = (totals[day] ?: 0L) + tokens.coerceAtLeast(0L)
+    }
+    if (totals.isEmpty()) return emptyList()
+    val picked = totals.entries
+        .sortedBy { it.key }
+        .takeLast(limit)
+    val maxTokens = picked.maxOf { it.value }
+    return picked.map { (day, tokens) ->
+        UsageTrendBar(
+            day = day,
+            tokens = tokens,
+            fraction = if (maxTokens <= 0L) 0f else (tokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f),
+        )
+    }
+}
+
+/** 趋势日期简写（纯函数）：仅识别 `YYYY-MM-DD` 前缀 → `MM-DD`；其它非空原样返回。 */
+internal fun usageTrendDayLabel(day: String): String {
+    val text = day.trim()
+    if (text.isEmpty()) return ""
+    val hasDatePrefix = text.length >= 10 &&
+        text[4] == '-' &&
+        text[7] == '-' &&
+        (0..3).all { text[it].isDigit() } &&
+        (5..6).all { text[it].isDigit() } &&
+        (8..9).all { text[it].isDigit() }
+    return if (hasDatePrefix) text.substring(5, 10) else text
+}
+
+/** 单根柱无障碍描述（纯函数）：`12-28 1.2万`。 */
+internal fun usageTrendBarDescription(day: String, tokens: Long): String =
+    "${usageTrendDayLabel(day)} ${usageTokenLabel(tokens)}"
+
+/** 趋势区间文案（纯函数）：首尾 `12-22 … 12-28`；不足 2 根取首日；空 → 空串。 */
+internal fun usageTrendRangeLabel(bars: List<UsageTrendBar>): String = when {
+    bars.isEmpty() -> ""
+    bars.size == 1 -> usageTrendDayLabel(bars.first().day)
+    else -> "${usageTrendDayLabel(bars.first().day)} … ${usageTrendDayLabel(bars.last().day)}"
+}
+
+/** 近 N 天 token 迷你柱状趋势（纯 Compose，无新依赖；只展示日期与 token，不涉账号/会话内容）。 */
+@Composable
+private fun UsageTrendSection(bars: List<UsageTrendBar>) {
+    val primary = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(TaskCenterTags.USAGE_TREND),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "近 ${bars.size} 天趋势",
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            bars.forEachIndexed { index, bar ->
+                val rawHeight = 36.dp * bar.fraction.coerceIn(0f, 1f)
+                val barHeight = if (rawHeight < 2.dp) 2.dp else rawHeight
+                val barColor = if (index == bars.lastIndex) primary else muted
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(barHeight)
+                        .background(barColor, RoundedCornerShape(2.dp))
+                        .testTag(TaskCenterTags.usageTrendBar(bar.day))
+                        .semantics {
+                            contentDescription = usageTrendBarDescription(bar.day, bar.tokens)
+                        },
+                )
+            }
+        }
+        val range = usageTrendRangeLabel(bars)
+        if (range.isNotBlank()) {
+            Text(
+                text = range,
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor,
+                maxLines = 1,
+            )
         }
     }
 }

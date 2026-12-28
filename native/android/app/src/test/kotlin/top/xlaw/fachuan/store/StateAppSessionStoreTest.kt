@@ -2243,6 +2243,120 @@ class StateAppSessionStoreTest {
         assertEquals(40, usage?.cacheWriteTokens)
     }
 
+    @Test
+    fun confirmedSendRefreshesStatsSoBadgeShowsFourTokenBuckets() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        var refreshPhaseAfterSend = false
+        api.statsImpl = {
+            if (refreshPhaseAfterSend) {
+                SessionStats(
+                    inputTokens = 1_200,
+                    outputTokens = 340,
+                    cacheReadTokens = 18_000,
+                    cacheWriteTokens = 6_460,
+                    contextUsedTokens = 26_000,
+                    contextTotalTokens = 200_000,
+                )
+            } else {
+                SessionStats(contextUsedTokens = 1, contextTotalTokens = 100)
+            }
+        }
+        store.selectSession("sA")
+        pump()
+        // 等 selectSession 触发的历史加载 + 首轮 stats 落定，避免把切会话的刷新误当成发送收尾的刷新。
+        awaitUntil(message = "selectSession 首轮 stats") {
+            !store.state.value.loadingHistory && store.state.value.contextUsage?.used == 1
+        }
+        pump()
+        refreshPhaseAfterSend = true
+
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 7,
+                        finishReason = "ok",
+                        contextUsedTokens = 26_000,
+                        contextTotalTokens = 200_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText())
+        // 不手动 refreshStats：必须由发送确认收尾自动刷新 stats 才能拿到四类 token。
+        awaitUntil(message = "发送确认后自动刷新 stats") {
+            store.state.value.contextUsage?.cacheReadTokens == 18_000
+        }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertNotNull(usage)
+        assertEquals(26_000, usage?.used)
+        assertEquals(200_000, usage?.total)
+        assertEquals(1_200, usage?.inputTokens)
+        assertEquals(340, usage?.outputTokens)
+        assertEquals(18_000, usage?.cacheReadTokens)
+        assertEquals(6_460, usage?.cacheWriteTokens)
+        // 18000 / (1200 + 18000 + 6460) = 70.1% → 70
+        assertEquals(70, top.xlaw.fachuan.ui.bot.contextCacheHitPercent(usage!!))
+    }
+
+    @Test
+    fun newLocalDraftConfirmedSendRefreshesStatsForBoundSession() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        api.statsImpl = { sessionId ->
+            if (sessionId.startsWith("sess-new-")) {
+                SessionStats(
+                    inputTokens = 100,
+                    outputTokens = 50,
+                    cacheReadTokens = 900,
+                    cacheWriteTokens = 25,
+                    contextUsedTokens = 2_000,
+                    contextTotalTokens = 100_000,
+                )
+            } else {
+                SessionStats()
+            }
+        }
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "答")))
+            emit(
+                sseFrame(
+                    9,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 33,
+                        finishReason = "ok",
+                        contextUsedTokens = 2_000,
+                        contextTotalTokens = 100_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText("新对话第一问"))
+        awaitUntil(message = "新会话首轮收尾后自动刷 stats") {
+            store.state.value.contextUsage?.cacheReadTokens == 900
+        }
+        pump()
+        val state = store.state.value
+        assertNotNull(state.currentSessionId)
+        val usage = state.contextUsage
+        assertNotNull(usage)
+        assertEquals(2_000, usage?.used)
+        assertEquals(100_000, usage?.total)
+        assertEquals(100, usage?.inputTokens)
+        assertEquals(50, usage?.outputTokens)
+        assertEquals(900, usage?.cacheReadTokens)
+        assertEquals(25, usage?.cacheWriteTokens)
+    }
+
     private fun assertNotEquals(unexpected: Int?, actual: Int?) {
         assertFalse("不应等于 $unexpected", unexpected == actual)
     }

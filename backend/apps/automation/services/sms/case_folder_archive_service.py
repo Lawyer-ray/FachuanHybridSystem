@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from django.utils import timezone
 
+from apps.automation.services.sms.court_sms_content_dedup import compute_directory_file_hashes, compute_file_sha256
 from apps.cases.models import CaseFolderBinding
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.filesystem_service import FolderFilesystemService
@@ -60,6 +61,15 @@ class CaseFolderArchiveService:
             logger.info("短信 %s 未找到邮件目录，已自动创建: %s", sms.id, mail_folder)
 
         event_folder_name = self._build_event_folder_name(sms, renamed_paths)
+        existing_dup_folder = self._find_duplicate_archive_folder(mail_folder, event_folder_name, renamed_paths)
+        if existing_dup_folder is not None:
+            logger.info(
+                "短信 %s 待归档文书已完整存在于目录 %s，跳过创建重复目录",
+                sms.id,
+                existing_dup_folder,
+            )
+            return True
+
         archive_folder = self._ensure_unique_directory(mail_folder, event_folder_name)
         archive_folder.mkdir(parents=True, exist_ok=False)
 
@@ -219,6 +229,40 @@ class CaseFolderArchiveService:
         clean = re.sub(r"\s+", "", clean)
         clean = clean.strip(" .")
         return clean[:30] or self.DEFAULT_EVENT_SUMMARY
+
+    def _find_duplicate_archive_folder(
+        self, mail_folder: Path, event_folder_name: str, renamed_paths: list[str]
+    ) -> Path | None:
+        """检查同名事件目录族下是否已有目录完整覆盖当前待归档文书（按文件 SHA-256）。
+
+        这是最后一层目录防重保险（例如人工点重试或极端并发漏网时，避免建出 ``_2`` 重复目录）。
+        若无法读取当前文件字节（如测试桩路径），保守返回 None 正常归档，绝不误跳过。
+        """
+        incoming_hashes: set[str] = set()
+        for file_path in renamed_paths:
+            file_hash = compute_file_sha256(file_path)
+            if file_hash is None:
+                return None
+            incoming_hashes.add(file_hash)
+
+        if not incoming_hashes:
+            return None
+
+        try:
+            children = sorted(mail_folder.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return None
+
+        prefix = f"{event_folder_name}_"
+        for child in children:
+            if not child.is_dir():
+                continue
+            if child.name != event_folder_name and not child.name.startswith(prefix):
+                continue
+            existing_hashes = compute_directory_file_hashes(child)
+            if incoming_hashes.issubset(existing_hashes):
+                return child
+        return None
 
     def _ensure_unique_directory(self, parent: Path, folder_name: str) -> Path:
         candidate = parent / folder_name

@@ -216,6 +216,8 @@ class PiBackend:
         isolation_kwargs: dict[str, Any] = (
             {"isolated": True, "system_prompt": ctx.system_prompt} if ctx.isolated else {}
         )
+        if ctx.user_id and not ctx.isolated:
+            isolation_kwargs["user_id"] = ctx.user_id
         async with pi_pool.acquire(
             session_env=session_env,
             model=model,

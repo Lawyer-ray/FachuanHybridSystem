@@ -45,6 +45,7 @@ object UiTestTags {
     // 会话置顶 / 归档（L4 本地元数据）
     const val SHELL_SESSION_PIN = "shell.session.pin"
     const val SHELL_SESSION_ARCHIVE = "shell.session.archive"
+    const val SHELL_SESSION_UNARCHIVE = "shell.session.unarchive"
     const val SHELL_SHOW_ARCHIVED = "shell.session.showArchived"
     const val SHELL_SESSION_ARCHIVED_BADGE = "shell.session.archivedBadge"
     const val SHELL_SESSION_PINNED_MARK = "shell.session.pinnedMark"
@@ -213,6 +214,16 @@ object UiTestTags {
     const val SETTINGS_DEBUG_OPEN = "settings.debug.open"
 
     fun settingsAppearance(wire: String): String = "settings.appearance.$wire"
+
+    // 生物识别锁设置（SettingsSheet「隐私安全」）与隐私遮罩（AppLockShield）
+    const val SETTINGS_APP_LOCK_SWITCH = "settings.appLock.switch"
+    const val SETTINGS_APP_LOCK_LOCK_ON_INACTIVE = "settings.appLock.lockOnInactive"
+
+    fun settingsAppLockTimeout(minutes: Int): String = "settings.appLock.timeout.$minutes"
+
+    const val APP_LOCK_SHIELD = "applock.shield"
+    const val APP_LOCK_UNLOCK = "applock.unlock"
+    const val APP_LOCK_LOGOUT = "applock.logout"
 
     // Web 页（FachuanWebTab）
     const val WEB_CONTAINER = "web.container"

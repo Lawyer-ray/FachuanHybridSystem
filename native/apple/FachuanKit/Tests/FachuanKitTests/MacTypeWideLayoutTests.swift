@@ -246,26 +246,31 @@ final class MacTypeWideLayoutTests: XCTestCase {
         XCTAssertTrue(src.contains("accessibilityAddTraits(isActive ? [.isSelected] : [])"))
     }
 
-    // MARK: - 5. 首页 Gemini 风空态
+    // MARK: - 5. 新建会话页（轴线对齐的工作台卡片网格空态）
 
     @MainActor
     func testEmptyStateRemovesSerifMedallionAndEyebrowAndUsesGeminiGreeting() throws {
         let src = try uiSource("ChatEmptyStateView.swift")
         XCTAssertFalse(src.contains("design: .serif"), "首页标题去掉宋体")
-        XCTAssertFalse(src.contains("brandMedallion"), "去掉松鼠圆徽章")
-        XCTAssertFalse(src.contains("statusEyebrow"), "去掉日期眉标")
+        XCTAssertFalse(src.contains("brandMedallion"), "去掉旧圆徽章")
+        XCTAssertFalse(src.contains("statusEyebrow"), "去掉旧日期眉标")
         XCTAssertFalse(src.contains("BotHomeAtmosphere"), "旧同心圆 Canvas 已移除")
         XCTAssertTrue(src.contains("GeminiGlowBackdrop"), "极淡双 radial 光晕背景")
-        XCTAssertTrue(src.contains("quickPromptPills"))
-        XCTAssertFalse(src.contains("QuickPromptFlowLayout"), "横排胶囊流式布局已移除，改竖排列表")
-        XCTAssertTrue(src.contains("fachuanFont(.body, weight: isHovered ? .medium : .regular)"), "快捷建议用 body 字号")
-        XCTAssertTrue(src.contains("FachuanColor.secondary"), "hover 整行淡填充")
-        let pillStart = try XCTUnwrap(src.range(of: "private var quickPromptPills"))
-        let pillTail = String(src[pillStart.lowerBound...])
-        let pillEnd = pillTail.range(of: "private var compactInputHint")?.lowerBound ?? pillTail.endIndex
-        let pillBlock = String(pillTail[..<pillEnd])
-        XCTAssertFalse(pillBlock.contains("Capsule()"), "快捷建议不再使用胶囊外框")
-        XCTAssertFalse(pillBlock.contains(".overlay("), "快捷建议无描边外框")
+        XCTAssertTrue(src.contains("workbenchBadge"), "精致品牌工作台微标")
+        XCTAssertTrue(src.contains("quickPromptGrid("), "快捷启动卡改为与输入卡同宽的多列卡片网格")
+        XCTAssertTrue(src.contains("EmptyQuickPromptCardView("))
+        XCTAssertFalse(src.contains("suggestionColumnWidth"), "不再把快捷建议缩成 420 窄列导致与输入卡错位")
+        XCTAssertFalse(src.contains("QuickPromptFlowLayout"), "旧横排胶囊流式布局已移除")
+        XCTAssertTrue(src.contains("expandsToContainer: true"), "业务态势卡在首页同宽对齐")
+        // 网格列数纯函数：宽屏通用 4 卡 → 2×2，本案 3 卡 → 3 列一行，窄屏自动折列。
+        XCTAssertEqual(ChatEmptyStateLayout.gridColumnCount(itemCount: 4, contentWidth: 760, centered: true), 2)
+        XCTAssertEqual(ChatEmptyStateLayout.gridColumnCount(itemCount: 3, contentWidth: 760, centered: true), 3)
+        XCTAssertEqual(ChatEmptyStateLayout.gridColumnCount(itemCount: 4, contentWidth: 540, centered: false), 2)
+        XCTAssertEqual(ChatEmptyStateLayout.gridColumnCount(itemCount: 4, contentWidth: 390, centered: false), 1)
+        XCTAssertEqual(ChatEmptyStateLayout.gridColumnCount(itemCount: 1, contentWidth: 760, centered: true), 1)
+        // 所有预设快捷卡都有非空动作副标题，提升新建会话页信息密度与可读性。
+        XCTAssertTrue(BotChatView.homeQuickPrompts(for: nil).allSatisfy { !$0.subtitle.isEmpty })
+        XCTAssertTrue(BotChatView.scopeQuickPrompts.allSatisfy { !$0.subtitle.isEmpty })
         // 问候文案纯函数。
         XCTAssertEqual(ChatEmptyStateView<EmptyView>.homeGreetingTitle(userName: nil), "想聊点什么？")
         XCTAssertEqual(ChatEmptyStateView<EmptyView>.homeGreetingTitle(userName: "  "), "想聊点什么？")
@@ -370,8 +375,33 @@ final class MacTypeWideLayoutTests: XCTestCase {
         XCTAssertTrue(src.contains("Capsule()") && src.contains("frame(width: 3)"), "选中行左侧 3pt 强调条")
         XCTAssertTrue(src.contains("lineLimit(2)"))
         XCTAssertTrue(src.contains("accessibilityAddTraits(isActive ? [.isSelected] : [])"))
+        // 结果行内部及整行必须严格垂直居中，杜绝单行结果贴顶、下方大片灰空白。
+        XCTAssertTrue(src.contains("HStack(alignment: .center, spacing: 8)"), "结果行内图标与文案垂直居中")
+        XCTAssertTrue(src.contains("minHeight: SessionFindLayout.rowHeight, alignment: .leading)"), "结果行整体垂直居中左对齐")
+        XCTAssertFalse(src.contains("alignment: .topLeading"), "不得使用 .topLeading 把单行搜索结果顶到行上方")
         // 清空搜索后 index 重置、回到紧凑空态（hits 派生为空）。
         XCTAssertTrue(src.contains(".onChange(of: query) { _, _ in index = 0 }"))
+        // 去掉违和的 command 空态图标与笨重系统弹窗关闭钮，补齐键盘导航与显式浮层关闭回调。
+        XCTAssertFalse(src.contains("\"command\""), "空态不再显示莫名其妙的 ⌘ 图标")
+        XCTAssertFalse(src.contains(".controlSize(.small)"), "底栏不再放笨重系统灰底关闭钮")
+        XCTAssertTrue(src.contains("public let onDismiss: (() -> Void)?"))
+        XCTAssertTrue(src.contains(".onKeyPress(keys: [.upArrow, .downArrow, .escape])"))
+        XCTAssertTrue(src.contains(".onSubmit {"))
+        XCTAssertTrue(src.contains("ScrollViewReader { proxy in"))
+        XCTAssertTrue(src.contains("SessionFindKeycap("))
+        XCTAssertTrue(src.contains("SessionFindSuggestionChip("))
+    }
+
+    func testSessionFindUsesDismissibleOverlayOnMacOS() throws {
+        let sheets = try uiSource("BotChatView+Sheets.swift")
+        XCTAssertTrue(sheets.contains("#if os(iOS)\n            .sheet(isPresented: $showFind)"), "macOS 不再用点灰底关不掉的原生 .sheet")
+        XCTAssertTrue(sheets.contains("else if showFind {\n                    macOSFindOverlay\n                }"))
+
+        let composer = try uiSource("BotChatView+Composer.swift")
+        XCTAssertTrue(composer.contains("var macOSFindOverlay: some View"))
+        XCTAssertTrue(composer.contains("dismissFindOverlay()"))
+        XCTAssertTrue(composer.contains(".onTapGesture {\n                    dismissFindOverlay()\n                }"), "点击灰色遮罩区域立即关闭查找")
+        XCTAssertTrue(composer.contains(".onTapGesture {}"), "卡片内空白点击不穿透到遮罩误关")
     }
 
     // MARK: - 7. 设置页 Picker 对齐

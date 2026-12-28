@@ -3,17 +3,19 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
-/// 空态快捷卡：已有草稿时只预填（`prompt` 是给模型的完整问法，`label` 是卡面文字）。
+/// 空态快捷卡：已有草稿时只预填（`prompt` 是给模型的完整问法，`label` 是卡面标题，`subtitle` 是简明动作说明）。
 public struct QuickPromptCard: Identifiable, Equatable, Sendable {
     public let id: String
     public let icon: String
     public let label: String
+    public let subtitle: String
     public let prompt: String
 
-    public init(id: String, icon: String, label: String, prompt: String) {
+    public init(id: String, icon: String, label: String, subtitle: String = "", prompt: String) {
         self.id = id
         self.icon = icon
         self.label = label
+        self.subtitle = subtitle
         self.prompt = prompt
     }
 }
@@ -22,18 +24,23 @@ extension BotChatView {
     /// 通用空态两张卡：只给律师日常真实会问的短场景，不展示任何虚构统计。
     public static let generalQuickPrompts: [QuickPromptCard] = [
         QuickPromptCard(id: "followups", icon: "tray", label: "今日待跟进",
+                        subtitle: "梳理今日待办事项与优先顺序",
                         prompt: "我今天有哪些需要跟进的事项？"),
         QuickPromptCard(id: "deadlines", icon: "calendar", label: "到期期限",
+                        subtitle: "按紧急程度排查近两周关键期限",
                         prompt: "近两周有哪些到期的期限？按紧急程度排一下。"),
     ]
 
     /// 本案/本委托内三张卡：优先围绕已绑定材料提问。
     public static let scopeQuickPrompts: [QuickPromptCard] = [
         QuickPromptCard(id: "evidence-gaps", icon: "list.bullet", label: "核对证据缺口",
+                        subtitle: "对照已绑定材料梳理待补证据",
                         prompt: "结合本案已绑定材料核对证据链缺口，列出还需要补充的证据与材料。"),
         QuickPromptCard(id: "timeline", icon: "clock", label: "整理时间线",
+                        subtitle: "提取关键节点并标注对应证据",
                         prompt: "根据本案材料整理关键事件时间线，并标注对应证据。"),
         QuickPromptCard(id: "draft-terms", icon: "doc.text", label: "起草条款",
+                        subtitle: "结合案卷起草可用条款与依据",
                         prompt: "结合本案材料，起草一段可直接使用的条款或文书段落，并标明依据。"),
     ]
 
@@ -42,12 +49,14 @@ extension BotChatView {
         scope == nil ? generalQuickPrompts : scopeQuickPrompts
     }
 
-    /// BOT 首页迎宾快捷胶囊：在既有两条高频待办基础上补全「合同审查 / 起草合同」形成四枚平衡排布，
+    /// BOT 首页快捷启动卡片：在既有两条高频待办基础上补全「合同审查 / 起草合同」形成 2×2 平衡网格，
     /// 同时保持 `generalQuickPrompts` 静态集合不变以兼容既有单测契约。
     private static let extraHomeQuickPrompts: [QuickPromptCard] = [
         QuickPromptCard(id: "contract-review", icon: "doc.text.magnifyingglass", label: "合同审查",
+                        subtitle: "排查违约责任、付款与争议条款风险",
                         prompt: "我准备发你一份合同，请帮我从违约责任、付款条件与争议解决角度做风险审查。"),
         QuickPromptCard(id: "contract-draft", icon: "square.and.pencil", label: "起草合同",
+                        subtitle: "确认核心交易要素，生成可用初稿",
                         prompt: "帮我起草一份结构清晰、可直接使用的合同初稿，先向我确认核心交易要素。"),
     ]
 

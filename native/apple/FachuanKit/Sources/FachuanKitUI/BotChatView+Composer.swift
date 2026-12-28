@@ -233,6 +233,55 @@ extension BotChatView {
     }
 
     #if os(macOS)
+    func openFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+            showCommandPaletteOverlay = false
+            showFind = true
+        }
+    }
+
+    func dismissFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
+            showFind = false
+        }
+    }
+
+    var macOSFindOverlay: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(colorScheme == .dark ? 0.32 : 0.12)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissFindOverlay()
+                }
+                .accessibilityLabel("关闭查找")
+                .accessibilityAddTraits(.isButton)
+
+            SessionFindSheet(
+                messages: messages,
+                query: $findQuery,
+                index: $findIndex,
+                onJumpToMessage: { messageID in
+                    pendingJumpMessageID = messageID
+                },
+                onDismiss: {
+                    dismissFindOverlay()
+                }
+            )
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+            }
+            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
+            .padding(.top, 72)
+            .padding(.horizontal, 24)
+            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+        }
+        .transition(.opacity)
+        .zIndex(51)
+    }
+
     var macOSCommandPaletteOverlay: some View {
         macOSOmnibarOverlay
     }
@@ -249,7 +298,8 @@ extension BotChatView {
                 onClose: { activeDetailSection = .chat },
                 onToggle: { key, enabled in onToggleSkill?(key, enabled) },
                 onCreateSkill: onCreateSkill,
-                onDeleteSkill: onDeleteSkill
+                onDeleteSkill: onDeleteSkill,
+                mcp: mcpSlice
             )
             .onExitCommand { activeDetailSection = .chat }
         case .taskCenter:

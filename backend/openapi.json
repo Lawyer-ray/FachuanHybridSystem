@@ -31778,6 +31778,70 @@
         ]
       }
     },
+    "/api/v1/agent/approval/mode": {
+      "get": {
+        "operationId": "apps_agent_api_approval_api_get_approval_mode",
+        "summary": "Get Approval Mode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalModeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。",
+        "tags": [
+          "Agent 审批"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "apps_agent_api_approval_api_update_approval_mode",
+        "summary": "Update Approval Mode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalModeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。",
+        "tags": [
+          "Agent 审批"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalModeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/approvals/export": {
       "get": {
         "operationId": "apps_agent_api_approval_api_export_approvals",
@@ -33729,6 +33793,234 @@
         "description": "放弃工作区：把线上已批准版回填到工作区，清掉待审/驳回态。",
         "tags": [
           "Agent 技能"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers": {
+      "get": {
+        "operationId": "apps_agent_api_mcp_api_list_mcp_servers",
+        "summary": "List Mcp Servers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerListOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_create_mcp_server",
+        "summary": "Create Mcp Server",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}": {
+      "patch": {
+        "operationId": "apps_agent_api_mcp_api_update_mcp_server",
+        "summary": "Update Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_agent_api_mcp_api_delete_mcp_server",
+        "summary": "Delete Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDeleteOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}/toggle": {
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_toggle_mcp_server",
+        "summary": "Toggle Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerToggleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}/probe": {
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_probe_mcp_server",
+        "summary": "Probe Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerProbeOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
         ],
         "security": [
           {
@@ -71198,6 +71490,37 @@
         "title": "PendingApprovalOut",
         "type": "object"
       },
+      "ApprovalModeOut": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "critical_protected": {
+            "default": true,
+            "title": "Critical Protected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "ApprovalModeOut",
+        "type": "object"
+      },
+      "ApprovalModeIn": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "ApprovalModeIn",
+        "type": "object"
+      },
       "Status": {
         "enum": [
           "pending",
@@ -73300,6 +73623,531 @@
           "decision"
         ],
         "title": "SkillReviewIn",
+        "type": "object"
+      },
+      "BuiltinMcpServerOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "direct_tool_count": {
+            "default": 0,
+            "title": "Direct Tool Count",
+            "type": "integer"
+          },
+          "approval_summary": {
+            "default": "",
+            "title": "Approval Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title"
+        ],
+        "title": "BuiltinMcpServerOut",
+        "type": "object"
+      },
+      "ExternalMcpServerOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "runtime_key": {
+            "title": "Runtime Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "auth_type": {
+            "title": "Auth Type",
+            "type": "string"
+          },
+          "auth_header_name": {
+            "default": "",
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "has_secret": {
+            "default": false,
+            "title": "Has Secret",
+            "type": "boolean"
+          },
+          "secret_hint": {
+            "default": "",
+            "title": "Secret Hint",
+            "type": "string"
+          },
+          "extra_header_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Extra Header Names",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "server_enabled": {
+            "default": true,
+            "title": "Server Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "approval_mode": {
+            "default": "confirm_writes",
+            "title": "Approval Mode",
+            "type": "string"
+          },
+          "last_probe_status": {
+            "default": "unknown",
+            "title": "Last Probe Status",
+            "type": "string"
+          },
+          "last_probe_error": {
+            "default": "",
+            "title": "Last Probe Error",
+            "type": "string"
+          },
+          "last_probed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Probed At"
+          },
+          "tool_count": {
+            "default": 0,
+            "title": "Tool Count",
+            "type": "integer"
+          },
+          "cached_tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpToolPreviewOut"
+            },
+            "title": "Cached Tools",
+            "type": "array"
+          },
+          "can_edit": {
+            "default": false,
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "can_delete": {
+            "default": false,
+            "title": "Can Delete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "name",
+          "runtime_key",
+          "title",
+          "transport",
+          "url",
+          "auth_type"
+        ],
+        "title": "ExternalMcpServerOut",
+        "type": "object"
+      },
+      "McpServerListOut": {
+        "properties": {
+          "builtin_servers": {
+            "items": {
+              "$ref": "#/components/schemas/BuiltinMcpServerOut"
+            },
+            "title": "Builtin Servers",
+            "type": "array"
+          },
+          "external_servers": {
+            "items": {
+              "$ref": "#/components/schemas/ExternalMcpServerOut"
+            },
+            "title": "External Servers",
+            "type": "array"
+          },
+          "can_manage_firm": {
+            "default": false,
+            "title": "Can Manage Firm",
+            "type": "boolean"
+          }
+        },
+        "title": "McpServerListOut",
+        "type": "object"
+      },
+      "McpToolPreviewOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "read_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpToolPreviewOut",
+        "type": "object"
+      },
+      "McpServerCreateIn": {
+        "properties": {
+          "scope": {
+            "default": "lawyer",
+            "title": "Scope",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "auth_type": {
+            "default": "none",
+            "title": "Auth Type",
+            "type": "string"
+          },
+          "auth_header_name": {
+            "default": "",
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "extra_headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Headers"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "approval_mode": {
+            "default": "confirm_writes",
+            "title": "Approval Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url"
+        ],
+        "title": "McpServerCreateIn",
+        "type": "object"
+      },
+      "McpServerUpdateIn": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transport"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "auth_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Type"
+          },
+          "auth_header_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Header Name"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "clear_secret": {
+            "default": false,
+            "title": "Clear Secret",
+            "type": "boolean"
+          },
+          "extra_headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Headers"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "lazy_load": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lazy Load"
+          },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Mode"
+          }
+        },
+        "title": "McpServerUpdateIn",
+        "type": "object"
+      },
+      "McpServerDeleteOut": {
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "title": "McpServerDeleteOut",
+        "type": "object"
+      },
+      "McpServerToggleIn": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "McpServerToggleIn",
+        "type": "object"
+      },
+      "McpServerProbeOut": {
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "tool_count": {
+            "default": 0,
+            "title": "Tool Count",
+            "type": "integer"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "server": {
+            "$ref": "#/components/schemas/ExternalMcpServerOut"
+          }
+        },
+        "required": [
+          "ok",
+          "server"
+        ],
+        "title": "McpServerProbeOut",
         "type": "object"
       },
       "UsageOut": {

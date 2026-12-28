@@ -102,6 +102,12 @@ public struct APIClient: Sendable {
         return try await execute(request)
     }
 
+    public func put<T: Decodable, B: Encodable>(_ path: String, body: B) async throws -> T {
+        let data = try encodeBody(body)
+        let request = makeRequest(method: "PUT", path: path, body: data)
+        return try await execute(request)
+    }
+
     public func delete<T: Decodable>(_ path: String) async throws -> T {
         let request = makeRequest(method: "DELETE", path: path)
         return try await execute(request)

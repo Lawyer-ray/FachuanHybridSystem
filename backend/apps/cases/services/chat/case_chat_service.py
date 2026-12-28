@@ -100,11 +100,11 @@ class CaseChatService:
         return get_config("features.case_chat.default_owner_id", None)
 
     def _resolve_default_platform(self) -> ChatPlatform:
-        """自动选择第一个可用平台，无可用平台时回退到飞书"""
+        """自动选择第一个可用的官方 API 平台（排除个人电脑版微信），无可用平台时回退到飞书"""
         try:
             from apps.automation.services.chat.factory import ChatProviderFactory
 
-            available = ChatProviderFactory.get_available_platforms()
+            available = [p for p in ChatProviderFactory.get_available_platforms() if p != ChatPlatform.WECHAT_LOCAL]
             return available[0] if available else ChatPlatform.FEISHU
         except Exception as exc:
             logger.warning("聊天平台探测失败，回退默认 FEISHU: %s", exc)

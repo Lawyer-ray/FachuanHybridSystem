@@ -13,11 +13,14 @@ inspect.markcoroutinefunction 标记，Django 的 convert_exception_to_response 
 from __future__ import annotations
 
 import inspect
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
+
+from apps.core.config.django_runtime import CSP_NONCE_PLACEHOLDER
 
 
 def _init_dual_mode(mw: Any, get_response: Callable[..., Any]) -> None:
@@ -42,6 +45,7 @@ class SecurityHeadersMiddleware:
         _init_dual_mode(self, get_response)
 
     def __call__(self, request: HttpRequest) -> Any:
+        self._prepare_request(request)
         if self._is_async:
             return self._adispatch(request)
         response = self.get_response(request)
@@ -52,6 +56,15 @@ class SecurityHeadersMiddleware:
         response = await self.get_response(request)
         self._apply_csp(request, response)
         return response
+
+    @staticmethod
+    def _prepare_request(request: HttpRequest) -> None:
+        """每请求生成一次 CSP nonce 挂到 request 上，供模板内联脚本 ``nonce=`` 使用。
+
+        必须在 ``get_response`` **之前**生成：视图渲染模板时要能读到
+        ``request.csp_nonce``；响应阶段 ``_apply_csp`` 再把策略里的占位符替换成同一个值。
+        """
+        request.csp_nonce = secrets.token_urlsafe(16)  # type: ignore[attr-defined]
 
     def _apply_csp(self, request: HttpRequest, response: HttpResponse) -> None:
         path = request.path
@@ -66,10 +79,13 @@ class SecurityHeadersMiddleware:
             csp = getattr(settings, "CONTENT_SECURITY_POLICY", "")
             csp_ro = getattr(settings, "CONTENT_SECURITY_POLICY_REPORT_ONLY", "")
 
-        if csp:
-            response["Content-Security-Policy"] = csp
-        if csp_ro:
-            response["Content-Security-Policy-Report-Only"] = csp_ro
+        nonce = str(getattr(request, "csp_nonce", "") or "")
+        # 视图自己设过 CSP 时保留（如 story_viz 预览的 ``sandbox`` 兜底头），
+        # 中间件默认策略不覆盖更具体的响应级策略；没设才按路径补齐。
+        if csp and "Content-Security-Policy" not in response:
+            response["Content-Security-Policy"] = csp.replace(CSP_NONCE_PLACEHOLDER, nonce)
+        if csp_ro and "Content-Security-Policy-Report-Only" not in response:
+            response["Content-Security-Policy-Report-Only"] = csp_ro.replace(CSP_NONCE_PLACEHOLDER, nonce)
 
 
 class PermissionsPolicyMiddleware:

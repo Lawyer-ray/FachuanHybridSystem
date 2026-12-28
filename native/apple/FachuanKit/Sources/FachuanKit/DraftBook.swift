@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import OSLog
@@ -50,7 +51,8 @@ final class DraftBook {
                 // 钥匙串锁定、文件损坏等情形绝不能用空档案覆盖原件。
                 self.storage = nil
                 // 只记失败类别（不记路径/正文），供 os_log/诊断排障：memoryOnly 降级不再静默。
-                Self.log.warning("draft_archive_open_failed kind=\(Self.failureKind(error), privacy: .private)")
+                // R3-001：failureKind 只输出稳定枚举名（无路径/正文），以 .public 落日志才能在系统日志看到类别。
+                Self.log.warning("draft_archive_open_failed kind=\(Self.failureKind(error), privacy: .public)")
             }
         }
         archive.drafts[key] = ComposerDraft(key: key)
@@ -219,16 +221,25 @@ final class DraftBook {
             memoryOnly = false
         } catch {
             memoryOnly = true
-            Self.log.warning("draft_archive_write_failed kind=\(Self.failureKind(error), privacy: .private)")
+            Self.log.warning("draft_archive_write_failed kind=\(Self.failureKind(error), privacy: .public)")
         }
     }
 
     /// 脱敏错误分类：只输出稳定枚举名，不拿 `localizedDescription`（可能带路径）。
-    private static func failureKind(_ error: Error) -> String {
+    /// internal 供单测直接钉住「AES 鉴权失败 = crypto_auth」等映射（R3-001）。
+    static func failureKind(_ error: Error) -> String {
         if let keychain = error as? KeychainStoreError {
             switch keychain {
             case .unexpectedStatus(let status): return "keychain_\(status)"
             case .encodingFailed: return "encoding"
+            }
+        }
+        if let crypto = error as? CryptoKitError {
+            // AES.GCM.open 在密钥不配套（密文与 Keychain 密钥失配）/密文被改时抛 authenticationFailure；
+            // 畸形 SealedBox 等归 crypto_other。都不带 localizedDescription。
+            switch crypto {
+            case .authenticationFailure: return "crypto_auth"
+            default: return "crypto_other"
             }
         }
         if error is CocoaError { return "cocoa_\(((error as NSError).code))" }

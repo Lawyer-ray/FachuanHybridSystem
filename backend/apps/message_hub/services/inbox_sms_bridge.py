@@ -22,7 +22,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -127,25 +126,10 @@ def _build_legacy_admin_content(msg: InboxMessage) -> str:
 
 
 def _delivery_event_id(msg: InboxMessage) -> str | None:
-    """跨来源去重键：优先用原始 ``message_id``，超长时退化成定长摘要。
+    """跨来源去重键：与 ``court_sms_delivery_dedup.normalize_delivery_event_id`` 同口径。"""
+    from apps.automation.services.sms.court_sms_delivery_dedup import normalize_delivery_event_id
 
-    ``CourtSMS.delivery_event_id`` 只有 128 字符，而 ``InboxMessage.message_id``
-    （IMAP 的 Message-ID）可以到 512。直接截断会让两条不同消息撞成同一个键、
-    把真消息当成重复跳过——比报错更危险。所以超长就换成摘要：仍然一消息一键，
-    不与其他消息相撞。
-
-    **用 sha256 而不是 sha1**：CodeQL 的 ``py/weak-sensitive-data-hashing`` 把任何
-    喂给 SHA1/MD5 的 id 判成 high severity（``Alerts gate`` 是 required check，
-    阈值 0）。这里是去重键不是密码学用途、碰撞也不是攻击面，但换成 sha256 零成本，
-    没有理由为它挂一条安全告警。
-    """
-    raw = (msg.message_id or "").strip()
-    if not raw:
-        return None
-    if len(raw) <= DELIVERY_EVENT_ID_MAX_LENGTH:
-        return raw
-    digest = hashlib.sha256(raw.encode("utf-8"), usedforsecurity=False).hexdigest()
-    return f"sha256:{digest}"
+    return normalize_delivery_event_id(msg.message_id)
 
 
 def _extract_case_numbers(msg: InboxMessage) -> list[str]:
@@ -241,9 +225,19 @@ class InboxSmsBridgeService:
     # ------------------------------------------------------------------
 
     def _find_existing(self, msg: InboxMessage, content: str) -> CourtSMS | None:
-        """三级幂等查重：收件箱消息 ID → 来源消息 ID → 内容去重键（含历史 Admin 口径）。"""
-        from apps.automation.models import CourtSMS
-        from apps.automation.services.sms.court_sms_delivery_dedup import build_lookup_keys
+        """三级幂等查重：收件箱消息 ID → 跨通道送达事件 ID（状态感知）→ 内容去重键。
+
+        若命中同 ``delivery_event_id`` 但原记录处于 ``FAILED`` / ``DOWNLOAD_FAILED``
+        （如短信链接下载失败），则不拦截，允许收件箱凭已下载附件补救。
+        若原记录已 ``COMPLETED`` 且未挂 ``inbox_message_id``，回写指针以免自动同步反复重扫。
+        """
+        from django.db import IntegrityError
+
+        from apps.automation.models import CourtSMS, CourtSMSStatus
+        from apps.automation.services.sms.court_sms_delivery_dedup import (
+            build_lookup_keys,
+            find_active_delivery_duplicate,
+        )
 
         by_inbox = CourtSMS.objects.filter(inbox_message_id=msg.pk).first()
         if by_inbox is not None:
@@ -251,8 +245,16 @@ class InboxSmsBridgeService:
 
         event_id = _delivery_event_id(msg)
         if event_id is not None:
-            by_delivery = CourtSMS.objects.filter(delivery_event_id=event_id).first()
+            by_delivery = find_active_delivery_duplicate(event_id, incoming_has_documents=True)
             if by_delivery is not None:
+                if by_delivery.status == CourtSMSStatus.COMPLETED and by_delivery.inbox_message_id is None:
+                    try:
+                        CourtSMS.objects.filter(pk=by_delivery.pk, inbox_message_id__isnull=True).update(
+                            inbox_message_id=msg.pk
+                        )
+                        by_delivery.inbox_message_id = msg.pk
+                    except IntegrityError:
+                        pass
                 return by_delivery
 
         lookup_keys = [

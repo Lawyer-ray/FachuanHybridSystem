@@ -23,7 +23,7 @@ VERSION_XCCONFIG = APPLE_DIR / "Version.xcconfig"
 #: 不写成「扫描 changelog 取最大值」：并行 PR 各自的 changelog 号会持续增长，逐 PR 相等的
 #: 断言会把所有后续 PR 的 Apple CI 打红（未改 Version.xcconfig 就被判不一致）。这里只钉固定值，
 #: 下次 bump 时与 Version.xcconfig 一起改。
-EXPECTED_MARKETING_VERSION = "27.94.3"
+EXPECTED_MARKETING_VERSION = "27.102.0"
 
 
 def extract_shell_function(source: str, name: str) -> str:
