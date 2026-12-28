@@ -214,6 +214,386 @@
         }
       }
     },
+    "在「%@」新建会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New session in “%@”"
+          }
+        }
+      }
+    },
+    "按当前归属新建会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New session in current scope"
+          }
+        }
+      }
+    },
+    "查看待处理与后台运行任务" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View pending and background tasks"
+          }
+        }
+      }
+    },
+    "打开案卷文件夹" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open case folder"
+          }
+        }
+      }
+    },
+    "浏览「%@」绑定的案件 / 合同材料" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse materials bound to “%@”"
+          }
+        }
+      }
+    },
+    "技能抽屉" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skills drawer"
+          }
+        }
+      }
+    },
+    "管理已启用的法律技能" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manage enabled legal skills"
+          }
+        }
+      }
+    },
+    "当前归属" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current scope"
+          }
+        }
+      }
+    },
+    "切换归属" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch scope"
+          }
+        }
+      }
+    },
+    "当前会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current session"
+          }
+        }
+      }
+    },
+    "新会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New session"
+          }
+        }
+      }
+    },
+    "打开案卷文件夹…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open case folder…"
+          }
+        }
+      }
+    },
+    "当前归属：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current scope: %@"
+          }
+        }
+      }
+    },
+    "当前 Agent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current Agent"
+          }
+        }
+      }
+    },
+    "切换 Agent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Agent"
+          }
+        }
+      }
+    },
+    "当前模型" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current model"
+          }
+        }
+      }
+    },
+    "切换模型" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch model"
+          }
+        }
+      }
+    },
+    "当前思考强度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current thinking effort"
+          }
+        }
+      }
+    },
+    "切换思考强度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch thinking effort"
+          }
+        }
+      }
+    },
+    "切回单栏回复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch back to single-lane reply"
+          }
+        }
+      }
+    },
+    "当前为多栏并排（%lld 栏）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Currently in multi-lane mode (%lld lanes)"
+          }
+        }
+      }
+    },
+    "已启用，回车停用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enabled; press Return to disable"
+          }
+        }
+      }
+    },
+    "未启用，回车启用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabled; press Return to enable"
+          }
+        }
+      }
+    },
+    "管理技能与安装…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manage & install skills…"
+          }
+        }
+      }
+    },
+    "打开技能抽屉" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open skills drawer"
+          }
+        }
+      }
+    },
+    "通用对话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "General chat"
+          }
+        }
+      }
+    },
+    "在本地 Word 中编辑并追踪…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit and Track in Local Word…"
+          }
+        }
+      }
+    },
+    "写入本机受管编辑沙箱并唤起 Word/WPS，保存后提示查看差异并同步回案卷库" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save a managed local copy, open it in Word/WPS, then review changes and sync back to the case library after saving"
+          }
+        }
+      }
+    },
+    "出庭证据册合成与场控打印…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Court Evidence Binder & Courtroom Printing…"
+          }
+        }
+      }
+    },
+    "隐私遮罩中已阻止导出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export is blocked while privacy shield is on"
+          }
+        }
+      }
+    },
+    "已取消导出" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export canceled"
+          }
+        }
+      }
+    },
+    "已导出 Word 红线修订稿：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exported tracked-changes Word document: %@"
+          }
+        }
+      }
+    },
+    "导出 Word 红线修订稿失败：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to export tracked-changes Word document: %@"
+          }
+        }
+      }
+    },
+    "出庭证据册" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Court Evidence Binder"
+          }
+        }
+      }
+    },
+    "出庭证据册-合并.pdf" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CourtEvidenceBinder-Merged.pdf"
+          }
+        }
+      }
+    },
+    "出庭证据册-场控打印.pdf" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CourtEvidenceBinder-Print.pdf"
+          }
+        }
+      }
+    },
+    "候选稿-红线修订稿" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Draft-TrackedChanges"
+          }
+        }
+      }
+    },
+    "表格导出.xlsx" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TableExport.xlsx"
+          }
+        }
+      }
+    },
     "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
       "shouldTranslate" : false
     },

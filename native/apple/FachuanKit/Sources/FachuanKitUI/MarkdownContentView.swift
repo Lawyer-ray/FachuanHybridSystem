@@ -64,7 +64,8 @@ public struct MarkdownContentView: View {
                             knownCitations: knownCitations,
                             streaming: false,
                             renderCache: renderCache,
-                            textScale: textScale
+                            textScale: textScale,
+                            onCitationTap: onCitationTap
                         )
                         .equatable()
                     }
@@ -79,7 +80,8 @@ public struct MarkdownContentView: View {
                         knownCitations: knownCitations,
                         streaming: streaming,
                         renderCache: renderCache,
-                        textScale: textScale
+                        textScale: textScale,
+                        onCitationTap: onCitationTap
                     )
                     .equatable()
                 }
@@ -137,6 +139,8 @@ struct EquatableMarkdownBlockView: View, Equatable {
     let renderCache: MarkdownRenderCache
     /// 界面字号倍率纳入判等边界：1.0→1.6 切换时必须重算 body，不能沿用 Equatable 缓存。
     var textScale: CGFloat = FachuanTextScale.defaultValue
+    /// 图表卡（时间轴 / 关系图）节点点击回调，跳转对应 `[Kn]`。
+    var onCitationTap: ((Int) -> Void)? = nil
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.blockIndex == rhs.blockIndex
@@ -164,34 +168,10 @@ struct EquatableMarkdownBlockView: View, Equatable {
                 .fixedSize(horizontal: false, vertical: true)
 
         case .code(let language, let content):
-            VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-                HStack(spacing: FachuanSpacing.sm) {
-                    if !language.isEmpty {
-                        Text(language)
-                            .fachuanFont(.micro)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                    }
-                    Spacer(minLength: 0)
-                    Button("复制") {
-                        fachuanCopy(MarkdownExport.codeCopyText(from: block) ?? content)
-                    }
-                    .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("复制代码")
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(renderCache.highlightedCode(content, language: language, textScale: textScale))
-                        .modifier(SettledTextSelectionModifier(enabled: !streaming))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .padding(FachuanSpacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+            legalCodeBlock(language: language, content: content)
 
         case .table(let header, let rows):
-            tableBlock(header: header, rows: rows)
+            legalTableBlock(header: header, rows: rows)
 
         case .bullet(let items):
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -252,62 +232,6 @@ struct EquatableMarkdownBlockView: View, Equatable {
                 .fill(FachuanColor.border)
                 .frame(height: 1)
         }
-    }
-
-    @ViewBuilder
-    private func tableBlock(header: [String], rows: [[String]]) -> some View {
-        let columnCount = max(header.count, rows.map(\.count).max() ?? 0)
-        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-            HStack {
-                Spacer(minLength: 0)
-                Button("复制表格") {
-                    fachuanCopy(MarkdownExport.tableTSV(header: header, rows: rows))
-                }
-                .fachuanFont(.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .buttonStyle(.plain)
-                .accessibilityLabel("复制表格 TSV")
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    tableRow(header, columnCount: columnCount, isHeader: true)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        Rectangle()
-                            .fill(FachuanColor.border)
-                            .frame(height: 1)
-                        tableRow(row, columnCount: columnCount, isHeader: false)
-                            .background(index % 2 == 1 ? FachuanColor.muted.opacity(0.4) : Color.clear)
-                    }
-                }
-                .background(FachuanColor.card)
-                .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
-                .overlay(
-                    RoundedRectangle(cornerRadius: FachuanRadius.card)
-                        .stroke(FachuanColor.border, lineWidth: 1)
-                )
-            }
-        }
-    }
-    private func tableRow(_ cells: [String], columnCount: Int, isHeader: Bool) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(0..<columnCount, id: \.self) { column in
-                let value = column < cells.count ? cells[column] : ""
-                Text(inline(value))
-                    .fachuanFont(.small, weight: isHeader ? .semibold : nil)
-                    .foregroundStyle(isHeader ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.92))
-                    .lineSpacing(2)
-                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
-                    .padding(.horizontal, FachuanSpacing.md)
-                    .padding(.vertical, FachuanSpacing.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if column < columnCount - 1 {
-                    Rectangle()
-                        .fill(FachuanColor.border.opacity(0.6))
-                        .frame(width: 1)
-                }
-            }
-        }
-        .background(isHeader ? FachuanColor.muted : Color.clear)
     }
 
     private static func headingStyle(_ level: Int) -> FachuanTypeStyle {

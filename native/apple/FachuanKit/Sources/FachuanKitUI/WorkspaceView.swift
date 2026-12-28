@@ -47,6 +47,7 @@ public struct WorkspaceView: View {
     @State private var draftSaveNotice: String?
     /// 每次点「在原件中定位」递增，驱动 PDF 预览重新跳到锚点位置。
     @State private var locateRequest = 0
+    @Environment(\.fachuanPrivacyShielded) private var fachuanPrivacyShielded
 
     public init(
         state: WindowWorkspaceState,
@@ -122,7 +123,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     private var targetTitle: String {
         switch state.selection?.target {
         case .citation(let key): return "来源 K\(key.citeNo)"
@@ -164,7 +164,6 @@ public struct WorkspaceView: View {
         }
         .padding(FachuanSpacing.md)
     }
-
     private func tabBar(_ selection: WorkspaceSelection) -> some View {
         HStack(spacing: FachuanSpacing.xs) {
             ForEach(WorkspaceTab.allCases, id: \.self) { tab in
@@ -189,7 +188,6 @@ public struct WorkspaceView: View {
         .padding(.horizontal, FachuanSpacing.sm)
         .padding(.vertical, FachuanSpacing.xs)
     }
-
     @ViewBuilder
     private func content(_ selection: WorkspaceSelection) -> some View {
         switch selection.tab {
@@ -222,7 +220,6 @@ public struct WorkspaceView: View {
     private func fileAnchorKey(_ anchor: (ownerKind: String, ownerId: Int, subpath: String)) -> String {
         "\(anchor.ownerKind):\(anchor.ownerId):\(anchor.subpath)"
     }
-
     @ViewBuilder
     private func originalTab(_ selection: WorkspaceSelection) -> some View {
         let anchor = trustedFileAnchor
@@ -268,6 +265,8 @@ public struct WorkspaceView: View {
                         }
                     }
                 }
+                LocalWordEditActionHost(anchor: anchor, accountIdentifier: state.account.identifier, loadedFile: loadedFileKey == currentKey ? loadedFile : nil, baseVersion: draftPreview?.baseVersion)
+                EvidenceBinderActionHost()
 
                 if let fileLoadError {
                     Text(fileLoadError)
@@ -495,7 +494,8 @@ public struct WorkspaceView: View {
                         onSaveAs: { text in
                             let name = fachuanDraftSaveName(documentKey: draftPreview.documentKey, draftRevision: draftPreview.draftRevision)
                             draftSaveNotice = fachuanSaveText(text, suggestedName: name).map { "已另存为 \($0)（不覆盖原文件）" } ?? "已取消另存"
-                        }
+                        },
+                        onExportTrackedDocx: { draftSaveNotice = fachuanExportTrackedDocx($0, isPrivacyShielded: fachuanPrivacyShielded) }
                     )
                     if let draftSaveNotice {
                         Text(draftSaveNotice)

@@ -18,14 +18,12 @@ public struct TaskCenterPendingOpenHandler: @unchecked Sendable {
 private struct TaskCenterPendingOpenKey: EnvironmentKey {
     static let defaultValue: TaskCenterPendingOpenHandler? = nil
 }
-
 public extension EnvironmentValues {
     var taskCenterPendingOpen: TaskCenterPendingOpenHandler? {
         get { self[TaskCenterPendingOpenKey.self] }
         set { self[TaskCenterPendingOpenKey.self] = newValue }
     }
 }
-
 public struct TaskCenterView: View {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
@@ -56,6 +54,7 @@ public struct TaskCenterView: View {
     @State private var cancelling: Set<String> = []
     @State private var intakeExpanded = false
     @State private var showIntake = true
+    @State private var keyboardSelectedEntryId: String?
     /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
     @State private var lastSyncedAt: Date?
     /// 壳层通过根布局注入的待办处理回调（macOS 画布 / iOS sheet 通用）。
@@ -94,7 +93,6 @@ public struct TaskCenterView: View {
         self.onOpenPending = onOpenPending
         self.onClose = onClose
     }
-
     private var model: TaskCenterModel {
         TaskCenterModel(
             tasks: tasks,
@@ -145,6 +143,9 @@ public struct TaskCenterView: View {
             if wasResyncing && !nowResyncing {
                 lastSyncedAt = Date()
             }
+        }
+        .fachuanTaskCenterKeyboardTriage(entries: entries, selectedEntryID: $keyboardSelectedEntryId) { entry in
+            if entry.canOpenSession, let sessionId = entry.sessionId { onOpenSession(sessionId) }
         }
     }
 
@@ -337,7 +338,8 @@ public struct TaskCenterView: View {
     }
 
     private func row(_ entry: TaskCenterEntry) -> some View {
-        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+        let isKeyboardSelected = keyboardSelectedEntryId == entry.id
+        return VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             Button {
                 if let sessionId = entry.sessionId, !sessionId.isEmpty {
                     onOpenSession(sessionId)
@@ -389,15 +391,13 @@ public struct TaskCenterView: View {
         }
         .padding(FachuanSpacing.md)
         .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(
-                    entry.isFailed ? FachuanColor.statusRed.opacity(0.4) : FachuanColor.border,
-                    lineWidth: 1
-                )
-        )
+        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(
+            isKeyboardSelected ? FachuanColor.primary
+                : (entry.isFailed ? FachuanColor.statusRed.opacity(0.4) : FachuanColor.border),
+            lineWidth: isKeyboardSelected ? 1.5 : 1
+        ))
+        .accessibilityAddTraits(isKeyboardSelected ? [.isSelected] : [])
     }
-
     /// 显式参数优先，其次用环境注入的壳层回调（macOS 侧栏画布调用点未直接传参）。
     private var resolvedPendingOpen: ((PendingKind, String, String?) -> Void)? {
         onOpenPending ?? pendingOpenHandler?.open
