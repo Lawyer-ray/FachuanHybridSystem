@@ -32,7 +32,8 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
         let boxed = SendableObserver(observer)
         Task {
             do {
-                let items = try await Self.fetchItems(scope: scope, session: session)
+                // 具名类型调用静态方法：Swift 6.0 下 `Self.` 在闭包里会隐式捕获非 Sendable 的 self。
+                let items = try await FileProviderEnumerator.fetchItems(scope: scope, session: session)
                 boxed.observer.didEnumerate(items)
                 boxed.observer.finishEnumerating(upTo: nil)
             } catch {

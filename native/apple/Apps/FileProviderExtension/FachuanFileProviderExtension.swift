@@ -48,7 +48,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
         let finish = SendableCompletion<(NSFileProviderItem?, Error?)> { completionHandler($0, $1) }
         Task {
             do {
-                let item = try await Self.resolveItem(systemIdentifier: identifier, session: session)
+                let item = try await FachuanFileProviderExtension.resolveItem(systemIdentifier: identifier, session: session)
                 finish((item, nil))
             } catch { finish((nil, FileProviderErrorFactory.from(error))) }
             progress.completedUnitCount = 1
@@ -78,7 +78,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
                     ownerID: ownerID,
                     subpath: subpath
                 )
-                let fileURL = try Self.writeTemporaryFile(data: downloaded.data, filename: downloaded.filename)
+                let fileURL = try FachuanFileProviderExtension.writeTemporaryFile(data: downloaded.data, filename: downloaded.filename)
                 let item = FileProviderItem.downloadedFile(
                     kind: ownerKind,
                     ownerID: ownerID,
@@ -111,7 +111,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
         nonisolated(unsafe) let template = itemTemplate; let contents = newContents
         Task {
             do {
-                let item = try await Self.createItem(template: template, contents: contents, session: session)
+                let item = try await FachuanFileProviderExtension.createItem(template: template, contents: contents, session: session)
                 finish((item, [], false, nil))
             } catch { finish((nil, [], false, FileProviderErrorFactory.from(error))) }
             progress.completedUnitCount = 1
@@ -148,7 +148,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
                       case let .file(ownerKind, ownerID, subpath) = identifier else {
                     throw FileProviderAPIError.unsupported
                 }
-                switch try await Self.applyContentModification(
+                switch try await FachuanFileProviderExtension.applyContentModification(
                     item: sourceItem,
                     identifier: identifier,
                     ownerKind: ownerKind,
