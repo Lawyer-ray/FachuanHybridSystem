@@ -1,6 +1,8 @@
 package top.xlaw.fachuan.ui.bot
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -89,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.ChatRole
@@ -104,6 +107,10 @@ import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
+import top.xlaw.fachuan.core.state.SessionExportFormat
+import top.xlaw.fachuan.core.state.SessionExportOptions
+import top.xlaw.fachuan.core.state.SessionExporter
+import top.xlaw.fachuan.core.state.SessionJsonMode
 import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.core.state.SteerPolicy
 import top.xlaw.fachuan.core.state.boundBotName
@@ -140,6 +147,15 @@ fun BotChatScreen(
     var showConfigSheet by remember { mutableStateOf(false) }
     var showScopePicker by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
+    val context = LocalContext.current
+    var exportNotice by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    LaunchedEffect(exportNotice) {
+        if (exportNotice != null) {
+            delay(EXPORT_NOTICE_MS)
+            exportNotice = null
+        }
+    }
     // SheetState 必须建立在条件 `if (showConfigSheet)` 之外，并用稳定的 enabledValues 常量 + 显式
     // show()/hide() 驱动：旧实现把 rememberBottomSheetState(initialValue = Hidden) 放在 if 内，
     // 每次父级重组（如点选思考等级触发 store 状态更新）都可能重建回 Hidden 并重播 show 动画，
@@ -160,6 +176,63 @@ fun BotChatScreen(
     LaunchedEffect(showConfigSheet) {
         if (showConfigSheet && !configSheetState.isVisible) {
             configSheetState.show()
+        }
+    }
+    // 会话导出（对齐 Apple SessionExporter 语义）：系统 CreateDocument 选择落盘位置，写入后页面内提示条反馈。
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null || pending == null) return@rememberLauncherForActivityResult
+        screenScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openOutputStream(uri) ?: error("无法打开输出流")
+                    stream.use { it.write(pending.bytes) }
+                }.isSuccess
+            }
+            exportNotice = if (ok) "已导出 ${pending.filename}" else "导出失败"
+        }
+    }
+    fun exportSnapshot(): Pair<List<CopilotMessage>, SessionExportOptions> {
+        val snapshot = store.state.value
+        val title = snapshot.sessions.firstOrNull { it.sessionId == snapshot.currentSessionId }
+            ?.title?.trim()?.takeIf { it.isNotEmpty() } ?: "法穿问答"
+        val options = SessionExportOptions(
+            title = title,
+            completeness = if (snapshot.hasMoreHistory) "partial" else "complete",
+        )
+        return snapshot.messages to options
+    }
+    val copyAllReplies: () -> Unit = {
+        val (messages, options) = exportSnapshot()
+        if (messages.isNotEmpty()) {
+            val text = SessionExporter.clipboardText(messages, markdown = true, options = options)
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText("法穿", text))
+            val scopeLabel = if (options.completeness == "complete") "完整" else "部分记录"
+            exportNotice = "已复制整段答复：${messages.size} 条消息，$scopeLabel"
+        }
+    }
+    val startExport: (SessionExportFormat) -> Unit = { format ->
+        val (messages, options) = exportSnapshot()
+        if (messages.isNotEmpty()) {
+            val content = when (format) {
+                SessionExportFormat.Markdown -> SessionExporter.toMarkdown(messages, options)
+
+                SessionExportFormat.PlainText -> SessionExporter.toPlainText(messages, options)
+
+                SessionExportFormat.Json -> SessionExporter.toJson(
+                    messages = messages,
+                    mode = SessionJsonMode.Full,
+                    options = options,
+                    exportedAt = java.time.Instant.now().toString(),
+                )
+            }
+            val filename = SessionExporter.filename(format, System.currentTimeMillis())
+            pendingExport = PendingExport(filename, content.toByteArray(Charsets.UTF_8))
+            exportLauncher.launch(filename)
         }
     }
     val openConfig: () -> Unit = remember { { showConfigSheet = true } }
@@ -195,7 +268,31 @@ fun BotChatScreen(
             .imePadding()
             .onPreviewKeyEvent { event -> handleBotShortcut(event, store, shellViewModel, actions) },
     ) {
-        BotMetaRow(store = store, actions = actions)
+        BotMetaRow(
+            store = store,
+            actions = actions,
+            onCopyAll = copyAllReplies,
+            onExport = startExport,
+        )
+
+        exportNotice?.let { notice ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag(UiTestTags.BOT_EXPORT_NOTICE)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
 
         BotErrorBanner(store = store)
 
@@ -320,20 +417,28 @@ private fun handleBotShortcut(
  * 流式正文变化不会让本区块重组。
  */
 @Composable
-private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
+private fun BotMetaRow(
+    store: AppSessionStore,
+    actions: BotChatActions,
+    onCopyAll: () -> Unit,
+    onExport: (SessionExportFormat) -> Unit,
+) {
     val contextUsage by store.stateSlice { it.contextUsage }
     val isCompacting by store.stateSlice { it.isCompacting }
     val sessionScope by store.stateSlice { it.scope }
     val session by store.stateSlice { s -> s.sessions.firstOrNull { it.sessionId == s.currentSessionId } }
     val bots by store.stateSlice { it.bots }
     val firstUserMessage by store.stateSlice { s -> s.messages.firstOrNull { it.role == ChatRole.User }?.content }
+    // 只用布尔切片判断是否有消息，避免流式 delta 每次改写 messages 都让元信息条重组；点击时再读最新快照。
+    val hasMessages by store.stateSlice { it.messages.isNotEmpty() }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     val sessionTitle = session?.title?.takeIf { SessionTitle.shouldShowHeader(it, firstUserMessage) }
     val hasScopeBanner = sessionScope.kind != SessionScope.Kind.Chat
     // 会话头绑定的专业 Bot 只读胶囊：按 session.botId 在 bots 清单查名字，查不到/清单未加载不显示。
     val boundBot = boundBotName(session?.botId, bots)
     // 水位未知（stats 未返回 / total<=0）时不显示徽标，避免冷启深链出现「上下文 —」
     val showContextBadge = isCompacting || contextUsage?.percent != null
-    if (sessionTitle == null && !hasScopeBanner && !showContextBadge && boundBot == null) return
+    if (sessionTitle == null && !hasScopeBanner && !showContextBadge && boundBot == null && !hasMessages) return
 
     Row(
         modifier = Modifier
@@ -393,6 +498,60 @@ private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
                 isCompacting = isCompacting,
                 onCompact = actions.onCompact,
             )
+        }
+        if (hasMessages) {
+            Box {
+                IconButton(
+                    onClick = { moreMenuOpen = true },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag(UiTestTags.BOT_META_MORE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.MoreVert,
+                        contentDescription = "会话操作",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = moreMenuOpen,
+                    onDismissRequest = { moreMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("复制整段答复") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onCopyAll()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_COPY_ALL),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 Markdown") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.Markdown)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_MD),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出纯文本") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.PlainText)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_TXT),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 JSON") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.Json)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_JSON),
+                    )
+                }
+            }
         }
     }
 }
@@ -1790,6 +1949,12 @@ private fun SelectablePill(
         )
     }
 }
+
+/** 导出/复制整段反馈条停留时长。 */
+internal const val EXPORT_NOTICE_MS: Long = 2500L
+
+/** 待写入系统文件选择器 URI 的导出载荷。 */
+private data class PendingExport(val filename: String, val bytes: ByteArray)
 
 /** 配置面板允许的 Sheet 状态（稳定常量集合，避免每次重组新建 Set 导致 SheetState 被重建/重播动画）。 */
 @OptIn(ExperimentalMaterial3Api::class)
