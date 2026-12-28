@@ -61,6 +61,18 @@ class DebugToolkitTest {
     }
 
     @Test
+    fun `set_env keeps default restart true and delays restart to deliver sync ack (N-R9-01)`() {
+        // 不传 restart 时默认仍为 true（wifi set_env preset=lan host=... 仍重启生效）
+        assertEquals(
+            DebugCommand.SetEnv(preset = "lan", lanHost = "192.168.1.10", restart = true),
+            DebugCommandParser.parse("set_env", mapOf("preset" to "lan", "host" to "192.168.1.10")),
+        )
+        // 回执先返回、进程重启延后：延迟窗口须 >0 且小于 emitAndAwait 的 3.5s 超时
+        assertTrue(SET_ENV_RESTART_DELAY_MS > 0L)
+        assertTrue(SET_ENV_RESTART_DELAY_MS < 3_500L)
+    }
+
+    @Test
     fun `auth guard classifies every high-risk command and keeps only read-only ones token-free`() {
         // 安全审计 C-02：写状态 / 驱动界面 / 注入内容 / 可点击指令一律高危
         val highRisk = listOf(

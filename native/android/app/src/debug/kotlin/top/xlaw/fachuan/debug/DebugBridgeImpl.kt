@@ -31,11 +31,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -51,6 +56,9 @@ import top.xlaw.fachuan.store.BotUiState
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 import kotlin.coroutines.resume
+
+/** `set_env` 默认重启的延迟窗口（ms）：留足时间让 Ordered Broadcast 的同步回执先送达调用方（N-R9-01）。 */
+internal const val SET_ENV_RESTART_DELAY_MS = 350L
 
 /** 进程内调试派发信封：带可选同步回执 [reply]，供 Ordered Broadcast 直接回传 JSON。 */
 data class DebugDispatch(val command: DebugCommand, val reply: CompletableDeferred<String>? = null)
@@ -436,7 +444,16 @@ private class DebugBridgeImpl : DebugBridge {
             if (decision.succeeded && resolved != null) {
                 DebugEnvStore.saveOverride(context, resolved.first, resolved.second)
                 Log.i(TAG, "已切换调试环境: api=${resolved.first}, web=${resolved.second}")
-                if (command.restart) DebugEnvStore.restartApp(context)
+                // N-R9-01：默认 restart=true 时不能同步立刻 exit(0)，否则 Ordered Broadcast 的同步回执
+                // 永远送不出去（emitAndAwait 3.5s 超时 CANCELED）。先返回 {"ok":true,...}，
+                // 延后 [SET_ENV_RESTART_DELAY_MS] 再重启进程，保证 goAsync + setResultData 先送出回执。
+                if (command.restart) {
+                    val appContext = context.applicationContext
+                    restartScope.launch {
+                        delay(SET_ENV_RESTART_DELAY_MS)
+                        DebugEnvStore.restartApp(appContext)
+                    }
+                }
                 buildJsonObject {
                     put("ok", true)
                     put("cmd", "set_env")
@@ -610,6 +627,9 @@ private class DebugBridgeImpl : DebugBridge {
     companion object {
         private const val TAG = "FachuanDebug"
         private const val WEB_PROBE_TIMEOUT_MS = 2_000L
+
+        /** 延迟重启专用作用域（独立于调试指令收集协程，避免返回回执后被取消）。 */
+        private val restartScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 }
 

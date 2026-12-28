@@ -32,6 +32,7 @@ import top.xlaw.fachuan.core.model.FachuanJson
 import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.PushDeviceAck
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
 import top.xlaw.fachuan.core.model.RatingReceipt
@@ -643,6 +644,37 @@ class ApiClient(
                 UiSnapshotReceipt.serializer(),
             )
         }
+    }
+
+    // ── 推送设备登记 / 吊销（对齐后端 `/agent/devices/push`，PR #988） ──
+
+    /**
+     * 登记 / 刷新当前用户的推送设备（`POST /agent/devices/push`）。
+     *
+     * 后端 `PushDeviceIn`：`token`（8–512 可打印 ASCII 无空白）、`platform`（会 lower，Android 传 `"android"`）、
+     * `bundle_id`（≤128；Android 传 `context.packageName`）。响应 `{"ok": true}`。
+     * 401 刷新重放沿用 [authorized]。**不记录 token 到日志**。
+     */
+    fun registerPushDevice(token: String, platform: String = "android", bundleId: String = ""): PushDeviceAck {
+        val body = buildString {
+            append("{\"token\":\"").append(escape(token)).append("\"")
+            append(",\"platform\":\"").append(escape(platform)).append("\"")
+            append(",\"bundle_id\":\"").append(escape(bundleId)).append("\"")
+            append("}")
+        }
+        return authorized { tokenValue ->
+            postJson("agent/devices/push", body, tokenValue, PushDeviceAck.serializer())
+        }
+    }
+
+    /**
+     * 吊销当前用户的推送设备（`DELETE /agent/devices/push/{token}`）。
+     *
+     * 契约缺口：后端路径参数为单段 `{token}`（APNs hex 不含 `/`）；Android UnifiedPush endpoint 是含 `/` 的 URL，
+     * 后端注释明说「Android endpoint 含 `/` 时未来需单独的吊销契约（本批不做）」。调用方须先判 `token` 不含 `/` 才可调用。
+     */
+    fun revokePushDevice(token: String): PushDeviceAck = authorized { tokenValue ->
+        deleteJson("agent/devices/push/${encodeSegment(token)}", tokenValue, PushDeviceAck.serializer())
     }
 
     // ── Internals ──────────────────────────────────────────────────────
