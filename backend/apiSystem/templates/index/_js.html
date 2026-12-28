@@ -1,4 +1,4 @@
-    <script>
+    <script nonce="{{ request.csp_nonce }}">
         // Three.js Particle Background
         (function() {
             const canvas = document.getElementById('bg-canvas');
@@ -1768,6 +1768,33 @@
                     if (!archiveAnimationRunning) setTimeout(startArchiveAnimation, 500);
                 },
                 once: true
+            });
+        });
+
+        // CSP 强制：原来的内联 onclick 事件处理器已全部拆成外部监听器
+        // （内联处理器既被 script-src 拦，也需要 'unsafe-inline'；这里统一绑定）
+        document.addEventListener('DOMContentLoaded', () => {
+            const demoButtons = [
+                ['flowPlayBtn', startFlowAnimation],
+                ['flowResetBtn', resetFlowAnimation],
+                ['inboxFlowPlayBtn', startInboxFlowAnimation],
+                ['inboxFlowResetBtn', resetInboxFlowAnimation],
+                ['chatFlowPlayBtn', startChatFlowAnimation],
+                ['chatFlowResetBtn', resetChatFlowAnimation],
+                ['caseFlowPlayBtn', startCaseFlowAnimation],
+                ['caseFlowResetBtn', resetCaseFlowAnimation],
+                ['evidencePlayBtn', startEvidenceAnimation],
+                ['evidenceResetBtn', resetEvidenceAnimation],
+                ['archivePlayBtn', startArchiveAnimation],
+                ['archiveResetBtn', resetArchiveAnimation],
+                ['gsxtPlayBtn', window.startGsxtAnimation],
+                ['gsxtResetBtn', window.resetGsxtAnimation],
+            ];
+            demoButtons.forEach(([id, handler]) => {
+                const btn = document.getElementById(id);
+                if (btn && typeof handler === 'function') {
+                    btn.addEventListener('click', handler);
+                }
             });
         });
     </script>
