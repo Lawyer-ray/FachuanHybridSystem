@@ -16,7 +16,7 @@ native/windows/
 ├── README.md                   # 构建 / 运行 / 环境变量说明
 ├── Fachuan.sln
 ├── Directory.Build.props       # Nullable enable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 60 个文件
+├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 65 个文件
 │   ├── AccountIdentity.cs      # 账号身份判定（换号 / tokenUpdate 决策）
 │   ├── ApiClient.cs            # Bearer 注入 + 401 单飞刷新后重放一次（含 PUT/DELETE 空体/GetRaw）
 │   ├── AppPaths.cs             # 数据目录（FACHUAN_DATA_DIR 覆盖）
@@ -36,6 +36,7 @@ native/windows/
 │   ├── DraftStorage.cs         # 草稿持久化（DPAPI 加密 drafts.json）
 │   ├── Error.cs                # FachuanException
 │   ├── FachuanHttp.cs          # HttpClient 工厂（代理绕过内网/回环）
+│   ├── GlobalSearchModel.cs    # 全局搜索分组/高亮/夹取纯模型
 │   ├── ImeGuard.cs             # IME 组合态守卫（搜索框 / 快捷键）
 │   ├── LaunchArguments.cs      # --session 启动参数 / 通知激活 id 白名单
 │   ├── LegalCitation.cs        # 法律引注格式化 + PDF 摘录 + 内联清洗
@@ -46,6 +47,7 @@ native/windows/
 │   ├── MarkdownIncremental.cs  # 流式增量块稳定前缀
 │   ├── MarkdownInlineCache.cs  # 行内 span 缓存
 │   ├── McpServerModels.cs      # 外部 MCP 管理 + 全局审批模式 + slug 归一化线缆模型
+│   ├── Mention.cs              # @ 引用 token 检测/插入/引用块（与 Transcript 互逆）
 │   ├── MessageActions.cs       # 消息内容动作纯逻辑（隐藏块剥离/取回草稿/复制/纯文本提取）
 │   ├── MessageHelpers.cs       # CitationView / ToolView / ChatLayout / TimeText
 │   ├── MessageReplay.cs        # 重生成 / 续写可行性
@@ -54,15 +56,18 @@ native/windows/
 │   ├── MultiLaneModel.cs       # 多栏回答纯模型（目录/校验/选择/发前计划/运行投影）
 │   ├── NudgeCircuitBreaker.cs  # 主动态势 Nudge 模型 + 三忽略静音/永久墓碑熔断
 │   ├── OriginPolicy.cs         # WebView 允许 origin 判定（loopback 别名）
+│   ├── OutgoingBuilder.cs      # 出站快照组装（选段→业务→@引用→附件，与 Transcript 互逆）
 │   ├── Pseudonymizer.cs        # 端侧假名化 + 流式还原 + AES-GCM 会话映射
 │   ├── ScopeMenuModel.cs       # 侧栏范围菜单纯模型（按 kind 分组 + 每类限额 + 截断提示）
 │   ├── ScrollAnchorMath.cs     # 贴底/锚点滚动纯数学
 │   ├── SessionExport.cs        # 会话导出 Markdown/纯文本/JSON + 文件名净化
 │   ├── SessionListSync.cs      # 侧栏列表就地增量对账
+│   ├── SessionLocalState.cs    # 会话置顶/归档/已读/快筛/折叠（按账号隔离，宽容 JSON）
 │   ├── SessionSidebarReset.cs  # 登出/换号时侧栏清态策略（SessionSidebarState / SidebarResetPolicy）
-│   ├── SessionSearch.cs        # 会话搜索排序 + 标题命中 span
+│   ├── SessionSearch.cs        # 会话搜索排序 + 标题命中 span（AgentTaskState.IsActive 判 queued/running）
 │   ├── SettingsSchema.cs       # settings.json 版本/字段校验
 │   ├── SkillModels.cs          # Skills 清单/详情分离模型 + 配额/校验/内容回执
+│   ├── SlashCommand.cs         # 斜杠命令/技能菜单项与 / 触发过滤
 │   ├── SmoothStream.cs         # 流式平滑显示节流
 │   ├── Sse.cs                  # 字节级增量 SSE 解码器
 │   ├── StreamAccumulator.cs    # SSE 事件归并到气泡

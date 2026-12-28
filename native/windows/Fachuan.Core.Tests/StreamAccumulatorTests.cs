@@ -287,4 +287,32 @@ public class StreamAccumulatorTests
         Assert.True(messages[0].ThinkingDone);
         Assert.Equal("想", messages[0].Thinking);
     }
+
+    [Fact]
+    public void ControlFramesNeverEnterTheTranscript()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+
+        StreamAccumulator.Apply(Ev("device_tool_call", e =>
+        {
+            e.CallId = "d-1";
+            e.ToolName = "list_dir";
+            e.ToolArgs = Json("""{"path":"/x"}""");
+            e.RequiresApproval = false;
+        }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("ui_action", e => { e.CallId = "c-1"; e.Action = "ui_copilot_open"; e.Route = "/cases"; }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("ui_snapshot_request", e => e.RequestId = "r-1"), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("activity", e => { e.Status = "queued"; e.Position = 2; }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("meta", e => e.Agent = "pi"), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("unknown", e => e.Raw = Json("""{"k":1}""")), messages, approvals, questions);
+
+        var only = Assert.Single(messages);
+        Assert.Equal("", only.Content);
+        Assert.Equal("", only.Thinking);
+        Assert.True(only.Streaming);
+        Assert.Empty(approvals);
+        Assert.Empty(questions);
+    }
 }

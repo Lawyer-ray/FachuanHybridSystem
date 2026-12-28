@@ -19,6 +19,16 @@ public sealed class SessionSearchHit
 }
 
 /// <summary>
+/// The backend task-state enum is <c>queued</c> / <c>running</c> / <c>succeeded</c> / <c>failed</c> /
+/// <c>cancelled</c>: there is no <c>pending</c>. Ranking and the store's task actions share this one
+/// predicate so a queued task is never treated as idle on one surface and active on another.
+/// </summary>
+public static class AgentTaskState
+{
+    public static bool IsActive(string? state) => state is "queued" or "running";
+}
+
+/// <summary>
 /// Pure session-list search ranking (no UI dependencies, cross-platform unit-testable).
 /// Multi-token AND semantics: every whitespace-separated token must match title or scope name.
 /// Scoring favours exact/prefix/word-boundary matches over plain substrings and adds a small
@@ -88,7 +98,7 @@ public static class SessionSearch
 
             if (!matched) continue;
 
-            if (session.TaskState is "running" or "pending") total += RunningBonus;
+            if (AgentTaskState.IsActive(session.TaskState)) total += RunningBonus;
             total += RecencyBonus(session.UpdatedAt, reference);
             hits.Add(new SessionSearchHit(session, total, bestTitleStart, bestTitleLength));
         }

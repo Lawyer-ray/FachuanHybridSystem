@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Fachuan.Core;
 
 public enum StoreEvent
@@ -19,6 +21,37 @@ public enum StoreEvent
     ScopeOptions,
     /// <summary>Non-list status changed (loading, compacting, stats, draft).</summary>
     Status,
+    /// <summary>Skill list (<see cref="CopilotStore.Skills"/>) or one skill's enabled flag changed.</summary>
+    Skills,
+    /// <summary>Builtin + external MCP server overview (<see cref="CopilotStore.McpServers"/>) changed.</summary>
+    McpServers,
+    /// <summary>Account usage summary (<see cref="CopilotStore.Usage"/>) changed.</summary>
+    Usage,
+    /// <summary>Background work or a task receipt/state (<see cref="CopilotStore.Background"/>,
+    /// <see cref="CopilotStore.LastTaskReceipt"/>) changed.</summary>
+    Tasks,
+    /// <summary>Bot catalogue (<see cref="CopilotStore.Bots"/>) changed.</summary>
+    Bots,
+    /// <summary>Global search answer (<see cref="CopilotStore.SearchResults"/>) changed.</summary>
+    Search,
+    /// <summary>Bound folder listing or cached folder rows changed.</summary>
+    Folder,
+    /// <summary>Pending local device tool calls (<see cref="CopilotStore.PendingDeviceTools"/>) changed.</summary>
+    DeviceTools,
+}
+
+/// <summary>
+/// One <c>device_tool_call</c> control frame waiting for the user's local confirmation.
+/// <see cref="RequiresApproval"/> defaults to <c>true</c> when the server omits the flag: a missing
+/// flag must never let a client skip the confirmation bar.
+/// </summary>
+public sealed class PendingDeviceTool
+{
+    public string CallId { get; init; } = "";
+    public string SessionId { get; init; } = "";
+    public string ToolName { get; init; } = "";
+    public JsonElement? ToolArgs { get; init; }
+    public bool RequiresApproval { get; init; } = true;
 }
 
 /// <summary>
@@ -131,6 +164,33 @@ public sealed class CopilotStore : IDisposable
     public List<ScopeOption> ScopeOptions { get; private set; } = new();
     public List<PendingAttachment> PendingAttachments { get; private set; } = new();
     public SessionStats? Stats { get; private set; }
+
+    // MARK: - Mac-parity state (skills / MCP / usage / tasks / bots / search / folder / device tools)
+    // Every list/object below is written under _lock and read by the UI through the GetXxxSnapshot
+    // helpers, same contract as Sessions/Messages.
+    public List<SkillOut> Skills { get; private set; } = new();
+    public McpServerListOut McpServers { get; private set; } = new();
+    public UsageSummary? Usage { get; private set; }
+    public List<AgentBotSummary> Bots { get; private set; } = new();
+    public GlobalSearchResult? SearchResults { get; private set; }
+    public BackgroundOut? Background { get; private set; }
+    public AgentTaskReceipt? LastTaskReceipt { get; private set; }
+    public List<WeChatIntakeRecord> WeChatIntakeRecords { get; private set; } = new();
+    public int? WeChatIntakeTotal { get; private set; }
+    public List<PendingDeviceTool> PendingDeviceTools { get; private set; } = new();
+    /// <summary>Last listing returned by <see cref="LoadFolderEntriesAsync"/> (null until loaded).</summary>
+    public FolderEntries? FolderListing { get; private set; }
+    /// <summary>Lanes picked for the next answer; empty = the single-lane default in <see cref="BuildAgentSpecs"/>.</summary>
+    public List<AgentSpec> SelectedAgents { get; private set; } = new();
+    private sealed record ApprovalModeState(GlobalApprovalMode Mode, bool CriticalProtected);
+    private ApprovalModeState _approvalMode = new(GlobalApprovalMode.Ask, true);
+    /// <summary>Account-wide approval mode; <c>AllowAll</c> lifts HIGH-risk prompts only (critical stays protected).</summary>
+    public GlobalApprovalMode GlobalApprovalMode => Volatile.Read(ref _approvalMode).Mode;
+    /// <summary>Server-reported <c>critical_protected</c>: critical operations keep their second confirmation.</summary>
+    public bool CriticalProtected => Volatile.Read(ref _approvalMode).CriticalProtected;
+    // Per-turn ui_action / ui_snapshot_request / device_tool_call dedupe keys (cleared when a turn starts).
+    private readonly HashSet<string> _turnControlIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<FolderFileEntry>> _folderRowsCache = new(StringComparer.Ordinal);
     private bool _isCompacting;
     public bool IsCompacting { get => Volatile.Read(ref _isCompacting); private set => Volatile.Write(ref _isCompacting, value); }
     private int _uploadingCount;
@@ -208,6 +268,70 @@ public sealed class CopilotStore : IDisposable
     public IReadOnlyList<ScopeOption> GetScopeOptionsSnapshot()
     {
         lock (_lock) return ScopeOptions.ToList();
+    }
+
+    public IReadOnlyList<SkillOut> GetSkillsSnapshot()
+    {
+        lock (_lock) return Skills.ToList();
+    }
+
+    /// <summary>Shallow copy so a UI reader never observes a list the store is rebuilding in place.</summary>
+    public McpServerListOut GetMcpServersSnapshot()
+    {
+        lock (_lock)
+        {
+            return new McpServerListOut
+            {
+                BuiltinServers = McpServers.BuiltinServers.ToList(),
+                ExternalServers = McpServers.ExternalServers.ToList(),
+                CanManageFirm = McpServers.CanManageFirm,
+            };
+        }
+    }
+
+    public UsageSummary? GetUsageSnapshot()
+    {
+        lock (_lock) return Usage;
+    }
+
+    public IReadOnlyList<AgentBotSummary> GetBotsSnapshot()
+    {
+        lock (_lock) return Bots.ToList();
+    }
+
+    public GlobalSearchResult? GetSearchResultsSnapshot()
+    {
+        lock (_lock) return SearchResults;
+    }
+
+    public BackgroundOut? GetBackgroundSnapshot()
+    {
+        lock (_lock) return Background;
+    }
+
+    public AgentTaskReceipt? GetTaskReceiptSnapshot()
+    {
+        lock (_lock) return LastTaskReceipt;
+    }
+
+    public IReadOnlyList<WeChatIntakeRecord> GetWeChatIntakeRecordsSnapshot()
+    {
+        lock (_lock) return WeChatIntakeRecords.ToList();
+    }
+
+    public IReadOnlyList<PendingDeviceTool> GetPendingDeviceToolsSnapshot()
+    {
+        lock (_lock) return PendingDeviceTools.ToList();
+    }
+
+    public FolderEntries? GetFolderListingSnapshot()
+    {
+        lock (_lock) return FolderListing;
+    }
+
+    public IReadOnlyList<AgentSpec> GetSelectedAgentsSnapshot()
+    {
+        lock (_lock) return SelectedAgents.ToList();
     }
 
     // MARK: - Sync helpers
@@ -453,6 +577,11 @@ public sealed class CopilotStore : IDisposable
             Approvals = new List<PendingApproval>();
             Questions = new List<PendingQuestion>();
             PendingAttachments = new List<PendingAttachment>();
+            PendingDeviceTools = new List<PendingDeviceTool>();
+            _turnControlIds.Clear();
+            _folderRowsCache.Clear();
+            Background = null;
+            FolderListing = null;
             SetContextUsage(null, null);
             Stats = null; // stats belong to the previous session
             HasMoreHistory = true;
@@ -508,6 +637,9 @@ public sealed class CopilotStore : IDisposable
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.Backends);
             _ = LoadPendingAsync(ct);
+            // Best-effort stats refresh: the status row reads Stats.ContextPercent, which was
+            // never populated because nothing called RefreshStatsAsync.
+            _ = RefreshStatsAsync(ct);
         }
         catch (FachuanException e)
         {
@@ -718,6 +850,11 @@ public sealed class CopilotStore : IDisposable
                     Approvals = new List<PendingApproval>();
                     Questions = new List<PendingQuestion>();
                     PendingAttachments = new List<PendingAttachment>();
+                    PendingDeviceTools = new List<PendingDeviceTool>();
+                    _turnControlIds.Clear();
+                    _folderRowsCache.Clear();
+                    Background = null;
+                    FolderListing = null;
                     SetContextUsage(null, null);
                 }
                 try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
@@ -837,14 +974,39 @@ public sealed class CopilotStore : IDisposable
         Raise(StoreEvent.Backends);
     }
 
-    /// <summary>Agent specs for the next send, mirroring macOS <c>agentSpecs</c>.</summary>
+    /// <summary>
+    /// Agent specs for the next send, mirroring macOS <c>agentSpecs</c>: explicit multi-lane picks
+    /// win; with none selected the existing single-lane (backend / model / thinking) spec is
+    /// returned unchanged, so the one-lane wire body stays byte-identical.
+    /// </summary>
     public IReadOnlyList<AgentSpec>? BuildAgentSpecs()
     {
+        List<AgentSpec> selected;
+        lock (_lock) selected = SelectedAgents.ToList();
+        if (selected.Count > 0) return selected;
         if (string.IsNullOrEmpty(SelectedBackend)) return null;
         var spec = new AgentSpec { Kind = SelectedBackend };
         if (SelectedModel.Length > 0) spec.Model = SelectedModel;
         if (SelectedThinkingLevel.Length > 0) spec.ThinkingLevel = SelectedThinkingLevel;
         return new[] { spec };
+    }
+
+    /// <summary>
+    /// Replaces the lanes picked for the next answer (empty/null clears back to the single-lane
+    /// default). Specs are copied so a caller editing its own list cannot mutate store state.
+    /// </summary>
+    public void SetSelectedAgents(IReadOnlyList<AgentSpec>? agents)
+    {
+        lock (_lock)
+        {
+            SelectedAgents = agents == null
+                ? new List<AgentSpec>()
+                : agents
+                    .Where(a => !string.IsNullOrEmpty(a.Kind))
+                    .Select(a => new AgentSpec { Kind = a.Kind, Model = a.Model, ThinkingLevel = a.ThinkingLevel })
+                    .ToList();
+        }
+        Raise(StoreEvent.Backends);
     }
 
     // MARK: - Pending approvals / questions
@@ -1090,6 +1252,7 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = true;
                 LastTurnOutcome = "";
                 ResetTurnUsage();
+                _turnControlIds.Clear(); // control-frame dedupe is per turn
                 Interlocked.And(ref _tickFlags, ~RowsFlag);
                 generation = Interlocked.Increment(ref _streamGeneration);
                 cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1272,6 +1435,10 @@ public sealed class CopilotStore : IDisposable
         var raiseRows = false;
         StoreEvent? raise = null;
         var refreshSessionsAfterRaise = false;
+        var refreshStatsAfterRaise = false;
+        string? uiActionCallId = null, uiActionOutcome = "", uiActionCode = "", uiActionDetail = "";
+        string? snapshotRequestId = null;
+        var deviceToolsChanged = false;
         lock (_lock)
         {
             if (!IsCurrentStreamLocked(generation, sessionId)) return;
@@ -1339,17 +1506,53 @@ public sealed class CopilotStore : IDisposable
                     Interlocked.And(ref _tickFlags, ~RowsFlag);
                     raise = StoreEvent.Messages;
                     refreshSessionsAfterRaise = true;
+                    refreshStatsAfterRaise = true;
                     break;
                 case "error":
                     if ((Interlocked.And(ref _tickFlags, ~RowsFlag) & RowsFlag) != 0) raiseRows = true;
                     raise = StoreEvent.Error;
                     break;
+                case "ui_action":
+                {
+                    // Control frame: without a receipt the server-side waiter blocks until timeout.
+                    // Dedupe per turn; only ui_copilot_open is executable natively (macOS parity:
+                    // CopilotStore+Events.swift handleUIFrame), everything else answers unsupported.
+                    var callId = evt.CallId;
+                    if (string.IsNullOrEmpty(callId) || !_turnControlIds.Add("action:" + callId)) break;
+                    var opened = string.Equals(evt.Action, "ui_copilot_open", StringComparison.Ordinal);
+                    uiActionCallId = callId;
+                    uiActionOutcome = opened ? "ok" : "aborted";
+                    uiActionCode = opened ? "" : "unsupported";
+                    uiActionDetail = opened ? "" : UiActionUnsupportedDetail;
+                    break;
+                }
+                case "ui_snapshot_request":
+                {
+                    var requestId = evt.RequestId;
+                    if (string.IsNullOrEmpty(requestId) || !_turnControlIds.Add("snapshot:" + requestId)) break;
+                    snapshotRequestId = requestId;
+                    break;
+                }
+                case "device_tool_call":
+                {
+                    var callId = evt.CallId ?? "";
+                    if (callId.Length == 0 || !_turnControlIds.Add("device:" + callId)) break;
+                    PendingDeviceTools.Add(new PendingDeviceTool
+                    {
+                        CallId = callId,
+                        SessionId = evt.SessionId ?? sessionId,
+                        ToolName = evt.ToolName ?? "",
+                        ToolArgs = evt.ToolArgs,
+                        // The server default is true; a missing flag must never skip confirmation.
+                        RequiresApproval = evt.RequiresApproval ?? true,
+                    });
+                    deviceToolsChanged = true;
+                    break;
+                }
                 case "meta":
                 case "activity":
                 case "compaction":
                 case "usage":
-                case "ui_action":
-                case "ui_snapshot_request":
                 default:
                     break;
             }
@@ -1357,8 +1560,52 @@ public sealed class CopilotStore : IDisposable
         if (raiseRows) Raise(StoreEvent.Messages);
         if (raiseTick) RaiseStreamTick();
         if (raise is { } r) Raise(r);
+        if (deviceToolsChanged) Raise(StoreEvent.DeviceTools);
+        if (uiActionCallId is { } actionCallId)
+            _ = SubmitUiActionResultQuietAsync(actionCallId, uiActionOutcome, uiActionCode, uiActionDetail);
+        if (snapshotRequestId is { } snapshotId) _ = SubmitUiSnapshotQuietAsync(snapshotId);
         if (refreshSessionsAfterRaise) _ = RefreshSessionsQuietAsync();
+        if (refreshStatsAfterRaise) _ = RefreshStatsAsync();
     }
+
+    /// <summary>Fixed detail sent with an unsupported <c>ui_action</c> receipt (macOS wording).</summary>
+    private const string UiActionUnsupportedDetail = "原生端暂不直接执行该页面动作，可切到 Web 标签打开";
+
+    /// <summary>
+    /// Answers a <c>ui_action</c> frame. Best-effort: a failed receipt is logged through
+    /// <see cref="PumpFaulted"/> and must never break the stream that produced the frame.
+    /// </summary>
+    private async Task SubmitUiActionResultQuietAsync(string callId, string outcome, string code, string detail)
+    {
+        try
+        {
+            await _api.SubmitUiActionResultAsync(callId, outcome, code, detail, "native");
+        }
+        catch (Exception e)
+        {
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>
+    /// Answers a <c>ui_snapshot_request</c> frame with the native client's empty page state
+    /// (route <c>native</c>). Best-effort, same failure contract as the ui_action receipt.
+    /// </summary>
+    private async Task SubmitUiSnapshotQuietAsync(string requestId)
+    {
+        try
+        {
+            using var empty = JsonDocument.Parse("{}");
+            await _api.SubmitUiSnapshotAsync(requestId, empty.RootElement.Clone(), "native", UiSnapshotNote,
+                Array.Empty<string>(), Array.Empty<UiBlockedAction>(), empty.RootElement.Clone());
+        }
+        catch (Exception e)
+        {
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+        }
+    }
+
+    private const string UiSnapshotNote = "原生端无页面状态";
 
     // MARK: - Regenerate / continue / steer / compact
 
@@ -1453,6 +1700,7 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = true;
                 LastTurnOutcome = "";
                 ResetTurnUsage();
+                _turnControlIds.Clear(); // control-frame dedupe is per turn
                 Interlocked.And(ref _tickFlags, ~RowsFlag);
                 generation = Interlocked.Increment(ref _streamGeneration);
                 Volatile.Write(ref _streamCts, cts);
@@ -1612,6 +1860,781 @@ public sealed class CopilotStore : IDisposable
         catch (FachuanException)
         {
             // stats are best-effort
+        }
+        catch (OperationCanceledException)
+        {
+            // superseded by a session switch / caller cancellation
+        }
+        catch (Exception e)
+        {
+            // Fire-and-forget caller (select + done): never let an unexpected failure become an
+            // unobserved task.
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+        }
+    }
+
+    // MARK: - Mac-parity actions (follow-up / queue / tool cancel / replay)
+
+    /// <summary>
+    /// Queues a follow-up message instead of steering it into the running turn. Same receipt and
+    /// error contract as <see cref="SteerAsync"/>.
+    /// </summary>
+    public async Task<(bool Success, string Disposition)> FollowUpAsync(string text, CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (_disposed) return (false, "");
+        var trimmed = NormalizeWireText(text);
+        if (string.IsNullOrEmpty(sessionId) || trimmed.Length == 0) return (false, "");
+        try
+        {
+            var receipt = await _api.FollowUpAsync(sessionId, trimmed, ct);
+            return (receipt.Success, receipt.Disposition);
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed || ActiveSessionId != sessionId) return (false, "");
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return (false, "");
+        }
+    }
+
+    /// <summary>Drops every steer / follow-up still queued for the active session.</summary>
+    public async Task<ClearQueueReceipt?> ClearQueueAsync(CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return null;
+        try
+        {
+            return await _api.ClearQueueAsync(sessionId, ct);
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed || ActiveSessionId != sessionId) return null;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stops one running tool call without ending the turn. On <c>Ok</c> the matching tool row is
+    /// marked <see cref="ToolState.Stopped"/>; <c>Ok=false</c> is not an error and surfaces the
+    /// server's reason instead (macOS <c>cancelTool</c> parity).
+    /// </summary>
+    public async Task<ToolCancelReceipt?> CancelToolAsync(string toolCallId, CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (_disposed || string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(toolCallId)) return null;
+        try
+        {
+            var receipt = await _api.CancelToolAsync(sessionId, toolCallId, ct);
+            if (_disposed || ActiveSessionId != sessionId) return receipt;
+            if (!receipt.Ok)
+            {
+                if (!string.IsNullOrEmpty(receipt.Reason))
+                {
+                    SetError(receipt.Reason);
+                    Raise(StoreEvent.Error);
+                }
+                return receipt;
+            }
+            var changed = false;
+            lock (_lock)
+            {
+                if (_disposed || ActiveSessionId != sessionId) return receipt;
+                for (var i = Messages.Count - 1; i >= 0; i--)
+                {
+                    var msg = Messages[i];
+                    if (msg.Role != MessageRole.Tool || msg.ToolCallId != toolCallId) continue;
+                    if (msg.ToolState is ToolState.Ok or ToolState.Error or ToolState.Stopped) break;
+                    msg.ToolState = ToolState.Stopped;
+                    msg.ToolEndedAt ??= DateTime.UtcNow;
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) Raise(StoreEvent.Messages);
+            return receipt;
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed || ActiveSessionId != sessionId) return null;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Replays the events after <paramref name="lastEventId"/> when a stream dropped. Only the
+    /// control frames (approval / question cards) are merged into the pending lists; deltas are
+    /// never re-applied, so a recovered stream cannot duplicate transcript text. Returns the
+    /// control frames that were considered (deduped by approval / question id).
+    /// </summary>
+    public async Task<IReadOnlyList<AgentStreamEvent>> ReplayEventsAsync(long lastEventId, CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return Array.Empty<AgentStreamEvent>();
+        try
+        {
+            var events = await _api.ReplayEventsAsync(sessionId, lastEventId, ct);
+            if (_disposed || ActiveSessionId != sessionId) return Array.Empty<AgentStreamEvent>();
+            var controls = new List<AgentStreamEvent>();
+            var approvalsDirty = false;
+            var questionsDirty = false;
+            lock (_lock)
+            {
+                if (_disposed || ActiveSessionId != sessionId) return Array.Empty<AgentStreamEvent>();
+                foreach (var evt in events)
+                {
+                    if (evt.EventType is not ("approval_request" or "question_request")) continue;
+                    controls.Add(evt);
+                    var beforeApprovals = Approvals.Count;
+                    var beforeQuestions = Questions.Count;
+                    StreamAccumulator.ApplyToBubble(evt, Messages, null, null, Approvals, Questions);
+                    approvalsDirty |= Approvals.Count != beforeApprovals;
+                    questionsDirty |= Questions.Count != beforeQuestions;
+                }
+            }
+            if (approvalsDirty) Raise(StoreEvent.Approvals);
+            if (questionsDirty) Raise(StoreEvent.Questions);
+            return controls;
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed || ActiveSessionId != sessionId) return Array.Empty<AgentStreamEvent>();
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return Array.Empty<AgentStreamEvent>();
+        }
+    }
+
+    // MARK: - Background work / task centre
+
+    /// <summary>
+    /// Loads what is still running behind <paramref name="sessionId"/> (turn / subtask / task).
+    /// Best-effort: a failed poll keeps the previous snapshot and never raises an error banner.
+    /// </summary>
+    public async Task<BackgroundOut?> FetchBackgroundAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return null;
+        try
+        {
+            var background = await _api.FetchBackgroundAsync(sessionId, ct);
+            lock (_lock)
+            {
+                // A stale answer for a session the user already left must not land on the new one.
+                if (_disposed || ActiveSessionId != sessionId) return background;
+                Background = background;
+            }
+            Raise(StoreEvent.Tasks);
+            return background;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Submits a background task (no SSE connection). A non-empty receipt refreshes the session
+    /// list so the task session shows up; an empty session_id / task_id is a failed submit, not a
+    /// silent success (macOS <c>sendTask</c> parity).
+    /// </summary>
+    public async Task<AgentTaskReceipt?> SubmitTaskAsync(string text, string title, SessionScope? scope = null,
+        string? botId = null, CancellationToken ct = default)
+    {
+        if (_disposed) return null;
+        var trimmed = NormalizeWireText(text);
+        if (trimmed.Length == 0) return null;
+        try
+        {
+            var receipt = await _api.SubmitTaskAsync(trimmed, title ?? "", scope ?? SessionScope.Chat(), ct, botId);
+            if (_disposed) return null;
+            if (string.IsNullOrEmpty(receipt.SessionId) || string.IsNullOrEmpty(receipt.TaskId)
+                || receipt.TaskState is not ("queued" or "running" or "succeeded"))
+            {
+                SetError("未确认后台任务是否提交，请先核对任务列表。");
+                Raise(StoreEvent.Error);
+                return null;
+            }
+            lock (_lock) { LastTaskReceipt = receipt; }
+            Raise(StoreEvent.Tasks);
+            await RefreshSessionsQuietAsync(ct);
+            return receipt;
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed) return null;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Cancels a queued / running task session. The target must be passed explicitly and must be
+    /// an active (<c>queued</c> / <c>running</c>) task session in the list — the current selection
+    /// is never guessed, so a chat session can never be sent to the task endpoint.
+    /// </summary>
+    public async Task<TaskCancelReceipt?> CancelTaskAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return null;
+        bool isActiveTask;
+        lock (_lock)
+        {
+            var session = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+            isActiveTask = session != null
+                && string.Equals(session.Origin, "task", StringComparison.Ordinal)
+                && AgentTaskState.IsActive(session.TaskState);
+        }
+        if (!isActiveTask)
+        {
+            if (ActiveSessionId == sessionId)
+            {
+                SetError("任务已结束或不是后台任务。");
+                Raise(StoreEvent.Error);
+            }
+            return null;
+        }
+        try
+        {
+            var receipt = await _api.CancelTaskAsync(sessionId, ct);
+            if (_disposed) return receipt;
+            lock (_lock)
+            {
+                if (receipt.Success && !string.IsNullOrEmpty(receipt.TaskState))
+                {
+                    var session = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+                    if (session != null) session.TaskState = receipt.TaskState;
+                    if (LastTaskReceipt != null && LastTaskReceipt.SessionId == sessionId)
+                        LastTaskReceipt.TaskState = receipt.TaskState;
+                }
+            }
+            if (!receipt.Success && !string.IsNullOrEmpty(receipt.Message) && ActiveSessionId == sessionId)
+            {
+                SetError(receipt.Message);
+                Raise(StoreEvent.Error);
+            }
+            Raise(StoreEvent.Tasks);
+            await RefreshSessionsQuietAsync(ct);
+            return receipt;
+        }
+        catch (FachuanException e)
+        {
+            if (_disposed) return null;
+            if (ActiveSessionId == sessionId)
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Polls one task's state. Only sessions verified as <c>origin=task</c> in the session list
+    /// may call the task endpoint (the backend does not check origin itself), so any other id
+    /// returns null without a request. Best-effort and silent on failure.
+    /// </summary>
+    public async Task<AgentTaskReceipt?> LoadTaskStatusAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return null;
+        lock (_lock)
+        {
+            var session = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+            if (session == null || !string.Equals(session.Origin, "task", StringComparison.Ordinal)) return null;
+        }
+        try
+        {
+            var receipt = await _api.TaskStatusAsync(sessionId, ct);
+            if (_disposed) return receipt;
+            lock (_lock)
+            {
+                LastTaskReceipt = receipt;
+                var session = Sessions.FirstOrDefault(s => s.SessionId == sessionId);
+                if (session != null && !string.IsNullOrEmpty(receipt.TaskState)) session.TaskState = receipt.TaskState;
+            }
+            Raise(StoreEvent.Tasks);
+            return receipt;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // MARK: - Skills / MCP servers / approval mode / usage / bots / search / folders
+
+    /// <summary>Loads the skill list. Silent failure: the drawer keeps the previous list.</summary>
+    public async Task LoadSkillsAsync(string? scope = null, CancellationToken ct = default)
+    {
+        try
+        {
+            var list = await _api.FetchSkillsAsync(scope, ct);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                Skills = list.Skills.ToList();
+            }
+            Raise(StoreEvent.Skills);
+        }
+        catch (Exception)
+        {
+            // best-effort load
+        }
+    }
+
+    /// <summary>Flips one skill's enabled flag and mirrors the receipt into <see cref="Skills"/>.</summary>
+    public async Task<bool> ToggleSkillAsync(string key, bool enabled, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(key)) return false;
+        try
+        {
+            var receipt = await _api.ToggleSkillAsync(key, enabled, ct);
+            if (_disposed) return false;
+            lock (_lock)
+            {
+                var skill = Skills.FirstOrDefault(s => s.Key == key);
+                if (skill != null) skill.Enabled = receipt.Enabled;
+            }
+            Raise(StoreEvent.Skills);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Creates a skill and reloads the list so scope / shadowing flags stay server-owned.</summary>
+    public async Task<SkillDetailOut?> CreateSkillAsync(SkillCreateRequest request, CancellationToken ct = default)
+    {
+        if (_disposed || request == null) return null;
+        try
+        {
+            var created = await _api.CreateSkillAsync(request, ct);
+            await LoadSkillsAsync(null, ct);
+            return _disposed ? null : created;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Deletes a skill; the row is dropped locally and the list re-loaded.</summary>
+    public async Task<bool> DeleteSkillAsync(string key, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(key)) return false;
+        try
+        {
+            await _api.DeleteSkillAsync(key, ct);
+            if (_disposed) return false;
+            lock (_lock) { Skills = Skills.Where(s => s.Key != key).ToList(); }
+            Raise(StoreEvent.Skills);
+            await LoadSkillsAsync(null, ct);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Loads builtin + external MCP servers. Silent failure keeps the previous overview.</summary>
+    public async Task LoadMcpServersAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var list = await _api.FetchMcpServersAsync(ct);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                McpServers = list;
+            }
+            Raise(StoreEvent.McpServers);
+        }
+        catch (Exception)
+        {
+            // best-effort load
+        }
+    }
+
+    /// <summary>Creates an external MCP server, then reloads the overview (server owns slugs / hints).</summary>
+    public async Task<ExternalMcpServerOut?> CreateMcpServerAsync(McpServerCreateIn request, CancellationToken ct = default)
+    {
+        if (_disposed || request == null) return null;
+        try
+        {
+            var created = await _api.CreateMcpServerAsync(request, ct);
+            await LoadMcpServersAsync(ct);
+            return _disposed ? null : created;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Updates an external MCP server and mirrors the receipt into the loaded overview.</summary>
+    public async Task<ExternalMcpServerOut?> UpdateMcpServerAsync(string id, McpServerUpdateIn request, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(id) || request == null) return null;
+        try
+        {
+            var updated = await _api.UpdateMcpServerAsync(id, request, ct);
+            if (_disposed) return null;
+            var replaced = false;
+            lock (_lock)
+            {
+                var list = McpServers.ExternalServers;
+                for (var i = 0; i < list.Count; i++)
+                {
+                    if (list[i].Id != id) continue;
+                    list[i] = updated;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (replaced) Raise(StoreEvent.McpServers);
+            else await LoadMcpServersAsync(ct);
+            return updated;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Enables / disables an external MCP server and mirrors the updated row.</summary>
+    public async Task<ExternalMcpServerOut?> ToggleMcpServerAsync(string id, bool enabled, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(id)) return null;
+        try
+        {
+            var updated = await _api.ToggleMcpServerAsync(id, enabled, ct);
+            if (_disposed) return null;
+            lock (_lock)
+            {
+                var list = McpServers.ExternalServers;
+                for (var i = 0; i < list.Count; i++)
+                {
+                    if (list[i].Id != id) continue;
+                    list[i] = updated;
+                    break;
+                }
+            }
+            Raise(StoreEvent.McpServers);
+            return updated;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Probes an external MCP server. A failed probe is a 200 with <c>Ok=false</c> + redacted
+    /// <c>Error</c>; the receipt's <c>Server</c> row is merged when present.
+    /// </summary>
+    public async Task<McpServerProbeOut?> ProbeMcpServerAsync(string id, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(id)) return null;
+        try
+        {
+            var outcome = await _api.ProbeMcpServerAsync(id, ct);
+            if (_disposed) return null;
+            if (outcome.Server != null)
+            {
+                lock (_lock)
+                {
+                    var list = McpServers.ExternalServers;
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        if (list[i].Id != id) continue;
+                        list[i] = outcome.Server;
+                        break;
+                    }
+                }
+            }
+            Raise(StoreEvent.McpServers);
+            return outcome;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Deletes an external MCP server and drops the row from the loaded overview.</summary>
+    public async Task<bool> DeleteMcpServerAsync(string id, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(id)) return false;
+        try
+        {
+            await _api.DeleteMcpServerAsync(id, ct);
+            if (_disposed) return false;
+            lock (_lock) { McpServers.ExternalServers = McpServers.ExternalServers.Where(s => s.Id != id).ToList(); }
+            Raise(StoreEvent.McpServers);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Loads the account-wide approval mode. Only the status flag is maintained: the backend
+    /// already enforces <c>allow_all</c>, so the client never auto-approves a pending card.
+    /// </summary>
+    public async Task LoadApprovalModeAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var mode = await _api.FetchGlobalApprovalModeAsync(ct);
+            if (_disposed) return;
+            Volatile.Write(ref _approvalMode, new ApprovalModeState(mode.ResolvedMode, mode.CriticalProtected));
+            Raise(StoreEvent.Status);
+        }
+        catch (Exception)
+        {
+            // best-effort load: the safe default (ask) stays in place
+        }
+    }
+
+    /// <summary>Switches the account approval mode; a failed switch keeps the previous value.</summary>
+    public async Task<bool> SetApprovalModeAsync(GlobalApprovalMode mode, CancellationToken ct = default)
+    {
+        if (_disposed) return false;
+        try
+        {
+            var saved = await _api.SetGlobalApprovalModeAsync(mode, ct);
+            if (_disposed) return false;
+            Volatile.Write(ref _approvalMode, new ApprovalModeState(saved.ResolvedMode, saved.CriticalProtected));
+            Raise(StoreEvent.Status);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Loads the account usage summary for the last <paramref name="days"/> days.</summary>
+    public async Task LoadUsageAsync(int days = 30, CancellationToken ct = default)
+    {
+        try
+        {
+            var usage = await _api.FetchUsageAsync(days, ct);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                Usage = usage;
+            }
+            Raise(StoreEvent.Usage);
+        }
+        catch (Exception)
+        {
+            // best-effort load
+        }
+    }
+
+    /// <summary>Loads the bot catalogue (professional bots the next session can be bound to).</summary>
+    public async Task LoadBotsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var bots = await _api.FetchBotsAsync(ct);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                Bots = bots.ToList();
+            }
+            Raise(StoreEvent.Bots);
+        }
+        catch (Exception)
+        {
+            // best-effort load
+        }
+    }
+
+    /// <summary>
+    /// Global search (<c>GET /search</c>). Blank queries never hit the server; a failed search
+    /// keeps the previous result and returns null.
+    /// </summary>
+    public async Task<GlobalSearchResult?> GlobalSearchAsync(string query, int limit = 5, CancellationToken ct = default)
+    {
+        var trimmed = (query ?? "").Trim();
+        if (_disposed || trimmed.Length == 0) return null;
+        try
+        {
+            var result = await _api.GlobalSearchAsync(trimmed, limit, ct);
+            lock (_lock)
+            {
+                if (_disposed) return null;
+                SearchResults = result;
+            }
+            Raise(StoreEvent.Search);
+            return result;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Lists one directory of a bound contract/case folder. Chat scopes have no bound folder and
+    /// never issue a request; a non-browsable answer is a normal result, not an error.
+    /// </summary>
+    public async Task<FolderEntries?> LoadFolderEntriesAsync(SessionScope scope, string? subpath = null, CancellationToken ct = default)
+    {
+        if (_disposed || scope.Kind == ScopeKind.Chat) return null;
+        try
+        {
+            var entries = await _api.FetchFolderEntriesAsync(scope, subpath ?? "", ct);
+            lock (_lock)
+            {
+                if (_disposed) return null;
+                FolderListing = entries;
+            }
+            Raise(StoreEvent.Folder);
+            return entries;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Root listing plus the first six subfolders' files (macOS <c>loadScopeFolderRows</c>), cached
+    /// per scope so reopening the mention menu does not re-walk the tree. Silent on failure.
+    /// </summary>
+    public async Task<IReadOnlyList<FolderFileEntry>> LoadScopeFolderRowsAsync(SessionScope scope, CancellationToken ct = default)
+    {
+        if (_disposed || scope.Kind == ScopeKind.Chat) return Array.Empty<FolderFileEntry>();
+        var key = scope.Origin + ":" + (scope.RefId?.ToString() ?? "0");
+        lock (_lock)
+        {
+            if (_folderRowsCache.TryGetValue(key, out var cached)) return cached.ToList();
+        }
+        try
+        {
+            var root = await _api.FetchFolderEntriesAsync(scope, "", ct);
+            if (_disposed || !root.Browsable) return Array.Empty<FolderFileEntry>();
+            var rows = root.Files.ToList();
+            foreach (var folder in root.Folders.Take(6))
+            {
+                var child = await _api.FetchFolderEntriesAsync(scope, folder.Subpath, ct);
+                if (_disposed) return Array.Empty<FolderFileEntry>();
+                if (child.Browsable) rows.AddRange(child.Files);
+            }
+            lock (_lock)
+            {
+                if (_disposed) return Array.Empty<FolderFileEntry>();
+                _folderRowsCache[key] = rows;
+            }
+            Raise(StoreEvent.Folder);
+            return rows;
+        }
+        catch (Exception)
+        {
+            return Array.Empty<FolderFileEntry>();
+        }
+    }
+
+    /// <summary>Downloads one bound folder file (dangerous formats are degraded by the API layer).</summary>
+    public async Task<DownloadedFolderFile?> FetchFolderFileAsync(string ownerKind, long ownerId, string subpath, CancellationToken ct = default)
+    {
+        if (_disposed) return null;
+        try
+        {
+            return await _api.FetchFolderFileAsync(ownerKind, ownerId, subpath, ct);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Creates a folder reference attachment on a session (sent as a reference, not an upload).</summary>
+    public async Task<AttachmentReceipt?> CreateFolderRefAsync(string sessionId, string kind, long ownerId, string subpath, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(sessionId)) return null;
+        try
+        {
+            return await _api.CreateFolderRefAsync(sessionId, kind, ownerId, subpath, ct);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Loads the recent WeChat intake ledger page (admin-only endpoint).</summary>
+    public async Task LoadWeChatIntakeRecordsAsync(int limit = 20, string? status = null, CancellationToken ct = default)
+    {
+        try
+        {
+            var page = await _api.FetchWeChatIntakeRecordsAsync(limit, status, ct);
+            lock (_lock)
+            {
+                if (_disposed) return;
+                WeChatIntakeRecords = page.Items.ToList();
+                WeChatIntakeTotal = page.Total;
+            }
+            Raise(StoreEvent.Status);
+        }
+        catch (Exception)
+        {
+            // best-effort load
+        }
+    }
+
+    // MARK: - Local device tools
+
+    /// <summary>
+    /// Answers a pending <c>device_tool_call</c> and drops it from <see cref="PendingDeviceTools"/>.
+    /// Null when the call id is unknown (already answered, or fenced by a session switch) or the
+    /// request failed (the pending row is kept so the user can retry a transport failure; a
+    /// receipt with <c>Accepted=false</c> still removes the row because the server will not
+    /// attribute it to this account).
+    /// </summary>
+    public async Task<DeviceToolResultReceipt?> RespondDeviceToolAsync(string callId, string status,
+        JsonElement? output = null, long durationMs = 0, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(callId)) return null;
+        PendingDeviceTool? pending;
+        lock (_lock)
+        {
+            pending = PendingDeviceTools.FirstOrDefault(t => t.CallId == callId);
+        }
+        if (pending == null) return null;
+        try
+        {
+            var receipt = await _api.SubmitDeviceToolResultAsync(callId, pending.ToolName, status, output, durationMs, ct);
+            if (_disposed) return receipt;
+            lock (_lock)
+            {
+                var remaining = PendingDeviceTools.Where(t => t.CallId != callId).ToList();
+                if (remaining.Count == PendingDeviceTools.Count) return receipt; // already removed
+                PendingDeviceTools = remaining;
+            }
+            Raise(StoreEvent.DeviceTools);
+            return receipt;
+        }
+        catch (FachuanException e)
+        {
+            if (!_disposed)
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+            return null;
         }
     }
 
