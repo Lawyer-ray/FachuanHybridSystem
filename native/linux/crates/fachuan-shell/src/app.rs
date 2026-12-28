@@ -1085,8 +1085,42 @@ fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
         AppAction::WebForward => with_web_tab(ui, |web_tab| web_tab.go_forward()),
         AppAction::OpenSettings => open_settings_for_ui(ui),
         AppAction::ShowShortcuts => dialogs::open_shortcuts_dialog(&ui.window),
+        action @ (AppAction::TextScaleUp | AppAction::TextScaleDown | AppAction::TextScaleReset) => {
+            let current = ui.ctx.settings.borrow().text_scale;
+            if let Some(next) = text_scale_for_action(action, current) {
+                apply_text_scale(ui, next);
+            }
+        }
         AppAction::Quit => ui.window.close(),
     }
+}
+
+/// 字号快捷键 → 目标倍率（纯函数，便于单测）：放大 / 缩小各步进 0.1，恢复默认回到 100%。
+///
+/// 与设置页 −/+ 按钮共用 `text_scale::stepped`，保证键位与按钮不会各自漂移（对齐 macOS
+/// `FachuanCommands` 的 ⌘+ / ⌘− / ⌘0）。非字号动作返回 `None`。
+fn text_scale_for_action(action: actions::AppAction, current: f64) -> Option<f64> {
+    use crate::settings::text_scale;
+    match action {
+        actions::AppAction::TextScaleUp => Some(text_scale::stepped(current, text_scale::STEP)),
+        actions::AppAction::TextScaleDown => Some(text_scale::stepped(current, -text_scale::STEP)),
+        actions::AppAction::TextScaleReset => Some(text_scale::DEFAULT),
+        _ => None,
+    }
+}
+
+/// 把字号快捷键的结果落到全应用（与设置页同一套副作用）：
+/// 入界 → 落盘 → 重建样式表（即时生效）→ toast 带上百分比（`show_toast` 同时做读屏播报）。
+fn apply_text_scale(ui: &Rc<UiRefs>, requested: f64) {
+    use crate::settings::text_scale;
+    let next = text_scale::clamped(requested);
+    {
+        let mut settings = ui.ctx.settings.borrow_mut();
+        settings.text_scale = next;
+        settings.save();
+    }
+    crate::theme::install_with_scale(next);
+    ui.show_toast(&format!("界面字号 {}%", text_scale::percent(next)));
 }
 
 /// 切到 Web 页、按需建好 Web tab，再把动作交给 WebView（刷新 / 后退 / 前进）。
@@ -2117,5 +2151,57 @@ mod tests {
             "must not claim plaintext fallback when the fallback write failed: {notices:?}"
         );
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    /// 字号快捷键纯函数：放大/缩小各 0.1 步进并在 0.9..1.6 内停住，恢复默认回到 100%，
+    /// 其余动作不产字号变更（不误伤设置页之外的键）。
+    #[test]
+    fn text_scale_for_action_steps_and_resets_like_settings_dialog() {
+        use crate::settings::text_scale;
+        let close = |actual: Option<f64>, expected: f64| {
+            let actual = actual.expect("字号动作应产出目标倍率");
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "倍率 {actual} 与期望 {expected} 不符"
+            );
+        };
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleUp, 1.0),
+            1.1,
+        );
+        // 到上下限停住，不越出用户可调区间。
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleUp, 1.6),
+            text_scale::MAX,
+        );
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleDown, 1.1),
+            1.0,
+        );
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleDown, 0.9),
+            text_scale::MIN,
+        );
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleReset, 1.6),
+            text_scale::DEFAULT,
+        );
+        // 逐次步进必然落在 0.1 网格上（与设置页 −/+ 同一份算术）。
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleUp, 1.3),
+            1.4,
+        );
+        close(
+            text_scale_for_action(actions::AppAction::TextScaleDown, 1.3),
+            1.2,
+        );
+        // 非字号动作不产生字号变更。
+        for action in [
+            actions::AppAction::OpenSettings,
+            actions::AppAction::ShowShortcuts,
+            actions::AppAction::Quit,
+        ] {
+            assert_eq!(text_scale_for_action(action, 1.2), None, "{action:?}");
+        }
     }
 }

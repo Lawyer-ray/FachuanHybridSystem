@@ -824,6 +824,63 @@ impl WebTab {
         self.evaluate_javascript(&command.javascript());
     }
 
+    /// 下发 `dispatchUiAction`（MAC-06）：`args_json` 必须是 JSON 对象或空串，
+    /// 命令经 v2 信封交 Web 端既有 `runUiAction` 执行器；非法参数只记日志、不下发。
+    #[allow(dead_code)] // MAC-06 下行接线：Bot 指令驱动 Web 动作（Linux 壳暂未开放指令入口）
+    pub fn dispatch_ui_action(&self, call_id: &str, action: &str, args_json: &str) {
+        let Some(command) = dispatch_ui_action_command(call_id, action, args_json) else {
+            tracing::warn!(call_id, action, "忽略非法 dispatchUiAction 参数");
+            return;
+        };
+        self.send_bridge_command(&command);
+    }
+
+    /// 请求 Web 页状态快照（MAC-06）：Web 收到后用 `uiSnapshotReply` 上行回执。
+    #[allow(dead_code)] // MAC-06 下行接线：Bot 读取页面状态（Linux 壳暂未开放指令入口）
+    pub fn request_ui_snapshot(&self, request_id: &str) {
+        let Some(command) = request_ui_snapshot_command(request_id) else {
+            tracing::warn!(request_id, "忽略非法 requestUiSnapshot 请求 id");
+            return;
+        };
+        self.send_bridge_command(&command);
+    }
+
+    /// 通知 Web 并排画布：磁盘上的业务文件已领先画布（Bot 写回成功，MAC-06）。
+    #[allow(dead_code)] // MAC-06 下行接线：并排工作台写回后刷新画布（Linux 壳暂无并排工作台）
+    pub fn notify_only_office_dirty(
+        &self,
+        owner_kind: &str,
+        owner_id: i64,
+        subpath: &str,
+        dirty: bool,
+    ) {
+        let Some(event) =
+            web_bridge::OnlyOfficeDirtyEvent::new(owner_kind, owner_id, subpath, dirty)
+        else {
+            tracing::warn!(
+                owner_kind,
+                owner_id,
+                subpath,
+                "忽略非法 onlyOfficeDirty 事件"
+            );
+            return;
+        };
+        self.send_bridge_command(&web_bridge::NativeBridgeCommand::OnlyOfficeDirty(event));
+    }
+
+    /// 当前网页上报的业务上下文（上行 `contextSync`，MAC-06）。
+    #[allow(dead_code)] // 桥状态读取入口：主控 / 测试读取当前网页案件上下文
+    pub fn active_context(&self) -> Option<web_bridge::WebBridgeActiveContext> {
+        self.bridge_state.borrow().active_context.clone()
+    }
+
+    /// 桥状态摘要 `(route, scope_kind, title)`：测试可读的当前网页上下文，不暴露内部可变状态。
+    #[allow(dead_code)] // 测试读取桥状态；生产侧读 `active_context`
+    pub fn bridge_context_summary(&self) -> Option<(String, String, String)> {
+        self.active_context()
+            .map(|context| (context.route, context.scope_kind, context.title))
+    }
+
     pub fn apply_tokens(&self, tokens: Option<TokenPair>) {
         let was_signed_in = self
             .current_tokens
@@ -990,6 +1047,29 @@ impl WebTab {
             }
         }
     }
+}
+
+/// `dispatchUiAction` 命令构造（MAC-06）：`args_json` 为空串按空对象处理，
+/// 非对象 / 非法 JSON 一律拒绝（不把坏参数发进 Web 页）。
+fn dispatch_ui_action_command(
+    call_id: &str,
+    action: &str,
+    args_json: &str,
+) -> Option<web_bridge::NativeBridgeCommand> {
+    let payload = if args_json.trim().is_empty() {
+        serde_json::Map::new()
+    } else {
+        serde_json::from_str::<serde_json::Value>(args_json)
+            .ok()?
+            .as_object()?
+            .clone()
+    };
+    web_bridge::NativeBridgeCommand::dispatch_ui_action(call_id, action, payload)
+}
+
+/// `requestUiSnapshot` 命令构造（MAC-06）：`request_id` 校验交给协议层。
+fn request_ui_snapshot_command(request_id: &str) -> Option<web_bridge::NativeBridgeCommand> {
+    web_bridge::NativeBridgeCommand::request_ui_snapshot(request_id)
 }
 
 fn configure_webkit_settings(view: &WebView) {
@@ -1341,10 +1421,11 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 #[cfg(test)]
 mod tests {
     use super::{
-        bridge_nonce_accepted, bridge_nonce_matches, cookie_delete_spec, escape_html,
-        is_error_page_uri, logout_should_keep_cookie, pick_download_dir,
-        response_policy_should_download, should_show_error_page, WebsiteDataTypes,
-        LOGOUT_CLEAR_DATA_TYPES, LOGOUT_COOKIE_KEEP_ALLOWLIST,
+        bridge_nonce_accepted, bridge_nonce_matches, cookie_delete_spec,
+        dispatch_ui_action_command, escape_html, is_error_page_uri, logout_should_keep_cookie,
+        pick_download_dir, request_ui_snapshot_command, response_policy_should_download,
+        should_show_error_page, web_bridge, WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES,
+        LOGOUT_COOKIE_KEEP_ALLOWLIST,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1552,5 +1633,80 @@ mod tests {
         );
         // 中文与普通文案原样保留。
         assert_eq!(escape_html("无法加载工作台"), "无法加载工作台");
+    }
+
+    /// `dispatchUiAction` 下行 JSON 形状：`{ v: 2, type, payload: { callId, action, payload } }`，
+    /// 空 `args_json` 归一化为空对象（MAC-06）。
+    #[test]
+    fn dispatch_ui_action_command_encodes_v2_envelope() {
+        let command = dispatch_ui_action_command("call-1", "open_case", r#"{"caseId":42}"#)
+            .expect("合法参数应构造出命令");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&command.encoded_json()).expect("命令应是合法 JSON");
+        assert_eq!(envelope["v"], 2);
+        assert_eq!(envelope["type"], "dispatchUiAction");
+        assert_eq!(envelope["payload"]["callId"], "call-1");
+        assert_eq!(envelope["payload"]["action"], "open_case");
+        assert_eq!(envelope["payload"]["payload"], json!({"caseId": 42}));
+
+        // 空 args：payload 是空对象（前端 `isRecord(payload.payload)` 为真，不报 invalid_args）。
+        let no_args = dispatch_ui_action_command("call-2", "focus_composer", "  ")
+            .expect("空 args 应可用");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&no_args.encoded_json()).expect("命令应是合法 JSON");
+        assert_eq!(envelope["payload"]["payload"], json!({}));
+        // 下发的 JS 只走 JSON.parse 字面量，不拼未转义字符串。
+        assert!(no_args.javascript().contains("JSON.parse("));
+        assert!(no_args.javascript().contains("__fachuanNativeBridge"));
+    }
+
+    /// `dispatchUiAction` 非法 `args_json`（非对象 / 非 JSON）与空 id/action 一律不下发。
+    #[test]
+    fn dispatch_ui_action_command_rejects_invalid_args() {
+        assert!(dispatch_ui_action_command("call-1", "open_case", "[]").is_none());
+        assert!(dispatch_ui_action_command("call-1", "open_case", "42").is_none());
+        assert!(dispatch_ui_action_command("call-1", "open_case", "not-json").is_none());
+        assert!(dispatch_ui_action_command("", "open_case", "{}").is_none());
+        assert!(dispatch_ui_action_command("call-1", "  ", "{}").is_none());
+    }
+
+    /// `requestUiSnapshot` 下行 JSON 形状：`{ v: 2, type, payload: { requestId } }`；
+    /// 空 / 过长 requestId 不下发（MAC-06）。
+    #[test]
+    fn request_ui_snapshot_command_encodes_v2_envelope() {
+        let command =
+            request_ui_snapshot_command("req-9").expect("合法 requestId 应构造出命令");
+        let envelope: serde_json::Value =
+            serde_json::from_str(&command.encoded_json()).expect("命令应是合法 JSON");
+        assert_eq!(envelope["v"], 2);
+        assert_eq!(envelope["type"], "requestUiSnapshot");
+        assert_eq!(envelope["payload"], json!({"requestId": "req-9"}));
+        assert!(request_ui_snapshot_command("  ").is_none());
+        assert!(request_ui_snapshot_command(&"r".repeat(129)).is_none());
+    }
+
+    /// `onlyOfficeDirty` 下行 JSON 形状：`{ ownerKind, ownerId, subpath, dirty }`；
+    /// 路径穿越 / 非法 owner / 非正数 id 一律拒绝（MAC-06）。
+    #[test]
+    fn only_office_dirty_command_encodes_v2_envelope() {
+        let event = web_bridge::OnlyOfficeDirtyEvent::new("case", 7, "docs/brief.docx", true)
+            .expect("合法脏态事件应构造成功");
+        let command = web_bridge::NativeBridgeCommand::OnlyOfficeDirty(event);
+        let envelope: serde_json::Value =
+            serde_json::from_str(&command.encoded_json()).expect("命令应是合法 JSON");
+        assert_eq!(envelope["v"], 2);
+        assert_eq!(envelope["type"], "onlyOfficeDirty");
+        assert_eq!(
+            envelope["payload"],
+            json!({
+                "ownerKind": "case",
+                "ownerId": 7,
+                "subpath": "docs/brief.docx",
+                "dirty": true,
+            })
+        );
+        assert!(web_bridge::OnlyOfficeDirtyEvent::new("case", 7, "../etc/passwd", true).is_none());
+        assert!(web_bridge::OnlyOfficeDirtyEvent::new("chat", 7, "docs/a.docx", true).is_none());
+        assert!(web_bridge::OnlyOfficeDirtyEvent::new("case", 0, "docs/a.docx", true).is_none());
     }
 }

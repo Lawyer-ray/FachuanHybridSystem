@@ -283,6 +283,10 @@ const CONTENT_FONT_BASELINES: &[(&str, f64)] = &[
     (".bubble-user", 1.0),
     (".empty-state", 1.15),
     (".chip", 0.85),
+    // 引用 chip 总是与 `.chip` 同时挂上；单独列一行保证只挂 `chip-cite` 的宿主也跟着内容域。
+    (".chip-cite", 0.85),
+    // 引文条（`.quote-bar`）本身只设边框/内边距，字号由内容域统一接管。
+    (".quote-bar", 1.0),
     (".thinking-text", 0.92),
     (".dim-label", 1.0),
 ];
@@ -297,6 +301,10 @@ const CHROME_FONT_BASELINES: &[(&str, f64)] = &[
 /// 元数据域（未读徽标 / 元信息 chip）：走 [`metadata_scale`] 阻尼。
 const METADATA_FONT_BASELINES: &[(&str, f64)] = &[(".badge-dot", 0.8), (".chip-meta", 1.0)];
 
+/// `CSS` 里写死像素的铬件尺寸（`(选择器, 属性, 基线像素)`）：倍率非 1.0 时按
+/// [`chrome_scale`] 追加覆盖，让行高跟侧栏文字一起长，但同样受 0.95..1.15 阻尼约束。
+const CHROME_LENGTH_BASELINES: &[(&str, &str, f64)] = &[(".session-row", "min-height", 24.0)];
+
 /// 把 em 倍数格式化成 CSS 长度：最多 3 位小数、去尾零（`2.16em` / `1em`）。
 fn em(value: f64) -> String {
     let rounded = (value * 1000.0).round() / 1000.0;
@@ -310,8 +318,25 @@ fn em(value: f64) -> String {
     format!("{text}em")
 }
 
+/// 把像素长度格式化成 CSS 长度：最多 2 位小数、去尾零（`27.6px` / `24px`）。
+///
+/// 保留小数是刻意的：取整到整像素会让行高倍率跑出 [`chrome_scale`] 的阻尼区间
+/// （24 × 1.15 = 27.6 取整成 28 已是 1.167×）。GTK4 的 CSS 长度按浮点解析，收小数。
+fn px(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    let mut text = format!("{rounded:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    format!("{text}px")
+}
+
 /// 按界面字号倍率生成完整样式表：`CSS`（配色 / 对比度规则）原样保留，
-/// 仅当倍率不是默认 1.0 时在末尾追加一段 `font-size` 覆盖块（同优先级后写覆盖前写）。
+/// 仅当倍率不是默认 1.0 时在末尾追加覆盖块（同优先级后写覆盖前写）：三域 `font-size`，
+/// 外加固定像素铬件尺寸（如 `.session-row` 的 `min-height`）。
 pub fn stylesheet(text_scale: f64) -> String {
     let content = crate::settings::text_scale::clamped(text_scale);
     if crate::settings::text_scale::is_default(content) {
@@ -322,12 +347,22 @@ pub fn stylesheet(text_scale: f64) -> String {
     push_font_sizes(&mut sheet, CONTENT_FONT_BASELINES, content);
     push_font_sizes(&mut sheet, CHROME_FONT_BASELINES, chrome_scale(content));
     push_font_sizes(&mut sheet, METADATA_FONT_BASELINES, metadata_scale(content));
+    push_chrome_lengths(&mut sheet, chrome_scale(content));
     sheet
 }
 
 fn push_font_sizes(sheet: &mut String, baselines: &[(&str, f64)], factor: f64) {
     for (selector, baseline) in baselines {
         sheet.push_str(&format!("{selector} {{ font-size: {}; }}\n", em(baseline * factor)));
+    }
+}
+
+fn push_chrome_lengths(sheet: &mut String, factor: f64) {
+    for (selector, property, baseline) in CHROME_LENGTH_BASELINES {
+        sheet.push_str(&format!(
+            "{selector} {{ {property}: {}; }}\n",
+            px(baseline * factor)
+        ));
     }
 }
 
@@ -394,6 +429,21 @@ mod tests {
         sheet[start..start + end]
             .parse()
             .unwrap_or_else(|_| panic!("{selector} 的 font-size 不是数字"))
+    }
+
+    /// 从覆盖块里读出某个选择器的像素长度（如 `.session-row` 的 `min-height`）。
+    fn generated_chrome_length(sheet: &str, selector: &str, property: &str) -> f64 {
+        let needle = format!("{selector} {{ {property}: ");
+        let start = sheet
+            .rfind(&needle)
+            .unwrap_or_else(|| panic!("样式表里没有 {selector} 的 {property} 规则"))
+            + needle.len();
+        let end = sheet[start..]
+            .find("px;")
+            .unwrap_or_else(|| panic!("{selector} 的 {property} 缺少 px 单位"));
+        sheet[start..start + end]
+            .parse()
+            .unwrap_or_else(|_| panic!("{selector} 的 {property} 不是数字"))
     }
 
     /// 从 `CSS` 基线样式里读出某个选择器的 `font-size`（em）；未声明则为 `None`。
@@ -531,6 +581,62 @@ mod tests {
         assert_eq!(baseline_font_size(".empty-state"), Some(1.15));
         assert_eq!(baseline_font_size(".thinking-text"), Some(0.92));
         assert_eq!(baseline_font_size(".badge-dot"), Some(0.8));
+    }
+
+    /// 160%：内容域标题整倍放大（h1 恰好 ×1.6），固定像素的侧栏行高只走铬件阻尼，
+    /// 因子落在 [0.95, 1.15]；上一轮没覆盖到的 `.chip-cite` / `.quote-bar` 也在表内。
+    #[test]
+    fn stylesheet_at_160_percent_grows_content_and_holds_chrome_row_height() {
+        let sheet = stylesheet(1.6);
+
+        // 内容域：Markdown 标题按完整倍率长（2.16em / 1.92em / 1.728em / 1.6em）。
+        let h1_baseline = baseline_font_size(".md-h1").expect("基线 CSS 应声明 .md-h1");
+        assert_close(generated_font_size(&sheet, ".md-h1") / h1_baseline, 1.6);
+        assert_close(generated_font_size(&sheet, ".md-h2"), 1.2 * 1.6);
+        assert_close(generated_font_size(&sheet, ".md-h4"), 1.6);
+
+        // 已声明但之前没有缩放覆盖的宿主：引用 chip 与引文条。
+        assert!(CSS.contains(".chip-cite {"), "基线 CSS 应有 .chip-cite");
+        assert!(CSS.contains(".quote-bar {"), "基线 CSS 应有 .quote-bar");
+        assert_close(generated_font_size(&sheet, ".chip-cite"), 0.85 * 1.6);
+        assert_close(generated_font_size(&sheet, ".quote-bar"), 1.6);
+
+        // 元数据徽标与铬件 FAB 各归其域（缩放后仍能在表里读到）。
+        assert_close(generated_font_size(&sheet, ".badge-dot"), 0.8 * 1.08);
+        assert_close(generated_font_size(&sheet, ".scroll-bottom-fab"), 1.15);
+
+        // 侧栏行高：24px × chrome_scale(1.6) = 27.6px，因子不越 [0.95, 1.15]。
+        const ROW_MIN_HEIGHT_BASELINE: f64 = 24.0;
+        let row_height = generated_chrome_length(&sheet, ".session-row", "min-height");
+        let factor = row_height / ROW_MIN_HEIGHT_BASELINE;
+        // 27.6 / 24.0 = 1.1500000000000001，浮点误差允许 1e-9 容差。
+        assert!(
+            factor >= 0.95 - 1e-9 && factor <= 1.15 + 1e-9,
+            "160% 下侧栏行高因子 {factor} 越出 [0.95, 1.15]（{row_height}px）"
+        );
+        assert_close(factor, chrome_scale(1.6));
+        // 取整到整像素会跑出阻尼区间（28/24 = 1.167），所以这里必须保留小数。
+        assert!(sheet.contains(".session-row { min-height: 27.6px; }"));
+    }
+
+    /// 全部可调档位下侧栏行高因子都留在 [0.95, 1.15]；默认 100% 不追加任何覆盖块。
+    #[test]
+    fn chrome_row_height_factor_stays_within_damping_bounds() {
+        const ROW_MIN_HEIGHT_BASELINE: f64 = 24.0;
+        // 用户可调档位 0.9..1.6（步进 0.1）+ 防御性 clamp 边界 0.85 / 1.65。
+        let scales = [0.85, 0.9, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.65];
+        for scale in scales {
+            let sheet = stylesheet(scale);
+            let factor = generated_chrome_length(&sheet, ".session-row", "min-height")
+                / ROW_MIN_HEIGHT_BASELINE;
+            assert!(
+                factor >= 0.95 - 1e-9 && factor <= 1.15 + 1e-9,
+                "倍率 {scale} 下行高因子 {factor} 越出 [0.95, 1.15]"
+            );
+        }
+        // 默认 100%：仍是基线 `CSS`（行高保底 24px，不追加覆盖）。
+        assert_eq!(stylesheet(1.0), CSS);
+        assert!(CSS.contains(".session-row {\n  border-radius: 8px;\n  padding: 6px 8px;\n  min-height: 24px;\n}"));
     }
 
     /// 1.6 倍率：内容域完整 ×1.6，铬件域阻尼后 ≤ 1.15，元数据域阻尼后 ≤ 1.08。

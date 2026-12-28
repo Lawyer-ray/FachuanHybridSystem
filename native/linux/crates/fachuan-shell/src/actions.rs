@@ -22,6 +22,12 @@ pub enum AppAction {
     WebForward,
     OpenSettings,
     ShowShortcuts,
+    /// 放大界面字号（Ctrl + = / Ctrl + +），步进 0.1（对齐 macOS ⌘+）。
+    TextScaleUp,
+    /// 缩小界面字号（Ctrl + -），步进 0.1（对齐 macOS ⌘−）。
+    TextScaleDown,
+    /// 界面字号回到默认 100%（Ctrl + 0，对齐 macOS ⌘0）。
+    TextScaleReset,
     Quit,
 }
 
@@ -134,6 +140,36 @@ pub const ACCELS: &[Accel] = &[
         needs_main: false,
     },
     Accel {
+        action: AppAction::TextScaleUp,
+        title: "放大字号",
+        keys: "Ctrl + =",
+        group: GROUP_NAVIGATION,
+        needs_main: false,
+    },
+    // 与 Ctrl + = 紧邻同标题：速查表合并显示为「Ctrl + = / Ctrl + +」。
+    // US 布局下 Ctrl + Shift + = 报 `plus`，不补这条会「按下没反应」。
+    Accel {
+        action: AppAction::TextScaleUp,
+        title: "放大字号",
+        keys: "Ctrl + +",
+        group: GROUP_NAVIGATION,
+        needs_main: false,
+    },
+    Accel {
+        action: AppAction::TextScaleDown,
+        title: "缩小字号",
+        keys: "Ctrl + -",
+        group: GROUP_NAVIGATION,
+        needs_main: false,
+    },
+    Accel {
+        action: AppAction::TextScaleReset,
+        title: "恢复默认字号",
+        keys: "Ctrl + 0",
+        group: GROUP_NAVIGATION,
+        needs_main: false,
+    },
+    Accel {
         action: AppAction::Quit,
         title: "退出应用",
         keys: "Ctrl + Q",
@@ -193,6 +229,10 @@ pub fn dispatch_key(key: Key, state: ModifierType, in_main: bool) -> Option<AppA
             Key::comma => AppAction::OpenSettings,
             // GTK 的 `?` 键是 `question`；非 US 布局下由 GTK 负责映射。
             Key::question => AppAction::ShowShortcuts,
+            // 界面字号：`=` 与 `+`（Ctrl + Shift + =）都算放大，`-` 缩小，`0` 恢复默认。
+            Key::equal | Key::plus => AppAction::TextScaleUp,
+            Key::minus => AppAction::TextScaleDown,
+            Key::_0 => AppAction::TextScaleReset,
             Key::q | Key::Q => AppAction::Quit,
             _ => return None,
         }
@@ -222,7 +262,7 @@ pub fn shortcut_rows(group: &str) -> Vec<(&'static str, String)> {
 mod tests {
     use super::*;
 
-    const ALL_ACTIONS: [AppAction; 11] = [
+    const ALL_ACTIONS: [AppAction; 14] = [
         AppAction::NewDraft,
         AppAction::FocusSearch,
         AppAction::ToggleSidebar,
@@ -233,10 +273,13 @@ mod tests {
         AppAction::WebForward,
         AppAction::OpenSettings,
         AppAction::ShowShortcuts,
+        AppAction::TextScaleUp,
+        AppAction::TextScaleDown,
+        AppAction::TextScaleReset,
         AppAction::Quit,
     ];
 
-    /// ACCELS 非空、覆盖全部 11 个动作（ShowShortcuts 2 条），且每条字段齐备。
+    /// ACCELS 非空、覆盖全部 14 个动作（ShowShortcuts 与 TextScaleUp 各 2 条），且每条字段齐备。
     #[test]
     fn accels_cover_every_action() {
         assert!(!ACCELS.is_empty());
@@ -253,6 +296,14 @@ mod tests {
                 .count(),
             2,
             "ShowShortcuts 应有 F1 与 Ctrl + ? 两条记录"
+        );
+        assert_eq!(
+            ACCELS
+                .iter()
+                .filter(|accel| accel.action == AppAction::TextScaleUp)
+                .count(),
+            2,
+            "TextScaleUp 应有 Ctrl + = 与 Ctrl + + 两条记录"
         );
         for accel in ACCELS {
             assert!(!accel.title.trim().is_empty(), "{:?} 缺标题", accel.action);
@@ -322,6 +373,48 @@ mod tests {
             Some(AppAction::OpenSettings)
         );
         assert_eq!(dispatch_key(Key::q, ctrl, false), Some(AppAction::Quit));
+        // 界面字号：Ctrl + = / Ctrl + + 放大、Ctrl + - 缩小、Ctrl + 0 恢复默认；
+        // 登录页与主界面都能用，不要求主界面。
+        assert_eq!(
+            dispatch_key(Key::equal, ctrl, true),
+            Some(AppAction::TextScaleUp)
+        );
+        assert_eq!(
+            dispatch_key(Key::plus, ctrl, true),
+            Some(AppAction::TextScaleUp)
+        );
+        assert_eq!(
+            dispatch_key(Key::minus, ctrl, true),
+            Some(AppAction::TextScaleDown)
+        );
+        assert_eq!(
+            dispatch_key(Key::_0, ctrl, true),
+            Some(AppAction::TextScaleReset)
+        );
+        for action in [
+            AppAction::TextScaleUp,
+            AppAction::TextScaleDown,
+            AppAction::TextScaleReset,
+        ] {
+            assert!(!needs_main(action), "{action:?} 不应要求主界面");
+        }
+        assert_eq!(
+            dispatch_key(Key::plus, ctrl, false),
+            Some(AppAction::TextScaleUp)
+        );
+        assert_eq!(
+            dispatch_key(Key::minus, ctrl, false),
+            Some(AppAction::TextScaleDown)
+        );
+        assert_eq!(
+            dispatch_key(Key::_0, ctrl, false),
+            Some(AppAction::TextScaleReset)
+        );
+        // 裸 = / - / 0 不带 Ctrl 不拦（输入框要能正常打这些字符）。
+        assert_eq!(dispatch_key(Key::equal, none, true), None);
+        assert_eq!(dispatch_key(Key::minus, none, true), None);
+        assert_eq!(dispatch_key(Key::_0, none, true), None);
+        assert_eq!(dispatch_key(Key::minus, alt, true), None);
         // 要求主界面的动作在登录页不响应。
         assert_eq!(dispatch_key(Key::n, ctrl, false), None);
         assert_eq!(dispatch_key(Key::_1, ctrl, false), None);
@@ -331,12 +424,12 @@ mod tests {
         assert_eq!(dispatch_key(Key::z, ctrl, true), None);
     }
 
-    /// 速查表「导航与窗口」渲染 9 行：同标题相邻记录合并（Ctrl + K / Ctrl + F、
-    /// Ctrl + B / F9、Ctrl + 1 / Ctrl + 2、Alt + ← / Alt + →、F1 / Ctrl + ?）。
+    /// 速查表「导航与窗口」渲染 12 行：同标题相邻记录合并（Ctrl + K / Ctrl + F、
+    /// Ctrl + B / F9、Ctrl + 1 / Ctrl + 2、Alt + ← / Alt + →、F1 / Ctrl + ?、Ctrl + = / Ctrl + +）。
     #[test]
     fn shortcut_rows_merges_same_titled_accels() {
         let rows = shortcut_rows(GROUP_NAVIGATION);
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 12);
         assert_eq!(rows[0], ("新建对话", "Ctrl + N".to_string()));
         assert_eq!(rows[1], ("搜索会话", "Ctrl + K / Ctrl + F".to_string()));
         assert_eq!(rows[2], ("折叠 / 展开侧栏", "Ctrl + B / F9".to_string()));
@@ -351,7 +444,10 @@ mod tests {
         );
         assert_eq!(rows[6], ("打开设置", "Ctrl + ,".to_string()));
         assert_eq!(rows[7], ("快捷键帮助", "F1 / Ctrl + ?".to_string()));
-        assert_eq!(rows[8], ("退出应用", "Ctrl + Q".to_string()));
+        assert_eq!(rows[8], ("放大字号", "Ctrl + = / Ctrl + +".to_string()));
+        assert_eq!(rows[9], ("缩小字号", "Ctrl + -".to_string()));
+        assert_eq!(rows[10], ("恢复默认字号", "Ctrl + 0".to_string()));
+        assert_eq!(rows[11], ("退出应用", "Ctrl + Q".to_string()));
         assert!(shortcut_rows("不存在分组").is_empty());
     }
 

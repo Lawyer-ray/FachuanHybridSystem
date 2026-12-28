@@ -4,6 +4,8 @@
 //! （`transport` / `auth_type` / `approval_mode` / `last_probe_status`），由 `resolved_*`
 //! 兜底到默认值：后端新增枚举值时旧客户端仍能解码，不会整天丢列表。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
@@ -362,6 +364,9 @@ pub struct McpServerCreateRequest {
     pub auth_header_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// 附加请求头（后端 `extra_headers: dict[str, str]`，加密落库；列表回执只给名字）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_headers: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -398,6 +403,7 @@ impl McpServerCreateRequest {
             auth_type: default_auth_type(),
             auth_header_name: String::new(),
             secret: None,
+            extra_headers: None,
             enabled: true,
             lazy_load: true,
             approval_mode: default_approval_mode(),
@@ -424,6 +430,9 @@ pub struct McpServerUpdateRequest {
     pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clear_secret: Option<bool>,
+    /// 附加请求头：`Some(空 map)` = 清空，`None` = 保持原值（后端 `extra_headers is not None` 才算改）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -559,6 +568,41 @@ mod tests {
         assert_eq!(create["auth_type"], "none");
         assert_eq!(create["approval_mode"], "confirm_writes");
         assert!(create.get("secret").is_none());
+    }
+
+    /// 附加请求头（后端 `extra_headers: dict[str, str]`）：只在 Some 时上线，
+    /// 空 map = 清空，None = 保持原值；snake_case 往返同形。
+    #[test]
+    fn extra_headers_round_trip_only_when_set() {
+        let mut headers = BTreeMap::new();
+        headers.insert("X-Tenant".to_string(), "acme".to_string());
+
+        let create = McpServerCreateRequest {
+            extra_headers: Some(headers.clone()),
+            ..McpServerCreateRequest::new("虚构服务", "https://example.invalid/mcp")
+        };
+        let encoded = serde_json::to_value(&create).unwrap();
+        assert_eq!(encoded["extra_headers"], json!({ "X-Tenant": "acme" }));
+        let decoded: McpServerCreateRequest = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.extra_headers, Some(headers.clone()));
+
+        let bare = serde_json::to_value(McpServerCreateRequest::new(
+            "虚构服务",
+            "https://example.invalid/mcp",
+        ))
+        .unwrap();
+        assert!(bare.get("extra_headers").is_none());
+
+        let patch = McpServerUpdateRequest {
+            extra_headers: Some(BTreeMap::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&patch).unwrap(),
+            json!({ "extra_headers": {} })
+        );
+        let untouched = serde_json::to_value(McpServerUpdateRequest::default()).unwrap();
+        assert!(untouched.get("extra_headers").is_none());
     }
 
     /// slug 规范化与后端 `normalize_slug` 同口径（折叠、去尾、截 48）。
