@@ -240,6 +240,7 @@ fn damped_scale(text_scale: f64, damping: f64, minimum: f64, maximum: f64) -> f6
 }
 
 /// 正文行距（13pt → 4pt 基线；18pt → 8pt；21pt → 9pt，维持 ~1.5x 中文呼吸感）。
+#[allow(dead_code)] // 对齐 Apple `FachuanReadingTypography` 的纯函数；GTK 行距由 CSS 控制，留作后续接线与单测核对
 pub fn line_spacing(body_size: f64) -> f64 {
     if !body_size.is_finite() || body_size <= 13.5 {
         return 4.0;
@@ -248,6 +249,7 @@ pub fn line_spacing(body_size: f64) -> f64 {
 }
 
 /// 正文段距（13pt → 6pt 基线）。
+#[allow(dead_code)] // 同上：纯函数对齐 Apple，供后续排版接线
 pub fn paragraph_spacing(body_size: f64) -> f64 {
     if !body_size.is_finite() || body_size <= 13.5 {
         return 6.0;
@@ -256,6 +258,7 @@ pub fn paragraph_spacing(body_size: f64) -> f64 {
 }
 
 /// 正文列最大阅读宽（1.0 保持基准；1.4 约 +18%，封顶 960）。
+#[allow(dead_code)] // 同上：纯函数对齐 Apple，供后续把 clamp 最大宽度按字号放宽时接线
 pub fn reading_column_width(base: f64, text_scale: f64) -> f64 {
     if !base.is_finite() {
         return base;
