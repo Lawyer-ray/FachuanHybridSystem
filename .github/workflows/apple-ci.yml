@@ -71,6 +71,8 @@ jobs:
       # 在具备 AX 授权的自托管 / 本地机器上由 RUN_MAC_UI_TESTS=true 显式开启。
       - name: Mac UI smoke tests (FachuanMacUITests, MAC-35)
         working-directory: native/apple
+        env:
+          RUN_MAC_UI_TESTS: ${{ vars.RUN_MAC_UI_TESTS }}
         run: |
           set -o pipefail
           xcodebuild -project Fachuan.xcodeproj -scheme FachuanMacUITests \
