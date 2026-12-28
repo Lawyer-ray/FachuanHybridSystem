@@ -83,7 +83,6 @@
 
 | 项 | 现状 | 归属 / 计划 |
 |:--|:--|:--|
-| CSP 强制灰度 | 默认 Report-Only；`CONTENT_SECURITY_POLICY_ENFORCE=1` 才强制；`/admin/` 独立策略默认留空；旧落地页 `/index/` 有内联脚本 | 在途 PR #1003（非 DEBUG 默认强制 + 旧落地页 nonce/去内联）合并后收敛 |
 | 客户证件 / 工商报告行级 ACL | `client_docs` / `client_id_cards` / `gsxt_reports` 仍为功能级 `client.view_client` | 待产品确认「全所共享 vs 按负责人隔离」（见 v27.95.3 已知限制） |
 | CodeQL 编译型语言覆盖 | python / javascript-typescript / actions / **rust（build-mode none，v27.100.0）**；java-kotlin / swift / csharp 未纳入（各需移动/桌面构建矩阵） | 后续按成本评估 |
 | Android Keystore 强认证 | `setUnlockedDeviceRequired(true)` 已启用（C-16），未启用 `setUserAuthenticationRequired(true)`（会影响后台 token 刷新 / WorkManager） | 需单独评估 UX 与后台链路 |
@@ -92,9 +91,11 @@
 | RustSec unmaintained 3 条 | `zvariant` / `zbus_names` / `zvariant_derive`（`keyring 4.2.0 → zbus 5.x` 体系）；`zbus` 5.19.1 已回移植 RUSTSEC-2026-0724 但 OSV `patched` 仍只标 `>=6.9.0` | 等 `keyring 5` / `zbus-secret-service-keyring-store 2` 稳定后整体升 zbus 6（已做 5.19.0→5.19.1，见 v27.99.5） |
 | Pillow `GHSA-rr9w-vmjp-9cg9` | advisory `<=13.0.0`、`first_patched_version=null`，PyPI 最新 13.0.0；已有 `pip-audit` 豁免（`ImageMath` 全仓 0 调用） | 上游发 13.0.1+ 后升级；Dependabot 两条告警可先按不可达 dismiss |
 | OpenSSF Scorecard `Code-Review 0` | 0/15 approved changesets（分支保护 `required_approving_review_count: 0`） | **owner 设置**：如启用 require review / code owner review |
-| 其它 Scorecard 项 | CII-Best-Practices 0、Fuzzing 0、Signed-Releases -1 / Packaging -1（无 release） | 可选后续（CII badge 申请、引入 fuzzer、发版签名）；详见附录 |
+| 其它 Scorecard 项 | CII-Best-Practices 0、Fuzzing 0、Signed-Releases -1 / Packaging -1（无 release） | 可选后续（CII badge 申请、引入 fuzzer、发版签名）；详见 changelog [v27.101.0](./changelog/v27/v27.101/v27.101.0.md) |
 | MCP taint 进程内存储 | 多 worker / 蓝绿切换后外部读取标记丢失（TTL 30 分钟） | 设计取舍（零 IO、不落内容）；攻击者无法触发重启/切换 |
 | DAST 覆盖面 | 首轮仅 5 个只读无认证端点 + 前端静态预览；ZAP 告警是静态预览基线（无生产反代安全头） | 后续可扩需认证端点（需夹具账号）与生产反代模板 |
+
+> 已闭环（原 backlog 项已收敛）：CSP 强制灰度——#1003（`b31f84af9`，v27.100.1）非 DEBUG 默认强制 `CONTENT_SECURITY_POLICY` / `CONTENT_SECURITY_POLICY_API`（`CONTENT_SECURITY_POLICY_ENFORCE=0` 可退回 Report-Only），旧落地页 `/index/` 内联脚本已改 nonce、`onclick=` 已改 `addEventListener`；残留现状：`/admin/` 独立策略仍默认留空、`style-src` 仍含 `'unsafe-inline'`。
 
 ## 6. 验证与运维实践
 
@@ -102,29 +103,3 @@
 - **动态扫描**：`.github/workflows/dast.yml`（每周 + `workflow_dispatch`）：OpenAPI 3.1 规范校验 + schemathesis 契约 fuzz（只读端点）+ ZAP baseline（前端预览，report-only）。
 - **供应链评分**：`.github/workflows/scorecard.yml`（每周 + push main + dispatch），SARIF 上传 Security → Code scanning（category `scorecard`），不参与 `Alerts gate`。
 - **响应流程**：漏洞报告走私密 Security Advisory，SLA 与范围见 [SECURITY.md](./SECURITY.md)。
-
-## 附录 A · OpenSSF Scorecard 首轮复盘（2026-12-28，总分 6）
-
-数据源：`https://api.scorecard.dev/projects/github.com/Lawyer-ray/FachuanHybridSystem`（2026-12-28T03:26:45Z）+ GitHub code scanning `tool_name=Scorecard` 告警。
-
-| 检查项 | 分 | 结论 | 分类 / 处置 |
-|:--|:--|:--|:--|
-| Code-Review | 0 | 0/15 approved changesets（`required_approving_review_count=0`、`require_code_owner_reviews=false`） | **owner 设置**：是否开启 require review 由 owner 决定 |
-| Dangerous-Workflow | 0 | 指向 `.github/workflows/merge-gate.yml` `pull_request_target` + checkout `github.event.pull_request.base.sha` | **误报 / 已设计**：只 sparse-checkout base 的 `.github/scripts` 并执行 base 的 `merge_gate.py`，不执行 PR 内任何代码/脚本；`ALLOWED_CONTEXTS` 白名单复核输出（`test_merge_gate_workflow.py`） |
-| Fuzzing | 0 | 无 OSS-Fuzz 口径 fuzzer 集成（有 hypothesis property tests） | 后续可选 |
-| CII-Best-Practices | 0 | 未申请 OpenSSF Best Practices Badge | 后续可选（owner） |
-| Vulnerabilities | 5 | 5 条：Pillow `GHSA-rr9w-vmjp-9cg9`（无修复版）+ zbus `RUSTSEC-2026-0724`（v27.99.5 已升 5.19.1，OSV 口径未更新）+ 3 条 unmaintained（`zvariant` / `zbus_names` / `zvariant_derive`） | 可修的已修（zbus 5.19.1）；Pillow 等上游；unmaintained 等 keyring/zbus 6 major 升级 |
-| Pinned-Dependencies | 9 | 唯一告警：`privacy-review-llm.yml` `npm install -g @anthropic-ai/claude-code@2.1.353` 未 pin hash | **已消除**（v27.99.5 锁文件 + `npm ci`；v27.105.0 删 `.github/claude-cli/` 与 claude CLI 安装步骤；v27.107.0 实测 GitHub Models 不可用后把该 workflow 与 `privacy_review.py` 整体撤除，CI 不再有 LLM/npm 安装面） |
-| Binary-Artifacts | 7 | `frontend/public/pdfjs/{openjpeg,jbig2}.wasm`、`native/android/gradle/wrapper/gradle-wrapper.jar` | **合规说明**：三者均为上游发行物（pdf.js WASM 解码器、Gradle Wrapper；wrapper 的 `distributionSha256Sum` 已钉 `gradle-wrapper.properties`），非自产二进制 |
-| Packaging / Signed-Releases | -1 | 无 release / 无打包 workflow | 设计内（源码部署、私有化自建），不追分 |
-| Branch-Protection | -1 | Scorecard 内部错误（token 无法读 classic branch protection） | 工具侧，不计分 |
-| Maintained / License / SAST / CI-Tests / Security-Policy / Dependency-Update-Tool / Token-Permissions | 10 / 9 / 10 / 10 / 10 / 10 / 10 | 已满分或接近满分 | 保持 |
-| Contributors | 0 | 贡献组织数为 0 | 不追分 |
-
-## 附录 B · DAST 首次运行验证（workflow_dispatch run 52219066157）
-
-- 触发：`gh workflow run dast.yml --ref main`（`workflow_dispatch`，head `12d2cc6e3`），**三 job 全绿**（整 run 2 分 29 秒，2026-12-28T03:44:30Z → 03:46:59Z）：
-  - `OpenAPI contract (static)`：`scripts/check-openapi-contract.py` 通过；`openapi-spec-validator 0.7.2`：`backend/openapi.json: OK`。
-  - `Schemathesis contract fuzz (live smoke)`：本地 sqlite migrate + uvicorn 就绪；40 generated / **40 passed**，`No issues found in 0.71s`，4 项契约检查（status_code / content_type / response_schema / not_a_server_error），JUnit 报告 artifact 已上传。
-  - `ZAP baseline (frontend preview)`：`FAIL-NEW: 0`、`PASS: 60`、`WARN-NEW: 8`（告警均为**静态预览** `vite preview` 无生产反代安全头的基线，report-only 不建 issue）：Missing Anti-clickjacking Header / X-Content-Type-Options Header Missing / Suspicious Comments / CSP Header Not Set / Storable but Non-Cacheable Content / Permissions Policy Header Not Set / Modern Web Application / Cross-Origin-Embedder-Policy Missing or Invalid。
-- 结论：DAST 可手动触发且能跑通，无需修改 workflow；ZAP 告警对应生产由网关补安全头的部署配置，非代码缺陷。
