@@ -67,6 +67,12 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # python 3.15-slim 时 onnxruntime 1.32.0 只有 cp312–cp314 wheel，镜像构建
+      # `uv sync --frozen --no-dev` 直接失败（PR #893 实测）；等 onnxruntime 发 cp315
+      # wheel（或本仓放弃 onnxruntime）后删掉本条。
+      - dependency-name: "python"
+        versions: [">=3.13"]
 
   # ── 原生客户端（D-BENCHMARK §2.14）────────────────────────────
   # 这三套原生栈的依赖锁从来没被任何 ecosystem 盯过：
@@ -134,3 +140,9 @@ updates:
       # 等 typescript-eslint 放开上界再删这条。
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+      # vitest 5.1.2（当前 latest）在 jsdom 31.3 下读不到 jsdom Blob 的内部实现
+      # （vitest#12288，修复已进 main 但未发版），`URL.createObjectURL(new Blob(...))`
+      # 抛 "Vitest cannot read the bytes of a jsdom Blob"（PR #897 实测 1 failed）。
+      # jsdom 保持 31.2.x 直到 vitest 发版包含该修复；届时删掉本条。
+      - dependency-name: "jsdom"
+        versions: [">=31.3.0"]
