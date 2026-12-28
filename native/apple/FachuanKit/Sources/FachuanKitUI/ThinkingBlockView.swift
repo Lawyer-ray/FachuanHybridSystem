@@ -203,6 +203,7 @@ struct ThinkingBlockView: View, Equatable {
             }
             .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isHovered)
             #endif
+            .fachuanChromeScale()
             .accessibilityLabel(thinkingDone ? "思考过程" : "正在思考")
             .accessibilityValue(expanded ? "已展开" : "已收起")
             .accessibilityHint(expanded ? "收起思考过程" : "展开查看思考过程")
@@ -224,6 +225,7 @@ struct ThinkingBlockView: View, Equatable {
                 }
                 .padding(.leading, FachuanSpacing.xs)
                 .padding(.top, 2)
+                .fachuanContentScale()
             }
         }
         .onChange(of: thinkingDone) { _, done in

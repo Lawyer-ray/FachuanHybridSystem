@@ -172,6 +172,93 @@ class ContractAccessPolicy(OrgAllowedLawyersMixin):
     def can_create_contract(self, user: Any | None) -> bool:
         return bool(user and getattr(user, "is_authenticated", False))
 
+    # ── A-11（2026-12-27 三轮审计）高危合同变更的授权收紧 ──────────────────────
+    def is_primary_lawyer(self, *, contract_id: int, user: Any | None) -> bool:
+        """当前用户是否该合同的主办律师（``ContractAssignment.is_primary=True``）。"""
+        if not user or not getattr(user, "is_authenticated", False):
+            return False
+        user_id = getattr(user, "id", None)
+        if not user_id:
+            return False
+        return ContractAssignment.objects.filter(contract_id=contract_id, lawyer_id=user_id, is_primary=True).exists()
+
+    def ensure_mutation_access(
+        self,
+        *,
+        contract_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool = False,
+        allow_primary: bool = False,
+        message: str = "无权限操作该合同",
+    ) -> None:
+        """高危合同变更的二次授权：先过行级访问，再要求管理员（可放宽到合同主办律师）。
+
+        A-11 背景：合同改派（``PUT /contracts/{id}/lawyers``）与删除合同
+        （``DELETE /contracts/{id}``）此前只有行级可读校验，任何能“看见”该合同的
+        协办律师/团队成员都能改派或硬删除整个合同。现要求：
+
+        - ``perm_open_access``：内部/开放调用直接放行（既有口径）；
+        - 否则先走 ``ensure_access``（行级可读，兼管理员律所收敛）；
+        - 再要求 ``is_admin``/``is_superuser``；``allow_primary=True`` 时额外放行
+          该合同的 ``is_primary=True`` 主办律师（前端建项目失败回滚会以主办律师身份
+          调用 ``DELETE /contracts/{id}``，是普通律师唯一合法入口）。
+        """
+        if perm_open_access:
+            return
+        if not user or not getattr(user, "is_authenticated", False):
+            raise PermissionDenied(message=message, code="PERMISSION_DENIED")
+        self.ensure_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            message="无权限操作该合同",
+        )
+        if self.is_admin(user):
+            return
+        if allow_primary and self.is_primary_lawyer(contract_id=contract_id, user=user):
+            return
+        raise PermissionDenied(message=message, code="PERMISSION_DENIED")
+
+    def ensure_update_lawyers_access(
+        self,
+        *,
+        contract_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool = False,
+        message: str = "仅管理员可改派合同律师",
+    ) -> None:
+        """合同改派：行级访问 + 管理员（前端「需管理员权限」口径，普通律师无合法入口）。"""
+        self.ensure_mutation_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            allow_primary=False,
+            message=message,
+        )
+
+    def ensure_delete_access(
+        self,
+        *,
+        contract_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool = False,
+        message: str = "仅合同主办律师或管理员可删除合同",
+    ) -> None:
+        """删除合同：行级访问 + 管理员或合同主办律师（建项目失败回滚的合法主入口）。"""
+        self.ensure_mutation_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            allow_primary=True,
+            message=message,
+        )
+
     def filter_queryset(
         self,
         qs: QuerySet[Contract, Contract],

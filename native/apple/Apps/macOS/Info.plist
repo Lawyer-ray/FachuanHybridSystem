@@ -6,23 +6,21 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>$(PRODUCT_NAME)</string>
-	<key>CFBundleExecutable</key>
-	<string>$(EXECUTABLE_NAME)</string>
-	<key>CFBundleIdentifier</key>
-	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-	<key>CFBundleInfoDictionaryVersion</key>
-	<string>6.0</string>
-	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleShortVersionString</key>
-	<string>$(MARKETING_VERSION)</string>
-	<key>CFBundleVersion</key>
-	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>pdf</string>
+				<string>docx</string>
+				<string>doc</string>
+				<string>png</string>
+				<string>jpg</string>
+				<string>jpeg</string>
+				<string>tif</string>
+				<string>tiff</string>
+				<string>txt</string>
+			</array>
 			<key>CFBundleTypeName</key>
 			<string>法穿审阅材料</string>
 			<key>CFBundleTypeRole</key>
@@ -39,20 +37,20 @@
 				<string>public.tiff</string>
 				<string>public.plain-text</string>
 			</array>
-			<key>CFBundleTypeExtensions</key>
-			<array>
-				<string>pdf</string>
-				<string>docx</string>
-				<string>doc</string>
-				<string>png</string>
-				<string>jpg</string>
-				<string>jpeg</string>
-				<string>tif</string>
-				<string>tiff</string>
-				<string>txt</string>
-			</array>
 		</dict>
 	</array>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -66,28 +64,37 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>FachuanAppGroupIdentifier</key>
+	<string>$(TeamIdentifierPrefix)top.xlaw.fachuan</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<false/>
-	<key>NSPrincipalClass</key>
-	<string>NSApplication</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于将法穿中的法定审限与开庭时间同步到您的系统日历，并在到期前提醒。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>用于将口述案情与审查指令转为文字输入法穿 Bot。</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>用于语音听写输入案件问题与审查要求。</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于连接局域网内的法穿服务或本地联调环境（如本机或内网部署的后端）。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 法穿（Fachuan）</string>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>top.xlaw.fachuan.view-session</string>
-	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网内的法穿服务或本地联调环境（如本机或内网部署的后端）。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于语音听写输入案件问题与审查要求。</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>用于将法穿中的法定审限同步到您的提醒事项，并在到期前提醒。</string>
 	<key>NSServices</key>
 	<array>
 		<dict>
@@ -98,7 +105,6 @@
 			</dict>
 			<key>NSMessage</key>
 			<string>handleFachuanService</string>
-			<!-- 与 CFBundleName / 可执行文件名一致（FachuanMac 的 PRODUCT_NAME 与 EXECUTABLE_NAME 均为 法穿SI Copilot）；写死 FachuanMac 会让服务端口找不到 App -->
 			<key>NSPortName</key>
 			<string>$(EXECUTABLE_NAME)</string>
 			<key>NSSendTypes</key>
@@ -108,27 +114,78 @@
 				<string>public.file-url</string>
 			</array>
 		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：审查选中条款风险</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanClauseRiskService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：改写为我方有利条款</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanRewriteClauseService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>法穿：解析法院送达短信</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanCourtSmsService</string>
+			<key>NSPortName</key>
+			<string>$(EXECUTABLE_NAME)</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
 	</array>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将口述案情与审查指令转为文字输入法穿 Bot。</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>top.xlaw.fachuan.view-session</string>
+	</array>
+	<key>OSAScriptingDefinition</key>
+	<string>Fachuan.sdef</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUEnableDownloaderService</key>
+	<false/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
 	<key>SUFeedURL</key>
 	<string>https://app.xlaw.top/releases/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>$(SPARKLE_PUBLIC_ED_KEY)</string>
-	<key>SUEnableInstallerLauncherService</key>
-	<true/>
-	<key>SUEnableDownloaderService</key>
-	<false/>
-	<key>SUEnableAutomaticChecks</key>
+	<key>SURequireFeedBundleIdentifier</key>
 	<true/>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
-	<key>SURequireFeedBundleIdentifier</key>
-	<true/>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 </dict>
 </plist>

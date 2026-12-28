@@ -10,7 +10,7 @@ export function StageNode({ stage, n, live, first }: { stage: string; n: number;
         }
       />
       <b className="text-small font-[620]">{stage}</b>
-      {n > 1 && <span className="-ml-1 text-micro font-semibold text-muted-foreground/70 tabular-nums">×{n}</span>}
+      {n > 1 && <span className="-ml-1 text-micro font-semibold text-muted-foreground tabular-nums">×{n}</span>}
       <span className={'text-micro ' + (live ? 'font-semibold text-foreground' : 'text-muted-foreground')}>
         {live ? '在办' : '已结'}
       </span>

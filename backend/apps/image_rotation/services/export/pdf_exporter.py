@@ -38,8 +38,10 @@ def _create_pdf_from_images(images: list[tuple[bytes, int]]) -> Any:  # pragma: 
     pdf_doc = fitz.open()
     try:
         for image_bytes, rotation in images:
+            from apps.core.utils.image_guard import open_image_checked
+
             rotated_image_bytes = apply_rotation_for_pdf(image_bytes, rotation)
-            img = Image.open(io.BytesIO(rotated_image_bytes))
+            img = open_image_checked(rotated_image_bytes, context="image-rotation-pdf-export")
             img_w, img_h = img.size
             # 使用 A4 点数 (595×842)，保持图片宽高比居中
             page_w, page_h = 595, 842

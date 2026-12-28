@@ -29,6 +29,7 @@ public struct ChatHeaderBar: View {
     public let onCopySession: (_ markdown: Bool, _ includeThinking: Bool, _ includeTools: Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScale
     @State private var isRenaming = false
     @State private var renameDraft = ""
     @State private var isTitleHovered = false
@@ -98,7 +99,6 @@ public struct ChatHeaderBar: View {
         guard let scope = currentScope else { return false }
         return scope.kind != .chat
     }
-
     /// P2-6：会话绑定的专业 Bot 名（`AgentSession.botId` ↔ `GET /agent/bots` 清单）。
     ///
     /// 名字查不到（清单未到 / Bot 已被删）时返回 nil：不编一个名字，chip 不显示
@@ -127,8 +127,9 @@ public struct ChatHeaderBar: View {
             Spacer(minLength: FachuanSpacing.sm)
             rightCluster
         }
+        .fachuanChromeScale()
         .padding(.horizontal, FachuanSpacing.lg)
-        .frame(height: 44)
+        .frame(height: FachuanGeometryScale.scaled(46, textScale: textScale))
         .background(FachuanColor.background.opacity(0.95))
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -402,7 +403,7 @@ public struct ChatHeaderBar: View {
                     action: { onOpenInWeb(path) }
                 )
             }
-
+            BotEditorActionHost(bots: bots, boundBotID: currentSession?.botId)
             exportMenu
             moreMenu
         }

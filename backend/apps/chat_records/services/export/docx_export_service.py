@@ -125,11 +125,11 @@ class DocxExportService:
         run._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), _FOOTER_FONT)
 
     def _insert_docx_image(self, cell: Any, shot: ChatRecordScreenshot, width: Any) -> None:
-        from PIL import Image
+        from apps.core.utils.image_guard import open_image_checked
 
         try:
             run = cell.paragraphs[0].add_run()
-            with shot.image.open("rb") as fh, Image.open(fh) as img:
+            with shot.image.open("rb") as fh, open_image_checked(fh, context="chat-records-docx-export") as img:
                 rgb_img = img.convert("RGB")
                 img_buf = io.BytesIO()
                 rgb_img.save(img_buf, format="JPEG", quality=82, optimize=True)

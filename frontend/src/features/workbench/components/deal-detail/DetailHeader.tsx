@@ -1,11 +1,17 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { projectEdit } from '@/app/paths'
+import { litigationProjectList, nonLitigationProjectList, projectEdit, projectList } from '@/app/paths'
 
 import type { WorkbenchDeal } from '../../types'
-import type { StepState } from './detail-domain'
-import { crumbName, headerMetaParts } from './detail-domain'
+import type { DeadlineCandidate, StepState } from './detail-domain'
+import {
+  crumbName,
+  deadlineChipClasses,
+  deadlineChipView,
+  headerMetaParts,
+  nearestDeadline,
+} from './detail-domain'
 import { ProjectMemoryDrawer } from './ProjectMemoryDrawer'
 import { ActionButton, MetaLine, StateDot } from './ui'
 
@@ -19,6 +25,8 @@ import { ActionButton, MetaLine, StateDot } from './ui'
 export function DetailHeader({
   deal,
   stageChips,
+  deadlines,
+  today,
   onOpenActions,
   extraActions,
 }: {
@@ -32,6 +40,13 @@ export function DetailHeader({
    * undefined，避免同一事实在页头、泳道列头、案件卡头三处重复。
    */
   stageChips?: Array<{ stage: string; state: StepState }>
+  /**
+   * 页头「最近期限」chip 的候选期限（与右栏 `DetailRail` 同一份数据）。
+   * 不传则页头不显示 chip（向后兼容）；有值时只取未完成里最近一条，>7 天与无期限不占位。
+   */
+  deadlines?: DeadlineCandidate[]
+  /** 今天（本地零点）；与 `deadlines` 成对传，用于算距今天数 */
+  today?: Date
   /**
    * 打开「办理」抽屉（**项目级**：OA 立案 / 项目归档）。
    *
@@ -50,11 +65,28 @@ export function DetailHeader({
 }) {
   /** 抽屉开关留在页头（谁渲染触发器谁持状态）：抽屉自身不碰导航，纯只读面板 */
   const [memoryOpen, setMemoryOpen] = useState(false)
+  /** 最近期限 chip：复用右栏同一套 `nearestDeadline` / `deadlineChipView` 判据 */
+  const near = deadlines && today ? nearestDeadline(deadlines, today) : null
+  const chip = deadlineChipView(near)
+  const chipCls = chip ? deadlineChipClasses(chip.tone) : null
+  // 面包屑「项目」按合同诉讼/非诉归属指到对应一级入口；无 lit 时回全部项目兼容页
+  const projectListPath =
+    typeof deal.lit === 'boolean'
+      ? deal.lit
+        ? litigationProjectList()
+        : nonLitigationProjectList()
+      : projectList()
+  const goDeadlines = () => {
+    const el = document.getElementById('rail-deadlines')
+    if (!el) return
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+    el.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }
 
   return (
     <>
       <nav className="mb-3.5 flex flex-wrap items-center gap-x-[7px] gap-y-0.5 text-small text-muted-foreground">
-        <Link to="/projects" className="flex-none transition-colors hover:text-foreground">
+        <Link to={projectListPath} className="flex-none transition-colors hover:text-foreground">
           项目
         </Link>
         <span className="flex-none">/</span>
@@ -106,6 +138,21 @@ export function DetailHeader({
             parts={headerMetaParts(deal)}
             className="text-body leading-[1.8] text-muted-foreground tabular-nums"
           />
+          {chip && chipCls && (
+            <button
+              type="button"
+              aria-label={chip.ariaLabel}
+              title={chip.ariaLabel}
+              onClick={goDeadlines}
+              className={
+                'inline-flex flex-none items-center gap-1.5 rounded-pill border px-2 py-[1px] text-meta leading-[1.6] font-[550] whitespace-nowrap tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
+                chipCls.box
+              }
+            >
+              <span aria-hidden className={'inline-block size-[8px] flex-none rounded-full ' + chipCls.dot} />
+              {chip.text}
+            </button>
+          )}
           {stageChips && stageChips.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
               <span className="text-meta tracking-[0.04em] text-muted-foreground">代理阶段</span>

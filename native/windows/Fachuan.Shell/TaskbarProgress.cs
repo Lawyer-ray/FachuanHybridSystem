@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Fachuan.Core;
 
 namespace Fachuan.Shell;
 
@@ -154,8 +155,9 @@ public static class TaskbarProgress
             {
                 for (var i = 0; i < ids.Length; i++)
                 {
-                    var tip = tips.Length > i ? (tips[i] ?? "") : "";
-                    if (tip.Length > 259) tip = tip[..259];
+                    // szTip is a fixed 260-WCHAR buffer: cap by UTF-16 length without splitting a
+                    // surrogate pair / grapheme (a bare [..259] could leave a lone high surrogate).
+                    var tip = tips.Length > i ? DisplayText.TruncateSafe(tips[i], 259) : "";
                     var shown = visible.Length > i && visible[i];
                     var btn = new THUMBBUTTON
                     {

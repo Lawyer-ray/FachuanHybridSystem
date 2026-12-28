@@ -45,11 +45,9 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import logging
 import os
 import re
-import socket
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -65,6 +63,11 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 
 from apps.core.filesystem.upload_paths import MediaEntity, sanitize_filename
+from apps.core.http.safe_outbound import pinned_request_parts
+from apps.core.utils.outbound_guard import OutboundTargetError
+from apps.core.utils.outbound_guard import ValidatedOutboundURL as _GuardTarget
+from apps.core.utils.outbound_guard import is_public_ip as _guard_is_public_ip
+from apps.core.utils.outbound_guard import validate_outbound_url as _guard_validate_outbound_url
 
 logger = logging.getLogger("apps.automation")
 
@@ -119,71 +122,39 @@ def is_browser_fallback_enabled() -> bool:
 
 
 def is_public_ip(raw: str) -> bool:
-    """该 IP 能否作为出站目标。
+    """该 IP 能否作为出站目标（委托共享 ``outbound_guard.is_public_ip``）。
 
     拒绝：私网 / 环回 / 链路本地（含云元数据 `169.254.169.254`）/ 保留 / 组播 / 未指定 /
-    非 global 地址（含 CGNAT `100.64.0.0/10`）。
+    非 global 地址（含 CGNAT `100.64.0.0/10`）以及显式非公网网段表
+    ``outbound_guard.BLOCKED_NETS``（192.88.99.0/24、NAT64、IPv4-mapped/translated 等）。
     解析不了按「不可用」处理——宁可不抓，也不猜。
     """
-    try:
-        ip = ipaddress.ip_address(raw.strip())
-    except ValueError:
-        return False
-    return ip.is_global and not (
-        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified
-    )
+    return bool(_guard_is_public_ip((raw or "").strip()))
 
 
-def validate_outbound_url(url: str, *, resolver: Callable[[str], Sequence[str]] | None = None) -> None:
-    """校验一个待请求的 URL；不合法抛 :class:`EntryResolutionError`。
+def validate_outbound_url(
+    url: str,
+    *,
+    resolver: Callable[[str], Sequence[str]] | None = None,
+) -> _GuardTarget:
+    """校验一个待请求的 URL（委托共享 ``outbound_guard.validate_outbound_url``）。
+
+    口径与全仓一致：仅 http/https、禁止 userinfo、端口白名单 ``ALLOWED_PORTS``（80/443）、
+    域名解析出的**全部** A/AAAA 必须为公网（任一非公网即拒），并返回可钉 IP 的
+    :class:`ValidatedOutboundURL`（``pinned_url`` / ``host_header`` / ``sni_hostname``）。
 
     ``resolver`` 可注入（测试用），默认走 ``socket.getaddrinfo``。
+    不合法统一抛 :class:`EntryResolutionError`。
     """
     try:
-        parsed = urlparse(url)
-        host = parsed.hostname
-        port = parsed.port
-    except ValueError as exc:
-        raise EntryResolutionError(f"URL 格式不合法：{exc}") from exc
-    if parsed.scheme not in {"http", "https"}:
-        raise EntryResolutionError(f"仅允许 http/https：{parsed.scheme or '空'}")
-    if not host:
-        raise EntryResolutionError("URL 缺少主机名")
-    if parsed.username or parsed.password:
-        raise EntryResolutionError("URL 不得携带用户名/密码")
-    if port is not None and port not in ALLOWED_PORTS:
-        raise EntryResolutionError(f"不允许的端口：{port}")
-
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
-
-    if literal is not None:
-        if not is_public_ip(str(literal)):
-            raise EntryResolutionError(f"目标是内网/保留地址：{host}")
-        return
-
-    resolve = resolver or _resolve_host_ips
-    ips = [ip for ip in resolve(host) if ip]
-    if not ips:
-        raise EntryResolutionError(f"主机名无法解析：{host}")
-    for ip in ips:
-        if not is_public_ip(ip):
-            raise EntryResolutionError(f"主机名解析到内网地址：{host} → {ip}")
-
-
-def _resolve_host_ips(host: str) -> list[str]:
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, ValueError):
-        return []
-    seen: list[str] = []
-    for info in infos:
-        addr = str(info[4][0])
-        if addr not in seen:
-            seen.append(addr)
-    return seen
+        return _guard_validate_outbound_url(
+            url,
+            schemes=("http", "https"),
+            allowed_ports=ALLOWED_PORTS,
+            resolver=resolver,
+        )
+    except OutboundTargetError as exc:
+        raise EntryResolutionError(str(exc)) from exc
 
 
 # ───────────────────────── 结果类型 ─────────────────────────
@@ -357,10 +328,16 @@ class DocumentEntryResolver:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise EntryResolutionError("解析超时")
-                validate_outbound_url(current, resolver=self._host_resolver)
+                target = validate_outbound_url(current, resolver=self._host_resolver)
                 per_hop_timeout = min(PER_HOP_TIMEOUT, max(0.1, remaining))
+                # 钉到已校验 IP（连接不再二次解析 DNS）+ Host/SNI 保留原域名，
+                # 消除 validate 与连接之间的 DNS rebinding TOCTOU。
+                pinned_url, pinned_headers, extensions = pinned_request_parts(httpx.URL(current), target.pinned_ip)
+                request_kwargs: dict[str, Any] = {"timeout": per_hop_timeout, "headers": pinned_headers}
+                if extensions:
+                    request_kwargs["extensions"] = extensions
                 try:
-                    with client.stream("GET", current, timeout=per_hop_timeout) as response:
+                    with client.stream("GET", pinned_url, **request_kwargs) as response:
                         trace.append(f"跳 {hop}：{response.status_code} {_mask(current)}")
                         if response.status_code in {301, 302, 303, 307, 308}:
                             location = response.headers.get("location")

@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp_server.identity import current_session_id, current_user_id
+from mcp_server.identity import current_user_id, verified_session_id
 
 #: 工具结果的 hint 会直接进模型上下文，语气要对模型说话（而不是对用户）
 
@@ -87,12 +87,13 @@ async def ask_user(
     effective_timeout = float(timeout_seconds) if timeout_seconds > 0 else DEFAULT_QUESTION_TIMEOUT
     effective_timeout = min(max(effective_timeout, 10.0), 600.0)
 
-    # user_id 必须来自验签结果（identity.py）：service 据此校验 session 归属，
-    # 否则未验签的会话头可把提问注入他人 SSE 通道（b-0030-f1）。
+    # user_id 必须来自验签结果（identity.py）；session_id 走唯一出口
+    # verified_session_id()（R2-07）：归属不属于当前用户的会话头直接按无会话处理，
+    # 不会进入 service 的等待/SSE 发布链路。
     result = await service(
         questions=questions,
         user_id=current_user_id(),
-        session_id=current_session_id() or None,
+        session_id=await verified_session_id() or None,
         timeout=effective_timeout,
     )
     if result.get("status") == "answered":

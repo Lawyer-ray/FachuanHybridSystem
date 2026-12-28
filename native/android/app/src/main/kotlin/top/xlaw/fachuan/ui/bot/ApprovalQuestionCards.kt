@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -391,12 +392,18 @@ fun ApprovalCard(
                         },
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val argsToggleLabel = if (argsExpanded) "收起参数" else "展开参数"
                     TextButton(
                         onClick = { argsExpanded = !argsExpanded },
-                        modifier = Modifier.testTag(UiTestTags.APPROVAL_TOOL_ARGS_TOGGLE),
+                        modifier = Modifier
+                            .testTag(UiTestTags.APPROVAL_TOOL_ARGS_TOGGLE)
+                            .semantics {
+                                contentDescription = argsToggleLabel
+                                stateDescription = if (argsExpanded) "已展开" else "已收起"
+                            },
                     ) {
                         Text(
-                            text = if (argsExpanded) "收起参数" else "展开参数",
+                            text = argsToggleLabel,
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -428,6 +435,9 @@ fun ApprovalCard(
                     APPROVAL_REJECT_REASONS.forEach { preset ->
                         TextButton(
                             onClick = { reasonState.edit { replace(0, length, preset) } },
+                            modifier = Modifier.semantics {
+                                contentDescription = "快捷拒绝理由：$preset"
+                            },
                         ) {
                             Text(preset, style = MaterialTheme.typography.labelSmall)
                         }
@@ -438,6 +448,13 @@ fun ApprovalCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
+                val rejectLabel = if (onDecideWithReason != null &&
+                    !showRejectReason
+                ) {
+                    "拒绝…"
+                } else {
+                    approvalDecisionVerb(false)
+                }
                 OutlinedButton(
                     onClick = {
                         if (onDecideWithReason != null && !showRejectReason) {
@@ -448,10 +465,13 @@ fun ApprovalCard(
                         }
                     },
                     enabled = !blocked,
-                    modifier = Modifier.testTag(UiTestTags.APPROVAL_REJECT),
+                    modifier = Modifier
+                        .testTag(UiTestTags.APPROVAL_REJECT)
+                        .semantics { contentDescription = rejectLabel },
                 ) {
-                    Text(if (onDecideWithReason != null && !showRejectReason) "拒绝…" else approvalDecisionVerb(false))
+                    Text(rejectLabel)
                 }
+                val approveLabel = approvalDecisionVerb(true)
                 Button(
                     onClick = {
                         if (approval.needsSecondConfirmation) {
@@ -461,9 +481,11 @@ fun ApprovalCard(
                         }
                     },
                     enabled = !blocked,
-                    modifier = Modifier.testTag(UiTestTags.APPROVAL_APPROVE),
+                    modifier = Modifier
+                        .testTag(UiTestTags.APPROVAL_APPROVE)
+                        .semantics { contentDescription = approveLabel },
                 ) {
-                    Text(approvalDecisionVerb(true))
+                    Text(approveLabel)
                 }
             }
         }
@@ -481,7 +503,9 @@ fun ApprovalCard(
                         decide(true)
                     },
                     enabled = !submitting,
-                    modifier = Modifier.testTag(UiTestTags.APPROVAL_CONFIRM_SECOND),
+                    modifier = Modifier
+                        .testTag(UiTestTags.APPROVAL_CONFIRM_SECOND)
+                        .semantics { contentDescription = "二次确认：确认同意" },
                 ) {
                     Text("确认同意")
                 }
@@ -623,10 +647,13 @@ private fun QuestionCardContent(
                         }
                     },
                     enabled = !submitting,
-                    modifier = Modifier.testTag(UiTestTags.QUESTION_SKIP),
+                    modifier = Modifier
+                        .testTag(UiTestTags.QUESTION_SKIP)
+                        .semantics { contentDescription = "跳过本题（不提交答案）" },
                 ) {
                     Text("跳过")
                 }
+                val submitLabel = questionSubmitLabel(draftItemCount)
                 Button(
                     onClick = {
                         val freeText = freeTextStates.mapValues { (_, state) -> state.text.toString() }
@@ -635,9 +662,11 @@ private fun QuestionCardContent(
                         submit(items, items.isEmpty())
                     },
                     enabled = !submitting,
-                    modifier = Modifier.testTag(UiTestTags.QUESTION_SUBMIT),
+                    modifier = Modifier
+                        .testTag(UiTestTags.QUESTION_SUBMIT)
+                        .semantics { contentDescription = "提交答案：$submitLabel" },
                 ) {
-                    Text(questionSubmitLabel(draftItemCount))
+                    Text(submitLabel)
                 }
             }
         }

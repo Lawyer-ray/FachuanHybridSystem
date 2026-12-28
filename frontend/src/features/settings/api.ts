@@ -1,14 +1,23 @@
 /**
- * 设置域 API：系统状态卡片消费的只读端点。
+ * 设置域 API：系统状态卡片只读端点 + 后端 SystemConfig 管理员读写端点。
  *
- * 数据源均为既有/新增的聚合端点（不含任务载荷）：
- * - 后端活性：任一鉴权 GET 的往返延迟（探针，见 probeBackend）
- * - Django-Q：/task-queue/cluster-status（集群心跳 / 队列深度 / 今日成败）
- * - LLM：/llm/models（模型面）、/agent/usage（AI 任务成功率与耗时）、
- *   /llm/test-connection（管理员显式连通性测试）
+ * 后端挂载前缀确认（apiSystem/apiSystem/api.py）：
+ * - `/task-queue/cluster-status`
+ * - `/llm/models`、`/llm/test-connection`
+ * - `/agent/usage`
+ * - `/organization/me`
+ * - `/config/system-configs`（GET / POST / PUT / PATCH /{key} / DELETE /{key} / POST init-defaults / POST clear-cache）
  */
 
 import { api } from '@/lib/api'
+import type {
+  SystemConfigClearCacheResult,
+  SystemConfigCreatePayload,
+  SystemConfigInitDefaultsResult,
+  SystemConfigItem,
+  SystemConfigListResponse,
+  SystemConfigPatchPayload,
+} from './types'
 
 /** Django-Q 集群活性（clusters=null 表示无法探测，≠ 0 个集群） */
 export interface QClusterStatus {
@@ -68,4 +77,41 @@ export async function probeBackend(): Promise<number> {
   const startedAt = performance.now()
   await api.get('organization/me').json()
   return Math.round(performance.now() - startedAt)
+}
+
+// ─── 系统配置（SystemConfig，管理员专属）──────────────────────────────────────
+
+/** 拉取全部系统配置（含已禁用项），按分类分组并携带元数据与安全掩码概览 */
+export async function fetchSystemConfigs(): Promise<SystemConfigListResponse> {
+  return api
+    .get('config/system-configs', { searchParams: { include_inactive: 'true' } })
+    .json<SystemConfigListResponse>()
+}
+
+/** 局部更新单个系统配置项（敏感项不传 value 表示保留原密文不变） */
+export async function patchSystemConfig(
+  key: string,
+  payload: SystemConfigPatchPayload,
+): Promise<SystemConfigItem> {
+  return api.patch(`config/system-configs/${encodeURIComponent(key)}`, { json: payload }).json<SystemConfigItem>()
+}
+
+/** 新增自定义系统配置项 */
+export async function createSystemConfig(payload: SystemConfigCreatePayload): Promise<SystemConfigItem> {
+  return api.post('config/system-configs', { json: payload }).json<SystemConfigItem>()
+}
+
+/** 删除系统配置项 */
+export async function deleteSystemConfig(key: string): Promise<{ success: boolean }> {
+  return api.delete(`config/system-configs/${encodeURIComponent(key)}`).json<{ success: boolean }>()
+}
+
+/** 初始化缺失的默认系统配置项（幂等，跳过 AI 平台 / 解析平台） */
+export async function initDefaultSystemConfigs(): Promise<SystemConfigInitDefaultsResult> {
+  return api.post('config/system-configs/init-defaults').json<SystemConfigInitDefaultsResult>()
+}
+
+/** 清除服务端全部系统配置缓存 */
+export async function clearSystemConfigCache(): Promise<SystemConfigClearCacheResult> {
+  return api.post('config/system-configs/clear-cache').json<SystemConfigClearCacheResult>()
 }

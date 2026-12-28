@@ -1,7 +1,10 @@
 package top.xlaw.fachuan.store
 
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -22,6 +25,7 @@ import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.auth.InMemoryTokenStore
 import top.xlaw.fachuan.core.auth.TokenStore
 import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -34,6 +38,7 @@ import top.xlaw.fachuan.core.model.BackgroundInfo
 import top.xlaw.fachuan.core.model.ClearQueueReceipt
 import top.xlaw.fachuan.core.model.CompactReceipt
 import top.xlaw.fachuan.core.model.ContextUsage
+import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
@@ -56,6 +61,9 @@ import top.xlaw.fachuan.core.model.TaskReceipt
 import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiActionRecord
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -69,6 +77,12 @@ import top.xlaw.fachuan.data.cache.CachedSessionEntity
 import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheDao
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.data.settings.SessionOrganization
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.WebViewPlatformState
+import top.xlaw.fachuan.ui.bot.BotShortcut
+import top.xlaw.fachuan.ui.bot.botShortcutFor
+import top.xlaw.fachuan.ui.bot.messageProcessLine
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -84,6 +98,14 @@ private class FakeApi : SessionApi {
 
     @Volatile
     var createSessionImpl: ((String, String?, SessionScope) -> AgentSession)? = null
+
+    @Volatile
+    var createSession4Impl: ((String, String?, SessionScope, String?) -> AgentSession)? = null
+
+    @Volatile
+    var fetchBotsImpl: (() -> List<AgentBot>)? = null
+
+    val createSessionBotCalls: MutableList<String?> = CopyOnWriteArrayList()
     val history: MutableMap<String, List<AgentHistoryMessage>> = java.util.concurrent.ConcurrentHashMap()
 
     @Volatile
@@ -180,6 +202,15 @@ private class FakeApi : SessionApi {
                 contractId = scope.refId.takeIf { scope.kind == SessionScope.Kind.Contract },
                 agentKind = agentKind ?: "pi",
             )
+
+    override fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession {
+        createSessionBotCalls.add(botId)
+        createSession4Impl?.let { return it(title, agentKind, scope, botId) }
+        val created = createSession(title, agentKind, scope)
+        return if (botId.isNullOrBlank()) created else created.copy(botId = botId)
+    }
+
+    override fun fetchBots(): List<AgentBot> = fetchBotsImpl?.invoke() ?: emptyList()
 
     override fun renameSession(sessionId: String, title: String): AgentSession {
         renamed.add(sessionId to title)
@@ -401,6 +432,61 @@ private class FakeApi : SessionApi {
     }
 
     override fun listSkills(scope: String): List<SkillSummary> = listSkillsImpl?.invoke(scope) ?: emptyList()
+
+    // ── D-21：ui_action / ui_snapshot 回执 ─────────────────────────────
+
+    data class UiActionCall(
+        val callId: String,
+        val outcome: String,
+        val code: String,
+        val detail: String,
+        val observedLocation: String,
+    )
+
+    data class UiSnapshotCall(
+        val requestId: String,
+        val state: Map<String, kotlinx.serialization.json.JsonElement>,
+        val route: String,
+        val note: String,
+        val availableActions: List<String>,
+        val blockedActions: List<String>,
+        val privateState: Map<String, kotlinx.serialization.json.JsonElement>,
+    )
+
+    val uiActionResultCalls = CopyOnWriteArrayList<UiActionCall>()
+    val uiSnapshotCalls = CopyOnWriteArrayList<UiSnapshotCall>()
+
+    @Volatile
+    var uiActionResultImpl: ((UiActionCall) -> UiActionReceipt)? = null
+
+    @Volatile
+    var uiSnapshotImpl: ((UiSnapshotCall) -> UiSnapshotReceipt)? = null
+
+    override fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String,
+        detail: String,
+        observedLocation: String,
+    ): UiActionReceipt {
+        val call = UiActionCall(callId, outcome, code, detail, observedLocation)
+        uiActionResultCalls.add(call)
+        return uiActionResultImpl?.invoke(call) ?: UiActionReceipt(accepted = true, success = true)
+    }
+
+    override fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, kotlinx.serialization.json.JsonElement>,
+        route: String,
+        note: String,
+        availableActions: List<String>,
+        blockedActions: List<String>,
+        privateState: Map<String, kotlinx.serialization.json.JsonElement>,
+    ): UiSnapshotReceipt {
+        val call = UiSnapshotCall(requestId, state, route, note, availableActions, blockedActions, privateState)
+        uiSnapshotCalls.add(call)
+        return uiSnapshotImpl?.invoke(call) ?: UiSnapshotReceipt(accepted = true, success = true)
+    }
 }
 
 /** 内存版 [SessionCacheDao]：语义与 Room 实现一致（按 account_id 过滤/清理/主键 (account, session[, message])）。 */
@@ -540,6 +626,8 @@ class StateAppSessionStoreTest {
     private fun newStore(
         onCleanup: (() -> Unit)? = null,
         sessionCache: SessionCacheRepository? = null,
+        settingsStore: SettingsStore? = null,
+        onCleanupWebViewState: (() -> Unit)? = { WebViewPlatformState.clear() },
     ): AppSessionStore = AppSessionStore(
         auth = auth,
         api = api,
@@ -549,6 +637,8 @@ class StateAppSessionStoreTest {
         runRegistry = RunRegistry(maxConcurrent = 1),
         onAccountBound = { accountId -> cleanupCalls.add(accountId to System.nanoTime()) },
         onCleanupPlatformState = onCleanup,
+        settingsStore = settingsStore,
+        onCleanupWebViewState = onCleanupWebViewState,
         mainDispatcher = mainDispatcher,
         ioDispatcher = ioDispatcher,
     )
@@ -1375,6 +1465,170 @@ class StateAppSessionStoreTest {
         pump()
     }
 
+    // ── R12：停止（先 cancel SSE → abort 409）后不得残留未确认发送/失败气泡 ──
+
+    @Test
+    fun stopOnNewLocalDraftAfterBindLocalClearsRecoverableAndFailedOn409() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+        }
+        // 真机路径：客户端先 cancel SSE → 后端按取消收尾释放 live handle → 紧接着 /abort 必然 409。
+        api.abortImpl = { throw ApiError.Http(409, "会话当前没有运行中的对话") }
+        store.editDraft { it.copy(text = "新对话长任务") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "新对话已建会话并进入流式") {
+            started.count == 0L && store.state.value.streaming && store.state.value.currentSessionId != null
+        }
+        val sessionId = store.state.value.currentSessionId!!
+        store.stop()
+        pump()
+        awaitUntil(message = "409 停止确认收尾") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.none { it.streaming } && s.errorMessage == null
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("新对话停止确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "停止后的助手气泡不得标失败/留重试死路: ${state.messages.map { "${it.role}:${it.failed}:${it.serverId}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("停止确认不弹错误横幅", state.errorMessage)
+        // 切走再切回不复活
+        store.newLocalDraft()
+        pump()
+        store.selectSession(sessionId)
+        pump()
+        awaitUntil(message = "切回新会话") { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(
+            "切回会话后 recoverable 不得复活: ${store.state.value.recoverableSends}",
+            store.state.value.recoverableSends.isEmpty(),
+        )
+        assertTrue(
+            "切回会话后失败气泡不得复活",
+            store.state.value.messages.filter {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant
+            }.none { it.failed },
+        )
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun stopOnPreboundSessionWithAbort409ClearsRecoverableAndFailed() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "长文")))
+            started.countDown()
+            release.await()
+        }
+        api.abortImpl = { throw ApiError.Http(409, "会话当前没有运行中的对话") }
+        assertTrue(sendText("已有会话长任务"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(
+            message = "409 停止确认收尾 st=${store.state.value.streaming} " +
+                "rec=${store.state.value.recoverableSends.size} err=${store.state.value.errorMessage}",
+        ) {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.none { it.streaming } && s.errorMessage == null
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("已有会话停止确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "停止后的助手气泡不得标失败: ${state.messages.map { "${it.role}:${it.failed}:${it.serverId}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("停止确认不弹错误横幅", state.errorMessage)
+        // 切会话再切回不复活
+        store.selectSession("sA")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun reconcileBeforeAbortAckDoesNotLockOutCancelledCleanup() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val failGate = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            failGate.await()
+            // 用户已点停止，但 SSE 取消竞态下异常以 Transport 而非 Cancelled 冒出来
+            throw ApiError.Transport(IOException("lost"))
+        }
+        val abortGate = java.util.concurrent.CountDownLatch(1)
+        api.abortImpl = {
+            abortGate.await()
+            throw ApiError.Http(409, "会话当前没有运行中的对话")
+        }
+        val listCallsBefore = java.util.concurrent.atomic.AtomicInteger(0)
+        api.listSessionsImpl = {
+            listCallsBefore.incrementAndGet()
+            api.sessions
+        }
+        assertTrue(sendText("长任务"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(message = "abort 已发出但未确认") { api.abortCalls.isNotEmpty() }
+        // abort 仍挂在 IO 线程上（stopAcknowledged=false）时，另一条异常路径触发并跑完一轮 reconcile（含 finalize 尝试）：
+        // reconcile 末尾会 refreshSessions → listSessions 被调，作为「第一轮对账已落地」的确定性信号。
+        val listBefore = listCallsBefore.get()
+        failGate.countDown()
+        awaitUntil(message = "异常路径先跑完对账") { listCallsBefore.get() > listBefore }
+        pump()
+        // abort 晚到 409 确认：若前一次 finalize（stopAcknowledged=false）已锁死 finishRunOnce，
+        // 或落了 StopUnknown 错误横幅，Cancelled 清理将永远不执行。
+        abortGate.countDown()
+        pump()
+        awaitUntil(message = "abort 409 后最终清理") {
+            val s = store.state.value
+            s.recoverableSends.isEmpty() && s.errorMessage == null && s.messages.none { it.streaming }
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("abort 409 确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "abort 409 确认后失败气泡必须清除: ${state.messages.map { "${it.role}:${it.failed}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("abort 409 确认后错误横幅必须清空", state.errorMessage)
+    }
+
     // ── R2 N-04：重试收到 duplicate_message 自动对账清残留 ──────────────
 
     @Test
@@ -1921,6 +2175,206 @@ class StateAppSessionStoreTest {
         assertNotEquals(10, store.state.value.contextUsage?.used)
     }
 
+    @Test
+    fun refreshStatsWritesSessionStatsTokenBucketsIntoContextUsage() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.statsImpl = {
+            SessionStats(
+                inputTokens = 1_200,
+                outputTokens = 340,
+                cacheReadTokens = 18_000,
+                cacheWriteTokens = 6_460,
+                contextUsedTokens = 26_000,
+                contextTotalTokens = 200_000,
+                contextPercent = 13.0,
+            )
+        }
+        store.refreshStats()
+        awaitUntil(message = "stats 四类 token") { store.state.value.contextUsage?.cacheReadTokens == 18_000 }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertNotNull(usage)
+        assertEquals(26_000, usage?.used)
+        assertEquals(200_000, usage?.total)
+        assertEquals(1_200, usage?.inputTokens)
+        assertEquals(340, usage?.outputTokens)
+        assertEquals(18_000, usage?.cacheReadTokens)
+        assertEquals(6_460, usage?.cacheWriteTokens)
+        // 18000 / (1200 + 18000 + 6460) = 70.1% → 70
+        assertEquals(70, top.xlaw.fachuan.ui.bot.contextCacheHitPercent(usage!!))
+    }
+
+    @Test
+    fun doneFrameOnlyUpdatesUsedTotalUntilStatsRefreshComesBack() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val statsGate = java.util.concurrent.CountDownLatch(1)
+        api.statsImpl = {
+            statsGate.await()
+            SessionStats(
+                inputTokens = 10,
+                outputTokens = 20,
+                cacheReadTokens = 30,
+                cacheWriteTokens = 40,
+                contextUsedTokens = 120,
+                contextTotalTokens = 1_000,
+            )
+        }
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 7,
+                        finishReason = "ok",
+                        contextUsedTokens = 120,
+                        contextTotalTokens = 1_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText())
+        awaitUntil(message = "done 更新水位") { store.state.value.contextUsage?.used == 120 }
+        pump()
+        // done 帧只给 used/total，不把流式增量冒充成四类（stats 未回时为 null）
+        val afterDone = store.state.value.contextUsage
+        assertEquals(1_000, afterDone?.total)
+        assertNull(afterDone?.inputTokens)
+        assertNull(afterDone?.outputTokens)
+        assertNull(afterDone?.cacheReadTokens)
+        assertNull(afterDone?.cacheWriteTokens)
+        // stats 回包后由 refreshStatsFor 填上四类
+        statsGate.countDown()
+        awaitUntil(message = "stats 回包填四类") { store.state.value.contextUsage?.cacheWriteTokens == 40 }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertEquals(10, usage?.inputTokens)
+        assertEquals(20, usage?.outputTokens)
+        assertEquals(30, usage?.cacheReadTokens)
+        assertEquals(40, usage?.cacheWriteTokens)
+    }
+
+    @Test
+    fun confirmedSendRefreshesStatsSoBadgeShowsFourTokenBuckets() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        var refreshPhaseAfterSend = false
+        api.statsImpl = {
+            if (refreshPhaseAfterSend) {
+                SessionStats(
+                    inputTokens = 1_200,
+                    outputTokens = 340,
+                    cacheReadTokens = 18_000,
+                    cacheWriteTokens = 6_460,
+                    contextUsedTokens = 26_000,
+                    contextTotalTokens = 200_000,
+                )
+            } else {
+                SessionStats(contextUsedTokens = 1, contextTotalTokens = 100)
+            }
+        }
+        store.selectSession("sA")
+        pump()
+        // 等 selectSession 触发的历史加载 + 首轮 stats 落定，避免把切会话的刷新误当成发送收尾的刷新。
+        awaitUntil(message = "selectSession 首轮 stats") {
+            !store.state.value.loadingHistory && store.state.value.contextUsage?.used == 1
+        }
+        pump()
+        refreshPhaseAfterSend = true
+
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 7,
+                        finishReason = "ok",
+                        contextUsedTokens = 26_000,
+                        contextTotalTokens = 200_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText())
+        // 不手动 refreshStats：必须由发送确认收尾自动刷新 stats 才能拿到四类 token。
+        awaitUntil(message = "发送确认后自动刷新 stats") {
+            store.state.value.contextUsage?.cacheReadTokens == 18_000
+        }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertNotNull(usage)
+        assertEquals(26_000, usage?.used)
+        assertEquals(200_000, usage?.total)
+        assertEquals(1_200, usage?.inputTokens)
+        assertEquals(340, usage?.outputTokens)
+        assertEquals(18_000, usage?.cacheReadTokens)
+        assertEquals(6_460, usage?.cacheWriteTokens)
+        // 18000 / (1200 + 18000 + 6460) = 70.1% → 70
+        assertEquals(70, top.xlaw.fachuan.ui.bot.contextCacheHitPercent(usage!!))
+    }
+
+    @Test
+    fun newLocalDraftConfirmedSendRefreshesStatsForBoundSession() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        api.statsImpl = { sessionId ->
+            if (sessionId.startsWith("sess-new-")) {
+                SessionStats(
+                    inputTokens = 100,
+                    outputTokens = 50,
+                    cacheReadTokens = 900,
+                    cacheWriteTokens = 25,
+                    contextUsedTokens = 2_000,
+                    contextTotalTokens = 100_000,
+                )
+            } else {
+                SessionStats()
+            }
+        }
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "答")))
+            emit(
+                sseFrame(
+                    9,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 33,
+                        finishReason = "ok",
+                        contextUsedTokens = 2_000,
+                        contextTotalTokens = 100_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText("新对话第一问"))
+        awaitUntil(message = "新会话首轮收尾后自动刷 stats") {
+            store.state.value.contextUsage?.cacheReadTokens == 900
+        }
+        pump()
+        val state = store.state.value
+        assertNotNull(state.currentSessionId)
+        val usage = state.contextUsage
+        assertNotNull(usage)
+        assertEquals(2_000, usage?.used)
+        assertEquals(100_000, usage?.total)
+        assertEquals(100, usage?.inputTokens)
+        assertEquals(50, usage?.outputTokens)
+        assertEquals(900, usage?.cacheReadTokens)
+        assertEquals(25, usage?.cacheWriteTokens)
+    }
+
     private fun assertNotEquals(unexpected: Int?, actual: Int?) {
         assertFalse("不应等于 $unexpected", unexpected == actual)
     }
@@ -2016,6 +2470,63 @@ class StateAppSessionStoreTest {
         assertTrue("error 帧后的 done 不能确认", assistant.failed)
         assertEquals("上游模型响应超时，请稍后重试", store.state.value.errorMessage)
         assertEquals(1, store.state.value.recoverableSends.size)
+    }
+
+    @Test
+    fun longStreamingContentWidensFlushWindowButControlFramesFlushImmediately() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sLong"))
+        store.selectSession("sLong")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val captured = AtomicReference<(SSEFrame) -> Unit>()
+        api.sendImpl = { _, _, _, _, onFrame, _ ->
+            captured.set(onFrame)
+            started.countDown()
+            release.await()
+        }
+        assertTrue(sendText())
+        pump()
+        awaitUntil(message = "sendImpl 已启动") { started.count == 0L }
+        val onFrame = captured.get()!!
+        // 一次性灌入 4500 字：累计长度跨过 4k 门槛 → 下一批合帧窗口放宽到 120ms。
+        onFrame(
+            sseFrame(
+                null,
+                AgentStreamEvent(type = "delta", sessionId = "sLong", agent = "pi", content = "长".repeat(4_500)),
+            ),
+        )
+        scheduler.runCurrent()
+        fun assistantContent(): String =
+            store.state.value.messages.lastOrNull { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }
+                ?.content.orEmpty()
+        assertEquals("合帧窗口内（0ms）不应提前刷新", "", assistantContent())
+        scheduler.advanceTimeBy(50)
+        scheduler.runCurrent()
+        // 旧固定 33ms 窗口此时已经冲刷；自适应后 50ms 仍在 120ms 窗口内。
+        assertEquals("50ms 时仍应处于 120ms 自适应窗口内", "", assistantContent())
+        scheduler.advanceTimeBy(40)
+        scheduler.runCurrent()
+        assertEquals("90ms 时仍应处于 120ms 自适应窗口内", "", assistantContent())
+        scheduler.advanceTimeBy(40)
+        scheduler.runCurrent()
+        assertEquals("越过 120ms 窗口后必须完整冲刷且不丢字", 4_500, assistantContent().length)
+        // 控制帧不受窗口约束：done 帧到来时立即 flush + 结算。
+        onFrame(
+            sseFrame(
+                null,
+                AgentStreamEvent(type = "delta", sessionId = "sLong", agent = "pi", content = "尾"),
+            ),
+        )
+        onFrame(sseFrame(21, doneEvent(77, sessionId = "sLong")))
+        release.countDown()
+        pump()
+        awaitUntil(message = "流式结束") {
+            !store.state.value.streaming &&
+                store.state.value.messages.any { it.serverId == 77 }
+        }
+        assertEquals(4_501, assistantContent().length)
     }
 
     // ── C-01 账号级缓存接线（PR #801 SessionCacheRepository 新 API） ─────────
@@ -4076,6 +4587,118 @@ class StateAppSessionStoreTest {
         assertTrue("本轮结束后清空 queuedSteers: ${store.state.value.queuedSteers}", store.state.value.queuedSteers.isEmpty())
     }
 
+    // ── N-R6-03：run 失败时已排队（queued）的插话/追问不得静默丢弃 ──
+
+    /** 进入可插话的流式中态，放行后由注入的 [finishFrames] 结束本轮（用于模拟失败结束）。 */
+    private fun startStreamingForSteerWithFailure(
+        release: java.util.concurrent.CountDownLatch,
+        vararg finishFrames: SSEFrame,
+    ) {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            release.await()
+            finishFrames.forEach { frame -> onFrame(frame.copy(event = frame.event.copy(sessionId = sid))) }
+        }
+        assertTrue(sendText("开始长任务"))
+        pump()
+        awaitUntil(message = "进入流式中") {
+            api.sentMessages.isNotEmpty() && store.state.value.streaming &&
+                store.state.value.currentSessionId == "sA"
+        }
+    }
+
+    @Test
+    fun failedRunSettleNotifiesUnsentQueuedSteersClearsQueueAndRestoresDraft() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        startStreamingForSteerWithFailure(
+            release,
+            sseFrame(902, AgentStreamEvent(type = "error", code = "unknown", message = "ToolRetriesExceeded")),
+            sseFrame(903, doneEvent(0, reason = "error")),
+        )
+        val collected = CopyOnWriteArrayList<String>()
+        val collectScope = kotlinx.coroutines.CoroutineScope(mainDispatcher)
+        val job = collectScope.launch { store.notices.collect { collected.add(it) } }
+        pump()
+        // 两条排队：一条插话 + 一条追问（steer/follow-up 均 disposition=queued）
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("先看违约条款"))
+        pump()
+        awaitUntil(message = "第一条入队") { store.state.value.queuedSteers == listOf("先看违约条款") }
+        api.followUpImpl = { _, _ -> SteerReceipt(success = true, disposition = "follow_up") }
+        assertTrue(store.followUp("干完再跑这条"))
+        pump()
+        awaitUntil(message = "第二条入队") {
+            store.state.value.queuedSteers == listOf("先看违约条款", "干完再跑这条")
+        }
+        // 放行 → error 帧 + done(error) → finalizeRun 失败 → reconcile 收尾 → unregisterRun
+        release.countDown()
+        awaitUntil(message = "失败结算") {
+            !store.state.value.streaming && store.state.value.statusNotice.orEmpty().contains("本轮失败")
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("失败后排队条必须清空: ${state.queuedSteers}", state.queuedSteers.isEmpty())
+        assertFalse(state.isSteering)
+        // 不能无声丢弃：statusNotice + notices 必须逐条提示未送达文本
+        val notice = state.statusNotice.orEmpty()
+        assertTrue("失败结算必须给未送达提示: $notice", notice.contains("本轮失败"))
+        assertTrue("提示必须含第一条原文: $notice", notice.contains("先看违约条款"))
+        assertTrue("提示必须含第二条原文: $notice", notice.contains("干完再跑这条"))
+        assertTrue("提示必须说明可重新发送: $notice", notice.contains("可重新发送"))
+        assertTrue("notices 流必须收到同一提示: $collected", collected.any { it == notice })
+        // 草稿为空时把未送达文本放回编辑区（不丢失）
+        assertEquals(
+            "未送达排队文本应放回草稿",
+            "先看违约条款\n干完再跑这条",
+            state.draft?.text,
+        )
+        job.cancel()
+    }
+
+    @Test
+    fun failedRunSettleDoesNotOverwriteNonEmptyDraftWhenNotifying() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        startStreamingForSteerWithFailure(
+            release,
+            sseFrame(904, AgentStreamEvent(type = "error", code = "unknown", message = "ToolRetriesExceeded")),
+        )
+        api.steerImpl = { _, _ -> SteerReceipt(success = true, disposition = "queued") }
+        assertTrue(store.steer("先看违约条款"))
+        pump()
+        awaitUntil(message = "入队") { store.state.value.queuedSteers == listOf("先看违约条款") }
+        // 用户已经在编辑区写了新内容 → 失败结算不得覆盖
+        store.editDraft { it.copy(text = "我新写的草稿") }
+        pump()
+        release.countDown()
+        awaitUntil(message = "失败结算") {
+            !store.state.value.streaming && store.state.value.statusNotice.orEmpty().contains("先看违约条款")
+        }
+        pump()
+        val state = store.state.value
+        assertTrue(state.queuedSteers.isEmpty())
+        assertTrue("仍须给未送达提示: ${state.statusNotice}", state.statusNotice.orEmpty().contains("先看违约条款"))
+        assertEquals("已有草稿不得被覆盖", "我新写的草稿", state.draft?.text)
+    }
+
+    @Test
+    fun unsentQueuedSteersNoticeListsItemsAndTruncatesOverThree() {
+        assertEquals(
+            "本轮失败，已排队的插话/追问未送达：A；B（可重新发送）",
+            unsentQueuedSteersNotice(listOf("A", "B")),
+        )
+        assertEquals(
+            "本轮失败，已排队的插话/追问未送达：A；B C 单行化；D；等共 4 条（可重新发送）",
+            unsentQueuedSteersNotice(listOf("A", "B\nC 单行化", "D", "E")),
+        )
+    }
+
     @Test
     fun steerClearsQueuedOnLogoutAndRejectsReentryWhileInFlight() {
         val release = startStreamingForSteer()
@@ -4101,5 +4724,759 @@ class StateAppSessionStoreTest {
         release.countDown()
         Thread.sleep(30)
         pump()
+    }
+
+    // ── D-21：ui_action / ui_snapshot_request 实时回执 ────────────────────
+
+    private fun startStreamingWithFrame(vararg frames: SSEFrame): java.util.concurrent.CountDownLatch {
+        api.backends = steerableBackends()
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        store.loadBackends()
+        pump()
+        awaitUntil(message = "后端列表加载") { store.state.value.backends.any { it.kind == "pi" } }
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "x")))
+            frames.forEach { f ->
+                val ev = f.event.copy(sessionId = sid)
+                onFrame(f.copy(event = ev))
+            }
+            release.await()
+            onFrame(sseFrame(901, doneEvent(901, sessionId = sid)))
+        }
+        assertTrue(sendText("触发 UI 动作"))
+        pump()
+        awaitUntil(message = "进入流式中") {
+            api.sentMessages.isNotEmpty() && store.state.value.streaming &&
+                store.state.value.currentSessionId == "sA"
+        }
+        return release
+    }
+
+    @Test
+    fun liveUiCopilotOpenSendsOkReceiptAndOpensWebPath() {
+        val openArgs = kotlinx.serialization.json.buildJsonObject {
+            put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+            put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+            put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                10,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-1",
+                    action = "ui_copilot_open",
+                    arguments = openArgs,
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.size == 1 }
+        val call = api.uiActionResultCalls.single()
+        assertEquals("call-1", call.callId)
+        assertEquals("ok", call.outcome)
+        assertEquals("", call.code)
+        assertEquals("", call.detail)
+        assertEquals("native", call.observedLocation)
+        assertEquals("/cases/515", store.state.value.pendingWebPath)
+        assertEquals("web", store.state.value.pendingTab)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiActionUnsupportedSendsAbortedAndDoesNotOpenWebPath() {
+        val release = startStreamingWithFrame(
+            sseFrame(
+                11,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-2",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.size == 1 }
+        val call = api.uiActionResultCalls.single()
+        assertEquals("call-2", call.callId)
+        assertEquals("aborted", call.outcome)
+        assertEquals("unsupported", call.code)
+        assertEquals("原生端暂不直接执行该页面动作，可切到 Web 标签打开", call.detail)
+        assertEquals("native", call.observedLocation)
+        assertNull("非支持动作不切 Web", store.state.value.pendingWebPath)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiActionDuplicateCallIdSendsReceiptOnce() {
+        val frame = sseFrame(
+            12,
+            AgentStreamEvent(
+                type = "ui_action",
+                agent = "pi",
+                callId = "call-dup",
+                action = "ui_navigate",
+                arguments = kotlinx.serialization.json.buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                },
+            ),
+        )
+        val release = startStreamingWithFrame(frame, frame)
+        awaitUntil(message = "ui_action 回执已发") { api.uiActionResultCalls.isNotEmpty() }
+        Thread.sleep(30)
+        pump()
+        assertEquals("同一 callId 只发一次", 1, api.uiActionResultCalls.size)
+        assertEquals("call-dup", api.uiActionResultCalls.single().callId)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun liveUiSnapshotRequestSendsNativeEmptySnapshot() {
+        val release = startStreamingWithFrame(
+            sseFrame(
+                13,
+                AgentStreamEvent(
+                    type = "ui_snapshot_request",
+                    agent = "pi",
+                    requestId = "req-42",
+                    page = "case-detail",
+                ),
+            ),
+        )
+        awaitUntil(message = "ui_snapshot 回执已发") { api.uiSnapshotCalls.size == 1 }
+        val call = api.uiSnapshotCalls.single()
+        assertEquals("req-42", call.requestId)
+        assertEquals("native", call.route)
+        assertEquals("原生端无页面状态", call.note)
+        assertTrue(call.state.isEmpty())
+        assertTrue(call.availableActions.isEmpty())
+        assertTrue(call.blockedActions.isEmpty())
+        assertTrue(call.privateState.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun replayUiActionAndSnapshotDoNotSendReceipts() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.replay["sA"] = listOf(
+            AgentStreamEvent(
+                type = "ui_action",
+                sessionId = "sA",
+                callId = "call-replay",
+                action = "ui_copilot_open",
+                arguments = kotlinx.serialization.json.buildJsonObject {
+                    put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+                    put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+                    put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+                },
+            ),
+            AgentStreamEvent(type = "ui_snapshot_request", sessionId = "sA", requestId = "req-replay"),
+        )
+        api.history["sA"] = listOf(
+            AgentHistoryMessage(messageId = 3, role = "user", content = "我的问题"),
+            AgentHistoryMessage(messageId = 4, role = "assistant", content = "回答"),
+        )
+        store.reconcile("sA")
+        pump()
+        awaitUntil(message = "reconcile 完成") {
+            store.state.value.messages.any { it.serverId == 4 }
+        }
+        pump()
+        assertTrue("replay 路径不得发 ui_action 回执", api.uiActionResultCalls.isEmpty())
+        assertTrue("replay 路径不得发 ui_snapshot 回执", api.uiSnapshotCalls.isEmpty())
+        assertNull("replay 路径不得切 Web", store.state.value.pendingWebPath)
+    }
+
+    @Test
+    fun uiActionReceiptUnauthorizedAfterLogoutDoesNotWriteBack() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            throw ApiError.Unauthorized
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                14,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "call-auth",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        store.logout()
+        pump()
+        val versionAfterLogout = store.state.value.tokenVersion
+        gate.countDown()
+        Thread.sleep(50)
+        pump()
+        assertEquals("登出后旧回执返回不得再改状态", versionAfterLogout, store.state.value.tokenVersion)
+        assertFalse("手动登出不应被旧 401 改成登录失效", store.state.value.loggedOutByAuth)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    // ── 批9：ui_action 反馈条 + 过程小字 ────────────────────────────────
+
+    @Test
+    fun uiActionBannerRunningThenOkAndClearsAfter1200ms() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val openArgs = kotlinx.serialization.json.buildJsonObject {
+            put("origin", kotlinx.serialization.json.JsonPrimitive("case"))
+            put("refId", kotlinx.serialization.json.JsonPrimitive(515))
+            put("title", kotlinx.serialization.json.JsonPrimitive("示例案件 515"))
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                21,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-ok",
+                    action = "ui_copilot_open",
+                    arguments = openArgs,
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        val running = store.state.value.uiActionBanner
+        assertNotNull("收到 ui_action 应立即亮 running 反馈条", running)
+        assertEquals("ui_copilot_open", running?.action)
+        assertEquals("running", running?.state)
+        assertEquals("/cases/515", running?.webPath)
+        gate.countDown()
+        // 只推进当前任务（不推进虚拟时间），先观察终态 ok，再验证 1.2s 后自动清空。
+        awaitCurrent(message = "回执返回并进入 ok") {
+            store.state.value.uiActionBanner?.state == "ok"
+        }
+        assertEquals("/cases/515", store.state.value.uiActionBanner?.webPath)
+        scheduler.advanceTimeBy(1_000)
+        scheduler.runCurrent()
+        assertNotNull("1.2s 之前 ok 条仍在", store.state.value.uiActionBanner)
+        scheduler.advanceTimeBy(200)
+        scheduler.runCurrent()
+        assertNull("1.2s 后 ok 条自动清空", store.state.value.uiActionBanner)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun uiActionBannerErrorKeeps8000msWithWebFallback() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                22,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-err",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/1"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        assertEquals("running", store.state.value.uiActionBanner?.state)
+        gate.countDown()
+        awaitCurrent(message = "回执返回并进入 error") {
+            store.state.value.uiActionBanner?.state == "error"
+        }
+        val error = store.state.value.uiActionBanner
+        assertEquals("ui_navigate", error?.action)
+        assertNull("不支持的页面动作无 webPath", error?.webPath)
+        assertEquals("原生端暂不直接执行该页面动作，可切到 Web 标签打开", error?.detail)
+        scheduler.advanceTimeBy(1_200)
+        scheduler.runCurrent()
+        assertNotNull("error 条在 1.2s 时仍保留", store.state.value.uiActionBanner)
+        scheduler.advanceTimeBy(6_800)
+        scheduler.runCurrent()
+        assertNull("error 条 8s 后自动清空", store.state.value.uiActionBanner)
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun uiActionBannerClearedByNewLocalDraftAndLogout() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release = startStreamingWithFrame(
+            sseFrame(
+                23,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-clear",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/2"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "回执在飞") { api.uiActionResultCalls.size == 1 }
+        assertNotNull(store.state.value.uiActionBanner)
+        store.newLocalDraft()
+        pump()
+        assertNull("新建草稿清空反馈条", store.state.value.uiActionBanner)
+        gate.countDown()
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+
+        val gate2 = java.util.concurrent.CountDownLatch(1)
+        api.uiActionResultImpl = {
+            gate2.await()
+            UiActionReceipt(accepted = true, success = true)
+        }
+        val release2 = startStreamingWithFrame(
+            sseFrame(
+                24,
+                AgentStreamEvent(
+                    type = "ui_action",
+                    agent = "pi",
+                    callId = "banner-logout",
+                    action = "ui_navigate",
+                    arguments = kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive("/cases/2"))
+                    },
+                ),
+            ),
+        )
+        awaitUntil(message = "第二次回执在飞") { api.uiActionResultCalls.size == 2 }
+        assertNotNull(store.state.value.uiActionBanner)
+        store.logout()
+        pump()
+        assertNull("登出清空反馈条", store.state.value.uiActionBanner)
+        gate2.countDown()
+        release2.countDown()
+        Thread.sleep(30)
+        pump()
+    }
+
+    @Test
+    fun messageProcessLineAppendsDistinctUiActions() {
+        val base = CopilotMessage(
+            id = "m1",
+            role = top.xlaw.fachuan.core.model.ChatRole.Assistant,
+            uiActionLog = listOf(
+                UiActionRecord(type = "ui_action", id = "a1", action = "ui_copilot_open"),
+                UiActionRecord(type = "ui_action", id = "a2", action = "ui_navigate"),
+                UiActionRecord(type = "ui_action", id = "a3", action = "ui_navigate"),
+                UiActionRecord(type = "ui_snapshot_request", id = "s1", page = "case"),
+            ),
+        )
+        assertEquals(
+            "已执行页面动作：ui_copilot_open、ui_navigate",
+            messageProcessLine(base),
+        )
+        assertNull(top.xlaw.fachuan.ui.bot.messageProcessLine(base.copy(uiActionLog = emptyList())))
+    }
+
+    @Test
+    fun botShortcutMappingCoversDexKeyboardConventions() {
+        val key = androidx.compose.ui.input.key.Key
+        assertEquals(BotShortcut.NewChat, botShortcutFor(key.N, true, false, false, false))
+        assertEquals(BotShortcut.Find, botShortcutFor(key.F, true, false, false, false))
+        assertNull("无修饰 F 不消费", botShortcutFor(key.F, false, false, false, false))
+        assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.Enter, true, false, false, false))
+        assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.NumPadEnter, false, true, true, true))
+        assertEquals(BotShortcut.Stop, botShortcutFor(key.Escape, false, false, true, false))
+        assertNull("非流式 Esc 不消费", botShortcutFor(key.Escape, false, false, false, false))
+        assertNull("普通字符键交 TextField", botShortcutFor(key.A, false, false, true, true))
+        assertNull("Shift+Enter 交默认换行", botShortcutFor(key.Enter, false, false, true, true))
+    }
+
+    /** 只推进当前已到期任务（不推进虚拟时钟），用于观察 delay 之前的状态。 */
+    private fun awaitCurrent(timeoutMs: Long = 4000, message: String = "condition", cond: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            scheduler.runCurrent()
+            if (cond()) return
+            Thread.sleep(3)
+        }
+        scheduler.runCurrent()
+        assertTrue("等待超时: $message", cond())
+    }
+
+    // ── R2-14：换号清 WebView 平台状态 + L4 置顶/归档账号命名空间 ─────────
+
+    @Test
+    fun bindAccountSwitchClearsWebViewPlatformStateButSameAccountDoesNot() {
+        val webCleanups = CopyOnWriteArrayList<String>()
+        store = newStore(onCleanupWebViewState = { webCleanups.add(store.state.value.accountId ?: "none") })
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("首次绑定不应触发 WebView 清理（无旧账号可泄漏）: $webCleanups", webCleanups.isEmpty())
+
+        // 同账号 re-login（bindAccount 幂等提前返回）：不误清 Cookie/WebStorage
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("同账号 re-login 不得清 WebView 状态: $webCleanups", webCleanups.isEmpty())
+
+        // 换号（bob）：必须清 WebView Cookie/WebStorage
+        assertNull(loginBlocking("bob"))
+        pump()
+        awaitUntil(message = "换号触发 WebView 清理") { webCleanups.isNotEmpty() }
+        pump()
+        assertEquals("换号应恰好触发一次 WebView 清理", 1, webCleanups.size)
+        assertEquals("WebView 清理应在新账号上下文执行", store.state.value.accountId, webCleanups.first())
+    }
+
+    @Test
+    fun webTokenUpdateDifferentAccountClearsWebViewPlatformStateAndSameAccountDoesNot() {
+        val webCleanups = CopyOnWriteArrayList<Long>()
+        store = newStore(onCleanupWebViewState = { webCleanups.add(System.nanoTime()) })
+        assertNull(loginBlocking("alice"))
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("首次绑定不触发 WebView 清理", webCleanups.isEmpty())
+
+        // 同账号 Web tokenUpdate（/organization/me 仍返回 alice）：不触发清理
+        val tokenVersionBefore = store.state.value.tokenVersion
+        store.onWebTokenUpdate("a.alice.c", "refresh-alice-2")
+        pump()
+        awaitUntil(message = "同账号 Web token 更新") {
+            store.state.value.user?.username == "alice" &&
+                store.state.value.tokenVersion > tokenVersionBefore
+        }
+        pump()
+        Thread.sleep(30)
+        pump()
+        assertTrue("同账号 Web tokenUpdate 不得清 WebView 状态: $webCleanups", webCleanups.isEmpty())
+
+        // Web 拿到 bob 的 token：换号必须清 WebView 状态
+        store.onWebTokenUpdate("a.bob.c", "refresh-bob")
+        pump()
+        awaitUntil(message = "Web 换号触发 WebView 清理") {
+            store.state.value.user?.username == "bob" && webCleanups.isNotEmpty()
+        }
+        pump()
+        assertEquals("Web 换号应恰好触发一次 WebView 清理", 1, webCleanups.size)
+    }
+
+    @Test
+    fun bindAccountSwitchDoesNotCarryOverOldAccountSessionOrganization() {
+        // 用真实 SettingsStore（DataStore 临时文件）验证换号后按账号隔离的 L4 偏好
+        val dir = java.nio.file.Files.createTempDirectory("r2-14-settings").toFile()
+        val settingsScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        val settingsStore = SettingsStore(
+            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = settingsScope) {
+                java.io.File(dir, "settings.preferences_pb")
+            },
+        )
+        try {
+            store = newStore(settingsStore = settingsStore)
+            assertNull(loginBlocking("alice"))
+            pump()
+            val aliceAccount = store.state.value.accountId!!
+            kotlinx.coroutines.runBlocking {
+                settingsStore.updateSessionOrganization(aliceAccount) {
+                    SessionOrganization(
+                        pinnedSessionIds = listOf("alice-session-1"),
+                        archivedSessionIds = listOf("alice-session-2"),
+                    )
+                }
+            }
+            assertEquals(
+                listOf("alice-session-1"),
+                settingsStore.sessionOrganizationSnapshot(aliceAccount).pinnedSessionIds,
+            )
+
+            // 换号 bob：bob 命名空间下不得读到 alice 的置顶/归档
+            assertNull(loginBlocking("bob"))
+            pump()
+            val bobAccount = store.state.value.accountId!!
+            assertTrue(bobAccount != aliceAccount)
+            val bobOrg = kotlinx.coroutines.runBlocking {
+                settingsStore.sessionOrganizationFlow(bobAccount).first()
+            }
+            assertEquals(SessionOrganization(), bobOrg)
+            // alice 自己的命名空间仍保留（只隔离不误删；登出/清理由显式 clear 负责）
+            val aliceOrg = kotlinx.coroutines.runBlocking {
+                settingsStore.sessionOrganizationFlow(aliceAccount).first()
+            }
+            assertEquals(listOf("alice-session-1"), aliceOrg.pinnedSessionIds)
+            assertEquals(listOf("alice-session-2"), aliceOrg.archivedSessionIds)
+        } finally {
+            settingsScope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bindAccountSwitchPurgesLegacyGlobalSessionOrgKeys() {
+        val dir = java.nio.file.Files.createTempDirectory("r2-14-legacy").toFile()
+        val settingsScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        val file = java.io.File(dir, "settings.preferences_pb")
+        try {
+            val ds = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = settingsScope) {
+                file
+            }
+            // 模拟旧版本写入的全局键（不含 accountId）
+            kotlinx.coroutines.runBlocking {
+                ds.edit { prefs ->
+                    prefs[androidx.datastore.preferences.core.stringPreferencesKey("pinned_session_ids")] = "evil-pin"
+                    prefs[androidx.datastore.preferences.core.stringPreferencesKey("archived_session_ids")] =
+                        "evil-arch"
+                }
+            }
+            val settingsStore = SettingsStore(ds)
+            store = newStore(settingsStore = settingsStore)
+            assertNull(loginBlocking("alice"))
+            pump()
+            assertNull(loginBlocking("bob"))
+            pump()
+            awaitUntil(message = "换号后旧全局键已清") {
+                val raw = file.readBytes().toString(Charsets.ISO_8859_1)
+                !raw.contains("evil-pin") && !raw.contains("evil-arch")
+            }
+            val raw = file.readBytes().toString(Charsets.ISO_8859_1)
+            val pinnedKeys = Regex("pinned_session_ids[_a-z0-9-]*").findAll(raw).map { it.value }.toSet()
+            val archivedKeys = Regex("archived_session_ids[_a-z0-9-]*").findAll(raw).map { it.value }.toSet()
+            assertFalse("换号后不得残留全局 pinned_session_ids: $pinnedKeys", pinnedKeys.any { it == "pinned_session_ids" })
+            assertFalse(
+                "换号后不得残留全局 archived_session_ids: $archivedKeys",
+                archivedKeys.any { it == "archived_session_ids" },
+            )
+        } finally {
+            settingsScope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    // ── 专业 Bot 收件人选择（B23，对齐 Apple P2-6）────────────────────
+
+    private fun bot(
+        id: String,
+        name: String = "合同审查专家",
+        agentKind: String = "pi",
+        model: String = "",
+        scopeOrigin: String = "global",
+        scopeRefId: Int? = null,
+        scopeTitle: String = "",
+    ) = AgentBot(
+        botId = id,
+        name = name,
+        agentKind = agentKind,
+        model = model,
+        scopeOrigin = scopeOrigin,
+        scopeRefId = scopeRefId,
+        scopeTitle = scopeTitle,
+    )
+
+    @Test
+    fun selectBotOnNewDraftSetsSelectedBotAndCreatesSessionWithBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        val expert = bot("bot-expert")
+        store.selectBot(expert)
+        pump()
+        assertEquals("bot-expert", store.state.value.selectedBotId)
+        assertNull("新对话点选全局 Bot 不重开草稿", store.state.value.currentSessionId)
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(1, doneEvent(21, sessionId = sid)))
+        }
+        assertTrue(sendText("审查这份合同"))
+        pump()
+        awaitUntil(message = "建会话带 bot_id 且收尾") {
+            api.createSessionBotCalls.isNotEmpty() && !store.state.value.streaming
+        }
+        pump()
+        assertEquals(listOf<String?>("bot-expert"), api.createSessionBotCalls.toList())
+        assertEquals("bot-expert", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun selectBotWithCaseScopeStartsDraftInThatScope() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.selectBot(
+            bot("bot-case", name = "案件助手", scopeOrigin = "case", scopeRefId = 7, scopeTitle = "某合同纠纷"),
+        )
+        pump()
+        val state = store.state.value
+        assertNull("带范围 Bot 切到新本地草稿", state.currentSessionId)
+        assertEquals(SessionScope(SessionScope.Kind.Case, 7, "某合同纠纷"), state.scope)
+        assertEquals("bot-case", state.selectedBotId)
+    }
+
+    @Test
+    fun selectBotOnExistingSessionStartsNewDraft() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        store.selectBot(bot("bot-global"))
+        pump()
+        val state = store.state.value
+        assertNull("旧会话上点全局 Bot 必须开新稿，不能改绑既有会话", state.currentSessionId)
+        assertEquals("bot-global", state.selectedBotId)
+    }
+
+    @Test
+    fun selectSessionBackfillsSelectedBotIdFromSession() {
+        assertNull(loginBlocking("alice"))
+        val bound = AgentSession(
+            sessionId = "s-bot",
+            title = "带 Bot 会话",
+            origin = "chat",
+            botId = "bot-A",
+        )
+        val bare = AgentSession(sessionId = "s-bare", title = "裸会话", origin = "chat", botId = "  ")
+        seedSessions(bound, bare)
+        store.selectSession("s-bot")
+        pump()
+        assertEquals("bot-A", store.state.value.selectedBotId)
+        store.selectSession("s-bare")
+        pump()
+        assertNull("裸会话/空白 bot_id 必须清槽", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun newLocalDraftClearsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-1"))
+        pump()
+        assertEquals("bot-1", store.state.value.selectedBotId)
+        store.newLocalDraft()
+        pump()
+        assertNull("新对话不继承上次选的专业 Bot", store.state.value.selectedBotId)
+    }
+
+    @Test
+    fun selectBotWhileStreamingShowsErrorAndDoesNotChange() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+            onFrame(sseFrame(2, doneEvent(31, sessionId = sid)))
+        }
+        assertTrue(sendText("流式问题"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+        store.selectBot(bot("bot-late"))
+        pump()
+        assertEquals("请等本轮结束再切换专业 Bot", store.state.value.errorMessage)
+        assertNull("流式中拒绝切换，不改收件人槽", store.state.value.selectedBotId)
+        assertEquals("sA", store.state.value.currentSessionId)
+        release.countDown()
+        awaitUntil(message = "流式收尾") { !store.state.value.streaming }
+    }
+
+    @Test
+    fun loadBotsFetchesListAndKeepsOldOnFailure() {
+        assertNull(loginBlocking("alice"))
+        pump()
+        api.fetchBotsImpl = { listOf(bot("b-1", name = "合同审查专家")) }
+        store.loadBots()
+        pump()
+        awaitUntil(message = "bots 加载") { store.state.value.bots.size == 1 }
+        assertEquals("合同审查专家", store.state.value.bots.single().name)
+        api.fetchBotsImpl = { throw ApiError.Transport(IOException("offline")) }
+        store.loadBots()
+        pump()
+        Thread.sleep(20)
+        pump()
+        assertEquals("失败保留旧清单", 1, store.state.value.bots.size)
+    }
+
+    @Test
+    fun shareInboundNewLocalDraftKeepsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-shared", name = "分享处理助手"))
+        pump()
+        assertEquals("bot-shared", store.state.value.selectedBotId)
+        // 模拟分享入站：FachuanRoot share 分支 newLocalDraft(keepBotSelection = true) + 写入分享文案
+        store.newLocalDraft(keepBotSelection = true)
+        pump()
+        assertEquals("分享入站不得清掉刚选好的专业 Bot", "bot-shared", store.state.value.selectedBotId)
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(sseFrame(1, doneEvent(22, sessionId = sid)))
+        }
+        store.editDraft { it.copy(text = "请只回复：收到。") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "分享触发建会话带 bot_id 且收尾") {
+            api.createSessionBotCalls.isNotEmpty() && !store.state.value.streaming
+        }
+        pump()
+        assertEquals(listOf<String?>("bot-shared"), api.createSessionBotCalls.toList())
+    }
+
+    @Test
+    fun newLocalDraftDefaultsStillClearsSelectedBotId() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        store.selectBot(bot("bot-clear"))
+        pump()
+        assertEquals("bot-clear", store.state.value.selectedBotId)
+        store.newLocalDraft()
+        pump()
+        assertNull("显式新对话（默认参数）仍清收件人槽", store.state.value.selectedBotId)
     }
 }

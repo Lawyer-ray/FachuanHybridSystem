@@ -251,7 +251,18 @@
       "get": {
         "operationId": "apps_core_api_list_system_configs",
         "summary": "List System Configs",
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_inactive",
+            "schema": {
+              "default": false,
+              "title": "Include Inactive",
+              "type": "boolean"
+            },
+            "required": false
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -264,7 +275,7 @@
             }
           }
         },
-        "description": "返回所有启用的系统配置，按 category 分组。secret 字段的 value 返回 '******'。",
+        "description": "返回系统配置，按 category 分组。默认仅返回启用项；include_inactive=true 返回全部。secret 的 value 恒为 '******'。",
         "tags": [
           "系统配置"
         ],
@@ -340,6 +351,62 @@
           },
           "required": true
         },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/config/system-configs/init-defaults": {
+      "post": {
+        "operationId": "apps_core_api_init_default_system_configs",
+        "summary": "Init Default System Configs",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfigInitDefaultsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "初始化缺失的默认系统配置项（跳过由平台管理页负责的 ai / document_parsing）。",
+        "tags": [
+          "系统配置"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/config/system-configs/clear-cache": {
+      "post": {
+        "operationId": "apps_core_api_clear_system_config_cache",
+        "summary": "Clear System Config Cache",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfigClearCacheOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "清除全部系统配置缓存。",
+        "tags": [
+          "系统配置"
+        ],
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -4047,7 +4114,7 @@
             "description": "OK"
           }
         },
-        "description": "删除案件",
+        "description": "删除案件（硬删除）。A-11：仅管理员可删。\n\n全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型\n没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`\n（`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。",
         "tags": [
           "案件管理"
         ],
@@ -7427,6 +7494,26 @@
           },
           {
             "in": "query",
+            "name": "case_group",
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "litigation",
+                    "nonlitigation"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Group"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
             "name": "status",
             "schema": {
               "anyOf": [
@@ -7558,7 +7645,7 @@
             }
           }
         },
-        "description": "获取合同列表（服务端分页 + 全库 facets 计数），返回\n{items, total, page, page_size, status_counts, cat_counts, fee_counts}；\n排序固定 `-id`（最新建的在前）。\n\n- page 默认 1（旧「不传 page 返回全量裸数组」口径已下线，前端消费方\n  均显式传 page）；page_size 上限 500，需要大结果集的消费方显式传。\n- slim=true 剔除归档材料清单等重负载字段\n- include_facets=false 跳过 facets 的四次全表聚合（只回 total/items，\n  三个 *_counts 为空）。facets 是全库口径、与页码无关，翻页时应传 false\n  并复用已有计数，避免每翻一页多扫四遍全表。\n- party=名称片段：按**当事人姓名**匹配（匹配 client.name，非合同名）。\n  材料预处理识别出「这份合同属于哪个委托」时用它——客户送审的合同\n  由客户与第三方签订，无案号、无 OA 编号，当事人名称是唯一可靠锚点。\n\nRequirements: 6.1, 6.2, 6.3",
+        "description": "获取合同列表（服务端分页 + 全库 facets 计数），返回\n{items, total, page, page_size, status_counts, cat_counts, fee_counts}；\n排序固定 `-id`（最新建的在前）。\n\n- page 默认 1（旧「不传 page 返回全量裸数组」口径已下线，前端消费方\n  均显式传 page）；page_size 上限 500，需要大结果集的消费方显式传。\n- case_group=litigation|nonlitigation：按诉讼/非诉分组筛选（litigation =\n  civil/criminal/administrative/labor/intl；nonlitigation = special/advisor），\n  与 case_type 同时传入时取交集；facets 计数同样按该组口径统计。\n- slim=true 剔除归档材料清单等重负载字段\n- include_facets=false 跳过 facets 的四次全表聚合（只回 total/items，\n  三个 *_counts 为空）。facets 是全库口径、与页码无关，翻页时应传 false\n  并复用已有计数，避免每翻一页多扫四遍全表。\n- party=名称片段：按**当事人姓名**匹配（匹配 client.name，非合同名）。\n  材料预处理识别出「这份合同属于哪个委托」时用它——客户送审的合同\n  由客户与第三方签订，无案号、无 OA 编号，当事人名称是唯一可靠锚点。\n\nRequirements: 6.1, 6.2, 6.3",
         "tags": [
           "合同管理"
         ],
@@ -7819,6 +7906,7 @@
             "description": "OK"
           }
         },
+        "description": "删除合同（硬删除）。A-11：仅管理员或该合同主办律师可删。",
         "tags": [
           "合同管理"
         ],
@@ -19306,7 +19394,7 @@
             }
           }
         },
-        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``\n（前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，\noffset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取\n（同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。\n传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。\n\n``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归\n``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。",
+        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``\n（前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，\noffset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取\n（同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。\n传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。\n\n``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归\n``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。\n\n``source_type``：逗号分隔多值，每项必须是在册 ``SourceType``（菜单栏「一张网」\n统一口径传 ``court,court_notice,imap`` 或 ``court,court_notice``）；非法值抛\n``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。",
         "tags": [
           "收件箱"
         ],
@@ -21371,7 +21459,7 @@
         ]
       },
       "head": {
-        "operationId": "apps_chat_records_api_chat_records_api_stream_recording",
+        "operationId": "apps_chat_records_api_chat_records_api_stream_recording_head",
         "summary": "Stream Recording",
         "parameters": [
           {
@@ -22700,6 +22788,7 @@
             }
           }
         },
+        "description": "R2-11：回滚会覆盖磁盘文件——多栏并答会话必须 409，访问上下文统一走 access ctx。",
         "tags": [
           "文档工作面"
         ],
@@ -30443,7 +30532,7 @@
             }
           }
         },
-        "description": "返回仪表盘聚合统计数据。\n\n9 条独立 DB 查询的并发编排（asyncio.gather + Semaphore(4)）与读范围口径\n都在 ``DashboardService.agather_payload`` 内，本层只构造请求上下文后转发。\n\nS23-05（2026-11-23 二轮审计）：原实现由本函数 import service 模块的 9 个\n``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``\n实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；\n现在改为只依赖 service 的公开方法。",
+        "description": "返回仪表盘聚合统计数据。\n\n9 条独立 DB 查询的并发编排（asyncio.gather + Semaphore(4)）与读范围口径\n都在 ``DashboardService.agather_payload`` 内，本层只构造请求上下文后转发。\n\nS23-05（2026-11-23 二轮审计）：原实现由本函数 import service 模块的 9 个\n``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``\n实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；\n现在改为只依赖 service 的公开方法。\n\nA-10（2026-12-27 三轮审计）：``agather_payload(ctx)`` 按 ``AccessContext`` 收窄\n全部聚合口径——非管理员只看到自己可读案件/合同/收款/提醒的统计，不再拿到\n全所财务与全所计数；管理员（``is_admin``/``is_superuser``）全所口径不变。",
         "tags": [
           "仪表盘"
         ],
@@ -31776,6 +31865,70 @@
         ]
       }
     },
+    "/api/v1/agent/approval/mode": {
+      "get": {
+        "operationId": "apps_agent_api_approval_api_get_approval_mode",
+        "summary": "Get Approval Mode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalModeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。",
+        "tags": [
+          "Agent 审批"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "apps_agent_api_approval_api_update_approval_mode",
+        "summary": "Update Approval Mode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalModeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。",
+        "tags": [
+          "Agent 审批"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalModeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/approvals/export": {
       "get": {
         "operationId": "apps_agent_api_approval_api_export_approvals",
@@ -32086,6 +32239,47 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UiSnapshotIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/device-tool-results/{call_id}": {
+      "post": {
+        "operationId": "apps_agent_api_device_tool_api_submit_device_tool_result",
+        "summary": "Submit Device Tool Result",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "call_id",
+            "schema": {
+              "title": "Call Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "客户端回传一次端侧白名单工具的执行结果（仅会话所有者）。\n\n``success=False`` 不是失败：等待方可能已经超时（律师确认慢了一步），结果仍记在\n缓存里但模型已按「没拿到」继续——前端不要把它弹成失败重试。",
+        "tags": [
+          "Agent UI 动作"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceToolResultIn"
               }
             }
           },
@@ -33694,6 +33888,234 @@
         ]
       }
     },
+    "/api/v1/agent/mcp-servers": {
+      "get": {
+        "operationId": "apps_agent_api_mcp_api_list_mcp_servers",
+        "summary": "List Mcp Servers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerListOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_create_mcp_server",
+        "summary": "Create Mcp Server",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}": {
+      "patch": {
+        "operationId": "apps_agent_api_mcp_api_update_mcp_server",
+        "summary": "Update Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerUpdateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_agent_api_mcp_api_delete_mcp_server",
+        "summary": "Delete Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDeleteOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}/toggle": {
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_toggle_mcp_server",
+        "summary": "Toggle Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalMcpServerOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerToggleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/mcp-servers/{server_id}/probe": {
+      "post": {
+        "operationId": "apps_agent_api_mcp_api_probe_mcp_server",
+        "summary": "Probe Mcp Server",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerProbeOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Agent MCP"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/usage": {
       "get": {
         "operationId": "apps_agent_api_usage_api_get_usage",
@@ -33856,6 +34278,82 @@
         "description": "按 agent 后端的成本归因（哪个后端跑了多少轮、花了多少 token）。\n\n权限口径与 ``/usage`` ``/usage/daily`` ``/usage/by-model`` 一致：只看当前用户。\n``by_model`` 分不清「同一个模型被两个 agent 用时钱是谁花的」，这个端点回答它。\n空 ``agent_kind``（引入字段前的历史行）已在 SQL 侧归 ``pi``，不会多出一行\n「(未记录)」。",
         "tags": [
           "Agent 用量"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/devices/push": {
+      "post": {
+        "operationId": "apps_agent_api_push_api_register_push_device",
+        "summary": "Register Push Device",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushDeviceAck"
+                }
+              }
+            }
+          }
+        },
+        "description": "登记 / 刷新当前用户的推送设备令牌（幂等 upsert，返回 ``{\"ok\": true}``）。",
+        "tags": [
+          "Agent 推送设备"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushDeviceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/devices/push/{token}": {
+      "delete": {
+        "operationId": "apps_agent_api_push_api_revoke_push_device",
+        "summary": "Revoke Push Device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "schema": {
+              "title": "Token",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushDeviceAck"
+                }
+              }
+            }
+          }
+        },
+        "description": "吊销当前用户的指定设备令牌（幂等：不存在也返回 2xx 与 ``{\"ok\": true}``）。",
+        "tags": [
+          "Agent 推送设备"
         ],
         "security": [
           {
@@ -34658,7 +35156,7 @@
             }
           }
         },
-        "description": "恢复已删除的记忆。",
+        "description": "恢复已删除的记忆（MCP 工具未经人工审批的恢复落 pending，确认后才生效）。",
         "tags": [
           "Agent 记忆"
         ],
@@ -34844,6 +35342,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ActivitySummaryOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/captures": {
+      "post": {
+        "operationId": "apps_insight_api_create_capture",
+        "summary": "保存网页一键固证快照（幂等去重）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapturedSourceOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CapturedSourceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/nudges": {
+      "get": {
+        "operationId": "apps_insight_api_list_nudges",
+        "summary": "查询当前律师的主动态势提醒（纯规则、零 LLM）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NudgeListOut"
                 }
               }
             }
@@ -36775,10 +37337,33 @@
   },
   "components": {
     "schemas": {
+      "SystemConfigCategoryOut": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "SystemConfigCategoryOut",
+        "type": "object"
+      },
       "SystemConfigGroupOut": {
         "properties": {
           "category": {
             "title": "Category",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
             "type": "string"
           },
           "items": {
@@ -36826,6 +37411,78 @@
             "default": true,
             "title": "Has Value",
             "type": "boolean"
+          },
+          "value_kind": {
+            "default": "text",
+            "title": "Value Kind",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/SystemConfigOptionOut"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "boolean_values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Boolean Values",
+            "type": "array"
+          },
+          "is_multi_key": {
+            "default": false,
+            "title": "Is Multi Key",
+            "type": "boolean"
+          },
+          "description_locked": {
+            "default": false,
+            "title": "Description Locked",
+            "type": "boolean"
+          },
+          "masked_display": {
+            "default": "",
+            "title": "Masked Display",
+            "type": "string"
+          },
+          "masked_segments": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Masked Segments",
+            "type": "array"
+          },
+          "value_summary": {
+            "default": "",
+            "title": "Value Summary",
+            "type": "string"
+          },
+          "segment_count": {
+            "default": 0,
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "decrypt_failed": {
+            "default": false,
+            "title": "Decrypt Failed",
+            "type": "boolean"
+          },
+          "decrypt_error": {
+            "default": "",
+            "title": "Decrypt Error",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "required": [
@@ -36847,12 +37504,37 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/SystemConfigCategoryOut"
+            },
+            "title": "Categories",
+            "type": "array"
           }
         },
         "required": [
           "groups"
         ],
         "title": "SystemConfigListOut",
+        "type": "object"
+      },
+      "SystemConfigOptionOut": {
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "SystemConfigOptionOut",
         "type": "object"
       },
       "SystemConfigUpdateOut": {
@@ -36925,6 +37607,50 @@
           "key"
         ],
         "title": "SystemConfigCreateIn",
+        "type": "object"
+      },
+      "SystemConfigInitDefaultsOut": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "created_count": {
+            "title": "Created Count",
+            "type": "integer"
+          },
+          "created_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Created Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "success",
+          "created_count",
+          "created_keys"
+        ],
+        "title": "SystemConfigInitDefaultsOut",
+        "type": "object"
+      },
+      "SystemConfigClearCacheOut": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "cleared_count": {
+            "title": "Cleared Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "cleared_count"
+        ],
+        "title": "SystemConfigClearCacheOut",
         "type": "object"
       },
       "SystemConfigPatchIn": {
@@ -42506,6 +43232,11 @@
           "subpath": {
             "title": "Subpath",
             "type": "string"
+          },
+          "file_count": {
+            "default": 0,
+            "title": "File Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -44973,11 +45704,6 @@
             "title": "开票状态",
             "type": "string"
           },
-          "invoiced_amount": {
-            "default": 0,
-            "title": "已开票金额",
-            "type": "string"
-          },
           "note": {
             "anyOf": [
               {
@@ -45003,6 +45729,11 @@
           },
           "invoice_status_label": {
             "title": "Invoice Status Label",
+            "type": "string"
+          },
+          "invoiced_amount": {
+            "default": "0",
+            "title": "已开票金额",
             "type": "string"
           }
         },
@@ -56506,6 +57237,11 @@
             ],
             "title": "Converted Message Id"
           },
+          "urgency_tag": {
+            "default": "",
+            "title": "Urgency Tag",
+            "type": "string"
+          },
           "upload_link_id": {
             "anyOf": [
               {
@@ -56732,6 +57468,11 @@
               }
             ],
             "title": "Converted Message Id"
+          },
+          "urgency_tag": {
+            "default": "",
+            "title": "Urgency Tag",
+            "type": "string"
           },
           "upload_link_id": {
             "anyOf": [
@@ -71000,6 +71741,37 @@
         "title": "PendingApprovalOut",
         "type": "object"
       },
+      "ApprovalModeOut": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "critical_protected": {
+            "default": true,
+            "title": "Critical Protected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "ApprovalModeOut",
+        "type": "object"
+      },
+      "ApprovalModeIn": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "ApprovalModeIn",
+        "type": "object"
+      },
       "Status": {
         "enum": [
           "pending",
@@ -71142,6 +71914,59 @@
           }
         },
         "title": "UiSnapshotIn",
+        "type": "object"
+      },
+      "DeviceToolResultIn": {
+        "description": "客户端回传的一次本地白名单工具执行结果（``POST /agent/device-tool-results/{call_id}``）。\n\n``status`` 用 ``Literal`` 而不是自由字符串：它是等待方（工具返回值）的分支输入，\n``ok`` 才允许对律师说「已完成」。``output`` 接受字符串或 JSON 结构，服务端按\n:func:`_normalize_output` 统一脱敏并截断。``call_id`` 在 body 里可选（路径是权威值），\n但两者都给且不一致时端点直接拒收。",
+        "properties": {
+          "call_id": {
+            "default": "",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "error",
+              "denied"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool_name",
+          "status"
+        ],
+        "title": "DeviceToolResultIn",
         "type": "object"
       },
       "ReviewOptions": {
@@ -73051,6 +73876,531 @@
         "title": "SkillReviewIn",
         "type": "object"
       },
+      "BuiltinMcpServerOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "direct_tool_count": {
+            "default": 0,
+            "title": "Direct Tool Count",
+            "type": "integer"
+          },
+          "approval_summary": {
+            "default": "",
+            "title": "Approval Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title"
+        ],
+        "title": "BuiltinMcpServerOut",
+        "type": "object"
+      },
+      "ExternalMcpServerOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "runtime_key": {
+            "title": "Runtime Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "auth_type": {
+            "title": "Auth Type",
+            "type": "string"
+          },
+          "auth_header_name": {
+            "default": "",
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "has_secret": {
+            "default": false,
+            "title": "Has Secret",
+            "type": "boolean"
+          },
+          "secret_hint": {
+            "default": "",
+            "title": "Secret Hint",
+            "type": "string"
+          },
+          "extra_header_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Extra Header Names",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "server_enabled": {
+            "default": true,
+            "title": "Server Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "approval_mode": {
+            "default": "confirm_writes",
+            "title": "Approval Mode",
+            "type": "string"
+          },
+          "last_probe_status": {
+            "default": "unknown",
+            "title": "Last Probe Status",
+            "type": "string"
+          },
+          "last_probe_error": {
+            "default": "",
+            "title": "Last Probe Error",
+            "type": "string"
+          },
+          "last_probed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Probed At"
+          },
+          "tool_count": {
+            "default": 0,
+            "title": "Tool Count",
+            "type": "integer"
+          },
+          "cached_tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpToolPreviewOut"
+            },
+            "title": "Cached Tools",
+            "type": "array"
+          },
+          "can_edit": {
+            "default": false,
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "can_delete": {
+            "default": false,
+            "title": "Can Delete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "name",
+          "runtime_key",
+          "title",
+          "transport",
+          "url",
+          "auth_type"
+        ],
+        "title": "ExternalMcpServerOut",
+        "type": "object"
+      },
+      "McpServerListOut": {
+        "properties": {
+          "builtin_servers": {
+            "items": {
+              "$ref": "#/components/schemas/BuiltinMcpServerOut"
+            },
+            "title": "Builtin Servers",
+            "type": "array"
+          },
+          "external_servers": {
+            "items": {
+              "$ref": "#/components/schemas/ExternalMcpServerOut"
+            },
+            "title": "External Servers",
+            "type": "array"
+          },
+          "can_manage_firm": {
+            "default": false,
+            "title": "Can Manage Firm",
+            "type": "boolean"
+          }
+        },
+        "title": "McpServerListOut",
+        "type": "object"
+      },
+      "McpToolPreviewOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "read_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpToolPreviewOut",
+        "type": "object"
+      },
+      "McpServerCreateIn": {
+        "properties": {
+          "scope": {
+            "default": "lawyer",
+            "title": "Scope",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "transport": {
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "auth_type": {
+            "default": "none",
+            "title": "Auth Type",
+            "type": "string"
+          },
+          "auth_header_name": {
+            "default": "",
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "extra_headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Headers"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lazy_load": {
+            "default": true,
+            "title": "Lazy Load",
+            "type": "boolean"
+          },
+          "approval_mode": {
+            "default": "confirm_writes",
+            "title": "Approval Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url"
+        ],
+        "title": "McpServerCreateIn",
+        "type": "object"
+      },
+      "McpServerUpdateIn": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transport"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "auth_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Type"
+          },
+          "auth_header_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Header Name"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          },
+          "clear_secret": {
+            "default": false,
+            "title": "Clear Secret",
+            "type": "boolean"
+          },
+          "extra_headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Headers"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "lazy_load": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lazy Load"
+          },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Mode"
+          }
+        },
+        "title": "McpServerUpdateIn",
+        "type": "object"
+      },
+      "McpServerDeleteOut": {
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "title": "McpServerDeleteOut",
+        "type": "object"
+      },
+      "McpServerToggleIn": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "McpServerToggleIn",
+        "type": "object"
+      },
+      "McpServerProbeOut": {
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "tool_count": {
+            "default": 0,
+            "title": "Tool Count",
+            "type": "integer"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "server": {
+            "$ref": "#/components/schemas/ExternalMcpServerOut"
+          }
+        },
+        "required": [
+          "ok",
+          "server"
+        ],
+        "title": "McpServerProbeOut",
+        "type": "object"
+      },
       "UsageOut": {
         "description": "成本 / 耗时汇总。``error_rate`` 为小数（0.05 = 5%）。",
         "properties": {
@@ -73197,6 +74547,42 @@
           "cancelled_runs"
         ],
         "title": "UsageByAgentOut",
+        "type": "object"
+      },
+      "PushDeviceAck": {
+        "description": "登记 / 吊销成功回执（任意 JSON 对象即可被 Apple ``EmptyAck`` 解码）。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "PushDeviceAck",
+        "type": "object"
+      },
+      "PushDeviceIn": {
+        "description": "登记推送设备请求体。\n\n- ``token``：APNs 令牌（64 位 hex）或未来 Android UnifiedPush endpoint；\n  长度 8–512，不含空白/控制字符（由服务层校验，失败返回 400）。\n- ``platform``：客户端平台标识（Apple 客户端传 ``ios`` / ``macos``，小写）。\n- ``bundle_id``：应用 Bundle ID（Apple 客户端实际发送字段名；兼容 ``bundleId``）。",
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "platform": {
+            "default": "",
+            "title": "Platform",
+            "type": "string"
+          },
+          "bundle_id": {
+            "default": "",
+            "title": "Bundle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "PushDeviceIn",
         "type": "object"
       },
       "QoderAccountOut": {
@@ -74013,6 +75399,260 @@
           "active_case_ids"
         ],
         "title": "ActivitySummaryOut",
+        "type": "object"
+      },
+      "CapturedSourceOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "canonical_url": {
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "page_title": {
+            "title": "Page Title",
+            "type": "string"
+          },
+          "site_name": {
+            "title": "Site Name",
+            "type": "string"
+          },
+          "selected_excerpt": {
+            "title": "Selected Excerpt",
+            "type": "string"
+          },
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "screenshot_file": {
+            "title": "Screenshot File",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "captured_at": {
+            "title": "Captured At",
+            "type": "string"
+          },
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "archive_path": {
+            "title": "Archive Path",
+            "type": "string"
+          },
+          "archived_to_case_folder": {
+            "title": "Archived To Case Folder",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "case_id",
+          "contract_id",
+          "canonical_url",
+          "page_title",
+          "site_name",
+          "selected_excerpt",
+          "content_sha256",
+          "screenshot_file",
+          "status",
+          "captured_at",
+          "deduplicated",
+          "archive_path",
+          "archived_to_case_folder"
+        ],
+        "title": "CapturedSourceOut",
+        "type": "object"
+      },
+      "CapturedSourceIn": {
+        "description": "网页一键固证入参（清洗正文 + 元数据）。",
+        "properties": {
+          "case_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "关联案件 ID",
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "关联合同 ID",
+            "title": "Contract Id"
+          },
+          "canonical_url": {
+            "description": "页面规范链接（仅 http/https，拒绝内网/回环/保留地址）",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "page_title": {
+            "default": "",
+            "description": "页面标题",
+            "maxLength": 500,
+            "title": "Page Title",
+            "type": "string"
+          },
+          "site_name": {
+            "default": "",
+            "description": "站点名称",
+            "maxLength": 255,
+            "title": "Site Name",
+            "type": "string"
+          },
+          "selected_excerpt": {
+            "default": "",
+            "description": "用户选中文本",
+            "title": "Selected Excerpt",
+            "type": "string"
+          },
+          "content_markdown": {
+            "default": "",
+            "description": "清洗后的正文 Markdown（上限约 200KB）",
+            "maxLength": 200000,
+            "title": "Content Markdown",
+            "type": "string"
+          },
+          "screenshot_file": {
+            "default": "",
+            "description": "可选可视区快照图路径",
+            "maxLength": 500,
+            "title": "Screenshot File",
+            "type": "string"
+          },
+          "status": {
+            "default": "complete",
+            "description": "complete=正文完整；degraded=降级（无正文但必须保留 URL/标题/选段）",
+            "enum": [
+              "complete",
+              "degraded"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "canonical_url"
+        ],
+        "title": "CapturedSourceIn",
+        "type": "object"
+      },
+      "NudgeListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NudgeOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "count"
+        ],
+        "title": "NudgeListOut",
+        "type": "object"
+      },
+      "NudgeOut": {
+        "properties": {
+          "nudge_dedupe_key": {
+            "title": "Nudge Dedupe Key",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "action_label": {
+            "title": "Action Label",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nudge_dedupe_key",
+          "category",
+          "severity",
+          "title",
+          "body",
+          "action_label",
+          "created_at"
+        ],
+        "title": "NudgeOut",
         "type": "object"
       },
       "JobSubmitOut": {

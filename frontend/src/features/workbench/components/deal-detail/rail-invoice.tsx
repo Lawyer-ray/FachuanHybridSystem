@@ -76,15 +76,15 @@ export function InvoiceGroupHead({
     return (
       <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro">
         <span className="font-[620] text-status-yellow-fg">未关联收款</span>
-        <span className="tabular-nums text-muted-foreground/60">· {count} 张待处理</span>
+        <span className="tabular-nums text-muted-foreground">· {count} 张待处理</span>
       </div>
     )
   }
   return (
-    <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro text-muted-foreground/80">
+    <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro text-muted-foreground">
       <span className="font-[620]">归 · {amount ?? '—'}</span>
-      {date && <span className="tabular-nums text-muted-foreground/60">{date}</span>}
-      <span className="tabular-nums text-muted-foreground/50">· {count} 张</span>
+      {date && <span className="tabular-nums text-muted-foreground">{date}</span>}
+      <span className="tabular-nums text-muted-foreground">· {count} 张</span>
     </div>
   )
 }
@@ -122,7 +122,7 @@ export function InvoiceRow({
 
   return (
     <li className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border-light py-[5px] text-meta last:border-b-0">
-      <FileText className="size-3 flex-none text-muted-foreground/60" />
+      <FileText className="size-3 flex-none text-muted-foreground" />
       <span className="min-w-[110px] flex-1 truncate" title={inv.display_filename}>
         {inv.display_filename}
       </span>
@@ -141,7 +141,7 @@ export function InvoiceRow({
             className={
               'flex-none rounded-tag px-1.5 py-0.5 text-micro font-[620] transition-colors disabled:opacity-50 ' +
               (linked
-                ? 'text-muted-foreground/80 hover:bg-secondary hover:text-foreground'
+                ? 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                 : 'bg-secondary text-secondary-foreground hover:bg-secondary/70')
             }
             disabled={busy || locked}
@@ -156,7 +156,7 @@ export function InvoiceRow({
           type="button"
           title="解除关联（发票退回未关联，重新挂到正确的收款）"
           aria-label="解除关联"
-          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
           disabled={busy || locked}
           onClick={onUnlink}
         >
@@ -191,7 +191,7 @@ export function InvoiceRow({
           type="button"
           title="删除这张发票（记录与文件都会被删除）"
           aria-label="删除这张发票"
-          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
           disabled={busy || locked}
           onClick={() => setConfirming(true)}
         >

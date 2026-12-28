@@ -11,6 +11,17 @@ from .approval_schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
 from .attachment_schemas import AttachmentOut, AttachmentPageOut, AttachmentPagesOut, FolderRefIn
 from .bot_schemas import BotDeleteOut, BotIn, BotOut, BotPatchIn
 from .chat_schemas import ClearQueueOut, SteerIn, SteerOut
+from .mcp_schemas import (
+    BuiltinMcpServerOut,
+    ExternalMcpServerOut,
+    McpServerCreateIn,
+    McpServerDeleteOut,
+    McpServerListOut,
+    McpServerProbeOut,
+    McpServerToggleIn,
+    McpServerUpdateIn,
+    McpToolPreviewOut,
+)
 from .memory_schemas import (
     MemoryConfirmIn,
     MemoryCreateIn,
@@ -22,6 +33,7 @@ from .memory_schemas import (
     PromoteIn,
     SnapshotOut,
 )
+from .push_schemas import PushDeviceAck, PushDeviceIn
 from .question_schemas import QuestionAnswerIn, QuestionAnswerItem
 from .session_schemas import (
     AgentSpecIn,
@@ -73,9 +85,18 @@ __all__ = [
     "BotIn",
     "BotOut",
     "BotPatchIn",
+    "BuiltinMcpServerOut",
     "ClearQueueOut",
     "CompactOut",
+    "ExternalMcpServerOut",
     "FolderRefIn",
+    "McpServerCreateIn",
+    "McpServerDeleteOut",
+    "McpServerListOut",
+    "McpServerProbeOut",
+    "McpServerToggleIn",
+    "McpServerUpdateIn",
+    "McpToolPreviewOut",
     "MemoryConfirmIn",
     "MemoryCreateIn",
     "MemoryHitOut",
@@ -85,6 +106,8 @@ __all__ = [
     "PiApprovalIn",
     "PiApprovalOut",
     "PromoteCandidateOut",
+    "PushDeviceAck",
+    "PushDeviceIn",
     "PromoteIn",
     "QuestionAnswerIn",
     "QuestionAnswerItem",

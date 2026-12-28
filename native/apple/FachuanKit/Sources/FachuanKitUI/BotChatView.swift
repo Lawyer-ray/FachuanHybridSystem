@@ -35,6 +35,8 @@ public struct BotChatView: View {
     #endif
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
+    /// 界面字号倍率：驱动布局几何、侧栏理想宽与正文列宽决策。
+    @Environment(\.fachuanTextScale) var textScale
     @State var showSessions = false
     /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
     /// 放在非观察引用盒中：滚动过程写 `topID` 零视图失效，避免触发整窗（含侧栏）重绘。
@@ -119,7 +121,21 @@ public struct BotChatView: View {
         ChatLayout.decide(width: layoutWidth ?? measuredWidth,
                           sidebarPreferred: layoutPreferences.sidebarVisible,
                           inspectorOpen: workspace.isOpen,
-                          policy: layoutPolicy)
+                          sidebarPreferredWidth: layoutPreferences.sidebarWidth,
+                          inspectorPreferredWidth: layoutPreferences.inspectorWidth,
+                          policy: layoutPolicy,
+                          textScale: textScale)
+    }
+
+    /// 当前有效阅读宽度（正文列 / Composer / 横幅 / 空态统一同宽；宽屏自动放宽，上限 < Web max-w-6xl）。
+    var effectiveReadingWidth: CGFloat {
+        FachuanReadingTypography.readingColumnWidth(base: layoutDecision.readingWidth, textScale: textScale)
+    }
+
+    /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽（夹到 `layoutDecision.sidebarMaximumWidth`）。
+    var sidebarColumnIdealWidth: CGFloat {
+        max(layoutPolicy.sidebarMinimumWidth,
+            min(layoutDecision.sidebarWidth, layoutDecision.sidebarMaximumWidth))
     }
 
     /// 系统 `.inspector` 的开关绑定：读 `showsDockedInspector`，关闭时沿用「记住上次选中再 close」。
@@ -159,9 +175,11 @@ public struct BotChatView: View {
     }
 
     /// 侧栏列宽由系统分栏拖拽产生，只能用 GeometryReader 观测后回写；写入前 clamp 到 policy 区间。
-    private func persistSidebarWidth(_ width: CGFloat) {
+    /// 窗口变窄时列宽会被决策夹到 `layoutDecision.sidebarWidth`，那不是用户拖拽的结果，不回写偏好。
+    func persistSidebarWidth(_ width: CGFloat) {
         guard layoutPreferencesLoaded, layoutOwnerIdentifier(workspaceAccount) != nil,
               width.isFinite, width >= 1 else { return }
+        if abs(width - layoutDecision.sidebarWidth) < 1 { return }
         let clamped = min(max(width, layoutPolicy.sidebarMinimumWidth), layoutPolicy.sidebarMaximumWidth)
         guard abs(clamped - layoutPreferences.sidebarWidth) >= 1 else { return }
         layoutPreferences.sidebarWidth = clamped
@@ -205,8 +223,9 @@ public struct BotChatView: View {
             windowToken: windowToken,
             usageSummary: usageSummary,
             networkStatus: networkStatus,
-            // 侧栏「技能」角标仅统计用户/团队/律所自建技能，不把系统内置 MCP 调用指引混成莫名数字
-            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count,
+            // 侧栏「技能与 MCP」角标统计用户/团队/律所自建技能 + 已启用的外部 MCP 服务
+            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count
+                + mcpSlice.overview.externalServers.filter(\.enabled).count,
             intakeCount: wechatIntakeRecords.count,
             activeSection: activeDetailSection,
             draftSelectionGeneration: input.owner?.selection.generation,
@@ -250,6 +269,7 @@ public struct BotChatView: View {
                 #if os(macOS)
                 return {
                     FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                        showFind = false
                         showCommandPaletteOverlay = true
                     }
                 }
@@ -301,30 +321,16 @@ public struct BotChatView: View {
                         // 后台的 Bot 仍保留草稿；要在侧栏这一列移除系统按钮，禁用视图只会把它变灰。
                         .toolbar(removing: isEnabled ? nil : .sidebarToggle)
                         // 列宽放在 toolbar(removing:) 外层，否则系统分栏会回落到 140 pt。
-                        // 列宽全部读 ChatLayoutPolicy：ideal 来自持久化偏好，max 随可用宽度夹紧。
+                        // 列宽全部读 ChatLayoutPolicy：ideal 取持久化偏好并按可用宽度夹紧，max 同源。
                         .navigationSplitViewColumnWidth(
                             min: layoutPolicy.sidebarMinimumWidth,
-                            ideal: layoutPreferences.sidebarWidth,
+                            ideal: sidebarColumnIdealWidth,
                             max: layoutDecision.sidebarMaximumWidth
                         )
-                        .background(GeometryReader { proxy in
-                            Color.clear
-                                .onChange(of: proxy.size.width) { _, width in
-                                    persistSidebarWidth(width)
-                                }
-                        })
+                        // R4-002：字号倍率变化时同步既有 NSSplitView divider，拖拽时回写偏好。
+                        .background(sidebarColumnWidthObserver)
                 } detail: {
-                    macOSDetailPane
-                        .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
-                        // 系统 inspector：可拖拽列宽、随系统分栏渲染，取代手写 HStack + 1pt 分隔线 + 固定 frame。
-                        .inspector(isPresented: dockedInspectorBinding) {
-                            workspaceInspectorView
-                                .inspectorColumnWidth(
-                                    min: layoutPolicy.inspectorMinimumWidth,
-                                    ideal: layoutPreferences.inspectorWidth,
-                                    max: layoutPolicy.inspectorMaximumWidth
-                                )
-                        }
+                    macOSDetailPaneWithOptionalInspector
                 }
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
@@ -344,6 +350,33 @@ public struct BotChatView: View {
         .sheet(isPresented: $showSessions) { sessionListView }
         #endif
     }
+
+    #if os(macOS)
+    /// 检查器只在能真正停靠时挂 `.inspector` 修饰符。
+    ///
+    /// AppKit `NSSplitView` 会把所有挂载列的 ideal 之和当作分栏内禀最小宽（即使 isPresented=false）；
+    /// 挂着 `.inspector` 而窗口又放不下三列时，系统不会压缩列，而是把整张分栏居中（origin.x < 0），
+    /// 侧栏左侧被裁掉。因此 `canShowInspector == false` 时根本不挂修饰符，由既有的 sheet 分支展示成果区；
+    /// 停靠时也不给详情硬加 `minWidth: chatMinimumWidth`——聊天可用宽度由 `ChatLayout` 的列宽夹紧保证。
+    @ViewBuilder
+    var macOSDetailPaneWithOptionalInspector: some View {
+        if layoutDecision.canShowInspector {
+            macOSDetailPane
+                .frame(maxWidth: .infinity)
+                .inspector(isPresented: dockedInspectorBinding) {
+                    workspaceInspectorView
+                        .inspectorColumnWidth(
+                            min: layoutPolicy.inspectorMinimumWidth,
+                            ideal: layoutDecision.inspectorWidth,
+                            max: layoutDecision.inspectorMaximumWidth
+                        )
+                }
+        } else {
+            macOSDetailPane
+                .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
+        }
+    }
+    #endif
 
     /// macOS 空对话且无阻塞提示/审批时采用居中迎宾画布，将悬浮输入框直接置于问候语与快捷胶囊之间。
     var usesCenteredEmptyHero: Bool {
@@ -367,7 +400,7 @@ public struct BotChatView: View {
                     onRecheck: onCrossDeviceRecheck,
                     onDismiss: onCrossDeviceDismiss
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -380,10 +413,10 @@ public struct BotChatView: View {
                     isLoading: caseDeadlineSlice.isLoading,
                     hasLoaded: caseDeadlineSlice.hasLoaded,
                     errorMessage: caseDeadlineSlice.errorMessage,
-                    onRetry: caseDeadlineSlice.onRetry,
-                    onOpenWeb: deadlineWebAction
+                    onRetry: caseDeadlineSlice.onRetry, onOpenWeb: deadlineWebAction,
+                    onSyncToCalendar: caseDeadlineSlice.onSyncToCalendar
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -397,7 +430,7 @@ public struct BotChatView: View {
                     onRecheck: onNetworkRecheck,
                     onDismiss: onNetworkDismiss
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -446,7 +479,7 @@ public struct BotChatView: View {
                             onApprove(pendingApproval.approvalId, approved, reason)
                         }
                     )
-                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                    .frame(maxWidth: effectiveReadingWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
                     .padding(.bottom, FachuanSpacing.sm)

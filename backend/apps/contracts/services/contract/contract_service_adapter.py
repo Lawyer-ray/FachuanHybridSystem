@@ -56,8 +56,8 @@ class ContractServiceAdapter:
     def update_contract_lawyers(self, **kwargs: Any) -> Any:
         return self.contract_service.update_contract_lawyers(**kwargs)
 
-    def delete_contract(self, contract_id: int) -> None:
-        self.contract_service.delete_contract(contract_id)
+    def delete_contract(self, contract_id: int, **kwargs: Any) -> None:
+        self.contract_service.delete_contract(contract_id, **kwargs)
 
     def get_contract_stages(self, contract_id: int) -> list[str]:
         """只读 ``representation_stages`` 一列（一条 SELECT 单列，无任何预取）。

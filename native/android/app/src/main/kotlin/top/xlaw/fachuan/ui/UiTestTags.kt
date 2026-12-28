@@ -18,7 +18,10 @@ object UiTestTags {
 
     // 壳层与顶栏（ShellScreen）
     const val SHELL_DRAWER_TOGGLE = "shell.drawer.toggle"
+    const val SHELL_DRAWER_COLLAPSE = "shell.drawer.collapse"
     const val SHELL_DRAWER_SHEET = "shell.drawer.sheet"
+    const val SHELL_TAB_TRACK = "shell.tab.track"
+    const val SHELL_TAB_INDICATOR = "shell.tab.indicator"
     const val SHELL_TAB_BOT = "shell.tab.bot"
     const val SHELL_TAB_WEB = "shell.tab.web"
     const val SHELL_NEW_CHAT = "shell.newChat"
@@ -38,6 +41,14 @@ object UiTestTags {
     const val SHELL_SESSION_MENU = "shell.session.menu"
     const val SHELL_SESSION_RENAME = "shell.session.rename"
     const val SHELL_SESSION_DELETE = "shell.session.delete"
+
+    // 会话置顶 / 归档（L4 本地元数据）
+    const val SHELL_SESSION_PIN = "shell.session.pin"
+    const val SHELL_SESSION_ARCHIVE = "shell.session.archive"
+    const val SHELL_SESSION_UNARCHIVE = "shell.session.unarchive"
+    const val SHELL_SHOW_ARCHIVED = "shell.session.showArchived"
+    const val SHELL_SESSION_ARCHIVED_BADGE = "shell.session.archivedBadge"
+    const val SHELL_SESSION_PINNED_MARK = "shell.session.pinnedMark"
     const val SHELL_RENAME_INPUT = "shell.rename.input"
     const val SHELL_RENAME_SAVE = "shell.rename.save"
     const val SHELL_RENAME_CANCEL = "shell.rename.cancel"
@@ -68,11 +79,41 @@ object UiTestTags {
     const val BOT_ATTACHMENT_REMOVE = "bot.attachment.remove"
     const val BOT_ATTACHMENT_RESELECT = "bot.attachment.reselect"
     const val BOT_CONFIG_SHEET = "bot.config.sheet"
+
+    /** 会话头绑定的专业 Bot 只读胶囊（`BotMetaRow`；`bots` 清单匹配到名字才显示）。 */
+    const val BOT_BOUND_BOT = "bot.boundBot"
     const val BOT_CONFIG_SYNC_PENDING = "bot.config.syncPending"
+
+    /** 配置面板「专业 Bot」节：流式回答进行中不可切换的提示行。 */
+    const val BOT_CONFIG_BOTS_BUSY = "bot.config.botsBusy"
     const val BOT_CONTEXT_BADGE = "bot.context.badge"
+
+    // 会话导出 / 复制整段答复（BotMetaRow 更多菜单 + 页面内提示条）
+    const val BOT_META_MORE = "bot.meta.more"
+    const val BOT_META_COPY_ALL = "bot.meta.copyAll"
+    const val BOT_META_EXPORT_MD = "bot.meta.exportMd"
+    const val BOT_META_EXPORT_TXT = "bot.meta.exportTxt"
+    const val BOT_META_EXPORT_JSON = "bot.meta.exportJson"
+    const val BOT_EXPORT_NOTICE = "bot.export.notice"
+
+    // 会话内查找（Ctrl+F；对齐 Apple SessionFindSheet）
+    const val BOT_META_FIND = "bot.meta.find"
+    const val BOT_FIND_INPUT = "bot.find.input"
+    const val BOT_FIND_CLOSE = "bot.find.close"
+    const val BOT_FIND_SCOPE = "bot.find.scope"
+    const val BOT_FIND_COUNT = "bot.find.count"
+    const val BOT_FIND_INDEX = "bot.find.index"
+    const val BOT_FIND_PREV = "bot.find.prev"
+    const val BOT_FIND_NEXT = "bot.find.next"
+    const val BOT_FIND_EMPTY = "bot.find.empty"
+
+    fun botFindHit(messageId: String): String = "bot.find.hit.$messageId"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
     const val BOT_CONTEXT_COMPACT_CANCEL = "bot.context.compactCancel"
     const val BOT_ERROR_BANNER = "bot.error.banner"
+    const val BOT_UI_ACTION_BANNER = "bot.uiAction.banner"
+    const val BOT_UI_ACTION_OPEN_WEB = "bot.uiAction.openWeb"
+    const val BOT_COUNCIL_LANE_HEADER = "bot.council.laneHeader"
     const val BOT_MESSAGE_LIST = "bot.message.list"
     const val BOT_MESSAGE_SCROLL_TO_BOTTOM = "bot.message.scrollToBottom"
     const val BOT_TYPING_STATUS = "bot.typing.status"
@@ -141,6 +182,15 @@ object UiTestTags {
 
     fun messageToolToggle(messageId: String): String = "bot.message.$messageId.toolToggle"
 
+    /** 批11：同轮同栏连续多工具调用折叠组（≥2 条 Tool 消息成组；单条仍用 `messageTool`）。 */
+    fun botToolGroup(key: String): String = "bot.toolGroup.$key"
+
+    /** 批11：折叠组标题行（点击展开/收起）；展开后逐条复用 `messageTool` 锚点。 */
+    fun botToolGroupToggle(key: String): String = "bot.toolGroup.$key.toggle"
+
+    /** 批11：组内运行中步骤的「当前：<动作>（<状态>）」摘要行（仅组内有在飞工具时渲染）。 */
+    fun botToolGroupCurrent(key: String): String = "bot.toolGroup.$key.current"
+
     /** 朗读 TTS（X8）：操作栏「更多」菜单里的本地动作 id，不改变 `core.MessageActions` 枚举语义。 */
     const val MESSAGE_ACTION_TTS = "tts"
 
@@ -151,6 +201,8 @@ object UiTestTags {
 
     // 模型 / 思考强度胶囊
     fun botBackendPill(kind: String): String = "bot.config.backend.$kind"
+
+    fun botConfigBotPill(botId: String): String = "bot.config.bot.$botId"
 
     fun botModelPill(model: String): String = "bot.config.model.$model"
 
@@ -191,6 +243,16 @@ object UiTestTags {
     const val SETTINGS_DEBUG_OPEN = "settings.debug.open"
 
     fun settingsAppearance(wire: String): String = "settings.appearance.$wire"
+
+    // 生物识别锁设置（SettingsSheet「隐私安全」）与隐私遮罩（AppLockShield）
+    const val SETTINGS_APP_LOCK_SWITCH = "settings.appLock.switch"
+    const val SETTINGS_APP_LOCK_LOCK_ON_INACTIVE = "settings.appLock.lockOnInactive"
+
+    fun settingsAppLockTimeout(minutes: Int): String = "settings.appLock.timeout.$minutes"
+
+    const val APP_LOCK_SHIELD = "applock.shield"
+    const val APP_LOCK_UNLOCK = "applock.unlock"
+    const val APP_LOCK_LOGOUT = "applock.logout"
 
     // Web 页（FachuanWebTab）
     const val WEB_CONTAINER = "web.container"

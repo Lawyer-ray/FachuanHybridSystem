@@ -21,15 +21,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
 from pydantic import Field
 
 from mcp_server.client import client
-from mcp_server.identity import current_session_id
+from mcp_server.identity import verified_session_id
 
 
-def propose_write_patch(
+async def propose_write_patch(
     subpath: Annotated[
         str, Field(description="绑定根下的相对路径(posix),如 1-合同/专项合同.docx;来自 [已引用文件：…] 引用")
     ],
@@ -73,17 +74,20 @@ def propose_write_patch(
     if not (replacement or "").strip():
         raise ValueError("replacement 不能为空")
 
-    result: dict[str, Any] = client.post(
-        "/contract-review/direct-edit/patch/propose",
-        json={
-            "subpath": subpath.strip(),
-            "original": original,
-            "replacement": replacement,
-            # 会话标识由共享 MCP 从 X-Fachuan-Session 头带进来（pi 已注入）；
-            # run_id / agent_kind 在 B1 阶段拿不到，留空由服务端兜底
-            "session_id": current_session_id(),
-            **({"contract_id": contract_id} if contract_id is not None else {"case_id": case_id}),
-        },
+    payload: dict[str, Any] = {
+        "subpath": subpath.strip(),
+        "original": original,
+        "replacement": replacement,
+        # 会话标识必须经归属校验（R2-07）：未校验的 X-Fachuan-Session 不得写入
+        # 草案行（影响多栏拒写归属与审计）；越权/无身份按空串处理。
+        # run_id / agent_kind 在 B1 阶段拿不到，留空由服务端兜底
+        "session_id": await verified_session_id(),
+        **({"contract_id": contract_id} if contract_id is not None else {"case_id": case_id}),
+    }
+    # 工具本身是 async（要 await 会话归属校验），同步 HTTP 客户端放到工作线程，
+    # 不能在共享 MCP 单事件循环里阻塞。
+    result: dict[str, Any] = await asyncio.to_thread(
+        client.post, "/contract-review/direct-edit/patch/propose", json=payload
     )
     return result
 

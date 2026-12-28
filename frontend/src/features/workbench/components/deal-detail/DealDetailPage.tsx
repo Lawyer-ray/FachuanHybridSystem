@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useParams } from 'react-router'
 
-import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
+import { EmptyBlock, ErrorBlock } from '@/components/shared/AsyncState'
+import { projectEdit } from '@/app/paths'
 import { CaseVerifyCard } from '@/features/material-prep'
 
 import {
@@ -20,17 +21,19 @@ import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
 import { DetailHeader } from './DetailHeader'
+import { DetailLoadingSkeleton } from './DetailLoadingSkeleton'
+import { useDelayedLoading } from './useDelayedLoading'
 import { DetailRail } from './DetailRail'
 import { CaseActionsSheet } from './CaseActionsSheet'
 import { DealDetailDialogs } from './DealDetailDialogs'
 import { ContractFileOverlays } from './ContractFileOverlays'
-import { DealDocLayout } from './DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
-import { Card, ChainDot, DetailError } from './ui'
+import { ActionButton, Card, ChainDot, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
 import type { DealCase } from '../../types'
 
@@ -66,9 +69,8 @@ export function DealDetailPage() {
   /** stepper 跳转后的短暂高亮环（案件 id） */
   const [hl, setHl] = useState<number | null>(null)
   /**
-   * 「树里这一条是不是正在预览的那份」——先按 kind/ownerId 分到同一个绑定文件夹
-   *（案件文件夹与合同文件夹共用同一个判定），再比路径：命中的必须是正在看的
-   * 文件本身或其祖先目录，同文件夹里其它条目改名/删除不能把预览关掉。
+   * 「树里这一条是不是正在预览的那份」：先按 kind/ownerId 分到同一绑定文件夹，再比路径——
+   * 命中的必须是正在看的文件本身或其祖先目录，同文件夹其它条目改名/删除不能关掉预览。
    */
   const pickedStillMine = useCallback((ev: FolderEntryMutation, cur: PickedFile) => {
     if (cur.kind !== ev.kind || cur.ownerId !== ev.ownerId) return false
@@ -195,11 +197,8 @@ export function DealDetailPage() {
   /** 记收款弹窗：粘贴到账短信 / 拖发票进来（见 PaymentDialog） */
   const [payOpen, setPayOpen] = useState(false)
   /**
-   * 收费节里的写操作（发票关联/解除/上传）完成后刷新合同 + 案件。
-   *
-   * 这些动作改的是**合同**上的开票金额与开票状态（统计格、收款徽标、案件卡的钱
-   * 都由合同数据算出），只刷收费节自己的发票列表会出现「票挂上了、已开票还是
-   * ¥0」的半新半旧状态，律师只能手动刷页面。刷新口径见 refetch-contract.ts。
+   * 收费节里的写操作完成后刷新合同 + 案件：统计格 / 收款徽标 / 案件卡的钱都由合同数据算出，
+   * 只刷收费节自己的发票列表会出现「票挂上了、已开票还是 ¥0」的半新半旧状态。口径见 refetch-contract.ts。
    */
   const onMoneyChanged = useCallback(() => {
     refetchContractAndCases(queryClient, contractId)
@@ -236,19 +235,20 @@ export function DealDetailPage() {
     return () => window.clearTimeout(t)
   }, [hl])
 
+  const showSkeleton = useDelayedLoading(d.isLoading)
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载委托…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
+    return <DetailLoadingSkeleton variant="deal" visual={showSkeleton} />
   }
   if (d.error || !deal) {
     return <DetailError error={d.error ?? '委托不存在'} onRetry={() => d.refetch()} />
   }
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
+    <main className={DETAIL_PAGE_CLS}>
       <DetailHeader
         deal={deal}
         /* 画了进度条（chain）或程序图（multi）时，阶段已在顶部/卡头说过，页头不再重复 */
-        stageChips={showStepper || showOverview ? undefined : stageChips}
+        stageChips={showStepper || showOverview ? undefined : stageChips} deadlines={deadlines} today={d.today}
         onOpenActions={() => setActionsFor({ id: null, label: '' })}
       />
 
@@ -295,9 +295,11 @@ export function DealDetailPage() {
           />
         }
       >
-        {/* 单案/零案限宽 880px：超宽屏 1fr 会拉到 1300px+，而单案卡只有一行段头 + 四行
-            文件夹，拉满后大半张卡是空白。多案瀑布流自己分两列、并排文档让宽给画布。 */}
-        <div className={'min-w-0 ' + (ordered.length <= 1 && !docSideBySide ? 'max-w-[880px]' : '')}>
+        {/* 左列占满 `DETAIL_PAGE_CLS` / `COLUMNS_CLS` 给出的主列（1680 封顶时约 1220）：
+            此前单案在这里又加了一层 `max-w-[880px]`，而右栏仍贴到容器最右，中间就
+            出现 400–800px 的纯白空洞（本次修复的根因之一）。列宽统一由外层 container
+            决定，卡内不再二次限宽；多案瀑布流在 `min-[1900px]` 仍自己分两列。 */}
+        <div className="min-w-0">
           {d.casesError ? (
             /* 案件列表错不能当空列表：律师会读成「本案没有程序」 */
             <ErrorBlock
@@ -308,7 +310,10 @@ export function DealDetailPage() {
             />
           ) : plan.length === 0 ? (
             <Card>
-              <EmptyBlock className="px-5 py-8 text-body text-muted-foreground">
+              <EmptyBlock
+                className="px-5 py-8 text-body text-muted-foreground"
+                action={<ActionButton to={projectEdit(deal.id)} sm>去编辑代理阶段</ActionButton>}
+              >
                 合同没有勾选代理阶段，也还没有立案的程序
               </EmptyBlock>
             </Card>

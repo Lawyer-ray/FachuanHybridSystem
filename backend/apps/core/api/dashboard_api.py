@@ -63,6 +63,10 @@ async def get_dashboard_stats(request: HttpRequest) -> dict[str, Any]:  # pragma
     ``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``
     实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；
     现在改为只依赖 service 的公开方法。
+
+    A-10（2026-12-27 三轮审计）：``agather_payload(ctx)`` 按 ``AccessContext`` 收窄
+    全部聚合口径——非管理员只看到自己可读案件/合同/收款/提醒的统计，不再拿到
+    全所财务与全所计数；管理员（``is_admin``/``is_superuser``）全所口径不变。
     """
     from apps.core.security import get_request_access_context
     from apps.core.services.dashboard_service import DashboardService

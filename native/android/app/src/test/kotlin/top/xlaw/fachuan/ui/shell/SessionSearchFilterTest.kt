@@ -59,4 +59,54 @@ class SessionSearchFilterTest {
     fun noMatchReturnsEmpty() {
         assertTrue(filterSessionsByQuery(sessions, "zzz").isEmpty())
     }
+
+    // ---- L4：搜索 + 置顶/归档组织 ----
+
+    @Test
+    fun organizeWithBlankQueryKeepsStoreOrderWhenNoMarks() {
+        val out = filterAndOrganizeSessions(sessions, "", emptySet(), emptySet(), showArchived = false)
+        assertEquals(listOf("1", "2", "3"), out.map { it.sessionId })
+    }
+
+    @Test
+    fun organizePutsPinnedFirstThenArchivedLastWhenShown() {
+        val out = filterAndOrganizeSessions(
+            sessions,
+            query = "",
+            pinnedIds = setOf("3"),
+            archivedIds = setOf("1"),
+            showArchived = true,
+        )
+        assertEquals(listOf("3", "2", "1"), out.map { it.sessionId })
+    }
+
+    @Test
+    fun organizeHidesArchivedByDefaultButKeepsCurrent() {
+        val hidden = filterAndOrganizeSessions(sessions, "", emptySet(), setOf("1", "2"), showArchived = false)
+        assertEquals(listOf("3"), hidden.map { it.sessionId })
+
+        val kept = filterAndOrganizeSessions(
+            sessions,
+            "",
+            emptySet(),
+            setOf("1", "2"),
+            showArchived = false,
+            keepId = "2",
+        )
+        assertEquals(listOf("3", "2"), kept.map { it.sessionId })
+    }
+
+    @Test
+    fun organizeCombinesWithSearchQuery() {
+        val out = filterAndOrganizeSessions(
+            sessions,
+            query = "合同",
+            pinnedIds = setOf("2"),
+            archivedIds = setOf("1"),
+            showArchived = false,
+        )
+        assertEquals(listOf("2"), out.map { it.sessionId })
+        // 归档会话即使命中搜索也默认隐藏
+        assertTrue(filterAndOrganizeSessions(sessions, "建设", emptySet(), setOf("1"), showArchived = false).isEmpty())
+    }
 }

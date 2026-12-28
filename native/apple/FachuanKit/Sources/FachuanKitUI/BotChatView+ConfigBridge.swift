@@ -84,6 +84,7 @@ extension BotChatView {
     public var onToggleSkill: ((String, Bool) -> Void)? { config.conversation.onToggleSkill }
     public var onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? { config.conversation.onCreateSkill }
     public var onDeleteSkill: ((String) async throws -> Void)? { config.conversation.onDeleteSkill }
+    public var mcpSlice: BotMcpSlice { config.conversation.mcp }
     public var onDismissError: (() -> Void)? { config.conversation.onDismissError }
     public var onRetry: ((UUID) -> Void)? { config.conversation.onRetry }
     public var onLoadOlder: (() -> Void)? { config.conversation.onLoadOlder }

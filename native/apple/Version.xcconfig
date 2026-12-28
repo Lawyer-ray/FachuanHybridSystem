@@ -1,10 +1,11 @@
 // 法穿SI Copilot Apple 客户端版本号单一来源（project.yml 的 project 级 configFiles 引用本文件）。
 //
-// MARKETING_VERSION：与仓库 changelog 版本号对齐（v27.75.1 → 27.75.1），
+// MARKETING_VERSION：与仓库 changelog 版本号对齐（v27.102.0 → 27.102.0），由
+//   native/apple/scripts/tests/test_version_source.py 断言等于 changelog 最新已提交版本号。
 //   SettingsView 的「当前版本」与 AppUpdateChecker 的比较基准都取这个值。
 //   发版前更新本行；release-macos.sh 默认读取本行作为 APP_VERSION，并拒绝 1.0 / 1.0.0 占位版本。
 // CURRENT_PROJECT_VERSION：本地/开发构建的回退构建号；正式发布时 release-macos.sh 通过
 //   xcodebuild 参数 CURRENT_PROJECT_VERSION="$BUILD_NUMBER"（默认 yyyyMMddHHmm）覆盖，
 //   保证 Sparkle `sparkle:version` 单调递增。
-MARKETING_VERSION = 27.75.1
+MARKETING_VERSION = 27.102.0
 CURRENT_PROJECT_VERSION = 1

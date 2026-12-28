@@ -75,18 +75,18 @@ def _extract_from_image(image_bytes: bytes, ocr_service: IOcrService) -> str:  #
     from PIL import Image
 
     try:
-        img: Any = Image.open(BytesIO(image_bytes))
-        # 与 PDF 渲染路径共用的像素上限：PIL 只在 >2×MAX_IMAGE_PIXELS（≈179M）才抛
-        # DecompressionBombError，40M–179M 区间仅发告警照常解码，整幅 convert('RGB')
-        # 会把数百 MB 位图铺开再重编码，所以必须自己先拦（open 只读头，此时尚未解码）。
-        pixels = img.width * img.height
-        if pixels > MAX_RENDER_PIXELS:
-            logger.warning("图片像素数超过上限，拒绝处理: pixels=%s > %s", pixels, MAX_RENDER_PIXELS)
-            raise OCRExtractionError(_("图片尺寸过大，无法处理"))
+        from apps.core.utils.image_guard import open_image_checked
+
+        # 与 PDF 渲染路径共用的像素上限（40M）：统一走 open_image_checked 预检
+        # （open 只读头，此时尚未解码），40M–179M 区间不再照常解码整幅位图。
+        img: Any = open_image_checked(image_bytes, max_pixels=MAX_RENDER_PIXELS, context="identity-ocr")
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
     except OCRExtractionError:
         raise
+    except ValueError as e:
+        logger.warning("图片像素数超过上限，拒绝处理: %s", e)
+        raise OCRExtractionError(_("图片尺寸过大，无法处理")) from e
     except Image.DecompressionBombError as e:
         # PIL 解压炸弹护栏生效（默认 ~89M 像素）。这里必须单独接住并给出真话：
         # 报「图片格式无效」会让人去查格式，而真因是像素数超限。

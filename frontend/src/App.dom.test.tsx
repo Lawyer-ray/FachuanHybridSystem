@@ -184,8 +184,9 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     await screen.findByText('home-page')
     const headerBefore = header()
 
-    fireEvent.click(screen.getByRole('link', { name: '项目' }))
-    await waitFor(() => expect(current('项目')).toBe('page'))
+    fireEvent.click(screen.getByRole('link', { name: '诉讼案件' }))
+    await waitFor(() => expect(current('诉讼案件')).toBe('page'))
+    expect(current('非诉项目')).toBeNull()
     // 修复前：此刻整页（含 header）已被「正在加载…」替换
     expect(header()).toBe(headerBefore)
     expect(screen.getByText('home-page')).toBeTruthy()
@@ -195,17 +196,20 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     expect(await screen.findByText('cases-page')).toBeTruthy()
     expect(screen.queryByText('home-page')).toBeNull()
     expect(header()).toBe(headerBefore)
-    expect(current('项目')).toBe('page')
+    expect(current('诉讼案件')).toBe('page')
   })
 
   it('登录后空闲预载主入口 chunk；悬停导航入口再预取一次', async () => {
     setupApp({ idleFiresNow: true })
     await screen.findByText('home-page')
+    // 空闲预载：/projects 兼容页 + 诉讼/非诉两个一级入口都映射到同一个 preloadWorkbenchPage
     expect(stubs.preloadHomePage).toHaveBeenCalledTimes(1)
-    expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(1)
+    expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(3)
 
-    fireEvent.mouseEnter(screen.getByRole('link', { name: '项目' }))
-    expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(2)
+    fireEvent.mouseEnter(screen.getByRole('link', { name: '诉讼案件' }))
+    expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(4)
+    fireEvent.mouseEnter(screen.getByRole('link', { name: '非诉项目' }))
+    expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(5)
   })
 
   it('空闲回调未触发时不预载；卸载时取消空闲回调', () => {

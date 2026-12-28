@@ -51,6 +51,13 @@ public struct MenuBarFinancePane: View {
                 .allowsHitTesting(false)
         }
         .onDisappear { toastTask?.cancel() }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: false,
+            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: fachuanInvoiceQuickLookTarget(store: store, selectedConfirmed: selectedConfirmedInvoice) != nil
+        ) {
+            fachuanRunInvoiceQuickLook(store: store, selectedConfirmed: selectedConfirmedInvoice)
+        }
     }
 
     // MARK: - 左栏 · 筛选 / 计数 / 列表
@@ -234,6 +241,15 @@ public struct MenuBarFinancePane: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .fachuanMenuBarPaymentContextMenu(
+            item: item,
+            capabilities: ContextMenuCapabilities(
+                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                hasWeChatService: MacSharingBridge.isWeChatAvailable
+            )
+        ) { action in
+            if action == "menubar.finance.openDetail" { store.selectFinanceItem(.payment(item.id)) }
+        }
     }
 
     private func invoiceRow(_ item: InvoiceIntakeItem) -> some View {
@@ -283,6 +299,15 @@ public struct MenuBarFinancePane: View {
             .padding(.trailing, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fachuanMenuBarInvoiceContextMenu(
+            item: item,
+            capabilities: ContextMenuCapabilities(
+                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                hasWeChatService: MacSharingBridge.isWeChatAvailable
+            )
+        ) { action in
+            if action == "menubar.finance.openDetail" { store.selectFinanceItem(.invoice(item.id)) }
         }
     }
 

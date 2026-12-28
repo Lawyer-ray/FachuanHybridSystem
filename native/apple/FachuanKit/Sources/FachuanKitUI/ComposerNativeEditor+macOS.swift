@@ -169,6 +169,15 @@ final class ComposerNSTextView: NSTextView {
 }
 
 final class ComposerNSScrollView: NSScrollView {
+    /// 上下窗通知：`updateNSView` 不一定在视图刚附着窗口时被调用，`viewDidMoveToWindow` 负责补一次
+    /// 窗口观察者绑定与焦点检查（新 draft 的 `.id(generation)` 会重建整棵 composer 子树）。
+    var onWindowChanged: (@MainActor () -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChanged?()
+    }
+
     override func layout() {
         super.layout()
         guard let documentView else { return }
@@ -178,6 +187,44 @@ final class ComposerNSScrollView: NSScrollView {
             frame.size.width = width
             documentView.frame = frame
         }
+    }
+}
+
+/// R2-001 焦点重试策略（纯逻辑，Coordinator 与单测共用）：
+///
+/// 旧实现只在 `applyFocusWhenReady` 的 25×60ms≈1.44s 预算内轮询 `window.isKeyWindow && attachedSheet == nil`；
+/// 窗口非 key（后台驱动 / 新窗尚未变 key）时预算耗尽，`ComposerFocusGate.finishRetryBudget(windowWasReady: false)`
+/// 不消费令牌，但之后没有任何触发（不监听 `NSWindow.didBecomeKeyNotification`）→ 令牌永久悬空、焦点丢失。
+/// 这里把「窗口此刻是否可安全聚焦」「预算耗尽后令牌去留」「窗口变 key 是否重试」收敛成纯函数，
+/// Coordinator 只做 AppKit 采样与接线。
+struct ComposerFocusRetryPolicy {
+    /// 是否可以对 `tv` 调 `makeFirstResponder`：只在窗口已 key 且无模态 sheet 时（不抢其它窗口焦点）。
+    static func windowReady(isKeyWindow: Bool, hasAttachedSheet: Bool) -> Bool {
+        isKeyWindow && !hasAttachedSheet
+    }
+
+    /// 窗口 `didBecomeKey` 通知后的重试判定：窗口已 key、无 sheet、未禁用、非 IME 组词且令牌未消费。
+    static func shouldRetryAfterWindowBecameKey(
+        gate: ComposerFocusGate,
+        token: UUID?,
+        isEnabled: Bool,
+        hasMarkedText: Bool,
+        isKeyWindow: Bool,
+        hasAttachedSheet: Bool
+    ) -> Bool {
+        guard windowReady(isKeyWindow: isKeyWindow, hasAttachedSheet: hasAttachedSheet) else { return false }
+        return gate.wantsFocus(token: token, isEnabled: isEnabled, hasMarkedText: hasMarkedText)
+    }
+
+    /// 预算耗尽后的令牌去留：仅「窗口已就绪且不在 IME 组词」才消费令牌；窗口未 key / sheet 未关 /
+    /// 组词中保留令牌，等 `didBecomeKey` / sheet 关闭（`onChange(of: showFind)` 重发令牌）/ 下次视图更新再重试。
+    static func finishBudget(
+        gate: inout ComposerFocusGate,
+        token: UUID?,
+        windowWasReady: Bool,
+        hasMarkedText: Bool
+    ) {
+        gate.finishRetryBudget(token: token, windowWasReady: windowWasReady, hasMarkedText: hasMarkedText)
     }
 }
 
@@ -253,10 +300,17 @@ struct ComposerNativeEditor: NSViewRepresentable {
         tv.onMarkedTextChange = { [weak coordinator = context.coordinator] marked in
             coordinator?.reportMarkedText(marked)
         }
+        scroll.onWindowChanged = { [weak coordinator = context.coordinator] in
+            coordinator?.handleWindowAttachmentChanged()
+        }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
-        context.coordinator.requestFocusIfNeeded()
+        context.coordinator.handleWindowAttachmentChanged()
         return scroll
+    }
+
+    static func dismantleNSView(_ nsView: ComposerNSScrollView, coordinator: Coordinator) {
+        coordinator.dismantle()
     }
 
     func updateNSView(_ scroll: ComposerNSScrollView, context: Context) {
@@ -297,7 +351,7 @@ struct ComposerNativeEditor: NSViewRepresentable {
             context.coordinator.isApplyingExternal = false
             context.coordinator.reportSelectionSoon()
         }
-        context.coordinator.requestFocusIfNeeded()
+        context.coordinator.handleWindowAttachmentChanged()
     }
 
     @MainActor
@@ -312,10 +366,74 @@ struct ComposerNativeEditor: NSViewRepresentable {
         private var focusTask: Task<Void, Never>?
         private var focusTaskToken: UUID?
         private var needsFocusRecheck = false
+        /// 只观察当前 `tv.window` 的 `didBecomeKey`；换窗口 / 离开窗口 / dismantle 时移除。
+        private weak var observedWindow: NSWindow?
+        private var isObservingWindowKey = false
 
         init(_ parent: ComposerNativeEditor) {
             self.parent = parent
             self.appliedTextScale = parent.textScale.isFinite ? parent.textScale : FachuanTextScale.defaultValue
+        }
+
+        /// 视图进入/离开窗口或换窗口时：重新绑定 `didBecomeKey` 观察者，并补一次焦点检查
+        /// （若 `tv.window` 晚于 1.44s 预算才附着且窗口已 key，不会再有 `didBecomeKey` 通知）。
+        /// 离开窗口（`tv.window == nil`）只解绑，不启动空转的焦点任务。
+        func handleWindowAttachmentChanged() {
+            attachWindowObserverIfNeeded()
+            guard textView?.window != nil else { return }
+            requestFocusIfNeeded()
+        }
+
+        /// 绑定到 `textView?.window`：`viewDidMoveToWindow` / `updateNSView` 均可触发，幂等。
+        func attachWindowObserverIfNeeded() {
+            guard let window = textView?.window else {
+                detachWindowObserver()
+                return
+            }
+            if observedWindow === window, isObservingWindowKey { return }
+            detachWindowObserver()
+            observedWindow = window
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowDidBecomeKey(_:)),
+                name: NSWindow.didBecomeKeyNotification,
+                object: window
+            )
+            isObservingWindowKey = true
+        }
+
+        private func detachWindowObserver() {
+            if isObservingWindowKey {
+                NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+                isObservingWindowKey = false
+            }
+            observedWindow = nil
+        }
+
+        /// R2-001：窗口从非 key 变 key 时，用未消费的 focus 令牌重试（旧实现预算耗尽后无任何触发）。
+        /// 只订阅 `tv.window` 本身 + 再核 `note.object === tv.window` + 必须 `window.isKeyWindow`，
+        /// 绝不强抢其它窗口焦点，也不打断 IME 组词 / 模态 sheet。
+        @objc private func handleWindowDidBecomeKey(_ note: Notification) {
+            guard let tv = textView, let window = tv.window else { return }
+            guard window === observedWindow, window === (note.object as? NSWindow) else { return }
+            guard ComposerFocusRetryPolicy.shouldRetryAfterWindowBecameKey(
+                gate: focusGate,
+                token: parent.focusRequest,
+                isEnabled: parent.isEnabled,
+                hasMarkedText: tv.hasMarkedText(),
+                isKeyWindow: window.isKeyWindow,
+                hasAttachedSheet: window.attachedSheet != nil
+            ) else { return }
+            requestFocusIfNeeded()
+        }
+
+        /// SwiftUI 拆掉本编辑器（新 draft `.id(generation)` 重建 / 切页）：取消在途任务并移除窗口观察者。
+        func dismantle() {
+            detachWindowObserver()
+            focusTask?.cancel()
+            focusTask = nil
+            focusTaskToken = nil
+            needsFocusRecheck = false
         }
 
         /// 显式 focus token → 异步拉焦点：等首帧入窗/窗口变 key/SwiftUI 提交完成，不 onAppear 硬抢。
@@ -359,7 +477,10 @@ struct ComposerNativeEditor: NSViewRepresentable {
                       ) else { return }
                 guard let window = tv.window else { continue }
                 // 模态 sheet / 窗口尚未 key：继续等（冷启动窗口变 key、关闭查找 sheet 退场动画都可能 >420ms）。
-                guard window.attachedSheet == nil, window.isKeyWindow else { continue }
+                guard ComposerFocusRetryPolicy.windowReady(
+                    isKeyWindow: window.isKeyWindow,
+                    hasAttachedSheet: window.attachedSheet != nil
+                ) else { continue }
                 windowWasReady = true
                 if window.firstResponder === tv || window.makeFirstResponder(tv) {
                     focusGate.markHandled(parent.focusRequest)
@@ -367,8 +488,9 @@ struct ComposerNativeEditor: NSViewRepresentable {
                 }
             }
             // 只有「窗口已 key 但 makeFirstResponder 失败」才消费令牌；窗口一直没 key 或组词中保留令牌，
-            // 等窗口变 key / 下次视图更新再重试，且不会在其他窗口抢焦点。
-            focusGate.finishRetryBudget(
+            // 等窗口变 key（didBecomeKey 观察者）/ 下次视图更新再重试，且不会在其他窗口抢焦点。
+            ComposerFocusRetryPolicy.finishBudget(
+                gate: &focusGate,
                 token: parent.focusRequest,
                 windowWasReady: windowWasReady,
                 hasMarkedText: textView?.hasMarkedText() ?? false

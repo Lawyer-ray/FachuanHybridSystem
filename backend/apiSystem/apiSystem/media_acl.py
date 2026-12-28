@@ -164,7 +164,13 @@ def _contract_access(ctx: _AclContext, contract_id: Any) -> bool:
 
 
 def _has_client_perm(ctx: _AclContext) -> bool:
-    """客户域现有口径是功能级权限 ``client.view_client``（非行级 ACL）。"""
+    """客户域现有口径是功能级权限 ``client.view_client``（非行级 ACL）。
+
+    安全专项 R2-10 遗留（明确记录、不改行为）：``client_docs`` / ``client_id_cards``
+    / ``property_clue_attachments`` / ``gsxt_reports`` 目前只校验功能权限
+    ``client.view_client``，没有按客户/任务归属的行级 ACL——拥有该权限的律师可读
+    全部客户证件与工商报告。客户域「全所共享 vs 按负责人隔离」的产品口径尚未确认，
+    此处先保留现状并在 PR 说明中登记为遗留；行级策略落地前不得再放宽该权限点。"""
     from apps.client.services.client_access_policy import ClientAccessPolicy
 
     return bool(ClientAccessPolicy().has_perm(ctx.user, "client.view_client"))
@@ -1102,11 +1108,15 @@ def _resolve_legal_research(ctx: _AclContext) -> MediaAccessDecision:
     task = result.task
     if _is_superuser(ctx) or task.created_by_id == getattr(ctx.user, "id", None):
         return _allow("legal_research_result")
+    # 安全专项 R2-10：取消「同所即可读他人法律检索 PDF」——检索结果含个案策略/案情
+    # 摘要，按创建人（或 credential 的律师本人）做行级收敛；同所共享需产品明确并补审计。
     credential = task.credential if task.credential_id else None
     if credential is not None:
         lawyer = getattr(credential, "lawyer", None)
+        if lawyer is not None and lawyer.id == getattr(ctx.user, "id", None):
+            return _allow("legal_research_credential_owner")
         if lawyer is not None and lawyer.law_firm_id == getattr(ctx.user, "law_firm_id", None):
-            return _allow("legal_research_same_firm")
+            return _deny("legal_research_same_firm_not_shared")
     return _deny("legal_research_denied")
 
 
@@ -1140,9 +1150,13 @@ def _resolve_document_parsing(ctx: _AclContext) -> MediaAccessDecision:
     task = DocumentParsingTask.objects.filter(file_path__in=_path_candidates(ctx)).only("created_by_id").first()
     if task is None:
         return _deny("document_parsing_unmapped")
-    # 与 created_by_ownership_q 同口径：管理员全量；普通用户本人 + 存量 NULL
-    if ctx.is_admin or task.created_by_id == getattr(ctx.user, "id", None) or task.created_by_id is None:
+    # 安全专项 R2-10：NULL 归属任务（存量/后台创建）不再对任意登录用户放行——
+    # 只有管理员可读，普通用户必须确认任务归属本人。API 侧已从 2026 起记录
+    # created_by（parsing_api.py），新任务不再为 NULL。
+    if ctx.is_admin or task.created_by_id == getattr(ctx.user, "id", None):
         return _allow("document_parsing_task")
+    if task.created_by_id is None:
+        return _deny("document_parsing_unowned_task")
     return _deny("document_parsing_denied")
 
 
@@ -1161,8 +1175,12 @@ def _resolve_document_recognition(ctx: _AclContext) -> MediaAccessDecision:
     )
     if task is None:
         return _deny("document_recognition_unmapped")
-    if ctx.is_admin or task.created_by_id == getattr(ctx.user, "id", None) or task.created_by_id is None:
+    # 安全专项 R2-10：与 document_parsing 同口径——NULL 归属存量任务仅管理员可读，
+    # 不再对任意已登录用户放行（API 侧已记录 created_by）。
+    if ctx.is_admin or task.created_by_id == getattr(ctx.user, "id", None):
         return _allow("document_recognition_task")
+    if task.created_by_id is None:
+        return _deny("document_recognition_unowned_task")
     return _deny("document_recognition_denied")
 
 

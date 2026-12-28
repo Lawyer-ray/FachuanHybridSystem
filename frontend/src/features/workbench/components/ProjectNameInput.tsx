@@ -157,7 +157,7 @@ export function ProjectNameInput({
             )}
             {groups.map((g) => (
               <div key={g.kind} className="mb-1 last:mb-0">
-                <p className="px-2 pt-1 pb-0.5 text-micro font-[700] tracking-[0.05em] text-muted-foreground/70">
+                <p className="px-2 pt-1 pb-0.5 text-micro font-[700] tracking-[0.05em] text-muted-foreground">
                   {g.title}
                 </p>
                 {g.items.map((item) => {
@@ -210,7 +210,7 @@ function Chip({ label, value, tone }: { label: string; value: string; tone: 'ok'
           : 'border-dashed border-border bg-card text-muted-foreground',
       )}
     >
-      <span className="flex-none text-muted-foreground/80">{label}</span>
+      <span className="flex-none text-muted-foreground">{label}</span>
       <span className="min-w-0 truncate font-[560]">{value}</span>
     </span>
   )

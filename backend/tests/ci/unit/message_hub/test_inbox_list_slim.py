@@ -33,6 +33,7 @@ ROW_SUMMARY_FIELDS = {
     "attachments",
     "is_read",
     "converted_message_id",
+    "urgency_tag",
 }
 
 # 材料预处理桌面 / 调试才用、收件箱行不消费 —— slim 必须整体省掉的 15 个键

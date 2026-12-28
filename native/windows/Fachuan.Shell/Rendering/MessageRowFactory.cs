@@ -33,6 +33,8 @@ public sealed class MessageRowCallbacks
     public required Action<Citation> OnOpenCitation { get; init; }
     public required Action<long, string> OnRegenerate { get; init; }
     public required Action<long, string> OnRate { get; init; }
+    /// <summary>R1 F-05: retries a failed turn by re-sending the prompting user message.</summary>
+    public required Action<string> OnRetry { get; init; }
 }
 
 /// <summary>
@@ -255,7 +257,7 @@ public sealed class MessageRowFactory
     }
 
     public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(
-        CopilotMessage m, bool canRegenerate = false, bool canContinue = false)
+        CopilotMessage m, bool canRegenerate = false, bool canContinue = false, bool canRetry = false)
     {
         var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 780 };
         outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -356,7 +358,7 @@ public sealed class MessageRowFactory
             };
         }
 
-        if (m.Failed) col.Children.Add(StatusBadge("本轮未完成", "FachuanRedBg", "FachuanRedFg"));
+        if (m.Failed) col.Children.Add(BuildFailedRow(m, canRetry));
         if (m.Truncated) col.Children.Add(StatusBadge("回答已中断", "FachuanYellowBg", "FachuanYellowFg"));
         if (!m.Streaming)
         {
@@ -716,6 +718,38 @@ public sealed class MessageRowFactory
         "" => "",
         _ => "其他",
     };
+
+    /// <summary>
+    /// R1 F-05: a failed turn used to end at the red 「本轮未完成」 badge with no way forward. The
+    /// badge now carries a 「重试」 action that re-sends the prompting user message as a fresh turn.
+    /// </summary>
+    private FrameworkElement BuildFailedRow(CopilotMessage m, bool canRetry)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(StatusBadge("本轮未完成", "FachuanRedBg", "FachuanRedFg"));
+        if (!canRetry) return row;
+        var retry = new Button
+        {
+            Padding = new Thickness(8, 2, 8, 2),
+            CornerRadius = new CornerRadius(6),
+            FontSize = 10,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE72C", FontSize = 10, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "重试", FontSize = 10, VerticalAlignment = VerticalAlignment.Center },
+                },
+            },
+        };
+        ToolTipService.SetToolTip(retry, "重新发送上一条消息");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(retry, "重试本轮");
+        retry.Click += (_, _) => _callbacks.OnRetry(m.Id);
+        row.Children.Add(retry);
+        return row;
+    }
 
     private FrameworkElement StatusBadge(string text, string bgKey, string fgKey) =>
         new Border

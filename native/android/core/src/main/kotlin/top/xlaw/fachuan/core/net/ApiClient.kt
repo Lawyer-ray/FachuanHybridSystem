@@ -4,7 +4,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -13,6 +16,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -29,6 +33,7 @@ import top.xlaw.fachuan.core.model.FachuanJson
 import top.xlaw.fachuan.core.model.FolderEntriesPage
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.PushDeviceAck
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
 import top.xlaw.fachuan.core.model.RatingReceipt
@@ -46,6 +51,8 @@ import top.xlaw.fachuan.core.model.TaskReceipt
 import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -92,7 +99,7 @@ class ApiClient(
         return authorized { token -> getList("agent/sessions?$query", token, AgentSession.serializer()) }
     }
 
-    fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession {
+    fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String? = null): AgentSession {
         val body = buildString {
             append("{\"title\":\"").append(escape(title)).append("\",")
             append("\"origin\":\"").append(escape(scope.origin)).append("\"")
@@ -103,6 +110,10 @@ class ApiClient(
                 append(",\"contract_id\":${scope.refId}")
             }
             if (!agentKind.isNullOrEmpty()) append(",\"agent_kind\":\"").append(escape(agentKind)).append("\"")
+            val normalizedBotId = botId?.trim().orEmpty()
+            if (normalizedBotId.isNotEmpty()) {
+                append(",\"bot_id\":\"").append(escape(normalizedBotId)).append("\"")
+            }
             append("}")
         }
         return authorized { token -> postJson("agent/sessions", body, token, AgentSession.serializer()) }
@@ -138,6 +149,8 @@ class ApiClient(
 
     fun fetchBackends(): List<BackendOption> =
         authorized { token -> getList("agent/backends", token, BackendOption.serializer()) }
+
+    fun fetchBots(): List<AgentBot> = authorized { token -> getList("agent/bots", token, AgentBot.serializer()) }
 
     fun sessionStats(sessionId: String): SessionStats = authorized { token ->
         getJson("agent/sessions/${encodeSegment(sessionId)}/stats", token, SessionStats.serializer())
@@ -573,6 +586,102 @@ class ApiClient(
         return authorized { token ->
             postJson("automation/court-sms", body, token, CourtSmsSubmitResponse.serializer())
         }
+    }
+
+    // ── UI 动作回执 / 页面状态快照（D-21，对齐 Apple `handleUIFrame`） ────────────
+
+    /**
+     * 回传一次 `ui_action` 的执行结果（`POST /agent/ui-action-results`）。
+     *
+     * `success=false` 不是错误（等待方可能已超时，后端把回执记进积压表）：照常返回 [UiActionReceipt]，
+     * 不抛异常。401 刷新重放沿用 [authorized]。
+     */
+    fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String = "",
+        detail: String = "",
+        observedLocation: String = "native",
+    ): UiActionReceipt {
+        val body = buildString {
+            append("{\"call_id\":\"").append(escape(callId)).append("\"")
+            append(",\"outcome\":\"").append(escape(outcome)).append("\"")
+            append(",\"code\":\"").append(escape(code)).append("\"")
+            append(",\"detail\":\"").append(escape(detail)).append("\"")
+            append(",\"observed_location\":\"").append(escape(observedLocation)).append("\"")
+            append("}")
+        }
+        return authorized { token ->
+            postJson("agent/ui-action-results", body, token, UiActionReceipt.serializer())
+        }
+    }
+
+    /**
+     * 回传一次页面状态快照（`POST /agent/ui-snapshots/{request_id}`）。
+     *
+     * 字段名按后端 `UiSnapshotIn` 用 snake_case（`available_actions` / `blocked_actions` / `private_state`）；
+     * 路径参数经 [encodeSegment] 防注入。`success=false` 不是错误（同上）。
+     */
+    fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement> = emptyMap(),
+        route: String = "native",
+        note: String = "原生端无页面状态",
+        availableActions: List<String> = emptyList(),
+        blockedActions: List<String> = emptyList(),
+        privateState: Map<String, JsonElement> = emptyMap(),
+    ): UiSnapshotReceipt {
+        val body = buildString {
+            append("{\"state\":").append(FachuanJson.encodeToString(JsonObject.serializer(), JsonObject(state)))
+            append(",\"route\":\"").append(escape(route)).append("\"")
+            append(",\"note\":\"").append(escape(note)).append("\"")
+            append(",\"available_actions\":")
+                .append(FachuanJson.encodeToString(ListSerializer(String.serializer()), availableActions))
+            append(",\"blocked_actions\":")
+                .append(FachuanJson.encodeToString(ListSerializer(String.serializer()), blockedActions))
+            append(",\"private_state\":")
+                .append(FachuanJson.encodeToString(JsonObject.serializer(), JsonObject(privateState)))
+            append("}")
+        }
+        return authorized { token ->
+            postJson(
+                "agent/ui-snapshots/${encodeSegment(requestId)}",
+                body,
+                token,
+                UiSnapshotReceipt.serializer(),
+            )
+        }
+    }
+
+    // ── 推送设备登记 / 吊销（对齐后端 `/agent/devices/push`，PR #988） ──
+
+    /**
+     * 登记 / 刷新当前用户的推送设备（`POST /agent/devices/push`）。
+     *
+     * 后端 `PushDeviceIn`：`token`（8–512 可打印 ASCII 无空白）、`platform`（会 lower，Android 传 `"android"`）、
+     * `bundle_id`（≤128；Android 传 `context.packageName`）。响应 `{"ok": true}`。
+     * 401 刷新重放沿用 [authorized]。**不记录 token 到日志**。
+     */
+    fun registerPushDevice(token: String, platform: String = "android", bundleId: String = ""): PushDeviceAck {
+        val body = buildString {
+            append("{\"token\":\"").append(escape(token)).append("\"")
+            append(",\"platform\":\"").append(escape(platform)).append("\"")
+            append(",\"bundle_id\":\"").append(escape(bundleId)).append("\"")
+            append("}")
+        }
+        return authorized { tokenValue ->
+            postJson("agent/devices/push", body, tokenValue, PushDeviceAck.serializer())
+        }
+    }
+
+    /**
+     * 吊销当前用户的推送设备（`DELETE /agent/devices/push/{token}`）。
+     *
+     * 契约缺口：后端路径参数为单段 `{token}`（APNs hex 不含 `/`）；Android UnifiedPush endpoint 是含 `/` 的 URL，
+     * 后端注释明说「Android endpoint 含 `/` 时未来需单独的吊销契约（本批不做）」。调用方须先判 `token` 不含 `/` 才可调用。
+     */
+    fun revokePushDevice(token: String): PushDeviceAck = authorized { tokenValue ->
+        deleteJson("agent/devices/push/${encodeSegment(token)}", tokenValue, PushDeviceAck.serializer())
     }
 
     // ── Internals ──────────────────────────────────────────────────────

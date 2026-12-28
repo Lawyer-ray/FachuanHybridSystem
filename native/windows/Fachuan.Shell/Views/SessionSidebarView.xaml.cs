@@ -93,6 +93,7 @@ public sealed partial class SessionSidebarView : UserControl
     private readonly MenuFlyout _rowMenu;
     private SessionRowVm? _menuTarget;
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
+    private IReadOnlyList<ScopeOption> _scopeOptions = Array.Empty<ScopeOption>();
     private string? _activeSessionId;
     private string _searchQuery = "";
     private readonly ImeGuard _searchIme = new();
@@ -182,6 +183,41 @@ public sealed partial class SessionSidebarView : UserControl
         SidebarAvatar.Text = initial;
     }
 
+    /// <summary>
+    /// Wipes every per-account sidebar field (sessions, active id, search box text/query, filtered-
+    /// empty announce latch, user badge, scope menu) so the next account's first frame can never
+    /// flash the previous account's session titles or search term (audit R1 T1). The set of
+    /// cleared fields is defined by <see cref="SidebarResetPolicy.ResetForAccountSwitch"/> in Core
+    /// and locked by SidebarResetPolicyTests.
+    /// </summary>
+    public void ResetForAccountSwitch()
+    {
+        var state = SidebarResetPolicy.ResetForAccountSwitch(new SessionSidebarState
+        {
+            Sessions = _allSessions,
+            ActiveSessionId = _activeSessionId,
+            SearchQuery = _searchQuery,
+            SearchBoxText = SearchBox.Text ?? "",
+            AnnouncedFilteredEmpty = _announcedFilteredEmpty,
+            UserName = SidebarUserName.Text ?? "",
+            UserInitial = SidebarAvatar.Text ?? "",
+            ScopeOptions = _scopeOptions,
+        });
+        _searchDebounce?.Stop();
+        _searchIme.Reset();
+        // Assign the backing fields first so the TextChanged handler fired by clearing SearchBox
+        // below sees the empty session list (never re-ranks the previous account's sessions).
+        _scopeOptions = state.ScopeOptions;
+        _allSessions = state.Sessions;
+        _activeSessionId = state.ActiveSessionId;
+        _searchQuery = state.SearchQuery;
+        _announcedFilteredEmpty = state.AnnouncedFilteredEmpty;
+        SetUser(state.UserName, state.UserInitial);
+        UpdateScopeOptions(state.ScopeOptions);
+        if ((SearchBox.Text ?? "").Length > 0) SearchBox.Text = state.SearchBoxText;
+        ApplyFilter();
+    }
+
     public void FocusSearch()
     {
         // Defer to Low so it lands after any sidebar-expand layout/animation pass, and verify the
@@ -207,8 +243,15 @@ public sealed partial class SessionSidebarView : UserControl
 
     public void UpdateScopeOptions(IReadOnlyList<ScopeOption> options)
     {
-        if (options.Count == 0)
+        _scopeOptions = options;
+        // Grouping, the per-group cap and the "还有 N 个…" hint live in Core (ScopeMenuModel,
+        // audit R1 T13) so the menu can never silently drop cases/contracts past 15 again.
+        var model = ScopeMenuModel.Build(options);
+        if (model.IsEmpty)
         {
+            // Drop the previous account's flyout (case/contract names) instead of keeping it
+            // reachable through the collapsed button.
+            NewScopedButton.Flyout = null;
             NewScopedButton.Visibility = Visibility.Collapsed;
             return;
         }
@@ -218,52 +261,31 @@ public sealed partial class SessionSidebarView : UserControl
         menu.Items.Add(chatItem);
         menu.Items.Add(new MenuFlyoutSeparator());
 
-        var cases = options.Where(o => o.Kind == "case").Take(15).ToList();
-        if (cases.Count > 0)
+        foreach (var group in model.Groups)
         {
-            var caseSub = new MenuFlyoutSubItem { Text = "按案件新建…" };
-            foreach (var c in cases)
+            var sub = new MenuFlyoutSubItem { Text = group.Label };
+            var kind = group.Kind;
+            foreach (var option in group.Items)
             {
-                if (!TryParseOptionId(c.Id, out var id)) continue;
-                var item = new MenuFlyoutItem { Text = c.Name };
-                var title = c.Name;
-                item.Click += (_, _) => NewSessionRequested?.Invoke(new SessionScope
-                {
-                    Kind = ScopeKind.Case,
-                    RefId = id,
-                    Title = title,
-                });
-                caseSub.Items.Add(item);
+                var item = new MenuFlyoutItem { Text = option.Name };
+                item.Click += (_, _) => NewSessionRequested?.Invoke(option.ToScope(kind));
+                sub.Items.Add(item);
             }
-            if (caseSub.Items.Count > 0) menu.Items.Add(caseSub);
-        }
-
-        var contracts = options.Where(o => o.Kind == "contract").Take(15).ToList();
-        if (contracts.Count > 0)
-        {
-            var contractSub = new MenuFlyoutSubItem { Text = "按合同新建…" };
-            foreach (var c in contracts)
+            if (group.IsTruncated)
             {
-                if (!TryParseOptionId(c.Id, out var id)) continue;
-                var item = new MenuFlyoutItem { Text = c.Name };
-                var title = c.Name;
-                item.Click += (_, _) => NewSessionRequested?.Invoke(new SessionScope
+                sub.Items.Add(new MenuFlyoutSeparator());
+                sub.Items.Add(new MenuFlyoutItem
                 {
-                    Kind = ScopeKind.Contract,
-                    RefId = id,
-                    Title = title,
+                    Text = group.TruncateHint,
+                    IsEnabled = false,
                 });
-                contractSub.Items.Add(item);
             }
-            if (contractSub.Items.Count > 0) menu.Items.Add(contractSub);
+            if (sub.Items.Count > 0) menu.Items.Add(sub);
         }
 
         NewScopedButton.Flyout = menu;
         NewScopedButton.Visibility = Visibility.Visible;
     }
-
-    private static bool TryParseOptionId(string rawId, out long id) =>
-        SessionText.TryParseOptionId(rawId, out id);
 
     private void ApplyFilter()
     {

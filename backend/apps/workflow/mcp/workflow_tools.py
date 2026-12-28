@@ -42,6 +42,26 @@ async def _get_client():  # type: ignore[no-untyped-def]
     return _client
 
 
+def _mcp_http_transport() -> bool:
+    """当前进程是否共享 MCP HTTP 模式（HTTP 模式下身份缺失/失效一律 fail-closed）。"""
+    from mcp_server.config import http_transport_enabled
+
+    return http_transport_enabled()
+
+
+def _anonymous_allowed() -> bool:
+    """仅 stdio 手工链路（非共享 HTTP）且无 Bearer 时维持旧「无身份」语义。"""
+    return not _mcp_http_transport()
+
+
+def _bearer_credential(raw: str) -> str:
+    """从 Authorization 原文取 Bearer 凭据（大小写不敏感，与 identity 同口径）。"""
+    text = (raw or "").strip()
+    if text.lower().startswith("bearer"):
+        return text[len("bearer") :].strip()
+    return ""
+
+
 async def _resolve_mcp_access(
     user: Any | None, org_access: dict[str, Any] | None, perm_open_access: bool
 ) -> tuple[Any | None, dict[str, Any] | None, bool]:
@@ -53,33 +73,43 @@ async def _resolve_mcp_access(
     分支:归属校验全跳过、审批/创建不留痕(IDOR + 审计缺失)。
 
     这里从 ``mcp_server.identity`` 的 ContextVar 取 Bearer 并解码出律师,
-    org_access 复用 API 层同一补算函数(同缓存 key)。stdio / 无透传 /
-    解码失败:返回原值(None),维持既有「手工跑 = 服务账号语义」行为。
+    org_access 复用 API 层同一补算函数(同缓存 key)。
+
+    **R2-06 fail-closed**：
+    - 解码失败 / 用户不存在 / 已停用：显式抛 ``FachuanApiError``，绝不再变成
+      「无身份 = 跳过 ACL」；
+    - 共享 HTTP 模式无 Bearer：同样拒绝；
+    - 仅 stdio 手工链路（非 HTTP）无 Bearer：维持既有 ``(None, ...)`` 语义。
     """
     if user is not None:
         return user, org_access, perm_open_access
 
-    from mcp_server.identity import passthrough_authorization
+    from mcp_server.identity import load_active_user, passthrough_authorization
 
     raw = passthrough_authorization()
     if not raw:
+        if _mcp_http_transport():
+            raise FachuanApiError("共享 MCP 未收到调用方身份：HTTP 模式禁止匿名访问工作流工具")
         return None, org_access, perm_open_access
+
+    from ninja_jwt.exceptions import TokenError
+    from ninja_jwt.tokens import AccessToken
+
     try:
-        from ninja_jwt.tokens import AccessToken
-
-        token = AccessToken(raw.removeprefix("Bearer ").strip())
-        user_id = token["user_id"]
-
-        from asgiref.sync import sync_to_async
-
-        from apps.organization.models import Lawyer
-
-        resolved = await sync_to_async(Lawyer.objects.get)(id=user_id)
-    except Exception:
-        logger.warning("MCP Bearer 身份重建失败,回退匿名(维持既有行为)", exc_info=True)
-        return None, org_access, perm_open_access
+        token = AccessToken(_bearer_credential(raw))
+        claimed = token["user_id"]
+        if not isinstance(claimed, int):
+            raise ValueError("user_id claim 不是整数")
+    except (TokenError, ValueError, TypeError, KeyError):
+        logger.warning("MCP Bearer 解码失败，拒绝执行工作流工具")
+        raise FachuanApiError("MCP 身份凭据无效或已过期，拒绝执行工作流工具") from None
 
     from asgiref.sync import sync_to_async
+
+    resolved = await sync_to_async(load_active_user, thread_sensitive=True)(claimed)
+    if resolved is None:
+        logger.warning("MCP 身份对应用户不存在或已停用，拒绝执行工作流工具: user_id=%s", claimed)
+        raise FachuanApiError("MCP 身份对应用户不存在或已停用，拒绝执行工作流工具")
 
     from apps.organization.middleware import get_or_compute_org_access
 
@@ -92,17 +122,21 @@ async def _resolve_mcp_access(
 async def _mcp_guard_run_access(run_id: int) -> None:
     """MCP 直连路径的 run 访问校验(复用 REST 层同一服务/同一异常语义)。
 
-    只在请求头带 Bearer(共享 MCP 的 pi 会话)时校验;REST 调用链无
-    ContextVar、其 API 层已用同一服务校验过,直接跳过,避免重复查询。
-    stdio 手工链路同样跳过(维持既有行为)。
+    共享 HTTP 模式：无 Bearer 也拒绝（fail-closed）；带 Bearer 则重建身份并校验，
+    解码失败/用户停用由 ``_resolve_mcp_access`` 直接拒绝。
+    REST 调用链无 ContextVar（其 API 层已用同一服务校验过）与 stdio 手工链路
+    维持既有跳过行为。
     """
     from mcp_server.identity import passthrough_authorization
 
     if not passthrough_authorization():
+        if _mcp_http_transport():
+            raise FachuanApiError("共享 MCP 未收到调用方身份：拒绝访问工作流运行")
         return
     user, org_access, perm_open_access = await _resolve_mcp_access(None, None, False)
     if user is None:
-        return
+        # _resolve_mcp_access 正常不会返回 None（失败已抛错）；防御性 fail-closed。
+        raise FachuanApiError("无法解析调用方身份，拒绝访问工作流运行")
     from apps.core.security.access_context import AccessContext
 
     from ..services.run_access_service import WorkflowRunAccessService
@@ -137,6 +171,9 @@ async def start_workflow(
     user, org_access, perm_open_access = await _resolve_mcp_access(user, org_access, perm_open_access)
 
     is_authenticated_user = bool(user and getattr(user, "is_authenticated", False))
+    if not is_authenticated_user and not _anonymous_allowed():
+        # R2-06 fail-closed：HTTP 模式没有可信身份时不得跳过案件 ACL 与 created_by。
+        raise FachuanApiError("共享 MCP 未收到可信调用方身份：拒绝启动工作流")
     if is_authenticated_user:
         # 有用户上下文时校验案件访问权（安全审计 IDOR）
         from asgiref.sync import sync_to_async
@@ -154,7 +191,7 @@ async def start_workflow(
             raise ForbiddenError("无权限访问此案件")
     # 注意（安全）：stdio 手工链路无用户上下文,此处无法校验案件归属;
     # 用户上下文存在时（REST 传入或 MCP Bearer 重建,user 非空）已按
-    # CaseAccessPolicy 校验
+    # CaseAccessPolicy 校验；共享 HTTP 模式则由上方 fail-closed 拒绝匿名。
 
     template = await WorkflowTemplate.objects.aget(slug=template_slug, is_active=True)
     client = await _get_client()
@@ -240,6 +277,9 @@ async def list_workflows(
         qs = qs.filter(case_id=case_id)
     if status:
         qs = qs.filter(status=status)
+    if user is None and not _anonymous_allowed():
+        # R2-06 fail-closed：共享 HTTP 模式无身份时不得返回全所 workflow 列表。
+        raise FachuanApiError("共享 MCP 未收到可信调用方身份：拒绝查询工作流列表")
     if user is not None:
         # 有用户上下文（REST 列表或 MCP Bearer 重建）时按案件访问权过滤；
         # stdio 手工链路无用户上下文，维持原有不过滤口径（同 start_workflow）
@@ -561,10 +601,10 @@ def _validate_steps_or_error(user: Any | None, steps: list[dict[str, Any]]) -> N
     二十轮)。
     """
     from apps.core.exceptions import ValidationException
-    from apps.workflow.services.template_service import WorkflowTemplateService
+    from apps.workflow.services.template_service import validate_template_steps
 
     try:
-        WorkflowTemplateService().validate_steps_for_user(user, steps)
+        validate_template_steps(user, steps)
     except ValidationException as e:
         raise FachuanApiError(f"步骤校验失败: {e.message}") from e
 
@@ -694,20 +734,15 @@ async def update_workflow_template(
     # 与 create_workflow_template 同口径:仅管理员(REST ensure_admin_request
     # 的 MCP 侧等价,fail-closed)
     _require_admin(user)
-    # 安全审计 A-01（旁路修复）：与 create_workflow_template 同一校验，
-    # 防止经 update 写入 code 步骤。
-    if steps is not None:
-        _validate_steps_or_error(user, steps)
 
     try:
         template = await WorkflowTemplate.objects.aget(pk=template_id)
     except WorkflowTemplate.DoesNotExist:
         raise FachuanApiError(f"模板 #{template_id} 不存在")
 
-    if is_active is True and steps is None and isinstance(template.steps_schema, list):
-        # 存量模板可能含 http/mcp_tool 等仅超管可用的危险步骤；单独把 is_active 置 True
-        # 等于绕过步骤白名单放行执行，启用前必须按当前用户复检。
-        _validate_steps_or_error(user, template.steps_schema)
+    if steps is not None:
+        # 安全审计 A-01（旁路修复）：新步骤先按当前用户校验，防止经 update 写入 code 步骤。
+        _validate_steps_or_error(user, steps)
 
     updated_fields = []
     if name is not None:
@@ -741,6 +776,11 @@ async def update_workflow_template(
             )
         template.steps_schema = steps_schema
         updated_fields.append("steps_schema")
+
+    # R2-05：任何更新都对**最终** steps_schema 复检（与 REST template_service 共用
+    # validate_template_steps）。存量危险模板不能凭仅改 is_active=true 复活。
+    if isinstance(template.steps_schema, list):
+        _validate_steps_or_error(user, template.steps_schema)
 
     if not updated_fields:
         raise FachuanApiError("没有要更新的字段")

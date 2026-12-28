@@ -272,7 +272,8 @@ extension CopilotScreen {
         let resolvedMessages = messages ?? store.messages
         // 与 Web `AnswerGroupView` 同口径：已翻到顶或总量不足一页（<200）才视为完整窗口。
         // 新建会话首轮落库前 noMoreHistory 恒为 false，旧判断会把每一轮都误阻断。
-        let windowComplete = (store.noMoreHistory || resolvedMessages.count < 200)
+        // R2-006：满页但合并后本地条数 < 200 时不能按条数误判完整；统一走 store 的显式状态。
+        let windowComplete = store.isHistoryWindowComplete
             && !store.isLoadingHistory && !store.isStreaming
         return ReviewResolutionKey(
             sessionId: store.currentSessionId ?? "",
@@ -384,10 +385,31 @@ extension CopilotScreen {
         if next != reviewResolutionCache { reviewResolutionCache = next }
     }
 
+    /// R2-003：一个范围是否有资格自动回读评审/综合（纯函数，供单测直接钉）。
+    ///
+    /// 后端 `GET /review`、`GET /synthesis/jobs`、`GET /synthesis` 对「该轮尚无结果」按契约
+    /// 返回 404（Web `useReviewActions` 明确写「404 是正常态」）；客户端每次范围变化都
+    /// 无条件三连回读，每选/发会话就多 3 个 404 日志噪声。只有**已经过了评审/综合的回读
+    /// 门槛**（完整历史窗口）才自动回读：
+    /// - 首屏满页但未翻到顶（窗口不完整）→ 无权威轮次、scope 本就 blocked → 不发；
+    /// - 刚建的本地稿/首轮流式前（无任何已落库消息）与单栏会话（评审/综合只对多栏裁决有意义，
+    ///   对齐 Web `AnswerGroupView`：单栏不渲染 `ReviewPanel`，根本不发这三条请求；
+    ///   后端落库的 12 份 review / 9 份 synthesis 也全是 3–5 栏多答会话）→ 不发。
+    ///
+    /// 多栏会话的已落库「无评审」轮次仍会发一次三连 —— 客户端无法在不发请求的前提下知道
+    /// 该轮有没有评审/综合（后端没有批量状态端点）。要彻底消除只能改后端语义（无结果 204
+    /// 或合并端点），不在本批文件所有权内，请在汇报列建议。
+    nonisolated static func reviewAutoHydrateShouldFetch(scope: ReviewScope?, windowComplete: Bool) -> Bool {
+        guard let scope, windowComplete else { return false }
+        return scope.agents.count > 1
+    }
+
     @MainActor
     func syncReviewScope(store: CopilotStore, messages: [CopilotMessage]? = nil, key: ReviewResolutionKey? = nil) {
         guard let rm = reviewModel, let sm = synthesisModel, let am = adoptionModel else { return }
-        let resolution = reviewScopeResolution(store: store, messages: messages, key: key)
+        let resolvedMessages = messages ?? store.messages
+        let resolvedKey = key ?? currentReviewScopeResolutionKey(store: store, messages: resolvedMessages)
+        let resolution = reviewScopeResolution(store: store, messages: resolvedMessages, key: resolvedKey)
         let changed = rm.scope != resolution.scope || rm.scopeBlockedReason != resolution.blockedReason
         guard changed else { return }
         rm.updateScope(resolution)
@@ -395,6 +417,15 @@ extension CopilotScreen {
         am.reset()
         adoptionNoteDraft = ""
         guard resolution.scope != nil else { return }
+        // R2-003：只有完整窗口 + 多栏（评审/综合真实适用）才自动回读三连；
+        // 单栏/首轮/不完整窗口不发 `/review`、`/synthesis/jobs`、`/synthesis` 的必然 404。
+        // 用户在面板里点「生成综合结论/仅跑评审」仍照旧按需提交。
+        guard Self.reviewAutoHydrateShouldFetch(scope: resolution.scope, windowComplete: resolvedKey.windowComplete) else {
+            if rm.options == nil && !rm.isLoadingOptions {
+                Task { @MainActor in await rm.loadOptions() }
+            }
+            return
+        }
         Task { @MainActor in
             if rm.options == nil && !rm.isLoadingOptions {
                 await rm.loadOptions()

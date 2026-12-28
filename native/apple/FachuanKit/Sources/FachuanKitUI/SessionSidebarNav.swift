@@ -40,6 +40,16 @@ struct SessionSidebarNav: View {
     @State private var hoveredSearchIcon = false
     @State private var hoveredPaletteIcon = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScale
+
+    /// 主导航行高：100% 34pt，160% 按几何曲线小步放大（不超过 42.5）。
+    private var navRowHeight: CGFloat {
+        FachuanGeometryScale.scaled(34, textScale: textScale)
+    }
+
+    private var navIconSize: CGFloat {
+        FachuanGeometryScale.scaled(15, textScale: textScale)
+    }
 
     private var inlineSearchVisible: Bool {
         showInlineSearch || !query.isEmpty || searchFocused.wrappedValue
@@ -156,7 +166,7 @@ struct SessionSidebarNav: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: navIconSize, weight: .medium))
                     .foregroundStyle(FachuanColor.foreground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
@@ -172,7 +182,7 @@ struct SessionSidebarNav: View {
                 #endif
             }
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: navRowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -194,7 +204,7 @@ struct SessionSidebarNav: View {
         return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: "tray")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: navIconSize, weight: .medium))
                     .foregroundStyle(isSelected ? FachuanColor.foreground : FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
@@ -218,7 +228,7 @@ struct SessionSidebarNav: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: navRowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -240,11 +250,11 @@ struct SessionSidebarNav: View {
         return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: navIconSize, weight: .medium))
                     .foregroundStyle(isSelected ? FachuanColor.foreground : FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
-                Text("技能")
+                Text("技能与 MCP")
                     .fachuanFont(.small, weight: isSelected ? .medium : .regular)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
@@ -257,7 +267,7 @@ struct SessionSidebarNav: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: navRowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -311,7 +321,7 @@ struct SessionSidebarNav: View {
             .accessibilityLabel("清空搜索")
         }
         .padding(.horizontal, 8)
-        .frame(height: 28)
+        .frame(height: FachuanGeometryScale.scaled(30, textScale: textScale))
         .background(FachuanColor.sidebarHover.opacity(0.8), in: shape)
         .overlay(
             shape.strokeBorder(

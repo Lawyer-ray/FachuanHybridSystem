@@ -565,6 +565,118 @@ public class AuthTests
         Assert.Equal("current-access", store.Load()!.Access);
     }
 
+    [Fact]
+    public async Task SaveTokensIfNewer_StaleCandidateAfterRefreshRotation_IsRejected()
+    {
+        long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = Jwt(exp), Refresh = "r1" });
+        var http = new FakeHttp((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/api/v1/token/refresh")
+                return FakeHttp.Json(200, $"{{\"access\":\"{Jwt(exp + 1)}\",\"refresh\":\"r2\"}}");
+            return FakeHttp.Json(404, "{}");
+        });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+
+        // Web tokenUpdate candidate captured before the native refresh.
+        var observed = auth.CaptureTokenGeneration();
+        var staleCandidate = new TokenPair { Access = Jwt(exp - 1), Refresh = "r1" };
+
+        var refreshed = await auth.RefreshTokensAsync();
+        Assert.Equal("r2", refreshed.Refresh);
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += p => pairs.Add(p);
+
+        var saved = auth.SaveTokensIfNewer(staleCandidate, observed);
+
+        Assert.False(saved);
+        Assert.Equal("r2", store.Load()!.Refresh);
+        Assert.Equal(Jwt(exp + 1), store.Load()!.Access);
+        Assert.Empty(pairs);
+    }
+
+    [Fact]
+    public async Task SaveTokensIfNewer_LateCandidateAfterLogout_IsRejected()
+    {
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = "a1", Refresh = "r1" });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var observed = auth.CaptureTokenGeneration();
+        await auth.LogoutAsync();
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += p => pairs.Add(p);
+
+        var saved = auth.SaveTokensIfNewer(new TokenPair { Access = "a2", Refresh = "r2" }, observed);
+
+        Assert.False(saved);
+        Assert.Null(store.Load());
+        Assert.Empty(pairs);
+    }
+
+    [Fact]
+    public void SaveTokensIfNewer_FreshCandidate_SavesAndNotifiesOnce()
+    {
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = "a1", Refresh = "r1" });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += p => pairs.Add(p);
+
+        var observed = auth.CaptureTokenGeneration();
+        var candidate = new TokenPair { Access = "a2", Refresh = "r2" };
+        Assert.True(auth.SaveTokensIfNewer(candidate, observed));
+        Assert.Equal("a2", store.Load()!.Access);
+        Assert.Equal("r2", store.Load()!.Refresh);
+        Assert.Single(pairs);
+        Assert.Equal("a2", pairs[0]!.Access);
+
+        // Replaying the exact same candidate is idempotent: no second event, still false.
+        Assert.False(auth.SaveTokensIfNewer(candidate, observed));
+        Assert.Single(pairs);
+    }
+
+    [Fact]
+    public void SaveTokensIfNewer_OutOfOrderCandidates_LateOlderCandidateIsRejected()
+    {
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = "a0", Refresh = "r0" });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var observed = auth.CaptureTokenGeneration();
+
+        // Two tokenUpdate verifications captured the same generation and return out of order:
+        // candidate B (newer) saves first, so the late older candidate A must not overwrite it.
+        Assert.True(auth.SaveTokensIfNewer(new TokenPair { Access = "aB", Refresh = "rB" }, observed));
+        Assert.False(auth.SaveTokensIfNewer(new TokenPair { Access = "aA", Refresh = "rA" }, observed));
+        Assert.Equal("aB", store.Load()!.Access);
+        Assert.Equal("rB", store.Load()!.Refresh);
+
+        // A fresh capture can still update the pair, and any candidate from an older generation
+        // stays rejected afterwards.
+        var next = auth.CaptureTokenGeneration();
+        Assert.True(auth.SaveTokensIfNewer(new TokenPair { Access = "aC", Refresh = "rC" }, next));
+        Assert.False(auth.SaveTokensIfNewer(new TokenPair { Access = "aB-old", Refresh = "rB" }, observed));
+        Assert.False(auth.SaveTokensIfNewer(new TokenPair { Access = "aB-old2", Refresh = "rB" }, next));
+        Assert.Equal("aC", store.Load()!.Access);
+        Assert.Equal("rC", store.Load()!.Refresh);
+    }
+
+    [Fact]
+    public async Task SaveTokensIfNewer_CandidateRejectedAfterAnotherAccountSeed()
+    {
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = "a1", Refresh = "r1" });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var observed = auth.CaptureTokenGeneration();
+
+        // A different account's tokens are seeded via the unconditional path (bumps epoch).
+        await auth.SaveTokensAsync(new TokenPair { Access = "other-a", Refresh = "other-r" });
+
+        Assert.False(auth.SaveTokensIfNewer(new TokenPair { Access = "a2", Refresh = "r2" }, observed));
+        Assert.Equal("other-a", store.Load()!.Access);
+        Assert.Equal("other-r", store.Load()!.Refresh);
+    }
+
     private sealed class TokenStoreAdapter : ITokenStore
     {
         private readonly AuthManager _auth;

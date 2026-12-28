@@ -23,6 +23,34 @@ class CaseType(models.TextChoices):
     ADVISOR = "advisor", "常法顾问"
 
 
+# 合同/案件类型分组（诉讼 / 非诉）的单一来源，与前端
+# `frontend/src/lib/case-type.ts` 的 `LITIGATION_CASE_TYPES` 同口径：
+# 诉讼组 = civil/criminal/administrative/labor/intl；非诉组 = special/advisor。
+LITIGATION_CASE_TYPES: tuple[str, ...] = (
+    CaseType.CIVIL.value,
+    CaseType.CRIMINAL.value,
+    CaseType.ADMINISTRATIVE.value,
+    CaseType.LABOR.value,
+    CaseType.INTL.value,
+)
+NON_LITIGATION_CASE_TYPES: tuple[str, ...] = (
+    CaseType.SPECIAL.value,
+    CaseType.ADVISOR.value,
+)
+CASE_TYPE_GROUPS: dict[str, tuple[str, ...]] = {
+    "litigation": LITIGATION_CASE_TYPES,
+    "nonlitigation": NON_LITIGATION_CASE_TYPES,
+}
+
+
+def case_types_for_group(group: str) -> tuple[str, ...]:
+    """返回合同分组对应的 case_type 代码元组；未知分组抛 ValueError（API 层由 Literal 校验）。"""
+    try:
+        return CASE_TYPE_GROUPS[group]
+    except KeyError:
+        raise ValueError(f"未知的合同分组: {group!r}") from None
+
+
 class LegalStatus(models.TextChoices):
     """诉讼地位"""
 

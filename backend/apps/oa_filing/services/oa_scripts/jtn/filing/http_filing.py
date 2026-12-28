@@ -395,6 +395,10 @@ class HttpFilingMixin:  # pragma: no cover
 
         payload[_project_field_name("name")] = case_info.case_name
         payload[_project_field_name("desc")] = case_info.case_desc
+        if case_info.criminal_party_name:
+            payload[_project_field_name("fzxyr")] = case_info.criminal_party_name
+        if case_info.criminal_client_relation:
+            payload[_project_field_name("wtr_relation")] = case_info.criminal_client_relation
 
         from django.utils import timezone as _timezone
 

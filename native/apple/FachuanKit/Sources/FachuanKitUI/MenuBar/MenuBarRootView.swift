@@ -3,7 +3,6 @@ import FachuanKit
 #if os(macOS)
 import AppKit
 #endif
-
 /// 面板主层选择（纯值状态机，可单测）：剧场打开时不再渲染 `workLayer`（不靠 `.opacity(0)` 隐藏），
 /// 预览打开时优先预览（保留 `workLayer` 只为关闭预览后不丢页签内 `@State`）。
 enum MenuBarPanelLayer: Equatable {
@@ -11,7 +10,6 @@ enum MenuBarPanelLayer: Equatable {
     case preview
     case theatre
 }
-
 struct MenuBarLayerState: Equatable {
     var showTheatre: Bool = false
     var hasPreview: Bool = false
@@ -21,7 +19,6 @@ struct MenuBarLayerState: Equatable {
         return hasPreview ? .preview : .work
     }
 }
-
 /// macOS 菜单栏工作台根视图：688×528 双栏弹窗、52pt 顶栏、三页签、空闲休憩剧场。
 /// `FachuanKitUI` 不依赖 AppModel/SettingsStore：状态由 `MenuBarWorkbenchStore` 提供，
 /// 偏好、主窗/设置/Web 跳转与退出动作都由 App 壳以闭包注入。
@@ -115,6 +112,9 @@ public struct MenuBarRootView: View {
         .clipShape(RoundedRectangle(cornerRadius: panelRadius, style: .continuous))
         .overlay(frameOverlay)
         .background(FachuanColor.background)
+        .fachuanMenuBarKeyboardTriage(store: store, isLoggedIn: isLoggedIn,
+            isPrivacyShielded: isPrivacyShielded || showTheatre || previewItem != nil,
+            onActivity: { recordActivity() })
         #if os(macOS)
         .background(
             MenuBarPanelVisibilityObserver { presented in

@@ -62,6 +62,8 @@ public struct InboxMessageRow: Codable, Equatable, Identifiable, Sendable {
     public var attachments: [InboxAttachment]
     public var isRead: Bool
     public var convertedMessageId: Int?
+    /// MAC-20：一张网 znxx 立案退回补正等结构化紧急标签（服务端 urgency_tag；缺省 nil）。
+    public var urgencyTag: String?
 
     public init(
         id: Int,
@@ -75,6 +77,7 @@ public struct InboxMessageRow: Codable, Equatable, Identifiable, Sendable {
         attachmentCount: Int = 0,
         attachments: [InboxAttachment] = [],
         isRead: Bool = false,
+        urgencyTag: String? = nil,
         convertedMessageId: Int? = nil
     ) {
         self.id = id
@@ -88,12 +91,14 @@ public struct InboxMessageRow: Codable, Equatable, Identifiable, Sendable {
         self.attachmentCount = attachmentCount
         self.attachments = attachments
         self.isRead = isRead
+        self.urgencyTag = urgencyTag
         self.convertedMessageId = convertedMessageId
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, sourceName, sourceType, subject, sender, recipient, receivedAt
         case hasAttachments, attachmentCount, attachments, isRead, convertedMessageId
+        case urgencyTag = "urgency_tag"
     }
 
     public init(from decoder: Decoder) throws {
@@ -375,6 +380,7 @@ public struct InboxSyncResult: Codable, Equatable, Sendable {
 public enum InboxDisplay {
     public static let sourceLabels: [String: String] = [
         "court": "一张网",
+        "court_notice": "一张网",
         "imap": "邮箱",
         "court_sms": "法院短信",
         "manual_upload": "材料包",

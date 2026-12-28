@@ -20,10 +20,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import top.xlaw.fachuan.core.auth.AuthManager
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -65,6 +67,8 @@ import top.xlaw.fachuan.core.model.TaskStatus
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.model.ToolCancelReceipt
 import top.xlaw.fachuan.core.model.ToolState
+import top.xlaw.fachuan.core.model.UiActionReceipt
+import top.xlaw.fachuan.core.model.UiSnapshotReceipt
 import top.xlaw.fachuan.core.model.UsageByModelRow
 import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
@@ -75,6 +79,7 @@ import top.xlaw.fachuan.core.security.AccountNamespace
 import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.BootstrapSelection
+import top.xlaw.fachuan.core.state.BotSelectionPlan
 import top.xlaw.fachuan.core.state.DeltaBuffer
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
@@ -84,12 +89,18 @@ import top.xlaw.fachuan.core.state.RunPhase
 import top.xlaw.fachuan.core.state.RunRegistry
 import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.StreamFlushPolicy
+import top.xlaw.fachuan.core.state.StreamFlushWindowTracker
+import top.xlaw.fachuan.core.state.UiActionPolicy
+import top.xlaw.fachuan.core.state.botSelectionPlan
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
 import top.xlaw.fachuan.core.stream.TranscriptReconciler
 import top.xlaw.fachuan.data.cache.LEGACY_CACHE_ACCOUNT_ID
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.WebViewPlatformState
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.Collections
@@ -110,6 +121,13 @@ internal interface SessionApi {
     ): List<AgentSession>
 
     fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession
+
+    /** 建会话并指定专业 Bot（`POST /agent/sessions` 的 `bot_id`）；旧假实现不覆写回落三参。 */
+    fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession =
+        createSession(title, agentKind, scope)
+
+    /** `GET /agent/bots` 专业 Bot 清单；旧假实现可不覆写（默认空清单）。 */
+    fun fetchBots(): List<AgentBot> = emptyList()
 
     fun renameSession(sessionId: String, title: String): AgentSession
 
@@ -215,6 +233,28 @@ internal interface SessionApi {
     /** 下载会话附件原件（X4 历史附件预览）；旧假实现可不覆写。 */
     fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray =
         throw UnsupportedOperationException("downloadAttachment not implemented")
+
+    // ── UI 动作回执 / 页面状态快照（D-21）；旧假实现可不覆写 ─────────────
+
+    /** `POST /agent/ui-action-results`；`success=false` 不是错误。 */
+    fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String = "",
+        detail: String = "",
+        observedLocation: String = "native",
+    ): UiActionReceipt = UiActionReceipt()
+
+    /** `POST /agent/ui-snapshots/{request_id}`；`success=false` 不是错误。 */
+    fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement> = emptyMap(),
+        route: String = "native",
+        note: String = "原生端无页面状态",
+        availableActions: List<String> = emptyList(),
+        blockedActions: List<String> = emptyList(),
+        privateState: Map<String, JsonElement> = emptyMap(),
+    ): UiSnapshotReceipt = UiSnapshotReceipt()
 }
 
 internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
@@ -223,6 +263,11 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
 
     override fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession =
         api.createSession(title, agentKind, scope)
+
+    override fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession =
+        api.createSession(title, agentKind, scope, botId)
+
+    override fun fetchBots(): List<AgentBot> = api.fetchBots()
 
     override fun renameSession(sessionId: String, title: String): AgentSession = api.renameSession(sessionId, title)
 
@@ -329,6 +374,32 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
     override fun contractFolderEntries(contractId: Int, subpath: String): FolderEntriesPage =
         api.contractFolderEntries(contractId, subpath)
 
+    override fun submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String,
+        detail: String,
+        observedLocation: String,
+    ): UiActionReceipt = api.submitUiActionResult(callId, outcome, code, detail, observedLocation)
+
+    override fun submitUiSnapshot(
+        requestId: String,
+        state: Map<String, JsonElement>,
+        route: String,
+        note: String,
+        availableActions: List<String>,
+        blockedActions: List<String>,
+        privateState: Map<String, JsonElement>,
+    ): UiSnapshotReceipt = api.submitUiSnapshot(
+        requestId,
+        state,
+        route,
+        note,
+        availableActions,
+        blockedActions,
+        privateState,
+    )
+
     override fun listSkills(scope: String): List<SkillSummary> = api.listSkills(scope)
 
     override fun downloadAttachment(sessionId: String, attachmentId: String): ByteArray =
@@ -371,6 +442,10 @@ data class BotUiState(
     val statusNotice: String? = null,
     val contextUsage: ContextUsage? = null,
     val backends: List<BackendOption> = emptyList(),
+    /** `GET /agent/bots` 专业 Bot 清单（`loadBots` 拉取；失败保留旧值）。 */
+    val bots: List<AgentBot> = emptyList(),
+    /** 专业 Bot 收件人槽：下一条新会话建会话时作为 `bot_id`；切到已绑 Bot 的会话时由会话回填。 */
+    val selectedBotId: String? = null,
     val scopeOptions: List<ScopeOption> = emptyList(),
     val selectedBackend: String? = null,
     val selectedModel: String? = null,
@@ -429,7 +504,13 @@ data class BotUiState(
     val historyAttachmentLoadingId: String? = null,
     /** 已下载、待 UI 展示的历史附件预览载荷（PDF 交给 PdfPreviewDialog，图片/文本走内置弹窗）。 */
     val historyAttachmentPreview: HistoryAttachmentPreview? = null,
+
+    /** 实时 `ui_action` 反馈条（对齐 Apple `session.uiActionBanner`；回执后按 ok/error 自动消失）。 */
+    val uiActionBanner: UiActionBanner? = null,
 )
+
+/** `ui_action` 反馈条快照：`action` 为动作名，`state` 取 running / ok / error；`webPath` 供「在 Web 标签打开」。 */
+data class UiActionBanner(val action: String, val state: String, val detail: String = "", val webPath: String? = null)
 
 /** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
 data class WebRefreshResult(val id: String, val access: String?, val refresh: String?, val error: String?)
@@ -475,6 +556,8 @@ class AppSessionStore internal constructor(
     private val runRegistry: RunRegistry = RunRegistry(maxConcurrent = 1),
     private val onAccountBound: ((String) -> Unit)? = null,
     private val onCleanupPlatformState: (() -> Unit)? = null,
+    private val settingsStore: SettingsStore? = null,
+    private val onCleanupWebViewState: (() -> Unit)? = { WebViewPlatformState.clear() },
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -488,6 +571,7 @@ class AppSessionStore internal constructor(
         runRegistry: RunRegistry = RunRegistry(maxConcurrent = 1),
         onAccountBound: ((String) -> Unit)? = null,
         onCleanupPlatformState: (() -> Unit)? = null,
+        settingsStore: SettingsStore? = null,
     ) : this(
         auth = auth,
         api = ApiClientGateway(api),
@@ -497,6 +581,7 @@ class AppSessionStore internal constructor(
         runRegistry = runRegistry,
         onAccountBound = onAccountBound,
         onCleanupPlatformState = onCleanupPlatformState,
+        settingsStore = settingsStore,
         mainDispatcher = Dispatchers.Main.immediate,
         ioDispatcher = Dispatchers.IO,
     )
@@ -525,6 +610,14 @@ class AppSessionStore internal constructor(
     @Volatile
     private var accountEpoch: Long = 0L
 
+    /**
+     * 本进程最近一次绑定过的账号命名空间（登出清零 state.accountId 后仍保留）。
+     * R2-14：登出→立即登录另一账号时，logout 清理可能因 epoch 变化被跳过（D-02 设计），
+     * 靠它识别「换号」并在 bindAccount 里补清 WebView 平台状态。
+     */
+    @Volatile
+    private var lastBoundAccount: String? = null
+
     private var draftBook: DraftBook? = null
     private var currentRun: SessionRun? = null
 
@@ -547,6 +640,9 @@ class AppSessionStore internal constructor(
     private val runUserBubbles = IdentityHashMap<SessionRun, String>()
     private val finishedRuns: MutableSet<SessionRun> = Collections.newSetFromMap(IdentityHashMap())
     private val failedRunBubbles = HashMap<String, Set<String>>()
+
+    /** 本轮已处理的 `ui_action` / `ui_snapshot_request` 去重（`action:<callId>` / `snapshot:<requestId>`，随 run 清理）。 */
+    private val uiReceiptMarks = IdentityHashMap<SessionRun, MutableSet<String>>()
 
     /**
      * 待办快照拉取序号（后发起者胜）：`selectSession`/reconcile 的 `refreshPendingFor` 与 30s 轮询
@@ -721,13 +817,26 @@ class AppSessionStore internal constructor(
         // - 无论首次绑定还是换号：顺手清掉保留命名空间 __legacy__（v3→v4 迁移旧行，任何真实账号都读不到，
         //   但留在磁盘上没有意义）。
         // 同账号幂等路径已在函数开头提前返回，同账号 refresh / Web tokenUpdate 不会走到这里，不会误清缓存。
+        val previousBoundAccount = lastBoundAccount
         val victimAccount = oldAccount?.takeIf { it != accountId }
+        val isAccountSwitch = !previousBoundAccount.isNullOrBlank() && previousBoundAccount != accountId
+        lastBoundAccount = accountId
         storeScope.launch {
             withContext(ioDispatcher) {
                 runCatching { sessionCache?.clearAccount(LEGACY_CACHE_ACCOUNT_ID) }.let { _ -> }
                 if (!victimAccount.isNullOrBlank()) {
                     runCatching { sessionCache?.clearAccount(victimAccount) }.let { _ -> }
                 }
+            }
+            // R2-14：旧全局 L4 置顶/归档键属于整机元数据，首次绑定/换号一并清掉；
+            // 按账号存储的偏好（SettingsStore.sessionOrganizationFlow(accountId)）不动其它账号。
+            runCatching { withContext(ioDispatcher) { settingsStore?.purgeLegacySessionOrganization() } }
+            // R2-14：换号（accountId 变化）必须清 WebView Cookie / WebStorage，避免旧 Web 会话
+            // cookie 留在 WebView；首次绑定（oldAccount 为空）没有旧账号可泄漏，不清理。
+            // 同账号幂等路径已在函数开头提前返回，refresh / Web tokenUpdate 不会走到这里。
+            // CookieManager 回调依赖调用线程 Looper，必须在主线程（storeScope 的 mainDispatcher）调用。
+            if (isAccountSwitch && myEpoch == accountEpoch) {
+                runCatching { onCleanupWebViewState?.invoke() }
             }
         }
     }
@@ -755,6 +864,7 @@ class AppSessionStore internal constructor(
             runUserBubbles.clear()
             failedRunBubbles.clear()
             finishedRuns.clear()
+            uiReceiptMarks.clear()
         }
         // 旧 DraftBook 的 invalidate/wipe 由调用方在 IO 线程执行。
         oldBook?.let { }
@@ -1011,9 +1121,12 @@ class AppSessionStore internal constructor(
                 recoverableSends = book.recoverable,
                 pendingTab = "bot",
                 streaming = streaming,
+                // 专业 Bot：切到已绑 Bot 的会话回填收件人槽，裸会话（空串/null）清空（对齐 Apple syncSelectedBot）。
+                selectedBotId = session?.botId?.trim()?.takeIf { it.isNotEmpty() },
                 // L2：queuedSteers 是会话级运行态，切会话清空（对齐 Apple session.queuedSteers）。
                 queuedSteers = emptyList(),
                 isSteering = false,
+                uiActionBanner = null,
                 // N-R4-06：selectedAgentKinds 是跨会话保留的用户选择（对齐 Apple selectedAgents
                 // 只在 invalidate/登出清）。切会话不再清空；只在用户显式单选某个后端时退出合议。
             )
@@ -1186,7 +1299,11 @@ class AppSessionStore internal constructor(
         }
     }
 
-    fun newLocalDraft(scope: SessionScope = SessionScope.chat) {
+    /**
+     * 开一份新本地草稿。默认清空专业 Bot 收件人槽（显式「新对话」不继承上次选的 Bot）；
+     * `keepBotSelection = true` 仅供分享入站等「接着用当前选好的 Bot 处理这段文字」场景。
+     */
+    fun newLocalDraft(scope: SessionScope = SessionScope.chat, keepBotSelection: Boolean = false) {
         val book = draftBook ?: return
         val epoch = accountEpoch
         val key = DraftKey.local(bookAccount(), scope, UUID.randomUUID().toString())
@@ -1215,6 +1332,10 @@ class AppSessionStore internal constructor(
                 offline = false,
                 queuedSteers = emptyList(),
                 isSteering = false,
+                uiActionBanner = null,
+                // 新对话从「不指定专业 Bot」起步（对齐 Apple startDraft 清收件人槽；selectBot 会在此后重新写回）。
+                // 分享入站 keepBotSelection=true：保留用户刚选/最近会话绑定的 Bot（R23-N1）。
+                selectedBotId = if (keepBotSelection) _state.value.selectedBotId else null,
                 // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
@@ -1311,6 +1432,8 @@ class AppSessionStore internal constructor(
                             streaming = false,
                             queuedSteers = emptyList(),
                             isSteering = false,
+                            // 删除当前会话后回到新的本地稿：收件人槽清回 nil（对齐 Apple）。
+                            selectedBotId = null,
                         )
                     } else {
                         _state.value.copy(
@@ -1426,6 +1549,8 @@ class AppSessionStore internal constructor(
             projectLocked(epoch)
         }
         val preboundSession = state.currentSessionId
+        // 专业 Bot：首轮建会话的 `bot_id` 在发送那一刻冻结（在途改槽/开新稿不能污染本轮）。
+        frozenCreationBotId = if (preboundSession == null) normalizeBotId(state.selectedBotId) else null
         val job = storeScope.launch(start = CoroutineStart.LAZY) {
             executeSend(book, snapshot, run, bubbleId, preboundSession, viewKey, prebuiltBody = null)
         }
@@ -1728,6 +1853,8 @@ class AppSessionStore internal constructor(
             }
             unregisterRun(run, epoch)
             refreshSessions()
+            // R15：重生成确认后自动刷新 stats，上下文弹窗才能显示四类 token 明细（done 帧本身只带 used/total）。
+            if (epoch == accountEpoch) storeScope.launch { refreshStatsFor(sessionId, viewKey, epoch) }
             return
         }
         val message = if (failed) {
@@ -1814,6 +1941,9 @@ class AppSessionStore internal constructor(
         var myCall: Call? = null
         // 多专家合议（L1）：每栏一个缓冲，合成 delta 事件时带上 `agent`，consume 才能路由到对应栏气泡。
         val laneBuffers = HashMap<String, DeltaBuffer>()
+        // 各栏累计已写入正文/思考字符数（只增不减），用于 [StreamFlushPolicy] 自适应合帧窗口：
+        // 正文越长整篇 Markdown 重解析越贵，放宽窗口减少重解析次数；控制帧仍立即 flush，语义不变。
+        val flushWindowTracker = StreamFlushWindowTracker()
         val deltaLock = Any()
         var flushScheduled = false
         var pumpClosed = false
@@ -1856,20 +1986,23 @@ class AppSessionStore internal constructor(
         fun appendBuffered(lane: String, type: String, chunk: String) {
             val overflow: Pair<String, String>?
             var shouldSchedule = false
+            var flushWindowMs = StreamFlushPolicy.BASE_WINDOW_MS
             synchronized(deltaLock) {
                 if (pumpClosed) return
                 val buffer = laneBuffers.getOrPut(lane) { DeltaBuffer() }
                 overflow = buffer.append(type, chunk)
+                val windowMs = flushWindowTracker.recordChunk(lane, chunk.length)
                 if (!flushScheduled) {
                     flushScheduled = true
                     shouldSchedule = true
+                    flushWindowMs = windowMs
                 }
             }
             overflow?.let { applyChunks(lane, it.second, it.first) }
             if (shouldSchedule) {
                 val flushJob = storeScope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        delay(DELTA_FLUSH_MS)
+                        delay(flushWindowMs)
                         synchronized(deltaLock) { flushScheduled = false }
                         flushDeltaBuffer()
                     } catch (_: CancellationException) {
@@ -2115,12 +2248,20 @@ class AppSessionStore internal constructor(
         viewKey: String,
         epoch: Long,
     ): Pair<String, SendSnapshot> {
+        // 仅本地草稿首轮建会话带 bot_id；已有 preboundSession 走的是既有会话（后端 bot_id 只在建会话生效）。
+        val creationBotId = if (snapshot.draft.key.sessionId == null) {
+            frozenCreationBotId ?: normalizeBotId(_state.value.selectedBotId)
+        } else {
+            null
+        }
+        frozenCreationBotId = null
         val session = try {
             withContext(ioDispatcher) {
                 api.createSession(
                     title = snapshot.text.take(30),
                     agentKind = snapshot.agents.firstOrNull()?.kind ?: "pi",
                     scope = snapshot.scope,
+                    botId = creationBotId,
                 )
             }
         } catch (e: ApiError) {
@@ -2139,6 +2280,9 @@ class AppSessionStore internal constructor(
         } else {
             snapshot
         }
+        // R12：bindLocal 把 outbox 快照 key 重绑为真实会话 key，run.snapshot 必须同步更新，否则停止/对账收尾
+        // （finalizeReconciledRun）拿旧本地 key 调 book.finish/failedRunBubbles 会落空 → recoverable 残留。
+        synchronized(runLock) { run.snapshot = updatedSnapshot }
         synchronized(viewLock) {
             if (epoch != accountEpoch) return session.sessionId to updatedSnapshot
             val targetKey = viewKeyForSession(session.sessionId)
@@ -2178,6 +2322,12 @@ class AppSessionStore internal constructor(
                 approvals = if (isCurrent) view.approvals else _state.value.approvals,
                 questions = if (isCurrent) view.questions else _state.value.questions,
                 streaming = isStreamingViewLocked(currentViewKey),
+                // 服务端权威回填：会话回执带非空 bot_id 时以回执为准（服务端可能规范化）。
+                selectedBotId = if (isCurrent) {
+                    normalizeBotId(session.botId) ?: _state.value.selectedBotId
+                } else {
+                    _state.value.selectedBotId
+                },
             )
             _state.update { next }
         }
@@ -2223,6 +2373,9 @@ class AppSessionStore internal constructor(
         } else {
             bubbleId
         }
+        // D-21：实时流里的 ui_action / ui_snapshot_request 发回执（replay 路径走 consumeReplayEvent，不重复回执）。
+        if (event.type == "ui_action") handleUiActionFrame(run, event, epoch)
+        if (event.type == "ui_snapshot_request") handleUiSnapshotFrame(run, event, epoch)
         // 多栏：带栏名且无占位的帧已被 `run.accept` 拒绝；能到这里的匿名帧（approval/question/meta 等）
         // 不写单栏正文，回落到主栏占位（bubbleId）。
         val targetBubbleId = laneBubbleId ?: bubbleId
@@ -2344,15 +2497,21 @@ class AppSessionStore internal constructor(
                 runLocked { sentAttachmentRefs.remove(snapshot.id) }
                 runLocked { failedRunBubbles.remove(snapshot.id) }
             }
+            // 新会话首轮发送时 createSessionForDraft 已把视图重绑到真实 session key；收尾/刷 stats 必须用新 key。
+            val settledViewKey = synchronized(runLock) { runViews[run] } ?: viewKey
             synchronized(viewLock) {
                 if (epoch != accountEpoch) return
-                val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                val view = views.getOrPut(settledViewKey) { SessionRuntimeView() }
                 settleRunBubblesLocked(view, run, streaming = false)
                 syncDraftStateLocked(epoch, book)
-                if (viewKey == currentViewKey) projectLocked(epoch)
+                if (settledViewKey == currentViewKey) projectLocked(epoch)
             }
             unregisterRun(run, epoch)
             refreshSessions()
+            // R15：发送确认后自动刷新 stats，上下文弹窗才能显示四类 token 明细（done 帧本身只带 used/total）。
+            if (epoch == accountEpoch) {
+                storeScope.launch { refreshStatsFor(sessionId, settledViewKey, epoch) }
+            }
             return
         }
         if (draftBook === book) {
@@ -2493,9 +2652,140 @@ class AppSessionStore internal constructor(
         unregisterRun(run, epoch)
     }
 
+    /**
+     * 实时 `ui_action`：按 [UiActionPolicy] 裁决（仅 `ui_copilot_open` 合法），命中站内路径时经
+     * [openWebPath] 让 ShellScreen 切 Web 标签；无论支持与否都异步发回执（失败静默，401 走登录失效）。
+     * 同一 run 内同一 `callId` 只处理一次；epoch 变化/登出后不再发出或回写。
+     */
+    private fun handleUiActionFrame(run: SessionRun, event: AgentStreamEvent, epoch: Long) {
+        val callId = event.callId?.takeIf { it.isNotBlank() } ?: return
+        val fresh = synchronized(runLock) {
+            if (runEpochs[run] == null || epoch != accountEpoch) return
+            uiReceiptMarks.getOrPut(run) { HashSet() }.add("action:$callId")
+        }
+        if (!fresh) return
+        val action = event.action.orEmpty()
+        val decision = UiActionPolicy.decideUiAction(action, event.arguments)
+        val webPath = decision.webPath
+        // 反馈条：收到动作先亮 running（对齐 Apple `session.uiActionBanner = (action, "running")`）。
+        if (epoch == accountEpoch) {
+            _state.update {
+                it.copy(uiActionBanner = UiActionBanner(action, UiActionPolicy.BANNER_RUNNING, webPath = webPath))
+            }
+        }
+        if (webPath != null && epoch == accountEpoch) openWebPath(webPath)
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            var receiptDelivered = false
+            try {
+                withContext(ioDispatcher) {
+                    api.submitUiActionResult(
+                        callId = callId,
+                        outcome = decision.outcome,
+                        code = decision.code,
+                        detail = decision.detail,
+                        observedLocation = decision.observedLocation,
+                    )
+                }
+                receiptDelivered = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (_: Exception) {
+                // 回执失败不影响聊天（等待方可能已超时，且下一次对账/重发都不应打断本轮）。
+            }
+            if (epoch != accountEpoch) return@launch
+            // 回执后按裁决收尾：成功打开 → ok（1.2s 消失）；不支持/取消 → error（8s 留出「在 Web 标签打开」）。
+            // 回执未送达也落到 error，让用户仍能点「在 Web 标签打开」兜底（不静默消失）。
+            val terminalState = if (webPath != null && receiptDelivered) {
+                UiActionPolicy.BANNER_OK
+            } else {
+                UiActionPolicy.BANNER_ERROR
+            }
+            _state.update { st ->
+                // 仅当当前仍是同一条 running 反馈条时收尾；期间被切会话/新草稿/登出清掉的不复活。
+                val current = st.uiActionBanner
+                if (current == null || current.action != action) {
+                    st
+                } else {
+                    st.copy(
+                        uiActionBanner = UiActionBanner(
+                            action = action,
+                            state = terminalState,
+                            detail = if (terminalState == UiActionPolicy.BANNER_ERROR) decision.detail else "",
+                            webPath = webPath,
+                        ),
+                    )
+                }
+            }
+            delay(UiActionPolicy.bannerDurationMs(terminalState))
+            if (epoch != accountEpoch) return@launch
+            _state.update { st ->
+                val current = st.uiActionBanner
+                if (current != null && current.action == action && current.state == terminalState) {
+                    st.copy(uiActionBanner = null)
+                } else {
+                    st
+                }
+            }
+        }
+    }
+
+    /** 手动收起 `ui_action` 反馈条（用户点关闭 / 切换会话 / 新草稿时清）。 */
+    fun clearUiActionBanner() {
+        _state.update { if (it.uiActionBanner == null) it else it.copy(uiActionBanner = null) }
+    }
+
+    /** 实时 `ui_snapshot_request`：原生端无页面状态，固定回空快照（同口径 [UiActionPolicy.emptyUiSnapshot]）。 */
+    private fun handleUiSnapshotFrame(run: SessionRun, event: AgentStreamEvent, epoch: Long) {
+        val requestId = event.requestId?.takeIf { it.isNotBlank() } ?: return
+        val fresh = synchronized(runLock) {
+            if (runEpochs[run] == null || epoch != accountEpoch) return
+            uiReceiptMarks.getOrPut(run) { HashSet() }.add("snapshot:$requestId")
+        }
+        if (!fresh) return
+        val payload = UiActionPolicy.emptyUiSnapshot()
+        storeScope.launch {
+            if (epoch != accountEpoch) return@launch
+            try {
+                withContext(ioDispatcher) {
+                    api.submitUiSnapshot(
+                        requestId = requestId,
+                        state = payload.state,
+                        route = payload.route,
+                        note = payload.note.orEmpty(),
+                        availableActions = payload.availableActions,
+                        blockedActions = payload.blockedActions,
+                        privateState = payload.privateState,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError.Unauthorized) {
+                handleAuthExpired(epoch)
+            } catch (_: Exception) {
+                // 同上：回执失败静默。
+            }
+        }
+    }
+
     private fun unregisterRun(run: SessionRun, epoch: Long) {
+        val runViewKey: String?
+        val runFailed: Boolean
         synchronized(runLock) {
+            runViewKey = runViews[run]
+            // N-R6-03：本轮未确认/失败结束（error 帧、HTTP 抛错、needs sync、停止未确认）时，
+            // 已排队（disposition=queued）的插话/追问不会被后端消费 → 必须明确提示且放回草稿，
+            // 不能再像成功结束那样静默清空。Cancelled（用户主动停止）/Completed/Degraded 不算失败。
+            runFailed = run.phase == RunPhase.Failed ||
+                run.phase == RunPhase.NeedsSync ||
+                run.phase == RunPhase.Retryable ||
+                run.phase == RunPhase.StopUnknown ||
+                run.phase == RunPhase.CreationUnknown ||
+                (run.failed.isNotEmpty() && run.confirmed.isEmpty() && run.phase != RunPhase.Cancelled)
             activeRuns.remove(run)
+            uiReceiptMarks.remove(run)
             val sid = run.sessionId
             if (sid != null) runRegistry.release(sid, run)
             if (currentRun === run) currentRun = null
@@ -2504,13 +2794,42 @@ class AppSessionStore internal constructor(
             runEpochs.remove(run)
             runUserBubbles.remove(run)
         }
+        var unsent: List<String> = emptyList()
         synchronized(viewLock) {
             if (epoch == accountEpoch) {
+                val sameView = runViewKey == null || runViewKey == currentViewKey
+                val queued = _state.value.queuedSteers
+                // N-R6-03：失败结算时把当前排队条记为未送达（先取出，再清空）。
+                if (runFailed && sameView && queued.isNotEmpty()) unsent = queued
                 // L2：本轮结束后清空排队条（对齐 Apple settleBubbles: session.queuedSteers = []）。
                 if (_state.value.queuedSteers.isNotEmpty() || _state.value.isSteering) {
                     _state.update { st -> st.copy(queuedSteers = emptyList(), isSteering = false) }
                 }
                 projectLocked(epoch)
+            }
+        }
+        if (unsent.isNotEmpty() && epoch == accountEpoch) {
+            // N-R6-03：给出明确提示（snackbar + statusNotice），草稿为空时把未送达文本放回编辑区。
+            val notice = unsentQueuedSteersNotice(unsent)
+            emitNotice(notice)
+            restoreUnsentQueuedSteersToDraft(unsent, epoch)
+        }
+    }
+
+    /** N-R6-03：失败结算后把未送达的排队文本放回当前草稿（仅当编辑区为空，不覆盖用户新输入）。 */
+    private fun restoreUnsentQueuedSteersToDraft(unsent: List<String>, epoch: Long) {
+        val book = draftBook ?: return
+        val text = unsent.joinToString(separator = "\n")
+        val restored = runCatching {
+            if (book.current.text.isBlank()) {
+                book.edit(book.owner) { draft -> draft.copy(text = text) }
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (restored && epoch == accountEpoch) {
+            synchronized(viewLock) {
+                if (epoch == accountEpoch) syncDraftStateLocked(epoch, book)
             }
         }
     }
@@ -2521,7 +2840,9 @@ class AppSessionStore internal constructor(
         runEpochs[run] = epoch
     }
 
-    private fun finishRunOnce(run: SessionRun): Boolean = synchronized(runLock) { finishedRuns.add(run) }
+    private fun finishRunOnce(run: SessionRun): Boolean = synchronized(runLock) { finishRunOnceLocked(run) }
+
+    private fun finishRunOnceLocked(run: SessionRun): Boolean = finishedRuns.add(run)
 
     private fun runBubbleIdsLocked(run: SessionRun): Set<String> {
         val ids = HashSet<String>()
@@ -2875,7 +3196,6 @@ class AppSessionStore internal constructor(
     /** 对账完成后的 run/outbox 收尾：确认 → finish(true)；否则 hold + 落最终 phase。 */
     private fun finalizeReconciledRun(run: SessionRun, sessionId: String, viewKey: String, epoch: Long) {
         if (epoch != accountEpoch) return
-        if (!finishRunOnce(run)) return
         val confirmed: Boolean
         val failed: Boolean
         val stopRequested: Boolean
@@ -2884,7 +3204,12 @@ class AppSessionStore internal constructor(
         val mayHaveRun: Boolean
         val receivedFrame: Boolean
         val degraded: Boolean
+        val snapshot: SendSnapshot?
         synchronized(runLock) {
+            // R12：stop 已请求但 abort 回执未到（如取消 SSE 触发的异常分支先跑了对账）时不得消费
+            // finishRunOnce 锁死 run —— 否则 abortJob 拿到 409/确认后的 Cancelled 清理永远不执行。
+            if (run.stopRequested && !run.stopAcknowledged) return
+            if (!finishRunOnceLocked(run)) return
             confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
             failed = run.failed.isNotEmpty()
             stopRequested = run.stopRequested
@@ -2893,9 +3218,9 @@ class AppSessionStore internal constructor(
             mayHaveRun = run.mayHaveRun
             receivedFrame = run.receivedFrame
             degraded = run.degraded
+            snapshot = run.snapshot
         }
         val book = synchronized(runLock) { runBooks[run] }
-        val snapshot = run.snapshot
         if (confirmed) {
             if (book != null && draftBook === book && snapshot != null) {
                 runCatching { book.finish(snapshot, confirmed = true) }.let { _ -> }
@@ -3031,7 +3356,20 @@ class AppSessionStore internal constructor(
                         view.errorMessage = errorMessage
                     }
                 } else {
-                    settleRunBubblesLocked(view, run, streaming = false, failed = if (failed) true else null)
+                    // R12：用户主动停止已确认（Cancelled）必须显式清掉气泡可能残留的 failed 标记，
+                    // 不能因 failed=false 传 null 而保留旧的失败态/「本轮未完成」重试死路。
+                    settleRunBubblesLocked(
+                        view,
+                        run,
+                        streaming = false,
+                        failed = if (nextPhase == RunPhase.Cancelled) {
+                            false
+                        } else if (failed) {
+                            true
+                        } else {
+                            null
+                        },
+                    )
                     if (nextPhase == RunPhase.Cancelled) {
                         view.errorMessage = null
                     } else if (errorMessage != null) {
@@ -3893,6 +4231,51 @@ class AppSessionStore internal constructor(
 
     // ── 后端/模型/思考档位 ──────────────────────────────────────────────
 
+    /** 建会话在途冻结的专业 Bot 收件人槽（发送那一刻写入，`createSessionForDraft` 消费）。 */
+    @Volatile
+    private var frozenCreationBotId: String? = null
+
+    private fun normalizeBotId(botId: String?): String? = botId?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** `GET /agent/bots`：拉专业 Bot 清单（失败静默保留旧值；epoch 变了丢弃迟到结果）。 */
+    fun loadBots() {
+        val epoch = accountEpoch
+        storeScope.launch {
+            try {
+                val bots = withContext(ioDispatcher) { api.fetchBots() }
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(bots = bots) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * 点选专业 Bot（对齐 Apple `CopilotScreen.onSelectBot` + `botSelectionPlan`）：
+     * - 流式/有在飞回答 → 报错拒绝（不改状态）；
+     * - 带范围 Bot → 切到该范围新草稿；全局 Bot 停在已建会话 → 按当前归属开新稿；新对话只写槽；
+     * - 先同步 Bot 指定的后端/模型（不改收件人槽），再写 selectedBotId（newLocalDraft 会清槽）。
+     */
+    fun selectBot(bot: AgentBot) {
+        val state = _state.value
+        if (state.streaming || synchronized(runLock) { activeRuns.isNotEmpty() || currentRun != null }) {
+            setViewError(currentViewKey, accountEpoch, "请等本轮结束再切换专业 Bot")
+            return
+        }
+        val plan: BotSelectionPlan = botSelectionPlan(bot, state.currentSessionId, state.scope)
+        val draftScope = plan.startDraftScope
+        if (draftScope != null) {
+            newLocalDraft(draftScope)
+        }
+        val kind = bot.agentKind.trim()
+        if (kind.isNotEmpty()) selectBackend(kind)
+        val model = bot.model.trim()
+        if (model.isNotEmpty()) selectModel(model)
+        _state.update { it.copy(selectedBotId = plan.botId) }
+    }
+
     fun loadBackends() {
         val epoch = accountEpoch
         storeScope.launch {
@@ -4348,6 +4731,10 @@ class AppSessionStore internal constructor(
             view.contextUsage = ContextUsage(
                 used = stats.contextUsedTokens ?: view.contextUsage?.used,
                 total = stats.contextTotalTokens ?: view.contextUsage?.total,
+                inputTokens = stats.inputTokens,
+                outputTokens = stats.outputTokens,
+                cacheReadTokens = stats.cacheReadTokens,
+                cacheWriteTokens = stats.cacheWriteTokens,
             )
             if (viewKey == currentViewKey) projectLocked(epoch)
         }
@@ -4509,7 +4896,6 @@ class AppSessionStore internal constructor(
     companion object {
         private const val HISTORY_PAGE_SIZE = 200
         private const val MAX_TOKEN_LEN = 8192
-        private const val DELTA_FLUSH_MS = 33L
         private const val DEBUG_MOCK_PREFIX = "debug-mock-"
         internal const val DUPLICATE_NO_ANSWER_TEXT =
             "本轮此前已提交，但服务端未产出回答；请重新发送新问题"
@@ -4595,4 +4981,18 @@ internal class QueuedDraftStorage(private val delegate: DraftStorage) : DraftSto
         } catch (_: Exception) {
         }
     }
+}
+
+/**
+ * N-R6-03：本轮失败/未确认结束时，已排队（disposition=queued）的插话/追问未被后端消费时的
+ * 用户提示。逐条列出未送达文本（单行化，超过 3 条给总数），并提示可重新发送。
+ */
+internal fun unsentQueuedSteersNotice(unsent: List<String>): String {
+    val items = unsent.map { it.replace('\n', ' ').trim() }.filter { it.isNotEmpty() }
+    val preview = if (items.size <= 3) {
+        items.joinToString("；")
+    } else {
+        items.take(3).joinToString("；") + "；等共 ${items.size} 条"
+    }
+    return "本轮失败，已排队的插话/追问未送达：$preview（可重新发送）"
 }

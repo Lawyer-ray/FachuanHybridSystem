@@ -66,6 +66,26 @@ describe('listContractsPage（slim 模式 + 筛选随行）', () => {
     })
   })
 
+  it('caseGroup 映射为 case_group 查询参数（诉讼/非诉分组），未传时不带该键', async () => {
+    const api = client('/api/v1/contracts')
+    api.get.mockReturnValueOnce(respond({ items: [], count: 0, page: 1, num_pages: 0, facets: {} }))
+    await listContractsPage({ page: 1, caseGroup: 'litigation' })
+    expect(api.get).toHaveBeenCalledWith('contracts', {
+      searchParams: { slim: 'true', page: '1', page_size: '50', case_group: 'litigation' },
+    })
+    api.get.mockReturnValueOnce(respond({ items: [], count: 0, page: 1, num_pages: 0, facets: {} }))
+    await listContractsPage({ page: 1, caseGroup: 'nonlitigation', cat: 'advisor' })
+    expect(api.get).toHaveBeenLastCalledWith('contracts', {
+      searchParams: {
+        slim: 'true',
+        page: '1',
+        page_size: '50',
+        case_type: 'advisor',
+        case_group: 'nonlitigation',
+      },
+    })
+  })
+
   it('自定义 pageSize 与全部筛选（status/cat/fee/q）随行，键名映射到后端参数', async () => {
     const api = client('/api/v1/contracts')
     api.get.mockReturnValueOnce(respond({ items: [], count: 0, page: 2, num_pages: 0, facets: {} }))

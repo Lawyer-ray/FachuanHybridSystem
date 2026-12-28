@@ -689,7 +689,9 @@ POST /tasks {message, title?, case_id?}
 - **令牌**：`FACHUAN_KEY_BROKER_TOKEN`。**无论回环还是非回环监听都必须配**，否则 Broker 拒绝启动
   （回环是主机级共享、同机任意进程都能白用上游 Key，C-08）；各 Agent 进程拿同一令牌当 apiKey。
   仅本机临时调试可显式 `FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1` 允许「回环 + 无令牌」启动（启动日志 WARNING，
-  非回环地址即使设 1 也拒绝）。
+  非回环地址即使设 1 也拒绝）。可选配 `FACHUAN_KEY_BROKER_TOKENS`（逗号分隔的 `<调用方名>:<令牌>`，
+  也接受裸令牌）为每个调用方签发独立凭据：Broker 接受「单令牌 ∪ 多令牌」并集里的任一令牌
+  （任一命中即 200，错令牌/空令牌 401），名字只作运维对账不参与鉴权；单令牌一条不动照旧工作。
 - **占槽与换 Key 都在 Broker 侧**：每次 HTTP 请求在 Redis ZSET 上原子占槽（与 Django 服务通道、
   MCP 检索共用同一组 `llm:lease:*` 键），长流式响应后台心跳续租，429/5xx（尚未向客户端吐正文时）
   透明换下一把健康 Key；客户端 4xx 原样透传、不冷却也不重放。

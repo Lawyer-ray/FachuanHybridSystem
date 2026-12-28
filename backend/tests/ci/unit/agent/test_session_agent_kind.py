@@ -38,7 +38,7 @@ class TestModelDefault:
 
 class TestCreateSession:
     @pytest.mark.asyncio
-    @pytest.mark.django_db
+    @pytest.mark.django_db(transaction=True)
     async def test_default_follows_default_agent_kind(self) -> None:
         """不传 kind → 落 `default_agent_kind()`（不是写死的 `pi`）。"""
         from apps.agent.backends.defaults import default_agent_kind
@@ -47,7 +47,7 @@ class TestCreateSession:
         assert session.agent_kind == default_agent_kind()
 
     @pytest.mark.asyncio
-    @pytest.mark.django_db
+    @pytest.mark.django_db(transaction=True)
     async def test_unregistered_default_falls_back_to_pi(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """想要的默认没注册 → 回退 `pi`（「qoder 没装就自动用 pi」那条运营承诺）。"""
         from apps.agent.backends import defaults
@@ -57,7 +57,7 @@ class TestCreateSession:
         assert session.agent_kind == "pi"
 
     @pytest.mark.asyncio
-    @pytest.mark.django_db
+    @pytest.mark.django_db(transaction=True)
     async def test_empty_string_falls_back_to_default(self) -> None:
         """旧调用方（任务式 / 子任务 / 测试）传空串 → 与不传等价，走产品默认。"""
         from apps.agent.backends.defaults import default_agent_kind
@@ -66,7 +66,7 @@ class TestCreateSession:
         assert session.agent_kind == default_agent_kind()
 
     @pytest.mark.asyncio
-    @pytest.mark.django_db
+    @pytest.mark.django_db(transaction=True)
     async def test_explicit_kind_persisted(self) -> None:
         session = await create_session(title="t", user_id=None, agent_kind="pi")
         refreshed = await AgentSession.objects.aget(pk=session.pk)

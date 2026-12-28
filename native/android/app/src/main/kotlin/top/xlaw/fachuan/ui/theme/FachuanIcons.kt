@@ -131,6 +131,76 @@ object FachuanIcons {
         }
     }
 
+    val SidebarCollapse: ImageVector by lazy {
+        strokeIcon("SidebarCollapse") {
+            moveTo(6f, 4.5f)
+            horizontalLineTo(18f)
+            curveTo(19.4f, 4.5f, 20.5f, 5.6f, 20.5f, 7f)
+            verticalLineTo(17f)
+            curveTo(20.5f, 18.4f, 19.4f, 19.5f, 18f, 19.5f)
+            horizontalLineTo(6f)
+            curveTo(4.6f, 19.5f, 3.5f, 18.4f, 3.5f, 17f)
+            verticalLineTo(7f)
+            curveTo(3.5f, 5.6f, 4.6f, 4.5f, 6f, 4.5f)
+            close()
+            moveTo(9.5f, 4.5f)
+            verticalLineTo(19.5f)
+            moveTo(16.6f, 9.4f)
+            lineTo(14f, 12f)
+            lineTo(16.6f, 14.6f)
+        }
+    }
+
+    val SidebarExpand: ImageVector by lazy {
+        strokeIcon("SidebarExpand") {
+            moveTo(6f, 4.5f)
+            horizontalLineTo(18f)
+            curveTo(19.4f, 4.5f, 20.5f, 5.6f, 20.5f, 7f)
+            verticalLineTo(17f)
+            curveTo(20.5f, 18.4f, 19.4f, 19.5f, 18f, 19.5f)
+            horizontalLineTo(6f)
+            curveTo(4.6f, 19.5f, 3.5f, 18.4f, 3.5f, 17f)
+            verticalLineTo(7f)
+            curveTo(3.5f, 5.6f, 4.6f, 4.5f, 6f, 4.5f)
+            close()
+            moveTo(9.5f, 4.5f)
+            verticalLineTo(19.5f)
+            moveTo(13.6f, 9.4f)
+            lineTo(16.2f, 12f)
+            lineTo(13.6f, 14.6f)
+        }
+    }
+
+    val Sparkle: ImageVector by lazy {
+        strokeIcon("Sparkle", strokeWidth = 1.7f) {
+            moveTo(12f, 3.5f)
+            curveTo(12.7f, 7.9f, 16.1f, 11.3f, 20.5f, 12f)
+            curveTo(16.1f, 12.7f, 12.7f, 16.1f, 12f, 20.5f)
+            curveTo(11.3f, 16.1f, 7.9f, 12.7f, 3.5f, 12f)
+            curveTo(7.9f, 11.3f, 11.3f, 7.9f, 12f, 3.5f)
+            close()
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        strokeIcon("Globe", strokeWidth = 1.7f) {
+            moveTo(12f, 3.5f)
+            curveTo(16.7f, 3.5f, 20.5f, 7.3f, 20.5f, 12f)
+            curveTo(20.5f, 16.7f, 16.7f, 20.5f, 12f, 20.5f)
+            curveTo(7.3f, 20.5f, 3.5f, 16.7f, 3.5f, 12f)
+            curveTo(3.5f, 7.3f, 7.3f, 3.5f, 12f, 3.5f)
+            close()
+            moveTo(3.5f, 12f)
+            horizontalLineTo(20.5f)
+            moveTo(12f, 3.5f)
+            curveTo(14.5f, 6.1f, 15.8f, 9f, 15.8f, 12f)
+            curveTo(15.8f, 15f, 14.5f, 17.9f, 12f, 20.5f)
+            curveTo(9.5f, 17.9f, 8.2f, 15f, 8.2f, 12f)
+            curveTo(8.2f, 9f, 9.5f, 6.1f, 12f, 3.5f)
+            close()
+        }
+    }
+
     val Close: ImageVector by lazy {
         strokeIcon("Close", strokeWidth = 2f) {
             moveTo(6.5f, 6.5f)

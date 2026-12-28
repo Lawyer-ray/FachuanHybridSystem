@@ -286,6 +286,20 @@ struct CopilotScreen: View {
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
             onCreateSkill: { payload in try await store.createSkill(payload) },
             onDeleteSkill: { key in try await store.deleteSkill(key: key) },
+            mcp: BotMcpSlice(
+                overview: store.mcpOverview,
+                globalApprovalMode: store.globalApprovalMode,
+                onRefresh: {
+                    await store.loadMcpServers()
+                    await store.loadGlobalApprovalMode()
+                },
+                onCreate: { payload in try await store.createMcpServer(payload) },
+                onUpdate: { id, payload in try await store.updateMcpServer(id: id, payload) },
+                onToggle: { id, enabled in try await store.toggleMcpServer(id: id, enabled: enabled) },
+                onProbe: { id in try await store.probeMcpServer(id: id) },
+                onDelete: { id in try await store.deleteMcpServer(id: id) },
+                onSetGlobalApprovalMode: { mode in try await store.setGlobalApprovalMode(mode) }
+            ),
             onDismissError: {
                 model.taskMonitor?.clearActionMessage()
                 store.dismissError()
@@ -479,7 +493,7 @@ struct CopilotScreen: View {
             onRetry: retryDeadlines
         )
 
-        let chatView = BotChatView(config: BotChatConfiguration(
+        let chatView = attachRuntimeBridges(to: BotChatView(config: BotChatConfiguration(
             session: sessionSlice,
             conversation: conversationSlice,
             workspace: workspaceSlice,
@@ -489,8 +503,7 @@ struct CopilotScreen: View {
             focusComposerTrigger: composerFocusTrigger,
             deadline: deadlineSlice
         ))
-        .environment(\.sessionCommandContext, commandContext)
-        // 隐私遮罩已上移到 AppRootView 根层（同时覆盖 Web / 认证页 / secondary-bot 窗口），此处不再叠局部 overlay。
+        .environment(\.sessionCommandContext, commandContext))
 
         let withSheets = attachSheets(to: chatView, accountKey: accountKey)
         return attachLifecycle(

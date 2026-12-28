@@ -82,6 +82,11 @@ class CaseInfo:
     # 调用方也能按案件覆盖——不再是一句埋在脚本里的伪造文案。
     is_emergency: str = "1"
     urgentmemo: str = URGENT_MEMO_DEFAULT
+    # 刑事案件专属字段（category == "05" 时 OA 显示 #xsTypeId 行）：
+    # project_fzxyr（姓 名：犯罪嫌疑人/被告人/受益人姓名）与
+    # project_wtr_relation（与委托人关系，如「父亲」「配偶」「本人」）。
+    criminal_party_name: str = ""
+    criminal_client_relation: str = ""
 
 
 @dataclass

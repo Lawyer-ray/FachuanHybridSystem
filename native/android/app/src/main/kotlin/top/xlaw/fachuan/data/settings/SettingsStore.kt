@@ -13,11 +13,16 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import top.xlaw.fachuan.core.security.AccountNamespace
+import top.xlaw.fachuan.core.state.decodeSessionIdList
+import top.xlaw.fachuan.core.state.encodeSessionIdList
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 应用设置（对齐 REVIEW §2.3「设置：DataStore Preferences 1.3.0，仅存轻量偏好；不塞大对象 JSON」）。
@@ -48,6 +53,30 @@ data class AppSettings(
     val courtSmsLastScanAtMs: Long = 0L,
     /** 可选：4 位手机号尾号，供无私有插件后端过一张网送达核验。 */
     val courtSmsPhoneTail4: String = "",
+    /**
+     * 平板双栏 Bot 侧边栏是否收起（默认展开 = false）。
+     * 仅在宽度 ≥ Expanded 且高度 ≥ Medium 的双栏形态生效；单栏 Modal 抽屉不使用此开关。
+     */
+    val sidebarCollapsed: Boolean = false,
+    /** 生物识别锁总开关（默认关闭：不打扰现有用户，开启后回前台/超时需验证身份）。 */
+    val biometricLockEnabled: Boolean = false,
+    /** 后台锁定超时（分钟；0=立即 / 1 / 5 / 15）。 */
+    val biometricLockTimeoutMinutes: Int = 5,
+    /** 切入后台时立即遮挡画面（Apple `lockOnInactive` 语义；默认关闭）。 */
+    val lockOnInactive: Boolean = false,
+)
+
+/**
+ * L4 本机会话偏好（置顶/归档，客户端侧本地元数据；与服务器/账号数据无同步契约）。
+ *
+ * 安全审计 C-01 / R2-14：不得放进全局 [AppSettings]，必须按账号命名空间隔离读写，
+ * 否则同设备换号后新账号会继承旧账号的置顶/归档 session id。
+ */
+data class SessionOrganization(
+    /** 置顶会话 id（与归档互斥，默认空）。 */
+    val pinnedSessionIds: List<String> = emptyList(),
+    /** 已归档会话 id（默认空，抽屉默认隐藏）。 */
+    val archivedSessionIds: List<String> = emptyList(),
 )
 
 /**
@@ -121,6 +150,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     /** 最近一次观测/写入的设置快照（进程内同步缓存；首帧默认 [AppSettings]）。 */
     val latest: AppSettings get() = cached
 
+    /** 账号命名空间 → 最近一次观测/写入的 L4 会话偏好（仅内存缓存，供 Compose 首帧取值）。 */
+    private val sessionOrganizationCache = ConcurrentHashMap<String, SessionOrganization>()
+
     val flow: Flow<AppSettings> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
@@ -152,6 +184,10 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         courtSmsLastSystemId = this[Keys.courtSmsLastSystemId] ?: 0L,
         courtSmsLastScanAtMs = this[Keys.courtSmsLastScanAtMs] ?: 0L,
         courtSmsPhoneTail4 = this[Keys.courtSmsPhoneTail4] ?: "",
+        sidebarCollapsed = this[Keys.sidebarCollapsed] ?: false,
+        biometricLockEnabled = this[Keys.biometricLockEnabled] ?: false,
+        biometricLockTimeoutMinutes = this[Keys.biometricLockTimeoutMinutes] ?: 5,
+        lockOnInactive = this[Keys.lockOnInactive] ?: false,
     )
 
     private fun MutablePreferences.write(settings: AppSettings) {
@@ -167,6 +203,14 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         this[Keys.courtSmsLastSystemId] = settings.courtSmsLastSystemId
         this[Keys.courtSmsLastScanAtMs] = settings.courtSmsLastScanAtMs
         this[Keys.courtSmsPhoneTail4] = settings.courtSmsPhoneTail4
+        this[Keys.sidebarCollapsed] = settings.sidebarCollapsed
+        this[Keys.biometricLockEnabled] = settings.biometricLockEnabled
+        this[Keys.biometricLockTimeoutMinutes] = settings.biometricLockTimeoutMinutes
+        this[Keys.lockOnInactive] = settings.lockOnInactive
+        // L4 置顶/归档按账号命名空间存（[updateSessionOrganization]），全局键永不再写入；
+        // 顺手清掉旧版本遗留的全局键，避免旧账号元数据长期留在磁盘上（R2-14）。
+        remove(LegacyKeys.pinnedSessionIds)
+        remove(LegacyKeys.archivedSessionIds)
     }
 
     private fun <T> MutablePreferences.putOrRemove(key: Preferences.Key<T>, value: T?) {
@@ -190,6 +234,113 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val courtSmsLastSystemId = longPreferencesKey("court_sms_last_system_id")
         val courtSmsLastScanAtMs = longPreferencesKey("court_sms_last_scan_at_ms")
         val courtSmsPhoneTail4 = stringPreferencesKey("court_sms_phone_tail4")
+        val sidebarCollapsed = booleanPreferencesKey("sidebar_collapsed")
+        val biometricLockEnabled = booleanPreferencesKey("biometric_lock_enabled")
+        val biometricLockTimeoutMinutes = androidx.datastore.preferences.core.intPreferencesKey(
+            "biometric_lock_timeout_minutes",
+        )
+        val lockOnInactive = booleanPreferencesKey("lock_on_inactive")
+    }
+
+    /**
+     * 旧版本全局置顶/归档键（不含账号维度，C-01 残留）。只用于清理，不再读取。
+     */
+    private object LegacyKeys {
+        val pinnedSessionIds = stringPreferencesKey("pinned_session_ids")
+        val archivedSessionIds = stringPreferencesKey("archived_session_ids")
+    }
+
+    private data class SessionOrgKeys(val pinned: Preferences.Key<String>, val archived: Preferences.Key<String>)
+
+    private fun sessionOrgKeys(namespace: String): SessionOrgKeys = SessionOrgKeys(
+        pinned = stringPreferencesKey("pinned_session_ids_$namespace"),
+        archived = stringPreferencesKey("archived_session_ids_$namespace"),
+    )
+
+    /**
+     * 会话偏好的账号命名空间后缀：对 `state.accountId`（已是 `acct-<hash>`）再做一次
+     * [AccountNamespace] 派生，键名不出现任何明文账号信息；空/空白账号 fail-closed 返回 null。
+     */
+    private fun orgNamespace(accountId: String?): String? {
+        val trimmed = accountId?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return AccountNamespace.fromAccountId(trimmed).value
+    }
+
+    private fun Preferences.toSessionOrganization(namespace: String): SessionOrganization {
+        val keys = sessionOrgKeys(namespace)
+        return SessionOrganization(
+            pinnedSessionIds = decodeSessionIdList(this[keys.pinned]),
+            archivedSessionIds = decodeSessionIdList(this[keys.archived]),
+        )
+    }
+
+    private fun MutablePreferences.writeSessionOrganization(namespace: String, organization: SessionOrganization) {
+        val keys = sessionOrgKeys(namespace)
+        putOrRemove(keys.pinned, encodeSessionIdList(organization.pinnedSessionIds).ifEmpty { null })
+        putOrRemove(keys.archived, encodeSessionIdList(organization.archivedSessionIds).ifEmpty { null })
+    }
+
+    /**
+     * 观察指定账号的置顶/归档偏好（L4，R2-14）。accountId 为空（未登录）时恒返回空偏好，
+     * 绝不读全局/其它账号键。
+     */
+    fun sessionOrganizationFlow(accountId: String?): Flow<SessionOrganization> {
+        val namespace = orgNamespace(accountId) ?: return flowOf(SessionOrganization())
+        return dataStore.data
+            .catch { error ->
+                if (error is IOException) emit(emptyPreferences()) else throw error
+            }.map { it.toSessionOrganization(namespace) }
+            .onEach { sessionOrganizationCache[namespace] = it }
+    }
+
+    /** 首帧同步快照（仅本进程内已观测/写入过的账号；未命中默认空偏好）。 */
+    fun sessionOrganizationSnapshot(accountId: String?): SessionOrganization {
+        val namespace = orgNamespace(accountId) ?: return SessionOrganization()
+        return sessionOrganizationCache[namespace] ?: SessionOrganization()
+    }
+
+    /**
+     * 原子读写指定账号的置顶/归档偏好；未登录（accountId 为空）时 no-op（fail-closed）。
+     * 同时清除旧版本无账号维度的全局键（不迁移：无法判断旧全局值属于哪个账号）。
+     */
+    suspend fun updateSessionOrganization(
+        accountId: String?,
+        transform: (SessionOrganization) -> SessionOrganization,
+    ) {
+        val namespace = orgNamespace(accountId) ?: return
+        dataStore.edit { prefs ->
+            val next = transform(prefs.toSessionOrganization(namespace))
+            prefs.writeSessionOrganization(namespace, next)
+            prefs.remove(LegacyKeys.pinnedSessionIds)
+            prefs.remove(LegacyKeys.archivedSessionIds)
+            sessionOrganizationCache[namespace] =
+                SessionOrganization(
+                    pinnedSessionIds = decodeSessionIdList(encodeSessionIdList(next.pinnedSessionIds)),
+                    archivedSessionIds = decodeSessionIdList(encodeSessionIdList(next.archivedSessionIds)),
+                )
+        }
+    }
+
+    /** 清空指定账号的置顶/归档偏好（换号/清理用；不动其它账号命名空间）。 */
+    suspend fun clearSessionOrganization(accountId: String?) {
+        val namespace = orgNamespace(accountId) ?: return
+        dataStore.edit { prefs ->
+            val keys = sessionOrgKeys(namespace)
+            prefs.remove(keys.pinned)
+            prefs.remove(keys.archived)
+            prefs.remove(LegacyKeys.pinnedSessionIds)
+            prefs.remove(LegacyKeys.archivedSessionIds)
+            sessionOrganizationCache.remove(namespace)
+        }
+    }
+
+    /** 清除旧版本遗留的全局置顶/归档键（升级/换号/登出时调用；不触碰按账号存储的偏好）。 */
+    suspend fun purgeLegacySessionOrganization() {
+        dataStore.edit { prefs ->
+            prefs.remove(LegacyKeys.pinnedSessionIds)
+            prefs.remove(LegacyKeys.archivedSessionIds)
+        }
     }
 
     companion object {

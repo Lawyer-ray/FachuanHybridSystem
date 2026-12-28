@@ -78,7 +78,7 @@ export function TermBar({
         <span className="text-small whitespace-nowrap tabular-nums text-muted-foreground">
           {t.start} → {t.end}
         </span>
-        <span className="text-meta whitespace-nowrap text-muted-foreground/70">共 {t.totalDays} 天</span>
+        <span className="text-meta whitespace-nowrap text-muted-foreground">共 {t.totalDays} 天</span>
         <span className={'ml-auto text-small font-[650] whitespace-nowrap tabular-nums ' + headCls}>
           {termHeadline(t.daysLeft)}
         </span>
@@ -146,7 +146,7 @@ export function TermBar({
         )}
       </div>
 
-      <div className="relative mt-1.5 flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-meta tabular-nums text-muted-foreground/70 min-[1900px]:text-meta">
+      <div className="relative mt-1.5 flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-meta tabular-nums text-muted-foreground min-[1900px]:text-meta">
         <span>{t.start}</span>
         {legend ? (
           <span className="text-muted-foreground">{legend}</span>

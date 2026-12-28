@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_safe_path
 
 
 def auto_namer_process_by_path(
@@ -26,7 +27,8 @@ def auto_namer_process_by_path(
         limit: 可选，最多处理多少个文件。
         preview_page: 可选，预览页序号。
     """
-    payload: dict[str, Any] = {"file_path": file_path}
+    # B-INJ-14：MCP 侧先拒路径穿越 / 网络路径 / 控制字符再发请求。
+    payload: dict[str, Any] = {"file_path": require_safe_path(file_path, "file_path")}
     if prompt:
         payload["prompt"] = prompt
     if model:

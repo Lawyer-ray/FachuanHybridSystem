@@ -117,6 +117,12 @@ final class RunRegistry {
         activeRuns[session.key] = run
         activeOrder.removeAll { $0 == session.key }
         activeOrder.append(session.key)
+        TurnStatsLedger.shared.register(
+            turnID: run.id,
+            userID: run.userID,
+            bubbleIDs: Array(run.bubbles.values),
+            draftKey: session.key
+        )
         session.turn?.task?.cancel()
         session.turn = run
         session.historyRequest = UUID()
@@ -140,6 +146,7 @@ final class RunRegistry {
                 activeOrder.append(key)
             }
         }
+        TurnStatsLedger.shared.updateDraftKey(turnID: activeRun?.id ?? session.turn?.id, key: key)
     }
 
     func contains(_ session: SessionRuntime, _ run: SessionRun) -> Bool {
@@ -156,6 +163,9 @@ final class RunRegistry {
             activeRuns.removeValue(forKey: session.key)
             activeOrder.removeAll { $0 == session.key }
         }
+        // 收尾时间兜底：正常流式已在最后一栏 done 帧写入；未走到 done（断线/停止/
+        // 首帧前失败）时以 release 时刻为终点。只落第一次（recordDone 幂等）。
+        TurnStatsLedger.shared.recordDone(turnID: run.id)
     }
 
     /// 失权、删除和登出不请求服务器停止。把旧结果留在原账号的待核对区。
@@ -166,6 +176,7 @@ final class RunRegistry {
                 run.deltaFlushTask = nil
                 run.task?.cancel()
                 if let id = run.sendID { drafts.hold(id) }
+                TurnStatsLedger.shared.forget(turnID: run.id)
             }
             activeRuns.removeValue(forKey: key)
             activeOrder.removeAll { $0 == key }

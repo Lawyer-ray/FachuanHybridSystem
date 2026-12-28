@@ -369,7 +369,7 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
           <Button type="button" variant="outline" onClick={back} disabled={saving}>
             取消
           </Button>
-          <span className="ml-auto text-meta text-muted-foreground/80">
+          <span className="ml-auto text-meta text-muted-foreground">
             {dirty ? '有未保存的改动' : '没有改动'}
           </span>
         </div>

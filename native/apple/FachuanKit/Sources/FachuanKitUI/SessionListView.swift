@@ -141,7 +141,6 @@ public struct SessionListView: View {
     public let activeSection: SessionSidebarSection
     /// 可选外置命令面板宿主回调（macOS 由 BotChatView 以支持点击空白关闭的全窗浮层承载；nil 回退 sheet）。
     public let onOpenCommandPaletteHost: (() -> Void)?
-
     @Environment(\.sessionCommandContext) var commandContext
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -462,6 +461,7 @@ public struct SessionListView: View {
                 onLogout: onLogout
             )
         }
+        .fachuanChromeScale()
         .textSelection(.disabled)
         .background(FachuanMaterial.sidebarBackground(reduceTransparency: reduceTransparency))
         .onAppear {

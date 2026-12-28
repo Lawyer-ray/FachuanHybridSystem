@@ -322,6 +322,9 @@ internal static class CredentialClearGuard
     }
 }
 
+/// <summary>Auth generation snapshot used to fence out-of-band token candidates.</summary>
+public readonly record struct TokenGeneration(long Epoch, long WriteGeneration);
+
 /// <summary>
 /// The single token source and single flight refresh authority.
 /// </summary>
@@ -336,6 +339,9 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     private long _epoch;
     private long _refreshAttempt;
+    // Incremented under _stateLock on every token-store write (login/save/refresh/logout).
+    // Fences out-of-band candidates (Web tokenUpdate) captured before a newer write landed.
+    private long _writeGeneration;
     private FachuanException? _lastRefreshError;
 
     public event Action<TokenPair?>? TokenChanged;
@@ -444,6 +450,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
+            _writeGeneration = unchecked(_writeGeneration + 1);
             _lastRefreshError = null; // stale errors from the previous session must not leak into waiters
             clearError = TryStore(_store.Clear);
             Notify(null);
@@ -461,6 +468,45 @@ public sealed class AuthManager : ITokenStore, IDisposable
     {
         SaveAndNotify(tokens);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Generation-checked save for token candidates captured externally and verified
+    /// asynchronously (e.g. the Web bridge <c>tokenUpdate</c> after <c>GET /organization/me</c>).
+    /// Call <see cref="CaptureTokenGeneration"/> BEFORE starting the async verification; the
+    /// candidate is dropped when any token write (logout/login, a completed refresh, another
+    /// tokenUpdate) happened in between, so a late older candidate can never overwrite a fresher
+    /// pair that already landed. Returns true only when the stored pair changed and
+    /// <see cref="TokenChanged"/> was raised; replaying the identical candidate is a no-op
+    /// (false, no event).
+    /// </summary>
+    public bool SaveTokensIfNewer(TokenPair candidate, TokenGeneration observed)
+    {
+        lock (_stateLock)
+        {
+            if (_epoch != observed.Epoch || _writeGeneration != observed.WriteGeneration) return false;
+            var current = _store.Load();
+            if (current != null
+                && string.Equals(current.Access, candidate.Access, StringComparison.Ordinal)
+                && string.Equals(current.Refresh, candidate.Refresh, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            _writeGeneration = unchecked(_writeGeneration + 1);
+            _lastRefreshError = null;
+            _ = TryStore(() => _store.Save(candidate));
+            Notify(candidate);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Snapshot of the auth write generation to pair with an out-of-band candidate; pass the
+    /// result to <see cref="SaveTokensIfNewer"/>. Taken under the same lock as every token write.
+    /// </summary>
+    public TokenGeneration CaptureTokenGeneration()
+    {
+        lock (_stateLock) return new TokenGeneration(_epoch, _writeGeneration);
     }
 
     /// <summary>
@@ -570,6 +616,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
                         if (e.Kind == ErrorKind.Unauthorized && _store.Load() is { } now && now.Refresh == observed.Refresh)
                         {
                             _epoch = unchecked(_epoch + 1);
+                            _writeGeneration = unchecked(_writeGeneration + 1);
                             _ = TryStore(_store.Clear); // token already rejected server-side: keep Unauthorized
                             Notify(null);
                         }
@@ -591,6 +638,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 // discard the refreshed pair without saving) or this commit wins and a later
                 // logout clears it afterwards.
                 if (_epoch != startEpoch) throw FachuanException.Cancelled();
+                _writeGeneration = unchecked(_writeGeneration + 1);
                 // Best-effort persistence: FileCredentialStore updates its in-memory copy first, so
                 // the refreshed pair stays usable for this session even if the disk write failed.
                 _ = TryStore(() => _store.Save(pair));
@@ -703,6 +751,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
+            _writeGeneration = unchecked(_writeGeneration + 1);
             _lastRefreshError = null;
             _ = TryStore(() => _store.Save(pair)); // persist best-effort; Never leave subscribers stale
             Notify(pair);

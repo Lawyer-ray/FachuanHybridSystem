@@ -372,6 +372,68 @@ extension CopilotStore {
         await loadSkills()
     }
 
+    // MARK: - MCP Servers
+
+    public func loadMcpServers() async {
+        if drafts.isActive, let result = try? await api.fetchMcpServers(), drafts.isActive {
+            mcpOverview = result
+        }
+    }
+
+    public func createMcpServer(_ payload: McpServerCreateRequest) async throws -> ExternalMcpServerOut {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let created = try await api.createMcpServer(payload)
+        await loadMcpServers()
+        return created
+    }
+
+    public func updateMcpServer(id: String, _ payload: McpServerUpdateRequest) async throws -> ExternalMcpServerOut {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let updated = try await api.updateMcpServer(id: id, payload)
+        if let idx = mcpOverview.externalServers.firstIndex(where: { $0.id == id }) {
+            mcpOverview.externalServers[idx] = updated
+        } else {
+            await loadMcpServers()
+        }
+        return updated
+    }
+
+    public func toggleMcpServer(id: String, enabled: Bool) async throws -> ExternalMcpServerOut {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let updated = try await api.toggleMcpServer(id: id, enabled: enabled)
+        if let idx = mcpOverview.externalServers.firstIndex(where: { $0.id == id }) {
+            mcpOverview.externalServers[idx] = updated
+        }
+        return updated
+    }
+
+    public func probeMcpServer(id: String) async throws -> McpServerProbeOut {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let outcome = try await api.probeMcpServer(id: id)
+        if let idx = mcpOverview.externalServers.firstIndex(where: { $0.id == id }) {
+            mcpOverview.externalServers[idx] = outcome.server
+        }
+        return outcome
+    }
+
+    public func deleteMcpServer(id: String) async throws {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        try await api.deleteMcpServer(id: id)
+        mcpOverview.externalServers.removeAll { $0.id == id }
+    }
+
+    public func loadGlobalApprovalMode() async {
+        if drafts.isActive, let result = try? await api.fetchGlobalApprovalMode(), drafts.isActive {
+            globalApprovalMode = result.resolvedMode
+        }
+    }
+
+    public func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let saved = try await api.setGlobalApprovalMode(mode)
+        globalApprovalMode = saved.resolvedMode
+    }
+
     public func loadUsage(days: Int = 30) async {
         if drafts.isActive, let result = try? await api.fetchUsage(days: days), drafts.isActive {
             usage = result

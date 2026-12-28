@@ -3,10 +3,10 @@ package top.xlaw.fachuan
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.fragment.app.FragmentActivity
 import top.xlaw.fachuan.core.security.DeepLink
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.deeplink.DeepLinkHandler
@@ -23,7 +23,7 @@ import top.xlaw.fachuan.ui.FachuanRoot
  * - 通知点击（[PendingNotifier] 的 PendingIntent）：只带 navigation extra，不直接审批/执行；
  * - 分享入站（ACTION_SEND / ACTION_SEND_MULTIPLE）：[ShareIntake] 解析文本与附件，进本地草稿。
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     /** 入站事件（Compose 状态，Root 消费后清空）。 */
     private val incomingState = mutableStateOf<IncomingIntent?>(null)
 

@@ -10,9 +10,11 @@ import logging
 import os
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.http import HttpResponse
 from django.utils import timezone
 from ninja import Query, Router, Schema
+from ninja.errors import HttpError
 
 from apps.core.http.download import build_download_response
 from apps.core.security.auth import JWTOrSessionAuth
@@ -24,6 +26,7 @@ from ..services.approval import RiskLevel, _waiter_is_alive, classify_risk, deci
 from ..services.approval import list_approvals as list_approval_records
 from ..services.approval import list_pending_for_user as list_pending_approvals
 from ..services.approval import needs_second_confirmation, request_approval
+from ..services.approval.policy import get_global_approval_mode, set_global_approval_mode
 from ..services.approval.queries import approval_export_csv, list_approvals_for_export
 from ._helpers import _current_user, _user_id
 
@@ -208,6 +211,38 @@ async def list_approvals(request: Any, limit: int = 50) -> list[dict[str, Any]]:
         }
         for a in records
     ]
+
+
+class ApprovalModeIn(Schema):
+    mode: str
+
+
+class ApprovalModeOut(Schema):
+    mode: str
+    critical_protected: bool = True
+
+
+@router.get("/approval/mode", response=ApprovalModeOut)
+async def get_approval_mode(request: Any) -> ApprovalModeOut:
+    """读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。"""
+    uid = _user_id(request)
+    if uid is None:
+        raise HttpError(401, "未登录")
+    mode = await sync_to_async(get_global_approval_mode, thread_sensitive=True)(user_id=uid)
+    return ApprovalModeOut(mode=mode, critical_protected=True)
+
+
+@router.put("/approval/mode", response=ApprovalModeOut)
+async def update_approval_mode(request: Any, body: ApprovalModeIn) -> ApprovalModeOut:
+    """切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。"""
+    uid = _user_id(request)
+    if uid is None:
+        raise HttpError(401, "未登录")
+    try:
+        saved = await sync_to_async(set_global_approval_mode, thread_sensitive=True)(user_id=uid, mode=body.mode)
+    except ValueError as exc:
+        raise HttpError(422, str(exc)) from exc
+    return ApprovalModeOut(mode=saved, critical_protected=True)
 
 
 @router.get("/approvals/export")

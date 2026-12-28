@@ -10,6 +10,9 @@
 
 import type { WorkbenchFilter } from './types'
 
+/** 列表页分组（对应后端 case_group）；null = /projects 全部项目兼容页 */
+export type ProjectGroup = 'litigation' | 'nonlitigation'
+
 /** 空白项目的默认案型（后端 case_type 枚举） */
 export const DEFAULT_CASE_TYPE = 'civil'
 

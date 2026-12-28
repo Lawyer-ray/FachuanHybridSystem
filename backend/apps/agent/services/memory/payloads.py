@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from django.db.models import Exists, OuterRef
 
 from ...models import AgentMemory
-from .scopes import anchor_q, can_curate_scope, visible_queryset
+from .scopes import anchor_q, anchor_visible_queryset, can_curate_scope, visible_queryset
 from .search import search_memories
 
 if TYPE_CHECKING:
@@ -67,6 +67,12 @@ def list_memories_payload(
     本项目/本案上的笔记（两个都给时取并集，与注入侧 ``anchor_q`` 同一语义，
     避免「面板看到 5 条、注入只有 3 条」这种两套口径）。
 
+    带锚点查询走 :func:`anchor_visible_queryset`（同团队全体 + 含 ``pending``，
+    与注入侧同口径）：新闻 B-INJ-10 之后 MCP 未经审批写入的项目笔记落 ``pending``，
+    必须能被同团队律师在项目面板看到并点确认（``confirm_note``）；若仍用
+    ``visible_queryset``（仅本人）同团队同事们写的笔记根本列不出来，也就无从确认。
+    ``include_superseded=True`` 保留「已被推翻」条目（面板要标出它们）。
+
     ``offset`` 供「加载更多」翻页。排序显式写成 ``(-created_at, id)``：只按
     时间排时同一秒写入的多条顺序不稳定，翻页会漏条或重复条（id 只是决胜位，
     不承担语义）。
@@ -75,12 +81,21 @@ def list_memories_payload(
         statuses: tuple[str, ...] = (status,)
     else:
         statuses = (AgentMemory.Status.PENDING, AgentMemory.Status.ACTIVE)
-    queryset = visible_queryset(lawyer, include_status=statuses)
-    if scope:
-        queryset = queryset.filter(scope=scope)
     anchor = anchor_q(contract_id=contract_id, case_id=case_id)
     if anchor is not None:
-        queryset = queryset.filter(anchor)
+        # 带锚点 = 项目/案件笔记：同团队可见（与注入侧 anchor_visible_queryset 同口径），
+        # 且必须含 pending（B-INJ-10：MCP 未审批写入的笔记要能被同团队律师看到并确认）。
+        queryset = anchor_visible_queryset(
+            lawyer,
+            contract_id=contract_id,
+            case_id=case_id,
+            include_status=statuses,
+            include_superseded=True,
+        )
+    else:
+        queryset = visible_queryset(lawyer, include_status=statuses)
+    if scope:
+        queryset = queryset.filter(scope=scope)
     # 一条被谁推翻 = 存在另一条把 supersedes 指向它（注解而不是逐行查，避免 N+1）
     queryset = queryset.annotate(is_superseded=Exists(AgentMemory.objects.filter(supersedes=OuterRef("pk"))))
     bounded = max(1, min(limit, 300))

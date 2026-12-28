@@ -132,6 +132,37 @@ class TestOutboundUrl:
         with pytest.raises(EntryResolutionError):
             validate_outbound_url("https://nope.example/a", resolver=lambda _h: [])
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "192.88.99.1",  # 6to4 中继任播（已废弃，弱 is_global 曾判 True）
+            "2001:20::1",  # ORCHIDv2（非全局路由）
+            "fec0::1",  # 已废弃 site-local
+            "64:ff9b::7f00:1",  # NAT64 well-known prefix 内嵌 127.0.0.1
+            "::ffff:127.0.0.1",  # IPv4-mapped IPv6
+            "::ffff:0:a00:1",  # IPv4-translated IPv6（内嵌 10.0.0.1）
+        ],
+    )
+    def test_rejects_special_ranges_blocked_by_shared_guard(self, raw: str) -> None:
+        """R2-01：弱 ``is_global`` 口径漏掉的特殊段必须由共享 BLOCKED_NETS 拦下。"""
+        assert is_public_ip(raw) is False
+        with pytest.raises(EntryResolutionError):
+            validate_outbound_url(f"https://[{raw}]/a" if ":" in raw else f"https://{raw}/a")
+
+    def test_rejects_hostname_resolving_to_blocked_special_range(self) -> None:
+        with pytest.raises(EntryResolutionError):
+            validate_outbound_url("https://alias.example/a", resolver=lambda _h: ["192.88.99.1"])
+        with pytest.raises(EntryResolutionError):
+            validate_outbound_url("https://alias.example/a", resolver=lambda _h: ["64:ff9b::7f00:1"])
+
+    def test_returns_pinned_target_parts(self) -> None:
+        """返回值必须携带可钉 IP 的请求部件（pinned_url / Host / SNI），供请求层消除 rebinding。"""
+        target = validate_outbound_url("https://short.example.gov.cn/abc?x=1", resolver=_public_resolver)
+        assert target.pinned_ip == PUBLIC_IP
+        assert target.pinned_url == f"https://{PUBLIC_IP}:443/abc?x=1"
+        assert target.host_header == "short.example.gov.cn"
+        assert target.sni_hostname == "short.example.gov.cn"
+
     def test_accepts_public(self) -> None:
         """公网地址放行。契约是「不合法才抛」，所以断言的是**它真的走到了 DNS 校验**。"""
         resolved: list[str] = []
@@ -271,6 +302,46 @@ class TestHttpPath:
         assert "内网" in outcome.reason
         # 只发出了第一跳，第二跳在发请求之前就被拦下
         assert len(free_hosts) == 1
+
+    def test_requests_are_pinned_to_validated_ip_with_host_and_sni(self) -> None:
+        """R2-01：实际请求必须钉在已校验 IP 上（Host/SNI 保留原域名），不再二次解析 DNS。"""
+        seen: list[Any] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, headers={"content-type": "application/pdf"}, content=PDF_BYTES)
+
+        resolver, _ = _resolver(handler)
+        assert resolver.resolve([_HOP], sms_id=1).ok
+
+        assert seen, "应当发出请求"
+        req = seen[0]
+        assert req.url.host == PUBLIC_IP, "连接目标必须替换成已校验 IP（钉 IP）"
+        assert req.headers["host"] == "short.example.gov.cn"
+        assert req.extensions.get("sni_hostname") == "short.example.gov.cn"
+
+    def test_dns_rebinding_after_validation_cannot_redirect_connection(self) -> None:
+        """校验返回公网、随后 DNS 改成内网（rebinding）时，连接仍指向校验通过的那个 IP。"""
+        answers = iter([[PUBLIC_IP], [PUBLIC_IP], ["127.0.0.1"], ["127.0.0.1"]])
+        resolver_ips = lambda _host: next(answers, ["127.0.0.1"])  # noqa: E731
+        seen_hosts: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_hosts.append(request.url.host)
+            return httpx.Response(200, headers={"content-type": "application/pdf"}, content=PDF_BYTES)
+
+        storage = _MemStorage()
+        resolver = DocumentEntryResolver(
+            client_factory=_client_factory(handler),
+            host_resolver=resolver_ips,
+            allow_browser=False,
+            storage=storage,
+        )
+        outcome = resolver.resolve([_HOP], sms_id=3)
+
+        assert outcome.ok, outcome.reason
+        # 请求 URL 的主机是已校验 IP 而不是域名：httpx 不会再去解析 rebound 后的 127.0.0.1。
+        assert seen_hosts == [PUBLIC_IP]
 
     def test_too_many_redirects(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:

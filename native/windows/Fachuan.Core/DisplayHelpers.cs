@@ -48,6 +48,47 @@ public static class DisplayText
         return first.ToUpperInvariant();
     }
 
+    /// <summary>
+    /// Truncates to at most <paramref name="maxChars"/> UTF-16 code units without ever splitting a
+    /// surrogate pair or a grapheme cluster (combining sequence / emoji ZWJ). This is the fixed-WCHAR-
+    /// buffer-safe variant for Win32 tooltips (NOTIFYICONDATAW.szTip = 128 WCHAR,
+    /// THUMBBUTTON.szTip = 260 WCHAR): the result never exceeds the buffer limit, and a boundary
+    /// that would cut through an emoji drops that whole grapheme instead of producing a lone
+    /// surrogate (audit R1 T9). Null/empty/limit&lt;=0 returns "".
+    /// </summary>
+    public static string TruncateSafe(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || maxChars <= 0) return "";
+        if (text.Length <= maxChars) return text;
+        // ParseCombiningCharacters gives the start index of every text element; the end of element
+        // i is the start of element i+1 (or the string length). Keep elements while the cumulative
+        // UTF-16 length stays within maxChars.
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        var keep = 0;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var end = i + 1 < starts.Length ? starts[i + 1] : text.Length;
+            if (end > maxChars) break;
+            keep = end;
+        }
+        return keep == 0 ? "" : text[..keep];
+    }
+
+    /// <summary>
+    /// Truncates to at most <paramref name="maxElements"/> text elements (graphemes), keeping every
+    /// kept element whole. Unlike <see cref="TruncateSafe"/> the UTF-16 length may be up to 2x the
+    /// element count (an emoji is 2 units, a ZWJ family many more); use this for UI text where the
+    /// user counts visible characters, e.g. tool-arg JSON previews.
+    /// </summary>
+    public static string TruncateByTextElements(string? text, int maxElements)
+    {
+        if (string.IsNullOrEmpty(text) || maxElements <= 0) return "";
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        if (starts.Length <= maxElements) return text;
+        var end = maxElements < starts.Length ? starts[maxElements] : text.Length;
+        return text[..end];
+    }
+
     /// <summary>Title bar subtitle: trims, keeps <= maxChars, otherwise truncates by text elements + ellipsis.</summary>
     public static string TitleBarSubtitle(string? title, int maxChars = 24)
     {
@@ -104,6 +145,35 @@ public static class MessageActions
 {
     public static bool CanRegenerate(CopilotMessage m) => m.FinishReason is null or "ok" or "degraded";
     public static bool CanContinue(CopilotMessage m) => m.Truncated || m.FinishReason is "cancelled" or "error";
+
+    /// <summary>
+    /// True for a finished assistant bubble whose turn failed (SSE error frame / error finish) and
+    /// can be retried by re-sending the prompting user message as a fresh turn (R1 F-05).
+    /// </summary>
+    public static bool CanRetry(CopilotMessage m) =>
+        m.Role == MessageRole.Assistant && !m.Streaming
+        && (m.Failed || string.Equals(m.FinishReason, "error", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The wire text to re-send when retrying the assistant row at <paramref name="index"/>: the
+    /// nearest earlier user message. Null when the row is not retryable, has no prompting user
+    /// row, or that prompt is blank.
+    /// </summary>
+    public static string? RetryPrompt(IReadOnlyList<CopilotMessage>? messages, int index)
+    {
+        if (messages is null || index < 0 || index >= messages.Count) return null;
+        if (!CanRetry(messages[index])) return null;
+        for (var i = index - 1; i >= 0; i--)
+        {
+            var row = messages[i];
+            if (row.Role == MessageRole.User)
+            {
+                var text = (row.OutboundText ?? row.Content ?? "").Trim();
+                return text.Length == 0 ? null : text;
+            }
+        }
+        return null;
+    }
 }
 
 /// <summary>Attachment size limits shared by the Shell pickers/drop/paste paths.</summary>

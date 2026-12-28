@@ -6,6 +6,7 @@ Contract Schemas - Payment
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, ClassVar
 
 from django.utils.dateparse import parse_date
@@ -50,6 +51,12 @@ class ContractPaymentIn(Schema):
 
 class ContractPaymentOut(ModelSchema, SchemaMixin):
     invoice_status_label: str
+    # 显式覆盖，而不是让 ModelSchema 从 DecimalField 自动生成：后者在 OpenAPI
+    # serialization 模式下给出 `type: string, default: 0`（整数 default 配字符串
+    # type），OpenAPI 3.1 校验器直接判 "0 is not of type 'string'"（DAST 契约校验
+    # 抓到）。这里把默认值写成 Decimal("0")，生成 `type: string, default: "0"`，
+    # 与 Pydantic 实际 JSON 序列化结果（Decimal -> 字符串）一致。
+    invoiced_amount: Decimal = Field(Decimal("0"), title="已开票金额")
 
     class Meta:
         model = ContractPayment
@@ -59,7 +66,6 @@ class ContractPaymentOut(ModelSchema, SchemaMixin):
             "amount",
             "received_at",
             "invoice_status",
-            "invoiced_amount",
             "note",
             "created_at",
             "updated_at",

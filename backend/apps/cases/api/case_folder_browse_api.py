@@ -44,6 +44,13 @@ def _get_folder_browse_service() -> Any:
     return CaseFolderBrowseService()
 
 
+async def _ensure_not_multi_lane(request: HttpRequest, endpoint: str) -> None:
+    """R2-11：案件文件夹落盘写端点统一过「多栏并答拒写」闸门（409）。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint=endpoint)
+
+
 async def _call_service(method: str, request: HttpRequest, case_id: int, **kwargs: Any) -> Any:
     """统一：ACL 上下文提取 + sync service 调用（案件 ACL 在 service 内）。"""
     service = _get_folder_browse_service()
@@ -86,6 +93,7 @@ async def open_case_folder_file(request: HttpRequest, case_id: int, subpath: str
 @router.post("/{case_id}/folder-mkdir")
 async def create_case_folder(request: HttpRequest, case_id: int, data: CaseFolderEntryNameIn) -> Any:
     """在 subpath（空 = 绑定根）下新建子文件夹。"""
+    await _ensure_not_multi_lane(request, "cases.folder_mkdir")
     return await _call_service("mkdir", request, case_id, subpath=data.subpath, name=data.name)
 
 
@@ -93,6 +101,7 @@ async def create_case_folder(request: HttpRequest, case_id: int, data: CaseFolde
 @rate_limit_from_settings("UPLOAD", by_user=True)
 async def upload_case_folder_files(request: HttpRequest, case_id: int, subpath: str = "") -> Any:
     """拖拽 / 多文件上传到 subpath 目录（multipart 字段名 files，同名自动加序号）。"""
+    await _ensure_not_multi_lane(request, "cases.folder_upload")
     files = request.FILES.getlist("files") if hasattr(request, "FILES") else []
     return await _call_service("save_uploads", request, case_id, subpath=subpath, files=files)
 
@@ -100,16 +109,19 @@ async def upload_case_folder_files(request: HttpRequest, case_id: int, subpath: 
 @router.post("/{case_id}/folder-rename")
 async def rename_case_folder_entry(request: HttpRequest, case_id: int, data: CaseFolderEntryNameIn) -> Any:
     """重命名 subpath 指向的文件或文件夹（new_name 同目录内生效）。"""
+    await _ensure_not_multi_lane(request, "cases.folder_rename")
     return await _call_service("rename", request, case_id, subpath=data.subpath, new_name=data.name)
 
 
 @router.post("/{case_id}/folder-copy")
 async def copy_case_folder_entry(request: HttpRequest, case_id: int, data: CaseFolderCopyIn) -> Any:
     """复制文件/文件夹到目标目录（同名自动加序号；不覆盖既有文件）。"""
+    await _ensure_not_multi_lane(request, "cases.folder_copy")
     return await _call_service("copy_entry", request, case_id, subpath=data.subpath, dest_subpath=data.dest_subpath)
 
 
 @router.post("/{case_id}/folder-delete")
 async def delete_case_folder_entry(request: HttpRequest, case_id: int, data: CaseFolderPathIn) -> Any:
     """删除 = 移入绑定根下 _已删除/（带时间戳，可恢复），不做物理删除。"""
+    await _ensure_not_multi_lane(request, "cases.folder_delete")
     return await _call_service("delete_entry", request, case_id, subpath=data.subpath)

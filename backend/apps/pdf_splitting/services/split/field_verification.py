@@ -118,7 +118,9 @@ def verify_field(
     if upscale <= 0:
         raise ValueError(f"upscale 必须为正：{upscale}")
 
-    with Image.open(io.BytesIO(page_image)) as page:
+    from apps.core.utils.image_guard import open_image_checked
+
+    with open_image_checked(page_image, context="field-verification") as page:
         page.load()
         block_px = _block_rect_px(bbox_milli, page.size)
         if block_px is None:

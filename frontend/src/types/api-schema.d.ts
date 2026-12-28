@@ -235,7 +235,7 @@ export interface paths {
         };
         /**
          * List System Configs
-         * @description 返回所有启用的系统配置，按 category 分组。secret 字段的 value 返回 '******'。
+         * @description 返回系统配置，按 category 分组。默认仅返回启用项；include_inactive=true 返回全部。secret 的 value 恒为 '******'。
          */
         get: operations["apps_core_api_list_system_configs"];
         /**
@@ -248,6 +248,46 @@ export interface paths {
          * @description 创建新的系统配置项。
          */
         post: operations["apps_core_api_create_system_config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/system-configs/init-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Init Default System Configs
+         * @description 初始化缺失的默认系统配置项（跳过由平台管理页负责的 ai / document_parsing）。
+         */
+        post: operations["apps_core_api_init_default_system_configs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/system-configs/clear-cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear System Config Cache
+         * @description 清除全部系统配置缓存。
+         */
+        post: operations["apps_core_api_clear_system_config_cache"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1564,7 +1604,11 @@ export interface paths {
         post?: never;
         /**
          * Delete Case
-         * @description 删除案件
+         * @description 删除案件（硬删除）。A-11：仅管理员可删。
+         *
+         *     全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型
+         *     没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`
+         *     （`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。
          */
         delete: operations["apps_cases_api_case_api_delete_case"];
         options?: never;
@@ -2749,6 +2793,9 @@ export interface paths {
          *
          *     - page 默认 1（旧「不传 page 返回全量裸数组」口径已下线，前端消费方
          *       均显式传 page）；page_size 上限 500，需要大结果集的消费方显式传。
+         *     - case_group=litigation|nonlitigation：按诉讼/非诉分组筛选（litigation =
+         *       civil/criminal/administrative/labor/intl；nonlitigation = special/advisor），
+         *       与 case_type 同时传入时取交集；facets 计数同样按该组口径统计。
          *     - slim=true 剔除归档材料清单等重负载字段
          *     - include_facets=false 跳过 facets 的四次全表聚合（只回 total/items，
          *       三个 *_counts 为空）。facets 是全库口径、与页码无关，翻页时应传 false
@@ -2803,7 +2850,10 @@ export interface paths {
         /** Update Contract */
         put: operations["apps_contracts_api_contract_api_update_contract"];
         post?: never;
-        /** Delete Contract */
+        /**
+         * Delete Contract
+         * @description 删除合同（硬删除）。A-11：仅管理员或该合同主办律师可删。
+         */
         delete: operations["apps_contracts_api_contract_api_delete_contract"];
         options?: never;
         head?: never;
@@ -8003,6 +8053,10 @@ export interface paths {
          *
          *     ``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归
          *     ``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
+         *
+         *     ``source_type``：逗号分隔多值，每项必须是在册 ``SourceType``（菜单栏「一张网」
+         *     统一口径传 ``court,court_notice,imap`` 或 ``court,court_notice``）；非法值抛
+         *     ``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。
          */
         get: operations["apps_message_hub_api_inbox_api_list_messages"];
         put?: never;
@@ -8870,7 +8924,7 @@ export interface paths {
         delete?: never;
         options?: never;
         /** Stream Recording */
-        head: operations["apps_chat_records_api_chat_records_api_stream_recording"];
+        head: operations["apps_chat_records_api_chat_records_api_stream_recording_head"];
         patch?: never;
         trace?: never;
     };
@@ -9503,7 +9557,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 回滚到某一版（回滚本身可回滚） */
+        /**
+         * 回滚到某一版（回滚本身可回滚）
+         * @description R2-11：回滚会覆盖磁盘文件——多栏并答会话必须 409，访问上下文统一走 access ctx。
+         */
         post: operations["apps_doc_workspace_api_snapshot_api_restore_snapshot"];
         delete?: never;
         options?: never;
@@ -13200,6 +13257,10 @@ export interface paths {
          *     ``_`` 前缀私有查询函数自行并发（同时留下一个从未使用的 ``DashboardService()``
          *     实例），跨层绑死私有符号、读范围口径也无法在 service 内统一加门禁；
          *     现在改为只依赖 service 的公开方法。
+         *
+         *     A-10（2026-12-27 三轮审计）：``agather_payload(ctx)`` 按 ``AccessContext`` 收窄
+         *     全部聚合口径——非管理员只看到自己可读案件/合同/收款/提醒的统计，不再拿到
+         *     全所财务与全所计数；管理员（``is_admin``/``is_superuser``）全所口径不变。
          */
         get: operations["apps_core_api_dashboard_api_get_dashboard_stats"];
         put?: never;
@@ -13842,6 +13903,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/approval/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Approval Mode
+         * @description 读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。
+         */
+        get: operations["apps_agent_api_approval_api_get_approval_mode"];
+        /**
+         * Update Approval Mode
+         * @description 切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。
+         */
+        put: operations["apps_agent_api_approval_api_update_approval_mode"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/approvals/export": {
         parameters: {
             query?: never;
@@ -14031,6 +14116,29 @@ export interface paths {
          *     ``available_actions`` / ``blocked_actions`` / ``private_state``。
          */
         post: operations["apps_agent_api_ui_api_submit_ui_snapshot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/device-tool-results/{call_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Device Tool Result
+         * @description 客户端回传一次端侧白名单工具的执行结果（仅会话所有者）。
+         *
+         *     ``success=False`` 不是失败：等待方可能已经超时（律师确认慢了一步），结果仍记在
+         *     缓存里但模型已按「没拿到」继续——前端不要把它弹成失败重试。
+         */
+        post: operations["apps_agent_api_device_tool_api_submit_device_tool_result"];
         delete?: never;
         options?: never;
         head?: never;
@@ -14736,6 +14844,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Mcp Servers */
+        get: operations["apps_agent_api_mcp_api_list_mcp_servers"];
+        put?: never;
+        /** Create Mcp Server */
+        post: operations["apps_agent_api_mcp_api_create_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Mcp Server */
+        delete: operations["apps_agent_api_mcp_api_delete_mcp_server"];
+        options?: never;
+        head?: never;
+        /** Update Mcp Server */
+        patch: operations["apps_agent_api_mcp_api_update_mcp_server"];
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}/toggle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Toggle Mcp Server */
+        post: operations["apps_agent_api_mcp_api_toggle_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/mcp-servers/{server_id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe Mcp Server */
+        post: operations["apps_agent_api_mcp_api_probe_mcp_server"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/usage": {
         parameters: {
             query?: never;
@@ -14819,6 +14997,46 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/devices/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Push Device
+         * @description 登记 / 刷新当前用户的推送设备令牌（幂等 upsert，返回 ``{"ok": true}``）。
+         */
+        post: operations["apps_agent_api_push_api_register_push_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/devices/push/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Push Device
+         * @description 吊销当前用户的指定设备令牌（幂等：不存在也返回 2xx 与 ``{"ok": true}``）。
+         */
+        delete: operations["apps_agent_api_push_api_revoke_push_device"];
         options?: never;
         head?: never;
         patch?: never;
@@ -15205,7 +15423,7 @@ export interface paths {
         put?: never;
         /**
          * Restore Memory
-         * @description 恢复已删除的记忆。
+         * @description 恢复已删除的记忆（MCP 工具未经人工审批的恢复落 pending，确认后才生效）。
          */
         post: operations["apps_agent_api_memory_api_restore_memory"];
         delete?: never;
@@ -15241,6 +15459,40 @@ export interface paths {
         };
         /** 查询当前律师近 N 小时事件汇总 */
         get: operations["apps_insight_api_get_activity_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/captures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 保存网页一键固证快照（幂等去重） */
+        post: operations["apps_insight_api_create_capture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/nudges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前律师的主动态势提醒（纯规则、零 LLM） */
+        get: operations["apps_insight_api_list_nudges"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16172,10 +16424,22 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** SystemConfigCategoryOut */
+        SystemConfigCategoryOut: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
+        };
         /** SystemConfigGroupOut */
         SystemConfigGroupOut: {
             /** Category */
             category: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
             /** Items */
             items: components["schemas"]["SystemConfigItemOut"][];
         };
@@ -16198,11 +16462,68 @@ export interface components {
              * @default true
              */
             has_value: boolean;
+            /**
+             * Value Kind
+             * @default text
+             */
+            value_kind: string;
+            /** Options */
+            options?: components["schemas"]["SystemConfigOptionOut"][];
+            /** Boolean Values */
+            boolean_values?: string[];
+            /**
+             * Is Multi Key
+             * @default false
+             */
+            is_multi_key: boolean;
+            /**
+             * Description Locked
+             * @default false
+             */
+            description_locked: boolean;
+            /**
+             * Masked Display
+             * @default
+             */
+            masked_display: string;
+            /** Masked Segments */
+            masked_segments?: string[];
+            /**
+             * Value Summary
+             * @default
+             */
+            value_summary: string;
+            /**
+             * Segment Count
+             * @default 0
+             */
+            segment_count: number;
+            /**
+             * Decrypt Failed
+             * @default false
+             */
+            decrypt_failed: boolean;
+            /**
+             * Decrypt Error
+             * @default
+             */
+            decrypt_error: string;
+            /** Updated At */
+            updated_at?: string | null;
         };
         /** SystemConfigListOut */
         SystemConfigListOut: {
             /** Groups */
             groups: components["schemas"]["SystemConfigGroupOut"][];
+            /** Categories */
+            categories?: components["schemas"]["SystemConfigCategoryOut"][];
+        };
+        /** SystemConfigOptionOut */
+        SystemConfigOptionOut: {
+            /** Value */
+            value: string;
+            /** Label */
+            label: string;
         };
         /** SystemConfigUpdateOut */
         SystemConfigUpdateOut: {
@@ -16244,6 +16565,22 @@ export interface components {
              * @default false
              */
             is_secret: boolean;
+        };
+        /** SystemConfigInitDefaultsOut */
+        SystemConfigInitDefaultsOut: {
+            /** Success */
+            success: boolean;
+            /** Created Count */
+            created_count: number;
+            /** Created Keys */
+            created_keys: string[];
+        };
+        /** SystemConfigClearCacheOut */
+        SystemConfigClearCacheOut: {
+            /** Success */
+            success: boolean;
+            /** Cleared Count */
+            cleared_count: number;
         };
         /** SystemConfigPatchIn */
         SystemConfigPatchIn: {
@@ -18305,6 +18642,11 @@ export interface components {
             name: string;
             /** Subpath */
             subpath: string;
+            /**
+             * File Count
+             * @default 0
+             */
+            file_count: number;
         };
         /**
          * CaseFolderEntryNameIn
@@ -19359,11 +19701,6 @@ export interface components {
              */
             invoice_status: string;
             /**
-             * 已开票金额
-             * @default 0
-             */
-            invoiced_amount: string;
-            /**
              * 备注
              * @default
              */
@@ -19380,6 +19717,11 @@ export interface components {
             updated_at: string;
             /** Invoice Status Label */
             invoice_status_label: string;
+            /**
+             * 已开票金额
+             * @default 0
+             */
+            invoiced_amount: string;
         };
         /**
          * FinalizedMaterialOut
@@ -25453,6 +25795,11 @@ export interface components {
             read_at?: string | null;
             /** Converted Message Id */
             converted_message_id?: number | null;
+            /**
+             * Urgency Tag
+             * @default
+             */
+            urgency_tag: string;
             /** Upload Link Id */
             upload_link_id?: number | null;
             /**
@@ -25591,6 +25938,11 @@ export interface components {
             read_at?: string | null;
             /** Converted Message Id */
             converted_message_id?: number | null;
+            /**
+             * Urgency Tag
+             * @default
+             */
+            urgency_tag: string;
             /** Upload Link Id */
             upload_link_id?: number | null;
             /**
@@ -32920,6 +33272,21 @@ export interface components {
             /** Waiter Dead */
             waiter_dead: boolean;
         };
+        /** ApprovalModeOut */
+        ApprovalModeOut: {
+            /** Mode */
+            mode: string;
+            /**
+             * Critical Protected
+             * @default true
+             */
+            critical_protected: boolean;
+        };
+        /** ApprovalModeIn */
+        ApprovalModeIn: {
+            /** Mode */
+            mode: string;
+        };
         /**
          * Status
          * @enum {string}
@@ -33054,6 +33421,38 @@ export interface components {
             private_state?: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * DeviceToolResultIn
+         * @description 客户端回传的一次本地白名单工具执行结果（``POST /agent/device-tool-results/{call_id}``）。
+         *
+         *     ``status`` 用 ``Literal`` 而不是自由字符串：它是等待方（工具返回值）的分支输入，
+         *     ``ok`` 才允许对律师说「已完成」。``output`` 接受字符串或 JSON 结构，服务端按
+         *     :func:`_normalize_output` 统一脱敏并截断。``call_id`` 在 body 里可选（路径是权威值），
+         *     但两者都给且不一致时端点直接拒收。
+         */
+        DeviceToolResultIn: {
+            /**
+             * Call Id
+             * @default
+             */
+            call_id: string;
+            /** Tool Name */
+            tool_name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "error" | "denied";
+            /** Output */
+            output?: string | {
+                [key: string]: unknown;
+            } | unknown[] | null;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
         };
         /**
          * ReviewOptions
@@ -34012,6 +34411,275 @@ export interface components {
              */
             acknowledged_firm_wide: boolean;
         };
+        /** BuiltinMcpServerOut */
+        BuiltinMcpServerOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Transport
+             * @default streamable_http
+             */
+            transport: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Direct Tool Count
+             * @default 0
+             */
+            direct_tool_count: number;
+            /**
+             * Approval Summary
+             * @default
+             */
+            approval_summary: string;
+        };
+        /** ExternalMcpServerOut */
+        ExternalMcpServerOut: {
+            /** Id */
+            id: string;
+            /** Scope */
+            scope: string;
+            /** Name */
+            name: string;
+            /** Runtime Key */
+            runtime_key: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Transport */
+            transport: string;
+            /** Url */
+            url: string;
+            /** Auth Type */
+            auth_type: string;
+            /**
+             * Auth Header Name
+             * @default
+             */
+            auth_header_name: string;
+            /**
+             * Has Secret
+             * @default false
+             */
+            has_secret: boolean;
+            /**
+             * Secret Hint
+             * @default
+             */
+            secret_hint: string;
+            /** Extra Header Names */
+            extra_header_names?: string[];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Server Enabled
+             * @default true
+             */
+            server_enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Approval Mode
+             * @default confirm_writes
+             */
+            approval_mode: string;
+            /**
+             * Last Probe Status
+             * @default unknown
+             */
+            last_probe_status: string;
+            /**
+             * Last Probe Error
+             * @default
+             */
+            last_probe_error: string;
+            /** Last Probed At */
+            last_probed_at?: string | null;
+            /**
+             * Tool Count
+             * @default 0
+             */
+            tool_count: number;
+            /** Cached Tools */
+            cached_tools?: components["schemas"]["McpToolPreviewOut"][];
+            /**
+             * Can Edit
+             * @default false
+             */
+            can_edit: boolean;
+            /**
+             * Can Delete
+             * @default false
+             */
+            can_delete: boolean;
+        };
+        /** McpServerListOut */
+        McpServerListOut: {
+            /** Builtin Servers */
+            builtin_servers?: components["schemas"]["BuiltinMcpServerOut"][];
+            /** External Servers */
+            external_servers?: components["schemas"]["ExternalMcpServerOut"][];
+            /**
+             * Can Manage Firm
+             * @default false
+             */
+            can_manage_firm: boolean;
+        };
+        /** McpToolPreviewOut */
+        McpToolPreviewOut: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Read Only */
+            read_only?: boolean | null;
+        };
+        /** McpServerCreateIn */
+        McpServerCreateIn: {
+            /**
+             * Scope
+             * @default lawyer
+             */
+            scope: string;
+            /** Name */
+            name?: string | null;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Transport
+             * @default streamable_http
+             */
+            transport: string;
+            /** Url */
+            url: string;
+            /**
+             * Auth Type
+             * @default none
+             */
+            auth_type: string;
+            /**
+             * Auth Header Name
+             * @default
+             */
+            auth_header_name: string;
+            /** Secret */
+            secret?: string | null;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Lazy Load
+             * @default true
+             */
+            lazy_load: boolean;
+            /**
+             * Approval Mode
+             * @default confirm_writes
+             */
+            approval_mode: string;
+        };
+        /** McpServerUpdateIn */
+        McpServerUpdateIn: {
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Transport */
+            transport?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Auth Type */
+            auth_type?: string | null;
+            /** Auth Header Name */
+            auth_header_name?: string | null;
+            /** Secret */
+            secret?: string | null;
+            /**
+             * Clear Secret
+             * @default false
+             */
+            clear_secret: boolean;
+            /** Extra Headers */
+            extra_headers?: {
+                [key: string]: string;
+            } | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Lazy Load */
+            lazy_load?: boolean | null;
+            /** Approval Mode */
+            approval_mode?: string | null;
+        };
+        /** McpServerDeleteOut */
+        McpServerDeleteOut: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+        };
+        /** McpServerToggleIn */
+        McpServerToggleIn: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** McpServerProbeOut */
+        McpServerProbeOut: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Tool Count
+             * @default 0
+             */
+            tool_count: number;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            server: components["schemas"]["ExternalMcpServerOut"];
+        };
         /**
          * UsageOut
          * @description 成本 / 耗时汇总。``error_rate`` 为小数（0.05 = 5%）。
@@ -34099,6 +34767,40 @@ export interface components {
             failed_runs: number;
             /** Cancelled Runs */
             cancelled_runs: number;
+        };
+        /**
+         * PushDeviceAck
+         * @description 登记 / 吊销成功回执（任意 JSON 对象即可被 Apple ``EmptyAck`` 解码）。
+         */
+        PushDeviceAck: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /**
+         * PushDeviceIn
+         * @description 登记推送设备请求体。
+         *
+         *     - ``token``：APNs 令牌（64 位 hex）或未来 Android UnifiedPush endpoint；
+         *       长度 8–512，不含空白/控制字符（由服务层校验，失败返回 400）。
+         *     - ``platform``：客户端平台标识（Apple 客户端传 ``ios`` / ``macos``，小写）。
+         *     - ``bundle_id``：应用 Bundle ID（Apple 客户端实际发送字段名；兼容 ``bundleId``）。
+         */
+        PushDeviceIn: {
+            /** Token */
+            token: string;
+            /**
+             * Platform
+             * @default
+             */
+            platform: string;
+            /**
+             * Bundle Id
+             * @default
+             */
+            bundle_id: string;
         };
         /**
          * QoderAccountOut
@@ -34514,6 +35216,121 @@ export interface components {
             };
             /** Active Case Ids */
             active_case_ids: number[];
+        };
+        /** CapturedSourceOut */
+        CapturedSourceOut: {
+            /** Id */
+            id: number;
+            /** Case Id */
+            case_id: number | null;
+            /** Contract Id */
+            contract_id: number | null;
+            /** Canonical Url */
+            canonical_url: string;
+            /** Page Title */
+            page_title: string;
+            /** Site Name */
+            site_name: string;
+            /** Selected Excerpt */
+            selected_excerpt: string;
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Screenshot File */
+            screenshot_file: string;
+            /** Status */
+            status: string;
+            /** Captured At */
+            captured_at: string;
+            /** Deduplicated */
+            deduplicated: boolean;
+            /** Archive Path */
+            archive_path: string;
+            /** Archived To Case Folder */
+            archived_to_case_folder: boolean;
+        };
+        /**
+         * CapturedSourceIn
+         * @description 网页一键固证入参（清洗正文 + 元数据）。
+         */
+        CapturedSourceIn: {
+            /**
+             * Case Id
+             * @description 关联案件 ID
+             */
+            case_id?: number | null;
+            /**
+             * Contract Id
+             * @description 关联合同 ID
+             */
+            contract_id?: number | null;
+            /**
+             * Canonical Url
+             * @description 页面规范链接（仅 http/https，拒绝内网/回环/保留地址）
+             */
+            canonical_url: string;
+            /**
+             * Page Title
+             * @description 页面标题
+             * @default
+             */
+            page_title: string;
+            /**
+             * Site Name
+             * @description 站点名称
+             * @default
+             */
+            site_name: string;
+            /**
+             * Selected Excerpt
+             * @description 用户选中文本
+             * @default
+             */
+            selected_excerpt: string;
+            /**
+             * Content Markdown
+             * @description 清洗后的正文 Markdown（上限约 200KB）
+             * @default
+             */
+            content_markdown: string;
+            /**
+             * Screenshot File
+             * @description 可选可视区快照图路径
+             * @default
+             */
+            screenshot_file: string;
+            /**
+             * Status
+             * @description complete=正文完整；degraded=降级（无正文但必须保留 URL/标题/选段）
+             * @default complete
+             * @enum {string}
+             */
+            status: "complete" | "degraded";
+        };
+        /** NudgeListOut */
+        NudgeListOut: {
+            /** Items */
+            items: components["schemas"]["NudgeOut"][];
+            /** Count */
+            count: number;
+        };
+        /** NudgeOut */
+        NudgeOut: {
+            /** Nudge Dedupe Key */
+            nudge_dedupe_key: string;
+            /** Category */
+            category: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+            /** Action Label */
+            action_label: string;
+            /** Case Id */
+            case_id?: number | null;
+            /** Created At */
+            created_at: string;
         };
         /** JobSubmitOut */
         JobSubmitOut: {
@@ -35444,7 +36261,9 @@ export interface operations {
     };
     apps_core_api_list_system_configs: {
         parameters: {
-            query?: never;
+            query?: {
+                include_inactive?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -35506,6 +36325,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemConfigItemOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_init_default_system_configs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigInitDefaultsOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_clear_system_config_cache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemConfigClearCacheOut"];
                 };
             };
         };
@@ -39208,6 +40067,7 @@ export interface operations {
         parameters: {
             query?: {
                 case_type?: string | null;
+                case_group?: ("litigation" | "nonlitigation") | null;
                 status?: string | null;
                 search?: string | null;
                 fee_mode?: string | null;
@@ -46672,7 +47532,7 @@ export interface operations {
             };
         };
     };
-    apps_chat_records_api_chat_records_api_stream_recording: {
+    apps_chat_records_api_chat_records_api_stream_recording_head: {
         parameters: {
             query?: never;
             header?: never;
@@ -52683,6 +53543,50 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_approval_api_get_approval_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalModeOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_approval_api_update_approval_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalModeIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalModeOut"];
+                };
+            };
+        };
+    };
     apps_agent_api_approval_api_export_approvals: {
         parameters: {
             query?: {
@@ -52832,6 +53736,30 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UiSnapshotIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_agent_api_device_tool_api_submit_device_tool_result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceToolResultIn"];
             };
         };
         responses: {
@@ -53668,6 +54596,146 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_mcp_api_list_mcp_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerListOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_create_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerCreateIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_delete_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_update_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_toggle_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerToggleIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalMcpServerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_mcp_api_probe_mcp_server: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerProbeOut"];
+                };
+            };
+        };
+    };
     apps_agent_api_usage_api_get_usage: {
         parameters: {
             query?: {
@@ -53756,6 +54824,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsageByAgentOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_push_api_register_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushDeviceIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceAck"];
+                };
+            };
+        };
+    };
+    apps_agent_api_push_api_revoke_push_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceAck"];
                 };
             };
         };
@@ -54254,6 +55368,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActivitySummaryOut"];
+                };
+            };
+        };
+    };
+    apps_insight_api_create_capture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CapturedSourceIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapturedSourceOut"];
+                };
+            };
+        };
+    };
+    apps_insight_api_list_nudges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NudgeListOut"];
                 };
             };
         };
@@ -55426,4 +56584,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 3c13da8f0058150ebe1b41e6eaaf41f2574b1b093d0c807e77af2c7fa7529bf8
+// openapi-json-sha256: 43ff798ac3072300e60a594a2139d96b8cbe42f1add9bc32437895df4b5811d5

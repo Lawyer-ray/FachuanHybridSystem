@@ -133,6 +133,7 @@ extension WebViewCoordinator: WKNavigationDelegate {
         didBecome download: WKDownload
     ) {
         download.delegate = self
+        trackDownloadBegan(download)
     }
 
     func webView(
@@ -141,6 +142,7 @@ extension WebViewCoordinator: WKNavigationDelegate {
         didBecome download: WKDownload
     ) {
         download.delegate = self
+        trackDownloadBegan(download)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -291,7 +293,11 @@ extension WebViewCoordinator: WKDownloadDelegate {
     }
 
     /// 下载完成 / 失败：文件已写到目的地（或用户取消），原生不再弹任何提示。
-    func downloadDidFinish(_ download: WKDownload) {}
+    func downloadDidFinish(_ download: WKDownload) {
+        trackDownloadEnded(download)
+    }
 
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {}
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        trackDownloadEnded(download)
+    }
 }

@@ -18,7 +18,7 @@ import os
 import threading
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .base import BackendError, BackendErrorKind, LiveBackendHandle
@@ -214,6 +214,10 @@ class LiveRunState:
     #: 调用的最终答复后置 False。False 时 ``steer`` 必须转 follow_up 或明确回执
     #: ``dropped``——继续塞进队列就是静默丢失（再也没有 drain 点）。
     steer_window_open: bool = True
+    #: 本轮失败/中止收尾时仍留在队列里、再也没机会送达的插话与追问（N-R6-03）。
+    #: 只在 :meth:`collect_undelivered` 里追加，供日志与错误帧 ``detail`` 引用。
+    undelivered_steers: list[str] = field(default_factory=list)
+    undelivered_follow_ups: list[str] = field(default_factory=list)
 
     def drain_steers(self) -> list[str]:
         items: list[str] = []
@@ -236,6 +240,30 @@ class LiveRunState:
             return self.follow_up_queue.get_nowait()
         except asyncio.QueueEmpty:
             return None
+
+    def collect_undelivered(self, *, reason: str) -> dict[str, list[str]]:
+        """轮次失败/中止收尾时把未消费的插话与追问取出并留痕（N-R6-03）。
+
+        此前 ``_drive`` 只在正常收尾才 ``pop_follow_up``；主 run 抛异常（如
+        ``ToolRetriesExceeded``）时队列随 ``LiveRunState`` 销毁，用户看到「排队条
+        消失但消息既没送达也没落库」。这里一次性 drain 两个队列并写 warning，
+        返回 ``{"steer": [...], "follow_up": [...]}``（空列表 = 没有遗留）；
+        重复调用不会重复计数。日志只记条数，不把律师原文写进运维日志。
+        """
+        steers = self.drain_steers()
+        follow_ups = self.drain_follow_ups()
+        if steers or follow_ups:
+            self.undelivered_steers.extend(steers)
+            self.undelivered_follow_ups.extend(follow_ups)
+            logger.warning(
+                "本轮结束（%s）时仍有 %d 条已排队消息未送达：steer=%d follow_up=%d run=%s",
+                reason,
+                len(steers) + len(follow_ups),
+                len(steers),
+                len(follow_ups),
+                self.run_id,
+            )
+        return {"steer": steers, "follow_up": follow_ups}
 
 
 def _try_enqueue_follow_up(state: LiveRunState, text: str, *, source: str) -> bool:

@@ -142,7 +142,9 @@ class TestJTNAdapter:
         svc = self._make_service()
         # 民事（03）业务种类为 OA 必填项，案由缺失时兜底合同类
         assert svc._map_kindtype("03", []) == ("KindType03_04", "")
-        assert svc._map_kindtype("04", []) == ("", "")
+        # 行政（04）未命中行政案由关键词时兜底 KindType04_07（2026-12-28 OA 实测字典，见 c5554c1e4）
+        assert svc._map_kindtype("04", []) == ("KindType04_07", "")
+        # 刑事（05）未命中罪名关键词仍留空，由用户手选
         assert svc._map_kindtype("05", []) == ("", "")
 
     def test_map_kindtype_advisor_enterprise(self) -> None:

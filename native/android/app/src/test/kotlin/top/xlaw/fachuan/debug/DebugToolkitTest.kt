@@ -61,6 +61,18 @@ class DebugToolkitTest {
     }
 
     @Test
+    fun `set_env keeps default restart true and delays restart to deliver sync ack (N-R9-01)`() {
+        // 不传 restart 时默认仍为 true（wifi set_env preset=lan host=... 仍重启生效）
+        assertEquals(
+            DebugCommand.SetEnv(preset = "lan", lanHost = "192.168.1.10", restart = true),
+            DebugCommandParser.parse("set_env", mapOf("preset" to "lan", "host" to "192.168.1.10")),
+        )
+        // 回执先返回、进程重启延后：延迟窗口须 >0 且小于 emitAndAwait 的 3.5s 超时
+        assertTrue(SET_ENV_RESTART_DELAY_MS > 0L)
+        assertTrue(SET_ENV_RESTART_DELAY_MS < 3_500L)
+    }
+
+    @Test
     fun `auth guard classifies every high-risk command and keeps only read-only ones token-free`() {
         // 安全审计 C-02：写状态 / 驱动界面 / 注入内容 / 可点击指令一律高危
         val highRisk = listOf(
@@ -250,6 +262,95 @@ class DebugToolkitTest {
     }
 
     @Test
+    fun `decide set env returns success without issue when validation passes`() {
+        // N-R8-02 回归：validateOverride 通过返回 null 时，issue 必须为 null（此前 elvis 把它改写为「无效环境参数」→ 恒 invalid_env）。
+        val local = DebugEnvStore.decideSetEnv(
+            preset = "local",
+            lanHost = null,
+            apiBaseUrl = null,
+            webBaseUrl = null,
+        )
+        assertEquals(DebugEnvStore.LOCAL_API to DebugEnvStore.LOCAL_WEB, local.resolved)
+        assertNull(local.issue)
+
+        val pair = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = "http://10.0.0.5:8002/api/v1",
+            webBaseUrl = "http://10.0.0.5:5090",
+        )
+        assertEquals("http://10.0.0.5:8002/api/v1" to "http://10.0.0.5:5090", pair.resolved)
+        assertNull(pair.issue)
+
+        val lan = DebugEnvStore.decideSetEnv(
+            preset = "lan",
+            lanHost = "192.168.1.10",
+            apiBaseUrl = null,
+            webBaseUrl = null,
+        )
+        assertEquals("http://192.168.1.10:8002/api/v1" to "http://192.168.1.10:5090", lan.resolved)
+        assertNull(lan.issue)
+
+        // 任何成功决策都必须满足 succeeded=true（旧实现在这里恒 false，导致 set_env 恒报 invalid_env）。
+        listOf(local, pair, lan).forEach { decision ->
+            assertNotNull(decision.resolved)
+            assertTrue(decision.resolved != null && decision.issue == null)
+            assertTrue(decision.succeeded)
+        }
+    }
+
+    @Test
+    fun `decide set env rejects missing pair and invalid urls with non null issue`() {
+        // api 单传（无 web、无 preset）→ 解析失败
+        val apiOnly = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = DebugEnvStore.LOCAL_API,
+            webBaseUrl = null,
+        )
+        assertNull(apiOnly.resolved)
+        assertNotNull(apiOnly.issue)
+        assertFalse(apiOnly.succeeded)
+
+        val webOnly = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = null,
+            webBaseUrl = DebugEnvStore.LOCAL_WEB,
+        )
+        assertNull(webOnly.resolved)
+        assertNotNull(webOnly.issue)
+
+        // 非法 URL（公网明文 http）→ 已解析但校验失败，issue 非空
+        val badHttp = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = "http://8.8.8.8:8002/api/v1",
+            webBaseUrl = "http://8.8.8.8:5090",
+        )
+        assertNotNull(badHttp.resolved)
+        assertNotNull(badHttp.issue)
+        assertFalse(badHttp.succeeded)
+
+        // 生产域 / 已移除 preset / LAN 公网主机 → 失败且 issue 非空
+        val prodPreset = DebugEnvStore.decideSetEnv("prod", null, null, null)
+        assertNull(prodPreset.resolved)
+        assertNotNull(prodPreset.issue)
+
+        val prodPair = DebugEnvStore.decideSetEnv(
+            preset = null,
+            lanHost = null,
+            apiBaseUrl = DebugEnvStore.PROD_API,
+            webBaseUrl = DebugEnvStore.PROD_WEB,
+        )
+        assertNotNull(prodPair.issue)
+
+        val badLan = DebugEnvStore.decideSetEnv("lan", "8.8.8.8", null, null)
+        assertNull(badLan.resolved)
+        assertNotNull(badLan.issue)
+    }
+
+    @Test
     fun `stale invalid override falls back to build config defaults`() {
         val fallback = AppConfig(apiBaseUrl = DebugEnvStore.LOCAL_API, webBaseUrl = DebugEnvStore.LOCAL_WEB)
         // 历史遗留的明文公网覆盖被忽略（fail-closed）→ 回落默认配置。
@@ -375,6 +476,7 @@ class DebugToolkitTest {
 
     @Test
     fun `jank tracker buckets janky frames by ui state and resets cleanly`() {
+        DebugJankTracker.setRefreshRateForTest(60f)
         DebugJankTracker.reset()
         DebugJankTracker.recordFrame(10_000_000L, "bot/2P")
         DebugJankTracker.recordFrame(24_000_000L, "bot/2P/SSE")
@@ -391,6 +493,100 @@ class DebugToolkitTest {
 
         DebugJankTracker.reset()
         assertEquals(0L, DebugJankTracker.summary.value.totalFrames)
+        assertEquals(60f, DebugJankTracker.summary.value.refreshRateHz)
+    }
+
+    @Test
+    fun `jankThresholdFollowsRefreshRate`() {
+        assertEquals(16_666_667L, jankThresholdNsForRefreshRate(60f))
+        assertEquals(8_333_333L, jankThresholdNsForRefreshRate(120f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(0f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(-1f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(Float.NaN))
+
+        DebugJankTracker.setRefreshRateForTest(120f)
+        DebugJankTracker.reset()
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        var summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+        assertEquals(1L, summary.stateJanks["bot/2P/SSE"])
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
+        assertEquals(60f, DebugJankTracker.summary.value.refreshRateHz)
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(0L, summary.jankyFrames)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE", thresholdNs = jankThresholdNsForRefreshRate(120f))
+        summary = DebugJankTracker.summary.value
+        assertEquals(2L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+        assertEquals(1L, summary.stateJanks["bot/2P/SSE"])
+
+        val json = DebugJankTracker.formatJson()
+        assertTrue(json.contains("\"refreshRateHz\":60.0"))
+        assertTrue(json.contains("\"jankThresholdMs\":16.67"))
+
+        DebugJankTracker.setRefreshRateForTest(120f)
+        val json120 = DebugJankTracker.formatJson()
+        assertTrue(json120.contains("\"refreshRateHz\":120.0"))
+        assertTrue(json120.contains("\"jankThresholdMs\":8.33"))
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
+    }
+
+    @Test
+    fun `display change updates jank refresh rate and threshold live without clearing counts`() {
+        DebugJankTracker.setRefreshRateForTest(120f)
+        DebugJankTracker.reset()
+        var summary = DebugJankTracker.summary.value
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.onRefreshRateChanged(60f)
+        summary = DebugJankTracker.summary.value
+        assertEquals(60f, summary.refreshRateHz)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(2L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.onRefreshRateChanged(0f)
+        DebugJankTracker.onRefreshRateChanged(-1f)
+        DebugJankTracker.onRefreshRateChanged(Float.NaN)
+        summary = DebugJankTracker.summary.value
+        assertEquals(60f, summary.refreshRateHz)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.onRefreshRateChanged(120f)
+        summary = DebugJankTracker.summary.value
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        assertEquals(2L, DebugJankTracker.summary.value.jankyFrames)
+
+        val json = DebugJankTracker.formatJson()
+        assertTrue(json.contains("\"refreshRateHz\":120.0"))
+        assertTrue(json.contains("\"jankThresholdMs\":8.33"))
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
     }
 
     @Test

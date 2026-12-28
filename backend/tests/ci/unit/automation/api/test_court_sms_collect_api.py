@@ -150,6 +150,12 @@ class TestStartCollectQueueGuards:
     def test_repeat_calls_are_rate_limited(self, monkeypatch: pytest.MonkeyPatch) -> None:
         limit, _window = get_rate_limit_config("TASK", fallback_requests=100, fallback_window=60)
         monkeypatch.setattr(jobs, "start_collect_job", lambda *args, **kwargs: ("job-rl", "api"))
+        # 固定窗口计数（bucket = int(time.time()) // window）：若 600 次调用恰好跨过
+        # 60s 边界，计数会归新桶，第 601 次不抛 RateLimitError → 用例闪红
+        # （2026-12-28 实测 @ 18:18:44 PR #978 / 18:22:37 rerun 命中）。把 time.time
+        # 钉在一个窗口中间（3_600_030 → bucket=int(3_600_030 // 60)=60_000，窗口
+        # [3_600_000, 3_600_060) 正中），让计数窗口与墙钟解耦；不改变被测限流逻辑本身。
+        monkeypatch.setattr("apps.core.infrastructure.throttling.time.time", lambda: 3_600_030.0)
         request, payload = _Req(_User(8802)), CourtSmsCollectIn(content="短信", digits="0615")
         for _ in range(limit):
             _run(court_sms_collect_api.start_collect(request, payload))

@@ -133,9 +133,13 @@ class TestSenderFilter:
         assert result == ["line1", "line2", "line3"]
 
 
+_PUBLIC_DNS = [(None, None, None, "", ("93.184.216.34", 0))]
+
+
 class TestImapFetcherConnect:
+    @patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=_PUBLIC_DNS)
     @patch("apps.message_hub.services.imap.imap_fetcher.imaplib.IMAP4_SSL")
-    def test_connect_success(self, mock_imap):
+    def test_connect_success(self, mock_imap, _mock_dns):
         mock_conn = MagicMock()
         mock_imap.return_value = mock_conn
 
@@ -144,6 +148,8 @@ class TestImapFetcherConnect:
         source.credential.account = "user@example.com"
         source.credential.password = "pass"  # pragma: allowlist secret
         source.imap_host = "imap.example.com"
+        source.imap_port = 993
+        source.imap_use_ssl = True
         source.credential.url = ""
         source.credential.site_name = ""
 
@@ -152,8 +158,9 @@ class TestImapFetcherConnect:
         assert result == mock_conn
         mock_conn.login.assert_called_once()
 
+    @patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=_PUBLIC_DNS)
     @patch("apps.message_hub.services.imap.imap_fetcher.imaplib.IMAP4_SSL")
-    def test_connect_login_failure(self, mock_imap):
+    def test_connect_login_failure(self, mock_imap, _mock_dns):
         import imaplib
 
         mock_imap.side_effect = imaplib.IMAP4.error("Login failed")
@@ -163,6 +170,8 @@ class TestImapFetcherConnect:
         source.credential.account = "user@example.com"
         source.credential.password = "wrong"  # pragma: allowlist secret
         source.imap_host = "imap.example.com"
+        source.imap_port = 993
+        source.imap_use_ssl = True
         source.credential.url = ""
         source.credential.site_name = ""
 

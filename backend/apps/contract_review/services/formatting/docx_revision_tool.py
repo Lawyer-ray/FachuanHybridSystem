@@ -43,6 +43,60 @@ def _max_rev_id(anchor: etree._Element | None) -> int:
     return max_id
 
 
+def _root_of(anchor: etree._Element | None) -> etree._Element | None:
+    """anchor 所属文档的根元素；没有树的语义（脱离文档/替身对象）时 None。"""
+    if anchor is None:
+        return None
+    node = getattr(anchor, "_element", anchor)
+    getroottree = getattr(node, "getroottree", None)
+    if getroottree is None:
+        return None
+    return getroottree().getroot()
+
+
+class RevisionIdAllocator:
+    """单份文档的修订 ``w:id`` 分配器：一次全树扫描定基线，此后每个号 O(1)。
+
+    旧口径每个号都 ``root.iter(w:ins, w:del)`` 扫全树；200 处修订 = 200 次全树
+    扫描，且每次扫描的前缀越来越长（O(n²)）。号段属于**文档**，所以基线只需扫
+    一次，之后由这里记账。
+
+    成立前提：本文档内所有修订写入都走同一个分配器（contract_review 流水线里
+    唯一写入方是 ``DocxRevisionTool``）。``owns`` 判出 anchor 不属于本文档时调用
+    方退回全量扫描，绝不在别的文档上发号；文档被外部写入方改过则须重建分配器。
+    """
+
+    def __init__(self, anchor: etree._Element) -> None:
+        self._root = _root_of(anchor)
+        self._next = _max_rev_id(anchor) + 1
+
+    def owns(self, anchor: etree._Element | None) -> bool:
+        """anchor 是否属于本分配器管的这份文档。"""
+        return anchor is not None and _root_of(anchor) is self._root
+
+    def take(self) -> str:
+        """下一个号（自增记账，不会发重号）。"""
+        rev_id = self._next
+        self._next += 1
+        return str(rev_id)
+
+
+def _allocate_rev_ids(
+    anchor: etree._Element | None, count: int, *, allocator: RevisionIdAllocator | None = None
+) -> list[str]:
+    """为一次落笔取 ``count`` 个连续修订号。
+
+    有可用的分配器时 O(1)；否则退回「扫全树取最大号 + 1」——一次扫描给出整段
+    号，不因为号还没写进树上而重复算出同一个号。
+    """
+    if anchor is None:
+        return [str(next(_ORPHAN_REV_ID_COUNTER)) for _ in range(count)]
+    if allocator is not None and allocator.owns(anchor):
+        return [allocator.take() for _ in range(count)]
+    base = _max_rev_id(anchor) + 1
+    return [str(base + i) for i in range(count)]
+
+
 def _next_rev_id(anchor: etree._Element | None = None) -> str:
     """下一个修订 ``w:id`` = anchor 所属文档已有最大号 + 1。
 
@@ -54,11 +108,24 @@ def _next_rev_id(anchor: etree._Element | None = None) -> str:
     """
     if anchor is None:
         return str(next(_ORPHAN_REV_ID_COUNTER))
-    return str(_max_rev_id(anchor) + 1)
+    return _allocate_rev_ids(anchor, 1)[0]
 
 
 class DocxRevisionTool:
     """通过 lxml 操作 OOXML 实现 Track Changes（修订模式）"""
+
+    def __init__(self) -> None:
+        # 号段分配器：这份文档第一次落笔时建一次（扫一遍全树定基线），此后 O(1)
+        self._rev_ids: RevisionIdAllocator | None = None
+
+    def _rev_id_allocator(self, anchor: etree._Element | None) -> RevisionIdAllocator | None:
+        """anchor 所在文档的号段分配器；anchor 没有文档语义时 None（逐次全量扫描）。"""
+        if anchor is None or _root_of(anchor) is None:
+            return None
+        if self._rev_ids is not None and self._rev_ids.owns(anchor):
+            return self._rev_ids
+        self._rev_ids = RevisionIdAllocator(anchor)
+        return self._rev_ids
 
     def apply_revision(
         self,
@@ -121,7 +188,7 @@ class DocxRevisionTool:
         parent = run_elem.getparent()
         idx = list(parent).index(run_elem)
         # 号从文档现状取：run_elem 马上就要 detach，段落还挂在文档上
-        rev_id = int(_next_rev_id(parent))
+        del_id, ins_id = _allocate_rev_ids(parent, 2, allocator=self._rev_id_allocator(parent))
         parent.remove(run_elem)
 
         insert_pos = idx
@@ -130,10 +197,10 @@ class DocxRevisionTool:
             parent.insert(insert_pos, _make_run(prefix, run_elem))
             insert_pos += 1
 
-        parent.insert(insert_pos, _create_del(original, author, date, run_elem, str(rev_id)))
+        parent.insert(insert_pos, _create_del(original, author, date, run_elem, del_id))
         insert_pos += 1
 
-        parent.insert(insert_pos, _create_ins(replacement, author, date, run_elem, str(rev_id + 1)))
+        parent.insert(insert_pos, _create_ins(replacement, author, date, run_elem, ins_id))
         insert_pos += 1
 
         if suffix:
@@ -185,6 +252,8 @@ class DocxRevisionTool:
             return False
 
         p_elem = paragraph._element
+        # 号段分配器在手术前取：p_elem 始终挂在文档上，而循环里的单元马上会被挪动
+        allocator = self._rev_id_allocator(p_elem)
         # 新 ins 的格式参考：区间起点所在单元的首个 run
         ref_elem = _unit_format_source(items[first_item][1], items[first_item][2])
 
@@ -207,7 +276,7 @@ class DocxRevisionTool:
             keep_after = text[local_end:]
             if not is_ins:
                 del_pieces.append(text[local_start:local_end])
-            kept, _tail = _withdraw_unit_text(elem, is_ins, keep_before, keep_after)
+            kept, _tail = _withdraw_unit_text(elem, is_ins, keep_before, keep_after, allocator=allocator)
             if i == first_item and kept is not None:
                 # 首单元带前缀保留：del/ins 落它后面（addnext 比下标稳，
                 # 不受后续新增残余元素的影响）
@@ -219,11 +288,10 @@ class DocxRevisionTool:
         #
         # 号从段落（仍在文档上）取：被覆盖的首单元在手术里可能已整只移除，
         # ref_elem 那时已 detach，拿它算号只能看到自己那一小棵子树
-        rev_id = int(_next_rev_id(p_elem))
+        ids = _allocate_rev_ids(p_elem, 2 if del_pieces else 1, allocator=allocator)
         if del_pieces:
-            elements.append(_create_del("".join(del_pieces), author, date, ref_elem, str(rev_id)))
-            rev_id += 1
-        elements.append(_create_ins(replacement, author, date, ref_elem, str(rev_id)))
+            elements.append(_create_del("".join(del_pieces), author, date, ref_elem, ids[0]))
+        elements.append(_create_ins(replacement, author, date, ref_elem, ids[-1]))
 
         if after_anchor is not None and after_anchor.getparent() is p_elem:
             for elem in reversed(elements):
@@ -333,6 +401,8 @@ def _withdraw_unit_text(
     is_ins: bool,
     keep_before: str,
     keep_after: str,
+    *,
+    allocator: RevisionIdAllocator | None = None,
 ) -> tuple[etree._Element | None, etree._Element | None]:
     """撤回单元的覆盖文本，返回 (保留前缀的元素, 残余后缀的新元素)。
 
@@ -380,7 +450,10 @@ def _withdraw_unit_text(
             val = elem.get(attr)
             if val:
                 new_ins.set(attr, val)
-        new_ins.set(qn("w:id"), _next_rev_id(parent if parent is not None else elem))
+        new_ins.set(
+            qn("w:id"),
+            _allocate_rev_ids(parent if parent is not None else elem, 1, allocator=allocator)[0],
+        )
         new_ins.append(_make_run(keep_after, first if first is not None else elem))
         tail = new_ins
         if kept is not None:

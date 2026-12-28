@@ -9,8 +9,9 @@ from django.db import transaction
 
 from apps.cases.models import Case
 from apps.core.config.business_config import business_config
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
 from apps.core.interfaces import IContractService
+from apps.core.security.admin_access import is_admin_user
 from apps.core.security.permissions import AccessContext, PermissionMixin
 
 from .case_access_policy import CaseAccessPolicy
@@ -376,6 +377,36 @@ class CaseCommandService(PermissionMixin):
             perm_open_access=ctx.perm_open_access,
         )
 
+    def ensure_delete_authorized(
+        self,
+        *,
+        case_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool = False,
+        case: Any | None = None,
+    ) -> None:
+        """删案授权校验（A-11）：行级可读 + 管理员（`is_admin`/`is_superuser`）。
+
+        此前 `delete_case` 只做行级访问校验，任一能看见该案的协办律师都能硬删除
+        整份案件档案；现收紧为仅管理员（`perm_open_access=True` 的内部/开放调用保持
+        放行）。API 层 `ensure_admin_request` 已经先拦一次，这里是服务层纵深防御。
+        """
+        if perm_open_access:
+            return
+        ctx = AccessContext(user=user, org_access=org_access, perm_open_access=perm_open_access)
+        self.check_authenticated(ctx)
+        self._access_policy.ensure_access(
+            case_id=case_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            case=case,
+            message="无权限访问此案件",
+        )
+        if not is_admin_user(user):
+            raise PermissionDenied(message="仅管理员可删除案件", code="PERMISSION_DENIED")
+
     @transaction.atomic
     def delete_case(
         self,
@@ -395,17 +426,13 @@ class CaseCommandService(PermissionMixin):
         except Case.DoesNotExist:
             raise NotFoundError("案件 %(id)s 不存在" % {"id": case_id}) from None
 
-        ctx = AccessContext(user=user, org_access=org_access, perm_open_access=perm_open_access)
-        if not perm_open_access:
-            self.check_authenticated(ctx)
-            self._access_policy.ensure_access(
-                case_id=case.id,
-                user=user,
-                org_access=org_access,
-                perm_open_access=perm_open_access,
-                case=case,
-                message="无权限访问此案件",
-            )
+        self.ensure_delete_authorized(
+            case_id=case.id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            case=case,
+        )
 
         logger.info(
             "删除案件",

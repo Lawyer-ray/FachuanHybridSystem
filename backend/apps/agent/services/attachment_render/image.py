@@ -51,10 +51,10 @@ def render_image(
 
 
 def _image_size(file_bytes: bytes) -> tuple[int, int] | None:
-    from PIL import Image
+    from apps.core.utils.image_guard import open_image_checked
 
     try:
-        with Image.open(io.BytesIO(file_bytes)) as image:
+        with open_image_checked(file_bytes, context="attachment-render-size") as image:
             return int(image.width), int(image.height)
     except Exception:
         return None
@@ -70,8 +70,10 @@ def _convert_image(
 ) -> tuple[bytes, int, int] | RenderedPage:
     from PIL import Image, ImageOps
 
+    from apps.core.utils.image_guard import open_image_checked
+
     try:
-        with Image.open(io.BytesIO(file_bytes)) as image:
+        with open_image_checked(file_bytes, context="attachment-render") as image:
             image.load()
             # EXIF Orientation（手机竖拍 JPEG 常见 6/8）不摆正就转码，模型会收到
             # 躺倒的页图；透传路径保留原字节与 EXIF 本就正常，两条路必须一致。
@@ -100,6 +102,15 @@ def _convert_image(
                 error=RenderError.TOO_LARGE,
                 detail=f"图片超过 {size_limit // 1024}KB 上限且无法再压缩",
             )
+    except ValueError as exc:
+        # R2-12：open_image_checked 的像素上限预检不等于「格式不支持」——按 too_large 报告
+        logger.warning("图片解码超出像素上限: %s", exc)
+        return RenderedPage(
+            page_no=page_no,
+            strategy=RenderStrategy.SOURCE_IMAGE,
+            error=RenderError.TOO_LARGE,
+            detail=f"图片像素数超过上限：{exc}",
+        )
     except Exception as exc:
         logger.warning("图片转码失败: %s", exc)
         return RenderedPage(

@@ -12,7 +12,7 @@ export function Field({ label, note, children }: { label: string; note?: string;
     <div className="flex flex-col gap-1.5">
       <span className="text-meta font-[600] text-muted-foreground">
         {label}
-        {note && <span className="ml-1.5 text-meta font-[400] text-muted-foreground/80">{note}</span>}
+        {note && <span className="ml-1.5 text-meta font-[400] text-muted-foreground">{note}</span>}
       </span>
       {children}
     </div>

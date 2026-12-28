@@ -590,7 +590,7 @@ final class AppModel {
         notificationSink.withdraw(notificationIDs)
         notificationIDs = []
         biometricLock.bindAccount(nil, enabled: false)
-        spotlightIndexer.clearAll()
+        spotlightIndexer.clearAll(); clearRuntimeSecurityBridges()
         PushNotificationManager.shared.unbindAndRevoke()
         #if os(iOS)
         LiveActivityCoordinator.shared.endAll()
@@ -649,7 +649,7 @@ final class AppModel {
         tokens = (access, refresh)
         user = identity
         let source = LoginCredentials(authManager)
-        credentials = source
+        credentials = source; bindRuntimeSecurityBridges(apiURL: apiURL, credentials: source)
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session, monitor: networkMonitor)
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
         let activeCache: (any CopilotCacheStore)? = (account.isPersistent && settings.offlineCacheEnabled) ? cacheStore : nil

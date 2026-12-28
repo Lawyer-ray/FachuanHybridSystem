@@ -3,10 +3,11 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 
-import { LoadingBlock } from '@/components/shared/AsyncState'
 import { useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 
-import { DealDocLayout, type PickedFile } from './DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from './DealDocLayout'
+import { DetailLoadingSkeleton } from './DetailLoadingSkeleton'
+import { useDelayedLoading } from './useDelayedLoading'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { DetailHeader } from './DetailHeader'
@@ -30,6 +31,7 @@ import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
 import { NonLitDetailDialogs } from './NonLitDetailDialogs'
 import { NonLitTermBar } from './NonLitTermBar'
+import { NonLitIntakeSlot, NonLitProposalSlot } from './NonLitIntakeSlot'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
 import { usePhaseFileActions } from './use-phase-file-actions'
@@ -182,12 +184,12 @@ export function NonLitDetailPage() {
     openPreview,
   })
 
+  const showSkeleton = useDelayedLoading(d.isLoading)
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    // 占位高度与真容器同源：真内容里文档栏用的是 DealDocLayout.tsx:132 的
-    // `h-[calc(100vh-100px)] min-h-[520px]`，这里取同一句的「一屏减页头」当最小
-    // 高度，数据到手换页时纵向不跳（不新造高度魔法数）。
-    return <LoadingBlock text="正在加载项目…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
+    // 同形骨架复用 DETAIL_PAGE_CLS 与一屏减页头的最小高度，数据到手换真内容时纵向不跳；
+    // 前 300ms 只留同底色空容器与 sr-only 播报，不闪灰块。
+    return <DetailLoadingSkeleton variant="nonlit" visual={showSkeleton} />
   }
   if (d.error || !deal) {
     return <DetailError error={d.error ?? '项目不存在'} onRetry={() => d.refetch()} />
@@ -210,9 +212,11 @@ export function NonLitDetailPage() {
   }
 
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
+    <main className={DETAIL_PAGE_CLS}>
       <DetailHeader
         deal={deal}
+        deadlines={deadlines}
+        today={d.today}
         onOpenActions={() => setActionsOpen(true)}
         extraActions={<ClientUploadAction deal={deal} />}
       />
@@ -278,6 +282,7 @@ export function NonLitDetailPage() {
             原先这里另挂一张只读的「阶段进度」卡，下半截又把同一棵阶段树列了一遍，
             与下面的 `PhaseTable` 逐行重复，2026-12 整体并表、不再套一层版面。 */}
         <div className={NONLIT_STACK}>
+          <NonLitIntakeSlot />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
@@ -349,6 +354,9 @@ export function NonLitDetailPage() {
             onAdd={() => setLogOpen(true)}
           />
         )}
+
+        {/* 待确认推进建议：放在阶段 / 服务事项区下方，应用前人点确认才生效 */}
+        <NonLitProposalSlot />
 
         {/* 记事项：一条日志 + 可选的往来素材（落进合同根的「邮件往来」，不建办案目录） */}
         <ServiceLogDialog

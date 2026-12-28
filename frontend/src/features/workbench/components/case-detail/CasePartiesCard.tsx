@@ -71,7 +71,7 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
   return (
     <SectionCard title={`当事人 · ${parties.length}`}>
       {parties.length === 0 ? (
-        <p className="text-small text-muted-foreground/70">还没有当事人。</p>
+        <p className="text-small text-muted-foreground">还没有当事人。</p>
       ) : (
         <ul className="space-y-1.5">
           {parties.map((p) => {
@@ -117,7 +117,7 @@ export function PartiesCard({ raw, caseId, onChanged }: { raw: CaseListItem; cas
                     type="button"
                     disabled={remove.isPending}
                     onClick={() => remove.mutate(p.id as number)}
-                    className="flex-none text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
+                    className="flex-none text-meta text-muted-foreground transition-colors hover:text-status-red-fg disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:px-2"
                   >
                     移除
                   </button>

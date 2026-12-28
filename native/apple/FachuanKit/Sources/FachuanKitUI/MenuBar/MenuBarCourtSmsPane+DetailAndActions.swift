@@ -190,9 +190,9 @@ extension MenuBarCourtSmsPane {
                     .lineLimit(2)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(CourtSmsRowContextMenu(item: item, store: store))
     }
 
     private func rowTitle(_ item: CourtSmsItem) -> String {

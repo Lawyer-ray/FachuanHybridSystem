@@ -155,6 +155,23 @@ extension SettingsView {
             }
         }
 
+        SettingsGroup(title: "数据与诊断") {
+            SettingsRow(
+                title: "匿名发送崩溃与卡顿性能统计",
+                description: "默认关闭。仅上报版本号、构建号、系统版本、架构、卡顿时长与白名单模块偏移帧，不含案件、聊天内容、异常 message、环境变量或文件路径。"
+            ) {
+                Toggle("匿名发送崩溃与卡顿性能统计", isOn: Binding(
+                    get: { MetricKitObserver.shared.isTelemetryUploadEnabled },
+                    set: { MetricKitObserver.shared.setTelemetryUploadEnabled($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("settings.metrickitUpload")
+            }
+
+            TelemetryPreviewRow()
+        }
+
         SettingsGroup(title: "备份与脱敏诊断") {
             SettingsRow(
                 title: "导出脱敏诊断包",
@@ -277,4 +294,32 @@ extension SettingsView {
         }
     }
 }
+
+/// MAC-36：「上报报文预览」独立子视图 (扩展不能加存储属性，@State 放在子视图里)。
+private struct TelemetryPreviewRow: View {
+    @State private var preview: String?
+    @State private var showing = false
+
+    var body: some View {
+        SettingsRow(
+            title: "上报报文预览",
+            description: "完全透明可查，仅本机可见。",
+            showsDivider: false
+        ) {
+            Button("查看报文预览") {
+                preview = MetricKitObserver.shared.recentRedactedPayloadJSON()
+                    .map { String(decoding: $0, as: UTF8.self) }
+                    ?? "暂无已采集的脱敏技术报文"
+                showing = true
+            }
+            .controlSize(.small)
+        }
+        .alert("脱敏技术报文预览", isPresented: $showing) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(preview ?? "")
+        }
+    }
+}
+
 #endif

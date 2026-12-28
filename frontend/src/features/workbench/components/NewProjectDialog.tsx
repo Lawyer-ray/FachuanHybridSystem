@@ -253,7 +253,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                   </div>
                   <button
                     type="button"
-                    className="flex-none text-muted-foreground/60 hover:text-foreground"
+                    className="flex-none text-muted-foreground hover:text-foreground"
                     title="清除解析结果"
                     onClick={() => setAiResult(null)}
                   >

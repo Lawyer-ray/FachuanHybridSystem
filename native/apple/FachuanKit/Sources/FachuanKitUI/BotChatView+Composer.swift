@@ -54,11 +54,11 @@ extension BotChatView {
                     )
                 }
             }
-            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: effectiveReadingWidth)
             .frame(maxWidth: .infinity)
         }
         BackgroundRunsBar(background: background)
-            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: effectiveReadingWidth)
             .frame(maxWidth: .infinity)
     }
 
@@ -101,7 +101,7 @@ extension BotChatView {
             }
         }
         .padding(FachuanSpacing.sm)
-        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+        .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
         .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         .padding(.horizontal, FachuanSpacing.lg)
         .accessibilityIdentifier("bot.quote.replacement")
@@ -180,6 +180,9 @@ extension BotChatView {
             transportFailureKind: transportFailureKind,
             activeScopeTitle: activeScopeTitle,
             showsDisclaimerFooter: !usesCenteredEmptyHero,
+            maxContentWidth: effectiveReadingWidth,
+            turnStatsBubbleID: messages.last(where: { $0.role == .assistant })?.id,
+            turnStatsDraftKey: input.draft.key,
             scopeOptions: scopeOptions,
             selectedScope: currentScope ?? selectedScope,
             localDraftMenuTokens: localDraftMenus.map { "\($0.id)|\($0.title)" },
@@ -230,61 +233,57 @@ extension BotChatView {
     }
 
     #if os(macOS)
-    var macOSCommandPaletteOverlay: some View {
-        let localKey = (accountKey ?? userName ?? "anonymous").trimmingCharacters(in: .whitespacesAndNewlines)
-        let archived = SessionLocalStore(accountKey: localKey.isEmpty ? "anonymous" : localKey).load().archivedIDs
-        return ZStack(alignment: .top) {
-            Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14)
+    func openFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+            showCommandPaletteOverlay = false
+            showFind = true
+        }
+    }
+
+    func dismissFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
+            showFind = false
+        }
+    }
+
+    var macOSFindOverlay: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(colorScheme == .dark ? 0.32 : 0.12)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
-                        showCommandPaletteOverlay = false
-                    }
+                    dismissFindOverlay()
                 }
+                .accessibilityLabel("关闭查找")
+                .accessibilityAddTraits(.isButton)
 
-            SessionCommandPaletteView(
-                sessions: sessions,
-                scopeOptions: scopeOptions,
-                selectedScope: selectedScope,
-                pendingSessionIds: pendingSessionIds,
-                runningSessionIds: runningSessionIds,
-                archivedIDs: archived,
-                includeOpenMaterials: onLoadFolder != nil && selectedScope.refId != nil,
-                onPickSession: { sessionId in
-                    activeDetailSection = .chat
-                    onSelectSession(sessionId)
-                },
-                onPickScope: { option in
-                    guard let scope = SessionFilter.scope(from: option) else { return }
-                    activeDetailSection = .chat
-                    onSelectScope?(scope)
-                },
-                onAction: { action in
-                    switch action {
-                    case .newSessionInScope:
-                        activeDetailSection = .chat
-                        onNewSession(selectedScope)
-                    case .openTaskCenter:
-                        openTaskCenterView()
-                    case .openMaterials:
-                        if onLoadFolder != nil, selectedScope.refId != nil {
-                            showFolderSheet = true
-                        }
-                    }
+            SessionFindSheet(
+                messages: messages,
+                query: $findQuery,
+                index: $findIndex,
+                onJumpToMessage: { messageID in
+                    pendingJumpMessageID = messageID
                 },
                 onDismiss: {
-                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
-                        showCommandPaletteOverlay = false
-                    }
+                    dismissFindOverlay()
                 }
             )
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+            }
             .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
-            .padding(.top, 84)
+            .padding(.top, 72)
             .padding(.horizontal, 24)
+            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
         }
         .transition(.opacity)
-        .zIndex(50)
+        .zIndex(51)
+    }
+
+    var macOSCommandPaletteOverlay: some View {
+        macOSOmnibarOverlay
     }
 
     @ViewBuilder
@@ -299,7 +298,8 @@ extension BotChatView {
                 onClose: { activeDetailSection = .chat },
                 onToggle: { key, enabled in onToggleSkill?(key, enabled) },
                 onCreateSkill: onCreateSkill,
-                onDeleteSkill: onDeleteSkill
+                onDeleteSkill: onDeleteSkill,
+                mcp: mcpSlice
             )
             .onExitCommand { activeDetailSection = .chat }
         case .taskCenter:
@@ -381,6 +381,9 @@ private struct EquatableComposerContainer: View, Equatable {
     let transportFailureKind: TransportFailureKind?
     let activeScopeTitle: String?
     let showsDisclaimerFooter: Bool
+    let maxContentWidth: CGFloat
+    let turnStatsBubbleID: String?
+    let turnStatsDraftKey: DraftKey?
     let scopeOptions: [ScopeOption]
     let selectedScope: SessionScope
     let localDraftMenuTokens: [String]
@@ -436,6 +439,9 @@ private struct EquatableComposerContainer: View, Equatable {
             && lhs.transportFailureKind == rhs.transportFailureKind
             && lhs.activeScopeTitle == rhs.activeScopeTitle
             && lhs.showsDisclaimerFooter == rhs.showsDisclaimerFooter
+            && lhs.maxContentWidth == rhs.maxContentWidth
+            && lhs.turnStatsBubbleID == rhs.turnStatsBubbleID
+            && lhs.turnStatsDraftKey == rhs.turnStatsDraftKey
             && lhs.scopeOptions == rhs.scopeOptions
             && lhs.selectedScope == rhs.selectedScope
             && lhs.localDraftMenuTokens == rhs.localDraftMenuTokens
@@ -489,6 +495,9 @@ private struct EquatableComposerContainer: View, Equatable {
             transportFailureKind: transportFailureKind,
             activeScopeTitle: activeScopeTitle,
             showsDisclaimerFooter: showsDisclaimerFooter,
+            maxContentWidth: maxContentWidth,
+            turnStatsBubbleID: turnStatsBubbleID,
+            turnStatsDraftKey: turnStatsDraftKey,
             scopeOptions: scopeOptions,
             selectedScope: selectedScope,
             onSelectScope: onSelectScope,

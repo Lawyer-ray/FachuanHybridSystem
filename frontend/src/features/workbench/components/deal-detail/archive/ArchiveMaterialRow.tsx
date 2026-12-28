@@ -87,12 +87,12 @@ export function ArchiveMaterialRow({
       {/* 手柄只在 hover / 拖动时出现：常显会让每行前面多两根竖线，一整屏下来很吵 */}
       <GripVertical
         className={cn(
-          'size-[11px] flex-none cursor-grab text-muted-foreground/40 transition-opacity',
+          'size-[11px] flex-none cursor-grab text-muted-foreground transition-opacity',
           dragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
         )}
         aria-hidden
       />
-      <FileText className="size-[11px] flex-none text-muted-foreground/70" aria-hidden />
+      <FileText className="size-[11px] flex-none text-muted-foreground" aria-hidden />
       <button
         type="button"
         className="min-w-0 flex-1 truncate text-left text-meta leading-[1.5] text-secondary-foreground transition-colors hover:text-foreground hover:underline"
@@ -123,7 +123,7 @@ export function ArchiveMaterialRow({
             title="上移"
             disabled={!canMoveUp || deleting}
             onClick={onMoveUp}
-            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
           >
             <ArrowUp className="size-[13px]" aria-hidden />
           </button>
@@ -133,7 +133,7 @@ export function ArchiveMaterialRow({
             title="下移"
             disabled={!canMoveDown || deleting}
             onClick={onMoveDown}
-            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
+            className="grid size-[26px] place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-30"
           >
             <ArrowDown className="size-[13px]" aria-hidden />
           </button>
@@ -149,7 +149,7 @@ export function ArchiveMaterialRow({
                 type="button"
                 aria-label={`移动到其他清单项 ${material.original_filename}`}
                 title="移动到其他清单项"
-                className="grid size-[26px] place-items-center rounded-tag text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
+                className="grid size-[26px] place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <MoveRight className="size-[13px]" aria-hidden />
               </button>
@@ -181,7 +181,7 @@ export function ArchiveMaterialRow({
           type="button"
           aria-label={`预览 ${material.original_filename}`}
           title={`预览 ${material.original_filename}`}
-          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-foreground"
+          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={onPreview}
         >
           <Eye className="size-[12px]" aria-hidden />
@@ -192,7 +192,7 @@ export function ArchiveMaterialRow({
           type="button"
           aria-label={`删除 ${material.original_filename}`}
           title={`删除 ${material.original_filename}`}
-          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-40"
+          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-40"
           disabled={deleting}
           onClick={onRequestDelete}
         >

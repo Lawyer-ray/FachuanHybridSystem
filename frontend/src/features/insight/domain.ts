@@ -88,7 +88,7 @@ export function parseFrontendRouteContext(pathname: string): FrontendRouteContex
   if (clean === '/material-prep') {
     return { targetType: 'material_pack', targetId: null, caseId: null, contractId: null, action: 'ui:material_prep' }
   }
-  if (clean === '/projects') {
+  if (clean === '/projects' || clean === '/projects/litigation' || clean === '/projects/nonlitigation') {
     return { targetType: 'contract', targetId: null, caseId: null, contractId: null, action: 'ui:project_list' }
   }
   if (clean === '/clients') {
