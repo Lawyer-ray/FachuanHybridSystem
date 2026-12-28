@@ -17,6 +17,12 @@ def _safe_int(value: Any, default: int = -1) -> int:
         return default
 
 
+class UrgencyTag(models.TextChoices):
+    """收件箱消息结构化紧急标签（拉取时按正文语义打标；空串 = 无）。"""
+
+    FILING_CORRECTION = "filing_correction", "立案退回补正"
+
+
 class InboxMessage(models.Model):
     """统一收件箱消息，来自各数据源的消息聚合到此表。"""
 
@@ -35,6 +41,17 @@ class InboxMessage(models.Model):
 
     body_text = models.TextField(blank=True, verbose_name="正文（纯文本）")
     body_html = models.TextField(blank=True, verbose_name="正文（HTML）")
+
+    # 结构化紧急标签（当前由一张网站内消息拉取器写入）：正文含「退回补充材料 /
+    # 待补正 / 不予立案」→ filing_correction，前端据此置顶红色警示并在菜单栏
+    # 角标给高优权重；空串 = 无。放显式字段而不是搜索关键词，避免列表要扫正文。
+    urgency_tag = models.CharField(
+        max_length=32,
+        choices=UrgencyTag.choices,
+        blank=True,
+        default="",
+        verbose_name="紧急标签",
+    )
 
     has_attachments = models.BooleanField(default=False, verbose_name="有附件")
     # [{"filename": "xxx.pdf", "original_filename": "xxx.pdf", "custom_filename": "新名字.pdf", "size": 12345, "content_type": "application/pdf", "part_index": 0}]

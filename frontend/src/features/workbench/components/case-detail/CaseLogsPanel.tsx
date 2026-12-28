@@ -103,7 +103,7 @@ export function CaseLogsPanel({
 
   if (rows.length === 0) {
     return (
-      <div className="px-4 py-6 text-center text-small text-muted-foreground/70">
+      <div className="px-4 py-6 text-center text-small text-muted-foreground">
         还没有项目日志。点上方「＋ 记日志」记第一笔；带日期的日志会画在上面的时间线上。
       </div>
     )
@@ -115,7 +115,7 @@ export function CaseLogsPanel({
       <div className="px-4 pt-3 max-[680px]:px-3">
         <CaseLogsTimeline raw={raw} selectedId={selectedId} onSelect={setSelectedId} />
         {undatedCount > 0 && (
-          <div className="mt-1 flex items-center gap-2 text-meta text-muted-foreground/80">
+          <div className="mt-1 flex items-center gap-2 text-meta text-muted-foreground">
             <span>无日期 · {undatedCount} 条（未画上时间线）</span>
           </div>
         )}

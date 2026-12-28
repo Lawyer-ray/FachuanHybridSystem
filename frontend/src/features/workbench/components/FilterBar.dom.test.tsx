@@ -224,3 +224,28 @@ describe('FilterBar：facets 为空', () => {
     unmount()
   })
 })
+
+describe('FilterBar：catOptions 覆盖类目 chips', () => {
+  it('传入 catOptions 时类目只展示覆盖项（非诉页固定 advisor/special），不传时仍显示全部 cat_counts', () => {
+    const { unmount } = renderBar({ catOptions: [{ value: 'advisor', label: '常法顾问', n: 3 }] })
+    fireEvent.click(filterButton())
+    expect(screen.getByRole('button', { name: /常法顾问/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^民事/ })).toBeNull()
+    unmount()
+
+    renderBar()
+    fireEvent.click(filterButton())
+    expect(screen.getByRole('button', { name: /^民事/ })).toBeTruthy()
+  })
+
+  it('「全部」类目 chip 的 count 用 total（组内口径）', () => {
+    const { unmount } = renderBar({
+      catOptions: [{ value: 'special', label: '专项服务', n: 4 }],
+      filter: baseFilter({ cat: 'special' }),
+    })
+    fireEvent.click(filterButton())
+    const chip = screen.getByRole('button', { name: /专项服务/ })
+    expect(chip.getAttribute('aria-pressed')).toBe('true')
+    unmount()
+  })
+})

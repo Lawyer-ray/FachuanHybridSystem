@@ -94,9 +94,10 @@ def _comments_part(doc: Any) -> _CommentsPart:
                 return target
             # 已有但类型不认识：包一层，保住原有 XML，并把同 rId 的关系改指向
             # wrapped，否则后续写入落在孤立对象上、保存时不落盘
-            from lxml import etree
+            from apps.core.utils.safe_xml import parse_xml
 
-            element = etree.fromstring(target.blob)
+            # B-INJ-20 纵深：显式关闭实体解析 / 网络访问 / huge_tree
+            element = parse_xml(target.blob)
             wrapped = _CommentsPart(target.partname, CT.WML_COMMENTS, element, document_part.package)
             document_part.rels.add_relationship(RT.COMMENTS, wrapped, rel.rId)
             return wrapped

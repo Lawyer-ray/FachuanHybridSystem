@@ -124,6 +124,7 @@ __all__ = [
     "wait_until_ready",
     "YUANDIAN_API_KEY_ENV",
     "STREAMABLE_HTTP_TYPE",
+    "build_external_mcp_entries",
     "write_pi_config",
     "write_pi_mcp_config",
 ]
@@ -251,6 +252,7 @@ def write_pi_config(
     *,
     api_key: str | None = None,
     thinking_level: str | None = None,
+    external_mcp_entries: dict[str, Any] | None = None,
 ) -> Path:
     """写出 pi 的完整配置（MCP + 模型），返回 MCP 配置文件路径。
 
@@ -306,7 +308,7 @@ def write_pi_config(
     # ``pool.acquire(session_env=...)`` 注入。mcp_server 端透传该头，工具即以
     # 律师本人身份调 REST API（confused deputy 修复，见 ``pi/user_token.py``）。
     # token 缺失时展开为空，mcp_server 回退服务账号（stdio/手工场景）。
-    config_path = _write_mcp_json(root, resolved)
+    config_path = _write_mcp_json(root, resolved, external_mcp_entries=external_mcp_entries)
 
     # 3) 系统提示词（AGENTS.md）
     _write_agents_md(root)
@@ -547,8 +549,36 @@ def write_pi_mcp_config(target_dir: str | Path, endpoint: McpEndpoint | None = N
     return _write_mcp_json(root, resolved)
 
 
-def _write_mcp_json(root: Path, resolved: McpEndpoint) -> Path:
-    """写 ``mcp.json``：法穿共享 MCP + 元典 MCP（没配元典 key 时只有法穿那一条）。
+def build_external_mcp_entries(specs: Any) -> tuple[dict[str, Any], dict[str, str]]:
+    """将外部 MCP 描述转换为 ``mcp.json`` 条目与子进程 env 字典（密钥仅经 env 占位注入，绝不明文落盘）。"""
+    entries: dict[str, Any] = {}
+    env_vars: dict[str, str] = {}
+    for idx, spec in enumerate(specs or ()):
+        headers_placeholder: dict[str, str] = {}
+        for h_idx, (header_name, header_val) in enumerate((spec.headers or {}).items()):
+            env_key = f"FACHUAN_EXT_MCP_H_{idx}_{h_idx}"
+            env_vars[env_key] = header_val
+            headers_placeholder[header_name] = f"${{{env_key}}}"
+        entry: dict[str, Any] = {
+            "type": "sse" if spec.transport == "sse" else STREAMABLE_HTTP_TYPE,
+            "url": spec.url,
+            "exposure": "deferred" if spec.lazy_load else "direct",
+            "description": spec.description or spec.title,
+            "timeout": 200,
+        }
+        if headers_placeholder:
+            entry["headers"] = headers_placeholder
+        entries[spec.runtime_key] = entry
+    return entries, env_vars
+
+
+def _write_mcp_json(
+    root: Path,
+    resolved: McpEndpoint,
+    *,
+    external_mcp_entries: dict[str, Any] | None = None,
+) -> Path:
+    """写 ``mcp.json``：法穿共享 MCP + 元典 MCP + 当前律师已启用的外部自定义 MCP。
 
     两处写入口（``write_pi_config`` / ``write_pi_mcp_config``）共用这一份，避免
     「手工写配置」与「正式链路」的 ``mcpServers`` 像历史上那样各写一份字段表、
@@ -558,6 +588,8 @@ def _write_mcp_json(root: Path, resolved: McpEndpoint) -> Path:
 
     servers: dict[str, Any] = {SERVER_NAME: _build_server_entry(resolved, USER_TOKEN_ENV)}
     servers.update(_build_yuandian_server_entries())
+    if external_mcp_entries:
+        servers.update(external_mcp_entries)
     config_path = root / "mcp.json"
     _atomic_write_text(config_path, json.dumps({"mcpServers": servers}, ensure_ascii=False, indent=2))
     return config_path

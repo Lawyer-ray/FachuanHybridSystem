@@ -49,7 +49,7 @@ struct ComposerScopePlaceholder: View {
         }
         .frame(maxWidth: 780)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.horizontal, showsDisclaimerFooter ? FachuanSpacing.lg : 0)
         .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .task(id: PulseKey(pending: isPending, reduceMotion: reduceMotion)) {

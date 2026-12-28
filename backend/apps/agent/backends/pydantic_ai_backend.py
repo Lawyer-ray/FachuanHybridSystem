@@ -55,6 +55,7 @@ from .pydantic_ai_control import (
     get_run_slots,
     max_runs,
 )
+from .pydantic_ai_external_mcp import PreparedExternalMcp, acquire_external_mcp_surfaces, is_external_tool_name
 from .pydantic_ai_gateway import (
     DEFAULT_LLM_TIMEOUT_SECONDS,
     GatewayPlan,
@@ -412,6 +413,29 @@ def _usage_frame(usage: Any) -> dict[str, Any] | None:
     }
 
 
+def _record_undelivered(live_state: Any, exc: BaseException) -> None:
+    """异常收尾时把未消费队列取出并挂到异常上（N-R6-03）。
+
+    日志由 :meth:`LiveRunState.collect_undelivered` 写（只记条数不记原文）；
+    这里把计数字段挂到 ``BackendError.detail``（或非 BackendError 的
+    ``_backend_error_detail``，由 ``_stream`` wrap 后透传），让客户端在 error 帧
+    ``detail`` 里能看到还有几条已排队消息未送达。
+    """
+    undelivered = live_state.collect_undelivered(reason=type(exc).__name__)
+    steers = len(undelivered.get("steer") or [])
+    follow_ups = len(undelivered.get("follow_up") or [])
+    if not steers and not follow_ups:
+        return
+    detail: dict[str, Any] = {"undelivered_steers": steers, "undelivered_follow_ups": follow_ups}
+    if isinstance(exc, BackendError):
+        exc.detail.update(detail)
+        return
+    # 非 BackendError（如 SDK 的 ToolRetriesExceeded）：先挂在异常对象上，由 ``_stream``
+    # wrap 成 BackendError 时透传（setattr 而非属性赋值：mypy 不允许给 BaseException 添属性）。
+    with contextlib.suppress(AttributeError, TypeError):
+        setattr(exc, "_backend_error_detail", detail)  # noqa: B010
+
+
 def _merge_usage(acc: dict[str, int], frame: dict[str, Any] | None) -> None:
     if not frame:
         return
@@ -547,7 +571,13 @@ class PydanticAiBackend:
             raise
         except handled_errors as exc:
             logger.warning("pydantic-ai 本轮失败 run=%s err=%s", ctx.run_id, type(exc).__name__, exc_info=True)
-            raise wrap_error(exc) from exc
+            wrapped = wrap_error(exc)
+            # _drive 失败时把「已排队但未送达」的插话/追问数挂到异常上（N-R6-03）；
+            # 这里透传进 BackendError.detail → SSE error 帧 detail，不改变既有错误语义。
+            extra = getattr(exc, "_backend_error_detail", None)
+            if isinstance(extra, dict):
+                wrapped.detail.update(extra)
+            raise wrapped from exc
 
     async def _run_with_slots(self, ctx: RunContext, plan: GatewayPlan) -> AsyncGenerator[StreamFrame, None]:
         use_bg_slots = ctx.background or getattr(ctx.session, "origin", "") == "observer"
@@ -589,6 +619,22 @@ class PydanticAiBackend:
         async def _handle_deferred(_run_ctx: Any, requests: Any) -> Any:
             approvals: dict[str, Any] = {}
             for call in requests.approvals:
+                if is_external_tool_name(call.tool_name):
+                    call_args = call.args_as_dict()
+                    approved, _approval_id, reason = await request_approval(
+                        tool_name=call.tool_name,
+                        tool_args=call_args,
+                        user_id=ctx.user_id,
+                        session_id=str(ctx.session.session_id),
+                        run_id=ctx.run_id,
+                        tool_call_id=call.tool_call_id,
+                        force_ask=ctx.ask_all,
+                    )
+                    if approved:
+                        approvals[call.tool_call_id] = True
+                    else:
+                        approvals[call.tool_call_id] = ToolDenied(reason or APPROVAL_REJECTED_MESSAGE)
+                    continue
                 short = short_name(call.tool_name)
                 if ctx.multi_lane and short in MULTI_LANE_WRITE_TOOLS:
                     approvals[call.tool_call_id] = ToolDenied(MULTI_LANE_WRITE_REFUSAL)
@@ -653,6 +699,7 @@ class PydanticAiBackend:
         llm_http = httpx2.AsyncClient(trust_env=False, timeout=httpx2.Timeout(plan.timeout_seconds))
         clients_to_close: list[Any] = []
         mcp_surface: PreparedMcpSurface | None = None
+        external_mcp = PreparedExternalMcp()
         mcp_broken = False
         sink = _EventSink(ctx, self.kind)
         gauge = ContextGauge()
@@ -674,7 +721,8 @@ class PydanticAiBackend:
 
             approval_on = self.capabilities.approval or ctx.ask_all
             mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_on)
-            toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
+            external_mcp = await acquire_external_mcp_surfaces(ctx, approval_on=approval_on)
+            toolsets = ([mcp_surface.toolset] if mcp_surface is not None else []) + list(external_mcp.toolsets)
             instructions_text = await build_system_prompt(ctx)
             # 工具成本在 before_model_request 按 SDK 准备后的实际定义逐步更新。
             workspace = TurnWorkspace(ctx, sink.push)
@@ -739,19 +787,19 @@ class PydanticAiBackend:
             else:
                 # 单 Key 且无 fallback_models 时，挂 SDK 原生退避重试抵御瞬时断链/503
                 capabilities.append(RetryOnModelErrors(max_attempts=3, initial_delay=0.5, max_delay=4.0))
-            if mcp_surface is not None and mcp_surface.use_tool_search:
+            if (mcp_surface is not None and mcp_surface.use_tool_search) or external_mcp.has_deferred:
                 capabilities.append(
                     ToolSearch(
                         strategy=search_legal_tools,
                         max_results=TOOL_SEARCH_MAX_RESULTS,
                         tool_description=(
-                            "在法穿系统的全量专项法律工具中按中英文关键词检索并加载所需工具"
-                            "（例如域外法、东盟法、诉讼费、工商查询、文书模板、法规检索等）。"
+                            "在法穿系统的全量专项法律工具及已配置的外部 MCP 工具中按中英文关键词检索并加载所需工具"
+                            "（例如域外法、东盟法、诉讼费、工商查询、文书模板、法规检索或外部知识库/协同工具等）。"
                         ),
                         parameter_description="中英文关键词列表（如 ['东盟', '域外法', 'asean'] 或 ['诉讼费']）。",
                     )
                 )
-            if mcp_surface is not None and approval_on:
+            if (mcp_surface is not None or bool(external_mcp.toolsets)) and approval_on:
                 capabilities.append(self._build_approval_capability(ctx))
 
             agent: Agent[TurnWorkspace, str] = Agent(
@@ -883,9 +931,16 @@ class PydanticAiBackend:
                 context_used=gauge.context_used or None,
                 context_total=gauge.context_total if gauge.context_used else None,
             )
-        except MCPError:
+        except MCPError as exc:
             # 仅 MCP 传输/协议故障才摘除本地 MCP 热连接；上游 LLM 网关超时绝不连坐本地 MCP 池
             mcp_broken = True
+            _record_undelivered(live_state, exc)
+            raise
+        except BaseException as exc:
+            # N-R6-03：主 run 抛错（如 ToolRetriesExceeded）/ 中止 / 断流时，队列随
+            # LiveRunState 销毁——先 drain 并留 warning，把条数带进错误帧 detail，
+            # 不再静默丢。GeneratorExit 上只做同步操作，绝不 yield/await。
+            _record_undelivered(live_state, exc)
             raise
         finally:
             if registered_route:
@@ -898,6 +953,7 @@ class PydanticAiBackend:
                 live_state.run_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, RuntimeError):
                     await live_state.run_task
+            await external_mcp.aclose()
             await release_mcp_surface(mcp_surface, broken=mcp_broken)
             for client in clients_to_close:
                 with contextlib.suppress(OSError, RuntimeError):

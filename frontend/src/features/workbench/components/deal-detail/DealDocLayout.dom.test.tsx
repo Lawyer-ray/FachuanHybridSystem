@@ -38,7 +38,7 @@ vi.mock('./FilePreviewCard', () => ({
   },
 }))
 
-import { DOC_SIDE_BY_SIDE_MIN, DealDocLayout, type PickedFile } from './DealDocLayout'
+import { DETAIL_PAGE_CLS, DOC_SIDE_BY_SIDE_MIN, DealDocLayout, type PickedFile } from './DealDocLayout'
 
 const FILE: PickedFile = { subpath: '1-立案/起诉状.docx', name: '起诉状.docx' }
 
@@ -75,6 +75,26 @@ beforeEach(() => {
 describe('DOC_SIDE_BY_SIDE_MIN', () => {
   it('并排门槛是 1100（低于它文档占满整宽、排到内容之上）', () => {
     expect(DOC_SIDE_BY_SIDE_MIN).toBe(1100)
+  })
+})
+
+describe('宽屏版式：详情页容器与两栏栅格', () => {
+  it('DETAIL_PAGE_CLS 超宽屏封顶 1600 且居中（不再随 2400/2600 放大到 2200/2480）', () => {
+    expect(DETAIL_PAGE_CLS).toContain('mx-auto')
+    expect(DETAIL_PAGE_CLS).toContain('@container')
+    expect(DETAIL_PAGE_CLS).toContain('min-[1600px]:max-w-[1600px]')
+    expect(DETAIL_PAGE_CLS).not.toContain('2200px')
+    expect(DETAIL_PAGE_CLS).not.toContain('2480px')
+  })
+
+  it('未展开时两栏同排、gap 18，右栏封顶 400（不再有 440 的孤柱档）', () => {
+    const { container } = setup({ aside: undefined })
+    const grid = container.firstElementChild as HTMLElement
+    expect(grid.className).toContain('grid items-start gap-[18px]')
+    expect(grid.className).toContain('@min-[1400px]:grid-cols-[minmax(0,1fr)_360px]')
+    expect(grid.className).toContain('@min-[1520px]:grid-cols-[minmax(0,1fr)_400px]')
+    expect(grid.className).not.toContain('440px')
+    expect(grid.className).not.toContain('@min-[2200px]')
   })
 })
 

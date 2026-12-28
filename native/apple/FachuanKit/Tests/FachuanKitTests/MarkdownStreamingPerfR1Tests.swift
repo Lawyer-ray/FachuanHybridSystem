@@ -178,6 +178,7 @@ final class MarkdownStreamingPerfR1Tests: XCTestCase {
         XCTAssertNotEqual(math.contentHash, divider.contentHash)
     }
 
+    @MainActor
     func testEquatableMarkdownBlockViewUsesContentHashInsteadOfDeepBlockCompare() {
         let cache = MarkdownRenderCache(capacity: 4)
         let block = MarkdownBlock.code(language: "swift", text: String(repeating: "let value = 1\n", count: 80))

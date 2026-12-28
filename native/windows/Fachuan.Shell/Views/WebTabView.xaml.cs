@@ -41,6 +41,7 @@ public sealed partial class WebTabView : UserControl
     private int _clearDepth;
     private bool _autoReloadedAfterCrash;
     private string? _bootstrapScriptId;
+    private string? _acceleratorScriptId;
     private string? _pendingUrl;
     private CoreWebView2Environment? _environment;
     private CancellationTokenSource? _webRefreshCts;
@@ -52,6 +53,14 @@ public sealed partial class WebTabView : UserControl
     private bool _legacyProfilePurged;
 
     public event Action? LogoutFromWebRequested;
+
+    /// <summary>
+    /// A window-level shortcut recognized inside the web page (R1 F-01): WinUI 3 hosts WebView2 via a
+    /// composition controller and never raises CoreWebView2Controller.AcceleratorKeyPressed, so the
+    /// document-start script posts the gesture through the message bridge; the shell maps it to the
+    /// same window handler as the XAML KeyboardAccelerator.
+    /// </summary>
+    public event Action<string>? AcceleratorGestureRequested;
 
     /// <summary>
     /// Called after a Web bridge tokenUpdate was verified against /organization/me. The shell
@@ -528,6 +537,7 @@ public sealed partial class WebTabView : UserControl
                 _bootstrapScriptId = null;
             }
             _bootstrapScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
+            await RegisterAcceleratorBridgeAsync(core);
             if (_closed) return;
             await PushTokensAsync();
             if (_closed) return;
@@ -947,8 +957,34 @@ public sealed partial class WebTabView : UserControl
             AppLogger.Warn("web", "Ignored oversized web message");
             return;
         }
+        // R1 F-01: window shortcuts recognized inside the web page (Ctrl+1/2/Tab/","/F1/...).
+        // Independent of the auth bridge (different message type, never enters the auth switch).
+        if (WindowAccelerators.TryParseBridgeMessage(raw, out var gesture))
+        {
+            var handler = AcceleratorGestureRequested;
+            if (handler == null) return;
+            try { handler(gesture); }
+            catch (Exception ex) { AppLogger.Warn("web", $"Accelerator bridge failed: {ex.GetType().Name}"); }
+            return;
+        }
         var epoch = Interlocked.Read(ref _sessionEpoch);
         AppLogger.RunSafe(() => HandleWebMessageSerializedAsync(raw, epoch), "web");
+    }
+
+    /// <summary>
+    /// Document-start script that posts recognized window shortcuts (Ctrl+1/2/Tab/F1/Ctrl+,/...) from
+    /// the web page to the host; the WinUI WebView2 control exposes no AcceleratorKeyPressed event.
+    /// Re-registered on every (re)init because a browser-process crash recreates the CoreWebView2.
+    /// </summary>
+    private async Task RegisterAcceleratorBridgeAsync(CoreWebView2 core)
+    {
+        if (!string.IsNullOrEmpty(_acceleratorScriptId))
+        {
+            try { core.RemoveScriptToExecuteOnDocumentCreated(_acceleratorScriptId); }
+            catch (Exception) { }
+            _acceleratorScriptId = null;
+        }
+        _acceleratorScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WindowAccelerators.WebAcceleratorBridgeScript());
     }
 
     /// <summary>Process bridge messages in arrival order (WebView2 guarantees order per page).</summary>
@@ -1037,6 +1073,11 @@ public sealed partial class WebTabView : UserControl
                 var auth = _auth;
                 var startEpoch = Interlocked.Read(ref _sessionEpoch);
                 var candidate = new TokenPair { Access = message.Access, Refresh = message.Refresh };
+                // Capture the auth write generation BEFORE the async /organization/me check: if a
+                // native refresh rotation, login, logout or another tokenUpdate lands while the
+                // verification is in flight, SaveTokensIfNewer rejects this (older) candidate
+                // instead of overwriting a fresher refresh token (audit R1 T7).
+                var observedGeneration = auth.CaptureTokenGeneration();
                 // C-11: a page script (or a different Web account signing in) can post arbitrary
                 // tokens. Confirm whose tokens they are BEFORE saving them, so a Web account switch
                 // can never inherit the old user's native CopilotStore/sessions/drafts, and a
@@ -1088,7 +1129,14 @@ public sealed partial class WebTabView : UserControl
                         return;
                     }
                 }
-                await auth.SaveTokensAsync(candidate);
+                // Same-account page tokens: only persist when no newer token write happened while
+                // verification was in flight. A stale candidate is dropped (the native side keeps
+                // the fresher pair); PushTokensAsync pushes whatever pair is current so the page
+                // cookies catch up either way.
+                if (!auth.SaveTokensIfNewer(candidate, observedGeneration))
+                {
+                    AppLogger.Warn("web", "Ignored stale tokenUpdate: a newer token write landed during verification");
+                }
                 await PushTokensAsync();
                 return;
             }

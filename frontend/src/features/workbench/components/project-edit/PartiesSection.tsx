@@ -83,7 +83,7 @@ export function PartiesSection({
     <section className="flex flex-col gap-2.5 border-b border-border-light pb-5">
       <div className="flex items-baseline gap-2">
         <h2 className="text-body font-[650]">当事人</h2>
-        <span className="text-meta text-muted-foreground/80">即时生效</span>
+        <span className="text-meta text-muted-foreground">即时生效</span>
         {busy && <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />}
       </div>
 
@@ -137,7 +137,7 @@ export function PartiesSection({
                     aria-label={`移除当事人 ${name}`}
                     title="从本项目摘除（客户档案不受影响）"
                     disabled={busy}
-                    className="text-muted-foreground/60 hover:text-foreground"
+                    className="text-muted-foreground hover:text-foreground"
                     onClick={() => onRemove(party.client_id)}
                   >
                     <X className="size-3.5" />

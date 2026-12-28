@@ -17,7 +17,7 @@ from . import config
 from .approval_context import TOOL_APPROVAL_HEADER, TOOL_ORIGIN_HEADER, current_tool_approved, in_tool_call
 from .cancellation import ToolCancelled, should_abort
 from .config import http_transport_enabled
-from .identity import SESSION_HEADER, current_session_id, passthrough_authorization
+from .identity import SESSION_HEADER, passthrough_authorization, validated_session_id
 from .path_guard import validate_request_path
 
 logger = logging.getLogger(__name__)
@@ -76,15 +76,17 @@ _RETRY_BACKOFF = (1.0, 3.0, 5.0)
 def _with_session_header(headers: dict[str, str]) -> dict[str, str]:
     """把当前 agent 会话标识透传给 REST（写端点据此识别「agent 在多栏里直接写」）。
 
-    来源是 MCP 入站的 ``X-Fachuan-Session``（见 ``identity.current_session_id``）。
-    没有会话（stdio / 脚本 / 后台任务）就不带头：REST 侧按「律师手动操作」放行。
+    来源是 MCP 入站的 ``X-Fachuan-Session``，但只读 **已由
+    ``identity.verified_session_id()`` 校验过归属**的值（``identity.validated_session_id``，R2-07）。
+    未经校验的原始头一律按无会话处理、不带头：否则绕过 cancel/approval 闸门的链路
+    会把伪造会话头直接透传给 REST。
 
     B-INJ-10：工具调用经过人工审批时再附带 ``x-fachuan-tool-approved: 1``，
     REST 的持久化记忆/笔记写入口据此决定「审批通过即确认（active）」还是
     「未确认先 pending（不进 system prompt）」。该头只由本进程在审批闸门批准后
     置位，模型无法通过工具参数伪造。
     """
-    session_id = current_session_id()
+    session_id = validated_session_id()
     if session_id:
         headers[SESSION_HEADER] = session_id
         if current_tool_approved():

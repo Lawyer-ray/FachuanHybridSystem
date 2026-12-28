@@ -84,6 +84,7 @@ def _default_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FACHUAN_UI_ACTION", raising=False)
     monkeypatch.setenv(ack.ACK_WAIT_ENV, "0")
     ack._PENDING.clear()
+    ack._UNAUDITED_CALLS.clear()
 
 
 def _session_id() -> str:
@@ -302,6 +303,36 @@ async def test_safe_action_is_never_reserved(monkeypatch: pytest.MonkeyPatch) ->
     assert second["status"] == "dispatched"
     assert first["call_id"] != second["call_id"]
     assert len(bus.published) == 2
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_reserve_write_failure_skips_mark_delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """N-R7-02：占位写库失败（``reserve_dispatch`` 返回 ``(True, "")``）时不补 delivered。
+
+    写库失败时下发照常，但库里根本没有那一行；旧实现只看 ``reserved=True`` 就去调
+    ``mark_delivered``，打的是一条注定 0 行的 UPDATE。契约说 ``ledger_call_id`` 为空
+    就要跳过（见 ``audit.reserve_dispatch`` 的 Returns）。
+    """
+    session = await _make_session("uidispatch-reserve-fail")
+    _install_bus(monkeypatch, _FakeBus())
+
+    async def _failed_reserve(**kwargs: Any) -> tuple[bool, str]:
+        del kwargs
+        return True, ""
+
+    async def _boom(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError("没有占位行不该去补 delivered（那条 UPDATE 会打在空气上）")
+
+    monkeypatch.setattr("apps.agent.services.ui_action.audit.reserve_dispatch", _failed_reserve)
+    monkeypatch.setattr("apps.agent.services.ui_action.audit.mark_delivered", _boom)
+
+    result = await publish_ui_action(
+        action=JUDGE, arguments={"packId": 814, "target": "done"}, session_id=str(session.session_id)
+    )
+
+    assert result["status"] == "dispatched"
+    assert await AgentUiAction.objects.acount() == 0
 
 
 @pytest.mark.django_db(transaction=True)

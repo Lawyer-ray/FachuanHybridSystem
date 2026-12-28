@@ -1,5 +1,18 @@
 """insight 纯领域逻辑（零 IO、零 ORM）。"""
 
+from .captures import (
+    MAX_CANONICAL_URL_CHARS,
+    MAX_CONTENT_MARKDOWN_CHARS,
+    STATUS_COMPLETE,
+    STATUS_DEGRADED,
+    VALID_STATUSES,
+    CaptureValidationError,
+    build_archive_filename,
+    build_archive_markdown,
+    compute_content_sha256,
+    validate_capture_payload,
+    validate_capture_url,
+)
 from .replay import OBSERVER_CATEGORIES, ObserverDecision, build_observer_prompt, parse_observer_decision
 from .summarizers import (
     AGENT_ACTOR_HEADER,
@@ -16,12 +29,21 @@ from .summarizers import (
 
 __all__ = [
     "AGENT_ACTOR_HEADER",
+    "MAX_CANONICAL_URL_CHARS",
+    "MAX_CONTENT_MARKDOWN_CHARS",
     "MCP_SESSION_HEADER",
     "OBSERVER_CATEGORIES",
+    "STATUS_COMPLETE",
+    "STATUS_DEGRADED",
+    "VALID_STATUSES",
+    "CaptureValidationError",
     "ObserverDecision",
     "RouteContext",
+    "build_archive_filename",
+    "build_archive_markdown",
     "build_observer_prompt",
     "classify_http_kind",
+    "compute_content_sha256",
     "extract_route_context",
     "is_agent_request",
     "is_ignored_api_path",
@@ -29,4 +51,6 @@ __all__ = [
     "redact_pii_text",
     "sanitize_summary_dict",
     "summarize_api_payload",
+    "validate_capture_payload",
+    "validate_capture_url",
 ]

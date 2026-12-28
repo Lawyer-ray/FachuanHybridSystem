@@ -241,7 +241,7 @@ export function ArchiveChecklistPanel({
                 title={missingRequired.length > 0 ? `还缺：${missingRequired.map((i) => i.name).join('、')}` : '必填项已齐备'}
               >
                 {doneCount}/{totalCount}
-                <span className={missingRequired.length > 0 ? 'text-status-yellow-fg' : 'text-muted-foreground/70'}>
+                <span className={missingRequired.length > 0 ? 'text-status-yellow-fg' : 'text-muted-foreground'}>
                   （必需项: {requiredDoneCount}/{data.required_total_count}）
                 </span>
               </span>

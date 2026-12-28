@@ -52,6 +52,14 @@ pub use fachuan_core::draft::DraftAttachment;
 /// `@` 候选异步结果：票据、候选列表、以及「空结果/无权限/离线」提示文案。
 type MentionCandidatesMessage = (u64, Vec<MentionCandidate>, Option<String>);
 
+/// 当前打开的补全弹层：`@` 提及 / `/` 命令与技能。两者共用同一套键盘导航
+/// （Up/Down 移动高亮、Enter/Tab 选中、Esc 关闭）与 Low 序数播报（审计 P1-4）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompletionMenu {
+    Mention,
+    Slash,
+}
+
 pub struct ComposerInner {
     pub root: gtk4::Box,
     composer_box: gtk4::Box,
@@ -97,13 +105,17 @@ pub struct ComposerInner {
     mention_debounce: Cell<Option<glib::SourceId>>,
     /// 待触发的状态条 spinner 延迟显示定时器（短回答不闪，UX-217）。
     status_spinner_timer: Cell<Option<glib::SourceId>>,
-    /// `@` 候选序数播报的尾缘补播定时器（长按方向键松手后补播最终项，UX-241）。
-    mention_announce_timer: Cell<Option<glib::SourceId>>,
+    /// 补全弹层（`@`/`/` 共用）序数播报的尾缘补播定时器（长按方向键松手后补播最终项，UX-241）。
+    menu_announce_timer: Cell<Option<glib::SourceId>>,
     /// 上一次真的播出去过的序数 (0-based 高亮, 候选数)：尾缘补播据此避免重复念同一句
     /// （250ms 内若有 Medium/High 刷新去重槽，单靠 300ms 去重拦不住，UX-241c）。
-    mention_announce_last: Cell<Option<(usize, usize)>>,
+    menu_announce_last: Cell<Option<(usize, usize)>>,
     /// `@` 浮层里当前键盘高亮的候选下标。
     mention_highlight: Cell<usize>,
+    /// `/` 浮层里当前键盘高亮的项下标。
+    slash_highlight: Cell<usize>,
+    /// 上一次 `/` 过滤查询：查询变化时高亮回到第一项（审计 P1-4）。
+    slash_query: RefCell<String>,
     updating: Cell<bool>,
     controls_fingerprint: RefCell<String>,
     send_label: RefCell<String>,
@@ -365,9 +377,11 @@ impl Composer {
                 mention_ticket: Cell::new(0),
                 mention_debounce: Cell::new(None),
                 status_spinner_timer: Cell::new(None),
-                mention_announce_timer: Cell::new(None),
-                mention_announce_last: Cell::new(None),
+                menu_announce_timer: Cell::new(None),
+                menu_announce_last: Cell::new(None),
                 mention_highlight: Cell::new(0),
+                slash_highlight: Cell::new(0),
+                slash_query: RefCell::new(String::new()),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
                 send_label: RefCell::new(String::new()),
@@ -469,6 +483,8 @@ impl Composer {
         self.mention_popover.popdown();
         // `/` 命令浮层同理：换稿后旧命令列表不应残留（UX-110d 中-2）。
         self.slash_popover.popdown();
+        self.slash_query.replace(String::new());
+        self.slash_highlight.set(0);
         self.mention_token.replace(None);
         self.updating.set(true);
         self.input_view.buffer().set_text(text);
@@ -516,28 +532,29 @@ impl Composer {
                     composer.escape();
                     return glib::Propagation::Stop;
                 }
-                // `@` 浮层可见时拦下上下键与 Tab/Enter 做候选导航（Ctrl+Enter 发送继续往下走）。
-                if composer.mention_popover.is_visible()
-                    && !state.contains(gdk::ModifierType::CONTROL_MASK)
-                    && !state.contains(gdk::ModifierType::ALT_MASK)
-                {
-                    let delta = match key {
-                        gdk::Key::Up | gdk::Key::KP_Up => Some(-1isize),
-                        gdk::Key::Down | gdk::Key::KP_Down => Some(1isize),
-                        _ => None,
-                    };
-                    if let Some(delta) = delta {
-                        if composer.move_mention_highlight(delta) {
+                // `@` 或 `/` 浮层可见时拦下上下键与 Tab/Enter 做候选导航（Ctrl+Enter 发送继续往下走）。
+                if let Some(menu) = composer.active_completion_menu() {
+                    if !state.contains(gdk::ModifierType::CONTROL_MASK)
+                        && !state.contains(gdk::ModifierType::ALT_MASK)
+                    {
+                        let delta = match key {
+                            gdk::Key::Up | gdk::Key::KP_Up => Some(-1isize),
+                            gdk::Key::Down | gdk::Key::KP_Down => Some(1isize),
+                            _ => None,
+                        };
+                        if let Some(delta) = delta {
+                            if composer.move_menu_highlight(menu, delta) {
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        // 候选选中只在无 Shift 时生效：Shift+Enter 要继续能换行，Shift+Tab 保持反走。
+                        let accept = (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                            || (key == gdk::Key::Tab
+                                && !state.contains(gdk::ModifierType::SHIFT_MASK));
+                        if accept && composer.pick_highlighted_menu_item(menu) {
                             return glib::Propagation::Stop;
                         }
-                    }
-                    // 候选选中只在无 Shift 时生效：Shift+Enter 要继续能换行，Shift+Tab 保持反走。
-                    let accept = (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-                        && !state.contains(gdk::ModifierType::SHIFT_MASK))
-                        || (key == gdk::Key::Tab
-                            && !state.contains(gdk::ModifierType::SHIFT_MASK));
-                    if accept && composer.pick_highlighted_mention() {
-                        return glib::Propagation::Stop;
                     }
                 }
                 if state.contains(gdk::ModifierType::CONTROL_MASK)
@@ -878,28 +895,53 @@ impl Composer {
         }
     }
 
-    /// 当前浮层里可点击的候选按钮（跳过提示 label）。
-    fn mention_buttons(&self) -> Vec<gtk4::Button> {
-        let mut buttons = Vec::new();
-        let mut child = self.mention_list.first_child();
-        while let Some(node) = child {
-            if let Some(button) = node.downcast_ref::<gtk4::Button>() {
-                buttons.push(button.clone());
-            }
-            child = node.next_sibling();
+    /// 当前可见的补全弹层（`/` 与 `@` 互斥，`/` 优先——on_text_changed 在进 `/` 分支时会先收 `@`）。
+    fn active_completion_menu(&self) -> Option<CompletionMenu> {
+        if self.slash_popover.is_visible() {
+            Some(CompletionMenu::Slash)
+        } else if self.mention_popover.is_visible() {
+            Some(CompletionMenu::Mention)
+        } else {
+            None
         }
-        buttons
     }
 
-    /// 上下键移动高亮；无候选时返回 false，把按键交回默认处理。
-    fn move_mention_highlight(&self, delta: isize) -> bool {
-        let buttons = self.mention_buttons();
+    fn menu_popover(&self, menu: CompletionMenu) -> &gtk4::Popover {
+        match menu {
+            CompletionMenu::Mention => &self.mention_popover,
+            CompletionMenu::Slash => &self.slash_popover,
+        }
+    }
+
+    fn menu_list(&self, menu: CompletionMenu) -> &gtk4::Box {
+        match menu {
+            CompletionMenu::Mention => &self.mention_list,
+            CompletionMenu::Slash => &self.slash_list,
+        }
+    }
+
+    fn menu_highlight(&self, menu: CompletionMenu) -> &Cell<usize> {
+        match menu {
+            CompletionMenu::Mention => &self.mention_highlight,
+            CompletionMenu::Slash => &self.slash_highlight,
+        }
+    }
+
+    /// 某个弹层里可点击的候选项按钮（跳过提示 label）。
+    fn menu_buttons(&self, menu: CompletionMenu) -> Vec<gtk4::Button> {
+        buttons_in(self.menu_list(menu))
+    }
+
+    /// 上下键移动当前弹层的高亮；无候选项时返回 false，把按键交回默认处理。
+    fn move_menu_highlight(&self, menu: CompletionMenu, delta: isize) -> bool {
+        let buttons = self.menu_buttons(menu);
         if buttons.is_empty() {
             return false;
         }
-        let previous = self.mention_highlight.get();
+        let highlight = self.menu_highlight(menu);
+        let previous = highlight.get();
         let next = Mention::next_highlight(previous, buttons.len(), delta);
-        self.mention_highlight.set(next);
+        highlight.set(next);
         for (index, button) in buttons.iter().enumerate() {
             if index == next {
                 button.add_css_class("suggested-action");
@@ -920,20 +962,36 @@ impl Composer {
                 gtk4::AccessibleAnnouncementPriority::Low,
             );
             if spoken {
-                self.mention_announce_last.set(Some((next, buttons.len())));
+                self.menu_announce_last.set(Some((next, buttons.len())));
             }
             // 前缘被 250ms 节流拦下时读屏会停在旧序号：排尾缘补播，松手后念最终项。
-            self.schedule_mention_announce(next, buttons.len());
+            self.schedule_menu_announce(menu, next, buttons.len());
         }
         true
     }
 
-    /// Enter/Tab 选中当前高亮的候选；无候选时返回 false。
-    fn pick_highlighted_mention(&self) -> bool {
-        let buttons = self.mention_buttons();
-        let Some(button) = buttons.get(self.mention_highlight.get()) else {
+    /// Enter/Tab 选中当前弹层里高亮的项；无候选项时返回 false。
+    ///
+    /// `/` 里的禁用项（如没有会话时的 `/compact`）不可选中：消费按键并 Medium 播报禁用原因，
+    /// 不把 Return 漏给输入框换行（审计 P1-4）。
+    fn pick_highlighted_menu_item(&self, menu: CompletionMenu) -> bool {
+        let buttons = self.menu_buttons(menu);
+        let Some(button) = buttons.get(self.menu_highlight(menu).get()) else {
             return false;
         };
+        if !button.is_sensitive() {
+            let hint = button
+                .tooltip_text()
+                .map(|text| text.to_string())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "该项当前不可用".to_string());
+            crate::a11y::announce_status(
+                &self.input_view,
+                &hint,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+            return true;
+        }
         button.emit_clicked();
         true
     }
@@ -943,13 +1001,17 @@ impl Composer {
             self.slash_list.remove(&child);
         }
         if items.is_empty() {
+            self.slash_highlight.set(0);
             let label = gtk4::Label::new(Some("没有匹配的命令或技能"));
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.slash_list.append(&label);
             return;
         }
-        for item in items {
+        let highlight =
+            slash_highlight_after_filter(self.slash_highlight.get(), false, items.len());
+        self.slash_highlight.set(highlight);
+        for (index, item) in items.iter().enumerate() {
             let label = if item.kind == "skill" {
                 format!("/skill:{} · {}", item.id, item.label)
             } else {
@@ -958,6 +1020,11 @@ impl Composer {
             let button = gtk4::Button::with_label(&label);
             button.add_css_class("flat");
             button.set_halign(Align::Fill);
+            if index == highlight {
+                button.add_css_class("suggested-action");
+                // 高亮只体现为配色变化，同步给读屏选中态（其余按钮不写 Selected）。
+                button.update_state(&[gtk4::accessible::State::Selected(Some(true))]);
+            }
             if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
                 inner.set_xalign(0.0);
             }
@@ -997,10 +1064,17 @@ impl Composer {
             self.cancel_mention_debounce();
             self.mention_popover.popdown();
             self.mention_token.replace(None);
+            // 查询变了就把 `/` 高亮回到第一项，免得旧下标落在新列表的别的命令上（审计 P1-4）。
+            let query_changed = *self.slash_query.borrow() != query;
+            if query_changed {
+                self.slash_query.replace(query.clone());
+            }
             let skills = self.ctx.store.skills();
             let items =
                 SlashCommand::items(&skills, self.ctx.store.active_session_id().is_some(), true);
             let filtered = SlashCommand::filter(&items, &query);
+            self.slash_highlight
+                .set(slash_highlight_after_filter(self.slash_highlight.get(), query_changed, filtered.len()));
             self.rebuild_slash_list(&filtered);
             if !self.slash_popover.is_visible() {
                 self.slash_popover.popup();
@@ -1009,6 +1083,10 @@ impl Composer {
         }
         if self.slash_popover.is_visible() {
             self.slash_popover.popdown();
+        }
+        if !self.slash_query.borrow().is_empty() {
+            self.slash_query.replace(String::new());
+            self.slash_highlight.set(0);
         }
 
         let cursor = self.caret_text_offset();
@@ -1061,26 +1139,26 @@ impl Composer {
         if let Some(source) = self.mention_debounce.take() {
             source.remove();
         }
-        self.cancel_mention_announce();
-        self.mention_announce_last.set(None);
+        self.cancel_menu_announce();
+        self.menu_announce_last.set(None);
     }
 
-    /// 取消待触发的 `@` 序数尾缘补播定时器。
-    fn cancel_mention_announce(&self) {
-        if let Some(source) = self.mention_announce_timer.take() {
+    /// 取消待触发的补全弹层序数尾缘补播定时器。
+    fn cancel_menu_announce(&self) {
+        if let Some(source) = self.menu_announce_timer.take() {
             source.remove();
         }
     }
 
     /// 序数播报尾缘补播：长按方向键时 `a11y::announce_status` 的 Low 同宿主节流只放行
     /// 前缘（每 250ms 一条），松手后可能停在过期序号；这里在最后一次移动 250ms 后
-    /// 若高亮未再变化则补播最终项（review/UX-241 中-1）。
+    /// 若高亮未再变化则补播最终项（review/UX-241 中-1；`@` 与 `/` 共用）。
     ///
     /// 去重不靠隐式前提：前缘真的播出去过（`announce_status` 返回 true）就记在
-    /// `mention_announce_last`，补播前发现同一 `(highlight, total)` 已念过直接跳过——
+    /// `menu_announce_last`，补播前发现同一 `(highlight, total)` 已念过直接跳过——
     /// 即便这 250ms 内有 Medium/High 刷新了 a11y 的去重槽也不会重复念（UX-241c）。
-    fn schedule_mention_announce(&self, highlight: usize, total: usize) {
-        self.cancel_mention_announce();
+    fn schedule_menu_announce(&self, menu: CompletionMenu, highlight: usize, total: usize) {
+        self.cancel_menu_announce();
         let weak = Rc::downgrade(&self.inner);
         let source = glib::timeout_add_local_once(
             crate::a11y::LOW_HOST_THROTTLE,
@@ -1088,16 +1166,16 @@ impl Composer {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                inner.mention_announce_timer.take();
+                inner.menu_announce_timer.take();
                 let composer = Composer { inner };
-                if !composer.mention_popover.is_visible() {
+                if !composer.menu_popover(menu).is_visible() {
                     return;
                 }
-                let buttons = composer.mention_buttons().len();
+                let buttons = composer.menu_buttons(menu).len();
                 if buttons <= 1
                     || buttons != total
-                    || composer.mention_highlight.get() != highlight
-                    || composer.mention_announce_last.get() == Some((highlight, buttons))
+                    || composer.menu_highlight(menu).get() != highlight
+                    || composer.menu_announce_last.get() == Some((highlight, buttons))
                 {
                     return;
                 }
@@ -1107,11 +1185,11 @@ impl Composer {
                     gtk4::AccessibleAnnouncementPriority::Low,
                 );
                 if spoken {
-                    composer.mention_announce_last.set(Some((highlight, buttons)));
+                    composer.menu_announce_last.set(Some((highlight, buttons)));
                 }
             },
         );
-        self.mention_announce_timer.set(Some(source));
+        self.menu_announce_timer.set(Some(source));
     }
 
     /// 去抖后发起 `@` 查询：输入连续变化时只保留最后一次请求。
@@ -1302,6 +1380,8 @@ impl Composer {
         self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.slash_popover.popdown();
+        self.slash_query.replace(String::new());
+        self.slash_highlight.set(0);
         self.mention_token.replace(None);
     }
 
@@ -1908,6 +1988,29 @@ impl Composer {
     }
 }
 
+/// `/` 过滤结果变化后的高亮下标：换了查询回到第一项，否则夹在新列表范围内（空列表归 0）。
+/// 抽成纯函数便于单测（审计 P1-4）。
+fn slash_highlight_after_filter(previous: usize, query_changed: bool, len: usize) -> usize {
+    if len == 0 || query_changed {
+        0
+    } else {
+        previous.min(len - 1)
+    }
+}
+
+/// 弹层列表里的按钮（跳过提示 label），保持文档顺序。
+fn buttons_in(list: &gtk4::Box) -> Vec<gtk4::Button> {
+    let mut buttons = Vec::new();
+    let mut child = list.first_child();
+    while let Some(node) = child {
+        if let Some(button) = node.downcast_ref::<gtk4::Button>() {
+            buttons.push(button.clone());
+        }
+        child = node.next_sibling();
+    }
+    buttons
+}
+
 fn set_dropdown_items(dropdown: &gtk4::DropDown, labels: &[String], ids: &[String], active_id: &str) {
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
     let model = gtk4::StringList::new(&refs);
@@ -2262,6 +2365,17 @@ mod tests {
         // 流式：发送按钮是「停止」仍可点；预览不可用。
         assert!(send_button_sensitive(false, true, false));
         assert!(!preview_button_available(false, true, true));
+    }
+
+    /// `/` 弹层高亮：换查询回第一项、结果变短时夹到末项、空列表归 0（审计 P1-4）。
+    #[test]
+    fn slash_highlight_resets_on_query_change_and_clamps() {
+        use super::slash_highlight_after_filter;
+        assert_eq!(slash_highlight_after_filter(2, true, 5), 0);
+        assert_eq!(slash_highlight_after_filter(3, false, 5), 3);
+        assert_eq!(slash_highlight_after_filter(4, false, 2), 1);
+        assert_eq!(slash_highlight_after_filter(3, false, 0), 0);
+        assert_eq!(slash_highlight_after_filter(0, true, 0), 0);
     }
 
     /// 压缩中上下文控件显示「正在压缩上下文…」，其余按用量；空用量 + 非压缩为空串（UX-254）。

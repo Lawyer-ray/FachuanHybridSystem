@@ -372,10 +372,12 @@ class TestResolveContractFolderBrowseRoots:
 
 
 class TestResolveContentSecurityPolicy:
-    """B-INJ-16：CSP 默认值外置 + 默认 script-src 去掉 unsafe-inline。
+    """B-INJ-16：CSP 默认值外置 + 非 DEBUG 默认强制执行。
 
-    语义：非 DEBUG 才套默认值；默认 Report-Only（不阻断）；``CONTENT_SECURITY_POLICY_ENFORCE=1``
-    把 Report-Only 策略搬到强制策略；显式环境变量始终优先。
+    语义：非 DEBUG 才套默认值；默认把默认策略写进强制键（``CONTENT_SECURITY_POLICY`` /
+    ``CONTENT_SECURITY_POLICY_API``），Report-Only 键默认为空；
+    ``CONTENT_SECURITY_POLICY_ENFORCE=0`` 显式退回 Report-Only 观察；显式环境变量优先
+    （强制模式下只配 Report-Only 仍按旧优先级搬去强制键）；DEBUG 下不套默认值。
     """
 
     _CSP_ENV = (
@@ -394,20 +396,43 @@ class TestResolveContentSecurityPolicy:
         with patch.dict(os.environ, clean, clear=False):
             return resolve_content_security_policy(debug=False)
 
-    def test_default_policy_drops_unsafe_inline_script(self) -> None:
+    def test_default_policy_drops_unsafe_inline_script_and_uses_nonce(self) -> None:
         assert "script-src \x27self\x27" in DEFAULT_CSP_POLICY
         assert "script-src \x27self\x27 \x27unsafe-inline\x27" not in DEFAULT_CSP_POLICY
         assert "style-src \x27self\x27 \x27unsafe-inline\x27" in DEFAULT_CSP_POLICY
+        assert "\x27nonce-{csp_nonce}\x27" in DEFAULT_CSP_POLICY
+        # 旧落地页外链 GSAP/three.js 走 cdnjs，必须留在白名单里
+        assert "https://cdnjs.cloudflare.com" in DEFAULT_CSP_POLICY
 
-    def test_default_is_report_only_not_enforced(self) -> None:
+    def test_non_debug_default_is_enforced(self) -> None:
         values = self._resolve()
+        assert values["CONTENT_SECURITY_POLICY"] == DEFAULT_CSP_POLICY
+        assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
+        assert values["CONTENT_SECURITY_POLICY_API"] == DEFAULT_CSP_API_POLICY
+        assert values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] == ""
+
+    def test_debug_sets_no_default_csp(self) -> None:
+        with patch.dict(os.environ, dict.fromkeys(self._CSP_ENV, ""), clear=False):
+            values = resolve_content_security_policy(debug=True)
+        assert values["CONTENT_SECURITY_POLICY"] == ""
+        assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
+        assert values["CONTENT_SECURITY_POLICY_API"] == ""
+        assert values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] == ""
+
+    def test_enforce_zero_falls_back_to_report_only(self) -> None:
+        values = self._resolve(CONTENT_SECURITY_POLICY_ENFORCE="0")
         assert values["CONTENT_SECURITY_POLICY"] == ""
         assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == DEFAULT_CSP_POLICY
         assert values["CONTENT_SECURITY_POLICY_API"] == ""
         assert values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] == DEFAULT_CSP_API_POLICY
-        assert resolve_content_security_policy(debug=True)["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
 
-    def test_enforce_moves_report_only_to_enforced(self) -> None:
+    def test_enforce_false_and_off_also_fall_back(self) -> None:
+        for raw in ("false", "no", "off", "FALSE"):
+            values = self._resolve(CONTENT_SECURITY_POLICY_ENFORCE=raw)
+            assert values["CONTENT_SECURITY_POLICY"] == ""
+            assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == DEFAULT_CSP_POLICY
+
+    def test_enforce_one_keeps_enforced_defaults(self) -> None:
         values = self._resolve(CONTENT_SECURITY_POLICY_ENFORCE="1")
         assert values["CONTENT_SECURITY_POLICY"] == DEFAULT_CSP_POLICY
         assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
@@ -422,19 +447,33 @@ class TestResolveContentSecurityPolicy:
         assert values["CONTENT_SECURITY_POLICY"] == "default-src \x27self\x27"
         assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
 
-    def test_explicit_env_wins(self) -> None:
+    def test_explicit_env_wins_over_default(self) -> None:
+        values = self._resolve(CONTENT_SECURITY_POLICY="default-src https:")
+        assert values["CONTENT_SECURITY_POLICY"] == "default-src https:"
+        assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
+        # 未显式配置的 API 键仍用默认强制策略
+        assert values["CONTENT_SECURITY_POLICY_API"] == DEFAULT_CSP_API_POLICY
+
+    def test_explicit_report_only_preserved_when_enforce_disabled(self) -> None:
         values = self._resolve(
+            CONTENT_SECURITY_POLICY_ENFORCE="0",
             CONTENT_SECURITY_POLICY="default-src https:",
             CONTENT_SECURITY_POLICY_API_REPORT_ONLY="default-src \x27self\x27",
         )
         assert values["CONTENT_SECURITY_POLICY"] == "default-src https:"
         assert values["CONTENT_SECURITY_POLICY_REPORT_ONLY"] == ""
+        assert values["CONTENT_SECURITY_POLICY_API"] == ""
         assert values["CONTENT_SECURITY_POLICY_API_REPORT_ONLY"] == "default-src \x27self\x27"
 
-    def test_admin_policies_pass_through(self) -> None:
+    def test_admin_policies_pass_through_without_defaults(self) -> None:
         values = self._resolve(
             CONTENT_SECURITY_POLICY_ADMIN="default-src \x27self\x27",
             CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY="default-src \x27none\x27",
         )
         assert values["CONTENT_SECURITY_POLICY_ADMIN"] == "default-src \x27self\x27"
         assert values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == "default-src \x27none\x27"
+
+    def test_admin_has_no_default_policy(self) -> None:
+        values = self._resolve()
+        assert values["CONTENT_SECURITY_POLICY_ADMIN"] == ""
+        assert values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == ""

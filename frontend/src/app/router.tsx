@@ -172,6 +172,9 @@ export function AppRouter() {
           {/* 项目主页：合同大行流 + 详情抽屉。路由用 projects 而非 cases——本页是
               合同与案件融合展示，单说合同或案件都不准确；cases 在后端已明确指案件。 */}
           <Route path={ROUTES.projects} element={<WorkbenchPageLazy />} />
+          {/* 两个一级入口：诉讼案件 / 非诉项目（同一页面按 pathname 判组，静态段优先于 :id） */}
+          <Route path={ROUTES.litigationProjects} element={<WorkbenchPageLazy />} />
+          <Route path={ROUTES.nonLitigationProjects} element={<WorkbenchPageLazy />} />
           {/* 项目详情：一条 URL（:id = 委托合同 id），按 deal.lit 分流左栏——
               诉讼走案件程序链、非诉走合同文件夹。不再用 /nonlit 后缀暴露分类词。 */}
           <Route path={ROUTES.projectDetail} element={<ProjectDetailPageLazy />} />

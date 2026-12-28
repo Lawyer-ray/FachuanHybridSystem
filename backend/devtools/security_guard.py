@@ -27,12 +27,29 @@ FORBIDDEN_PRIVATE_PATH_PREFIXES = (
     "backend/apps/legal_research/services/sources/weike_api_private/",
     "backend/apps/legal_research/services/sources/weike/api_private/",
 )
+#: 豁免本脚本检查的行内标记。注意**不含** `# nosec`：那是 bandit/ruff-S 的告警豁免记号
+#: （"这行无 B308"），与此处的隐私/凭证门禁无关——2026-12-27 安全审计实测，任意新增行
+#: 带 `# nosec` 就会跳过全部敏感与隐私检查，等于给门禁开了个无审计后门。
+#:
+#: 2026-12-27 安全复测 R2-13 收窄信任边界：这两类标记**不再无条件跳过检查**。
+#: 标记只在「消息内容与 base 版本里同一条存量行完全一致」时生效（见
+#: `_marker_allowance_error` / `_base_lines`）；PR 新增文件或新增行带标记一律失败，
+#: 且必须按类别使用：隐私标记只豁免隐私正则，凭证标记只豁免凭证字面量。
 ALLOWLIST_MARKERS = (
     "pragma: allowlist secret",
     "allowlist secret",
-    "# nosec",
     "privacy-allow",
 )
+
+#: 隐私豁免标记（用拼接避免门禁自身扫描本文件的新增行时命中标记）。
+PRIVACY_ALLOW_MARKER = "privacy" + "-allow"
+#: 凭证字面量豁免标记（detect-secrets 约定；只豁免凭证检查，不放行隐私）。
+CREDENTIAL_ALLOW_MARKERS = ("pragma: " + "allow" + "list secret", "allow" + "list secret")
+
+
+#: bandit 专用的豁免记号：只供识别，**不**参与本脚本的放行判断（旧实现误把它放进
+#: ALLOWLIST_MARKERS，导致 `# nosec` 可静默放行隐私/凭证新增行）。
+BANDIT_ONLY_MARKERS = ("# nosec",)
 PLACEHOLDER_PATTERN = re.compile(
     r"(?i)(example|sample|dummy|placeholder|changeme|redacted|masked|测试|示例|演示|虚构|占位|\*\*\*|xxxx)"
 )
@@ -269,9 +286,7 @@ def _to_repo_relative(filepath: str) -> str | None:
     return rel
 
 
-def _broad_except_balance(
-    mode: str, base: str | None, head: str
-) -> tuple[int, int, dict[str, list[tuple[int, str]]]]:
+def _broad_except_balance(mode: str, base: str | None, head: str) -> tuple[int, int, dict[str, list[tuple[int, str]]]]:
     root = _repo_root()
     if mode == "staged":
         diff = _run_git(["git", "-C", root, "diff", "--cached", "-U0"])
@@ -419,6 +434,81 @@ def _check_private_paths(files: list[str], mode: str, base: str | None, head: st
 def _has_allowlist_marker(content: str) -> bool:
     lowered = content.lower()
     return any(marker in lowered for marker in ALLOWLIST_MARKERS)
+
+
+def _has_privacy_allow_marker(content: str) -> bool:
+    """行内是否带隐私豁免标记。"""
+    return PRIVACY_ALLOW_MARKER in content.lower()
+
+
+def _has_credential_allow_marker(content: str) -> bool:
+    """行内是否带凭证字面量豁免标记（只用于凭证检查，不放行隐私）。"""
+    lowered = content.lower()
+    return any(marker in lowered for marker in CREDENTIAL_ALLOW_MARKERS)
+
+
+@functools.lru_cache(maxsize=4096)
+def _git_show_lines(ref: str, rel_path: str) -> frozenset[str]:
+    """读取 `ref:rel_path` 的 stripped 行集合；不可读返回空集（fail-closed）。"""
+    output = _run_git(["git", "-C", _repo_root(), "show", f"{ref}:{rel_path}"])
+    return frozenset(line.strip() for line in output.splitlines() if line.strip())
+
+
+def _base_lines(filepath: str, mode: str, base: str | None) -> frozenset[str]:
+    """返回比较基线版本里该文件的 stripped 行集合。
+
+    `staged` 以 HEAD 为基线；`range` 以 `--base` 为基线；`all` 以 HEAD 为基线
+    （已提交的存量行可继续沿用标记，未提交/未跟踪的新行不行）。
+    """
+    rel = _to_repo_relative(filepath) or filepath.replace("\\", "/")
+    if mode == "range":
+        ref = base or ""
+    else:
+        ref = "HEAD"
+    if not ref:
+        return frozenset()
+    return _git_show_lines(ref, rel)
+
+
+def _marker_approved(
+    content: str,
+    base_lines: frozenset[str],
+    *,
+    privacy: bool = False,
+    secret: bool = False,
+) -> bool:
+    """行的豁免标记是否在 base 存量行里（R2-13：只认 base 已存在的精确行）。"""
+    if content.strip() not in base_lines:
+        return False
+    if privacy and _has_privacy_allow_marker(content):
+        return True
+    return bool(secret and _has_credential_allow_marker(content))
+
+
+def _marker_rejection_note(content: str) -> str:
+    """命中敏感/隐私且行内带未登记豁免标记时的附加说明。"""
+    if not _has_allowlist_marker(content):
+        return ""
+    return (
+        "（行内豁免标记仅允许沿用 base 版本里已存在的存量行，"
+        "新增行/新增文件不得用标记绕过；确属虚构请脱敏或改写为占位符）"
+    )
+
+
+def _unapproved_marker_error(filepath: str, lineno: int, content: str) -> str:
+    return f"{filepath}:{lineno}: 新增行使用了未登记的豁免标记{_marker_rejection_note(content)}"
+
+
+def _audit_allowlisted_marker(filepath: str, lineno: int, content: str, base_lines: frozenset[str]) -> None:
+    """把放行的存量豁免标记写入审计输出（谁被豁免、哪一行）。"""
+    if not _has_allowlist_marker(content) or content.strip() not in base_lines:
+        return
+    kinds: list[str] = []
+    if _has_privacy_allow_marker(content):
+        kinds.append("privacy")
+    if _has_credential_allow_marker(content):
+        kinds.append("credential")
+    sys.stdout.write(f"audit: 存量豁免标记放行（{'+'.join(kinds) or 'marker'}）{filepath}:{lineno}\n")
 
 
 def _valid_cn_id_checksum(number: str) -> bool:
@@ -576,21 +666,38 @@ def _check_sensitive(files: list[str], mode: str, base: str | None, head: str) -
         # 隐私类（姓名/案名/证件号/电话/案号/公司/地址）扫全部入库文件——
         # changelog、docs、前端、测试都泄漏过；存量行不阻塞，只拦新增行（棘轮式）
         skip_privacy = Path(normalized).name in PRIVACY_SKIP_BASENAMES
+        base_lines: frozenset[str] = frozenset()
+        base_loaded = False
         for lineno, content in _get_added_lines(filepath, mode, base, head):
-            if _has_allowlist_marker(content):
-                continue
-            if in_source_dir:
+            has_marker = _has_allowlist_marker(content)
+            if has_marker and not base_loaded:
+                base_lines = _base_lines(filepath, mode, base)
+                base_loaded = True
+            approved_privacy = has_marker and _marker_approved(content, base_lines, privacy=True)
+            approved_credential = has_marker and _marker_approved(content, base_lines, secret=True)
+            if has_marker and (approved_privacy or approved_credential):
+                _audit_allowlisted_marker(filepath, lineno, content, base_lines)
+            unapproved_marker = has_marker and not (approved_privacy or approved_credential)
+            line_flagged = False
+            if in_source_dir and not approved_credential:
                 if BEARER_PATTERN.search(content):
-                    errors.append(f"{filepath}:{lineno}: 检测到 Bearer Token 字符串，请移除")
-                    continue
-                if SENSITIVE_LITERAL_ASSIGN_PATTERN.search(content) and not PLACEHOLDER_PATTERN.search(content):
-                    errors.append(f"{filepath}:{lineno}: 检测到密码/Token 关键词字面量赋值，请改为环境变量或密钥管理")
-                    continue
-            if skip_privacy:
-                continue
-            hit = _privacy_hit(content)
-            if hit:
-                errors.append(f"{filepath}:{lineno}: {hit}")
+                    errors.append(
+                        f"{filepath}:{lineno}: 检测到 Bearer Token 字符串，请移除{_marker_rejection_note(content)}"
+                    )
+                    line_flagged = True
+                elif SENSITIVE_LITERAL_ASSIGN_PATTERN.search(content) and not PLACEHOLDER_PATTERN.search(content):
+                    errors.append(
+                        f"{filepath}:{lineno}: 检测到密码/Token 关键词字面量赋值，请改为环境变量或密钥管理"
+                        f"{_marker_rejection_note(content)}"
+                    )
+                    line_flagged = True
+            if not line_flagged and not skip_privacy and not approved_privacy:
+                hit = _privacy_hit(content)
+                if hit:
+                    errors.append(f"{filepath}:{lineno}: {hit}{_marker_rejection_note(content)}")
+                    line_flagged = True
+            if unapproved_marker and not line_flagged:
+                errors.append(_unapproved_marker_error(filepath, lineno, content))
     return errors
 
 
@@ -599,8 +706,13 @@ def _check_privacy(files: list[str], mode: str, base: str | None, head: str) -> 
 
     ``backend-ci.yml`` 的 ``privacy-review`` job 在 pull_request 上跑这一模式（无密钥、
     无需 LLM）：姓名/案名/证件号/电话/案号/公司/地址在新增行里出现即失败。
-    LLM 复审（需要 ``ANTHROPIC_API_KEY``）已移到受信事件 workflow ``privacy-review-llm``，
-    永不在 pull_request 上注入密钥。
+    这是本仓**唯一**的 CI 隐私门禁：CI 端 LLM 隐私复审（受信事件 workflow
+    ``privacy-review-llm``，先后用 claude CLI 与 GitHub Models）因无可用外部 LLM 通道
+    （GitHub Models 实测返回非 JSON、owner 无 secret）已整体撤除，CI 不再宣称 LLM 复审。
+    本地 pre-commit 的 ``llm-privacy`` 模式走后端 LLM 池，不属 CI。
+
+    豁免标记仅对 base 版本里已存在的存量行生效（R2-13）；新增行的标记直接失败，
+    且凭证标记不再能放行隐私命中。
     """
     errors: list[str] = []
     for filepath in _resolve_candidates(files, mode, base, head):
@@ -609,12 +721,22 @@ def _check_privacy(files: list[str], mode: str, base: str | None, head: str) -> 
             continue
         if Path(normalized).name in PRIVACY_SKIP_BASENAMES:
             continue
+        base_lines: frozenset[str] = frozenset()
+        base_loaded = False
         for lineno, content in _get_added_lines(filepath, mode, base, head):
-            if _has_allowlist_marker(content):
+            has_marker = _has_allowlist_marker(content)
+            if has_marker and not base_loaded:
+                base_lines = _base_lines(filepath, mode, base)
+                base_loaded = True
+            approved_privacy = has_marker and _marker_approved(content, base_lines, privacy=True)
+            if approved_privacy:
+                _audit_allowlisted_marker(filepath, lineno, content, base_lines)
                 continue
             hit = _privacy_hit(content)
             if hit:
-                errors.append(f"{filepath}:{lineno}: {hit}")
+                errors.append(f"{filepath}:{lineno}: {hit}{_marker_rejection_note(content)}")
+            elif has_marker:
+                errors.append(_unapproved_marker_error(filepath, lineno, content))
     return errors
 
 
@@ -630,9 +752,15 @@ def _collect_llm_privacy_lines(files: list[str], mode: str, base: str | None, he
             continue
         if Path(normalized).name in PRIVACY_SKIP_BASENAMES:
             continue
+        base_lines: frozenset[str] | None = None
         for lineno, content in _get_added_lines(filepath, mode, base, head):
-            if _has_allowlist_marker(content) or not CJK_PATTERN.search(content):
+            if not CJK_PATTERN.search(content):
                 continue
+            if _has_privacy_allow_marker(content):
+                if base_lines is None:
+                    base_lines = _base_lines(filepath, mode, base)
+                if content.strip() in base_lines:
+                    continue
             out.append((filepath, lineno, content.strip()[:LLM_PRIVACY_LINE_CHARS]))
     return out
 
@@ -762,7 +890,8 @@ def _retry_for_json(chunk: list[tuple[str, int, str]]) -> str:
     try:
         response = get_llm_service().complete(
             prompt,
-            system_prompt=LLM_PRIVACY_SYSTEM_PROMPT + "\n\n再次强调：本次只许输出 JSON 数组本体，不要任何解释、不要围栏。",
+            system_prompt=LLM_PRIVACY_SYSTEM_PROMPT
+            + "\n\n再次强调：本次只许输出 JSON 数组本体，不要任何解释、不要围栏。",
             temperature=0,
             max_tokens=LLM_PRIVACY_MAX_TOKENS,
             caller="security_guard.llm_privacy",

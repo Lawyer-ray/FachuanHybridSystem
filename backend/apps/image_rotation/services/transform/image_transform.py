@@ -32,7 +32,10 @@ def remove_exif_orientation(image: Image.Image, *, exif_orientation_tag: int) ->
 
 
 def clean_image(image_data: bytes, *, img_format: str, exif_orientation_tag: int) -> bytes:
-    img: Image.Image = Image.open(io.BytesIO(image_data))
+    # B-INJ-21：先做像素上限预检（PIL 只在 >2×MAX 才抛炸弹错）
+    from apps.core.utils.image_guard import open_image_checked
+
+    img: Image.Image = open_image_checked(image_data, context="image-clean")
 
     # 检查是否有需要处理的 EXIF 方向
     fmt = (img_format or "jpeg").upper()
@@ -74,7 +77,9 @@ def resize_to_paper_size(
     paper_sizes: dict[str, tuple[int, int]],
     dpi: int = 300,
 ) -> bytes:
-    img: Image.Image = Image.open(io.BytesIO(image_bytes))
+    from apps.core.utils.image_guard import open_image_checked
+
+    img: Image.Image = open_image_checked(image_bytes, context="image-resize")
     width, height = img.size
 
     target_width_mm, target_height_mm = paper_sizes[paper_size]
@@ -106,7 +111,9 @@ def resize_to_paper_size(
 def rotate_image_for_output(image_data: bytes, *, rotation: int, img_format: str) -> bytes:
     pil_angle = to_pil_angle(rotation)
 
-    img: Image.Image = Image.open(io.BytesIO(image_data))
+    from apps.core.utils.image_guard import open_image_checked
+
+    img: Image.Image = open_image_checked(image_data, context="image-rotate")
     if pil_angle != 0:
         img = img.rotate(pil_angle, expand=True)
 

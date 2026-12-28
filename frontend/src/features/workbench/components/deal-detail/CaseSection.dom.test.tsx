@@ -20,6 +20,7 @@ vi.mock('../../api', async (importOriginal) => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import type { DealCase } from '../../types'
+import { CASE_SECTION_VIEW_KEY_PREFIX } from './detail-domain'
 import { CaseSection } from './CaseSection'
 
 const base: DealCase = {
@@ -43,6 +44,7 @@ function renderCase(logs: DealCase['logs'], extra: ExtraProps = {}) {
 
 // 永挂起的绑定查询：把「在途」这一帧钉住
 beforeEach(() => {
+  localStorage.clear()
   api.getCaseFolderBinding.mockReturnValue(new Promise(() => {}))
 })
 
@@ -130,5 +132,26 @@ describe('CaseSection 视图切换：tab 语义 + ＋ 记日志在右侧', () =>
     const logBtn = screen.getByRole('button', { name: '＋ 记日志' })
     fireEvent.click(logBtn)
     expect(screen.getByPlaceholderText(/记一句/)).toBeTruthy()
+  })
+
+  it('三视图选择记在 localStorage（带 schema 版本）：切到「文件夹」后重挂载仍是「文件夹」', () => {
+    const first = renderCase([])
+    fireEvent.click(within(first.container).getByRole('tab', { name: '文件夹' }))
+    expect(localStorage.getItem(CASE_SECTION_VIEW_KEY_PREFIX + '1')).toBe('folder')
+    first.unmount()
+
+    // 重新挂载（模拟刷新 / 切走再回来）：默认会回日志，但记忆应该让它停在文件夹
+    renderCase([])
+    const tablist = screen.getByRole('tablist', { name: '案件内容视图' })
+    expect(within(tablist).getByRole('tab', { name: '文件夹' }).getAttribute('aria-selected')).toBe('true')
+    expect(within(tablist).getByRole('tab', { name: '日志' }).getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('localStorage 里存了脏值（/旧版本）：回落默认视图日志，不报错', () => {
+    localStorage.setItem(CASE_SECTION_VIEW_KEY_PREFIX + '1', 'bogus-view')
+    renderCase([])
+    const tablist = screen.getByRole('tablist', { name: '案件内容视图' })
+    expect(within(tablist).getByRole('tab', { name: '日志' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByRole('tabpanel', { name: '日志' })).toBeTruthy()
   })
 })

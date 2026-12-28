@@ -14,13 +14,17 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from apps.oa_filing.services.oa_scripts.jtn import case_dialog as cd_mod
 from apps.oa_filing.services.oa_scripts.jtn.case_dialog import (
     confirm_case_selection,
     dismiss_case_alert,
     is_case_dialog_open,
+    is_navigation_context_error,
+    read_layui_layer_text,
     select_case_radio_in_frame,
+    wait_for_save_feedback,
 )
 
 
@@ -163,6 +167,56 @@ class TestPollUntilAndWaitForFrame:
         page = SimpleNamespace(frames=[SimpleNamespace(url="https://ims.jtn.com/other")])
         frame = await cd_mod.wait_for_frame(page, lambda f: "searchProject" in f.url, timeout=0.03, interval=0.01)
         assert frame is None
+
+
+class TestWaitForSaveFeedback:
+    @pytest.mark.asyncio
+    async def test_navigation_context_destroyed_treated_as_feedback(self):
+        """ASP.NET postback 跳页销毁执行上下文时，不得抛错，应作为导航反馈返回 True。"""
+        page = SimpleNamespace(
+            url="https://ims.jtn.com/projflw/ProjectAppRegNew.aspx?t=1",
+            evaluate=AsyncMock(
+                side_effect=PlaywrightError(
+                    "Page.evaluate: Execution context was destroyed, most likely because of a navigation"
+                )
+            ),
+        )
+        got = await wait_for_save_feedback(
+            page,
+            dialog_messages=[],
+            initial_url="https://ims.jtn.com/projflw/ProjectAppRegNew.aspx?t=1",
+            timeout=0.5,
+            interval=0.01,
+        )
+        assert got is True
+
+    @pytest.mark.asyncio
+    async def test_non_navigation_playwright_error_still_raises(self):
+        page = SimpleNamespace(
+            url="https://ims.jtn.com/projflw/ProjectAppRegNew.aspx?t=1",
+            evaluate=AsyncMock(side_effect=PlaywrightError("SyntaxError: unexpected token")),
+        )
+        with pytest.raises(PlaywrightError, match="SyntaxError"):
+            await wait_for_save_feedback(
+                page,
+                dialog_messages=[],
+                initial_url="https://ims.jtn.com/projflw/ProjectAppRegNew.aspx?t=1",
+                timeout=0.5,
+                interval=0.01,
+            )
+
+    @pytest.mark.asyncio
+    async def test_read_layui_layer_text_returns_empty_on_navigation(self):
+        page = SimpleNamespace(
+            evaluate=AsyncMock(
+                side_effect=PlaywrightError(
+                    "Page.evaluate: Execution context was destroyed, most likely because of a navigation"
+                )
+            )
+        )
+        assert await read_layui_layer_text(page) == ""
+        assert is_navigation_context_error(PlaywrightError("Execution context was destroyed")) is True
+        assert is_navigation_context_error(PlaywrightError("SyntaxError")) is False
 
 
 # ──────────── 小工具 ────────────

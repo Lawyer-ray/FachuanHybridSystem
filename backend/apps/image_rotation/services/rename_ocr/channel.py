@@ -125,7 +125,9 @@ class RenameOCRChannel:
         if pil_angle == 0:
             return image_data
 
-        img = Image.open(io.BytesIO(image_data))
+        from apps.core.utils.image_guard import open_image_checked
+
+        img = open_image_checked(image_data, context="rename-ocr-rotate")
         original_format = img.format or "PNG"
         img = img.rotate(pil_angle, expand=True)
 

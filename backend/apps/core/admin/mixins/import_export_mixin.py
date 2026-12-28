@@ -22,6 +22,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("apps.core")
 
+#: ZIP 导入上限（安全审计 B-INJ-08）：先拦上传体再 read()/解压，防大文件把 worker 内存打满。
+IMPORT_MAX_ZIP_BYTES = 50 * 1024 * 1024
+#: 单个成员解压后上限（防 zip bomb 单文件）。
+IMPORT_MAX_MEMBER_BYTES = 50 * 1024 * 1024
+#: 全部成员解压后总量上限（防大量小文件聚合打满磁盘/内存）。
+IMPORT_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+#: 单成员压缩比上限（解压后 / 压缩后；正常 JSON/文本远低于此）。
+IMPORT_MAX_COMPRESSION_RATIO = 100
+
+
+def _human_mb(num_bytes: int) -> str:
+    return f"{num_bytes // (1024 * 1024)}MB"
+
 
 class AdminImportExportMixin:  # pragma: no cover
     """
@@ -84,13 +97,55 @@ class AdminImportExportMixin:  # pragma: no cover
             f"admin:{self.model._meta.app_label}_{self.model._meta.model_name}_changelist"  # type: ignore[attr-defined]
         )
 
+    def _validate_zip_limits(self, zf: zipfile.ZipFile) -> None:
+        """ZIP 解压前上限校验（安全审计 B-INJ-08）：单成员 / 总量 / 压缩比。
+
+        只看 ``ZipInfo`` 里的声明值（不写盘、不读内容），在 ``zf.read(...)`` 与
+        ``_extract_files`` 之前调用；越界一律失败，不静默跳过。
+        """
+        total_uncompressed = 0
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            if info.file_size > IMPORT_MAX_MEMBER_BYTES:
+                raise ValueError(
+                    "ZIP 成员 %(name)s 解压后过大（%(size)d 字节，最大 %(max)s）"
+                    % {"name": info.filename, "size": info.file_size, "max": _human_mb(IMPORT_MAX_MEMBER_BYTES)}
+                )
+            if info.file_size > 0:
+                if info.compress_size <= 0:
+                    raise ValueError("ZIP 成员 %(name)s 压缩数据异常（压缩后 0 字节）" % {"name": info.filename})
+                if info.file_size / info.compress_size > IMPORT_MAX_COMPRESSION_RATIO:
+                    raise ValueError(
+                        "ZIP 成员 %(name)s 压缩比过高（%(ratio).1f，最大 %(max)d），疑似 zip bomb"
+                        % {
+                            "name": info.filename,
+                            "ratio": info.file_size / info.compress_size,
+                            "max": IMPORT_MAX_COMPRESSION_RATIO,
+                        }
+                    )
+            total_uncompressed += info.file_size
+        if total_uncompressed > IMPORT_MAX_TOTAL_BYTES:
+            raise ValueError(
+                "ZIP 解压后总量过大（%(size)d 字节，最大 %(max)s）"
+                % {"size": total_uncompressed, "max": _human_mb(IMPORT_MAX_TOTAL_BYTES)}
+            )
+
     def _process_import(self, uploaded: Any, user: str) -> tuple[int, int, list[str]]:  # pragma: no cover
+        # 先按上传声明大小拦一道（uploaded.read() 会把整份文件读进内存）；
+        # 再按实际读到字节数兜底（声明 size 可缺失/不可信）。
+        declared_size = getattr(uploaded, "size", None)
+        if isinstance(declared_size, int) and declared_size > IMPORT_MAX_ZIP_BYTES:
+            raise ValueError("ZIP 文件过大（最大 %(max)s）" % {"max": _human_mb(IMPORT_MAX_ZIP_BYTES)})
         raw_bytes: bytes = uploaded.read()
+        if len(raw_bytes) > IMPORT_MAX_ZIP_BYTES:
+            raise ValueError("ZIP 文件过大（最大 %(max)s）" % {"max": _human_mb(IMPORT_MAX_ZIP_BYTES)})
 
         if not zipfile.is_zipfile(io.BytesIO(raw_bytes)):
             raise ValueError("请上传 ZIP 文件")
 
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            self._validate_zip_limits(zf)
             if "data.json" not in zf.namelist():
                 raise ValueError("ZIP 中缺少 data.json")
             envelope = json.loads(zf.read("data.json").decode("utf-8"))
@@ -119,6 +174,7 @@ class AdminImportExportMixin:  # pragma: no cover
 
     def _extract_files(self, zf: zipfile.ZipFile) -> None:  # pragma: no cover
         """把 ZIP 内 files/ 目录下的文件写入 MEDIA_ROOT。"""
+        self._validate_zip_limits(zf)
         from django.core.files.base import ContentFile
         from django.core.files.storage import default_storage
 

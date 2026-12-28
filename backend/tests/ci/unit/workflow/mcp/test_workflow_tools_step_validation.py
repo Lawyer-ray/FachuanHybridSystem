@@ -120,7 +120,61 @@ async def test_update_workflow_template_metadata_only_still_works() -> None:
     template.asave = AsyncMock()
     with patch.object(WorkflowTemplate, "objects") as MockObjs:
         MockObjs.aget = AsyncMock(return_value=template)
-        result = await update_workflow_template(template_id=5, description="新描述", user=SimpleNamespace(is_authenticated=True, is_superuser=True))
+        result = await update_workflow_template(
+            template_id=5, description="新描述", user=SimpleNamespace(is_authenticated=True, is_superuser=True)
+        )
 
     assert template.description == "新描述"
     assert "error" not in result
+
+
+@pytest.mark.asyncio
+async def test_update_workflow_template_metadata_only_rechecks_legacy_dangerous_steps() -> None:
+    """R2-05：仅改描述/启用也不能让存量危险步骤绕过复检（与 REST 同函数）。"""
+    from apps.workflow.mcp.workflow_tools import update_workflow_template
+
+    template = MagicMock()
+    template.pk = 5
+    template.steps_schema = [_CODE_STEP]
+    template.asave = AsyncMock()
+    superuser = SimpleNamespace(id=1, is_authenticated=True, is_superuser=True)
+    with patch.object(WorkflowTemplate, "objects") as MockObjs:
+        MockObjs.aget = AsyncMock(return_value=template)
+        with pytest.raises(FachuanApiError, match="步骤校验失败"):
+            await update_workflow_template(template_id=5, description="新描述", user=superuser)
+    template.asave.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_workflow_template_activate_legacy_dangerous_steps_rejected() -> None:
+    """R2-05：REST/MCP 同口径——单改 is_active=true 必须复检存量 steps_schema。"""
+    from apps.workflow.mcp.workflow_tools import update_workflow_template
+
+    template = MagicMock()
+    template.pk = 5
+    template.steps_schema = [{"id": "evil", "name": "外部", "type": "http", "config": {"url": "https://x"}}]
+    template.asave = AsyncMock()
+    admin = SimpleNamespace(id=2, is_authenticated=True, is_superuser=False, is_admin=True)
+    with patch.object(WorkflowTemplate, "objects") as MockObjs:
+        MockObjs.aget = AsyncMock(return_value=template)
+        with pytest.raises(FachuanApiError, match="步骤校验失败"):
+            await update_workflow_template(template_id=5, is_active=True, user=admin)
+    template.asave.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_workflow_template_safe_metadata_update_passes() -> None:
+    """合法存量步骤仅改元数据不受影响。"""
+    from apps.workflow.mcp.workflow_tools import update_workflow_template
+
+    template = MagicMock()
+    template.pk = 5
+    template.name = "旧名"
+    template.steps_schema = [{"id": "s1", "name": "收集", "type": "activity", "config": {}}]
+    template.asave = AsyncMock()
+    superuser = SimpleNamespace(id=1, is_authenticated=True, is_superuser=True)
+    with patch.object(WorkflowTemplate, "objects") as MockObjs:
+        MockObjs.aget = AsyncMock(return_value=template)
+        result = await update_workflow_template(template_id=5, description="新描述", user=superuser)
+    template.asave.assert_awaited_once()
+    assert "description" in result["updated_fields"]

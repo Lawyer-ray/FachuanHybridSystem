@@ -13,9 +13,12 @@ import {
   caseDetail,
   isCaseDetailPath,
   isBotPath,
+  isProjectDetailPath,
+  litigationProjectList,
   loginPath,
   materialPrep,
   materialPrepDetail,
+  nonLitigationProjectList,
   projectDetail,
   projectEdit,
   projectList,
@@ -53,6 +56,21 @@ describe('paths：项目类路径', () => {
 
   it('projectList 就是项目列表路由', () => {
     expect(projectList()).toBe(ROUTES.projects)
+  })
+
+  it('诉讼案件 / 非诉项目两个一级入口函数与路由常量', () => {
+    expect(litigationProjectList()).toBe('/projects/litigation')
+    expect(nonLitigationProjectList()).toBe('/projects/nonlitigation')
+    expect(ROUTES.litigationProjects).toBe('/projects/litigation')
+    expect(ROUTES.nonLitigationProjects).toBe('/projects/nonlitigation')
+  })
+
+  it('isProjectDetailPath 排除 litigation/nonlitigation 静态段（一级入口不是详情页）', () => {
+    expect(isProjectDetailPath('/projects/litigation')).toBe(false)
+    expect(isProjectDetailPath('/projects/nonlitigation')).toBe(false)
+    expect(isProjectDetailPath('/projects/litigation/extra')).toBe(false)
+    expect(isProjectDetailPath('/projects/386')).toBe(true)
+    expect(isProjectDetailPath('/projects/386/review/task-1')).toBe(true)
   })
 
   it('caseDetail 有项目 id 拼嵌套规范地址，无项目回落孤案地址，缺案件 id 回落项目列表', () => {

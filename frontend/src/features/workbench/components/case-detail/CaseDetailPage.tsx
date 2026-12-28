@@ -3,7 +3,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
-import { LoadingBlock } from '@/components/shared/AsyncState'
 import { caseDetail } from '@/app/paths'
 import { DraftDialog } from '@/features/doc-generation'
 import { withDownloadTicket } from '@/lib/download-ticket'
@@ -12,7 +11,11 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { AddDeadlineDialog } from '../deal-detail/AddDeadlineDialog'
 import { buildDeadlines } from '../deal-detail/detail-domain'
 import { CaseActionsSheet } from '../deal-detail/CaseActionsSheet'
-import { DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
+import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
+import { AgentColumnHost } from '../deal-detail/AgentColumnHost'
+import { useNetWidth } from '../deal-detail/use-net-width'
+import { DetailLoadingSkeleton } from '../deal-detail/DetailLoadingSkeleton'
+import { useDelayedLoading } from '../deal-detail/useDelayedLoading'
 import { LinkPreviousCaseDialog } from '../deal-detail/LinkPreviousCaseDialog'
 import { refetchContractAndCases } from '../deal-detail/refetch-contract'
 import { DetailError } from '../deal-detail/ui'
@@ -85,6 +88,7 @@ export function CaseDetailPage() {
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   const [caseActionsOpen, setCaseActionsOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
+  const netWidth = useNetWidth()
   useCaseCopilotContext(raw)
 
   const doc = useDocPreview<CasePicked>({
@@ -157,9 +161,10 @@ export function CaseDetailPage() {
     }
   }, [])
 
+  const showSkeleton = useDelayedLoading(d.isLoading)
   if (!valid) return <Navigate to="/projects" replace />
   if (d.isLoading) {
-    return <LoadingBlock text="正在加载案件…" className="min-h-[calc(var(--app-vh)*100-100px)]" />
+    return <DetailLoadingSkeleton variant="case" visual={showSkeleton} />
   }
   if (d.error || !raw || !dealCase) {
     return <DetailError error={d.error ?? '案件不存在'} onRetry={() => d.refetch()} />
@@ -181,107 +186,111 @@ export function CaseDetailPage() {
     .map((s) => ({ id: s.id, name: s.name, proc: s.proc, done: s.done }))
 
   return (
-    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <CaseDetailHeader
-        c={dealCase}
-        rawName={raw.name}
-        contractId={contractId}
-        contractName={contractName}
-        siblings={siblingCases}
-        onDraft={() => draft.openFor(caseId)}
-        onOpenActions={contractId != null ? () => setCaseActionsOpen(true) : undefined}
-        onLinkPrevious={() => setLinkOpen(true)}
-      />
-
-      <DealDocLayout
-        picked={picked}
-        docSideBySide={docSideBySide}
-        kind="case"
-        ownerId={caseId}
-        widthStorageKey="fachuan:case-detail:preview-width"
-        immersive={immersive}
-        onToggleImmersive={() => setImmersive((v) => !v)}
-        onClose={closePreview}
-        onSaved={() => {
-          d.refetch()
-          void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries('case', caseId) })
-        }}
-        onDirtyChange={markDirty}
-        rail={
-          <div className="space-y-[18px]">
-            <CaseDetailRail
-              raw={raw}
-              lawyers={lawyers}
-              partyGroups={partyGroups}
-              deadlines={deadlines}
-              reminders={reminders}
-              today={today}
-              onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
-            />
-            {siblingCases.length > 0 && <SiblingCasesCard cases={siblingCases} projectId={contractId} />}
-          </div>
-        }
-      >
-        <CaseDetailTabs
-          tab={tab}
-          onTab={setTab}
-          caseId={caseId}
-          raw={raw}
-          contract={d.contract ?? null}
-          onChanged={onScheduleChanged}
-          logOpen={logOpen}
-          onToggleLog={() => setLogOpen((v) => !v)}
-          onLogClose={() => setLogOpen(false)}
-          onOpenAttachment={openAttachment}
-          onOpenFile={openCaseFile}
-          selectedSubpath={picked?.subpath ?? null}
-          onFolderMutated={onFolderMutated}
-        />
-      </DealDocLayout>
-
-      {contractId != null && (
-        <AddDeadlineDialog
-          open={deadlineOpen}
+    <main className={DETAIL_PAGE_CLS}>
+      <AgentColumnHost containerWidth={netWidth}>
+        <CaseDetailHeader
+          c={dealCase}
+          rawName={raw.name}
           contractId={contractId}
-          cases={[{ id: caseId, proc: dealCase.proc }]}
-          defaultCaseId={caseId}
-          onClose={() => setDeadlineOpen(false)}
+          contractName={contractName}
+          siblings={siblingCases}
+          deadlines={deadlines}
+          today={today}
+          onDraft={() => draft.openFor(caseId)}
+          onOpenActions={contractId != null ? () => setCaseActionsOpen(true) : undefined}
+          onLinkPrevious={() => setLinkOpen(true)}
+        />
+
+        <DealDocLayout
+          picked={picked}
+          docSideBySide={docSideBySide}
+          kind="case"
+          ownerId={caseId}
+          widthStorageKey="fachuan:case-detail:preview-width"
+          immersive={immersive}
+          onToggleImmersive={() => setImmersive((v) => !v)}
+          onClose={closePreview}
+          onSaved={() => {
+            d.refetch()
+            void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries('case', caseId) })
+          }}
+          onDirtyChange={markDirty}
+          rail={
+            <div className="space-y-[18px]">
+              <CaseDetailRail
+                raw={raw}
+                lawyers={lawyers}
+                partyGroups={partyGroups}
+                deadlines={deadlines}
+                reminders={reminders}
+                today={today}
+                onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
+              />
+              {siblingCases.length > 0 && <SiblingCasesCard cases={siblingCases} projectId={contractId} />}
+            </div>
+          }
+        >
+          <CaseDetailTabs
+            tab={tab}
+            onTab={setTab}
+            caseId={caseId}
+            raw={raw}
+            contract={d.contract ?? null}
+            onChanged={onScheduleChanged}
+            logOpen={logOpen}
+            onToggleLog={() => setLogOpen((v) => !v)}
+            onLogClose={() => setLogOpen(false)}
+            onOpenAttachment={openAttachment}
+            onOpenFile={openCaseFile}
+            selectedSubpath={picked?.subpath ?? null}
+            onFolderMutated={onFolderMutated}
+          />
+        </DealDocLayout>
+
+        {contractId != null && (
+          <AddDeadlineDialog
+            open={deadlineOpen}
+            contractId={contractId}
+            cases={[{ id: caseId, proc: dealCase.proc }]}
+            defaultCaseId={caseId}
+            onClose={() => setDeadlineOpen(false)}
+            onSaved={onScheduleChanged}
+          />
+        )}
+
+        {contractId != null && <CaseActionsSheet
+          open={caseActionsOpen}
+          onClose={() => setCaseActionsOpen(false)}
+          caseId={caseId}
+          caseLabel={dealCase.proc}
+          contractId={contractId ?? 0}
+          contractName={contractName}
+          litigation={deal?.lit ?? false}
+          invoicedAmount={deal?.totalInvoiced}
+          oaCaseNumber={deal?.no}
+          oaUrl={deal?.oaUrl}
+          oaGuid={deal?.oaGuid}
+          archived={deal?.status === 'archived'}
+          onChanged={onScheduleChanged}
+        />}
+
+        <LinkPreviousCaseDialog
+          open={linkOpen}
+          current={dealCase}
+          cases={[dealCase, ...siblings.filter((s) => s.id !== caseId)]}
+          onClose={() => setLinkOpen(false)}
           onSaved={onScheduleChanged}
         />
-      )}
 
-      {contractId != null && <CaseActionsSheet
-        open={caseActionsOpen}
-        onClose={() => setCaseActionsOpen(false)}
-        caseId={caseId}
-        caseLabel={dealCase.proc}
-        contractId={contractId ?? 0}
-        contractName={contractName}
-        litigation={deal?.lit ?? false}
-        invoicedAmount={deal?.totalInvoiced}
-        oaCaseNumber={deal?.no}
-        oaUrl={deal?.oaUrl}
-        oaGuid={deal?.oaGuid}
-        archived={deal?.status === 'archived'}
-        onChanged={onScheduleChanged}
-      />}
-
-      <LinkPreviousCaseDialog
-        open={linkOpen}
-        current={dealCase}
-        cases={[dealCase, ...siblings.filter((s) => s.id !== caseId)]}
-        onClose={() => setLinkOpen(false)}
-        onSaved={onScheduleChanged}
-      />
-
-      <DraftDialog
-        open={draft.caseId != null}
-        onOpenChange={(v) => {
-          if (!v) draft.close()
-        }}
-        caseId={draft.caseId}
-        onCreated={draft.onCreated}
-      />
+        <DraftDialog
+          open={draft.caseId != null}
+          onOpenChange={(v) => {
+            if (!v) draft.close()
+          }}
+          caseId={draft.caseId}
+          onCreated={draft.onCreated}
+        />
+      </AgentColumnHost>
     </main>
   )
 }
@@ -296,7 +305,7 @@ function SiblingCasesCard({
   return (
     <div className="rounded-panel border border-border bg-card">
       <div className="border-b border-border-light px-[18px] pt-3.5 pb-2 max-[680px]:px-3.5">
-        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground">
           同项目其他案件 · {cases.length}
         </h4>
       </div>

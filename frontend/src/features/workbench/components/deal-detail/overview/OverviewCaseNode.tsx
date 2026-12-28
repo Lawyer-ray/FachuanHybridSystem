@@ -19,7 +19,7 @@ function ChainLink() {
       style={{ left: -CONNECTOR_PX, width: CONNECTOR_PX }}
     >
       <span className="h-px flex-1 bg-muted-foreground/35" />
-      <ChevronRight className="size-[9px] flex-none text-muted-foreground/45" strokeWidth={2.5} />
+      <ChevronRight className="size-[9px] flex-none text-muted-foreground" strokeWidth={2.5} />
       <span className="h-px flex-1 bg-muted-foreground/35" />
     </span>
   )

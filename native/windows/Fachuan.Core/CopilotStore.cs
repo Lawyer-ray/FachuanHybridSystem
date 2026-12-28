@@ -1051,6 +1051,7 @@ public sealed class CopilotStore : IDisposable
 
             var userMessage = Transcript.UserBubble(Guid.NewGuid().ToString(), wireText);
             userMessage.Streaming = false;
+            userMessage.OutboundText = wireText;
             var assistantPlaceholder = new CopilotMessage
             {
                 Id = Guid.NewGuid().ToString(),
@@ -1296,6 +1297,10 @@ public sealed class CopilotStore : IDisposable
             else if (evt.EventType == "error")
             {
                 IsStreaming = false;
+                // R1 F-05: the error frame carries the human-readable reason (backend projects every
+                // failure through errors.py). Surface it so the banner + ErrorClassifier action bar
+                // open; a bare "本轮未完成 / 生成失败" badge is a dead end.
+                if (!string.IsNullOrWhiteSpace(evt.Message)) SetError(evt.Message);
                 // The stream is failing: the pump's FinishStream runs soon, but a SendAsync that
                 // slips in before it would bump generation and skip that seal, so seal here too
                 // (the message stays Streaming so a late delta/error still attaches).
@@ -1356,6 +1361,26 @@ public sealed class CopilotStore : IDisposable
     }
 
     // MARK: - Regenerate / continue / steer / compact
+
+    /// <summary>
+    /// R1 F-05: retries a failed assistant bubble by re-sending the prompting user message as a
+    /// new turn (new idempotency key, same wire text incl. reference/attachment blocks). Returns
+    /// false when the bubble is not retryable, no prompting user row exists, or a turn is busy.
+    /// </summary>
+    public async Task<bool> RetryFailedAsync(string assistantMessageId, CancellationToken ct = default)
+    {
+        if (_disposed || string.IsNullOrEmpty(assistantMessageId)) return false;
+        string? retryText = null;
+        lock (_lock)
+        {
+            if (IsStreaming || IsSubmitting || IsCompacting || IsUploadingAttachment) return false;
+            var index = Messages.FindIndex(m => string.Equals(m.Id, assistantMessageId, StringComparison.Ordinal));
+            if (index < 0) return false;
+            retryText = MessageActions.RetryPrompt(Messages, index);
+        }
+        if (string.IsNullOrEmpty(retryText)) return false;
+        return await SendAsync(retryText, BuildAgentSpecs(), ct);
+    }
 
     /// <summary>Regenerate (or continue) from a persisted assistant message. Streams into a fresh placeholder.</summary>
     public Task<bool> RegenerateAsync(long fromMessageId, string mode = "regenerate", CancellationToken ct = default)

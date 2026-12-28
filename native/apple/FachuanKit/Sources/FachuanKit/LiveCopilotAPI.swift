@@ -420,6 +420,38 @@ public struct LiveCopilotAPI: CopilotAPI {
         try await client.deleteVoid("agent/skills/\(key)")
     }
 
+    public func fetchMcpServers() async throws -> McpServerListOut {
+        try await client.get("agent/mcp-servers")
+    }
+
+    public func createMcpServer(_ payload: McpServerCreateRequest) async throws -> ExternalMcpServerOut {
+        try await client.post("agent/mcp-servers", body: payload)
+    }
+
+    public func updateMcpServer(id: String, _ payload: McpServerUpdateRequest) async throws -> ExternalMcpServerOut {
+        try await client.patch("agent/mcp-servers/\(id)", body: payload)
+    }
+
+    public func toggleMcpServer(id: String, enabled: Bool) async throws -> ExternalMcpServerOut {
+        try await client.post("agent/mcp-servers/\(id)/toggle", body: McpServerToggleRequest(enabled: enabled))
+    }
+
+    public func probeMcpServer(id: String) async throws -> McpServerProbeOut {
+        try await client.post("agent/mcp-servers/\(id)/probe")
+    }
+
+    public func deleteMcpServer(id: String) async throws {
+        try await client.deleteVoid("agent/mcp-servers/\(id)")
+    }
+
+    public func fetchGlobalApprovalMode() async throws -> GlobalApprovalModeOut {
+        try await client.get("agent/approval/mode")
+    }
+
+    public func setGlobalApprovalMode(_ mode: GlobalApprovalMode) async throws -> GlobalApprovalModeOut {
+        try await client.put("agent/approval/mode", body: GlobalApprovalModeRequest(mode: mode.rawValue))
+    }
+
     public func fetchUsage(days: Int) async throws -> UsageSummary {
         try await client.get("agent/usage", query: ["days": String(days)])
     }

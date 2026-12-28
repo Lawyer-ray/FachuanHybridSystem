@@ -45,11 +45,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -78,13 +80,28 @@ import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.CitationView
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.MessageProcessSummary
+import top.xlaw.fachuan.core.state.TimelineEntry
 import top.xlaw.fachuan.core.state.ToolTimeline
+import top.xlaw.fachuan.core.state.ToolTimelineGroup
+import top.xlaw.fachuan.core.state.groupToolMessages
+import top.xlaw.fachuan.core.state.toolGroupSummary
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 
 /** 流式尾部去抖窗口：多个 delta 在窗口内合并成一次贴底滚动。 */
 internal const val CHAT_STREAM_FOLLOW_DEBOUNCE_MS: Long = 80L
+
+/** 时间线归组的跨帧复用缓存：流式每批合帧只换尾部消息实例，未变条目的包装对象沿用上一次结果。 */
+private class TimelineEntryMemo {
+    private var previous: List<TimelineEntry> = emptyList()
+
+    fun update(messages: List<CopilotMessage>): List<TimelineEntry> {
+        val next = groupToolMessages(messages, previous)
+        previous = next
+        return next
+    }
+}
 
 /** 复制成功反馈的停留时长（对齐 Apple `MessageRow` 的 1.5s）。 */
 internal const val COPY_FEEDBACK_MS: Long = 1500L
@@ -96,6 +113,8 @@ internal const val COPY_FEEDBACK_MS: Long = 1500L
  * - 消息操作栏（N1）：复制 Markdown/纯文本、引用到输入框、复制到新会话、重新生成、继续写；
  * - 引用出处（A5）：`[Kn] 名称` 胶囊可点击弹出详情（名称/种类/定位/原文/关键词）；
  * - 工具调用（N4）：低调圆角状态条（中文动作 + 参数/结果的可读摘要 + 耗时 + 运行中可取消）；
+ *   批11 起同轮同栏连续 ≥2 个工具调用折叠成「工具调用 · N 步 · 进度」一行（默认折叠，点开逐条复用原卡），
+ *   单工具保持原样单卡（`ToolTimelineGrouping.groupToolMessages`）；
  * - 失败闭环（N5）：失败气泡在 `recoverableSends` 可对应时给出「重试 / 取回编辑」；
  * - 顶部支持分页加载更早历史消息。
  *
@@ -132,6 +151,9 @@ fun MessageList(
     streaming: Boolean = false,
     /** 朗读错误提示回调（上层可接 Snackbar）；为 null 时控制器内置 Toast（不依赖 BotChatScreen 改动）。 */
     onTtsError: ((String) -> Unit)? = null,
+    /** 会话内查找跳转目标（消息 id）：非空时定位到对应条目（含工具组内的工具消息）后回调 [onJumpHandled]。 */
+    jumpToMessageId: String? = null,
+    onJumpHandled: (() -> Unit)? = null,
 ) {
     val policy = remember { ChatScrollFollowPolicy() }
     val ttsController = rememberMessageTtsController(onError = onTtsError)
@@ -142,6 +164,11 @@ fun MessageList(
     val visibleMessages = remember(messages) {
         messages.filterNot { it.role == ChatRole.Assistant && it.superseded }
     }
+    // 批11：同一轮同专家栏连续相邻的 ≥2 个工具调用折叠成一个「工具调用 · N 步」组；
+    // 单工具仍按原 ToolMessageRow 单卡；非工具消息 / 换轮 / 换栏截断分组，顺序不变。
+    // 流式每批合帧只换尾部消息实例：复用上一次未变条目的包装对象，避免整列行被迫重组。
+    val timelineMemo = remember { TimelineEntryMemo() }
+    val timelineEntries = remember(visibleMessages) { timelineMemo.update(visibleMessages) }
     // 切会话 / 清空列表 / 用户发出新消息（尾部消息变化）时自动停朗读，避免继续念上一条会话内容；
     // 历史 prepend（首条变、尾部不变）与流式吐字（尾部 id 不变）不会误停。
     LaunchedEffect(visibleMessages.lastOrNull()?.id) {
@@ -149,12 +176,46 @@ fun MessageList(
     }
     val headerOffset = if (hasMoreHistory && onLoadMoreHistory != null) 1 else 0
     val latestMessages by rememberUpdatedState(visibleMessages)
+    val latestEntryCount by rememberUpdatedState(timelineEntries.size)
     val latestHeaderOffset by rememberUpdatedState(headerOffset)
     val latestLoadingMore by rememberUpdatedState(loadingMoreHistory)
+    val latestTimelineEntries by rememberUpdatedState(timelineEntries)
+    val latestOnJumpHandled by rememberUpdatedState(onJumpHandled)
 
     fun jumpToBottom() {
-        if (visibleMessages.isEmpty()) return
-        scope.launch { listState.scrollToItem(visibleMessages.lastIndex + headerOffset) }
+        if (timelineEntries.isEmpty()) return
+        scope.launch { listState.scrollToItem(timelineEntries.lastIndex + headerOffset) }
+    }
+
+    // 会话内查找跳转：主动跳到命中的消息（非动画 scrollToItem）。跳到历史位置时先按用户上翻
+    // 语义解锁跟随底部，避免流式 delta 立刻把列表拉回底部（对齐 ChatScrollFollowPolicy 的用户拖动路径）；
+    // 跳到尾部则重新锁定贴底。未找到（如命中已被过滤）也回调 onJumpHandled，避免同 id 无法再次触发。
+    LaunchedEffect(jumpToMessageId) {
+        val targetId = jumpToMessageId ?: return@LaunchedEffect
+        val entries = latestTimelineEntries
+        val targetIndex = entries.indexOfFirst { entry ->
+            when (entry) {
+                is TimelineEntry.Single -> entry.message.id == targetId
+                is TimelineEntry.ToolGroup -> entry.group.items.any { it.id == targetId }
+            }
+        }
+        if (targetIndex >= 0) {
+            if (targetIndex == entries.lastIndex) {
+                policy.lockToBottom()
+                followingBottom = true
+            } else {
+                policy.onScrollObservation(
+                    ChatScrollObservation(
+                        isScrollInProgress = true,
+                        canScrollForward = true,
+                        isUserDragging = true,
+                    ),
+                )
+                followingBottom = policy.isFollowingBottom
+            }
+            listState.scrollToItem(targetIndex + latestHeaderOffset)
+        }
+        latestOnJumpHandled?.invoke()
     }
 
     // 滚动观测：用户拖动或以反向滚动（滚轮/按键/惯性）离开底部即解锁；回到底部重新锁定
@@ -178,7 +239,8 @@ fun MessageList(
     LaunchedEffect(listState, policy) {
         var lastFollowAt = 0L
         snapshotFlow {
-            latestMessages.toChatListScrollSnapshot() to latestHeaderOffset
+            // 滚动目标是 LazyColumn 的最后一项（可能是折叠组）：count 必须用归组后的条目数。
+            latestMessages.toChatListScrollSnapshot().copy(count = latestEntryCount) to latestHeaderOffset
         }.distinctUntilChanged().collect { (snapshot, offset) ->
             val command = policy.onListChanged(snapshot)
             followingBottom = policy.isFollowingBottom
@@ -198,6 +260,36 @@ fun MessageList(
 
     val lastAssistantIndex = visibleMessages.indexOfLast { it.role == ChatRole.Assistant }
     val assistantCount = visibleMessages.count { it.role == ChatRole.Assistant }
+    // 消息 id → 操作栏位置（按原消息序算，与归组前保持一致；组内工具无操作栏）。
+    val messagePositions = remember(visibleMessages) {
+        visibleMessages.mapIndexed { index, message ->
+            message.id to when {
+                assistantCount <= 1 -> MessageActions.Position.Only
+                index == lastAssistantIndex -> MessageActions.Position.Last
+                else -> MessageActions.Position.Middle
+            }
+        }.toMap()
+    }
+    // 多专家合议（L1）：同一 `localTurn` 的多个助手气泡 → 首栏顶部显示「合议 N 栏」小标题，
+    // 让单栏/宽屏下都能认出这是一轮多栏回答（真正横向并排待后续）。
+    val councilTurns = remember(visibleMessages) {
+        visibleMessages.asSequence()
+            .filter { it.role == ChatRole.Assistant && it.localTurn != null }
+            .groupingBy { it.localTurn }
+            .eachCount()
+            .filterValues { it > 1 }
+    }
+    val councilFirstIds = remember(visibleMessages, councilTurns) {
+        if (councilTurns.isEmpty()) {
+            emptySet()
+        } else {
+            visibleMessages.asSequence()
+                .filter { it.role == ChatRole.Assistant && it.localTurn != null && councilTurns[it.localTurn] != null }
+                .distinctBy { it.localTurn }
+                .map { it.id }
+                .toSet()
+        }
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
@@ -224,51 +316,77 @@ fun MessageList(
                 }
             }
             itemsIndexed(
-                items = visibleMessages,
-                key = { _, message -> message.id },
-                contentType = { _, message -> message.role },
-            ) { index, message ->
-                val position = when {
-                    assistantCount <= 1 -> MessageActions.Position.Only
-                    index == lastAssistantIndex -> MessageActions.Position.Last
-                    else -> MessageActions.Position.Middle
-                }
-                when (message.role) {
-                    ChatRole.User -> UserMessageRow(
-                        message = message,
-                        position = position,
-                        streaming = streaming,
-                        onRegenerate = onRegenerate,
-                        onQuoteMessage = onQuoteMessage,
-                        onCopyToNewSession = onCopyToNewSession,
-                        onOpenHistoryAttachment = onOpenHistoryAttachment,
-                        seeingHistoryAttachmentId = seeingHistoryAttachmentId,
-                        speaking = ttsController.isSpeaking(message.id),
-                        onToggleTts = { ttsController.toggle(message.id, message.content) },
-                    )
+                items = timelineEntries,
+                // 组 key = 组内首条消息 id：单工具长成多工具组时 LazyColumn 槽位不换（保住滚动锚点）。
+                key = { _, entry ->
+                    when (entry) {
+                        is TimelineEntry.Single -> entry.message.id
+                        is TimelineEntry.ToolGroup -> entry.group.key
+                    }
+                },
+                contentType = { _, entry ->
+                    when (entry) {
+                        is TimelineEntry.Single -> entry.message.role
+                        is TimelineEntry.ToolGroup -> "tool-group"
+                    }
+                },
+            ) { _, entry ->
+                when (entry) {
+                    is TimelineEntry.Single -> {
+                        val message = entry.message
+                        val position = messagePositions[message.id] ?: MessageActions.Position.Only
+                        // 朗读回调稳定化（N3 性能）：lambda 按「消息 id」remember，正文用 rememberUpdatedState 读取最新值；
+                        // 否则每次流式合帧重组都为每条消息新建 lambda → 行参数不稳定 → 其他消息行也被迫重组。
+                        val latestMessage by rememberUpdatedState(message)
+                        val onToggleTts: () -> Unit = remember(ttsController, message.id) {
+                            { ttsController.toggle(message.id, latestMessage.content) }
+                        }
+                        when (message.role) {
+                            ChatRole.User -> UserMessageRow(
+                                message = message,
+                                position = position,
+                                streaming = streaming,
+                                onRegenerate = onRegenerate,
+                                onQuoteMessage = onQuoteMessage,
+                                onCopyToNewSession = onCopyToNewSession,
+                                onOpenHistoryAttachment = onOpenHistoryAttachment,
+                                seeingHistoryAttachmentId = seeingHistoryAttachmentId,
+                                speaking = ttsController.isSpeaking(message.id),
+                                onToggleTts = onToggleTts,
+                            )
 
-                    ChatRole.Assistant -> AssistantMessageRow(
-                        message = message,
-                        position = position,
-                        streaming = streaming,
-                        onRateMessage = onRateMessage,
-                        onRegenerate = onRegenerate,
-                        onQuoteMessage = onQuoteMessage,
-                        onCopyToNewSession = onCopyToNewSession,
-                        onRetryFailedSend = onRetryFailedSend,
-                        onRecoverFailedSend = onRecoverFailedSend,
-                        recoverable = message.sendSnapshotId?.let { it in recoverableSnapshotIds } == true,
-                        citationsDraftAttachments = draftAttachments,
-                        onOpenDraftAttachment = onOpenDraftAttachment,
-                        speaking = ttsController.isSpeaking(message.id),
-                        onToggleTts = { ttsController.toggle(message.id, message.content) },
-                    )
+                            ChatRole.Assistant -> AssistantMessageRow(
+                                message = message,
+                                position = position,
+                                streaming = streaming,
+                                councilLaneCount = message.localTurn?.let { councilTurns[it] }
+                                    ?.takeIf { message.id in councilFirstIds },
+                                onRateMessage = onRateMessage,
+                                onRegenerate = onRegenerate,
+                                onQuoteMessage = onQuoteMessage,
+                                onCopyToNewSession = onCopyToNewSession,
+                                onRetryFailedSend = onRetryFailedSend,
+                                onRecoverFailedSend = onRecoverFailedSend,
+                                recoverable = message.sendSnapshotId?.let { it in recoverableSnapshotIds } == true,
+                                citationsDraftAttachments = draftAttachments,
+                                onOpenDraftAttachment = onOpenDraftAttachment,
+                                speaking = ttsController.isSpeaking(message.id),
+                                onToggleTts = onToggleTts,
+                            )
 
-                    ChatRole.Tool -> ToolMessageRow(message = message, onCancelTool = onCancelTool)
+                            // 单工具（或历史/非连续工具）仍按原样单卡渲染。
+                            ChatRole.Tool -> ToolMessageRow(message = message, onCancelTool = onCancelTool)
+                        }
+                    }
+
+                    is TimelineEntry.ToolGroup -> ToolGroupRow(
+                        group = entry.group,
+                        onCancelTool = onCancelTool,
+                    )
                 }
             }
         }
-        if (!followingBottom && visibleMessages.isNotEmpty()) {
+        if (!followingBottom && timelineEntries.isNotEmpty()) {
             FilledTonalIconButton(
                 onClick = {
                     policy.lockToBottom()
@@ -306,7 +424,21 @@ private fun MessageActionBar(
     onToggleTts: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val items = remember(message, position, streaming, onRegenerate, onQuoteMessage, onCopyToNewSession) {
+    // 键只取 [MessageActions.visibleItems] 真正读取的字段（不拿整条 message）：流式每批 delta 只改 content，
+    // 只要「有无正文」不变就不必重建 items 列表。
+    val hasContent = message.content.isNotBlank()
+    val items = remember(
+        message.role,
+        message.serverId,
+        message.superseded,
+        message.streaming,
+        hasContent,
+        position,
+        streaming,
+        onRegenerate,
+        onQuoteMessage,
+        onCopyToNewSession,
+    ) {
         MessageActions.visibleItems(
             message = message,
             streaming = streaming,
@@ -454,6 +586,74 @@ private fun MessageActionBar(
     }
 }
 
+/**
+ * 过程小字（N4 + 批9 + 批11 用量细节）：[MessageProcessSummary.line] 之外再拼三段：
+ * - 用量明细：`usage` 四桶非零项（至少两桶非零才展开，为 0 的桶整段省略）
+ *   与缓存命中率 `cacheRead / (input + cacheRead + cacheWrite)`（对齐 Web `domain/usage.ts` 口径）；
+ * - 上下文水位：`done` 事件落回消息的 `contextUsedTokens/contextTotalTokens`（`上下文 34,114 / 1,000,000`）；
+ * - 转录里的 `ui_action` 记录拼成「已执行页面动作：<动作>」（去重；`ui_snapshot_request` 不打扰用户）。
+ *
+ * 缺失的值一律省略（不写 0、不编数）。
+ */
+internal fun messageProcessLine(message: CopilotMessage): String? {
+    val parts = ArrayList<String>(3)
+    MessageProcessSummary.line(message)?.let { parts.add(it) }
+    usageDetailLine(message)?.let { parts.add(it) }
+    val actions = message.uiActionLog
+        .filter { it.type == "ui_action" }
+        .map { it.action.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+    if (actions.isNotEmpty()) parts.add("已执行页面动作：${actions.joinToString("、")}")
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/**
+ * 助手过程小字的用量 / 上下文细节段（纯函数）：
+ * - 四桶 token 至少两桶非零才展开（只有总 token 时 `MessageProcessSummary` 已写「本轮 N tokens」）；
+ * - 缓存命中率仅当存在缓存读且分母（input + cacheRead + cacheWrite）> 0 时给出；
+ * - 上下文水位取消息上的 `contextUsedTokens/contextTotalTokens`（总数缺失时只写已用）。
+ */
+internal fun usageDetailLine(message: CopilotMessage): String? {
+    val segments = ArrayList<String>(3)
+    val usage = message.usage
+    if (usage != null && usage.totalTokens > 0) {
+        val buckets = listOf(
+            "输入" to usage.inputTokens,
+            "输出" to usage.outputTokens,
+            "缓存读" to usage.cacheReadTokens,
+            "缓存写" to usage.cacheWriteTokens,
+        )
+        // 桶细分至少两桶非零才有新信息（只有总量时尾段「本轮 N tokens」已覆盖）；
+        // 为 0 的桶整段省略（同 Web `laneUsageDetail`：写「缓存写 0」会被读成真花过 0）。
+        val nonZero = buckets.filter { it.second > 0 }
+        if (nonZero.size >= 2) {
+            segments.add(nonZero.joinToString(" / ") { "${it.first} ${formatTokenCount(it.second)}" })
+        }
+        val hit = usageCacheHitPercent(usage)
+        if (hit != null) segments.add("缓存命中 $hit%")
+    }
+    val used = message.contextUsedTokens
+    if (used != null && used > 0) {
+        val total = message.contextTotalTokens
+        segments.add(
+            if (total != null && total > 0) {
+                "上下文 ${formatTokenCount(used)} / ${formatTokenCount(total)}"
+            } else {
+                "上下文 ${formatTokenCount(used)}"
+            },
+        )
+    }
+    return segments.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/** 缓存命中率（0..100 取整）：`cacheRead / (input + cacheRead + cacheWrite)`；分母为 0 或未命中返回 null。 */
+internal fun usageCacheHitPercent(usage: top.xlaw.fachuan.core.model.StreamUsage): Int? {
+    val denom = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+    if (denom <= 0 || usage.cacheReadTokens <= 0) return null
+    return kotlin.math.round(usage.cacheReadTokens * 100.0 / denom).toInt()
+}
+
 private fun actionMenuLabel(item: MessageActions.Item): String =
     if (item.isEnabled) item.action.title else "${item.action.title}（${item.reason.orEmpty()}）"
 
@@ -509,7 +709,8 @@ private fun UserMessageRow(
                     MetaChip("$kindLabel · ${biz.title}")
                 }
                 // X4：有 attachment_id 的附件胶囊可点（下载预览）；旧数据无 id 时退回纯文本。
-                val resolved = resolveUserAttachments(message)
+                val resolved =
+                    remember(message.attachments, message.attachmentNames) { resolveUserAttachments(message) }
                 resolved.forEach { ref ->
                     val loading = ref.attachmentId.isNotBlank() && ref.attachmentId == seeingHistoryAttachmentId
                     val label = if (loading) "附件 · ${ref.name} · 下载中…" else "附件 · ${ref.name}"
@@ -563,6 +764,7 @@ private fun AssistantMessageRow(
     message: CopilotMessage,
     position: MessageActions.Position,
     streaming: Boolean,
+    councilLaneCount: Int? = null,
     onRateMessage: ((Int, String) -> Unit)?,
     onRegenerate: ((Int, RegenerateMode) -> Unit)?,
     onQuoteMessage: ((CopilotMessage) -> Unit)?,
@@ -603,6 +805,17 @@ private fun AssistantMessageRow(
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // 多专家合议（L1）：同轮多栏气泡的首栏顶部给出「合议 N 栏」小标题（视觉分组）。
+        councilLaneCount?.let { lanes ->
+            Text(
+                text = "合议 $lanes 栏",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .testTag(UiTestTags.BOT_COUNCIL_LANE_HEADER)
+                    .semantics { contentDescription = "本轮合议共 $lanes 栏回答" },
+            )
+        }
         // 多专家合议（L1）：每栏助手气泡顶部显示专家标签，同屏可区分不同后端。
         message.agentKind?.takeIf { it.isNotBlank() }?.let { kind ->
             val label = AgentCouncilPolicy.displayLabel(kind)
@@ -657,14 +870,14 @@ private fun AssistantMessageRow(
         }
 
         if (message.content.isNotBlank()) {
-            // 消息正文长按文本选择/复制（系统 SelectionContainer，与 N1 操作栏并存）
-            SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(message.id))) {
-                MarkdownBody(
-                    content = message.content,
-                    streaming = message.streaming,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            // 消息正文长按文本选择/复制（系统 SelectionContainer，与 N1 操作栏并存）。
+            // 批13 重组隔离：正文区收窄成只接 messageId/content/streaming 的独立 composable，
+            // 流式期间 thinking / usage / processLine / 操作栏等字段变化但正文未变时该子树可被跳过。
+            AssistantMessageMarkdown(
+                messageId = message.id,
+                content = message.content,
+                streaming = message.streaming,
+            )
         } else if (message.streaming && message.thinking.isBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -698,8 +911,19 @@ private fun AssistantMessageRow(
             )
         }
 
-        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）
-        MessageProcessSummary.line(message)?.let { line ->
+        // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token + 页面动作记录（一行小字）；
+        // 按相关字段记录，流式正文每次合帧不重建该列表。
+        val processLine = remember(
+            message.activityLog,
+            message.compactionNotices,
+            message.usage,
+            message.contextUsedTokens,
+            message.contextTotalTokens,
+            message.uiActionLog,
+        ) {
+            messageProcessLine(message)
+        }
+        processLine?.let { line ->
             Text(
                 text = line,
                 style = MaterialTheme.typography.labelSmall,
@@ -848,6 +1072,24 @@ private fun AssistantMessageRow(
     }
 }
 
+/**
+ * 助手正文区（批13 重组隔离）：只依赖 messageId / content / streaming 三个稳定参数。
+ *
+ * 流式每批合帧会整体换成新的 `CopilotMessage`（data class），`AssistantMessageRow` 因此整行重启；
+ * 把 MarkdownBody 包进这个窄参数 composable 后，只有正文内容或流式状态真正变化时才重组正文子树，
+ * 思考块/引用/操作栏/过程小字的更新不会连带触发 MarkdownBody 重启（其内部逐块稳定缓存继续生效）。
+ */
+@Composable
+private fun AssistantMessageMarkdown(messageId: String, content: String, streaming: Boolean) {
+    SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(messageId))) {
+        MarkdownBody(
+            content = content,
+            streaming = streaming,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
 /** 引用出处详情（A5）：名称/种类/定位/原文片段/关键词；附件类可定位到本地草稿附件时给「打开附件」。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -949,6 +1191,137 @@ private fun CitationDetailDialog(
             }
         },
     )
+}
+
+/**
+ * 工具时间线折叠组（批11）：同轮同栏连续 ≥2 工具调用默认只占一行「工具调用 · N 步 · …」；
+ * - 默认折叠（运行中/已完成都折叠），点标题行展开后逐条复用 [ToolMessageRow]（取消/耗时/摘要/原始结果全保留）；
+ * - 组内有在飞（准备中/执行中/等待审批）时标题行带转圈并补一行「当前：<动作>（<状态>）」，折叠也看得到进度；
+ * - 展开状态按组 key（首条消息 id，流式期间稳定）用 rememberSaveable 保存，旋转 / 切会话保持。
+ */
+@Composable
+private fun ToolGroupRow(group: ToolTimelineGroup, onCancelTool: ((String) -> Unit)?) {
+    val semantic = LocalFachuanColors.current
+    var expanded by rememberSaveable(group.key) { mutableStateOf(false) }
+    val summary = remember(
+        group.items.size,
+        group.doneCount,
+        group.runningCount,
+        group.pausedCount,
+        group.stoppedCount,
+        group.failedCount,
+    ) {
+        toolGroupSummary(group)
+    }
+    val active = group.activeItem
+    val activeCard = remember(active?.id, active?.toolName, active?.toolArgs, active?.content) {
+        active?.let { formatToolCard(it.toolName, it.toolArgs, it.content) }
+    }
+    val activeLabel = active?.let { item ->
+        val state = toolStateLabel(item.toolState)
+        val action = activeCard?.action.orEmpty()
+        buildString {
+            append("当前：")
+            append(action.ifBlank { item.toolName.orEmpty().ifBlank { "工具" } })
+            if (state.isNotEmpty()) append("（").append(state).append("）")
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, semantic.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.botToolGroup(group.key)),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag(UiTestTags.botToolGroupToggle(group.key))
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = summary
+                        stateDescription = if (expanded) "已展开" else "已收起"
+                        role = Role.Button
+                    }
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (group.inFlight) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = semantic.statusYellow,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    group.failedCount > 0 -> semantic.statusRed
+                                    group.stoppedCount > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> semantic.statusGreen
+                                },
+                            ),
+                    )
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = FachuanIcons.ChevronDown,
+                    contentDescription = if (expanded) "收起工具步骤" else "展开工具步骤",
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(if (expanded) 180f else 0f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!expanded && activeLabel != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(UiTestTags.botToolGroupCurrent(group.key))
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = activeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    group.items.forEach { item ->
+                        ToolMessageRow(message = item, onCancelTool = onCancelTool)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

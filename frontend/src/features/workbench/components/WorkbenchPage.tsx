@@ -1,15 +1,16 @@
 import { ChevronRight, Users } from 'lucide-react'
 
-import { clientList, projectDetail } from '@/app/paths'
-import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { clientList, projectDetail, ROUTES } from '@/app/paths'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { SkeletonStatus } from '@/components/shared/Skeleton'
-import { DEFAULT_FILTER } from '../constants'
+import { isLitigationType } from '@/lib/case-type'
+import { DEFAULT_FILTER, type ProjectGroup } from '../constants'
 import { useWorkbenchData } from '../hooks/use-workbench-data'
-import type { WorkbenchDeal, WorkbenchFilter } from '../types'
+import type { ContractFacetItem, WorkbenchDeal, WorkbenchFilter } from '../types'
 import { DealRow } from './DealRow'
 import { DealRowSkeleton } from './DealRowSkeleton'
 import { DealSheet } from './DealSheet'
@@ -23,14 +24,68 @@ import { OaBackfillBotPanel } from './OaBackfillBotPanel'
  * 诉讼/非诉由详情页按 lit 选左栏）；右键行 / 👁 = 抽屉预览。
  */
 
+/** 非诉组固定类目：顺序与非诉项目页筛选面板展示一致 */
+const NON_LIT_CATEGORIES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'advisor', label: '常法顾问' },
+  { value: 'special', label: '专项服务' },
+]
+
+/** 当前路径属于哪个一级入口；/projects 兼容页返回 null（全部项目） */
+function groupOfPath(pathname: string): ProjectGroup | null {
+  if (pathname === ROUTES.litigationProjects || pathname.startsWith(`${ROUTES.litigationProjects}/`)) {
+    return 'litigation'
+  }
+  if (
+    pathname === ROUTES.nonLitigationProjects ||
+    pathname.startsWith(`${ROUTES.nonLitigationProjects}/`)
+  ) {
+    return 'nonlitigation'
+  }
+  return null
+}
+
+const PAGE_COPY: Record<ProjectGroup | 'all', { title: string; unit: string; emptyData: string; emptyFiltered: string }> = {
+  all: { title: '项目', unit: '个项目', emptyData: '还没有项目数据', emptyFiltered: '没有匹配的项目' },
+  litigation: {
+    title: '诉讼案件',
+    unit: '个诉讼案件',
+    emptyData: '还没有诉讼案件',
+    emptyFiltered: '没有匹配的诉讼案件',
+  },
+  nonlitigation: {
+    title: '非诉项目',
+    unit: '个非诉项目',
+    emptyData: '还没有非诉项目',
+    emptyFiltered: '没有匹配的非诉项目',
+  },
+}
+
 export function WorkbenchPage() {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const group = groupOfPath(pathname)
+  const copy = PAGE_COPY[group ?? 'all']
   // 首页「机器人汇报」→「处理」会带 `?oaBot=1` 过来，direct 打开机器人面板
   const [searchParams] = useSearchParams()
   const [filter, setFilter] = useState<WorkbenchFilter>(DEFAULT_FILTER)
   const [page, setPage] = useState(1)
+  // 切换一级入口（诉讼/非诉/兼容页共用同一页面组件）时清掉上一组的筛选与页码，
+  // 否则诉讼页选的 cat=civil 会被带到非诉页去交集出空列表。
+  useEffect(() => {
+    setFilter(DEFAULT_FILTER)
+    setPage(1)
+  }, [group])
   const { deals, total, totalPages, fetching, facets, totalContracts, activeCount, isLoading, error, refetch } =
-    useWorkbenchData(filter, page)
+    useWorkbenchData(filter, page, group)
+  // 类目 chips 按组过滤：诉讼只留诉讼类（后端 cat_counts 已是本组口径）；
+  // 非诉固定只展示 常法顾问 / 专项服务 并带各自计数。兼容页不传（显示全部）。
+  const catOptions = useMemo<ContractFacetItem[] | undefined>(() => {
+    if (!group) return undefined
+    const counts = facets?.cat_counts ?? []
+    if (group === 'litigation') return counts.filter((f) => isLitigationType(f.value))
+    const byValue = new Map(counts.map((f) => [f.value, f]))
+    return NON_LIT_CATEGORIES.map(({ value, label }) => byValue.get(value) ?? { value, label, n: 0 })
+  }, [facets, group])
   // open 与 deal 分离：关闭时保留 deal 引用，抽屉才能播完滑出动画（DealSheet 由 Radix 卸载）
   const [sheet, setSheet] = useState<{ open: boolean; deal: WorkbenchDeal | null }>({ open: false, deal: null })
 
@@ -79,14 +134,14 @@ export function WorkbenchPage() {
             窄屏（≤760px）分两行：首行「标题 + 摘要 + 右侧工具按钮」，次行 FilterBar 占满整行，
             避免固定 300px 搜索框把页头挤成错位的三行或撑出横向溢出。 */}
         <div className="mb-3.5 flex flex-wrap items-center gap-x-4 gap-y-2.5 max-[680px]:gap-x-2.5">
-          <h1 className="text-display font-[750] tracking-[-0.02em] max-[680px]:text-title">项目</h1>
+          <h1 className="text-display font-[750] tracking-[-0.02em] max-[680px]:text-title">{copy.title}</h1>
           {!isLoading && !error && facets && (
             <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
-              <b className="font-semibold text-secondary-foreground">{totalContracts}</b> 个项目 ·{' '}
+              <b className="font-semibold text-secondary-foreground">{totalContracts}</b> {copy.unit} ·{' '}
               <b className="font-semibold text-secondary-foreground">{activeCount}</b> 在办
             </span>
           )}
-          <FilterBar facets={facets} filter={filter} onChange={onFilterChange} />
+          <FilterBar facets={facets} filter={filter} onChange={onFilterChange} catOptions={catOptions} />
           {/* OA 案号回填机器人 + 当事人库：页头工具入口组。
               手机窄屏通过 ml-auto 贴到标题首行右侧，FilterBar 用 order-last 落到次行整宽。 */}
           <div className="flex flex-none items-center gap-1 max-[760px]:ml-auto">
@@ -120,10 +175,10 @@ export function WorkbenchPage() {
           />
         ) : deals.length === 0 ? (
           emptyIsNoData ? (
-            <div className="py-[90px] text-center text-body text-muted-foreground">还没有项目数据</div>
+            <div className="py-[90px] text-center text-body text-muted-foreground">{copy.emptyData}</div>
           ) : (
             <div className="py-[90px] text-center text-body text-muted-foreground">
-              没有匹配的项目
+              {copy.emptyFiltered}
               <button
                 type="button"
                 className="ml-1.5 cursor-pointer underline underline-offset-3"

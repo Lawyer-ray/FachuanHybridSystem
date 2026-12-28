@@ -125,14 +125,14 @@ public enum LocalKeychainKeyStore {
         let base = baseQuery(service: service, account: account, dataProtection: dataProtection)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: KeychainAccessibilityPolicy.localEncryptionKey,
         ]
         let updateStatus = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess { return true }
         guard updateStatus == errSecItemNotFound else { return false }
         var add = base
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        add[kSecAttrAccessible as String] = KeychainAccessibilityPolicy.localEncryptionKey
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 

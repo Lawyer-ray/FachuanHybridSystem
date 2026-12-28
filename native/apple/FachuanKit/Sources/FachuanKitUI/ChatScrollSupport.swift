@@ -140,6 +140,111 @@ enum ChatScrollFollowPolicy {
         }
         return Decision(isAtBottom: false, shouldFollowBottom: false, shouldCancelFollow: false)
     }
+
+    /// `onScrollGeometryChange` action 的一次可应用计划（纯值，供单测与同帧合并使用）。
+    struct GeometryAction: Equatable, Sendable {
+        /// false = 本次采样与上次量化结果完全相同，无需任何状态写（同帧重复回调第一道闸）。
+        let shouldApply: Bool
+        let isAtBottom: Bool
+        let shouldFollowBottom: Bool
+        let shouldCancelFollow: Bool
+
+        static func noOp(isAtBottom: Bool) -> GeometryAction {
+            GeometryAction(
+                shouldApply: false,
+                isAtBottom: isAtBottom,
+                shouldFollowBottom: false,
+                shouldCancelFollow: false
+            )
+        }
+    }
+
+    /// 把 `(previous, current)` 量化采样 + 当前状态折叠为一次计划。
+    /// 语义与改造前 action 内联 switch 完全一致，只是把「同帧多次等值采样」显式短路为 `shouldApply == false`。
+    static func geometryAction(
+        previous: ChatScrollTrackedSample,
+        current: ChatScrollTrackedSample,
+        wasAtBottom: Bool,
+        isUserInteracting: Bool
+    ) -> GeometryAction {
+        guard previous != current else { return .noOp(isAtBottom: wasAtBottom) }
+        switch current {
+        case .idle(let isNearBottom):
+            return GeometryAction(
+                shouldApply: true,
+                isAtBottom: isNearBottom,
+                shouldFollowBottom: false,
+                shouldCancelFollow: true
+            )
+        case .streamingFarFromBottom:
+            return GeometryAction(
+                shouldApply: true,
+                isAtBottom: false,
+                shouldFollowBottom: false,
+                shouldCancelFollow: true
+            )
+        case .streamingNear(let metrics):
+            let prevMetrics: ChatScrollGeometryMetrics?
+            if case .streamingNear(let prev) = previous {
+                prevMetrics = prev
+            } else {
+                prevMetrics = nil
+            }
+            let decision = evaluate(
+                previous: prevMetrics,
+                current: metrics,
+                wasAtBottom: wasAtBottom,
+                isUserInteracting: isUserInteracting
+            )
+            return GeometryAction(
+                shouldApply: true,
+                isAtBottom: decision.isAtBottom,
+                shouldFollowBottom: decision.shouldFollowBottom,
+                shouldCancelFollow: decision.shouldCancelFollow
+            )
+        }
+    }
+}
+
+/// 把 `onScrollGeometryChange` 同一帧内的多次回调合并为下一主线程轮次的一次状态写。
+///
+/// 为什么需要它（R2-008）：SwiftUI 在布局事务中调用 action 时，action 里同步写 `@Observable` 的
+/// `ChatScrollBottomState.isAtBottom` 或经 `scheduleFollowBottom` 直接执行 `proxy.scrollTo`，都会
+/// 再次触发布局 / 滚动几何变化，使 `OnScrollGeometryChange Modifier` 在同一帧内再次进入 action，
+/// 系统打 Fault：`<OnScrollGeometryChange Modifier> tried to update multiple times per frame`。
+/// 这里把「待应用闭包」放在非观察引用盒里（不触发视图失效）：
+/// - `previous == current`（量化等值，含同帧重复采样）直接短路：不排队、不调度、零状态写；
+/// - 同一帧/同一轮次内多次到达只保留最后一次（最终态取最新采样，与逐次应用等价，中间态本就被覆盖）；
+/// - 首个到达者调度一次 `Task { @MainActor }`，在布局事务之外只应用一次，行为语义不变。
+@MainActor
+final class ChatScrollGeometryCoalescer {
+    typealias Run = @MainActor () -> Void
+
+    private var pendingRun: Run?
+    private var scheduled = false
+    private(set) var appliedCount = 0
+
+    var hasPending: Bool { pendingRun != nil }
+    var isScheduled: Bool { scheduled }
+
+    func submit(previous: ChatScrollTrackedSample, current: ChatScrollTrackedSample, run: @escaping Run) {
+        guard previous != current else { return }
+        pendingRun = run
+        guard !scheduled else { return }
+        scheduled = true
+        Task { @MainActor [weak self] in
+            self?.flushPending()
+        }
+    }
+
+    /// 应用最新待处理闭包（同一轮次只生效一次；无待处理则空操作）。
+    func flushPending() {
+        scheduled = false
+        guard let run = pendingRun else { return }
+        pendingRun = nil
+        appliedCount += 1
+        run()
+    }
 }
 
 /// 仅由底部「回到底部 / 有新内容」悬浮钮订阅的贴底态；
@@ -350,6 +455,7 @@ struct ChatScrollTrackingModifier: ViewModifier {
     #if os(macOS)
     @State private var wheelMonitor = StreamingScrollWheelMonitor()
     #endif
+    @State private var geometryCoalescer = ChatScrollGeometryCoalescer()
 
     func body(content: Content) -> some View {
         trackedContent(content)
@@ -396,34 +502,22 @@ struct ChatScrollTrackingModifier: ViewModifier {
                     )
                 } action: { previous, current in
                     guard isCurrent() else { return }
-                    switch current {
-                    case .idle(let isNearBottom):
-                        scrollState.cancelPendingFollow()
-                        scrollState.setAtBottom(isNearBottom)
-                        readingStore.setAtBottom(isNearBottom, for: key)
-                    case .streamingFarFromBottom:
-                        scrollState.cancelPendingFollow()
-                        scrollState.setAtBottom(false)
-                        readingStore.setAtBottom(false, for: key)
-                    case .streamingNear(let metrics):
-                        let prevMetrics: ChatScrollGeometryMetrics?
-                        if case .streamingNear(let prev) = previous {
-                            prevMetrics = prev
-                        } else {
-                            prevMetrics = nil
-                        }
-                        let decision = ChatScrollFollowPolicy.evaluate(
-                            previous: prevMetrics,
-                            current: metrics,
+                    // R2-008：同帧多次回调合并在下一主线程轮次写一次；等值采样在 submit 内直接短路。
+                    geometryCoalescer.submit(previous: previous, current: current) {
+                        guard isCurrent() else { return }
+                        let action = ChatScrollFollowPolicy.geometryAction(
+                            previous: previous,
+                            current: current,
                             wasAtBottom: scrollState.isAtBottom,
                             isUserInteracting: scrollState.isUserInteracting
                         )
-                        if decision.shouldCancelFollow {
+                        guard action.shouldApply else { return }
+                        if action.shouldCancelFollow {
                             scrollState.cancelPendingFollow()
                         }
-                        scrollState.setAtBottom(decision.isAtBottom)
-                        readingStore.setAtBottom(decision.isAtBottom, for: key)
-                        if decision.shouldFollowBottom {
+                        scrollState.setAtBottom(action.isAtBottom)
+                        readingStore.setAtBottom(action.isAtBottom, for: key)
+                        if action.shouldFollowBottom {
                             scrollState.scheduleFollowBottom(onFollowBottom)
                         }
                     }

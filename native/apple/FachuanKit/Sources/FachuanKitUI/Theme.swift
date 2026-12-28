@@ -40,6 +40,67 @@ public enum FachuanTypeStyle: Sendable {
         case .hero: return .title
         }
     }
+
+    /// 分角色缩放曲线：正文/说明类线性放大保证可读性；展示型大标题阻尼，
+    /// 避免 160% 时首页问候/文档标题等整棵等比 1.6 硬放大显得笨重。
+    public var scaleRole: FachuanTypeScaleRole {
+        switch self {
+        case .micro, .meta, .small, .body, .lead: return .readable
+        case .title, .display, .hero: return .headline
+        }
+    }
+}
+
+/// 字号缩放角色：`readable` 线性到 1.6；`headline` 阻尼（仅取线性增量的 42%）。
+public enum FachuanTypeScaleRole: Sendable {
+    case readable
+    case headline
+}
+
+/// 分角色字号缩放纯函数（Theme / Markdown builder / 单测共用）。
+public enum FachuanTypeScaleCurve {
+    /// 大标题类阻尼系数：`base + (base*scale - base) * headlineDamping`。
+    /// 1.6 时：hero 26 → 33、display 21 → 26、title 18 → 23（线性本会是 42/34/29）；
+    /// 同时保住 Markdown h1(23) > h2(22) > body(21) 的层级。
+    public static let headlineDamping: CGFloat = 0.42
+
+    /// 非样式入口（Markdown 标题 18 等）按基准字号推断角色：>=18 视作标题类。
+    public static func role(forBaseSize baseSize: CGFloat) -> FachuanTypeScaleRole {
+        baseSize >= FachuanTypeStyle.title.baseSize ? .headline : .readable
+    }
+
+    public static func resolved(
+        baseSize: CGFloat,
+        scale: CGFloat,
+        role: FachuanTypeScaleRole
+    ) -> CGFloat {
+        let linear = baseSize * scale
+        switch role {
+        case .readable:
+            return linear.rounded()
+        case .headline:
+            let damped = baseSize + (linear - baseSize) * headlineDamping
+            return damped.rounded()
+        }
+    }
+}
+
+/// 布局几何（行高/内边距/按钮尺寸）随界面字号的小步放大曲线：
+/// 1.0 恒为 1.0，1.6 最多 ×1.25——文字变大但不把信息密度拉垮。
+public enum FachuanGeometryScale {
+    public static let maximum: CGFloat = 1.25
+    public static let damping: CGFloat = 0.45
+
+    public static func resolved(_ textScale: CGFloat) -> CGFloat {
+        let applied = textScale.isFinite ? FachuanTextScale.clamped(textScale) : FachuanTextScale.defaultValue
+        guard applied > 1 else { return 1 }
+        return min(maximum, 1 + (applied - 1) * damping)
+    }
+
+    public static func scaled(_ base: CGFloat, textScale: CGFloat) -> CGFloat {
+        guard base.isFinite else { return base }
+        return base * resolved(textScale)
+    }
 }
 
 public enum FachuanType {
@@ -53,21 +114,31 @@ public enum FachuanType {
     public static let hero = Font.system(size: 26, weight: .bold)
 
     /// 字号倍率纯函数：`textScale == 1.0` 原样返回 baseSize（保住 12.5pt 等非整数基准的既有视觉），
-    /// 其他倍率按与 `font()` 一致的 `(base * scale).rounded()` 取整；NaN/非有限值回退 1.0。
+    /// 其他倍率按分角色曲线取整：正文/说明线性，标题类（base >= 18）阻尼；NaN/非有限值回退 1.0。
     public static func scaledSize(
         baseSize: CGFloat,
         textScale: CGFloat = FachuanTextScale.defaultValue
     ) -> CGFloat {
         let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
         if abs(applied - FachuanTextScale.defaultValue) < 0.0001 { return baseSize }
-        return (baseSize * applied).rounded()
+        return FachuanTypeScaleCurve.resolved(
+            baseSize: baseSize,
+            scale: applied,
+            role: FachuanTypeScaleCurve.role(forBaseSize: baseSize)
+        )
     }
 
     public static func scaledSize(
         _ style: FachuanTypeStyle,
         textScale: CGFloat = FachuanTextScale.defaultValue
     ) -> CGFloat {
-        scaledSize(baseSize: style.baseSize, textScale: textScale)
+        let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        if abs(applied - FachuanTextScale.defaultValue) < 0.0001 { return style.baseSize }
+        return FachuanTypeScaleCurve.resolved(
+            baseSize: style.baseSize,
+            scale: applied,
+            role: style.scaleRole
+        )
     }
 
     /// 非 View 路径（NSFont / headingFont / 缓存键）与单测用；默认 `textScale == 1.0` 时与上方 8 个静态令牌同值。
@@ -141,23 +212,25 @@ public struct FachuanScaledFontModifier: ViewModifier {
     private let style: FachuanTypeStyle
     private let weightOverride: Font.Weight?
     private let design: Font.Design
-    @ScaledMetric private var scaledSize: CGFloat
+    @ScaledMetric private var dynamicBaseSize: CGFloat
     @Environment(\.fachuanTextScale) private var textScale
 
     public init(style: FachuanTypeStyle, weight: Font.Weight? = nil, design: Font.Design = .default) {
         self.style = style
         self.weightOverride = weight
         self.design = design
-        _scaledSize = ScaledMetric(wrappedValue: style.baseSize, relativeTo: style.textStyle)
+        _dynamicBaseSize = ScaledMetric(wrappedValue: style.baseSize, relativeTo: style.textStyle)
     }
 
     public func body(content: Content) -> some View {
         let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
-        let clamped = min(
-            max(scaledSize * applied, scaledSize * FachuanTextScale.clampRange.lowerBound),
-            scaledSize * FachuanTextScale.clampRange.upperBound
-        )
-        content.font(.system(size: clamped.rounded(), weight: weightOverride ?? style.weight, design: design))
+        let clampedApplied = min(max(applied, FachuanTextScale.clampRange.lowerBound), FachuanTextScale.clampRange.upperBound)
+        // 系统 Dynamic Type 的缩放比例叠到应用倍率上，再统一走分角色曲线
+        // （1.0 且系统默认时精确等于 baseSize；大标题 1.6 走阻尼）。
+        let systemRatio = style.baseSize > 0 && dynamicBaseSize.isFinite ? dynamicBaseSize / style.baseSize : 1
+        let combined = systemRatio.isFinite ? clampedApplied * systemRatio : clampedApplied
+        let size = FachuanType.scaledSize(style, textScale: combined)
+        content.font(.system(size: size, weight: weightOverride ?? style.weight, design: design))
     }
 }
 

@@ -6,20 +6,25 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -72,19 +77,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -102,9 +114,13 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.state.UiActionPolicy
+import top.xlaw.fachuan.core.state.toggleSessionArchive
+import top.xlaw.fachuan.core.state.toggleSessionPin
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.DefaultsSync
 import top.xlaw.fachuan.data.settings.ModelSelectionSnapshot
+import top.xlaw.fachuan.data.settings.SessionOrganization
 import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.data.settings.StoredDefaults
 import top.xlaw.fachuan.debug.DebugShellHooks
@@ -124,10 +140,13 @@ import top.xlaw.fachuan.ui.stateSlice
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
+import top.xlaw.fachuan.ui.theme.motionTweenSpec
 import top.xlaw.fachuan.ui.web.AccessVerificationActivity
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import top.xlaw.fachuan.ui.web.FachuanWebTab
 import top.xlaw.fachuan.ui.web.WebTabController
+import kotlin.math.roundToInt
 
 /** 启动占位（等待会话恢复完成）。 */
 @Composable
@@ -184,6 +203,25 @@ fun ShellScreen(
     var showSettings by remember { mutableStateOf(false) }
     var scopePickerRequestNonce by remember { mutableIntStateOf(0) }
     val webController = remember { WebTabController() }
+    // 平板双栏 Bot 侧边栏收起状态（B15）：本地立即翻转（不等 DataStore 往返），同时异步落盘
+    // `settings.sidebar_collapsed`；首次进入时以持久化值为准，用户手动切换后不再被后续发射覆盖。
+    val settingsStore: SettingsStore = koinInject()
+    val scope = rememberCoroutineScope()
+    var sidebarCollapsed by rememberSaveable { mutableStateOf(settingsStore.latest.sidebarCollapsed) }
+    var sidebarTouched by rememberSaveable { mutableStateOf(false) }
+    val setSidebarCollapsed: (Boolean) -> Unit = remember(settingsStore, scope) {
+        { next ->
+            sidebarTouched = true
+            sidebarCollapsed = next
+            scope.launch { settingsStore.update { it.copy(sidebarCollapsed = next) } }
+        }
+    }
+    LaunchedEffect(settingsStore) {
+        settingsStore.flow
+            .map { it.sidebarCollapsed }
+            .distinctUntilChanged()
+            .collect { stored -> if (!sidebarTouched) sidebarCollapsed = stored }
+    }
 
     // 根层只订阅控制字段（每帧 SSE delta 不会命中这些字段 → 根组件不重组）
     val needsAccessVerification by store.stateSlice { it.needsAccessVerification }
@@ -213,13 +251,14 @@ fun ShellScreen(
         runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull().orEmpty()
     }
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semantic = LocalFachuanColors.current
 
     val liveSnapshot = DebugShellSnapshot(
         selectedTab = if (selectedTab == ShellTab.Web) "web" else "bot",
         twoPane = twoPane,
+        // 口径保持为「单栏 Modal 抽屉是否展开」：不把双栏常驻侧栏算作 drawerOpen，
+        // 避免 DebugJankTracker 把全部双栏帧打成 `/Drawer` 以及既有 STATE_DUMP 断言漂移（见 changelog 取舍）。
         drawerOpen = drawerState.isOpen,
         widthDp = widthDp,
         heightDp = heightDp,
@@ -228,6 +267,7 @@ fun ShellScreen(
     )
     val latestSnapshot by rememberUpdatedState(liveSnapshot)
     val latestTwoPane by rememberUpdatedState(twoPane)
+    val latestSetSidebarCollapsed by rememberUpdatedState(setSidebarCollapsed)
     LaunchedEffect(liveSnapshot) {
         appDebugBridge.updateLiveSnapshot(liveSnapshot)
     }
@@ -243,11 +283,12 @@ fun ShellScreen(
                 }
             },
             setDrawerOpen = { open ->
-                scope.launch {
-                    if (open && !latestTwoPane) {
-                        drawerState.open()
-                    } else {
-                        drawerState.close()
+                if (latestTwoPane) {
+                    // 双栏：侧栏「展开」= sidebarCollapsed=false；不存在 Modal drawerState。
+                    latestSetSidebarCollapsed(!open)
+                } else {
+                    scope.launch {
+                        if (open) drawerState.open() else drawerState.close()
                     }
                 }
             },
@@ -299,6 +340,7 @@ fun ShellScreen(
             store.onAccessVerified()
             store.refreshSessions()
             store.loadBackends()
+            store.loadBots()
             store.loadScopeOptions()
             store.refreshPending()
             store.refreshGlobalPending()
@@ -327,6 +369,7 @@ fun ShellScreen(
     LaunchedEffect(Unit) {
         store.refreshSessions()
         store.loadBackends()
+        store.loadBots()
         store.loadScopeOptions()
         store.refreshPending()
         store.refreshGlobalPending()
@@ -617,7 +660,19 @@ fun ShellScreen(
             performLogout()
         }
     }
-    val onOpenDrawer: () -> Unit = remember(scope, drawerState) { { scope.launch { drawerState.open() } } }
+    // 顶栏左侧按钮：单栏 → 打开 Modal 抽屉；双栏（仅收起态显示）→ 直接展开常驻侧栏，不走 drawerState。
+    val onOpenDrawer: () -> Unit = remember(scope, drawerState, twoPane, setSidebarCollapsed) {
+        {
+            if (twoPane) {
+                setSidebarCollapsed(false)
+            } else {
+                scope.launch { drawerState.open() }
+            }
+        }
+    }
+    val onToggleSidebar: () -> Unit = remember(sidebarCollapsed, setSidebarCollapsed) {
+        { setSidebarCollapsed(!sidebarCollapsed) }
+    }
     val onSelectTab: (ShellTab) -> Unit = remember {
         { next ->
             if (next == ShellTab.Web) webVisited = true
@@ -708,13 +763,22 @@ fun ShellScreen(
                 // ── 统一超紧凑顶栏（单行居中 [ Bot | Web ] 分段胶囊，与 macOS 同构） ──
                 UnifiedTopBar(
                     selectedTab = selectedTab,
-                    showMenuButton = !twoPane,
+                    menuMode = when {
+                        selectedTab != ShellTab.Bot -> TopBarMenuMode.Hidden
+                        !twoPane -> TopBarMenuMode.OpenDrawer
+                        sidebarCollapsed -> TopBarMenuMode.ExpandSidebar
+                        else -> TopBarMenuMode.Hidden
+                    },
                     onSelectTab = onSelectTab,
                     onOpenDrawer = onOpenDrawer,
                     onNewChat = onDirectNewChat,
                     onWebReload = onWebReload,
                 )
                 HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+                // ui_action 反馈条提升到壳顶层（R10 N-R10-01）：ui_copilot_open 成功路径会同帧切到
+                // Web Tab，放在 Bot 页内会导致 running/ok 条永远看不到；提到这里后 Bot/Web 都可见。
+                UiActionBannerBar(store = store)
 
                 // 离线提示条（F-07）：store.offline 置位时在 Bot 页顶部持续展示，可手动重试
                 if (selectedTab == ShellTab.Bot && offline) {
@@ -743,6 +807,8 @@ fun ShellScreen(
                             scopePickerRequestNonce = scopePickerRequestNonce,
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
+                            sidebarCollapsed = sidebarCollapsed,
+                            onToggleSidebar = onToggleSidebar,
                         )
                     }
                     if (webVisited) {
@@ -772,10 +838,18 @@ private fun DraftSyncEffect(store: AppSessionStore, shellViewModel: ShellViewMod
     }
 }
 
+/**
+ * 顶栏左侧按钮形态：
+ * - [Hidden]：不显示（双栏且侧栏已展开 / Web Tab）；
+ * - [OpenDrawer]：单栏 → 打开 Modal 抽屉；
+ * - [ExpandSidebar]：双栏且侧栏已收起 → 直接展开常驻侧栏。
+ */
+internal enum class TopBarMenuMode { Hidden, OpenDrawer, ExpandSidebar }
+
 @Composable
-private fun UnifiedTopBar(
+internal fun UnifiedTopBar(
     selectedTab: ShellTab,
-    showMenuButton: Boolean,
+    menuMode: TopBarMenuMode,
     onSelectTab: (ShellTab) -> Unit,
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
@@ -792,22 +866,32 @@ private fun UnifiedTopBar(
     ) {
         // 左侧操作位（固定 48dp 宽度保证中间分段胶囊严格居中，且满足触控目标下限）
         Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            when (selectedTab) {
-                ShellTab.Bot -> if (showMenuButton) {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
-                    ) {
-                        Icon(
-                            imageVector = FachuanIcons.Menu,
-                            contentDescription = "打开会话列表",
-                            modifier = Modifier.size(21.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+            when (menuMode) {
+                TopBarMenuMode.OpenDrawer -> IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.Menu,
+                        contentDescription = "打开会话列表",
+                        modifier = Modifier.size(21.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
 
-                ShellTab.Web -> Unit
+                TopBarMenuMode.ExpandSidebar -> IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.SidebarExpand,
+                        contentDescription = "展开会话列表",
+                        modifier = Modifier.size(21.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                TopBarMenuMode.Hidden -> Unit
             }
         }
 
@@ -847,28 +931,90 @@ private fun UnifiedTopBar(
     }
 }
 
-/** 顶部极简分段切换器（对齐 macOS `.segmented`：冷灰轨道 + 纯白浮起滑块）。 */
+private val SegmentTrackPadding = 3.dp
+private val SegmentGap = 2.dp
+private val SegmentWidth = 78.dp
+private val SegmentHeight = 28.dp
+private val SegmentTrackShape = RoundedCornerShape(11.dp)
+private val SegmentThumbShape = RoundedCornerShape(8.dp)
+private const val SEGMENT_SLIDE_MILLIS = 200
+
+/** 滑块目标位移（px）：0 号段 0，1 号段 `segmentWidth + gap`。 */
+internal fun segmentIndicatorTargetOffsetPx(selectedIndex: Int, stepPx: Int): Float =
+    selectedIndex.coerceIn(0, 1) * stepPx.toFloat()
+
+/**
+ * 顶部 [ Bot | Web ] 分段控制（B15 重做）：
+ * - 外层一块无边框冷灰轨道（34dp 高、11dp 圆角、3dp 内边距），两段等宽 78dp、2dp 缝；
+ * - 选中指示器是一块独立滑动的 thumb（28dp 高、8dp 圆角，与轨道同心），200ms FastOutSlowIn
+ *   位移（`motionTweenSpec` 遵循系统「移除动画」→ 直接 snap）；thumb 只做 offset 位移，
+ *   动画帧不触发重组；
+ * - 每段保留 78×48dp 触控区与 `selectable(role = Role.Tab)` 语义（TalkBack「Bot，标签页，已选中」）；
+ * - 深色模式：track = `surfaceContainerLow`（比背景略亮）、thumb = `surfaceContainerHighest` +
+ *   `outlineVariant` 细描边，保证 thumb 明显亮于 track；未选中文字 `onSurfaceVariant` 与选中
+ *   `onSurface` 在两套主题下对各自底色对比度均 ≥ 4.5:1。
+ */
 @Composable
-private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> Unit) {
-    val semantic = LocalFachuanColors.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.75.dp, semantic.border),
+internal fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = LocalFachuanIsDark.current
+    val trackColor = if (isDark) colors.surfaceContainerLow else colors.surfaceContainer
+    val thumbColor = if (isDark) colors.surfaceContainerHighest else colors.surfaceContainerLowest
+    val selectedIndex = if (selectedTab == ShellTab.Bot) 0 else 1
+    val density = LocalDensity.current
+    val stepPx = with(density) { (SegmentWidth + SegmentGap).roundToPx() }
+    val indicatorOffsetPx by animateFloatAsState(
+        targetValue = segmentIndicatorTargetOffsetPx(selectedIndex, stepPx),
+        animationSpec = motionTweenSpec(SEGMENT_SLIDE_MILLIS),
+        label = "segmentIndicatorOffset",
+    )
+    Box(
+        modifier = modifier.height(48.dp),
+        contentAlignment = Alignment.Center,
     ) {
+        Surface(
+            modifier = Modifier
+                .width(SegmentWidth * 2 + SegmentGap + SegmentTrackPadding * 2)
+                .height(SegmentHeight + SegmentTrackPadding * 2)
+                .testTag(UiTestTags.SHELL_TAB_TRACK),
+            shape = SegmentTrackShape,
+            color = trackColor,
+            border = if (isDark) BorderStroke(0.75.dp, colors.outlineVariant) else null,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(SegmentTrackPadding),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
+                        .width(SegmentWidth)
+                        .height(SegmentHeight)
+                        .testTag(UiTestTags.SHELL_TAB_INDICATOR),
+                    shape = SegmentThumbShape,
+                    color = thumbColor,
+                    shadowElevation = if (isDark) 0.dp else 1.5.dp,
+                    border = if (isDark) BorderStroke(0.75.dp, colors.outlineVariant) else null,
+                ) {}
+            }
+        }
         Row(
-            modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.dp),
+            modifier = Modifier.height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             SegmentButton(
                 label = "Bot",
+                icon = FachuanIcons.Sparkle,
                 selected = selectedTab == ShellTab.Bot,
                 onClick = { onSelectTab(ShellTab.Bot) },
                 modifier = Modifier.testTag(UiTestTags.SHELL_TAB_BOT),
             )
+            Spacer(modifier = Modifier.width(SegmentGap))
             SegmentButton(
                 label = "Web",
+                icon = FachuanIcons.Globe,
                 selected = selectedTab == ShellTab.Web,
                 onClick = { onSelectTab(ShellTab.Web) },
                 modifier = Modifier.testTag(UiTestTags.SHELL_TAB_WEB),
@@ -878,40 +1024,86 @@ private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> 
 }
 
 /**
- * 分段按钮：视觉尺寸保持 68×28dp，外层用 `minimumInteractiveComponentSize` 补足 48dp 触控高度，
- * 并用 `selectable(role = Role.Tab)` 提供选中态语义（TalkBack 读「Bot，标签页，已选中」）。
+ * 分段标签：78×48dp 透明触控区（视觉高度只占轨道 28dp，其余为触控留白），无 ripple（由
+ * 滑块位移与字重/颜色变化提供反馈），保留 `Role.Tab` 选中语义。
  */
 @Composable
-private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
+private fun SegmentButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .width(SegmentWidth)
+            .height(48.dp)
+            // 触控/点击仍由 selectable 处理（无 ripple）；语义全部交给后面的 clearAndSetSemantics。
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            // R14 P3 修复：`mergeDescendants=true` 时 Text 子节点被合并为独立语义节点，Android 侧
+            // 组装 AccessibilityNodeInfo 只为「无子节点可合并」的合并节点写 contentDescription，
+            // 于是真机上 a11y id 节点 desc/text 皆空、desc 落到子 View、Text 仍是独立 TextView。
+            // 改为 `clearAndSetSemantics`：清空后代语义，并在本节点（与 testTag 同一个）自身声明
+            // 完整 Tab 语义（desc/state/role/selected/click）→ uiautomator 读到
+            // content-desc="Bot"、selected=true、无文本子节点，TalkBack 读「Bot，标签页，已选中」。
+            // 指针点击仍由外层 selectable 处理。
+            .clearAndSetSemantics {
+                contentDescription = label
+                stateDescription = if (selected) "已选中" else "未选中"
+                role = Role.Tab
+                this.selected = selected
+                onClick {
+                    onClick()
+                    true
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(7.dp),
-            color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
-            shadowElevation = if (selected) 1.dp else 0.dp,
-            modifier = Modifier.clip(RoundedCornerShape(7.dp)),
-        ) {
-            Box(
-                modifier = Modifier.width(68.dp).heightIn(min = 28.dp).padding(vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = if (selected) colors.onSurface else colors.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 双栏侧栏内容外框（B15 修复 R13 P1 回归）：宽度由 `AdaptiveBotShell` 的双栏槽位统一按
+ * `SIDEBAR_WIDTH_FRACTION`（32%）限制，本 Row 必须**占满槽位**（`fillMaxWidth()`），
+ * 不能再乘一次 0.32f——否则侧栏实际宽度变成 0.32×0.32=10.24% 屏宽（R13 实测 262px/1137dp）。
+ * 右侧 0.5dp 竖向分隔线随内容一起收起/展开。
+ */
+@Composable
+internal fun BotSidebarFrame(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val semantic = LocalFachuanColors.current
+    Row(modifier = modifier.fillMaxWidth().fillMaxHeight()) {
+        content()
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .background(semantic.border)
+                .padding(horizontal = 0.5.dp),
+        )
     }
 }
 
@@ -929,6 +1121,8 @@ private fun BotTabContent(
     scopePickerRequestNonce: Int,
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
+    sidebarCollapsed: Boolean,
+    onToggleSidebar: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
     // 回调容器只建一次：BotChatScreen 与抽屉收到的 lambda 全部稳定，重组时不被判脏
@@ -937,8 +1131,10 @@ private fun BotTabContent(
     AdaptiveBotShell(
         widthSizeClass = widthSizeClass,
         heightSizeClass = heightSizeClass,
+        sidebarCollapsed = sidebarCollapsed,
+        onToggleSidebar = onToggleSidebar,
         drawer = {
-            Row(modifier = Modifier.fillMaxWidth(0.32f).fillMaxHeight()) {
+            BotSidebarFrame {
                 ShellDrawerContent(
                     store = store,
                     modifier = Modifier
@@ -952,12 +1148,8 @@ private fun BotTabContent(
                     onOpenSettings = onOpenSettings,
                     onOpenTaskCenter = onOpenTaskCenter,
                     onLogout = onLogout,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .background(semantic.border)
-                        .padding(horizontal = 0.5.dp),
+                    showSidebarCollapse = true,
+                    onCollapseSidebar = onToggleSidebar,
                 )
             }
         },
@@ -982,6 +1174,18 @@ private fun WebTabContent(
     webController: WebTabController,
 ) {
     val tokenVersion by store.stateSlice { it.tokenVersion }
+    val accountId by store.stateSlice { it.accountId }
+    // R2-14：换号后 WebView 的 Cookie/WebStorage 已在 AppSessionStore.bindAccount 清除，
+    // 这里再触发一次 reload 丢弃 SPA 内存里的旧账号状态（首帧只记录账号，不额外加载）。
+    var lastWebAccount by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(accountId) {
+        val current = accountId ?: return@LaunchedEffect
+        val previous = lastWebAccount
+        lastWebAccount = current
+        if (previous != null && previous != current) {
+            webController.reload()
+        }
+    }
     val webBase = config.webBaseUrl
     val initialUrl = if (path.startsWith("/") && !path.startsWith("//")) webBase.trimEnd('/') + path else webBase
     val apiBase = config.webApiBaseUrl
@@ -1065,6 +1269,88 @@ private fun ShellDrawerSheet(
     }
 }
 
+/** 会话操作菜单「归档 / 取消归档」项的 testTag：按当前归档态区分，避免同一 tag 指代两种动作（R14）。 */
+internal fun sessionArchiveMenuTag(archived: Boolean): String =
+    if (archived) UiTestTags.SHELL_SESSION_UNARCHIVE else UiTestTags.SHELL_SESSION_ARCHIVE
+
+/**
+ * 抽屉头部品牌行（B15 提取为 internal 便于单独测试）：左「法穿」品牌，右侧操作组。
+ * 双栏常驻侧栏时在「新对话」左侧多一个「收起侧边栏」按钮（48dp 触控目标，tag
+ * `shell.drawer.collapse`）；单栏 Modal 抽屉不显示收起按钮（已有手势/遮罩关闭）。
+ */
+@Composable
+internal fun ShellDrawerHeader(
+    showSidebarCollapse: Boolean,
+    onCollapseSidebar: (() -> Unit)?,
+    onNewChat: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FachuanBrandMark(size = 28.dp)
+            Text(
+                text = "法穿",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            DrawerHeaderAction(
+                show = showSidebarCollapse && onCollapseSidebar != null,
+                icon = FachuanIcons.SidebarCollapse,
+                contentDescription = "收起侧边栏",
+                modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_COLLAPSE),
+                onClick = { onCollapseSidebar?.invoke() },
+            )
+            DrawerHeaderAction(
+                show = true,
+                icon = FachuanIcons.NewChat,
+                contentDescription = "新对话",
+                modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
+                onClick = onNewChat,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerHeaderAction(
+    show: Boolean,
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (show) {
+        // 48dp 实心触控目标（不再用 36dp 视觉尺寸压掉 minimumInteractiveComponentSize 的 48dp），
+        // 并把 contentDescription 挂在 IconButton 自身语义节点上——uiautomator 拿到的就是
+        // testTag 所在节点的 bounds ≥ 48×48dp 且 content-desc 非空（R13 P3-1）。
+        IconButton(
+            onClick = onClick,
+            modifier = modifier
+                .size(48.dp)
+                .semantics { this.contentDescription = contentDescription },
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(19.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 /**
  * 会话抽屉内容：自己订阅 `user / sessions / currentSessionId` 三个切片（抽屉只在展开时渲染，
  * 不再由 ShellScreen 根把整份 state 捕获进来）。
@@ -1085,19 +1371,43 @@ private fun ShellDrawerContent(
     onOpenSettings: () -> Unit,
     onOpenTaskCenter: () -> Unit,
     onLogout: () -> Unit,
+    showSidebarCollapse: Boolean = false,
+    onCollapseSidebar: (() -> Unit)? = null,
 ) {
     val semantic = LocalFachuanColors.current
     val user by store.stateSlice { it.user }
     val sessions by store.stateSlice { it.sessions }
     val currentSessionId by store.stateSlice { it.currentSessionId }
+    val accountId by store.stateSlice { it.accountId }
     val userName = user?.realName?.takeIf { it.isNotBlank() } ?: user?.username.orEmpty()
 
     val searchState = rememberTextFieldState()
     val query by remember(searchState) {
         derivedStateOf { searchState.text.toString().trim() }
     }
-    val filteredSessions by remember(sessions) {
-        derivedStateOf { filterSessionsByQuery(sessions, query) }
+    val settingsStore: SettingsStore = koinInject()
+    val organizationFlow = remember(settingsStore, accountId) {
+        settingsStore.sessionOrganizationFlow(accountId)
+    }
+    val organization by organizationFlow.collectAsStateWithLifecycle(
+        initialValue = settingsStore.sessionOrganizationSnapshot(accountId),
+    )
+    val scope = rememberCoroutineScope()
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val pinnedIds = remember(organization.pinnedSessionIds) { organization.pinnedSessionIds.toSet() }
+    val archivedIds = remember(organization.archivedSessionIds) { organization.archivedSessionIds.toSet() }
+    val archivedCount = remember(sessions, archivedIds) { sessions.count { it.sessionId in archivedIds } }
+    val filteredSessions by remember(sessions, query, pinnedIds, archivedIds, showArchived, currentSessionId) {
+        derivedStateOf {
+            filterAndOrganizeSessions(
+                sessions = sessions,
+                query = query,
+                pinnedIds = pinnedIds,
+                archivedIds = archivedIds,
+                showArchived = showArchived,
+                keepId = currentSessionId,
+            )
+        }
     }
     val listState = rememberLazyListState()
 
@@ -1117,37 +1427,11 @@ private fun ShellDrawerContent(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FachuanBrandMark(size = 28.dp)
-                Text(
-                    text = "法穿",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            IconButton(
-                onClick = onNewChat,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(36.dp)
-                    .testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
-            ) {
-                Icon(
-                    imageVector = FachuanIcons.NewChat,
-                    contentDescription = "新对话",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
+        ShellDrawerHeader(
+            showSidebarCollapse = showSidebarCollapse,
+            onCollapseSidebar = onCollapseSidebar,
+            onNewChat = onNewChat,
+        )
         OutlinedTextField(
             state = searchState,
             placeholder = { Text("搜索会话标题或归属") },
@@ -1157,6 +1441,19 @@ private fun ShellDrawerContent(
                 .testTag(UiTestTags.SHELL_SESSION_SEARCH),
             textStyle = MaterialTheme.typography.bodySmall,
         )
+        TextButton(
+            onClick = { showArchived = !showArchived },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(UiTestTags.SHELL_SHOW_ARCHIVED),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+        ) {
+            Text(
+                text = if (showArchived) "隐藏已归档 ($archivedCount)" else "显示已归档 ($archivedCount)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
         LazyColumn(
@@ -1169,12 +1466,46 @@ private fun ShellDrawerContent(
                 key = { it.sessionId },
                 contentType = { "session-row" },
             ) { session ->
+                val sessionId = session.sessionId
                 SessionRowItem(
                     session = session,
-                    selected = session.sessionId == currentSessionId,
-                    onSelect = { onSelect(session.sessionId) },
+                    selected = sessionId == currentSessionId,
+                    pinned = sessionId in pinnedIds,
+                    archived = sessionId in archivedIds,
+                    onSelect = { onSelect(sessionId) },
                     onRename = { onRename(session) },
                     onDelete = { onDelete(session) },
+                    onTogglePin = {
+                        scope.launch {
+                            // R2-14：置顶/归档按当前账号命名空间读写（换号后旧账号偏好不再生效）
+                            settingsStore.updateSessionOrganization(accountId) { current ->
+                                val next = toggleSessionPin(
+                                    current.pinnedSessionIds,
+                                    current.archivedSessionIds,
+                                    sessionId,
+                                )
+                                SessionOrganization(
+                                    pinnedSessionIds = next.pinnedIds,
+                                    archivedSessionIds = next.archivedIds,
+                                )
+                            }
+                        }
+                    },
+                    onToggleArchive = {
+                        scope.launch {
+                            settingsStore.updateSessionOrganization(accountId) { current ->
+                                val next = toggleSessionArchive(
+                                    current.pinnedSessionIds,
+                                    current.archivedSessionIds,
+                                    sessionId,
+                                )
+                                SessionOrganization(
+                                    pinnedSessionIds = next.pinnedIds,
+                                    archivedSessionIds = next.archivedIds,
+                                )
+                            }
+                        }
+                    },
                 )
             }
             if (filteredSessions.isEmpty() && query.isNotEmpty()) {
@@ -1255,9 +1586,13 @@ private fun ShellDrawerContent(
 private fun SessionRowItem(
     session: AgentSession,
     selected: Boolean,
+    pinned: Boolean = false,
+    archived: Boolean = false,
     onSelect: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onToggleArchive: () -> Unit = {},
 ) {
     val semantic = LocalFachuanColors.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1265,6 +1600,8 @@ private fun SessionRowItem(
     val rowDescription = buildString {
         append(titleText)
         session.scopeName?.takeIf { it.isNotBlank() }?.let { append("，").append(it) }
+        if (pinned) append("，已置顶")
+        if (archived) append("，已归档")
     }
 
     Surface(
@@ -1285,15 +1622,38 @@ private fun SessionRowItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (pinned) {
+                        Text(
+                            text = "★",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .testTag(UiTestTags.SHELL_SESSION_PINNED_MARK),
+                        )
+                    }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (archived) {
+                        Text(
+                            text = "已归档",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .testTag(UiTestTags.SHELL_SESSION_ARCHIVED_BADGE),
+                        )
+                    }
+                }
                 session.scopeName?.takeIf { it.isNotBlank() }?.let { scopeName ->
                     Text(
                         text = scopeName,
@@ -1323,6 +1683,22 @@ private fun SessionRowItem(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text(if (pinned) "取消置顶" else "置顶") },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_PIN),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (archived) "取消归档" else "归档") },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleArchive()
+                        },
+                        modifier = Modifier.testTag(sessionArchiveMenuTag(archived)),
+                    )
                     DropdownMenuItem(
                         text = { Text("重命名") },
                         onClick = {
@@ -1376,6 +1752,57 @@ private fun RenameSessionDialog(initialTitle: String, onDismiss: () -> Unit, onC
             ) { Text("取消") }
         },
     )
+}
+
+/**
+ * `ui_action` 反馈条（对齐 Apple `uiActionBannerView`；R10 N-R10-01 提升到壳顶层）：
+ * 收到动作亮「AI 正在操作：…」，回执后 ok（1.2s 消失）/ error（8s，右侧带「在 Web 标签打开」兜底按钮）。
+ * 顶层渲染保证 `ui_copilot_open` 同帧切 Web Tab 时 running/ok 条在 Web 页顶部也可见，且 Bot 页不再重复显示。
+ */
+@Composable
+private fun UiActionBannerBar(store: AppSessionStore) {
+    val banner by store.stateSlice { it.uiActionBanner }
+    val current = banner ?: return
+    val isError = current.state == UiActionPolicy.BANNER_ERROR
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag(UiTestTags.BOT_UI_ACTION_BANNER)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(10.dp),
+        color = if (isError) colors.errorContainer else colors.secondaryContainer,
+        contentColor = if (isError) colors.onErrorContainer else colors.onSecondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = UiActionPolicy.uiActionBannerText(current.action, current.state),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isError) {
+                TextButton(
+                    onClick = { store.openWebPath(current.webPath ?: "/") },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag(UiTestTags.BOT_UI_ACTION_OPEN_WEB),
+                ) {
+                    Text(
+                        text = "在 Web 标签打开",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Bot 页离线提示条（F-07）：store.offline 置位时持续可见，提供「重试」重新拉取会话/待办/水位。 */

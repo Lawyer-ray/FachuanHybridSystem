@@ -80,11 +80,10 @@ def _rotate_clockwise(image_bytes: bytes, rotation: int) -> bytes:
     if rotation == 0:
         return image_bytes
 
-    from PIL import Image
-
+    from apps.core.utils.image_guard import open_image_checked
     from apps.image_rotation.services.transform.angles import to_pil_angle
 
-    with Image.open(io.BytesIO(image_bytes)) as img:
+    with open_image_checked(image_bytes, context="finance-doc-sorting") as img:
         rotated = img.rotate(to_pil_angle(rotation), expand=True)
         if rotated.mode != "RGB":
             rotated = rotated.convert("RGB")

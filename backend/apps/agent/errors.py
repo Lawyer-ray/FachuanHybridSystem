@@ -352,6 +352,10 @@ def _classify(exc: BaseException) -> tuple[str, ErrorScope, dict[str, Any], str]
     if isinstance(exc, BackendError):
         code, scope = _BACKEND_KIND_CODES.get(exc.kind, (AgentError.code, AgentError.scope))
         detail: dict[str, Any] = {"reason": REASON_UPSTREAM, "retryable": exc.retryable}
+        # 后端边界可附带结构化上下文（如 ``undelivered_queued``：本轮失败时已排队但未
+        # 送达的插话/追问条数，N-R6-03）。字符串仍过 ``_clip``（脱敏 + 截断）。
+        for key, value in getattr(exc, "detail", {}).items():
+            detail.setdefault(key, _clip(value) if isinstance(value, str) else value)
         retry_after = _retry_after_seconds(exc.message)
         if retry_after is not None:
             detail["retry_after_seconds"] = retry_after

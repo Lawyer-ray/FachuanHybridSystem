@@ -18,7 +18,41 @@ import logging
 import time
 from typing import Any, Awaitable, Callable
 
+from playwright.async_api import Error as PlaywrightError
+
 logger = logging.getLogger("apps.oa_filing.case_dialog")
+
+# 页面点击保存触发 ASP.NET WebForms postback / location.href 跳页时，
+# 轮询 page.evaluate 会因旧文档执行上下文被销毁而抛 PlaywrightError；
+# 该错误本质是“导航已发生”的反馈信号，不应被当成保存失败。
+_NAV_CONTEXT_ERROR_MARKERS = (
+    "execution context was destroyed",
+    "cannot find context",
+    "target closed",
+    "frame was detached",
+)
+
+
+def is_navigation_context_error(exc: BaseException) -> bool:
+    """判断异常是否为页面跳转销毁 JS 执行上下文导致的 PlaywrightError。"""
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _NAV_CONTEXT_ERROR_MARKERS)
+
+
+async def read_layui_layer_text(page: Any) -> str:
+    """读取页面当前 .layui-layer-content 文本；若因页面跳转销毁上下文则返回空串。"""
+    try:
+        layer_text = await page.evaluate(
+            "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
+            "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
+        )
+    except PlaywrightError as exc:
+        if is_navigation_context_error(exc):
+            logger.debug("读取 layui 提示层时页面发生导航（忽略）: %s", exc)
+            return ""
+        raise
+    return str(layer_text or "").strip()
+
 
 # 勾选目标案件的 radio：已勾选则跳过点击；点击未生效时强制置位并派发
 # change 事件（仅 DOM click 可能不触发 OA 的选中状态同步）
@@ -137,10 +171,16 @@ async def wait_for_save_feedback(
     async def _has_feedback() -> bool:
         if dialog_messages or page.url != initial_url:
             return True
-        layer_text = await page.evaluate(
-            "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
-            "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
-        )
+        try:
+            layer_text = await page.evaluate(
+                "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
+                "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
+            )
+        except PlaywrightError as exc:
+            if is_navigation_context_error(exc):
+                logger.info("等待保存反馈期间检测到页面导航（执行上下文已切换）")
+                return True
+            raise
         return bool(str(layer_text or "").strip())
 
     return bool(await poll_until(_has_feedback, timeout=timeout, interval=interval))

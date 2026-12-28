@@ -41,6 +41,13 @@ def _get_folder_browse_service() -> Any:
     return ContractFolderBrowseService()
 
 
+async def _ensure_not_multi_lane(request: HttpRequest, endpoint: str) -> None:
+    """R2-11：合同文件夹落盘写端点统一过「多栏并答拒写」闸门（409）。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint=endpoint)
+
+
 async def _call_service(method: str, request: HttpRequest, contract_id: int, **kwargs: Any) -> Any:
     service = _get_folder_browse_service()
     ctx = get_request_access_context(request)
@@ -82,12 +89,14 @@ async def open_contract_folder_file(request: HttpRequest, contract_id: int, subp
 @router.post("/{contract_id}/folder-mkdir")
 async def create_contract_folder(request: HttpRequest, contract_id: int, data: ContractFolderEntryNameIn) -> Any:
     """在 subpath（空 = 绑定根）下新建子文件夹。"""
+    await _ensure_not_multi_lane(request, "contracts.folder_mkdir")
     return await _call_service("mkdir", request, contract_id, subpath=data.subpath, name=data.name)
 
 
 @router.post("/{contract_id}/folder-upload")
 async def upload_contract_folder_files(request: HttpRequest, contract_id: int, subpath: str = "") -> Any:
     """拖拽 / 多文件上传到 subpath 目录（multipart 字段名 files，同名自动加序号）。"""
+    await _ensure_not_multi_lane(request, "contracts.folder_upload")
     files = request.FILES.getlist("files") if hasattr(request, "FILES") else []
     return await _call_service("save_uploads", request, contract_id, subpath=subpath, files=files)
 
@@ -108,6 +117,7 @@ async def save_contract_folder_file(
     不保留备份（产品决定）：覆盖即覆盖，版本追溯走审查链路的
     `DocumentVersion`，不靠磁盘上的 `_历史/`。
     """
+    await _ensure_not_multi_lane(request, "contracts.folder_save")
     data = await _read_single_upload(request)
     return await _call_service(
         "save_file_content",
@@ -131,6 +141,7 @@ async def save_contract_folder_file_as(
     `subpath` 定位源文件（用来找目录），`name` 是新文件名（前端默认给
     `原名[修订版]V1_日期.docx`）。
     """
+    await _ensure_not_multi_lane(request, "contracts.folder_save_as")
     data = await _read_single_upload(request)
     return await _call_service("save_new_file", request, contract_id, subpath=subpath, name=name, data=data)
 
@@ -227,12 +238,14 @@ async def _read_single_upload(request: HttpRequest) -> bytes:
 @router.post("/{contract_id}/folder-rename")
 async def rename_contract_folder_entry(request: HttpRequest, contract_id: int, data: ContractFolderEntryNameIn) -> Any:
     """重命名 subpath 指向的文件或文件夹（name 为新名字，同目录内生效）。"""
+    await _ensure_not_multi_lane(request, "contracts.folder_rename")
     return await _call_service("rename", request, contract_id, subpath=data.subpath, new_name=data.name)
 
 
 @router.post("/{contract_id}/folder-copy")
 async def copy_contract_folder_entry(request: HttpRequest, contract_id: int, data: ContractFolderCopyIn) -> Any:
     """复制文件/文件夹到目标目录（同名自动加序号；不覆盖既有文件）。"""
+    await _ensure_not_multi_lane(request, "contracts.folder_copy")
     return await _call_service("copy_entry", request, contract_id, subpath=data.subpath, dest_subpath=data.dest_subpath)
 
 
@@ -243,10 +256,12 @@ async def move_contract_folder_entry(request: HttpRequest, contract_id: int, dat
     与 folder-rename 的区别：那个只在同一层改名；这个是换父目录。
     带完整路径校验：不能移绑定根、不能移进自己内部（那会把目录递归搬空）。
     """
+    await _ensure_not_multi_lane(request, "contracts.folder_move")
     return await _call_service("move_entry", request, contract_id, subpath=data.subpath, dest_subpath=data.dest_subpath)
 
 
 @router.post("/{contract_id}/folder-delete")
 async def delete_contract_folder_entry(request: HttpRequest, contract_id: int, data: ContractFolderPathIn) -> Any:
     """删除 = 移入绑定根下 _已删除/（带时间戳，可恢复），不做物理删除。"""
+    await _ensure_not_multi_lane(request, "contracts.folder_delete")
     return await _call_service("delete_entry", request, contract_id, subpath=data.subpath)

@@ -335,6 +335,11 @@ def normalize_to_media_rel(file_path: str) -> str:
     return rel.replace("\\", "/")
 
 
+def ensure_uploaded_content_matches_extension(uploaded_file: Any, filename: str) -> None:
+    """公开化的内容/扩展名一致性校验（B-INJ-15：非 `save_uploaded_file` 通道的上传也能复用同一套魔数规则）。"""
+    _ensure_content_matches_extension(uploaded_file, filename)
+
+
 def _ensure_content_matches_extension(uploaded_file: Any, filename: str) -> None:
     """拦「内容不是它自称的类型」（如 PNG 改名 .pdf）。
 
@@ -462,6 +467,7 @@ __all__ = [
     "is_absolute_path",
     "normalize_to_media_rel",
     "resolve_media_path",
+    "ensure_uploaded_content_matches_extension",
     "sanitize_upload_filename",
     "save_uploaded_file",
     "to_media_abs",

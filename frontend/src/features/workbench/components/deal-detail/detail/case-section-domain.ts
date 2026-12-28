@@ -1,6 +1,39 @@
 import { fmtMoney } from '../../../domain'
 import type { DealCase, DealLogAtt } from '../../../types'
 
+/** 案件卡正文三视图：日志 / 文件夹 / 证据 */
+export type CaseSectionView = 'logs' | 'folder' | 'evidence'
+
+/** localStorage 键前缀：带 schema 版本，视图形状变了就升 v2（旧值自然回落默认） */
+export const CASE_SECTION_VIEW_KEY_PREFIX = 'fc.caseSection.view.v1.'
+
+export function caseSectionViewKey(caseId: number): string {
+  return CASE_SECTION_VIEW_KEY_PREFIX + caseId
+}
+
+/** 读存下来的视图；脏值 / 缺失一律回落 null（调用方走默认视图） */
+export function parseCaseSectionView(raw: string | null): CaseSectionView | null {
+  return raw === 'logs' || raw === 'folder' || raw === 'evidence' ? raw : null
+}
+
+/** 读某案的视图偏好；localStorage 不可用（隐私模式/配额）时静默回落 null */
+export function readCaseSectionView(caseId: number): CaseSectionView | null {
+  try {
+    return parseCaseSectionView(localStorage.getItem(caseSectionViewKey(caseId)))
+  } catch {
+    return null
+  }
+}
+
+/** 记某案的视图偏好；只存合法三值，写失败不打断交互 */
+export function writeCaseSectionView(caseId: number, view: CaseSectionView): void {
+  try {
+    localStorage.setItem(caseSectionViewKey(caseId), view)
+  } catch {
+    // 记不住就算了，不影响本次切换
+  }
+}
+
 export interface MetaPart {
   k?: string
   v: string

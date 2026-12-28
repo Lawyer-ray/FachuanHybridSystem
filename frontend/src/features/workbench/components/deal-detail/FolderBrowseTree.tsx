@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, CornerLeftUp, FolderClosed, Loader2 } from 'lucide-react'
+import { ChevronRight, CornerLeftUp, FolderClosed, FolderOpen, Loader2 } from 'lucide-react'
+
+import { LoadingBlock } from '@/components/shared/AsyncState'
 
 import { errMessage } from '@/lib/errors'
 import { browseCaseFolders, browseContractFolders, type FolderOwnerKind } from '../../api'
@@ -121,15 +123,12 @@ function BrowseLevel({
   }, [qc, parentPath, kind])
 
   if (q.isPending) {
-    return (
-      <div className="flex items-center gap-1.5 px-2 py-1.5 text-meta text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" /> 读取中…
-      </div>
-    )
+    // 加载态走 LoadingBlock（role="status" + aria-live），不手写裸 spinner
+    return <LoadingBlock size="sm" text="读取中…" className="justify-start px-2 py-1.5 text-meta" />
   }
   if (q.isError) {
     return (
-      <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-meta text-muted-foreground/70">
+      <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-meta text-muted-foreground">
         <span>{errMessage(q.error, '目录读取失败')}</span>
         {/* 不重试的话唯一出路是关掉弹窗重开——一次临时失败看着像「这台机器上没有目录」 */}
         <button
@@ -158,21 +157,21 @@ function BrowseLevel({
           aria-busy={navigating || undefined}
           onClick={() => onNavigateUp(parentPath)}
           className={
-            'flex w-full items-center gap-1.5 rounded-ctl py-[5px] pr-1 pl-1 text-left text-muted-foreground transition-colors ' +
+            'flex w-full items-center gap-1.5 rounded-ctl py-1.5 pr-1 pl-1.5 text-left text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
             (navigating ? 'cursor-default opacity-70' : 'cursor-pointer hover:bg-secondary hover:text-foreground')
           }
         >
           {navigating ? (
-            <Loader2 className="size-3.5 flex-none animate-spin" />
+            <Loader2 aria-hidden className="size-3.5 flex-none animate-spin motion-reduce:animate-none" />
           ) : (
             <CornerLeftUp className="size-3.5 flex-none" />
           )}
           <span className="min-w-0 flex-1 truncate text-small">上一级</span>
-          <span className="max-w-[55%] min-w-0 truncate text-meta text-muted-foreground/70">{parentPath}</span>
+          <span className="max-w-[55%] min-w-0 truncate text-meta text-muted-foreground">{parentPath}</span>
         </button>
       )}
       {d.entries.length === 0 ? (
-        <div className="px-2 py-1.5 text-meta text-muted-foreground/70">（没有子文件夹）</div>
+        <div className="px-2 py-1.5 text-meta text-muted-foreground">（没有子文件夹）</div>
       ) : (
         d.entries.map((e) => (
           <BrowseNode
@@ -217,7 +216,7 @@ function BrowseNode({
   }
 
   return (
-    <div>
+    <div role="none">
       {/* aria-label：行内的三角按钮自带「展开 X」的名字，不覆盖的话读屏会把名字念两遍 */}
       <div
         role="treeitem"
@@ -227,14 +226,14 @@ function BrowseNode({
         tabIndex={0}
         title={entry.path}
         className={
-          'flex cursor-pointer items-center gap-1.5 rounded-ctl py-[5px] pr-1 transition-colors hover:bg-secondary ' +
+          'flex cursor-pointer items-center gap-1.5 rounded-ctl py-1.5 pr-1 pl-1.5 transition-colors outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 ' +
           (selected ? 'bg-secondary' : '')
         }
-        style={{ paddingLeft: 4 + depth * 14 }}
         onClick={pick}
         onKeyDown={(e) => {
           // 与 FolderRow 同口径：role=treeitem 要自己响应 Enter / Space，
-          // Space 必须 preventDefault，否则展开的同时页面滚一屏
+          // Space 必须 preventDefault，否则展开的同时页面滚一屏；行内按钮的按键不冒泡成选中
+          if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
             pick()
@@ -245,19 +244,25 @@ function BrowseNode({
           type="button"
           aria-label={(open ? '收起 ' : '展开 ') + entry.name}
           title={open ? '收起' : '展开'}
-          className="grid size-4 flex-none cursor-pointer place-items-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
+          className="grid size-4 flex-none cursor-pointer place-items-center rounded-ctl text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           onClick={(e) => {
             e.stopPropagation()
             setOpen((v) => !v)
           }}
+          onKeyDown={(e) => e.stopPropagation()}
         >
-          <ChevronRight className={'size-3.5 transition-transform ' + (open ? 'rotate-90' : '')} />
+          <ChevronRight aria-hidden className={'size-3.5 transition-transform motion-reduce:transition-none ' + (open ? 'rotate-90' : '')} />
         </button>
-        <FolderClosed className="size-[15px] flex-none text-muted-foreground/70" />
+        {open ? (
+          <FolderOpen aria-hidden className="size-3.5 flex-none text-muted-foreground" />
+        ) : (
+          <FolderClosed aria-hidden className="size-3.5 flex-none text-muted-foreground" />
+        )}
         <span className="min-w-0 flex-1 truncate text-body">{entry.name}</span>
       </div>
       {open && (
-        <div className="ml-[10px] border-l border-border-light pl-1.5">
+        // 层间缩进由容器承担（ml-3 + pl-2 = 20px/层），行本身不再用内联 paddingLeft 手算
+        <div role="group" className="ml-3 border-l border-border-light pl-2">
           <BrowseLevel
             kind={kind}
             path={entry.path}

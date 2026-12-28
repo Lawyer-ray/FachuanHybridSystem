@@ -95,14 +95,14 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
             {deal.parties.client}
             {deal.parties.other && (
               <>
-                <span className="mx-1.5 text-micro text-muted-foreground/45">vs</span>
+                <span className="mx-1.5 text-micro text-muted-foreground">vs</span>
                 {deal.parties.other}
               </>
             )}
           </span>
           {/* 窄屏收起 OA 编号：副行的主角是「我方 vs 对方」，编号可在详情页看 */}
           {deal.no && (
-            <span className="flex-none text-muted-foreground/70 tabular-nums max-[560px]:hidden">{deal.no}</span>
+            <span className="flex-none text-muted-foreground tabular-nums max-[560px]:hidden">{deal.no}</span>
           )}
         </div>
       </div>
@@ -130,7 +130,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           data-prev
           title="快速预览（右键行同效）"
           aria-label="快速预览"
-          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:opacity-75"
+          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:opacity-75"
           onClick={(e) => {
             e.stopPropagation()
             onOpenSheet(deal)
@@ -142,7 +142,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           type="button"
           title="打开详情"
           aria-label="打开详情"
-          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:hidden"
+          className="tap-expand flex size-[27px] items-center justify-center rounded-card text-muted-foreground opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100 max-[640px]:hidden"
           onClick={(e) => {
             e.stopPropagation()
             onOpenDetail(deal)

@@ -75,7 +75,7 @@ export function ArchiveFolderSyncDialog({
         <div className="border-b border-border-light px-5 py-3">
           <div className="flex items-center gap-2">
             <span className="text-meta font-[650] tracking-[0.04em] text-muted-foreground">扫描范围</span>
-            <code className="min-w-0 flex-1 truncate text-meta text-muted-foreground/80" title={scan.subfolders.data?.root_path}>
+            <code className="min-w-0 flex-1 truncate text-meta text-muted-foreground" title={scan.subfolders.data?.root_path}>
               {scan.subfolders.data?.root_path ?? (scan.subfolders.isError ? '未绑定项目文件夹' : '')}
             </code>
           </div>
@@ -178,7 +178,7 @@ export function ArchiveFolderSyncDialog({
                     )}
                   </div>
                   {(c.reason || c.skip_reason) && (
-                    <p className="mt-[1px] text-micro leading-[1.5] text-muted-foreground/85">{c.skip_reason || c.reason}</p>
+                    <p className="mt-[1px] text-micro leading-[1.5] text-muted-foreground">{c.skip_reason || c.reason}</p>
                   )}
                 </div>
                 <select

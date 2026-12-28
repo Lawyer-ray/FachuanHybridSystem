@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.path_guard import require_safe_path
 
 
 def process_document(
@@ -21,7 +22,8 @@ def process_document(
         limit: 最多处理多少页。
         preview_page: 只预览指定页(1 起)。
     """
-    payload: dict[str, Any] = {"file_path": file_path, "kind": kind}
+    # B-INJ-14：MCP 侧先拒路径穿越 / 网络路径 / 控制字符再发请求。
+    payload: dict[str, Any] = {"file_path": require_safe_path(file_path, "file_path"), "kind": kind}
     if limit is not None:
         payload["limit"] = limit
     if preview_page is not None:
@@ -46,7 +48,7 @@ def process_document_by_path(
         limit: 可选，最多处理多少页。
         preview_page: 可选，预览页序号。
     """
-    payload: dict[str, Any] = {"file_path": file_path, "kind": kind}
+    payload: dict[str, Any] = {"file_path": require_safe_path(file_path, "file_path"), "kind": kind}
     if limit is not None:
         payload["limit"] = limit
     if preview_page is not None:

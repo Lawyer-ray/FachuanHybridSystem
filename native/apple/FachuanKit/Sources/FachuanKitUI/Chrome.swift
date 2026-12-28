@@ -207,27 +207,21 @@ private func fachuanDateFormatStyle(locale: Locale, timeZone: TimeZone) -> Date.
     )
 }
 
-/// 复制文本（iOS / macOS 通用）。
+/// 复制文本（iOS / macOS 通用）：统一收口到 `FachuanPasteboard`，
+/// 按「免记入第三方剪贴板历史」镜像写 nspasteboard.org 隐形信标（MAC-19）。
+@MainActor
 public func fachuanCopy(_ text: String) {
-    #if os(iOS)
-    UIPasteboard.general.string = text
-    #elseif os(macOS)
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
-    #endif
+    FachuanPasteboard.copy(
+        text,
+        sensitivity: .standard,
+        respectHistoryOptOut: FachuanPasteboard.historyOptOutEnabled
+    )
 }
 
-/// 复制回执：macOS 追加社区约定的隐藏/临时粘贴板类型，尽量让剪贴板历史工具跳过。
+/// 复制回执：敏感内容强制写 nspasteboard.org 隐形信标（ConcealedType + TransientType）。
+@MainActor
 public func fachuanCopyReceipt(_ text: String) {
-    #if os(iOS)
-    UIPasteboard.general.string = text
-    #elseif os(macOS)
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-    pasteboard.setString(text, forType: .string)
-    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-    #endif
+    FachuanPasteboard.copy(text, sensitivity: .sensitive)
 }
 
 /// 另存文本（候选稿/导出）：macOS 用 NSSavePanel；iOS 写临时文件后走系统分享，结束后清理。

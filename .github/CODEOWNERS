@@ -1,0 +1,30 @@
+# 安全敏感路径的 code owner 归属（GitHub 只读取仓库根 .github/CODEOWNERS）。
+#
+# 这些目录/文件被改坏时影响的是认证与授权、MCP 工具面与审批闸门、安全门禁脚本或
+# 服务器镜像构建——默认需要仓库所有者 @Lawyer-ray 审阅。
+#
+# 注意：本文件只声明归属，不修改分支保护。owner 需在 GitHub Settings → Branches 打开
+# "Require review from Code Owners"（或在 ruleset 里启用 code owner 审阅）之后才强制生效。
+
+# 归属规则文件本身
+/.github/CODEOWNERS                        @Lawyer-ray
+
+# CI 门禁与工作流定义（改门禁等于改信任边界）
+/.github/workflows/                        @Lawyer-ray
+/.github/scripts/                          @Lawyer-ray
+
+# 认证 / 授权 / 下载票据等核心安全模块
+/backend/apps/core/security/               @Lawyer-ray
+
+# 媒体文件访问控制
+/backend/apiSystem/apiSystem/media_acl.py  @Lawyer-ray
+
+# MCP 工具面与审批闸门
+/backend/mcp_server/                       @Lawyer-ray
+/backend/apps/agent/services/approval/     @Lawyer-ray
+
+# 提交前 / CI 敏感信息与隐私门禁脚本
+/backend/devtools/security_guard.py        @Lawyer-ray
+
+# 后端容器镜像构建定义
+/backend/Dockerfile                        @Lawyer-ray

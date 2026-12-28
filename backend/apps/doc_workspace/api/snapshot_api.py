@@ -14,6 +14,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.security import get_request_access_context
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..services import snapshot_service
@@ -68,7 +69,8 @@ def _to_out(snap: Any) -> DocSnapshotOut:
 @router.get("/snapshots", response=DocSnapshotListOut, summary="该文件的版本时间线（新→旧）")
 async def list_snapshots(request: HttpRequest, kind: str, owner_id: int, subpath: str, limit: int = 50) -> Any:
     """**只列不取正文**：列表用在右栏时间线里，正文走单独端点按需拉。"""
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     if user is None:
         return DocSnapshotListOut(items=[])
     items = await sync_to_async(snapshot_service.list_snapshots, thread_sensitive=True)(
@@ -77,14 +79,19 @@ async def list_snapshots(request: HttpRequest, kind: str, owner_id: int, subpath
         subpath=subpath,
         limit=max(1, min(limit, 200)),
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocSnapshotListOut(items=[_to_out(s) for s in items])
 
 
 @router.post("/snapshots/restore", response=DocRestoreOut, summary="回滚到某一版（回滚本身可回滚）")
 async def restore_snapshot(request: HttpRequest, payload: DocRestoreIn) -> Any:
-    user = getattr(request, "auth", None)
+    """R2-11：回滚会覆盖磁盘文件——多栏并答会话必须 409，访问上下文统一走 access ctx。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint="doc_workspace.snapshot_restore")
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     if user is None:
         return DocRestoreOut(restored=False, reason="未登录")
     result = await sync_to_async(snapshot_service.restore, thread_sensitive=True)(
@@ -93,7 +100,7 @@ async def restore_snapshot(request: HttpRequest, payload: DocRestoreIn) -> Any:
         subpath=payload.subpath,
         seq=payload.seq,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocRestoreOut(**result)
 
@@ -114,8 +121,14 @@ def compare_versions(request: HttpRequest, kind: str, owner_id: int, subpath: st
     """「跟上一版比，改了什么」——由代码算段落 diff，不经过模型。"""
     from ..services import delta_review
 
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = delta_review.compare_versions(
-        kind=kind, owner_id=owner_id, subpath=subpath, seq=seq, user=user, org_access=getattr(user, "org_access", None)
+        kind=kind,
+        owner_id=owner_id,
+        subpath=subpath,
+        seq=seq,
+        user=user,
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocCompareOut(**result)

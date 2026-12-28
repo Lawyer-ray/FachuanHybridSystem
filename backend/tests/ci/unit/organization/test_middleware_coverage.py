@@ -96,6 +96,27 @@ class TestApiTrailingSlashMiddleware:
         middleware(request)
         assert request.path_info == "/api/"
 
+    def test_preserves_api_version_root_slash(self) -> None:
+        """`/api/v1/` 是 Ninja `api_root` 的唯一路由，去尾斜杠会 404（DAST 实测）。"""
+        from apps.organization.middleware import ApiTrailingSlashMiddleware
+
+        sentinel = HttpResponse()
+        middleware = ApiTrailingSlashMiddleware(lambda r: sentinel)
+        request = MagicMock(spec=HttpRequest)
+        request.path_info = "/api/v1/"
+        middleware(request)
+        assert request.path_info == "/api/v1/"
+
+    def test_strips_trailing_slash_below_version_root(self) -> None:
+        from apps.organization.middleware import ApiTrailingSlashMiddleware
+
+        sentinel = HttpResponse()
+        middleware = ApiTrailingSlashMiddleware(lambda r: sentinel)
+        request = MagicMock(spec=HttpRequest)
+        request.path_info = "/api/v1/health/"
+        middleware(request)
+        assert request.path_info == "/api/v1/health"
+
     def test_ignores_non_api_paths(self) -> None:
         from apps.organization.middleware import ApiTrailingSlashMiddleware
 

@@ -21,6 +21,7 @@ from apps.agent.api import chat_api
 from apps.agent.backends import pydantic_ai_control as control
 from apps.agent.services import live_sessions
 from apps.agent.services.chat import env as chat_env
+from apps.agent.services.control_token import CONTROL_TOKEN_HEADER, mint_control_assertion
 
 pytestmark = [pytest.mark.unit]
 
@@ -31,6 +32,27 @@ _WORKER_ID_RE = re.compile(r"^[^#]+:\d+#(\d+)-([0-9a-f]{8})$")
 def _request(*, headers: dict[str, str] | None = None) -> Any:
     """最小请求桩：控制端点只读 ``method`` / ``headers``，不碰 Django 会话。"""
     return SimpleNamespace(method="POST", headers=headers or {})
+
+
+def _internal_headers(
+    *,
+    session_id: str,
+    user_id: str | None,
+    action: str,
+    token: str = "s3cret",
+) -> dict[str, str]:
+    """内部转发头（A-13）：共享密钥 + 用户 id + 会话绑定断言。"""
+    headers = {
+        "X-Internal-Token": token,
+        CONTROL_TOKEN_HEADER: mint_control_assertion(
+            session_id=session_id,
+            user_id=int(user_id) if user_id else None,
+            action=action,
+        ),
+    }
+    if user_id is not None:
+        headers["X-Internal-User-Id"] = user_id
+    return headers
 
 
 def _new_handle(*, run_task: Any = None) -> tuple[control.LiveRunState, control.PydanticAiHandle]:
@@ -158,6 +180,7 @@ class TestCrossWorkerForwarding:
         assert call["url"] == "http://10.0.0.8:8003/api/v1/agent/sessions/sess-1/steer"
         assert call["headers"][live_sessions.INTERNAL_TOKEN_HEADER] == "shared-secret"
         assert call["headers"][live_sessions.INTERNAL_USER_HEADER] == "42"
+        assert call["headers"][CONTROL_TOKEN_HEADER], "缺少会话绑定断言（A-13）"
         assert call["json"] == {"message": "换方向"}
 
     @pytest.mark.asyncio
@@ -219,7 +242,9 @@ class TestResolveCaller:
         monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
 
         caller = await chat_api._resolve_caller(
-            _request(headers={"X-Internal-Token": "s3cret", "X-Internal-User-Id": "42"})
+            _request(headers=_internal_headers(session_id="sess-1", user_id="42", action="steer")),
+            session_id="sess-1",
+            action="steer",
         )
 
         assert caller == chat_api._Caller(user_id=42, internal=True)
@@ -229,7 +254,9 @@ class TestResolveCaller:
         monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
 
         with pytest.raises(HttpError) as exc:
-            await chat_api._resolve_caller(_request(headers={"X-Internal-Token": "s3cret"}))
+            await chat_api._resolve_caller(
+                _request(headers={"X-Internal-Token": "s3cret"}), session_id="sess-1", action="steer"
+            )
 
         assert exc.value.status_code == 403
 
@@ -238,9 +265,57 @@ class TestResolveCaller:
         monkeypatch.delenv(live_sessions.INTERNAL_TOKEN_ENV, raising=False)
 
         with pytest.raises(HttpError) as exc:
-            await chat_api._resolve_caller(_request(headers={}))
+            await chat_api._resolve_caller(_request(headers={}), session_id="sess-1", action="steer")
 
         assert exc.value.status_code == 401, "没有内部 token 时必须仍按 JWT/session 鉴权"
+
+    @pytest.mark.asyncio
+    async def test_shared_secret_alone_cannot_forge_internal_user_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A-13：只拄共享密钥 + 任意 ``X-Internal-User-Id`` 不能再冒充内部转发。"""
+        monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
+
+        with pytest.raises(HttpError) as exc:
+            await chat_api._resolve_caller(
+                _request(headers={"X-Internal-Token": "s3cret", "X-Internal-User-Id": "999"}),
+                session_id="sess-victim",
+                action="abort",
+            )
+
+        assert exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_control_assertion_is_bound_to_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A-13：绑定到会话 A 的断言不能拿去操作会话 B。"""
+        monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
+        headers = _internal_headers(session_id="sess-a", user_id="42", action="steer")
+
+        with pytest.raises(HttpError) as exc:
+            await chat_api._resolve_caller(_request(headers=headers), session_id="sess-b", action="steer")
+
+        assert exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_control_assertion_is_bound_to_action(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A-13：绑定 steer 的断言不能拿去 abort。"""
+        monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
+        headers = _internal_headers(session_id="sess-1", user_id="42", action="steer")
+
+        with pytest.raises(HttpError) as exc:
+            await chat_api._resolve_caller(_request(headers=headers), session_id="sess-1", action="abort")
+
+        assert exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_control_assertion_is_bound_to_user(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A-13：绑定用户 42 的断言不能换 ``X-Internal-User-Id=43`` 充数。"""
+        monkeypatch.setenv(live_sessions.INTERNAL_TOKEN_ENV, "s3cret")  # pragma: allowlist secret
+        headers = _internal_headers(session_id="sess-1", user_id="42", action="steer")
+        headers["X-Internal-User-Id"] = "43"
+
+        with pytest.raises(HttpError) as exc:
+            await chat_api._resolve_caller(_request(headers=headers), session_id="sess-1", action="steer")
+
+        assert exc.value.status_code == 403
 
 
 class TestSteerReceipts:
@@ -467,7 +542,7 @@ class TestAbortEndpoint:
         monkeypatch.setattr(chat_api, "get_live_registry", lambda: _FakeRegistry(handle))
 
         result = await chat_api.abort_running_session(
-            _request(headers={"X-Internal-Token": "s3cret", "X-Internal-User-Id": "42"}), "sess-1"
+            _request(headers=_internal_headers(session_id="sess-1", user_id="42", action="abort")), "sess-1"
         )
 
         assert result.success is True
@@ -488,7 +563,7 @@ class TestAbortEndpoint:
 
         with pytest.raises(HttpError) as exc:
             await chat_api.abort_running_session(
-                _request(headers={"X-Internal-Token": "s3cret", "X-Internal-User-Id": "42"}), "sess-1"
+                _request(headers=_internal_headers(session_id="sess-1", user_id="42", action="abort")), "sess-1"
             )
 
         assert exc.value.status_code == 409
@@ -515,7 +590,7 @@ class TestSteerEndpointInternalAuth:
         monkeypatch.setattr(chat_api, "steer_session", _fake_steer_session)
 
         result = await chat_api.steer_running_session(
-            _request(headers={"X-Internal-Token": "s3cret", "X-Internal-User-Id": "42"}),
+            _request(headers=_internal_headers(session_id="sess-1", user_id="42", action="steer")),
             "sess-1",
             SimpleNamespace(message="插一句"),
         )
@@ -523,3 +598,32 @@ class TestSteerEndpointInternalAuth:
         assert result.success is True
         assert result.disposition == "queued"
         assert state.steer_queue.get_nowait() == "插一句"
+
+
+class TestUndeliveredQueuesOnFailure:
+    """N-R6-03：主 run 失败/中止收尾时，已排队的插话与追问不能静默消失。"""
+
+    def test_collect_undelivered_drains_and_warns_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        state, handle = _new_handle()
+        state.steer_queue.put_nowait("插一句")
+        state.follow_up_queue.put_nowait("再问一句")
+
+        with caplog.at_level(logging.WARNING):
+            first = state.collect_undelivered(reason="ToolRetriesExceeded")
+
+        assert first == {"steer": ["插一句"], "follow_up": ["再问一句"]}
+        assert state.undelivered_steers == ["插一句"]
+        assert state.undelivered_follow_ups == ["再问一句"]
+        assert "2 条已排队消息未送达" in caplog.text
+        # 日志只记条数，不把律师原文写进运维日志
+        assert "插一句" not in caplog.text
+        # 队列已清空，第二次调用为空且不再追加
+        assert state.collect_undelivered(reason="again") == {"steer": [], "follow_up": []}
+        assert state.undelivered_steers == ["插一句"]
+        assert handle is not None
+
+    def test_collect_undelivered_empty_is_noop(self, caplog: pytest.LogCaptureFixture) -> None:
+        state, _handle = _new_handle()
+        with caplog.at_level(logging.WARNING):
+            assert state.collect_undelivered(reason="x") == {"steer": [], "follow_up": []}
+        assert not caplog.text

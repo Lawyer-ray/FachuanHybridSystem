@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from apps.automation.models import CourtSMS, CourtSMSStatus
+from apps.automation.services.sms.court_sms_content_dedup import CourtSMSContentDedupService
 from apps.automation.services.sms.court_sms_document_reference_service import CourtSMSDocumentReferenceService
 from apps.core.services.storage_service import resolve_media_path
 
@@ -138,6 +139,22 @@ class SMSDocumentMixin:
                 sms.status = CourtSMSStatus.NOTIFYING
                 sms.save()
                 return sms
+
+            # 二次防线（主要兜底 scraper_task 路径在部分重复场景下的增量过滤）
+            if sms.case_id:
+                content_dedup = CourtSMSContentDedupService()
+                dedup_result = content_dedup.evaluate(sms, incoming_paths=document_paths)
+                if dedup_result.action == "skip_all":
+                    content_dedup.apply_skip_all(sms, dedup_result)
+                    return sms
+                if dedup_result.action == "filter_partial":
+                    logger.info(
+                        "短信 %s 重命名阶段过滤 %s 份已归档重复文书，保留 %s 份新文书",
+                        sms.id,
+                        len(dedup_result.skipped_paths),
+                        len(dedup_result.kept_paths),
+                    )
+                    document_paths = dedup_result.kept_paths
 
             logger.info("短信 %s 找到 %s 个文书待重命名", sms.id, len(document_paths))
             renamed_paths = self.document_attachment.rename_documents(sms, document_paths)

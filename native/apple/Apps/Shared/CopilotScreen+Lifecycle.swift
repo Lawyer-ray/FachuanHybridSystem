@@ -6,6 +6,92 @@ import AppKit
 import ObjectiveC
 #endif
 
+// MARK: - QUALITY §0 #5 投影缓存（纯值，供单测钉住「同键命中不重算」）
+
+/// `sessionStatusIDs` 的输入签名：只包含旧实现实际读到的四类输入（`store.sessions`、
+/// `store.activeStreamingSessionIDs`、`taskMonitor.pending`、`taskMonitor.tasks`），
+/// 任一变化即产生新键；未变时复用上次扫描结果，避免流式每 33ms 重跑全量遍历。
+struct SessionStatusKey: Equatable, Sendable {
+    var sessions: [AgentSession]
+    var activeStreaming: Set<String>
+    var pending: PendingIndex
+    var tasks: [TaskItem]
+}
+
+/// `sessionStatusIDs` 的一次扫描结果（待处理与运行中在源头互斥：待处理 > 运行中）。
+struct SessionStatusSnapshot: Equatable, Sendable {
+    var pending: Set<String>
+    var running: Set<String>
+
+    /// 与旧 `CopilotScreen.sessionStatusIDs()` 逐行等价：
+    /// 1) activeStreaming 先入 running；2) 可行动待办按 sessionID 入 pending；
+    /// 3) 已核验 task：queued → pending，running → running；
+    /// 4) 会话自身 pending / running 任务态；5) 最后 running 减去 pending。
+    static func compute(
+        sessions: [AgentSession],
+        activeStreaming: Set<String>,
+        pendingEntries: [PendingKey: PendingEntry],
+        tasks: [TaskItem]
+    ) -> SessionStatusSnapshot {
+        var pending = Set<String>()
+        var running = activeStreaming
+        for entry in pendingEntries.values where entry.isActionable {
+            let sid = entry.key.sessionID
+            if !sid.isEmpty { pending.insert(sid) }
+        }
+        for task in tasks where task.verification == .verifiedTask && !task.sessionId.isEmpty {
+            if task.state == .queued {
+                pending.insert(task.sessionId)
+            } else if task.state == .running {
+                running.insert(task.sessionId)
+            }
+        }
+        for session in sessions {
+            if SessionFilter.isPending(session) {
+                pending.insert(session.sessionId)
+            } else if SessionFilter.isRunning(session) {
+                running.insert(session.sessionId)
+            }
+        }
+        running.subtract(pending)
+        return SessionStatusSnapshot(pending: pending, running: running)
+    }
+
+    static func compute(key: SessionStatusKey) -> SessionStatusSnapshot {
+        compute(
+            sessions: key.sessions,
+            activeStreaming: key.activeStreaming,
+            pendingEntries: key.pending.entries,
+            tasks: key.tasks
+        )
+    }
+}
+
+/// 纯值缓存（与 `SessionListDerivedCache` 同模式）：同键直接复用上次快照，`buildCount` 供测试钉住不重算。
+struct SessionStatusCache: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        var key: SessionStatusKey
+        var snapshot: SessionStatusSnapshot
+    }
+
+    private(set) var entry: Entry?
+    private(set) var buildCount = 0
+
+    func cached(for key: SessionStatusKey) -> SessionStatusSnapshot? {
+        guard let entry, entry.key == key else { return nil }
+        return entry.snapshot
+    }
+
+    @discardableResult
+    mutating func refresh(for key: SessionStatusKey) -> SessionStatusSnapshot {
+        if let entry, entry.key == key { return entry.snapshot }
+        buildCount += 1
+        let next = SessionStatusSnapshot.compute(key: key)
+        entry = Entry(key: key, snapshot: next)
+        return next
+    }
+}
+
 extension CopilotScreen {
     func taskCenterSessionScopes(store: CopilotStore) -> [String: SessionScope] {
         var out: [String: SessionScope] = [:]
@@ -20,40 +106,43 @@ extension CopilotScreen {
         return out
     }
 
-    /// 单次扫描会话与任务状态，同时产出互斥的待处理与运行中会话集合（待处理 > 运行中），
-    /// 避免流式每 33ms 渲染时重复遍历数百条 `store.sessions`。
-    func sessionStatusIDs() -> (pending: Set<String>, running: Set<String>) {
-        var pending = Set<String>()
-        var running = store.activeStreamingSessionIDs
-        if let monitor = model.taskMonitor {
-            for entry in monitor.pending.entries.values where entry.isActionable {
-                let sid = entry.key.sessionID
-                if !sid.isEmpty { pending.insert(sid) }
-            }
-            for task in monitor.tasks where task.verification == .verifiedTask && !task.sessionId.isEmpty {
-                if task.state == .queued {
-                    pending.insert(task.sessionId)
-                } else if task.state == .running {
-                    running.insert(task.sessionId)
-                }
-            }
-        }
-        for session in store.sessions {
-            if SessionFilter.isPending(session) {
-                pending.insert(session.sessionId)
-            } else if SessionFilter.isRunning(session) {
-                running.insert(session.sessionId)
-            }
-        }
-        // 状态优先级统一（待处理 > 运行中）：两集合在源头就互斥，行内点、命令面板、
-        // 快捷筛选与底部/实时活动计数自然同口径，不会同一条会话既算待处理又算运行中。
-        running.subtract(pending)
-        return (pending, running)
+    /// 当前缓存的输入签名；与旧 `sessionStatusIDs()` 读的输入逐一对应（无遗漏字段，绝不返回旧值）。
+    func sessionStatusKey(store: CopilotStore, sessions: [AgentSession]? = nil) -> SessionStatusKey {
+        SessionStatusKey(
+            sessions: sessions ?? store.sessions,
+            activeStreaming: store.activeStreamingSessionIDs,
+            pending: model.taskMonitor?.pending ?? PendingIndex(),
+            tasks: model.taskMonitor?.tasks ?? []
+        )
     }
 
-    var pendingSessionIDs: Set<String> { sessionStatusIDs().pending }
+    /// 缓存读路径：同键命中缓存，未命中同步兜底计算但不写 `@State`（body 中禁止写状态）。
+    func sessionStatusSnapshot(store: CopilotStore, key: SessionStatusKey? = nil) -> SessionStatusSnapshot {
+        let resolvedKey = key ?? sessionStatusKey(store: store)
+        if let cached = statusCache.cached(for: resolvedKey) { return cached }
+        return SessionStatusSnapshot.compute(key: resolvedKey)
+    }
 
-    var runningSessionIDs: Set<String> { sessionStatusIDs().running }
+    /// 状态变化（输入键变化 / onAppear）时刷新缓存；同键时 `refresh` 不重算、不写状态。
+    func refreshSessionStatusCache(store: CopilotStore, key: SessionStatusKey? = nil) {
+        let resolvedKey = key ?? sessionStatusKey(store: store)
+        var next = statusCache
+        next.refresh(for: resolvedKey)
+        if next != statusCache { statusCache = next }
+    }
+
+    /// 单次扫描会话与任务状态，同时产出互斥的待处理与运行中会话集合（待处理 > 运行中）。
+    /// 保留给测试/其他调用方：默认走缓存读路径（键不匹配时同步重算，绝不返回旧值）。
+    func sessionStatusIDs() -> (pending: Set<String>, running: Set<String>) {
+        // 状态优先级统一（待处理 > 运行中）：两集合在源头就互斥，行内点、命令面板、
+        // 快捷筛选与底部/实时活动计数自然同口径，不会同一条会话既算待处理又算运行中。
+        let snapshot = sessionStatusSnapshot(store: store)
+        return (snapshot.pending, snapshot.running)
+    }
+
+    var pendingSessionIDs: Set<String> { sessionStatusSnapshot(store: store).pending }
+
+    var runningSessionIDs: Set<String> { sessionStatusSnapshot(store: store).running }
 
     func crossDeviceBannerModel(accountKey: String) -> CrossDeviceBannerModel? {
         guard let monitor = model.taskMonitor else { return nil }
@@ -207,6 +296,9 @@ extension CopilotScreen {
         accountKey: String,
         windowCommands: FachuanWindowCommandHandler,
         newDraft: @escaping (SessionScope) -> Void,
+        messages: [CopilotMessage],
+        statusKey: SessionStatusKey,
+        reviewKey: ReviewResolutionKey?,
         pendingCount: Int,
         runningCount: Int
     ) -> some View {
@@ -219,17 +311,24 @@ extension CopilotScreen {
             deviceLocked: model.isMacScreenLocked
         ).isShielded
         #endif
-        let base = content
-            .background(WindowTokenAttachment(token: commandWindowToken))
-            .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
+        let base = attachProjectionCaches(
+            to: content
+                .background(WindowTokenAttachment(token: commandWindowToken))
+                .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil),
+            messages: messages,
+            statusKey: statusKey,
+            reviewKey: reviewKey
+        )
             .task {
                 setupReviewModelsIfNeeded(store: store)
                 async let o: Void = loadReviewOptionsIfNeeded()
                 async let s: Void = store.loadSkills()
+                async let m: Void = store.loadMcpServers()
+                async let a: Void = store.loadGlobalApprovalMode()
                 async let u: Void = store.loadUsage(days: 30)
                 async let b: Void = store.loadBots()
                 async let w: Void = store.loadWeChatIntake(limit: 20)
-                _ = await (o, s, u, b, w)
+                _ = await (o, s, m, a, u, b, w)
                 syncReviewScope(store: store)
             }
             .task(id: deadlineLoadKey(store: store, accountKey: accountKey)) {
@@ -362,6 +461,69 @@ extension CopilotScreen {
                                                              isActive: isActive) else { return }
                 model.taskMonitor?.requestRefresh()
             }
+    }
+
+    /// QUALITY §0 #5：仅在缓存输入变化时刷新投影缓存（独立修饰符避免主链类型推断超时）。
+    /// 注意：读路径（`sessionStatusSnapshot` / `reviewScopeResolution`）始终先比 key，
+    /// 未命中时同步回退计算，所以即使某一路 onChange 未触发也绝不会读旧值。
+    func attachProjectionCaches<Content: View>(
+        to content: Content,
+        messages: [CopilotMessage],
+        statusKey: SessionStatusKey,
+        reviewKey: ReviewResolutionKey?
+    ) -> some View {
+        content
+            .onAppear {
+                refreshSessionStatusCache(store: store, key: statusKey)
+                if let reviewKey { refreshReviewResolutionCache(store: store, messages: messages, key: reviewKey) }
+            }
+            .onChange(of: store.sessions) { _, _ in
+                refreshSessionStatusCache(store: store)
+            }
+            .onChange(of: store.activeStreamingSessionIDs) { _, _ in
+                refreshSessionStatusCache(store: store)
+            }
+            .onChange(of: model.taskMonitor?.pending) { _, _ in
+                refreshSessionStatusCache(store: store)
+            }
+            .onChange(of: model.taskMonitor?.tasks) { _, _ in
+                refreshSessionStatusCache(store: store)
+            }
+            .onChange(of: store.currentSessionId) { _, _ in
+                refreshSessionStatusCache(store: store)
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.isStreaming) { _, streaming in
+                if !streaming { refreshReviewResolutionCacheIfNeeded(store: store) }
+            }
+            .onChange(of: store.isLoadingHistory) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.selectedBackend) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.selectedAgents) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.messages.count) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.messages.map(\.serverId)) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: store.noMoreHistory) { _, _ in
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+            .onChange(of: reviewModel?.options) { _, _ in
+                // maxLanes 变化会改变超限阻断判定；options 加载完成后刷新缓存。
+                refreshReviewResolutionCacheIfNeeded(store: store)
+            }
+    }
+
+    /// 仅已接线评审 API 且评审模型已建立时刷新范围缓存（period 早退，与旧 body 调用条件同口径）。
+    func refreshReviewResolutionCacheIfNeeded(store: CopilotStore) {
+        guard model.reviewSynthesisAPI != nil, reviewModel != nil else { return }
+        refreshReviewResolutionCache(store: store)
     }
 
     var shouldShowPrivacyShield: Bool {

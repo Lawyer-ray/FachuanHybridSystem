@@ -40,7 +40,7 @@ public enum MenuBarInboxSourceFilter: String, CaseIterable, Codable, Identifiabl
     /// 列表/计数共用的 `source_type` 查询值：全部必须显式列出两类，避免把材料包捞进来。
     public var sourceTypeParam: String {
         switch self {
-        case .all: return "court,imap"
+        case .all: return "court,court_notice,imap"
         case .court: return "court"
         case .imap: return "imap"
         }

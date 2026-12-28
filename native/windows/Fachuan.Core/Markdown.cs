@@ -32,6 +32,15 @@ public sealed class MarkdownBlockCache
     private bool _lastStreaming;
     private IReadOnlyList<MarkdownBlock> _lastBlocks = Array.Empty<MarkdownBlock>();
     private IReadOnlyList<int> _lastStarts = Array.Empty<int>();
+    private bool _hasStringState;
+    // Message-backed incremental state (audit R1 T4): when the caller passes a CopilotMessage we
+    // can trust AppendContent-only growth (ContentResets unchanged, length monotonic) and re-read
+    // just the trailing block instead of materializing and re-comparing the whole answer each tick.
+    private bool _hasMessageState;
+    private long _lastContentVersion = -1;
+    private long _lastContentResets = -1;
+    private int _lastContentLength = -1;
+    private bool _lastTailStable;
 
     // True when the block starting at `start` begins the document or begins right after a blank
     // line. Such a boundary cannot be invalidated by appending text at the end, because every
@@ -50,11 +59,91 @@ public sealed class MarkdownBlockCache
         return i < 0 || norm[i] == '\n';
     }
 
-    public IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming)
+    /// <summary>
+    /// Message-backed streaming parse (audit R1 T4): avoids materializing <c>Content</c> on every
+    /// 30Hz tick. Reuses the cached blocks when the message's O(1) <see cref="CopilotMessage.ContentVersion"/>
+    /// did not move, and while streaming only re-parses the trailing block from the live buffer
+    /// whenever the text grew via <see cref="CopilotMessage.AppendContent"/> alone. Falls back to
+    /// the full parse on whole-text rewrites (<see cref="CopilotMessage.ContentResets"/>) and CRLF
+    /// content (normalization would shift offsets); the result always equals
+    /// <c>Parse(message.Content, streaming)</c>.
+    /// </summary>
+    public IReadOnlyList<MarkdownBlock> Parse(CopilotMessage message, bool streaming)
     {
-        if (_lastText == text && _lastStreaming == streaming)
+        var version = message.ContentVersion;
+        var resets = message.ContentResets;
+        var length = message.ContentLength;
+        if (_hasMessageState && _lastContentVersion == version && _lastStreaming == streaming)
         {
             return _lastBlocks;
+        }
+        if (streaming && _lastStreaming && _hasMessageState && _lastBlocks.Count > 0
+            && _lastStarts.Count == _lastBlocks.Count
+            && resets == _lastContentResets
+            && length > _lastContentLength
+            && _lastTailStable
+            && !message.ContentContains('\r'))
+        {
+            var tailStart = _lastStarts[^1];
+            if (tailStart >= 0 && tailStart <= length)
+            {
+                var tail = message.ContentSlice(tailStart, length - tailStart);
+                var parsedTail = MarkdownParser.ParseNormalized(tail, streaming: true);
+                if (parsedTail.Blocks.Count > 0)
+                {
+                    var k = _lastBlocks.Count - 1;
+                    var tailLastStart = parsedTail.Starts[^1];
+                    // Stability of the new trailing block: if it still starts at the tail start
+                    // (single block) the previous stable boundary carries over; otherwise the
+                    // blank-line lookback is fully inside the tail slice. Identical to running
+                    // IsStableBlockStart over the full normalized text.
+                    var nextTailStable = tailLastStart == 0 || IsStableBlockStart(tail, tailLastStart);
+                    var combined = new List<MarkdownBlock>(k + parsedTail.Blocks.Count);
+                    for (var i = 0; i < k; i++) combined.Add(_lastBlocks[i]);
+                    combined.AddRange(parsedTail.Blocks);
+                    var starts = new List<int>(k + parsedTail.Starts.Count);
+                    for (var i = 0; i < k; i++) starts.Add(_lastStarts[i]);
+                    foreach (var st in parsedTail.Starts) starts.Add(tailStart + st);
+                    _lastBlocks = combined;
+                    _lastStarts = starts;
+                    _lastContentVersion = version;
+                    _lastContentResets = resets;
+                    _lastContentLength = length;
+                    _lastTailStable = nextTailStable;
+                    _lastStreaming = streaming;
+                    // The string cache no longer mirrors the parsed text: force the next string
+                    // overload call to re-parse instead of trusting a stale _lastText/_lastNorm.
+                    _hasStringState = false;
+                    _lastText = "";
+                    _lastNorm = "";
+                    return _lastBlocks;
+                }
+            }
+        }
+        var text = message.Content;
+        _hasMessageState = false;
+        _hasStringState = false;
+        _lastText = "";
+        _lastNorm = "";
+        var blocks = Parse(text, streaming);
+        _hasMessageState = true;
+        _lastContentVersion = version;
+        _lastContentResets = resets;
+        _lastContentLength = text.Length;
+        _lastTailStable = _lastBlocks.Count == 0 || _lastStarts.Count != _lastBlocks.Count
+            || IsStableBlockStart(_lastNorm, _lastStarts[^1]);
+        return blocks;
+    }
+
+    public IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming)
+    {
+        if (_hasStringState && _lastText == text && _lastStreaming == streaming)
+        {
+            return _lastBlocks;
+        }
+        if (_hasMessageState)
+        {
+            _hasMessageState = false;
         }
         var norm = (text ?? "").Replace("\r\n", "\n");
         // Incremental append fast path: while streaming the text only grows at the end, so when
@@ -86,6 +175,7 @@ public sealed class MarkdownBlockCache
                     _lastNorm = norm;
                     _lastText = text ?? "";
                     _lastStreaming = streaming;
+                    _hasStringState = true;
                     return _lastBlocks;
                 }
             }
@@ -96,6 +186,7 @@ public sealed class MarkdownBlockCache
         _lastNorm = norm;
         _lastText = text ?? "";
         _lastStreaming = streaming;
+        _hasStringState = true;
         return _lastBlocks;
     }
 

@@ -11,12 +11,12 @@ import { getDocument } from 'pdfjs-dist'
 import {
   PDF_RENDER_MAX_WIDTH,
   PDF_RENDER_WIDTH,
-  canvasToRetainedImg,
   clearPdfDocuments,
   loadPdfDocument,
   pdfRenderWidthFor,
-  releaseRetainedImg,
 } from './pdf'
+// 驻留图登记表不从 `./pdf` 桶取：那里的 re-export 会造成 pdf ↔ material-prep chunk 循环
+import { canvasToRetainedImg, releaseRetainedImg } from './pdf/retained-img'
 
 function makeTask(numPages = 3) {
   return { promise: Promise.resolve({ numPages }), destroy: vi.fn().mockResolvedValue(undefined) }

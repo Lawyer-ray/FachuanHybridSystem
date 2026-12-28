@@ -120,6 +120,8 @@ vi.mock('./TermBar', () => ({
 }))
 vi.mock('./DealDocLayout', () => ({
   DOC_SIDE_BY_SIDE_MIN: 1100,
+  // 页面宽度壳与真实导出同源（被测页面只把它挂在 <main className> 上）
+  DETAIL_PAGE_CLS: 'app-page-enter @container mx-auto max-w-[1280px]',
   DealDocLayout: (props: {
     picked: unknown
     docSideBySide: boolean

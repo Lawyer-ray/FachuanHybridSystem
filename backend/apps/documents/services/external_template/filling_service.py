@@ -26,6 +26,7 @@ from django.utils import timezone
 from docx.document import Document as DocumentType
 
 from apps.core.infrastructure.db_workers import parallel_db
+from apps.core.services.storage_service import to_media_abs
 from apps.documents.services.generation.path_utils import safe_arcname
 from apps.documents.services.placeholders.fallback import (
     PLACEHOLDER_FALLBACK_VALUE,
@@ -301,8 +302,8 @@ class FillingService:
         placeholder_values: dict[str, str] = self._get_placeholder_values(case_id, party_id)
         merged_custom: dict[str, str] = custom_values or {}
 
-        # 2. 打开模板 .docx 副本
-        doc: DocumentType = Document(str(Path(settings.MEDIA_ROOT) / template.file_path))
+        # 2. 打开模板 .docx 副本（B-INJ-17：file_path 统一过 to_media_abs 收敛在 MEDIA_ROOT 内）
+        doc: DocumentType = Document(str(to_media_abs(template.file_path)))
 
         # 3. 逐一写入
         filled_count, fallback_count, skipped_count, manual_needed, errors = self._apply_mappings(

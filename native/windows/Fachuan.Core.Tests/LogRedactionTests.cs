@@ -21,7 +21,8 @@ public class LogRedactionTests
     [Fact]
     public void Redact_MasksBearerJwtQueryEmailAndPaths()
     {
-        var text = "Bearer abc.def-123 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123 access_token=secretvalue&x=1 "
+        var jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxIn0." + "sig123"; // 虚构测试向量，仅验证脱敏规则
+        var text = $"Bearer abc.def-123 {jwt} access_token=secretvalue&x=1 "
             + "alice@example.com C:\\Users\\alice\\起诉状.docx \\\\srv\\share\\a";
         var output = LogRedaction.Redact(text);
         Assert.DoesNotContain("abc.def-123", output);
@@ -112,5 +113,91 @@ public class LogRedactionTests
         Assert.EndsWith("…", truncated);
         var lastChar = truncated[^2];
         Assert.False(char.IsHighSurrogate(lastChar));
+    }
+    [Fact]
+    public void Redact_MasksUnixHomePaths_AlignedWithLinux()
+    {
+        var mac = LogRedaction.Redact("读取/Users/alice/起诉状.docx");
+        Assert.DoesNotContain("alice", mac);
+        Assert.DoesNotContain("起诉状.docx", mac);
+        Assert.Contains("%Path%", mac);
+
+        var home = LogRedaction.Redact("open /home/bob/secret.pdf: failed");
+        Assert.DoesNotContain("bob", home);
+        Assert.DoesNotContain("secret.pdf", home);
+        Assert.Contains("%Path%", home);
+        Assert.Contains("failed", home);
+
+        var diag = LogRedaction.Redact("read /Users/alice/case.txt: access denied");
+        Assert.DoesNotContain("alice", diag);
+        Assert.Contains("access denied", diag);
+    }
+
+    [Fact]
+    public void Redact_AuthorizationBearerAndBroaderSecretKeys_DoNotLeakToken()
+    {
+        var header = LogRedaction.Redact("Authorization: Bearer plain-token-value api_key=abc123 cookie: sid=xyz");
+        Assert.DoesNotContain("plain-token-value", header);
+        Assert.DoesNotContain("abc123", header);
+        Assert.DoesNotContain("sid=xyz", header);
+        Assert.Contains("%Secret%", header);
+
+        var pwd = LogRedaction.Redact("passwd=secretpass secret=s3cr3t");
+        Assert.DoesNotContain("secretpass", pwd);
+        Assert.DoesNotContain("s3cr3t", pwd);
+
+        // Lookalike keys must not be swallowed.
+        Assert.Equal("tokenizer=enabled token_type=bearer", LogRedaction.Redact("tokenizer=enabled token_type=bearer"));
+    }
+
+    [Fact]
+    public void Redact_UsesSourceGeneratedRegexWithTimeout()
+    {
+        // Audit R1 T10: all six patterns must be [GeneratedRegex(..., RegexOptions.None, 100)] on a
+        // partial class — no runtime `new Regex(...)` (which paid ~15 ms on the startup path).
+        var file = Path.Combine(RepoRoot(), "native", "windows", "Fachuan.Core", "LogRedaction.cs");
+        var src = File.ReadAllText(file);
+        Assert.Contains("public static partial class LogRedaction", src);
+        Assert.DoesNotContain("new Regex(", src);
+        Assert.DoesNotContain("RegexOptions.Compiled", src);
+        var generated = System.Text.RegularExpressions.Regex.Matches(src, @"\[GeneratedRegex\(").Count;
+        Assert.Equal(6, generated);
+        // Every [GeneratedRegex(...)] attribute carries the 100 ms match timeout as its last argument.
+        var withTimeout = System.Text.RegularExpressions.Regex.Matches(src, @"RegexOptions\.None,\s*100\)\]").Count;
+        Assert.Equal(6, withTimeout);
+    }
+
+    [Fact]
+    public void Redact_RepeatedCallsStayBoundedAndCorrect()
+    {
+        // Warm-up + 1000 iterations: no timeout/dropped fallback and stable output (the generated
+        // regexes must not regress the hot path; audit R1 T10 measured 18.7 ms vs 19.0 ms).
+        var input = "Bearer abc.def-123 alice@example.com C:\\Users\\alice\\起诉状.docx access_token=secret";
+        var first = LogRedaction.Redact(input);
+        Assert.DoesNotContain("timeout", first);
+        Assert.Contains("%Secret%", first);
+        for (var i = 0; i < 1000; i++)
+        {
+            var output = LogRedaction.Redact(input);
+            Assert.Equal(first, output);
+            Assert.DoesNotContain("abc.def-123", output);
+            Assert.DoesNotContain("alice@example.com", output);
+            Assert.DoesNotContain("起诉状.docx", output);
+            Assert.DoesNotContain("secret", output.Replace("%Secret%", ""));
+        }
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "native", "windows", "Fachuan.sln")))
+            {
+                return dir.FullName;
+            }
+            dir = dir.Parent;
+        }
+        return "/home/huangsong/Downloads/Coding/AI/FachuanHybridSystem";
     }
 }

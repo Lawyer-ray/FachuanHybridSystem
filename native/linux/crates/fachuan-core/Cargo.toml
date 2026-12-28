@@ -18,6 +18,7 @@ ring.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 tracing.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }

@@ -78,6 +78,8 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   [ROUTES.home]: preloadHomePage,
   [ROUTES.inbox]: preloadDeskPage,
   [ROUTES.projects]: preloadWorkbenchPage,
+  [ROUTES.litigationProjects]: preloadWorkbenchPage,
+  [ROUTES.nonLitigationProjects]: preloadWorkbenchPage,
   [ROUTES.materialPrep]: preloadDeskPage,
   // 当事人库**不在导航栏**（入口＝⌘K 检索命中 + 业务页 PartyLink + 直接 URL），
   // 所以这张表里没有它的悬停预取来源，实际收益是下面 preloadAllRoutes 的登录后

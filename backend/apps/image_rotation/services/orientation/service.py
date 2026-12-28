@@ -49,7 +49,9 @@ class OrientationDetectionService:
             }
 
         try:
-            img = Image.open(io.BytesIO(image_data))
+            from apps.core.utils.image_guard import open_image_checked
+
+            img = open_image_checked(image_data, context="orientation-vote")
             img = _ensure_rgb(img)
 
             scores: dict[int, float] = {}
@@ -128,7 +130,9 @@ class OrientationDetectionService:
             }
 
         try:
-            img = Image.open(io.BytesIO(image_data))
+            from apps.core.utils.image_guard import open_image_checked
+
+            img = open_image_checked(image_data, context="orientation-vote-text")
             img = _ensure_rgb(img)
 
             scores: dict[int, float] = {}

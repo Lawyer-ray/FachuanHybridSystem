@@ -121,7 +121,7 @@ export function BasicInfoCard({
         }
       >
         {facts.length === 0 ? (
-          <p className="text-small text-muted-foreground/70">还没有填写案件事实。</p>
+          <p className="text-small text-muted-foreground">还没有填写案件事实。</p>
         ) : (
           <div className="grid grid-cols-1 @min-[720px]:grid-cols-2">
             {facts.map(([k, v]) => (

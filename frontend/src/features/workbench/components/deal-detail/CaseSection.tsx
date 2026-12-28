@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Check, Copy, MoreHorizontal } from 'lucide-react'
@@ -23,7 +23,14 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
 import { CaseLogTimeline } from './CaseLogTimeline'
-import { caseMetaParts, legalStatusGroups, timelineEntries } from './detail-domain'
+import type { CaseSectionView } from './detail-domain'
+import {
+  caseMetaParts,
+  legalStatusGroups,
+  readCaseSectionView,
+  timelineEntries,
+  writeCaseSectionView,
+} from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { CaseFolderPane } from './CaseFolderPane'
 import { ActionButton, Card, CaseNo, MetaLine, SegBtn, StateDot } from './ui'
@@ -159,7 +166,19 @@ export function CaseSection({
     retry: false,
   })
   const binding = bindingQ.data ?? null
-  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(null)
+  /**
+   * 三视图偏好按 caseId 记在 localStorage（带 schema 版本）：刷新 / 切走再回来
+   * 仍然停在上次看的那一块。存到脏值当然回落默认（见 readCaseSectionView）。
+   */
+  const [viewOverride, setViewOverride] = useState<CaseSectionView | null>(() => readCaseSectionView(c.id))
+  // 同页切到另一个案件（父级通常按 c.id 重挂，这里再兜一层）时重读该案偏好
+  useEffect(() => {
+    setViewOverride(readCaseSectionView(c.id))
+  }, [c.id])
+  const pickView = (next: CaseSectionView) => {
+    setViewOverride(next)
+    writeCaseSectionView(c.id, next)
+  }
   /**
    * 默认落在哪个视图。
    *
@@ -169,7 +188,7 @@ export function CaseSection({
    * 再整块跳成文件夹视图）。
    */
   const canBrowse = binding != null && binding.is_accessible
-  const view: 'logs' | 'folder' | 'evidence' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
+  const view: CaseSectionView = viewOverride ?? (canBrowse ? 'folder' : 'logs')
   const panelId = `case-${c.id}-panel`
 
   /** 记日志的内联输入是否展开（点「＋ 记日志」展开，Esc 或写完后收起） */
@@ -356,13 +375,13 @@ export function CaseSection({
           aria-label="案件内容视图"
           className="flex max-w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto"
         >
-          <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')} controls={panelId}>
+          <SegBtn active={view === 'logs'} onClick={() => pickView('logs')} controls={panelId}>
             日志
           </SegBtn>
-          <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')} controls={panelId}>
+          <SegBtn active={view === 'folder'} onClick={() => pickView('folder')} controls={panelId}>
             文件夹
           </SegBtn>
-          <SegBtn active={view === 'evidence'} onClick={() => setViewOverride('evidence')} controls={panelId}>
+          <SegBtn active={view === 'evidence'} onClick={() => pickView('evidence')} controls={panelId}>
             证据
           </SegBtn>
         </div>
@@ -404,7 +423,7 @@ export function CaseSection({
             onOpenFile={onOpenFile}
             selectedSubpath={selectedSubpath}
             onFolderMutated={onFolderMutated}
-            onBound={() => setViewOverride('folder')}
+            onBound={() => pickView('folder')}
           />
         ) : (
           <CaseLogTimeline entries={entries} onOpenAttachment={openAttachment} />

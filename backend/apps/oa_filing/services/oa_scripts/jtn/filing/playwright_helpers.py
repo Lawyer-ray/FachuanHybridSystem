@@ -39,18 +39,61 @@ class PlaywrightHelpersMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _settle_project_ajax(
-        self: Any, page: Page, action: Callable[[], Awaitable[Any]], *, timeout_ms: int = 10_000
+        self: Any,
+        page: Page,
+        action: Callable[[], Awaitable[Any]],
+        *,
+        url_keyword: str = "ProjectAppHandler.ashx",
+        timeout_ms: int = 10_000,
     ) -> None:
-        """执行触发 OA 级联 AJAX 的 DOM 动作，等 ProjectAppHandler.ashx 真实回包后继续。
+        """执行触发 OA 级联 AJAX 的 DOM 动作，等目标 Handler 回包后继续。
 
         回包超时只告警不抛错：非级联字段或页面结构变化时保持原有「继续填写」行为，
         真实回包到达即返回（替代固定 sleep(_AJAX_WAIT)）。
         """
         try:
-            async with page.expect_response(lambda resp: "ProjectAppHandler.ashx" in resp.url, timeout=timeout_ms):
+            async with page.expect_response(lambda resp: url_keyword in resp.url, timeout=timeout_ms):
                 await action()
         except PlaywrightTimeoutError:
-            logger.warning("等待 ProjectAppHandler.ashx 回包超时（%dms），继续后续填写", timeout_ms)
+            logger.warning("等待 %s 回包超时（%dms），继续后续填写", url_keyword, timeout_ms)
+
+    async def _wait_select_option(
+        self: Any,
+        page: Page,
+        element_id: str,
+        value: str,
+        *,
+        timeout: float = 10.0,
+    ) -> bool:
+        """轮询等待下拉框 DOM 中出现指定 value 的 <option>（确保 AJAX 回调已渲染进 DOM）。
+
+        OA 的 changeProjCateGory 同时触发 ProCategoryGetList / StageGetList / WhichSideGetList
+        三个异步请求，仅等首个 ProjectAppHandler.ashx 回包时，目标下拉框往往尚未填充完成
+        （2026-12-28 刑事立案复现：stage_id 被提前赋空，随后 StageGetList 回调重置为「请选择」）。
+        直接等目标 option 落入 DOM 才能彻底消除竞态。
+        """
+        if not value:
+            return True
+
+        async def _has_option() -> bool:
+            return bool(
+                await page.evaluate(
+                    """(payload) => {
+                        const el = document.getElementById(payload.id);
+                        if (!el || !el.options) return false;
+                        for (let i = 0; i < el.options.length; i++) {
+                            if (el.options[i].value === payload.val) return true;
+                        }
+                        return false;
+                    }""",
+                    {"id": element_id, "val": value},
+                )
+            )
+
+        ready = bool(await poll_until(_has_option, timeout=timeout, interval=0.15))
+        if not ready:
+            logger.warning("等待下拉框 %s 出现选项 %s 超时（%.1fs）", element_id, value, timeout)
+        return ready
 
     async def _set_select(self: Any, page: Page, element_id: str, value: str) -> None:  # pragma: no cover
         """设置主页面 select 的值并触发 change 事件（非 Chosen.js）。"""

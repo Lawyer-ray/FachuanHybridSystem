@@ -37,6 +37,8 @@ from typing import Any
 
 import httpx
 
+from .control_token import CONTROL_TOKEN_HEADER, mint_control_assertion
+
 logger = logging.getLogger(__name__)
 
 
@@ -243,6 +245,9 @@ async def _forward_to_worker(
     headers = {
         INTERNAL_TOKEN_HEADER: internal_token,
         INTERNAL_USER_HEADER: "" if user_id is None else str(user_id),
+        # A-13：除共享密钥外再附一枚绑定 (session_id, user_id, action) 的短期断言。
+        # 只泄漏共享密钥（没有 DJANGO_SECRET_KEY）无法伪造；换会话/换用户/换动作全部被拒。
+        CONTROL_TOKEN_HEADER: mint_control_assertion(session_id=session_id, user_id=user_id, action=action),
     }
     try:
         # trust_env=False：worker 间是内网直连，不能被开发机/容器的 HTTPS_PROXY

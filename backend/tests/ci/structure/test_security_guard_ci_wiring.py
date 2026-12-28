@@ -158,6 +158,93 @@ def _make_diverged_repo(root: Path) -> tuple[Path, str]:
     return checkout, base_sha
 
 
+@pytest.mark.parametrize(
+    ("job_key", "step_prefix"),
+    (
+        ("backend-security-guard", "Security guard"),
+        ("privacy-review", "Privacy gate"),
+    ),
+)
+def test_push_events_use_event_before_not_only_head_parent(job_key: str, step_prefix: str) -> None:
+    """安全审计 P2：push 分支不能只扫 HEAD~1（rebase-merge 多 commit 会漏前面几提交）。"""
+    step = _job_step(job_key, step_prefix)
+    assert "EVENT_BEFORE" in (step.get("env") or {}), f"{job_key} 必须把 github.event.before 传进 shell"
+    run = step["run"]
+    assert "EVENT_BEFORE" in run, f"{job_key} 的 push 分支必须读 EVENT_BEFORE"
+    assert "0000000000000000000000000000000000000000" in run, (
+        f"{job_key} 必须识别全零 event.before（新分支首推）并回退 HEAD~1"
+    )
+    assert "git rev-parse HEAD~1" in run, f"{job_key} 在 event.before 不可用时必须回退 HEAD~1"
+    assert "git cat-file -e" in run, f"{job_key} 需先确认 event.before 对象在本地（force-push 可能不在）"
+    # PR 事件仍必须走 merge-base（不能因为改了 push 分支把 PR 也待成 event.before）
+    assert 'git merge-base HEAD "origin/${GITHUB_BASE_REF}"' in run
+
+
+def test_compute_base_commit_uses_event_before_on_push() -> None:
+    step = _job_step("backend-lint", "Compute base commit")
+    assert "EVENT_BEFORE" in (step.get("env") or {})
+    run = step["run"]
+    assert "EVENT_BEFORE" in run
+    assert 'git merge-base HEAD "origin/${GITHUB_BASE_REF}"' in run, "PR 事件仍用 merge-base"
+
+
+def _make_push_repo(root: Path, commits: int = 3) -> tuple[Path, list[str]]:
+    """造一个本地仓，返回 (checkout, [A, B, C] 提交 sha)；共有 commits 个提交。"""
+    assert _GIT
+    env = _base_env()
+    repo = root / "push-repo"
+    repo.mkdir(parents=True)
+    _git_run(["init", "-q", "-b", "main", str(repo)], root, env)
+    _git_run(["config", "core.hooksPath", str(root / "_no_hooks")], repo, env)
+    shas: list[str] = []
+    for i in range(commits):
+        (repo / "README.md").write_text(f"v{i}\n", encoding="utf-8")
+        _git_run(["add", "README.md"], repo, env)
+        _git_run(["commit", "-qm", f"commit {i}"], repo, env)
+        shas.append(_git_run(["rev-parse", "HEAD"], repo, env))
+    return repo, shas
+
+
+def _run_push_step_script(
+    repo: Path, script: str, event_before: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    assert _BASH and _GIT
+    env = _base_env()
+    bin_dir = repo / "_fake_bin_push"
+    bin_dir.mkdir()
+    log = repo / "_python3_args_push.txt"
+    python_stub = bin_dir / "python3"
+    python_stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "{log}"\nexit 0\n', encoding="utf-8")
+    python_stub.chmod(0o755)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["GITHUB_EVENT_NAME"] = "push"
+    env["EVENT_BEFORE"] = event_before
+    result = subprocess.run([_BASH, "-c", script], cwd=repo, env=env, capture_output=True, text=True)
+    args = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return result, args
+
+
+@pytest.mark.parametrize(("job_key", "step_prefix"), [(j, p) for j, p, _t, _c in _STEPS])
+def test_push_step_scans_full_push_range_via_event_before(tmp_path: Path, job_key: str, step_prefix: str) -> None:
+    """push 多 commit（A→B→C）：EVENT_BEFORE=A 时 --base 必须是 A（不是 HEAD~1=B）。"""
+    run = _job_step(job_key, step_prefix)["run"]
+    repo, shas = _make_push_repo(tmp_path / job_key)
+    result, args = _run_push_step_script(repo, run, shas[0])
+    assert result.returncode == 0, f"{job_key} push 模式失败：\n{result.stdout}\n{result.stderr}"
+    assert args[args.index("--base") + 1] == shas[0], f"--base 应为 event.before={shas[0]}，实际={args}"
+
+
+@pytest.mark.parametrize(("job_key", "step_prefix"), [(j, p) for j, p, _t, _c in _STEPS])
+def test_push_step_falls_back_to_head_parent_when_event_before_is_zero(
+    tmp_path: Path, job_key: str, step_prefix: str
+) -> None:
+    run = _job_step(job_key, step_prefix)["run"]
+    repo, shas = _make_push_repo(tmp_path / f"zero-{job_key}")
+    result, args = _run_push_step_script(repo, run, "0" * 40)
+    assert result.returncode == 0, f"{job_key} 全零回退失败：\n{result.stdout}\n{result.stderr}"
+    assert args[args.index("--base") + 1] == shas[1], f"全零应回退 HEAD~1={shas[1]}，实际={args}"
+
+
 def _run_step_script(
     repo: Path, script: str, *, need_claude: bool = False
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:

@@ -119,7 +119,7 @@ def _patch_stream(monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]])
 # ===================================================================
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dispatch_persists_parent_run_id() -> None:
     """``dispatch`` 必须把父运行落库——转发侧唯一的归属来源。"""
@@ -132,7 +132,7 @@ async def test_dispatch_persists_parent_run_id() -> None:
     assert stored.parent_run_id == run_id
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dispatch_defaults_parent_run_id_to_empty() -> None:
     """拿不到运行标识（旧调用方 / 手工 stdio）时落空串，行为与引入前一致。"""
@@ -144,7 +144,7 @@ async def test_dispatch_defaults_parent_run_id_to_empty() -> None:
     assert stored.parent_run_id == ""
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dispatch_research_forwards_current_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """``dispatch_research`` 是 MCP 侧唯一的派发入口：必须把请求头里的 run id 传下去"""
@@ -174,7 +174,7 @@ async def test_dispatch_research_forwards_current_run_id(monkeypatch: pytest.Mon
     assert result["status"] == "succeeded"
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dispatch_research_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """A-04：攻击者 A 拿自己的验签身份 + 受害者 B 的 session_id 头 → 拒绝，不建子任务。"""
@@ -199,7 +199,7 @@ async def test_dispatch_research_rejects_foreign_session(monkeypatch: pytest.Mon
     assert await AgentSubtask.objects.filter(parent_session=victim_session).acount() == 0
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dispatch_research_rejects_without_verified_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     """A-04：只有会话头、没有验签身份（stdio / REQUIRE_AUTH=0）→ 拒绝，不回退 parent.user_id。"""

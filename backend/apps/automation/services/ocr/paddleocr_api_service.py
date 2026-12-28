@@ -20,12 +20,12 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
-from apps.automation.services.sms.document_entry_resolver import EntryResolutionError, validate_outbound_url
+from apps.core.http.safe_outbound import pinned_request_parts
 from apps.core.services.system_config_service import SystemConfigService
+from apps.core.utils.outbound_guard import ALLOWED_HTTPS_PORTS, OutboundTargetError, validate_outbound_url
 from apps.document_parsing.services.credential_pool import failure_reason_of_active_exception, get_credential_pool
 
 # 拆分后的原地 re-export：实现已下沉到兄弟模块，路径不变——调用方与单测
@@ -1032,10 +1032,14 @@ class PaddleOCRApiEngine:
         def _fetch(image: PaddleOCRApiImage) -> tuple[str, bytes | None]:
             """下载单张图；任何失败都归为 None，由调用方降级处理。"""
             try:
-                if urlparse(image.url).scheme != "https":
-                    raise EntryResolutionError("仅允许 https")
-                validate_outbound_url(image.url)
-            except EntryResolutionError as exc:
+                # R2-03：统一共享 outbound_guard 强校验（仅 https + 443 + 全部解析地址公网 +
+                # 禁用非公网网段表），失败即拒且不再发出请求。
+                target = validate_outbound_url(
+                    image.url,
+                    schemes=("https",),
+                    allowed_ports=ALLOWED_HTTPS_PORTS,
+                )
+            except OutboundTargetError as exc:
                 logger.warning("PaddleOCR 图片 URL 被拒: key=%s err=%s", image.key, exc)
                 return image.key, None
             try:
@@ -1048,8 +1052,17 @@ class PaddleOCRApiEngine:
                     ),
                     transport=httpx.HTTPTransport(retries=_HTTP_CONNECT_RETRIES),
                     follow_redirects=False,
+                    # 不读环境代理（HTTP(S)_PROXY）：否则请求会绕到部署环境代理而非已校验目标。
+                    trust_env=False,
                 ) as client:
-                    with client.stream("GET", image.url) as resp:
+                    # 钉到已校验 IP（连接不再二次解析 DNS）+ Host/SNI 保留原域名，消除 DNS rebinding。
+                    pinned_url, pinned_headers, extensions = pinned_request_parts(
+                        httpx.URL(image.url), target.pinned_ip
+                    )
+                    request_kwargs: dict[str, Any] = {"headers": pinned_headers}
+                    if extensions:
+                        request_kwargs["extensions"] = extensions
+                    with client.stream("GET", pinned_url, **request_kwargs) as resp:
                         if resp.status_code != 200:
                             logger.warning(
                                 "PaddleOCR 图片下载失败: key=%s status=%d",
@@ -1080,9 +1093,7 @@ class PaddleOCRApiEngine:
                 fetched = list(pool.map(_fetch, pending))
 
         # 以下标而不是 key 为键：key 是页内相对路径，跨页同名 key 是两张不同的图
-        downloaded: dict[int, bytes] = {
-            slot: data for slot, (_key, data) in enumerate(fetched) if data is not None
-        }
+        downloaded: dict[int, bytes] = {slot: data for slot, (_key, data) in enumerate(fetched) if data is not None}
 
         logger.info(
             "PaddleOCR 图片下载完成: 成功 %d/%d",

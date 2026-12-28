@@ -233,19 +233,26 @@ class DraftBook(private val accountId: String, storage: DraftStorage?) {
 
     /**
      * 对账可晚于本地订阅结束：仅匹配的操作可清理对应快照。
-     * `confirmed=true` 移除 outbox；`confirmed=false` 若编辑区仍是未动的新空稿则回滚回原稿。
+     * `confirmed=true` 按快照 id 移除 outbox（不校验 key/revision：建会话后 `bindLocal` 会把 outbox 的 key
+     * 从本地草稿键重绑为真实会话键，调用方持有的旧快照 / 编辑区 revision 漂移都不应阻止服务端已确认的收尾）；
+     * `confirmed=false` 仍严格校验 key 与 revision，若编辑区仍是未动的新空稿则回滚回原稿。
      */
     fun finish(snapshot: SendSnapshot, confirmed: Boolean): ComposerDraft? {
-        val key = snapshot.draft.key
         if (!isActive) return null
+        if (confirmed) {
+            inFlight.remove(snapshot.id)
+            val changed = archive.outbox.removeAll { it.id == snapshot.id }
+            if (changed) archiveRevision += 1
+            flush()
+            return null
+        }
+        val key = snapshot.draft.key
         val saved = pending(snapshot.id, key) ?: return null
         if (saved.draft.revision != snapshot.draft.revision) return null
         val wasActive = inFlight.remove(snapshot.id)
         var restored: ComposerDraft? = null
         var changed = false
-        if (confirmed) {
-            changed = archive.outbox.removeAll { it.id == snapshot.id }
-        } else if (wasActive) {
+        if (wasActive) {
             val editing = archive.drafts[key]
             if (editing != null && editing.revision == snapshot.draft.revision + 1 && editing.isEmpty) {
                 restore(saved, editing)

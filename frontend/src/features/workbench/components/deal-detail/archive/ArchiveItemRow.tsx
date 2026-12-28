@@ -129,14 +129,14 @@ export function ArchiveItemRow({
                 completed && !isTemplate ? 'transition-colors hover:text-foreground hover:underline hover:underline-offset-2' : 'cursor-default',
               )}
             >
-              <span className="mr-1 text-meta font-normal text-muted-foreground/70 tabular-nums">{index}.</span>
+              <span className="mr-1 text-meta font-normal text-muted-foreground tabular-nums">{index}.</span>
               {item.name}
             </button>
             <Tag tone={item.required ? 'warn' : 'mute'}>{item.required ? '必填' : '可选'}</Tag>
             <Tag tone="mute">{SOURCE_LABEL[item.source] ?? item.source}</Tag>
             {/* 材料份数：admin 抬头右侧的 `(n)`，一眼看出这项归了几份（0 就不显示） */}
             {materialCount > 0 && (
-              <span className="text-micro text-muted-foreground/80 tabular-nums">({materialCount})</span>
+              <span className="text-micro text-muted-foreground tabular-nums">({materialCount})</span>
             )}
             {!completed && item.has_case_material && <Tag tone="info">可从案件材料同步</Tag>}
           </div>
@@ -261,7 +261,7 @@ function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; complete
     )
   }
   return (
-    <span className={cn(base, 'border-border bg-secondary text-muted-foreground/60')} title="可选项未完成">
+    <span className={cn(base, 'border-border bg-secondary text-muted-foreground')} title="可选项未完成">
       <span className="h-px w-[6px] bg-current" />
     </span>
   )
@@ -298,7 +298,7 @@ function IconButton({
       type="button"
       title={title}
       aria-label={title}
-      className="grid size-[26px] place-items-center rounded-ctl text-muted-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
+      className="grid size-[26px] place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
       onClick={onClick}
     >
       {children}

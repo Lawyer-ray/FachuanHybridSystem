@@ -208,7 +208,7 @@ extension AppModel {
     }
 
     /// `fachuan://` 与 LaunchServices `file://` 外部唤起入口：只做导航或带入附件，不直接审批、删除或写回。
-    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；解析与校验交给 `FachuanDeepLink`。
+    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；`fachuan://menubar/*` 由 `handleMenuBarDeepLink` 先行分流，其余交 `FachuanDeepLink`。
     func handleOpenURL(_ url: URL) {
         enqueueOpenURLs([url])
     }
@@ -217,6 +217,7 @@ extension AppModel {
         let files = urls.filter(\.isFileURL)
         let links = urls.filter { !$0.isFileURL }
         for link in links {
+            if handleMenuBarDeepLink(link) { continue }
             guard let destination = FachuanDeepLink.parse(link) else { continue }
             enqueueOpenEvent(.destination(destination))
         }
@@ -289,17 +290,13 @@ extension AppModel {
             }
         case .shareIntake(let batchID):
             guard let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
-            requestedTab = (UUID(), true)
-            if !batch.attachments.isEmpty {
-                ingestEcosystemAttachments(batch.attachments)
-            }
-            if let text = batch.text, !text.isEmpty {
-                ingestEcosystemPrompt(text, autoSend: false)
-            }
+            routeSharedBatch(batch)
         }
     }
 
     func drainPendingOpenEvents() {
+        syncWidgetSnapshot()  // MAC-13：登录 attach 后写小组件快照（并同步 Dock 角标）
+        consumePendingMenuBarDeepLink()  // MAC-13/14：补消费冷启动挂起的 fachuan://menubar/* 深链
         guard isReadyForOpenEvents, !pendingOpenEvents.isEmpty else { return }
         let events = pendingOpenEvents
         pendingOpenEvents.removeAll()
@@ -341,6 +338,59 @@ extension AppModel {
         #endif
     }
 
+    // MARK: - Quick Entry 2.0（速问面板：最近会话 / 随速问附件 / 草稿带入）
+
+    /// 速问「最近 5 个会话」：仅已登录且未处于隐私遮罩时返回；排除本机归档与服务端归档，
+    /// 按 `updatedAt` 倒序（与侧栏/命令面板同一排序口径）。
+    func quickAskRecentSessions(limit: Int = QuickAskRecentSessions.defaultLimit) -> [QuickAskRecentSession] {
+        guard user != nil, !isPrivacyShielded, let store else { return [] }
+        let rawKey = store.draft.key.account.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let archived = SessionLocalStore(accountKey: rawKey.isEmpty ? "anonymous" : rawKey).load().archivedIDs
+        return QuickAskRecentSessions.pick(store.sessions, archivedIDs: archived, limit: limit)
+    }
+
+    /// 点击速问「最近会话」：只做导航——切到已在列表核验过的既有会话并唤起主窗，
+    /// 绝不自动发送，也不把速问输入内容写入目标会话草稿（避免误发到旧会话）。
+    func openQuickAskRecentSession(_ sessionId: String) async {
+        let id = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !id.contains("/"), user != nil, !isPrivacyShielded, let store else { return }
+        if !store.sessions.contains(where: { $0.sessionId == id }) {
+            await store.loadSessions()
+            guard self.store === store, self.user != nil, !self.isPrivacyShielded,
+                  store.sessions.contains(where: { $0.sessionId == id }) else { return }
+        }
+        requestedTab = (UUID(), true)
+        #if os(macOS)
+        OpenEventBridge.shared.showMainWindow()
+        #endif
+        await store.selectSession(id)
+    }
+
+    /// Quick Entry 2.0：速问把文本与随速问带入的附件一起写入当前草稿（或直接发送）。
+    /// 附件在视图侧已过 `AttachmentIntake` 白名单/体量预检，此处再截断到 `maxCount`；
+    /// 文本仍复用 `ingestEcosystemPrompt`，既有「直接发送 / 带入草稿」语义不变。
+    func ingestEcosystemDraft(text: String, attachments: [OutgoingAttachment], autoSend: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty, let store else { return }
+        let bounded = Array(attachments.prefix(AttachmentIntake.maxCount))
+        if !bounded.isEmpty {
+            store.addAttachments(bounded, for: store.draftOwner)
+        }
+        if !trimmed.isEmpty {
+            ingestEcosystemPrompt(trimmed, autoSend: false)
+        } else {
+            requestedTab = (UUID(), true)
+            #if os(macOS)
+            NSApp?.activate()
+            #endif
+        }
+        guard autoSend, !trimmed.isEmpty, store.isScopeConfirmed, !store.isStreaming,
+              !store.isSubmitting, !store.isCreatingSession else { return }
+        // 自动发送与 `canDirectSend` 同口径：超限附件不提交（草稿保留，用户可删减后重发）。
+        guard store.draft.attachments.count <= AttachmentIntake.maxCount else { return }
+        store.submit(store.intent())
+    }
+
     // MARK: - Privacy, cache, Spotlight, Handoff, appearance & updates
 
     func clearOfflineCache() async {
@@ -354,6 +404,7 @@ extension AppModel {
     func applyMacScreenLockState(_ locked: Bool) {
         #if os(macOS)
         isScreenLocked = locked
+        syncWidgetSnapshot()
         #endif
         guard locked else { return }
         menuBarStore?.clearSensitiveContentForPrivacyShield()
@@ -365,6 +416,7 @@ extension AppModel {
     /// 磁盘密文与 Keychain 项保留，解锁后读写按需重取；仅在确实会要求重新解锁（生物识别锁或
     /// 切后台遮罩）时生效，避免普通切窗多一次 Keychain 读取。
     func evictSensitiveMemoryKeys() {
+        handlePrivacyShieldActivated()
         guard settings.biometricLockEnabled || settings.lockOnInactive else { return }
         if let account = currentAccount {
             Task { [cacheStore] in await cacheStore.evictKey(for: account) }
@@ -468,5 +520,107 @@ extension AppModel {
         let name = FachuanSystemAppearance.name(for: settings.appearance, increaseContrast: highContrast)
         NSApp.appearance = name.flatMap { NSAppearance(named: $0) }
         #endif
+    }
+}
+
+// MARK: - Quick Entry 2.0 纯逻辑（速问面板：最近会话 / 听写 / 草稿附件）
+
+/// 速问「最近会话」行：只携带界面展示所需的会话 ID 与标题。
+struct QuickAskRecentSession: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+}
+
+enum QuickAskRecentSessions {
+    static let defaultLimit = 5
+
+    /// 取最近 N 个可打开会话：按 `updatedAt` 倒序（复用 `SessionFilter.sortedByUpdatedAtDesc` 口径），
+    /// 过滤空 sessionId、本机归档（`archivedIDs`）与服务端归档（`status == "archived"`），
+    /// 同 ID 去重保留首次出现；标题为空时回退「新会话」（对齐侧栏/命令面板 `displayTitle`）。
+    static func pick(
+        _ sessions: [AgentSession],
+        archivedIDs: Set<String> = [],
+        limit: Int = defaultLimit
+    ) -> [QuickAskRecentSession] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        let active = sessions.filter { session in
+            let id = session.sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !archivedIDs.contains(id), session.status != "archived" else { return false }
+            return seen.insert(id).inserted
+        }
+        return SessionFilter.sortedByUpdatedAtDesc(active)
+            .prefix(limit)
+            .map { session in
+                let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                return QuickAskRecentSession(
+                    id: session.sessionId,
+                    title: trimmed.isEmpty ? "新会话" : trimmed
+                )
+            }
+    }
+}
+
+enum QuickAskDictation {
+    /// 录音中始终允许停止；未录音时要求已登录且未被隐私锁遮罩。
+    static func canToggle(isPrivacyBlocked: Bool, isLoggedIn: Bool, isRecording: Bool) -> Bool {
+        if isRecording { return true }
+        return isLoggedIn && !isPrivacyBlocked
+    }
+
+    static func accessibilityLabel(isRecording: Bool) -> String {
+        isRecording ? "停止语音听写" : "语音听写"
+    }
+
+    static func helpText(isRecording: Bool) -> String {
+        isRecording ? "点击停止语音听写" : "语音听写输入"
+    }
+}
+
+enum QuickAskDraftPolicy {
+    /// 有文本或有附件任一项即可「带入草稿」。
+    static func hasContent(text: String, attachments: [OutgoingAttachment]) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    /// 「直接发送」可用态：有非空正文（附件不能单独成信，对齐 `OutgoingBuilder.validate` 的「请输入消息」）
+    /// + 归属已确认 + 非流式/提交/建会话中 + 运行态不阻断发送。
+    static func canAutoSend(
+        text: String,
+        attachments: [OutgoingAttachment],
+        isScopeConfirmed: Bool,
+        isStreaming: Bool,
+        isSubmitting: Bool,
+        isCreatingSession: Bool,
+        runStatusBlocksSend: Bool
+    ) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && attachments.count <= AttachmentIntake.maxCount
+            && isScopeConfirmed
+            && !isStreaming
+            && !isSubmitting
+            && !isCreatingSession
+            && !runStatusBlocksSend
+    }
+}
+
+enum QuickAskAttachmentDraft {
+    /// 把新附件并入速问本地待发列表：按 id 去重；超过 `maxCount` 的多余项忽略并返回原因（不静默丢弃）。
+    static func merge(
+        existing: [OutgoingAttachment],
+        incoming: [OutgoingAttachment],
+        maxCount: Int = AttachmentIntake.maxCount
+    ) -> (attachments: [OutgoingAttachment], rejected: [String]) {
+        var merged = existing
+        var rejected: [String] = []
+        for file in incoming {
+            if merged.contains(where: { $0.id == file.id }) { continue }
+            if merged.count >= maxCount {
+                rejected.append("一次最多添加 \(maxCount) 个附件，多余文件已忽略。")
+                break
+            }
+            merged.append(file)
+        }
+        return (merged, rejected)
     }
 }

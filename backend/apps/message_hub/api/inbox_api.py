@@ -106,6 +106,10 @@ def list_messages(  # pragma: no cover
 
     ``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归
     ``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
+
+    ``source_type``：逗号分隔多值，每项必须是在册 ``SourceType``（菜单栏「一张网」
+    统一口径传 ``court,court_notice,imap`` 或 ``court,court_notice``）；非法值抛
+    ``ValidationException(code='INBOX_BAD_SOURCE_TYPE')``。
     """
     from apps.message_hub.services.inbox_query import filter_inbox_messages, page_inbox_messages
 
@@ -586,9 +590,11 @@ def ocr_recognize(request: HttpRequest) -> OcrResultOut:  # pragma: no cover
 
     width = height = 0
     try:
-        from PIL import Image
+        # B-INJ-21：先做像素上限预检再 convert("RGB")（PIL 只在 >2×MAX 才抛炸弹错）
+        from apps.core.utils.image_guard import open_image_checked
 
-        img = Image.open(io.BytesIO(data)).convert("RGB")
+        with open_image_checked(data, context="inbox-ocr") as _img:
+            img = _img.convert("RGB")
         width, height = img.size
     except Exception:
         width = height = 0

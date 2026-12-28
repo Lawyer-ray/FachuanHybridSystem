@@ -17,6 +17,11 @@ from django.utils.text import slugify
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.workflow.models import WorkflowTemplate
 from apps.workflow.schemas.workflow_schemas import TemplateCreateIn, TemplateUpdateIn
+from apps.workflow.services.mcp_tool_risk import (
+    CONFIG_ALLOW_DANGEROUS,
+    classify_workflow_mcp_tool,
+    is_dangerous_acknowledged,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,43 +79,71 @@ def _template_detail(t: WorkflowTemplate) -> dict[str, Any]:
     }
 
 
+def validate_template_steps(user: Any | None, steps: list[Any]) -> None:
+    """模板步骤类型白名单校验（本函数是 REST 与 MCP 两条写入路径的唯一实现）。
+
+    安全审计 A-01/B-01/B-02 + R2-05：执行器按 ``mcp_tool`` 字段存在性分发
+    （workflows.py ``if mcp_tool:``），与 type 无关——因此任意类型步骤携带
+    mcp_tool 字段同样按超管限定处理。步骤项可以是 StepConfigIn 模型或存量模板中的裸 dict。
+    """
+    is_superuser = bool(user and getattr(user, "is_superuser", False))
+    for step in steps or []:
+        step_type = _step_field(step, "type").strip()
+        if step_type in _FORBIDDEN_STEP_TYPES:
+            raise ValidationException(
+                message=f"不允许使用步骤类型 {step_type}",
+                code="STEP_TYPE_FORBIDDEN",
+                errors={"type": step_type},
+            )
+        requires_superuser = step_type in _SUPERUSER_ONLY_STEP_TYPES
+        if not requires_superuser and _step_field(step, "mcp_tool").strip():
+            # 白名单绕过防护：type 合法但携带 mcp_tool 字段
+            requires_superuser = True
+        if requires_superuser and not is_superuser:
+            raise ValidationException(
+                message="该步骤类型/配置仅超级管理员可用",
+                code="STEP_TYPE_REQUIRES_SUPERUSER",
+                errors={"type": step_type or "mcp_tool"},
+            )
+        mcp_tool_name = _step_field(step, "mcp_tool").strip()
+        if mcp_tool_name:
+            # 安全审计 P2：Temporal 活动里没有审批弹窗。高危/紧急 MCP 工具（如
+            # execute_guarantee / submit_court_sms）不得被工作流无人值守自动执行，
+            # 除非超管在步骤 config 里显式 allow_dangerous=true（写入端与执行端
+            # 均按同一份 classify_risk 双闸门 + 审计日志）。
+            risk_value, risk_label, is_dangerous = classify_workflow_mcp_tool(mcp_tool_name)
+            if is_dangerous:
+                if not is_dangerous_acknowledged(_step_config(step)):
+                    raise ValidationException(
+                        message=(
+                            f"MCP 工具 {mcp_tool_name}（风险等级：{risk_label}）不允许在工作流中自动执行；"
+                            f"确需编排请在步骤 config 里显式设置 {CONFIG_ALLOW_DANGEROUS}=true（仅超级管理员可写）"
+                        ),
+                        code="MCP_TOOL_DANGEROUS_NOT_ACKNOWLEDGED",
+                        errors={"mcp_tool": mcp_tool_name, "risk": risk_value},
+                    )
+                logger.warning(
+                    "工作流模板允许高危 MCP 工具自动执行（超管显式确认）tool=%s risk=%s user=%s",
+                    mcp_tool_name,
+                    risk_value,
+                    getattr(user, "username", None) or getattr(user, "id", None),
+                )
+        if step_type == "http":
+            url = str(_step_config(step).get("url", "") or "")
+            if _HTTP_PREVIOUS_STEP_REF_RE.search(url):
+                raise ValidationException(
+                    message="http 步骤 url 不允许使用 {{previous_step.*}} 模板变量",
+                    code="HTTP_URL_TEMPLATE_FORBIDDEN",
+                    errors={"url": url[:200]},
+                )
+
+
 class WorkflowTemplateService:
     """工作流模板服务（sync；async 端点用 sync_to_async 包装调用）。"""
 
     def validate_steps_for_user(self, user: Any | None, steps: list[Any]) -> None:
-        """模板步骤类型白名单校验（安全审计 A-01/B-01/B-02）。
-
-        注意：执行器按 ``mcp_tool`` 字段存在性分发（workflows.py ``if mcp_tool:``），
-        与 type 无关——因此任意类型步骤携带 mcp_tool 字段同样按超管限定处理。
-        步骤项可以是 StepConfigIn 模型或存量模板中的裸 dict。
-        """
-        is_superuser = bool(user and getattr(user, "is_superuser", False))
-        for step in steps or []:
-            step_type = _step_field(step, "type").strip()
-            if step_type in _FORBIDDEN_STEP_TYPES:
-                raise ValidationException(
-                    message=f"不允许使用步骤类型 {step_type}",
-                    code="STEP_TYPE_FORBIDDEN",
-                    errors={"type": step_type},
-                )
-            requires_superuser = step_type in _SUPERUSER_ONLY_STEP_TYPES
-            if not requires_superuser and _step_field(step, "mcp_tool").strip():
-                # 白名单绕过防护：type 合法但携带 mcp_tool 字段
-                requires_superuser = True
-            if requires_superuser and not is_superuser:
-                raise ValidationException(
-                    message="该步骤类型/配置仅超级管理员可用",
-                    code="STEP_TYPE_REQUIRES_SUPERUSER",
-                    errors={"type": step_type or "mcp_tool"},
-                )
-            if step_type == "http":
-                url = str(_step_config(step).get("url", "") or "")
-                if _HTTP_PREVIOUS_STEP_REF_RE.search(url):
-                    raise ValidationException(
-                        message="http 步骤 url 不允许使用 {{previous_step.*}} 模板变量",
-                        code="HTTP_URL_TEMPLATE_FORBIDDEN",
-                        errors={"url": url[:200]},
-                    )
+        """模板步骤类型白名单校验（委托 :func:`validate_template_steps`，REST/MCP 同口径）。"""
+        validate_template_steps(user, steps)
 
     def _unique_slug(self, base_slug: str, *, copy_mode: bool = False, exclude_pk: int | None = None) -> str:
         """slug 唯一化：普通模式 base[-N]；copy 模式 base-copy[-N]。
@@ -206,8 +239,13 @@ class WorkflowTemplateService:
         if payload.temporal_workflow_name is not None:
             template.temporal_workflow_name = payload.temporal_workflow_name
         if payload.steps is not None:
-            self.validate_steps_for_user(user, payload.steps)
             template.steps_schema = [s.model_dump() for s in payload.steps]
+        # R2-05：任何更新都对**最终** steps_schema 复检（不只在传了 steps 时）。
+        # 存量危险模板（http/mcp_tool/高危未确认）不能凭仅改 is_active=true 复活，
+        # 也不能经改名称/描述绕过写入端白名单；与 MCP update_workflow_template 共用
+        # validate_template_steps / validate_steps_for_user。
+        if isinstance(template.steps_schema, list):
+            validate_template_steps(user, template.steps_schema)
         if payload.is_active is not None:
             template.is_active = payload.is_active
 

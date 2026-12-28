@@ -92,7 +92,7 @@ export function PhaseDesignDialog({
       >
         <div className="flex items-baseline gap-2 px-[22px] pt-[18px] pb-3.5">
           <DialogTitle className="text-lead leading-none font-[680]">设计阶段</DialogTitle>
-          <span className="text-meta text-muted-foreground/80">阶段即办案目录下的子文件夹，改名/重排同步</span>
+          <span className="text-meta text-muted-foreground">阶段即办案目录下的子文件夹，改名/重排同步</span>
           <button
             type="button"
             onClick={() => {

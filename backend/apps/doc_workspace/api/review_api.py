@@ -13,6 +13,7 @@ from typing import Any
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.security import get_request_access_context
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..models import (
@@ -227,7 +228,11 @@ def start_review(request: HttpRequest, payload: DocStartReviewIn) -> Any:
 
     **不产生第二份 docx**：轮次只是「一次审查动作」，内容仍然是文件夹里那份文件。
     """
-    user = getattr(request, "auth", None)
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
+    ensure_write_not_multi_lane(endpoint="doc_workspace.review_start", session_ids=[request_session_id(request)])
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     playbook = queries.get_playbook(payload.playbook_id) if payload.playbook_id else None
 
     run = review_pipeline.create_run(
@@ -239,7 +244,7 @@ def start_review(request: HttpRequest, payload: DocStartReviewIn) -> Any:
         jurisdiction=payload.jurisdiction,
         playbook=playbook,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     queued, hint = _dispatch(run.id)
     return DocStartReviewOut(run_id=run.id, status=run.status, queued=queued, hint=hint)
@@ -247,13 +252,14 @@ def start_review(request: HttpRequest, payload: DocStartReviewIn) -> Any:
 
 @router.get("/review/runs/latest", response=DocReviewRunOut, summary="该文件最近一轮审查（含清单）")
 def latest_run(request: HttpRequest, kind: str, owner_id: int, subpath: str) -> Any:
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     run = queries.latest_run(
         kind=kind,
         owner_id=owner_id,
         subpath=subpath,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     if run is None:
         return DocReviewRunOut(
@@ -272,8 +278,10 @@ def latest_run(request: HttpRequest, kind: str, owner_id: int, subpath: str) -> 
 
 @router.get("/review/runs/{run_id}", response=DocReviewRunOut, summary="轮次详情（含清单）")
 def get_run(request: HttpRequest, run_id: int) -> Any:
-    user = getattr(request, "auth", None)
-    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
+    org_access = ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None)
+    run = queries.get_run(run_id, user=user, org_access=org_access)
     if run is None:
         return DocReviewRunOut(
             id=0,
@@ -295,13 +303,18 @@ def decide_finding(request: HttpRequest, finding_id: int, payload: DocDecideIn) 
 
     锚点失效时返回 `stale=true` 且文件零改动——绝不降级成「改到最像的那一段」。
     """
-    user = getattr(request, "auth", None)
-    finding = queries.get_finding(finding_id, user=user, org_access=getattr(user, "org_access", None))
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
+    ensure_write_not_multi_lane(endpoint="doc_workspace.review_decide", session_ids=[request_session_id(request)])
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
+    org_access = ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None)
+    finding = queries.get_finding(finding_id, user=user, org_access=org_access)
     if finding is None:
         return DocDecideOut(ok=False, reason="结论不存在")
 
     if payload.action == "accept":
-        result = review_model.apply_finding(finding, user=user, org_access=getattr(user, "org_access", None))
+        result = review_model.apply_finding(finding, user=user, org_access=org_access)
         finding.refresh_from_db()
         return DocDecideOut(
             ok=bool(result.get("applied")),
@@ -334,8 +347,13 @@ def bulk_accept(request: HttpRequest, run_id: int, payload: DocBulkAcceptIn) -> 
     if not payload.confirm:
         return DocBulkAcceptOut(accepted=0, stale=0, failed=0, details=[{"reason": "缺少 confirm=true"}])
 
-    user = getattr(request, "auth", None)
-    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
+    ensure_write_not_multi_lane(endpoint="doc_workspace.review_bulk_accept", session_ids=[request_session_id(request)])
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
+    org_access = ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None)
+    run = queries.get_run(run_id, user=user, org_access=org_access)
     if run is None:
         return DocBulkAcceptOut(accepted=0, stale=0, failed=0, details=[{"reason": "轮次不存在"}])
 
@@ -344,7 +362,7 @@ def bulk_accept(request: HttpRequest, run_id: int, payload: DocBulkAcceptIn) -> 
     accepted = stale = failed = 0
     details: list[dict[str, Any]] = []
     for finding in targets:
-        result = review_model.apply_finding(finding, user=user, org_access=getattr(user, "org_access", None))
+        result = review_model.apply_finding(finding, user=user, org_access=org_access)
         if result.get("applied"):
             accepted += 1
         elif result.get("stale"):
@@ -358,8 +376,13 @@ def bulk_accept(request: HttpRequest, run_id: int, payload: DocBulkAcceptIn) -> 
 
 @router.post("/review/runs/{run_id}/report", summary="一页纸（Top-3，带量化后果）")
 def build_report(request: HttpRequest, run_id: int) -> dict[str, str]:
-    user = getattr(request, "auth", None)
-    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
+    run = queries.get_run(
+        run_id,
+        user=user,
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
+    )
     if run is None:
         return {"markdown": "", "reason": "轮次不存在"}
     return {"markdown": review_pipeline.build_top_report(run)}

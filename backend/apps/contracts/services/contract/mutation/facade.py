@@ -189,7 +189,8 @@ class ContractMutationFacade:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> Contract:
-        self._ensure_contract_write_access(
+        # A-11：合同改派仅管理员（行级访问 + 管理员二次校验）
+        self.access_policy.ensure_update_lawyers_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,
@@ -221,7 +222,8 @@ class ContractMutationFacade:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> None:
-        self._ensure_contract_write_access(
+        # A-11：删除合同仅管理员或合同主办律师（行级访问 + 主办/管理员二次校验）
+        self.access_policy.ensure_delete_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,

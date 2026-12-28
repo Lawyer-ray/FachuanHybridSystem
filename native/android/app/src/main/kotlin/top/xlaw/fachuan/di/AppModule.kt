@@ -1,8 +1,6 @@
 package top.xlaw.fachuan.di
 
 import android.app.NotificationManager
-import android.webkit.CookieManager
-import android.webkit.WebStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +21,9 @@ import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
 import top.xlaw.fachuan.data.net.WebViewCookieJar
 import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.WebViewPlatformState
 import top.xlaw.fachuan.debug.appDebugBridge
+import top.xlaw.fachuan.lock.AppLockController
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
 import top.xlaw.fachuan.sms.CourtSmsRepository
@@ -44,6 +44,7 @@ val appModule =
         includes(dataModule)
 
         single { appDebugBridge.resolveConfig(androidContext()) }
+        single { AppLockController() }
         single { WebViewCookieJar(get<AppConfig>().webOrigin) }
         single<CryptoProvider> { KeystoreCryptoProvider(androidContext()) }
         single { FachuanDatabase.build(androidContext()) }
@@ -101,6 +102,7 @@ val appModule =
                 api = get<ApiClient>(),
                 draftStorage = get<DraftStorage>(),
                 sessionCache = get<SessionCacheRepository>(),
+                settingsStore = get<SettingsStore>(),
                 onAccountBound = { accountId -> PushRegistry.saveAccountId(ctx, accountId) },
                 onCleanupPlatformState = {
                     PushRegistry.clear(ctx)
@@ -109,11 +111,7 @@ val appModule =
                         runCatching { get<CourtSmsRepository>().clearAll() }
                     }
                     runCatching { get<PendingNotifier>().cancelAll() }.getOrNull()
-                    runCatching {
-                        CookieManager.getInstance().removeAllCookies(null)
-                        CookieManager.getInstance().flush()
-                        WebStorage.getInstance().deleteAllData()
-                    }.getOrNull()
+                    WebViewPlatformState.clear()
                 },
             )
         }

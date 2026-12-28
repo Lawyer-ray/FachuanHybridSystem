@@ -159,6 +159,16 @@ export type AgentStreamEvent =
     timeout_seconds?: number
   }
   | {
+    type: 'device_tool_call'
+    run_id?: string
+    agent?: string
+    parent_run_id?: string
+    call_id: string
+    tool_name: string
+    tool_args: Record<string, unknown>
+    requires_approval?: boolean
+  }
+  | {
     type: 'compaction'
     run_id?: string
     agent?: string

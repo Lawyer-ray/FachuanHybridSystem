@@ -223,7 +223,9 @@ def _render_page(pdf_path: Path, page_no: int, dpi: int, angle: int) -> bytes:
     if not angle:
         return payload
     # 引擎为识别把页**逆时针**转了 angle 度，它的框就在那个朝向里；我们照做一遍即可对齐。
-    with Image.open(io.BytesIO(payload)) as image:
+    from apps.core.utils.image_guard import open_image_checked
+
+    with open_image_checked(payload, context="dual-engine-judge") as image:
         rotated = image.rotate(angle % 360, expand=True)
         out = io.BytesIO()
         rotated.save(out, format="PNG")

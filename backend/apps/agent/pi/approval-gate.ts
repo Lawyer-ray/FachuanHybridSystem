@@ -13,7 +13,8 @@
  *
  * 环境变量（由 Django 起进程时注入）：
  *  - FACHUAN_APPROVAL_URL     审批端点
- *  - FACHUAN_INTERNAL_TOKEN   服务间鉴权（与 Django settings 共享密钥）
+ *  - FACHUAN_APPROVAL_TOKEN   本场会话的短期审批凭证（绑定 session/user/run）
+ *                             （旧部署回退 FACHUAN_INTERNAL_TOKEN，但不再注入子进程）
  *  - FACHUAN_USER_ID          当前用户 id
  *  - FACHUAN_SESSION_ID       Agent 会话标识
  *  - FACHUAN_RUN_ID           本次运行的二级寻址键（{session_id}:{agent_kind}:{seq}）
@@ -35,7 +36,7 @@ const APPROVAL_URL =
   process.env.FACHUAN_APPROVAL_URL ??
   "http://127.0.0.1:8002/api/v1/agent/approval/request";
 
-const INTERNAL_TOKEN = process.env.FACHUAN_INTERNAL_TOKEN ?? "";
+const INTERNAL_TOKEN = process.env.FACHUAN_APPROVAL_TOKEN ?? process.env.FACHUAN_INTERNAL_TOKEN ?? "";
 const USER_ID = Number(process.env.FACHUAN_USER_ID ?? "0");
 const SESSION_ID = process.env.FACHUAN_SESSION_ID ?? "";
 /**

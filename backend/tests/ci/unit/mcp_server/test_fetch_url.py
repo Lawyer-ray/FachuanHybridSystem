@@ -984,18 +984,38 @@ class TestDnsRebindingPinning:
         assert headers["Host"] == "example.com"
         assert extensions["sni_hostname"] == "example.com"
 
-    def test_custom_port_kept_in_pinned_url_and_host_header(self, fake_http: Any) -> None:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com:8443/a",
+            "http://example.com:8080/a",
+            "http://example.com:22/",
+            "http://" + "user" + ":" + "pw" + "@example.com/a",
+            "https://" + "user" + "@example.com/a",
+        ],
+    )
+    def test_non_whitelisted_port_and_userinfo_rejected(self, fake_http: Any, url: str) -> None:
+        """R2-15：端口白名单仅 80/443，且拒绝 URL 携带 userinfo。"""
         mod = _module()
         _set_response(fake_http, _response(200, self._HTML))
 
-        result = mod.fetch_url("https://example.com:8443/a")
+        result = mod.fetch_url(url)
+
+        assert result["ok"] is False
+        assert result["reason"] == "blocked_target"
+        fake_http.return_value.__enter__.return_value.stream.assert_not_called()
+
+    def test_explicit_default_port_kept_in_host_header(self, fake_http: Any) -> None:
+        mod = _module()
+        _set_response(fake_http, _response(200, self._HTML))
+
+        result = mod.fetch_url("https://example.com:443/a")
 
         assert result["ok"] is True
-        pinned_url, headers, extensions = self._pinned_call(fake_http)
-        assert pinned_url.host == "93.184.216.34"
-        assert pinned_url.port == 8443
-        assert headers["Host"] == "example.com:8443"
-        assert extensions["sni_hostname"] == "example.com"
+        pinned_url, headers, _ = self._pinned_call(fake_http)
+        # httpx.URL 会把显式默认端口归一掉，Host 头也不应多带 :443
+        assert pinned_url.port in (None, 443)
+        assert headers["Host"] == "example.com"
 
     def test_dns_rebinding_second_answer_internal_is_never_used(self, fake_http: Any) -> None:
         """同域名第一次解析公网、第二次解析 127.0.0.1 → 钉 IP 后仍只连已校验公网 IP，

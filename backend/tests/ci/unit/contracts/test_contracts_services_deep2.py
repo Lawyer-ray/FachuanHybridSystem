@@ -136,6 +136,7 @@ class TestSupplementaryAgreementService:
         with pytest.raises(NotFoundError, match="补充协议 99999 不存在"):
             svc.resolve_contract_id(99999)
 
+    @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
     async def test_aresolve_contract_id(self, db):
         from asgiref.sync import sync_to_async

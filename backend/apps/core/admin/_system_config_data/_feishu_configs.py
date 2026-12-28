@@ -130,9 +130,10 @@ def get_wechat_local_configs() -> list[dict[str, Any]]:
             "key": "WECHAT_LOCAL_ENABLED",
             "category": "wechat_local",
             "description": (
-                "微信（本机）投递总开关，默认 false（关闭）。打开后法院短信流程才能把文件发到本机微信；"
-                "关闭时该通道不可用，流程不会尝试本机投递"
+                "微信（本机）投递总开关，默认 false（关闭）。个人电脑版微信走 GUI 模拟存在封号风险，"
+                "默认不启用；打开后仅限显式手动触发路径使用，法院短信自动通知默认不扇出到本机微信"
             ),
+            "value": "false",
             "is_secret": False,
         },
         {

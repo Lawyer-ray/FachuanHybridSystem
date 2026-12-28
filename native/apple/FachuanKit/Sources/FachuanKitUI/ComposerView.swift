@@ -59,6 +59,11 @@ public struct ComposerView: View {
     let activeScopeTitle: String?
     /// 首页居中空态下可将免责提示锚定到窗口底边，避免夹在输入框与快捷胶囊之间。
     let showsDisclaimerFooter: Bool
+    /// 有效阅读宽度（与消息列同宽；宽屏随 ChatLayout 自动放宽，不再写死 780）。
+    let maxContentWidth: CGFloat
+    /// 输入区底部右侧速度统计的气泡 key（稳定 id，不随 33ms 文本变化）。
+    let turnStatsBubbleID: String?
+    let turnStatsDraftKey: DraftKey?
     /// 聊天界面直接加载/切换项目或案件（替代侧栏狭小下拉）。
     let scopeOptions: [ScopeOption]
     let selectedScope: SessionScope
@@ -139,6 +144,9 @@ public struct ComposerView: View {
         transportFailureKind: TransportFailureKind? = nil,
         activeScopeTitle: String? = nil,
         showsDisclaimerFooter: Bool = true,
+        maxContentWidth: CGFloat = 780,
+        turnStatsBubbleID: String? = nil,
+        turnStatsDraftKey: DraftKey? = nil,
         scopeOptions: [ScopeOption] = [],
         selectedScope: SessionScope = .chat,
         onSelectScope: ((SessionScope) -> Void)? = nil,
@@ -187,6 +195,9 @@ public struct ComposerView: View {
         self.transportFailureKind = transportFailureKind
         self.activeScopeTitle = activeScopeTitle
         self.showsDisclaimerFooter = showsDisclaimerFooter
+        self.maxContentWidth = maxContentWidth
+        self.turnStatsBubbleID = turnStatsBubbleID
+        self.turnStatsDraftKey = turnStatsDraftKey
         self.scopeOptions = scopeOptions
         self.selectedScope = selectedScope
         self.onSelectScope = onSelectScope
@@ -260,11 +271,14 @@ public struct ComposerView: View {
                 ComposerDisclaimerFooter(
                     bgMode: bgMode,
                     outputTokens: outputTokens,
-                    inputTokens: inputTokens
+                    inputTokens: inputTokens,
+                    turnStatsBubbleID: turnStatsBubbleID,
+                    turnStatsDraftKey: turnStatsDraftKey,
+                    isStreaming: isStreaming
                 )
             }
         }
-        .frame(maxWidth: 780)
+        .frame(maxWidth: maxContentWidth)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, showsDisclaimerFooter ? FachuanSpacing.lg : 0)
         .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
@@ -421,8 +435,8 @@ public struct ComposerView: View {
             .accessibilityIdentifier("bot.composer.text")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
         .padding(.bottom, 6)
         .disabled(!isEnabled)
     }

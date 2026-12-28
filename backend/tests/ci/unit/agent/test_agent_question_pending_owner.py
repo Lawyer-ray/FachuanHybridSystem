@@ -17,7 +17,7 @@ async def _mk_lawyer(username: str) -> Any:
     return await Lawyer.objects.acreate(username=username, law_firm=firm, password="x")
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_ask_user_without_user_id_inherits_session_owner() -> None:
     """模型发起的提问只给 questions/session_id，user_id 落 NULL 会让待答列表永不命中。"""

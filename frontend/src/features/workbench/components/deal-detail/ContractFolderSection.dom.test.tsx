@@ -119,6 +119,35 @@ describe('ContractFolderSection', () => {
     expect(newBtn.parentElement).toBe(rebind.parentElement)
   })
 
+  it('节头与节级动作统一用 SectionHead / HeaderAction（纯灰标题 + hover 底 + 焦点环）', async () => {
+    api.getContractFolderBinding.mockResolvedValue(null)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    const title = await screen.findByRole('heading', { name: '合同文件夹' })
+    // 标题不再手抄 muted-foreground/80 透明度，直接题 SectionHead 的纯灰
+    expect(title.className).toContain('text-muted-foreground')
+    expect(title.className).not.toContain('muted-foreground/')
+
+    // 绑定入口用 HeaderAction：圆角 + hover 底 + 焦点环，而不是旧的 RailAction
+    const bind = await screen.findByRole('button', { name: '＋ 绑定文件夹' })
+    expect(bind.className).toContain('rounded-tag')
+    expect(bind.className).toContain('hover:bg-secondary')
+    expect(bind.className).toContain('focus-visible:ring-2')
+  })
+
+  it('已绑定：AI 整理 / 改绑定也是 HeaderAction（与案件卡同一套 hover 底）', async () => {
+    api.getContractFolderBinding.mockResolvedValue(BINDING)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    const organize = await screen.findByRole('button', { name: 'AI 整理' })
+    const rebind = screen.getByRole('button', { name: '改绑定' })
+    for (const btn of [organize, rebind]) {
+      expect(btn.className).toContain('rounded-tag')
+      expect(btn.className).toContain('hover:bg-secondary')
+      expect(btn.className).toContain('focus-visible:ring-2')
+    }
+  })
+
   it('standalone：独占一张卡时不画上分隔线（线只属于卡内的节）', async () => {
     api.getContractFolderBinding.mockResolvedValue(null)
     const { container } = wrap(<ContractFolderSection contractId={7} standalone />)

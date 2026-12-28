@@ -29,7 +29,7 @@ from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.db_workers import parallel_db
-from apps.core.services.storage_service import validate_upload
+from apps.core.services.storage_service import to_media_abs, validate_upload
 
 from .fingerprint_service import FingerprintService
 
@@ -232,7 +232,8 @@ class AnalysisService:
         from apps.documents.models.external_template import ExternalTemplate
 
         template: ExternalTemplate = ExternalTemplate.objects.get(pk=template_id)
-        abs_path = Path(settings.MEDIA_ROOT) / template.file_path
+        # B-INJ-17：file_path 统一过 to_media_abs 收敛在 MEDIA_ROOT 内
+        abs_path = to_media_abs(template.file_path)
 
         from docx import Document as DocxDocument
 
@@ -533,8 +534,8 @@ class AnalysisService:
             # 1. 提取结构
             structure_json: dict[str, Any] = self.extract_structure(template_id)
 
-            # 2. 计算指纹
-            abs_path = Path(settings.MEDIA_ROOT) / template.file_path
+            # 2. 计算指纹（B-INJ-17：统一收敛在 MEDIA_ROOT 内）
+            abs_path = to_media_abs(template.file_path)
             fingerprint: str = self._fingerprint_service.compute_fingerprint(abs_path)
             template.structure_fingerprint = fingerprint
             template.save(update_fields=["structure_fingerprint", "updated_at"])

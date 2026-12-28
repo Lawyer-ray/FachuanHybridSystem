@@ -7,45 +7,16 @@ from typing import Any, cast
 from django import forms
 from django.core.exceptions import ValidationError
 
+from apps.core.config.metadata import ENUM_CONFIGS, MULTI_KEY_CONFIGS
 from apps.core.models import SystemConfig
 from apps.core.security.secret_codec import SecretCodec
 from apps.core.security.secret_display import SecretValueUndecryptable, reveal_stored_value
 
-#: 支持多凭证的配置项（每行一个，调用时自动轮询/切换）。
-#:
-#: PADDLEOCR_API_TOKEN 加入原因：单 Key 有提交排队（实测 10010 队列已满），
-#: 而一份 164 页卷宗串行识别要 80 分钟。多 Key 由凭证池轮询分配才能真并行。
-#: 这些 key 的 secret 属性不变，只是提示文案换掉（"每行一个"而不是"留空不改"）。
-#:
-#: YUANDIAN_API_KEYS 加入原因：元典按 Key 维度限流（超限回 429），单 Key 撞限流
-#: 时只能干等；多 Key 由数据源层轮询换下一把才能把并发用满。与 QCC / 天眼查同口径。
-_MULTI_KEY_CONFIGS = {"TIANYANCHA_MCP_API_KEY", "QCC_MCP_API_KEY", "PADDLEOCR_API_TOKEN", "YUANDIAN_API_KEYS"}
+#: 支持多凭证的配置项（单一定义在 ``apps.core.config.metadata``，此处保留历史别名供既有测试导入）。
+_MULTI_KEY_CONFIGS = set(MULTI_KEY_CONFIGS)
 
-#: 枚举型配置：key → ((值, 展示文案), ...)，前台渲染成下拉框而非自由文本框。
-#:
-#: 为什么需要：这些键的合法取值是**封闭集合**（OCR 引擎、模型、开关），自由文本会让人
-#: 手输错一个字就得到运行时 500 或 400（如把 PaddleOCR-VL-1.6 写成 paddleocr_vl16）。
-#: 值一律用小写下划线键（与代码里的模型表一致），展示文案写人话。
-_ENUM_CONFIGS: dict[str, tuple[tuple[str, str], ...]] = {
-    "OCR_PROVIDER": (
-        ("auto", "自动（macOS 优先 Apple Vision，其他平台 RapidOCR）"),
-        ("paddleocr_api", "PaddleOCR 云端 API（推荐）"),
-        ("local", "本地 RapidOCR（生僻字易错，仅离线备用）"),
-        ("mac_vision", "macOS Vision（本地，仅 Darwin）"),
-    ),
-    "PADDLEOCR_API_MODEL": (
-        ("paddleocr_vl_1_6", "PaddleOCR-VL-1.6（最新，生僻字/印章增强，推荐法律文书）"),
-        ("paddleocr_vl_1_5", "PaddleOCR-VL-1.5（高精度版面分析）"),
-        ("paddleocr_vl", "PaddleOCR-VL（版面分析 + OCR）"),
-        ("pp_structure_v3", "PP-StructureV3（文档结构化，表格/版面）"),
-        ("pp_ocrv6", "PP-OCRv6（纯文字 OCR，快但生僻字易错）"),
-        ("pp_ocrv5", "PP-OCRv5（纯文字 OCR，旧版）"),
-    ),
-    "YUANDIAN_MCP_ENABLED": (
-        ("true", "开启：AI 助手挂载元典 MCP 工具"),
-        ("false", "关闭：不挂载（案情不会经 AI 助手发给元典）"),
-    ),
-}
+#: 枚举型配置：key → ((值, 展示文案), ...)（单一定义在 ``apps.core.config.metadata``）。
+_ENUM_CONFIGS: dict[str, tuple[tuple[str, str], ...]] = ENUM_CONFIGS
 
 
 class SystemConfigAdminForm(forms.ModelForm):  # pragma: no cover

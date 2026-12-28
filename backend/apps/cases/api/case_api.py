@@ -5,16 +5,22 @@
 所有 ORM 访问和 Pydantic 序列化均在 sync_to_async 闭包内完成，
 防止 SynchronousOnlyOperation 和 Django Ninja re-validation 时的懒加载。
 
-search / list 端点已补 response=list[CaseOut] 声明（openapi 生成物需要响应形状）：
-_schema.py 内相关嵌套 Schema 均已支持 dict re-validation（resolver 带 dict 分支、
-datetime 字段用 datetime | str 保留 mode="json" 的 ISO 字符串原样透传），
-响应体与裸 dict 路径逐字节一致。get/create/update 仍不使用 response= 注解
-（与 contracts 端点保持一致，避免 Ninja 对已序列化的 dict 做 re-validation）。
+search / list 端点带 response= 声明（openapi 生成物需要响应形状）：_schema.py 内相关
+嵌套 Schema 均已支持 dict re-validation（resolver 带 dict 分支、datetime 字段用
+datetime | str 保留 mode="json" 的 ISO 字符串原样透传），响应体与裸 dict 路径逐字节一致。
+
+list_cases 例外——它把已序列化的 payload 自己渲染成 HttpResponse 直出（见 _render_json）：
+Ninja 的「已是同类型 BaseModel 就跳过校验」快路径（ninja/operation.py:426-447）要求
+`response` 注解是单一类**且**端点返回该 BaseModel 实例，而
+`list[CaseOut] | list[CaseSlimOut]` 是 GenericAlias、端点产出的是 dict → 必然走
+operation.py:452-464 的 `model_validate(ResponseObject(dict))` + `model_dump()`
+全量二次校验（200 行实测 29–34ms）。HttpResponse 被 operation.py:384 原样放行。
+get/create/update 不使用 response= 注解（与 contracts 端点保持一致，避免同样的二次校验）。
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest, HttpResponse
@@ -44,6 +50,19 @@ def _serialize_case(case: Any, *, slim: bool = False) -> dict:
     """
     schema = CaseSlimOut if slim else CaseOut
     return schema.from_orm(case).model_dump(by_alias=True, mode="json")
+
+
+def _render_json(request: HttpRequest, payload: Any) -> str:
+    """把已序列化的 payload 渲染成 JSON 文本，供端点直接塞进 HttpResponse。
+
+    必须走站点渲染器 UTF8JSONRenderer（apiSystem/api.py:41）——它就是 Ninja 默认路径
+    用的那一个：ensure_ascii=False（中文不转义）+ default=str + 紧凑分隔符，并且挂着
+    insight 响应采集钩子。自己拼 json.dumps 少任何一项都会让响应体与 Ninja 路径
+    不再逐字节一致（或丢掉 ActivityEvent）。
+    """
+    from apiSystem.api import UTF8JSONRenderer
+
+    return cast(str, UTF8JSONRenderer().render(request, payload, response_status=200))
 
 
 def _get_case_service() -> CaseService:
@@ -109,7 +128,7 @@ async def list_cases(  # pragma: no cover
     with_total: bool = False,
     search: str | None = None,
     sort: str | None = None,
-) -> list[dict[str, Any]]:
+) -> HttpResponse:
     """获取案件列表（contract_id 可按合同过滤，供前端详情按需加载）
 
     限额策略（返回信封保持裸数组，供前端 workbench/material-prep 现状消费）：
@@ -152,7 +171,7 @@ async def list_cases(  # pragma: no cover
         effective_limit = CASES_DEFAULT_LIMIT
     bounded_offset = max(0, offset)
 
-    def _do() -> list[dict[str, Any]]:
+    def _do() -> HttpResponse:
         if case_number:
             qs = service.search_by_case_number(
                 case_number=case_number,
@@ -208,7 +227,10 @@ async def list_cases(  # pragma: no cover
             warm_reminder_cache_for_cases(raw)
         if with_total:
             response["X-Total-Count"] = str(total)
-        return [_serialize_case(c, slim=slim) for c in raw]
+        # 直出：response 是 Ninja 注入的 temporal response（已是 200 + JSON content_type），
+        # 填好 content 后返回即被 operation.py:384 原样放行，跳掉那次二次校验。
+        response.content = _render_json(request, [_serialize_case(c, slim=slim) for c in raw])
+        return response
 
     return await sync_to_async(_do)()
 
@@ -311,7 +333,15 @@ async def update_case(request: HttpRequest, case_id: int, payload: CaseUpdate) -
 
 @router.delete("/cases/{case_id}")
 async def delete_case(request: HttpRequest, case_id: int) -> dict[str, bool]:  # pragma: no cover
-    """删除案件"""
+    """删除案件（硬删除）。A-11：仅管理员可删。
+
+    全仓无前端/原生调用方（MCP `delete_case` 走审批卡 + 管理员凭据）；案件模型
+    没有主办律师字段，不存在「主办律师可删」的合法口径，统一 `ensure_admin_request`
+    （`is_admin` / `is_superuser`，不含 `is_staff`）+ 服务层二次校验。
+    """
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="仅管理员可删除案件", code="PERMISSION_DENIED")
     service = _get_case_mutation_facade()
     ctx = extract_request_context(request)
 

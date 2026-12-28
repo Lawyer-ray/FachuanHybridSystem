@@ -4,7 +4,11 @@
 除 stream 编排外，``compact_service`` 也复用同一套会话 env 与凭证铸造逻辑。
 
 注入的变量清单：``FACHUAN_SESSION_ID`` / ``FACHUAN_USER_ID`` / ``FACHUAN_RUN_ID``
-/ ``FACHUAN_USER_TOKEN`` / ``FACHUAN_APPROVAL_URL`` / ``FACHUAN_INTERNAL_TOKEN``。
+/ ``FACHUAN_USER_TOKEN`` / ``FACHUAN_APPROVAL_URL`` / ``FACHUAN_APPROVAL_TOKEN``。
+
+**绝不注入**共享密钥 ``FACHUAN_INTERNAL_TOKEN``（A-13）：该密钥同时用于 worker 间
+控制面转发，泄漏后可跨用户冒充。pi 子进程只拿按本次会话/用户/run 铸造的短期
+审批 token（见 ``pi/approval_token.py``），只能为这一场会话发审批请求。
 
 跨 worker 转发的可达地址由 ``FACHUAN_WORKER_ADDR``（``host:port``）覆盖；未配置时
 回退 ``127.0.0.1:FACHUAN_WORKER_PORT``（默认 8002）。多实例 / 跨主机部署必须
@@ -19,6 +23,7 @@ import uuid
 from asgiref.sync import sync_to_async
 
 from ...models import AgentSession
+from ...pi.approval_token import APPROVAL_TOKEN_ENV, mint_approval_token
 from ...pi.user_token import USER_TOKEN_ENV, mint_user_access_token
 
 #: 本进程对其它 worker 的可达地址（``host:port``）。多实例 / 跨主机部署必须显式
@@ -76,6 +81,9 @@ def session_env(
     - ``FACHUAN_USER_TOKEN``：律师本人的 access token，mcp.json 以 ``${...}`` 引用
       作为 Authorization 头（见 ``pi/user_token.py``）。**无 token 也要写空串**：
       让 pi 的变量展开得到空值而不是保留字面量，mcp_server 据此回退服务账号。
+    - ``FACHUAN_APPROVAL_TOKEN``：本场会话的短期审批凭证（绑定 session/user/run）。
+      子进程**不再**拿到共享密钥 ``FACHUAN_INTERNAL_TOKEN``（A-13）：共享密钥能配
+      任意 ``X-Internal-User-Id``，泄漏即可跨用户控制会话。
     """
     env: dict[str, str] = {USER_TOKEN_ENV: user_token}
     if session is not None:
@@ -88,9 +96,11 @@ def session_env(
     approval_url = os.environ.get("FACHUAN_APPROVAL_URL", "").strip()
     if approval_url:
         env["FACHUAN_APPROVAL_URL"] = approval_url
-    token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "").strip()
-    if token:
-        env["FACHUAN_INTERNAL_TOKEN"] = token
+    env[APPROVAL_TOKEN_ENV] = mint_approval_token(
+        session_id=str(session.session_id) if session is not None else "",
+        user_id=user_id,
+        run_id=run_id,
+    )
     return env
 
 

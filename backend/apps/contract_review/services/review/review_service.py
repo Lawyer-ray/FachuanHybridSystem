@@ -33,6 +33,7 @@ from ..formatting.docx_formatter import DocxFormatter
 from ..formatting.docx_revision_tool import DocxRevisionTool
 from ..formatting.page_numbering import PageNumbering
 from .contract_reviewer import ContractReviewer, ReviewResult
+from .paragraph_text_index import ParagraphTextIndex
 from .party_identifier import PartyIdentifier
 from .typo_checker import TypoChecker
 
@@ -570,6 +571,9 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
 
         llm: LLMService = get_llm_service()
         revision_tool = DocxRevisionTool()
+        # 段落文本索引：整轮修订共用一个（一次抓取全 doc 段落文本），
+        # 否则每处修订都要重拼全部段落，O(n²)
+        paragraph_index = ParagraphTextIndex(doc)
 
         # 启用修订模式（Track Changes）
         enable_track_changes(doc)
@@ -596,7 +600,12 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
             typo_applied = 0
             for typo in typos:
                 applied = _apply_to_any_paragraph(
-                    doc, revision_tool, typo.original, typo.corrected, author=task.reviewer_name
+                    doc,
+                    revision_tool,
+                    typo.original,
+                    typo.corrected,
+                    author=task.reviewer_name,
+                    index=paragraph_index,
                 )
                 if applied:
                     typo_applied += 1
@@ -671,7 +680,12 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
             review_applied = 0
             for rev in reviews:
                 applied = _apply_to_any_paragraph(
-                    doc, revision_tool, rev.original, rev.suggested, author=task.reviewer_name
+                    doc,
+                    revision_tool,
+                    rev.original,
+                    rev.suggested,
+                    author=task.reviewer_name,
+                    index=paragraph_index,
                 )
                 if applied:
                     review_applied += 1
@@ -701,7 +715,12 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
             review_applied = 0
             for rev in reviews_only:
                 applied = _apply_to_any_paragraph(
-                    doc, revision_tool, rev.original, rev.suggested, author=task.reviewer_name
+                    doc,
+                    revision_tool,
+                    rev.original,
+                    rev.suggested,
+                    author=task.reviewer_name,
+                    index=paragraph_index,
                 )
                 if applied:
                     review_applied += 1
@@ -790,13 +809,23 @@ def _update_step(repository: ReviewTaskRepository, task: ReviewTask, step: str) 
 
 
 def _apply_to_any_paragraph(  # pragma: no cover
-    doc: DocumentType, tool: DocxRevisionTool, original: str, replacement: str, author: str = ""
+    doc: DocumentType,
+    tool: DocxRevisionTool,
+    original: str,
+    replacement: str,
+    author: str = "",
+    index: ParagraphTextIndex | None = None,
 ) -> bool:
-    """遍历所有段落查找原文并应用修订，不依赖 LLM 返回的段落索引"""
+    """在文档里找到含原文的段落并应用修订，不依赖 LLM 返回的段落索引
+
+    ``index`` 是跨修订复用的段落文本索引（见 ``ParagraphTextIndex``）：不传则临时
+    建一个（等价于只修一处）；落笔改动过的段落会立即刷新它的缓存文本。
+    """
     if not original:
         return False
-    for para in doc.paragraphs:
-        if original in para.text:
-            if tool.apply_revision(para, original, replacement, author=author or None):
-                return True
+    paragraph_index = index or ParagraphTextIndex(doc)
+    for position, para in paragraph_index.candidates(original):
+        if tool.apply_revision(para, original, replacement, author=author or None):
+            paragraph_index.refresh(position)
+            return True
     return False

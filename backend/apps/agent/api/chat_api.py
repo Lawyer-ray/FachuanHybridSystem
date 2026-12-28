@@ -47,6 +47,7 @@ from ..services.chat_service import (
     stream_chat,
     stream_multi,
 )
+from ..services.control_token import CONTROL_TOKEN_HEADER, verify_control_assertion
 from ..services.event_bus import record_frame, replay_events
 from ..services.live_sessions import (
     INTERNAL_USER_HEADER,
@@ -87,15 +88,28 @@ class _Caller:
     internal: bool
 
 
-async def _resolve_caller(request: Any) -> _Caller:
+def _internal_control_assertion(request: Any) -> str:
+    """读内部转发会话绑定断言头（缺失返回空串）。"""
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return ""
+    value = headers.get(CONTROL_TOKEN_HEADER)
+    return "" if value is None else str(value).strip()
+
+
+async def _resolve_caller(request: Any, *, session_id: str, action: str) -> _Caller:
     """解析 steer / follow-up / abort / clear-queue 的调用者。
 
     这些端点用 ``auth=None``（参照 ``approval_api.py`` 的内部回调写法）绕开 Ninja
     自动鉴权，因此这里必须把两条通路都验完：
 
     - ``X-Internal-Token``（worker 间转发，与审批回调同源）：还要求
-      ``X-Internal-User-Id`` 带上原用户 id，下方仍按该用户做会话归属过滤——
-      只有 token 没有用户 id 一律拒绝，避免内部通路变成跨用户操作。
+      ``X-Internal-User-Id`` 带上原用户 id，**并且**要求
+      ``X-Internal-Control-Token`` 是一枚由 ``DJANGO_SECRET_KEY`` 签名、绑定
+      ``(session_id, user_id, action)`` 的短期断言（见
+      ``services/control_token.py``）。只凭共享密钥 + 自报用户 id 不能冒充
+      他人操作会话（A-13）：共享密钥已不再注入 pi 子进程，断言还绑定到具体
+      会话与动作，换会话/换动作/换用户全部拒绝。下方仍按该用户做会话归属过滤。
     - 其余请求交给 ``JWTOrSessionAuth``；认证不过返回 401。**必须走
       ``sync_to_async``**：JWT 校验与 session 认证都会查库，直接在异步视图里
       调用会触发 Django 的 ``SynchronousOnlyOperation``（Ninja 自己的鉴权也是
@@ -109,7 +123,17 @@ async def _resolve_caller(request: Any) -> _Caller:
         raw = str(raw).strip()
         if raw and not raw.isdigit():
             raise HttpError(403, "内部转发用户标识非法")
-        return _Caller(user_id=int(raw) if raw else None, internal=True)
+        user_id = int(raw) if raw else None
+        assertion = _internal_control_assertion(request)
+        if not verify_control_assertion(assertion, session_id=session_id, user_id=user_id, action=action):
+            logger.warning(
+                "内部转发控制断言校验失败 session=%s action=%s user=%s",
+                session_id,
+                action,
+                user_id,
+            )
+            raise HttpError(403, "内部转发缺少有效的会话绑定断言")
+        return _Caller(user_id=user_id, internal=True)
     user = await sync_to_async(_USER_AUTH, thread_sensitive=True)(request)
     if user is None:
         raise HttpError(401, "未认证")
@@ -611,7 +635,7 @@ async def steer_running_session(  # pragma: no cover
     ``auth=None`` 不是去掉鉴权：:func:`_resolve_caller` 仍验 JWT/session，
     worker 转发则走 ``X-Internal-Token`` + ``X-Internal-User-Id``。
     """
-    caller = await _resolve_caller(request)
+    caller = await _resolve_caller(request, session_id=session_id, action="steer")
     session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
@@ -643,7 +667,7 @@ async def follow_up_running_session(  # pragma: no cover
     payload: SteerIn,
 ) -> Any:
     """追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。"""
-    caller = await _resolve_caller(request)
+    caller = await _resolve_caller(request, session_id=session_id, action="follow-up")
     session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
@@ -681,7 +705,7 @@ async def abort_running_session(request: Any, session_id: str) -> Any:  # pragma
     ``abort()`` 只发取消信号、不 await 被取消的 ``run_task``，所以取消不会
     变成这个 HTTP 请求的 500。
     """
-    caller = await _resolve_caller(request)
+    caller = await _resolve_caller(request, session_id=session_id, action="abort")
     session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
@@ -703,7 +727,7 @@ async def abort_running_session(request: Any, session_id: str) -> Any:  # pragma
 @router.delete("/sessions/{session_id}/queue", auth=None, response=ClearQueueOut)
 async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: no cover
     """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。"""
-    caller = await _resolve_caller(request)
+    caller = await _resolve_caller(request, session_id=session_id, action="queue")
     session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")

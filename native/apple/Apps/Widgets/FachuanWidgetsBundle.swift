@@ -1,4 +1,6 @@
+#if os(iOS)
 import ActivityKit
+#endif
 import SwiftUI
 import WidgetKit
 
@@ -7,7 +9,9 @@ import WidgetKit
 struct FachuanWidgetsBundle: WidgetBundle {
     var body: some Widget {
         FachuanQuickAskWidget()
+        #if os(iOS)
         FachuanTaskLiveActivity()
+        #endif
     }
 }
 
@@ -79,6 +83,7 @@ struct FachuanQuickAskWidget: Widget {
 
 // MARK: - 灵动岛与锁屏实时活动
 
+#if os(iOS)
 struct FachuanTaskLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FachuanTaskActivityAttributes.self) { context in
@@ -143,3 +148,4 @@ struct FachuanTaskLiveActivity: Widget {
         }
     }
 }
+#endif

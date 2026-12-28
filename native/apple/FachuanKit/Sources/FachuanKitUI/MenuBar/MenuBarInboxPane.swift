@@ -67,6 +67,39 @@ public struct MenuBarInboxPane: View {
             searchTask?.cancel()
             toastTask?.cancel()
         }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: false,
+            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: quickLookAttachment != nil
+        ) {
+            triggerQuickLook()
+        }
+    }
+
+    @MainActor
+    var quickLookAttachment: InboxAttachment? {
+        guard let detail = store.inboxDetail, detail.id == store.inboxSelectedMessageId else { return nil }
+        return detail.attachments.first
+    }
+
+    /// MAC-02：空格速览当前邮件详情首件附件（焦点在搜索框/编辑器时由 QuickLookFocusGuard 原样放行）。
+    @MainActor
+    func triggerQuickLook() {
+        guard !FachuanFilePreviewAccess.isPrivacyShielded(),
+              let detail = store.inboxDetail, detail.id == store.inboxSelectedMessageId,
+              let attachment = detail.attachments.first else { return }
+        let messageId = detail.id
+        let partIndex = attachment.partIndex
+        let fallbackName = attachment.displayName
+        Task { @MainActor in
+            guard let file = await store.fetchInboxAttachment(messageId: messageId, partIndex: partIndex) else { return }
+            guard !FachuanFilePreviewAccess.isPrivacyShielded() else { return }
+            let trimmed = file.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = QuickLookLocalPreview.shared.present(
+                data: file.data,
+                filename: trimmed.isEmpty ? fallbackName : trimmed
+            )
+        }
     }
 
     // MARK: - Left column (270pt)
@@ -237,6 +270,32 @@ public struct MenuBarInboxPane: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowAccessibilityLabel(row))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .fachuanMenuBarInboxContextMenu(
+            row: row,
+            capabilities: ContextMenuCapabilities(
+                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                hasWeChatService: MacSharingBridge.isWeChatAvailable
+            )
+        ) { action in
+            handleInboxContextAction(action, row: row)
+        }
+    }
+
+
+    /// MAC-01：收件箱行级右键动作（与列表主操作同源：选中/标已读）。
+    private func handleInboxContextAction(_ action: String, row: InboxMessageRow) {
+        switch action {
+        case "menubar.inbox.openDetail":
+            Task { @MainActor in await store.selectInboxMessage(row.id) }
+        case "menubar.inbox.toggleRead":
+            Task { @MainActor in
+                _ = await store.toggleInboxRead(messageId: row.id, read: row.isUnread)
+            }
+        case "menubar.inbox.copySubject":
+            fachuanCopy(row.subject)
+        default:
+            break
+        }
     }
 
     /// 原型 `.msg-subject` 12.5/650（未读）/500；`.msg-time` 10.5 subtle；来源标签在第二行行尾。
@@ -247,6 +306,10 @@ public struct MenuBarInboxPane: View {
         let time = rowTimeText(row.receivedAt)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // MAC-20：立案退回补正（urgency_tag=filing_correction）红色高优徽标。
+                if let badge = urgencyBadge(for: row.urgencyTag) {
+                    FilingCorrectionUrgencyBadge(badge: badge)
+                }
                 Text(subject)
                     .menuBarFont(12.5, weight: row.isUnread ? .semibold : .medium)
                     .foregroundStyle(theme.fg(for: colorScheme))

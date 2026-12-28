@@ -46,6 +46,7 @@ from apps.cases.services.material.scan_archive_naming import (
     LAWYER_ZONE_KEYWORD,
     PAREN_CLOSE,
     PAREN_OPEN,
+    assert_safe_filename,
     build_archive_name,
     canonical_doc_type,
     clean_doc_type,
@@ -380,7 +381,16 @@ class CaseMaterialArchiveService:
 
         write_dir.mkdir(parents=True, exist_ok=True)
         filename = self._unique_name(write_dir, filename, claimed)
+        # B-INJ-12 纵深：落盘前再断言一次（clean_doc_type / build_archive_name 已清洗，
+        # 这里拦调用方绕过、既有文件名被篡改、或目标路径本身是符号链接逃逸的情况）。
+        try:
+            assert_safe_filename(filename)
+        except ValueError:
+            return _Outcome(None, f"文件名越界：{filename}")
         path = write_dir / filename
+        resolved_root = root.resolve()
+        if path.is_symlink() or not path.resolve().is_relative_to(resolved_root):
+            return _Outcome(None, f"目标文件越界：{filename}")
         with path.open("wb") as handle:
             handle.write(item.content)
         claimed.setdefault(write_dir, set()).add(filename)
