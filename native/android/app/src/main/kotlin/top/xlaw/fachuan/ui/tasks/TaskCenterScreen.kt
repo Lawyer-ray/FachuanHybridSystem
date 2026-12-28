@@ -465,7 +465,11 @@ private fun UsageSummaryCard(
                             text = byModel.take(3).joinToString(" · ") { row ->
                                 "${row.model.ifBlank {
                                     "未记录模型"
-                                }} ${usageTokenLabel(row.inputTokens + row.outputTokens)}"
+                                }} ${
+                                    usageTokenLabel(
+                                        usageBilledTokens(row.inputTokens, row.outputTokens, row.cacheWriteTokens),
+                                    )
+                                }"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -494,8 +498,16 @@ private fun UsageSummaryCard(
 data class UsageTrendBar(val day: String, val tokens: Long, val fraction: Float)
 
 /**
+ * 计费口径 token（纯函数）：与后端 `UsageSummary.total_tokens`（`usage_stats.py`）一致，
+ * 即 `input + output + cacheWrite`，**不含** `cacheRead`（重读的累计前缀，计入会让花费虚高数倍）。
+ */
+internal fun usageBilledTokens(inputTokens: Long, outputTokens: Long, cacheWriteTokens: Long): Long =
+    inputTokens + outputTokens + cacheWriteTokens
+
+/**
  * 近 N 天 token 趋势（纯函数）：忽略 `day` 为空的脏行，同一天重复行合并求和，
  * 按 `day` 字符串升序后取最后 [maxBars] 条；`maxBars <= 0` 回退 7。
+ * 每日 token 口径与卡头 `UsageSummary.total_tokens` 对齐（[usageBilledTokens]，不含 cacheRead）。
  */
 internal fun usageTrendBars(rows: List<UsageDailyRow>, maxBars: Int = 7): List<UsageTrendBar> {
     val limit = if (maxBars <= 0) 7 else maxBars
@@ -503,7 +515,7 @@ internal fun usageTrendBars(rows: List<UsageDailyRow>, maxBars: Int = 7): List<U
     rows.forEach { row ->
         val day = row.day.trim()
         if (day.isEmpty()) return@forEach
-        val tokens = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens
+        val tokens = usageBilledTokens(row.inputTokens, row.outputTokens, row.cacheWriteTokens)
         totals[day] = (totals[day] ?: 0L) + tokens.coerceAtLeast(0L)
     }
     if (totals.isEmpty()) return emptyList()
