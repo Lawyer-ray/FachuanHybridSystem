@@ -453,11 +453,17 @@ async def probe_server(user: Any, server_id: str) -> dict[str, Any]:
 
     server, spec = await sync_to_async(_load_probe_target, thread_sensitive=True)(user, server_id)
 
-    def _client_factory(**kwargs: Any) -> httpx2.AsyncClient:
-        merged_headers = {**(kwargs.get("headers") or {}), **spec.headers}
+    def _client_factory(
+        headers: dict[str, str] | None = None,
+        timeout: httpx2.Timeout | None = None,
+        auth: httpx2.Auth | None = None,
+    ) -> httpx2.AsyncClient:
+        del timeout
+        merged_headers = {**(headers or {}), **spec.headers}
         return httpx2.AsyncClient(
             headers=merged_headers,
             timeout=httpx2.Timeout(PROBE_TIMEOUT_SECONDS),
+            auth=auth,
             trust_env=False,
             follow_redirects=False,
         )

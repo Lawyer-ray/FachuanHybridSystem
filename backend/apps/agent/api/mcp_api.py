@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -47,7 +47,7 @@ async def _translating() -> AsyncIterator[None]:
         raise HttpError(422, str(exc)) from exc
 
 
-async def _invoke(func: Any, *args: Any, **kwargs: Any) -> Any:
+async def _invoke[T](func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     async with _translating():
         return await sync_to_async(func, thread_sensitive=True)(*args, **kwargs)
 
