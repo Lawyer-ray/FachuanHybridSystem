@@ -202,19 +202,24 @@ final class MacTypeWideLayoutTests: XCTestCase {
 
     func testOutlinePanelMetricsShrinksToContentWithoutBlankTail() {
         let metrics = TurnOutlinePanelMetrics.self
-        // 4 行：无 +82 固定留白，按 4*44 + 3*3 + header 34 + padding 20 + gap 3 精确计算。
-        let four: CGFloat = metrics.panelHeight(turnCount: 4)
-        let padPart: CGFloat = CGFloat(metrics.padding) * 2
-        let headerPart: CGFloat = CGFloat(metrics.headerHeight)
-        let gapPart: CGFloat = CGFloat(metrics.rowSpacing)
-        let rowPart: CGFloat = CGFloat(4) * CGFloat(metrics.rowBaseHeight)
-        let rowGapPart: CGFloat = CGFloat(3) * CGFloat(metrics.rowSpacing)
-        let expectedFour: CGFloat = padPart + headerPart + gapPart + rowPart + rowGapPart
+        // R4-001：视口高度必须把 LazyVStack 的 `.padding(.top, gap)` 与 `.padding(.bottom, pad)` 计入，
+        // 否则 4 行内容 > 视口、第 4 行被挤出且出现内部滚动条。
+        let pad = metrics.panelPadding()
+        let gap = metrics.rowSpacing()
+        let row = metrics.rowHeight()
+        let fourContent = 4 * row + 4 * gap + pad
+        XCTAssertEqual(metrics.scrollContentHeight(turnCount: 4), fourContent, accuracy: 0.001)
+        XCTAssertEqual(metrics.viewportHeight(turnCount: 4), fourContent, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(metrics.viewportHeight(turnCount: 4), fourContent, "4 行内容必须全部落在视口内")
+        // popover 总高 = 头部（含 0.5pt 分隔线）+ 视口，与 4 行实际内容差 ≤ 1pt。
+        let expectedFour = metrics.headerTotalHeight() + fourContent
+        let four = metrics.panelHeight(turnCount: 4)
         XCTAssertEqual(four, expectedFour, accuracy: 0.001)
-        XCTAssertLessThan(four, 260, "4 行 popover 紧贴内容（242 = 自身精确高度），无 +82 固定留白")
-        // 12 行：恰好 360 视口封顶（含行距），总高不再爆炸。
+        XCTAssertLessThanOrEqual(abs(four - (metrics.headerHeight + 0.5 + fourContent)), 1, "4 行总高紧贴内容")
+        XCTAssertLessThan(four, 340, "4 行 popover 紧贴内容，无 +82 固定留白")
+        // 12 行：恰好 360 视口封顶（含行距与底部 pad），总高不再爆炸。
         let twelve: CGFloat = metrics.panelHeight(turnCount: 12)
-        let expectedTwelve: CGFloat = padPart + headerPart + gapPart + CGFloat(metrics.scrollMaxHeight)
+        let expectedTwelve: CGFloat = metrics.headerTotalHeight() + metrics.scrollMaxHeight
         XCTAssertEqual(metrics.viewportHeight(turnCount: 12), metrics.scrollMaxHeight)
         XCTAssertEqual(twelve, expectedTwelve, accuracy: 0.001)
         // 13 行：封顶不再增长（内部滚动）。
@@ -222,18 +227,29 @@ final class MacTypeWideLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(metrics.viewportHeight(turnCount: 20), 360)
         // 0 行安全。
         XCTAssertEqual(metrics.viewportHeight(turnCount: 0), 0)
-        // 字号联动：160% 下行高/间隙小步放大但受几何曲线封顶。
+        // 字号联动：160% 下行高/间隙小步放大但受几何曲线封顶；视口公式同步放大仍 ≥ 4 行内容。
         XCTAssertGreaterThan(metrics.rowHeight(textScale: 1.6), metrics.rowHeight(textScale: 1.0))
         let maxRowHeight: CGFloat = CGFloat(metrics.rowBaseHeight) * CGFloat(FachuanGeometryScale.maximum) + 0.001
         XCTAssertLessThanOrEqual(metrics.rowHeight(textScale: 1.6), maxRowHeight)
+        let fourAt160 = metrics.viewportHeight(turnCount: 4, textScale: 1.6)
+        let fourContentAt160 = metrics.scrollContentHeight(turnCount: 4, textScale: 1.6)
+        XCTAssertEqual(fourAt160, fourContentAt160, accuracy: 0.001)
+        XCTAssertEqual(metrics.panelHeight(turnCount: 4, textScale: 1.6),
+                       metrics.headerTotalHeight(textScale: 1.6) + fourAt160, accuracy: 0.001)
     }
 
     func testOutlineListSourceUsesAdaptiveHeightAndRedesignedRow() throws {
         let src = try uiSource("TurnOutlineView.swift")
+        let metrics = try uiSource("TurnOutlinePanelMetrics.swift")
         XCTAssertFalse(src.contains("+ 82"), "不再有 +82 固定留白")
         XCTAssertFalse(src.contains("frame(height: min(panelHeight, 372)"), "不再用 372 固定大 frame")
         XCTAssertFalse(src.contains("+ CGFloat(turns.count > Self.scrollAfter ? 20 : 82)"), "旧 panelHeight 公式已删除")
         XCTAssertTrue(src.contains("TurnOutlinePanelMetrics.panelHeight(turnCount: turns.count, textScale: textScale)"))
+        // R4-001 源码守卫：`viewportHeight` 含 LazyVStack 的 top gap + bottom pad，公式与视图自洽。
+        XCTAssertTrue(metrics.contains("scrollContentHeight(turnCount: turnCount, textScale: textScale), scrollMaxHeight"))
+        XCTAssertTrue(metrics.contains("CGFloat(count) * row + CGFloat(count - 1) * gap + gap + pad"))
+        XCTAssertTrue(src.contains(".padding(.top, gap)"))
+        XCTAssertTrue(src.contains(".padding(.bottom, pad)"))
         XCTAssertTrue(src.contains("FachuanColor.border.opacity(0.5)"), "头部下方 1px 分隔")
         XCTAssertTrue(src.contains("fachuanFont(.small, weight: isActive ? .semibold : nil)"), "预览升 small 且可两行")
         XCTAssertTrue(src.contains("lineLimit(2)"), "预览可读两行")

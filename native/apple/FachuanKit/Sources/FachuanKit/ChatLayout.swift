@@ -69,8 +69,8 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
     public static let `default` = ChatLayoutPolicy()
 
     /// 侧栏理想宽随界面字号放宽（1.0 → 304；1.6 → 348；夹在 sidebarMaximumWidth 内），
-    /// 避免 160% 时侧栏标题被过早截断。
-    public static let sidebarTextScaleBonusPerUnit: CGFloat = 73.33
+    /// 避免 160% 时侧栏标题被过早截断。（44 / 0.6 = 73.333…，1.6 时精确落 348 而非 347.998）
+    public static let sidebarTextScaleBonusPerUnit: CGFloat = 73.33333333333333
 
     public func scaledSidebarIdealWidth(textScale: CGFloat) -> CGFloat {
         let applied = textScale.isFinite ? min(max(textScale, FachuanTextScaleBounds.lower), FachuanTextScaleBounds.upper) : 1

@@ -355,44 +355,6 @@ public struct TurnOutlineOverlayButton: View {
     }
 }
 
-/// 轮次大纲 popover 的版式纯函数（高度按实际行数收缩，短列表不留大片空白）。
-public enum TurnOutlinePanelMetrics {
-    public static let width: CGFloat = 348
-    public static let padding: CGFloat = 10
-    public static let headerHeight: CGFloat = 34
-    public static let rowBaseHeight: CGFloat = 44
-    public static let rowSpacing: CGFloat = 3
-    public static let scrollMaxHeight: CGFloat = 360
-    public static let maxVisibleRows = 12
-
-    public static func rowHeight(textScale: CGFloat = 1) -> CGFloat {
-        FachuanGeometryScale.scaled(rowBaseHeight, textScale: textScale)
-    }
-
-    public static func rowSpacing(textScale: CGFloat = 1) -> CGFloat {
-        max(2, FachuanGeometryScale.scaled(rowSpacing, textScale: textScale))
-    }
-
-    /// 结果视口高度：按行数与行距精确累加，超过 12 行封顶 360（内部滚动）。
-    public static func viewportHeight(turnCount: Int, textScale: CGFloat = 1) -> CGFloat {
-        let count = max(0, turnCount)
-        guard count > 0 else { return 0 }
-        let row = rowHeight(textScale: textScale)
-        let gap = rowSpacing(textScale: textScale)
-        let raw = CGFloat(count) * row + CGFloat(max(0, count - 1)) * gap
-        return min(raw, scrollMaxHeight)
-    }
-
-    /// popover 总高度 = 内边距 + 头部 + 视口（无固定 +82 留白）。
-    public static func panelHeight(turnCount: Int, textScale: CGFloat = 1) -> CGFloat {
-        let pad = FachuanGeometryScale.scaled(padding, textScale: textScale)
-        let header = FachuanGeometryScale.scaled(headerHeight, textScale: textScale)
-        let gap = rowSpacing(textScale: textScale)
-        let viewport = viewportHeight(turnCount: turnCount, textScale: textScale)
-        return pad * 2 + header + gap + viewport
-    }
-}
-
 /// 轮次大纲列表（竖排：轮号 badge + 两行问题预览 + 提问时刻；长会话内部滚动）。
 public struct TurnOutlineListView: View {
     public let turns: [TurnOutlineItem]
@@ -419,12 +381,15 @@ public struct TurnOutlineListView: View {
     }
 
     public var body: some View {
-        let pad = FachuanGeometryScale.scaled(TurnOutlinePanelMetrics.padding, textScale: textScale)
+        let pad = TurnOutlinePanelMetrics.panelPadding(textScale: textScale)
         let headerH = FachuanGeometryScale.scaled(TurnOutlinePanelMetrics.headerHeight, textScale: textScale)
         let viewport = TurnOutlinePanelMetrics.viewportHeight(turnCount: turns.count, textScale: textScale)
         let gap = TurnOutlinePanelMetrics.rowSpacing(textScale: textScale)
         VStack(alignment: .leading, spacing: 0) {
             panelHeader(pad: pad, height: headerH)
+            // 视口高度已把 `.padding(.top, gap)` 与 `.padding(.bottom, pad)` 计入（
+            // 见 `TurnOutlinePanelMetrics.scrollContentHeight`），列表内容与视口严格相等：
+            // ≤12 行全部可见不滚动，>12 行封顶 360 内部滚动。
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: gap) {
                     ForEach(turns) { turn in
@@ -472,6 +437,9 @@ public struct TurnOutlineListView: View {
         let isActive = turn.promptId == activePromptId
         let isHovered = hoveredPromptId == turn.promptId
         let rowH = TurnOutlinePanelMetrics.rowHeight(textScale: textScale)
+        let badgeW = FachuanGeometryScale.scaled(22, textScale: textScale)
+        let badgeH = FachuanGeometryScale.scaled(20, textScale: textScale)
+        let verticalPad = FachuanGeometryScale.scaled(6, textScale: textScale)
         let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
         Button {
             onJump(turn.promptId)
@@ -482,7 +450,7 @@ public struct TurnOutlineListView: View {
                     .fachuanFont(.micro, weight: .medium)
                     .foregroundStyle(isActive ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
                     .monospacedDigit()
-                    .frame(width: 22, height: 20)
+                    .frame(width: badgeW, height: badgeH)
                     .background(
                         isActive ? FachuanColor.accentPillBg : FachuanColor.muted.opacity(0.6),
                         in: RoundedRectangle(cornerRadius: FachuanRadius.tag + 2, style: .continuous)
@@ -504,7 +472,7 @@ public struct TurnOutlineListView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, verticalPad)
             .frame(maxWidth: .infinity, minHeight: rowH, alignment: .topLeading)
             .background(
                 isActive ? FachuanColor.secondary : (isHovered ? FachuanColor.secondary.opacity(0.6) : Color.clear),
