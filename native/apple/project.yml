@@ -277,6 +277,7 @@ targets:
       - path: Apps/Shared/WebLifecycleController.swift
       - path: Apps/Shared/AppModel+AuthAndWeb.swift
       - path: Apps/Shared/AppModel+Ecosystem.swift
+      - path: Apps/Shared/AppModel+WidgetAndRouteWiring.swift
       - path: Apps/Shared/OpenEventBridge.swift
       - path: Apps/Shared/BiometricLockController.swift
       - path: Apps/Shared/BotTabView.swift

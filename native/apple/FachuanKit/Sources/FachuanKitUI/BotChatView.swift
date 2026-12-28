@@ -417,8 +417,8 @@ public struct BotChatView: View {
                     isLoading: caseDeadlineSlice.isLoading,
                     hasLoaded: caseDeadlineSlice.hasLoaded,
                     errorMessage: caseDeadlineSlice.errorMessage,
-                    onRetry: caseDeadlineSlice.onRetry,
-                    onOpenWeb: deadlineWebAction
+                    onRetry: caseDeadlineSlice.onRetry, onOpenWeb: deadlineWebAction,
+                    onSyncToCalendar: caseDeadlineSlice.onSyncToCalendar
                 )
                 .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)

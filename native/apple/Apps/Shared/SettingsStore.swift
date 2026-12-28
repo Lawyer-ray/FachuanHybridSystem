@@ -57,7 +57,7 @@ final class SettingsStore {
         static let screenShareStealthEnabled = "fachuan.screenShareStealthEnabled"
         static let pasteboardHistoryOptOutEnabled = "fachuan.pasteboardHistoryOptOutEnabled"
         static let updateChannel = "fachuan.updateChannel"
-        static let fileProviderEnabled = "fachuan.fileProviderEnabled"
+        static let fileProviderEnabled = "fachuan.fileProviderEnabled", dockBadgeEnabled = "fachuan.dockBadgeEnabled"
     }
 
     // MARK: - 导出 / 重置（B09）
@@ -194,23 +194,20 @@ final class SettingsStore {
     var biometricLockEnabled: Bool {
         didSet { defaults.set(biometricLockEnabled, forKey: DefaultsKey.biometricLockEnabled) }
     }
-
     /// 切后台后触发生物识别锁定的超时分钟数（0 = 立即锁定）。
     var biometricLockTimeoutMinutes: Int {
         didSet { defaults.set(biometricLockTimeoutMinutes, forKey: DefaultsKey.biometricLockTimeoutMinutes) }
     }
-
     /// macOS 全局热键 `⌥Space` 呼出悬浮速问窗。
     var globalHotKeyEnabled: Bool {
         didSet { defaults.set(globalHotKeyEnabled, forKey: DefaultsKey.globalHotKeyEnabled) }
     }
-
     var screenShareStealthEnabled: Bool { didSet { defaults.set(screenShareStealthEnabled, forKey: DefaultsKey.screenShareStealthEnabled) } }
     var pasteboardHistoryOptOutEnabled: Bool { didSet { defaults.set(pasteboardHistoryOptOutEnabled, forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) } }
     var updateChannel: String { didSet { let n = updateChannel == "beta" ? "beta" : "stable"; if n != updateChannel { updateChannel = n }; defaults.set(n, forKey: DefaultsKey.updateChannel) } }
     /// 访达侧边栏「法穿案卷」云盘挂载开关（MAC-09；默认关闭，开启才向 FileProvider 注册 Domain）。
     var fileProviderEnabled: Bool { didSet { defaults.set(fileProviderEnabled, forKey: DefaultsKey.fileProviderEnabled) } }
-
+    var dockBadgeEnabled: Bool { didSet { defaults.set(dockBadgeEnabled, forKey: DefaultsKey.dockBadgeEnabled) } }
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
     var windowRestorationPolicy: String {
         didSet { defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy); applyWindowRestorationPolicy() }
@@ -375,6 +372,7 @@ final class SettingsStore {
         self.pasteboardHistoryOptOutEnabled = (defaults.object(forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) as? Bool) ?? true
         self.updateChannel = defaults.string(forKey: DefaultsKey.updateChannel) == "beta" ? "beta" : "stable"
         self.fileProviderEnabled = (defaults.object(forKey: DefaultsKey.fileProviderEnabled) as? Bool) ?? false
+        self.dockBadgeEnabled = (defaults.object(forKey: DefaultsKey.dockBadgeEnabled) as? Bool) ?? false
         self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
         let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
         self.textScale = FachuanTextScale.clamped(
@@ -555,6 +553,7 @@ final class SettingsStore {
         pasteboardHistoryOptOutEnabled = true
         updateChannel = "stable"
         fileProviderEnabled = false
+        dockBadgeEnabled = false
         windowRestorationPolicy = Self.defaultWindowRestorationPolicy
         textScale = FachuanTextScale.defaultValue
         offlineCacheEnabled = true

@@ -144,6 +144,11 @@ struct FachuanCommands: Commands {
             }
             .keyboardShortcut("2", modifiers: .command)
 
+            Button("切换到并排") {
+                NotificationCenter.default.post(name: .fachuanSwitchTab, object: nil, userInfo: ["tab": "split"])
+            }
+            .keyboardShortcut("3", modifiers: .command)
+
             Divider()
 
             Button("置顶当前窗口") {

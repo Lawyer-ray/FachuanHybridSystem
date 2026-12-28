@@ -53,6 +53,10 @@ struct WebTabView: View {
     var isActive: Bool = true
     /// MAC-30：休眠控制器（缺省 nil 保持旧行为，iOS 调用方无需改）。
     var lifecycle: WebLifecycleController? = nil
+    /// MAC-06：界面字号倍率（`settings.textScale`）；nil 保持旧行为（iOS 调用方不传）。
+    var textScale: CGFloat? = nil
+    /// MAC-06：并排工作台标记；true 时 documentStart 注入 `window.__FACHUAN_NATIVE_SPLIT__`。
+    var splitLayout: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var recovery = WebRenderRecovery()
@@ -74,7 +78,9 @@ struct WebTabView: View {
             retryGeneration: recovery.retryGeneration,
             isActive: isActive,
             reduceMotion: reduceMotion,
-            lifecycle: lifecycle
+            lifecycle: lifecycle,
+            textScale: textScale,
+            splitLayout: splitLayout
         )
         .onChange(of: isActive, initial: true) { _, active in
             lifecycle?.noteWebVisibilityChanged(isVisible: active)
@@ -173,6 +179,8 @@ private struct WebContentView {
     /// SwiftUI 只向 View 传递 `@Environment`；`NSViewRepresentable` 拿不到环境值，所以由 `WebTabView` 显式传入。
     let reduceMotion: Bool
     let lifecycle: WebLifecycleController?
+    let textScale: CGFloat?
+    let splitLayout: Bool
 
     func makeCoordinator() -> WebViewCoordinator {
         let coordinator = WebViewCoordinator(
@@ -185,7 +193,8 @@ private struct WebContentView {
             firstLoad: firstLoad,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout,
-            refreshHandler: refreshHandler
+            refreshHandler: refreshHandler,
+            splitLayout: splitLayout
         )
         if let lifecycle {
             coordinator.onActiveDownloadsChanged = { [weak lifecycle] count in
@@ -212,7 +221,7 @@ extension WebContentView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView, textScale: textScale, splitLayout: splitLayout)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
@@ -237,7 +246,7 @@ extension WebContentView: NSViewRepresentable {
         // 切回 Bot 时延迟到透明度淡出播完再隐藏（与 FachuanApp 标签切换动画对齐），否则第一帧就硬切；
         // 切到 Web 立即取消隐藏，才能参与淡入。
         context.coordinator.updateVisibility(isActive: isActive, reduceMotion: reduceMotion, webView: webView)
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView, textScale: textScale, splitLayout: splitLayout)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {

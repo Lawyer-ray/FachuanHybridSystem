@@ -594,6 +594,306 @@
         }
       }
     },
+    "并排" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split"
+          }
+        }
+      }
+    },
+    "调整并排分栏宽度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adjust split pane width"
+          }
+        }
+      }
+    },
+    "网页占比 %lld%%" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Web pane %lld%%"
+          }
+        }
+      }
+    },
+    "隐私保护中，内容已隐藏" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Content hidden for privacy"
+          }
+        }
+      }
+    },
+    "技能编辑器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skill editor"
+          }
+        }
+      }
+    },
+    "打开技能编辑器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open skill editor"
+          }
+        }
+      }
+    },
+    "用 Markdown 编辑器新建技能（带行号与 GFM 预览）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create a skill in the Markdown editor (line numbers and GFM preview)"
+          }
+        }
+      }
+    },
+    "当前环境不支持保存技能" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving skills is not supported in this environment"
+          }
+        }
+      }
+    },
+    "编辑专业 Bot" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit professional Bot"
+          }
+        }
+      }
+    },
+    "完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Done"
+          }
+        }
+      }
+    },
+    "审限与系统日历" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deadline & System Calendar"
+          }
+        }
+      }
+    },
+    "快捷键" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shortcuts"
+          }
+        }
+      }
+    },
+    "同步法定期限到系统日历与提醒事项" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync statutory deadlines to System Calendar and Reminders"
+          }
+        }
+      }
+    },
+    "默认关闭。开启并授权后，把本案法定期限写入专属日历「法穿审限（只读同步）」，提前 7 天、3 天与当天 09:00 强提醒。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default. Once enabled and authorized, this case's statutory deadlines are written to the dedicated calendar \"Fachuan Deadlines (Read-Only Sync)\" with reminders 7 days, 3 days, and at 09:00 on the due day."
+          }
+        }
+      }
+    },
+    "正在请求系统日历与提醒事项权限…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requesting System Calendar and Reminders permission…"
+          }
+        }
+      }
+    },
+    "上次同步未成功：%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last sync failed: %@"
+          }
+        }
+      }
+    },
+    "已开启：已同步 %lld 条提醒（%@ 更新）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enabled: %lld reminders synced (updated %@)."
+          }
+        }
+      }
+    },
+    "已开启；打开案件会话后在期限预警条点「同步到日历」即可写入本案期限。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enabled. Open a case conversation and click \"Sync to Calendar\" on the deadline bar to write this case's deadlines."
+          }
+        }
+      }
+    },
+    "同步本案期限到系统日历" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync this case's deadlines to System Calendar"
+          }
+        }
+      }
+    },
+    "同步到日历" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync to Calendar"
+          }
+        }
+      }
+    },
+    "把本案法定期限同步到系统日历与提醒事项（提前 7 天 / 3 天 / 当天提醒）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync this case's statutory deadlines to System Calendar and Reminders (7 days / 3 days / due day alerts)"
+          }
+        }
+      }
+    },
+    "自定义快捷键" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Shortcuts"
+          }
+        }
+      }
+    },
+    "自定义快捷键…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Shortcuts…"
+          }
+        }
+      }
+    },
+    "为全局速问、命令面板、新建会话等动作改用个人顺手的组合键；冲突会被拒绝并保留原键位。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use your preferred key combinations for Quick Ask, Command Palette, New Session, and more; conflicts are rejected and the previous binding is kept."
+          }
+        }
+      }
+    },
+    "打开快捷键自定义" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open shortcut customization"
+          }
+        }
+      }
+    },
+    "请按新组合键…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press a new key combination…"
+          }
+        }
+      }
+    },
+    "恢复默认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Default"
+          }
+        }
+      }
+    },
+    "全部恢复默认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore All Defaults"
+          }
+        }
+      }
+    },
+    "在程序坞图标显示待办角标" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show pending badge on Dock icon"
+          }
+        }
+      }
+    },
+    "默认关闭。开启后在程序坞图标显示菜单栏三合一待办总数（>99 显示 99+）；隐私锁与未登录时自动清零。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default. When enabled, the Dock icon shows the combined pending count (>99 shows 99+); cleared when privacy shield is on or signed out."
+          }
+        }
+      }
+    },
     "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
       "shouldTranslate" : false
     },

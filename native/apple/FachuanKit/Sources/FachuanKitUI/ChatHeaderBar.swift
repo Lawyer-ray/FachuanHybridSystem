@@ -403,7 +403,7 @@ public struct ChatHeaderBar: View {
                     action: { onOpenInWeb(path) }
                 )
             }
-
+            BotEditorActionHost(bots: bots, boundBotID: currentSession?.botId)
             exportMenu
             moreMenu
         }

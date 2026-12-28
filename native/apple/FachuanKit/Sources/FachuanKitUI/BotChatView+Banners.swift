@@ -11,59 +11,63 @@ extension BotChatView {
     }
 
     var topBar: some View {
-        EquatableChatHeaderContainer(
-            currentSession: currentSession,
-            currentScope: currentScope,
-            scopeContextText: scopeContextText,
-            scopeWebPath: scopeWebPath,
-            isCurrentTask: isCurrentTask,
-            isStreaming: isStreaming,
-            hasMessages: !messages.isEmpty,
-            cancelAction: topBarCancelAction,
-            isCancellingTask: currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false,
-            bots: bots,
-            hasReviewSynthesis: reviewSynthesis != nil,
-            hasRenameAction: onRenameSession != nil,
-            hasCancelTaskAction: onCancelTask != nil,
-            hasCaseContextAction: onOpenCaseContext != nil,
-            hasOpenInWebAction: onOpenInWeb != nil,
-            hasSelectBotAction: onSelectBot != nil,
-            onRenameSession: onRenameSession,
-            onCancelTask: onCancelTask.map { handler in { runCancelTask(handler) } },
-            onOpenFind: { showFind = true },
-            onOpenCaseContext: onOpenCaseContext,
-            onOpenInWeb: onOpenInWeb,
-            onSelectBot: onSelectBot,
-            onOpenMultiLane: { showMultiLane = true },
-            onOpenReviewSynthesis: { showReviewSynthesis = true },
-            onOpenMemoryNote: {
-                memoryDraft = MemoryNoteDraft(
-                    content: "",
-                    target: memoryTargets.first(where: \.isValid),
-                    sessionID: currentSessionId,
-                    kind: .inference,
-                    classification: .teamCaseNote
-                )
-                memoryRetainReason = nil
-                showMemoryNote = true
-            },
-            onExport: { format, includeThinking, includeTools, jsonMode in
-                exportSession(
-                    format: format,
-                    includeThinking: includeThinking,
-                    includeTools: includeTools,
-                    jsonMode: jsonMode
-                )
-            },
-            onCopySession: { markdown, includeThinking, includeTools in
-                copySession(
-                    markdown: markdown,
-                    includeThinking: includeThinking,
-                    includeTools: includeTools
-                )
-            }
-        )
-        .equatable()
+        VStack(spacing: 0) {
+            EquatableChatHeaderContainer(
+                currentSession: currentSession,
+                currentScope: currentScope,
+                scopeContextText: scopeContextText,
+                scopeWebPath: scopeWebPath,
+                isCurrentTask: isCurrentTask,
+                isStreaming: isStreaming,
+                hasMessages: !messages.isEmpty,
+                cancelAction: topBarCancelAction,
+                isCancellingTask: currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false,
+                bots: bots,
+                hasReviewSynthesis: reviewSynthesis != nil,
+                hasRenameAction: onRenameSession != nil,
+                hasCancelTaskAction: onCancelTask != nil,
+                hasCaseContextAction: onOpenCaseContext != nil,
+                hasOpenInWebAction: onOpenInWeb != nil,
+                hasSelectBotAction: onSelectBot != nil,
+                onRenameSession: onRenameSession,
+                onCancelTask: onCancelTask.map { handler in { runCancelTask(handler) } },
+                onOpenFind: { showFind = true },
+                onOpenCaseContext: onOpenCaseContext,
+                onOpenInWeb: onOpenInWeb,
+                onSelectBot: onSelectBot,
+                onOpenMultiLane: { showMultiLane = true },
+                onOpenReviewSynthesis: { showReviewSynthesis = true },
+                onOpenMemoryNote: {
+                    memoryDraft = MemoryNoteDraft(
+                        content: "",
+                        target: memoryTargets.first(where: \.isValid),
+                        sessionID: currentSessionId,
+                        kind: .inference,
+                        classification: .teamCaseNote
+                    )
+                    memoryRetainReason = nil
+                    showMemoryNote = true
+                },
+                onExport: { format, includeThinking, includeTools, jsonMode in
+                    exportSession(
+                        format: format,
+                        includeThinking: includeThinking,
+                        includeTools: includeTools,
+                        jsonMode: jsonMode
+                    )
+                },
+                onCopySession: { markdown, includeThinking, includeTools in
+                    copySession(
+                        markdown: markdown,
+                        includeThinking: includeThinking,
+                        includeTools: includeTools
+                    )
+                }
+            )
+            .equatable()
+            PseudonymStatusBadgeHost()
+            DeviceToolApprovalHostView()
+        }
     }
 
     private var isCurrentTask: Bool { currentSession?.origin == "task" }
@@ -373,5 +377,36 @@ private struct EquatableChatHeaderContainer: View, Equatable {
             onExport: onExport,
             onCopySession: onCopySession
         )
+    }
+}
+
+/// MAC-15：端侧 Local MCP 确认条宿主（`DeviceToolApprovalCenter.shared` 有待确认请求时展示最靠前一条）。
+/// 隐私锁激活时确认条隐藏（`DeviceToolApprovalPresentation.isVisible == false`），中心另按拒绝兜底回执。
+@MainActor
+private struct DeviceToolApprovalHostView: View {
+    @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
+
+    var body: some View {
+        let center = DeviceToolApprovalCenter.shared
+        let isLocked = environmentPrivacyShielded
+            || FachuanFilePreviewAccess.isPrivacyShielded()
+            || center.isPrivacyLocked()
+        if let item = center.current {
+            let presentation = DeviceToolApprovalPresentation(
+                request: item.request,
+                scopeName: item.scopeName,
+                isPrivacyLocked: isLocked
+            )
+            if presentation.isVisible {
+                DeviceToolApprovalBar(
+                    presentation: presentation,
+                    onAllow: { center.decide(callId: item.callId, resolution: .allowOnce) },
+                    onDeny: { center.decide(callId: item.callId, resolution: .deny) }
+                )
+                .padding(.horizontal, FachuanSpacing.lg)
+                .padding(.top, FachuanSpacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }

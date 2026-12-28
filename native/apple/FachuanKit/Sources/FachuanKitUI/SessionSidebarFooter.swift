@@ -13,6 +13,7 @@ struct SessionSidebarFooter: View {
     @State private var hoveredLogout = false
     @State private var showAccountPopover = false
     @Environment(\.fachuanTextScale) private var textScale
+    @Environment(\.squirrelNudgeContext) private var nudgeContext
 
     /// 账户行 / 设置按钮高度：100% 34pt，随界面字号小步放大（不再 32 固定）。
     private var footerControlHeight: CGFloat {
@@ -35,6 +36,19 @@ struct SessionSidebarFooter: View {
     var body: some View {
         if hasAnyContent {
             VStack(spacing: 0) {
+                if let nudgeContext, let nudge = nudgeContext.nudge {
+                    SquirrelNudgePopover(
+                        nudge: nudge,
+                        isPrivacyShielded: nudgeContext.isPrivacyShielded,
+                        onAccept: { nudgeContext.onAccept() },
+                        onIgnore: { nudgeContext.onIgnore() },
+                        onDismiss: { nudgeContext.onDismiss() },
+                        showsMuteHint: nudgeContext.showsMuteHint,
+                        muteHintText: nudgeContext.muteHintText
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
+                }
                 Rectangle()
                     .fill(FachuanColor.border.opacity(0.45))
                     .frame(height: 0.5)

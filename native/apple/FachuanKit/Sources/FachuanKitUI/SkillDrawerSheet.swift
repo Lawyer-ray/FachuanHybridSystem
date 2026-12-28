@@ -221,7 +221,6 @@ public struct SkillDrawerSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 headerBlock
-
                 if let importErrorMessage {
                     statusNoticeBanner(text: importErrorMessage, isError: true) {
                         self.importErrorMessage = nil
@@ -352,6 +351,10 @@ public struct SkillDrawerSheet: View {
                         .buttonStyle(.plain)
                         .fachuanInteractivePointer()
                         .help("新建你的个人法律技能")
+                        SkillEditorActionHost(
+                            onCreateSkill: onCreateSkill,
+                            onSaved: { installBannerMessage = "已安装技能「\(Self.displayTitle(for: $0))」，输入 /skill:\($0.name) 即可调用" }
+                        )
                     }
                 }
             }
@@ -405,18 +408,15 @@ public struct SkillDrawerSheet: View {
                     .foregroundStyle(FachuanColor.foreground)
                     .accessibilityHidden(true)
             }
-
             Text("还没有安装自定义技能")
                 .fachuanFont(.lead, weight: .medium)
                 .foregroundStyle(FachuanColor.foreground)
-
             Text("你可以从本地导入标准 SKILL.md（如合同审查规范、起诉状模板、类案检索流程），或直接新建一条专属技能。")
                 .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
                 .fixedSize(horizontal: false, vertical: true)
-
             if onCreateSkill != nil {
                 HStack(spacing: 10) {
                     Button {
