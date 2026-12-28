@@ -1,6 +1,8 @@
 package top.xlaw.fachuan.debug
 
 import android.app.Activity
+import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -52,16 +54,17 @@ object DebugJankTracker {
     }
     private val metricsHandler by lazy { Handler(handlerThread.looper) }
 
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var displayManager: DisplayManager? = null
+
     @Volatile
     private var currentStateLabel: String = "login"
 
     /**
-     * 设备刷新率只在 [attach] 时读取一次（API 30+ 优先 `activity.display?.refreshRate`，
-     * 否则 `windowManager.defaultDisplay.refreshRate`），[detach] 不重置（设备属性）。
-     *
-     * 已知局限：系统动态切换刷新率（如 60↔120Hz LTPO）不会在本次 attach 期间更新，
-     * 需 detach/attach 或系统重建 Activity 才会重新采样；如需实时跟随，可后续注册
-     * DisplayManager.DisplayListener，但必须在 detach 注销以免泄漏。
+     * 设备刷新率在 [attach] 时读取一次（API 30+ 优先 `activity.display?.refreshRate`，
+     * 否则 `windowManager.defaultDisplay.refreshRate`），此后通过
+     * `DisplayManager.DisplayListener` 实时跟随显示模式变化（如 60↔120Hz 动态切换）；
+     * attach 注册 / detach 注销。[detach] 不重置（设备属性）。
      */
     @Volatile
     private var refreshRateHz: Float = DEFAULT_REFRESH_RATE_HZ
@@ -101,7 +104,7 @@ object DebugJankTracker {
                     recordFrame(totalNs, currentStateLabel)
                 }
             }
-            runCatching {
+            val attached = runCatching {
                 window.addOnFrameMetricsAvailableListener(listener, metricsHandler)
                 listeners[window] = listener
                 val rate = readRefreshRate(activity)
@@ -110,15 +113,66 @@ object DebugJankTracker {
                     activeThresholdNs = jankThresholdNsForRefreshRate(rate)
                     _summary.value = buildSummary()
                 }
-            }
+            }.isSuccess
+            if (attached) registerDisplayListenerLocked(activity)
         }
     }
 
     fun detach(activity: Activity) {
-        val window = activity.window ?: return
         synchronized(lock) {
-            val listener = listeners.remove(window) ?: return
-            runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
+            val window = activity.window
+            if (window != null) {
+                val listener = listeners.remove(window)
+                if (listener != null) {
+                    runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
+                }
+            }
+            unregisterDisplayListenerLocked()
+        }
+    }
+
+    private fun registerDisplayListenerLocked(activity: Activity) {
+        if (displayListener != null) return
+        val dm = activity.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+                val rate = runCatching { dm.getDisplay(displayId)?.refreshRate ?: 0f }
+                    .getOrDefault(0f)
+                onRefreshRateChanged(rate)
+            }
+        }
+        runCatching {
+            dm.registerDisplayListener(listener, metricsHandler)
+            displayListener = listener
+            displayManager = dm
+        }
+    }
+
+    private fun unregisterDisplayListenerLocked() {
+        val listener = displayListener
+        val dm = displayManager
+        displayListener = null
+        displayManager = null
+        if (listener != null && dm != null) {
+            runCatching { dm.unregisterDisplayListener(listener) }
+        }
+    }
+
+    /**
+     * 刷新率变化时实时更新阈值与 summary 口径；非法值忽略，同值跳过，不清计数。
+     * DisplayListener 回调与本方法和纯逻辑测试共用同一入口。
+     */
+    internal fun onRefreshRateChanged(rateHz: Float) {
+        if (!rateHz.isFinite() || rateHz <= 0f) return
+        synchronized(lock) {
+            if (rateHz == refreshRateHz) return
+            refreshRateHz = rateHz
+            activeThresholdNs = jankThresholdNsForRefreshRate(rateHz)
+            _summary.value = buildSummary()
         }
     }
 
