@@ -1821,6 +1821,8 @@ class AppSessionStore internal constructor(
             }
             unregisterRun(run, epoch)
             refreshSessions()
+            // R15：重生成确认后自动刷新 stats，上下文弹窗才能显示四类 token 明细（done 帧本身只带 used/total）。
+            if (epoch == accountEpoch) storeScope.launch { refreshStatsFor(sessionId, viewKey, epoch) }
             return
         }
         val message = if (failed) {
@@ -2449,15 +2451,21 @@ class AppSessionStore internal constructor(
                 runLocked { sentAttachmentRefs.remove(snapshot.id) }
                 runLocked { failedRunBubbles.remove(snapshot.id) }
             }
+            // 新会话首轮发送时 createSessionForDraft 已把视图重绑到真实 session key；收尾/刷 stats 必须用新 key。
+            val settledViewKey = synchronized(runLock) { runViews[run] } ?: viewKey
             synchronized(viewLock) {
                 if (epoch != accountEpoch) return
-                val view = views.getOrPut(viewKey) { SessionRuntimeView() }
+                val view = views.getOrPut(settledViewKey) { SessionRuntimeView() }
                 settleRunBubblesLocked(view, run, streaming = false)
                 syncDraftStateLocked(epoch, book)
-                if (viewKey == currentViewKey) projectLocked(epoch)
+                if (settledViewKey == currentViewKey) projectLocked(epoch)
             }
             unregisterRun(run, epoch)
             refreshSessions()
+            // R15：发送确认后自动刷新 stats，上下文弹窗才能显示四类 token 明细（done 帧本身只带 used/total）。
+            if (epoch == accountEpoch) {
+                storeScope.launch { refreshStatsFor(sessionId, settledViewKey, epoch) }
+            }
             return
         }
         if (draftBook === book) {
