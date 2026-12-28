@@ -894,6 +894,26 @@
         }
       }
     },
+    "同时放大侧栏与工具栏（大字无障碍模式）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scale sidebar and toolbar with text (large-text accessibility mode)"
+          }
+        }
+      }
+    },
+    "关闭时仅重点放大聊天正文与输入框，保持侧栏与工具栏精致紧凑。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When off, only chat body text and the composer scale up; sidebar and toolbar stay compact."
+          }
+        }
+      }
+    },
     "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
       "shouldTranslate" : false
     },

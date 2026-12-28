@@ -129,7 +129,7 @@ public struct BotChatView: View {
 
     /// 当前有效阅读宽度（正文列 / Composer / 横幅 / 空态统一同宽；宽屏自动放宽，上限 < Web max-w-6xl）。
     var effectiveReadingWidth: CGFloat {
-        layoutDecision.readingWidth
+        FachuanReadingTypography.readingColumnWidth(base: layoutDecision.readingWidth, textScale: textScale)
     }
 
     /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽：

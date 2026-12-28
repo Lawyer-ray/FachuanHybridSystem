@@ -99,7 +99,6 @@ public struct ChatHeaderBar: View {
         guard let scope = currentScope else { return false }
         return scope.kind != .chat
     }
-
     /// P2-6：会话绑定的专业 Bot 名（`AgentSession.botId` ↔ `GET /agent/bots` 清单）。
     ///
     /// 名字查不到（清单未到 / Bot 已被删）时返回 nil：不编一个名字，chip 不显示
@@ -128,6 +127,7 @@ public struct ChatHeaderBar: View {
             Spacer(minLength: FachuanSpacing.sm)
             rightCluster
         }
+        .fachuanChromeScale()
         .padding(.horizontal, FachuanSpacing.lg)
         .frame(height: FachuanGeometryScale.scaled(46, textScale: textScale))
         .background(FachuanColor.background.opacity(0.95))

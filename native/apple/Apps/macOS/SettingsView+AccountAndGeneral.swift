@@ -102,8 +102,7 @@ extension SettingsView {
 
             SettingsRow(
                 title: "界面字号",
-                description: "快捷键 ⌘+ / ⌘− / ⌘0；仅影响原生界面，Web 标签页不受影响。",
-                showsDivider: false
+                description: "快捷键 ⌘+ / ⌘− / ⌘0；仅影响原生界面，Web 标签页不受影响。"
             ) {
                 HStack(spacing: 8) {
                     Text("\(FachuanTextScale.percent(settings.textScale))%")
@@ -119,6 +118,16 @@ extension SettingsView {
                     .controlSize(.small)
                     .disabled(FachuanTextScale.isDefault(settings.textScale))
                 }
+            }
+
+            SettingsRow(
+                title: "同时放大侧栏与工具栏（大字无障碍模式）",
+                description: "关闭时仅重点放大聊天正文与输入框，保持侧栏与工具栏精致紧凑。",
+                showsDivider: false
+            ) {
+                Toggle("同时放大侧栏与工具栏（大字无障碍模式）", isOn: $settings.scaleChromeWithText)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
             }
         }
 

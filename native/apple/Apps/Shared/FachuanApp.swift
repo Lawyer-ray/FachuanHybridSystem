@@ -175,7 +175,7 @@ private struct AppRootView: View {
             }
         }
         .overlay { privacyShieldOverlay }
-        .fachuanTextScale(settings.textScale)
+        .fachuanRootTextScale(settings.textScale, scaleChromeWithText: settings.scaleChromeWithText)
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             model.handleSpotlightActivity(activity)
         }

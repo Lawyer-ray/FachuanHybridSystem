@@ -29,6 +29,7 @@ struct MessageUserBubbleView: View {
     let message: CopilotMessage
     var isScrolling: (() -> Bool)? = nil
     @Environment(\.attachmentDownloadHandler) private var attachmentDownloadHandler
+    @Environment(\.fachuanTextScale) private var textScale
 
     #if os(macOS)
     @State private var hoverBox = RowHoverBox()
@@ -47,8 +48,8 @@ struct MessageUserBubbleView: View {
                         .foregroundStyle(FachuanColor.foreground)
                         .textSelection(.enabled)
                         .multilineTextAlignment(.leading)
-                        .padding(.horizontal, FachuanSpacing.md)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, FachuanSpacing.md * FachuanGeometryScale.resolved(textScale))
+                        .padding(.vertical, 9 * FachuanGeometryScale.resolved(textScale))
                         .background(FachuanColor.userBubble, in: bubbleShape)
                         .overlay(
                             bubbleShape.strokeBorder(FachuanColor.border.opacity(0.55), lineWidth: 0.5)

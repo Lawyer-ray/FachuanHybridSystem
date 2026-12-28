@@ -285,8 +285,10 @@ struct ComposerDisclaimerFooter: View {
                 }
                 .layoutPriority(1)
             }
+            .fachuanMetadataScale()
             .padding(.horizontal, 6)
             .padding(.top, 5)
+            .padding(.bottom, 8)
         }
     }
 }

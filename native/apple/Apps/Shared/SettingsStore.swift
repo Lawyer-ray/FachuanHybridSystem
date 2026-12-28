@@ -57,11 +57,9 @@ final class SettingsStore {
         static let screenShareStealthEnabled = "fachuan.screenShareStealthEnabled"
         static let pasteboardHistoryOptOutEnabled = "fachuan.pasteboardHistoryOptOutEnabled"
         static let updateChannel = "fachuan.updateChannel"
-        static let fileProviderEnabled = "fachuan.fileProviderEnabled", dockBadgeEnabled = "fachuan.dockBadgeEnabled"
+        static let fileProviderEnabled = "fachuan.fileProviderEnabled", dockBadgeEnabled = "fachuan.dockBadgeEnabled", scaleChromeWithText = "fachuan.scaleChromeWithText"
     }
-
     // MARK: - 导出 / 重置（B09）
-
     /// 可导出的非敏感设备偏好键（13/16）。
     enum PortableKey: String, CaseIterable, Sendable {
         case appearance
@@ -208,6 +206,7 @@ final class SettingsStore {
     /// 访达侧边栏「法穿案卷」云盘挂载开关（MAC-09；默认关闭，开启才向 FileProvider 注册 Domain）。
     var fileProviderEnabled: Bool { didSet { defaults.set(fileProviderEnabled, forKey: DefaultsKey.fileProviderEnabled) } }
     var dockBadgeEnabled: Bool { didSet { defaults.set(dockBadgeEnabled, forKey: DefaultsKey.dockBadgeEnabled) } }
+    var scaleChromeWithText: Bool { didSet { defaults.set(scaleChromeWithText, forKey: DefaultsKey.scaleChromeWithText) } }
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
     var windowRestorationPolicy: String {
         didSet { defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy); applyWindowRestorationPolicy() }
@@ -373,6 +372,7 @@ final class SettingsStore {
         self.updateChannel = defaults.string(forKey: DefaultsKey.updateChannel) == "beta" ? "beta" : "stable"
         self.fileProviderEnabled = (defaults.object(forKey: DefaultsKey.fileProviderEnabled) as? Bool) ?? false
         self.dockBadgeEnabled = (defaults.object(forKey: DefaultsKey.dockBadgeEnabled) as? Bool) ?? false
+        self.scaleChromeWithText = (defaults.object(forKey: DefaultsKey.scaleChromeWithText) as? Bool) ?? false
         self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
         let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
         self.textScale = FachuanTextScale.clamped(
@@ -554,6 +554,7 @@ final class SettingsStore {
         updateChannel = "stable"
         fileProviderEnabled = false
         dockBadgeEnabled = false
+        scaleChromeWithText = false
         windowRestorationPolicy = Self.defaultWindowRestorationPolicy
         textScale = FachuanTextScale.defaultValue
         offlineCacheEnabled = true

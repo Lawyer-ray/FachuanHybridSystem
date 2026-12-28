@@ -82,7 +82,6 @@ public struct MessageRow: View {
         self.isScrolling = isScrolling
         self.liveStreamBuffer = liveStreamBuffer
     }
-
     public var body: some View {
         switch message.role {
         case .user:
@@ -103,13 +102,11 @@ public struct MessageRow: View {
             ToolRowView(message: message, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
         }
     }
-
     // MARK: - Assistant
-
     private var assistantRow: some View {
         HStack(alignment: .top, spacing: FachuanSpacing.sm) {
-            FachuanOrb(size: 24)
-                .padding(.top, 1)
+            FachuanOrb(size: FachuanGeometryScale.scaled(24, textScale: textScale))
+                .padding(.top, max(1, (FachuanType.scaledSize(.body, textScale: textScale) - 13) * 0.25))
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                 if message.streaming, let liveStreamBuffer {
                     LiveStreamingAssistantBody(
@@ -354,6 +351,7 @@ public struct MessageRow: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(1)
                     .padding(.leading, FachuanSpacing.xs)
+                    .fachuanMetadataScale().opacity(0.75)
             }
             if let createdAt = message.createdAt {
                 Text(fachuanClock(createdAt))
@@ -361,8 +359,10 @@ public struct MessageRow: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .monospacedDigit()
                     .padding(.leading, FachuanSpacing.xs)
+                    .fachuanMetadataScale().opacity(0.75)
             }
         }
+        .fachuanChromeScale()
         #if os(macOS)
         .modifier(RowHoverOpacityModifier(hoverBox: hoverBox, alwaysVisible: alwaysVisible, restingOpacity: 0.35))
         #endif
