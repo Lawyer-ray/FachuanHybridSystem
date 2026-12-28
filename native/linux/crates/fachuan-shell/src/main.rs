@@ -2,6 +2,7 @@ mod a11y;
 mod actions;
 mod app;
 mod bot_tab;
+mod command_palette;
 mod composer;
 mod dialogs;
 mod export_dialog;

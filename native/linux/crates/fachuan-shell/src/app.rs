@@ -9,6 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
+use fachuan_core::nudge::{
+    NudgeCircuitBreaker, NudgeCircuitBreakerStore, ProactiveNudge, ProactiveNudgeList,
+};
 use fachuan_core::{
     APIClient, AccountNamespace, AuthManager, CopilotStore, DraftStorage, DraftStorageError,
     EncryptedDraftStorage, FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption,
@@ -21,6 +24,7 @@ use libadwaita::prelude::*;
 
 use crate::actions;
 use crate::bot_tab::BotTab;
+use crate::command_palette;
 use crate::dialogs;
 use crate::login_view::LoginView;
 use crate::settings::{Settings, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -64,6 +68,8 @@ pub enum UiEvent {
     OpenDeepLink(String),
     /// 后台草稿落盘完成（UX-109b）：回到主线程清 in-flight 并决定是否再刷一次。
     DraftFlushFinished { ok: bool },
+    /// 一次主动态势提醒拉取的全部条目（主线程再按熔断器挑最高严重度那条展示）。
+    Nudges(Vec<ProactiveNudge>),
 }
 
 pub struct AppContext {
@@ -153,6 +159,24 @@ impl AppContext {
         self.runtime.spawn(async move {
             store.load_backends().await;
             let _ = ui_tx.send(UiEvent::BackendsLoaded).await;
+        });
+    }
+
+    /// 拉一次「主动态势提醒」（`GET /insight/nudges`，纯规则零 LLM）。
+    ///
+    /// 零定时器：登录后会话加载完拉一次，之后只在显式刷新路径上由调用方再拉一次。
+    /// 失败只记日志——提醒是锦上添花，不产新的错误横幅。
+    pub fn refresh_nudges(&self) {
+        let client = self.client.clone();
+        let ui_tx = self.ui_tx.clone();
+        self.runtime.spawn(async move {
+            let params: Vec<(&str, String)> = Vec::new();
+            match client.get::<ProactiveNudgeList>("insight/nudges", &params).await {
+                Ok(list) => {
+                    let _ = ui_tx.send(UiEvent::Nudges(list.items)).await;
+                }
+                Err(error) => tracing::warn!(error = %error, "主动态势提醒拉取失败"),
+            }
         });
     }
 }
@@ -537,6 +561,16 @@ struct UiRefs {
     /// 登录/会话加载完成前收到的深链（或通知点击）原样排队，就绪后补处理。
     pending_deep_links: RefCell<Vec<String>>,
     draft_storage: Arc<dyn DraftStorage>,
+    /// 主动态势提醒提示条（可忽略）：有可展示的 Nudge 才展开。
+    nudge_banner: libadwaita::Banner,
+    /// 本账号的防骚扰熔断器（墓碑 / 类别静音 / 连续忽略计数）。
+    nudge_breaker: RefCell<NudgeCircuitBreaker>,
+    /// 熔断器落盘所用的账号键（`NudgeCircuitBreakerStore` 口径）。
+    nudge_account_key: RefCell<String>,
+    /// 最近一次拉到的全部 Nudge（忽略一条后再从这里挑下一条，不重新请求）。
+    nudge_candidates: RefCell<Vec<ProactiveNudge>>,
+    /// 提示条当前展示的那条 Nudge（「忽略」按钮据此写墓碑）。
+    nudge_shown: RefCell<Option<ProactiveNudge>>,
 }
 
 impl UiRefs {
@@ -646,6 +680,12 @@ impl UiRefs {
     fn on_logged_out(&self) {
         self.sessions_loaded.set(false);
         self.current_user.replace(None);
+        // 上一个账号的提醒不能留在下个账号的界面上。
+        self.nudge_candidates.borrow_mut().clear();
+        self.nudge_shown.replace(None);
+        self.nudge_breaker.replace(NudgeCircuitBreaker::new());
+        self.nudge_account_key.borrow_mut().clear();
+        self.nudge_banner.set_revealed(false);
         self.task_states.borrow_mut().clear();
         // 登出后队列里的深链（含上个账号的通知点击）一律作废，避免跨账号跳转。
         self.pending_deep_links.borrow_mut().clear();
@@ -775,11 +815,68 @@ impl UiRefs {
         self.bot_tab.set_account(&user.username, &user_display(user));
         self.ctx.refresh_scope_options();
         self.ctx.refresh_backends();
+        // 主动态势提醒：按账号加载熔断器（上一个账号的墓碑 / 静音不串到新账号），
+        // 再拉一次提醒（零定时器：登录 / 恢复 / token 刷新后各拉一次）。
+        let account_key = user.username.clone();
+        self.nudge_account_key.borrow_mut().clone_from(&account_key);
+        self.nudge_breaker
+            .replace(load_nudge_breaker(&account_key));
+        self.nudge_candidates.borrow_mut().clear();
+        self.nudge_shown.replace(None);
+        self.nudge_banner.set_revealed(false);
+        self.ctx.refresh_nudges();
         let store = self.ctx.store.clone();
         self.ctx.runtime.spawn(async move {
             store.load_pending().await;
             store.load_skills().await;
         });
+    }
+
+    // MARK: - 主动态势提醒（MAC-21）
+
+    /// 应用一次提醒拉取结果：记下全部候选，再挑最高严重度那条展开提示条。
+    fn apply_nudges(&self, nudges: Vec<ProactiveNudge>) {
+        self.nudge_candidates.replace(nudges);
+        self.refresh_nudge_banner();
+    }
+
+    /// 按当前熔断器选一条可展示的 Nudge 上横幅；一条都不剩时收起。
+    fn refresh_nudge_banner(&self) {
+        let next = {
+            let candidates = self.nudge_candidates.borrow();
+            let breaker = self.nudge_breaker.borrow();
+            highest_severity_nudge(&candidates, &breaker).cloned()
+        };
+        self.nudge_shown.replace(next.clone());
+        match next {
+            Some(nudge) => {
+                let text = nudge_banner_text(&nudge);
+                if self.nudge_banner.title().as_str() != text.as_str() {
+                    self.nudge_banner.set_title(&text);
+                }
+                self.nudge_banner.set_revealed(true);
+            }
+            None => self.nudge_banner.set_revealed(false),
+        }
+    }
+
+    /// 「忽略」：给当前这条写永久墓碑（同类连续 3 次自动静音该类别），落盘后换下一条。
+    ///
+    /// 不重新请求：还没展示的同批候选就在 `nudge_candidates` 里，直接选下一条。
+    fn ignore_current_nudge(&self) {
+        let Some(nudge) = self.nudge_shown.borrow().clone() else {
+            return;
+        };
+        let outcome = {
+            let mut breaker = self.nudge_breaker.borrow_mut();
+            let outcome = breaker.ignore(&nudge);
+            persist_nudge_breaker(&self.nudge_account_key.borrow(), &breaker);
+            outcome
+        };
+        if let Some(hint) = outcome.mute_hint_text() {
+            self.show_toast(hint);
+        }
+        self.refresh_nudge_banner();
     }
 
     fn refresh_error_banner(&self) {
@@ -1035,6 +1132,61 @@ fn drain_pending_deep_links(ui: &UiRefs) {
     }
 }
 
+/// 打开全局命令面板（Ctrl+P）：输入快照由 Bot 页现算，三个回调只做导航。
+fn open_command_palette_for_ui(ui: &Rc<UiRefs>) {
+    let inputs = ui.bot_tab.palette_inputs();
+    let callbacks = Rc::new(command_palette::PaletteCallbacks {
+        on_select_session: {
+            let weak = Rc::downgrade(ui);
+            Rc::new(move |session_id: String| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.main_stack.set_visible_child_name("bot");
+                    ui.bot_tab.select_session_by_id(&session_id);
+                }
+            })
+        },
+        on_pick_scope: {
+            let weak = Rc::downgrade(ui);
+            Rc::new(move |option: ScopeOption| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                // 无法解析成归属的选项不静默吞掉：给一句 toast，面板不替用户猜归属。
+                match crate::parity::scope_from_option(&option) {
+                    Some(scope) => {
+                        ui.main_stack.set_visible_child_name("bot");
+                        ui.bot_tab.new_draft_in_scope(scope);
+                    }
+                    None => ui.show_toast("该条目没有可用的归属，无法新建会话"),
+                }
+            })
+        },
+        on_action: {
+            let weak = Rc::downgrade(ui);
+            Rc::new(move |action: command_palette::PaletteAction| {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                use command_palette::PaletteAction;
+                match action {
+                    PaletteAction::NewSessionInScope => {
+                        ui.main_stack.set_visible_child_name("bot");
+                        ui.bot_tab.new_draft_in_current_scope();
+                    }
+                    PaletteAction::OpenTaskCenter => ui.bot_tab.open_task_center(),
+                    PaletteAction::OpenMaterials => {
+                        ui.main_stack.set_visible_child_name("bot");
+                        ui.bot_tab.open_materials();
+                    }
+                    PaletteAction::OpenSettings => open_settings_for_ui(&ui),
+                    PaletteAction::ShowShortcuts => dialogs::open_shortcuts_dialog(&ui.window),
+                }
+            })
+        },
+    });
+    command_palette::open_command_palette(&ui.window, inputs, callbacks);
+}
+
 fn open_settings_for_ui(ui: &Rc<UiRefs>) {
     let window = ui.window.clone();
     let ctx = ui.ctx.clone();
@@ -1083,6 +1235,7 @@ fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
         AppAction::ReloadWeb => with_web_tab(ui, |web_tab| web_tab.reload()),
         AppAction::WebBack => with_web_tab(ui, |web_tab| web_tab.go_back()),
         AppAction::WebForward => with_web_tab(ui, |web_tab| web_tab.go_forward()),
+        AppAction::OpenCommandPalette => open_command_palette_for_ui(ui),
         AppAction::OpenSettings => open_settings_for_ui(ui),
         AppAction::ShowShortcuts => dialogs::open_shortcuts_dialog(&ui.window),
         action @ (AppAction::TextScaleUp | AppAction::TextScaleDown | AppAction::TextScaleReset) => {
@@ -1135,6 +1288,115 @@ fn with_web_tab(ui: &Rc<UiRefs>, action: impl FnOnce(&WebTab)) {
 /// 离线提示条文案：标题与 a11y 播报复用同一句，保证读屏听到的与看到的一致。
 /// 仓内没有自动重连，故不说「恢复后会自动重连」，只说已输入内容不丢。
 const OFFLINE_NOTICE: &str = "网络不可用：已输入的内容不会丢失，恢复后可重新发送";
+
+// MARK: - 主动态势提醒（MAC-21）纯值部分
+
+/// 熔断器落盘文件名：`$XDG_STATE_HOME/top.xlaw.fachuan/nudge_breaker.json`（0600）。
+const NUDGE_BREAKER_FILE: &str = "nudge_breaker.json";
+/// 提示条正文最多展示的字数（超长截断加省略号）。
+const NUDGE_BODY_MAX_CHARS: usize = 48;
+
+/// 选出当前应当展示的最高严重度 Nudge：同等严重度取列表里先出现的那条；
+/// 隐私锁 / 已墓碑 key / 已静音类别一律跳过（判断全部交给 `NudgeCircuitBreaker::should_present`）。
+fn highest_severity_nudge<'a>(
+    nudges: &'a [ProactiveNudge],
+    breaker: &NudgeCircuitBreaker,
+) -> Option<&'a ProactiveNudge> {
+    let mut best: Option<&ProactiveNudge> = None;
+    for nudge in nudges {
+        if !breaker.should_present(nudge) {
+            continue;
+        }
+        let replace = match best {
+            Some(current) => nudge.severity.rank() > current.severity.rank(),
+            None => true,
+        };
+        if replace {
+            best = Some(nudge);
+        }
+    }
+    best
+}
+
+/// 提示条文案：「[高] 补正材料：缺一份主体资格证明」（严重度 + 标题 + 正文，正文超长截断）。
+fn nudge_banner_text(nudge: &ProactiveNudge) -> String {
+    let body = nudge.body.trim();
+    if body.is_empty() {
+        return format!("[{}] {}", nudge.severity.title(), nudge.title);
+    }
+    let body = if body.chars().count() <= NUDGE_BODY_MAX_CHARS {
+        body.to_string()
+    } else {
+        let mut short: String = body.chars().take(NUDGE_BODY_MAX_CHARS).collect();
+        short.push('…');
+        short
+    };
+    format!("[{}] {}：{}", nudge.severity.title(), nudge.title, body)
+}
+
+/// 从落盘 JSON 里取出某账号的熔断器：缺条目 / 坏 JSON 一律回落空熔断器，不报错。
+fn breaker_from_store_json(json: &str, account_key: &str) -> NudgeCircuitBreaker {
+    let store = NudgeCircuitBreakerStore::new(account_key);
+    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json) else {
+        return NudgeCircuitBreaker::new();
+    };
+    match map.get(&store.storage_key()) {
+        Some(value) => store.load_json(&value.to_string()),
+        None => NudgeCircuitBreaker::new(),
+    }
+}
+
+/// 把某账号的熔断器合并进落盘 JSON 文本：保留其他账号的条目（跳账号不互盖）。
+fn breaker_into_store_json(json: &str, account_key: &str, breaker: &NudgeCircuitBreaker) -> String {
+    let store = NudgeCircuitBreakerStore::new(account_key);
+    let mut map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json)
+        .unwrap_or_default();
+    let value = serde_json::from_str::<serde_json::Value>(&store.save_json(breaker))
+        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+    map.insert(store.storage_key(), value);
+    serde_json::Value::Object(map).to_string()
+}
+
+fn nudge_breaker_path() -> Option<std::path::PathBuf> {
+    crate::logging::state_dir().map(|dir| dir.join(NUDGE_BREAKER_FILE))
+}
+
+fn load_nudge_breaker(account_key: &str) -> NudgeCircuitBreaker {
+    let Some(path) = nudge_breaker_path() else {
+        return NudgeCircuitBreaker::new();
+    };
+    let json = std::fs::read_to_string(path).unwrap_or_default();
+    breaker_from_store_json(&json, account_key)
+}
+
+/// 落盘熔断器（0600）：内含已忽略的 dedupe key，不能给同机其它用户读。
+fn persist_nudge_breaker(account_key: &str, breaker: &NudgeCircuitBreaker) {
+    let Some(path) = nudge_breaker_path() else {
+        return;
+    };
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = breaker_into_store_json(&existing, account_key, breaker);
+    if let Err(error) = write_private_file(&path, &text) {
+        tracing::warn!(error = %error, "主动态势提醒熔断器落盘失败");
+    }
+}
+
+fn write_private_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // 已存在的文件 `mode(0o600)` 不生效：显式再收一次权限。
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())
+}
 
 fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let window = libadwaita::ApplicationWindow::new(app);
@@ -1212,6 +1474,11 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             );
         });
     }
+
+    // 主动态势提醒提示条：默认收起，只有拉到可展示的 Nudge 才展开；「忽略」写墓碑。
+    let nudge_banner = libadwaita::Banner::new("");
+    nudge_banner.set_button_label(Some("忽略"));
+    nudge_banner.set_revealed(false);
 
     header.pack_end(&logout_button);
     header.pack_end(&user_label);
@@ -1305,6 +1572,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     toolbar_view.add_top_bar(&header);
     toolbar_view.add_top_bar(&error_banner);
     toolbar_view.add_top_bar(&offline_banner);
+    toolbar_view.add_top_bar(&nudge_banner);
     toolbar_view.set_content(Some(&gate_stack));
 
     let toast_overlay = libadwaita::ToastOverlay::new();
@@ -1329,6 +1597,11 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         logout_button,
         error_banner: error_banner.clone(),
         error_banner_shows_details: Cell::new(false),
+        nudge_banner: nudge_banner.clone(),
+        nudge_breaker: RefCell::new(NudgeCircuitBreaker::new()),
+        nudge_account_key: RefCell::new(String::new()),
+        nudge_candidates: RefCell::new(Vec::new()),
+        nudge_shown: RefCell::new(None),
         dismissed_error: RefCell::new(None),
         last_announced_error: RefCell::new(None),
         latest_tokens: RefCell::new(None),
@@ -1386,6 +1659,14 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                 }
                 dialogs::HeaderMenuAction::OpenLogs => crate::log_view::open_log_dialog(&ui.window),
                 dialogs::HeaderMenuAction::OpenAbout => dialogs::open_about_dialog(&ui.window),
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&ui);
+        nudge_banner.connect_button_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.ignore_current_nudge();
             }
         });
     }
@@ -1636,6 +1917,8 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
                 if !ui.in_main.get() {
                     ui.show_main();
                     ui.ensure_sessions_loaded();
+                    // Web 登录 / token 刷新后同样会重新加载会话：提醒也重拉一次。
+                    ui.ctx.refresh_nudges();
                 }
             } else {
                 ui.on_logged_out();
@@ -1674,6 +1957,9 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
         UiEvent::OpenDeepLink(uri) => {
             ui.handle_deep_link(&uri);
         }
+        UiEvent::Nudges(nudges) => {
+            ui.apply_nudges(nudges);
+        }
         UiEvent::DraftFlushFinished { ok } => {
             // `ok == false` 含「写盘失败」与「任务 panic」两种（UX-109c）。
             if !ok {
@@ -1687,6 +1973,113 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nudge(key: &str, category: &str, severity: &str, body: &str) -> ProactiveNudge {
+        ProactiveNudge::new(
+            key,
+            fachuan_core::nudge::NudgeCategory::new(category),
+            fachuan_core::nudge::NudgeSeverity::from_wire_value(severity),
+            "样例提醒",
+            body,
+            "去处理",
+        )
+    }
+
+    /// 只展示最高严重度那条；同等严重度取先出现的；隐私锁 / 已静音 / 已墓碑都跳过。
+    #[test]
+    fn highest_severity_nudge_picks_top_presenting_item() {
+        let breaker = NudgeCircuitBreaker::new();
+        let list = vec![
+            nudge("low", "repeated_action", "low", "低"),
+            nudge("high-first", "filing_correction", "high", "高一条"),
+            nudge("high-second", "reminder_due", "high", "高二条"),
+            nudge("medium", "reminder_conflict", "medium", "中"),
+        ];
+        let picked = highest_severity_nudge(&list, &breaker).expect("应有可展示提醒");
+        assert_eq!(picked.id(), "high-first");
+
+        // 已墓碑的那条不再展示，顺位到同严重度的下一条。
+        let mut tombstoned = NudgeCircuitBreaker::new();
+        tombstoned.ignore(&list[1]);
+        assert_eq!(
+            highest_severity_nudge(&list, &tombstoned).map(|item| item.id()),
+            Some("high-second")
+        );
+
+        // 隐私锁：一律不展示。
+        let mut shielded = NudgeCircuitBreaker::new();
+        shielded.set_privacy_shielded(true);
+        assert!(highest_severity_nudge(&list, &shielded).is_none());
+        assert!(highest_severity_nudge(&[], &breaker).is_none());
+    }
+
+    /// 「同类连续 3 次忽略自动静音」在选条上也成立：静音后该类别不再被选中。
+    #[test]
+    fn muted_category_stops_being_selected_after_three_ignores() {
+        let mut breaker = NudgeCircuitBreaker::new();
+        let first = nudge("k1", "reminder_due", "high", "一");
+        let second = nudge("k2", "reminder_due", "high", "二");
+        let third = nudge("k3", "reminder_due", "high", "三");
+        for item in [&first, &second, &third] {
+            breaker.ignore(item);
+        }
+        assert!(breaker
+            .muted_categories()
+            .contains(&fachuan_core::nudge::NudgeCategory::reminder_due()));
+        let list = vec![
+            nudge("k4", "reminder_due", "high", "四"),
+            nudge("k5", "repeated_action", "low", "五"),
+        ];
+        assert_eq!(
+            highest_severity_nudge(&list, &breaker).map(|item| item.id()),
+            Some("k5")
+        );
+    }
+
+    /// 提示条文案：严重度 + 标题 + 正文；正文为空不拖个冒号，超长截断加省略号。
+    #[test]
+    fn nudge_banner_text_includes_severity_title_and_truncates_body() {
+        assert_eq!(
+            nudge_banner_text(&nudge("k", "reminder_due", "high", "缺一份主体资格证明")),
+            "[高] 样例提醒：缺一份主体资格证明"
+        );
+        assert_eq!(
+            nudge_banner_text(&nudge("k", "reminder_due", "low", "   ")),
+            "[低] 样例提醒"
+        );
+        let long = "很长的正文".repeat(20);
+        let text = nudge_banner_text(&nudge("k", "reminder_due", "medium", &long));
+        assert!(text.ends_with('…'), "超长正文应截断：{text}");
+        assert!(text.chars().count() < long.chars().count());
+    }
+
+    /// 落盘 JSON 按账号隔离：两个账号各写各的，互不覆盖；坏 JSON 回落空熔断器。
+    #[test]
+    fn breaker_store_json_is_keyed_by_account() {
+        let mut alice = NudgeCircuitBreaker::new();
+        alice.ignore(&nudge("a1", "repeated_action", "low", "a"));
+        let mut bob = NudgeCircuitBreaker::new();
+        bob.ignore(&nudge("b1", "reminder_due", "low", "b"));
+
+        let text = breaker_into_store_json("", "alice", &alice);
+        let text = breaker_into_store_json(&text, "bob", &bob);
+
+        assert_eq!(breaker_from_store_json(&text, "alice"), alice);
+        assert_eq!(breaker_from_store_json(&text, "bob"), bob);
+        // 没存过的账号回落空熔断器，不把别人的墓碑读进来。
+        assert_eq!(
+            breaker_from_store_json(&text, "carol"),
+            NudgeCircuitBreaker::new()
+        );
+        assert_eq!(
+            breaker_from_store_json("not json", "alice"),
+            NudgeCircuitBreaker::new()
+        );
+        assert_eq!(
+            breaker_from_store_json("", "alice"),
+            NudgeCircuitBreaker::new()
+        );
+    }
 
     /// `RestoreDone` 丢弃判据（UX-216c）：取消后迟到的启动恢复结果被吞；
     /// WebBridge 的永不因取消标志被吞；已进主界面后迟到的失败结果一律丢弃。

@@ -8,6 +8,9 @@ use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use fachuan_core::case_deadline::{
+    CaseDeadline, CaseDeadlineBuilder, CaseDeadlineTone, ReminderWire,
+};
 use fachuan_core::multi_lane::{
     MultiLaneCatalog, MultiLaneChoice, MultiLaneEditResult, MultiLaneSelection,
 };
@@ -101,6 +104,11 @@ impl BotState {
 
 enum BotOutcome {
     Notice(String),
+    /// 本案期限条的异步结果（与请求时的 case_id 一起回来，迟到响应直接丢弃）。
+    Deadlines {
+        case_id: i64,
+        wires: Vec<ReminderWire>,
+    },
 }
 
 /// 「多栏」选择器的控件句柄（与 `BotState::lanes` 同步）。
@@ -114,6 +122,9 @@ struct LanePicker {
     /// 上次重建清单时的摘要。
     digest: RefCell<String>,
 }
+
+/// 期限条最多展示的胶囊数（对齐 Apple `CaseDeadlineStrip` 的 `prefix(3)`），其余折成一行提示。
+const DEADLINE_CHIP_LIMIT: usize = 3;
 
 pub struct BotTabInner {
     pub root: libadwaita::OverlaySplitView,
@@ -139,6 +150,12 @@ pub struct BotTabInner {
     streaming_timer: Cell<Option<glib::SourceId>>,
     /// 「未确认发送 / 上次退出不完整」恢复条（见 refresh_recovery_banner）。
     recovery_banner: libadwaita::Banner,
+    /// 本案期限条（只读）：当前会话绑了案件才有内容，否则隐藏。
+    deadline_strip: gtk4::Box,
+    /// 期限条当前展示的案件 id（`None` = 未展示）；变一次才发一次请求。
+    deadline_case_id: Cell<Option<i64>>,
+    /// 上一次渲染的期限指纹，避免同一批期限重复重建子控件。
+    deadline_signature: RefCell<String>,
     /// 上一次已播报的恢复条文案，用于「已显示但条数变了」时仍能播报。
     last_announced_recovery: RefCell<Option<String>>,
     approval_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
@@ -293,6 +310,17 @@ impl BotTab {
         streaming_box.append(&streaming_spinner);
         streaming_box.append(&streaming_label);
         session_bar.append(&streaming_box);
+
+        // 会话内查找入口：Ctrl+F 已被侧栏「搜索会话」占用，这里给一个只读按钮（对齐 Mac ⌘F）。
+        let find_button = gtk4::Button::from_icon_name("edit-find-symbolic");
+        find_button.add_css_class("flat");
+        find_button.set_tooltip_text(Some("在当前会话中查找"));
+        find_button.update_property(&[gtk4::accessible::Property::Label("在当前会话中查找")]);
+        {
+            let on_find = weak_cb0(&slot, |bot| bot.messages.open_find());
+            find_button.connect_clicked(move |_| on_find());
+        }
+        session_bar.append(&find_button);
 
         let export_button = gtk4::MenuButton::new();
         export_button.set_icon_name("document-save-symbolic");
@@ -466,6 +494,13 @@ impl BotTab {
         recovery_banner.set_button_label(Some("恢复上一稿"));
         recovery_banner.set_revealed(false);
 
+        // 本案期限条（只读）：夹在恢复条与消息列表之间，无期限时隐藏。
+        let deadline_strip = gtk4::Box::new(Orientation::Vertical, 0);
+        deadline_strip.set_margin_start(12);
+        deadline_strip.set_margin_end(12);
+        deadline_strip.set_margin_bottom(4);
+        deadline_strip.set_visible(false);
+
         let inner = Rc::new(BotTabInner {
             root: root.clone(),
             ctx: ctx.clone(),
@@ -484,6 +519,9 @@ impl BotTab {
             streaming_spinner,
             streaming_timer: Cell::new(None),
             recovery_banner,
+            deadline_strip,
+            deadline_case_id: Cell::new(None),
+            deadline_signature: RefCell::new(String::new()),
             last_announced_recovery: RefCell::new(None),
             approval_dialog: RefCell::new(None),
             question_dialog: RefCell::new(None),
@@ -507,6 +545,8 @@ impl BotTab {
                 }
             });
         }
+
+        chat_column.append(&bot.deadline_strip);
 
         let messages_root = bot.messages.root.clone();
         chat_column.append(&messages_root);
@@ -625,6 +665,9 @@ impl BotTab {
                     };
                     let bot = BotTab { inner };
                     match outcome {
+                        BotOutcome::Deadlines { case_id, wires } => {
+                            bot.apply_deadlines(case_id, wires);
+                        }
                         BotOutcome::Notice(message) => {
                             bot.show_notice(message);
                             // 插话/追问 POST 返回后 core 清 `is_steering` 但不发 StoreEvent
@@ -766,6 +809,43 @@ impl BotTab {
     pub fn new_draft_in_current_scope(&self) {
         let scope = self.state.borrow().selected_scope.clone();
         self.new_draft(scope);
+    }
+
+    /// 在指定归属下新建草稿（命令面板「案件与合同」选用）。
+    pub fn new_draft_in_scope(&self, scope: SessionScope) {
+        self.new_draft(scope);
+    }
+
+    /// 打开「本案材料」：只读浏览当前归属绑定的文件夹（不往输入框插引用）。
+    pub fn open_materials(&self) {
+        let scope = self.active_scope();
+        if scope.kind == ScopeKind::Chat || scope.ref_id.is_none() {
+            self.show_notice("当前归属没有绑定文件夹，请在案件或项目下浏览材料");
+            return;
+        }
+        let weak = Rc::downgrade(&self.inner);
+        crate::folder_sheet::open_folder_sheet(
+            &self.window,
+            self.ctx.clone(),
+            scope,
+            Rc::new(move |candidate: fachuan_core::mention::MentionCandidate| {
+                if let Some(inner) = weak.upgrade() {
+                    BotTab { inner }.show_notice(format!("材料：{}", candidate.label));
+                }
+            }),
+        );
+    }
+
+    /// 命令面板输入快照：会话 / 归属 / 待处理与运行中 id，全部从 store 现算。
+    pub fn palette_inputs(&self) -> crate::command_palette::PaletteInputs {
+        let (pending_session_ids, running_session_ids) = pending_and_running_ids(&self.ctx);
+        crate::command_palette::PaletteInputs {
+            sessions: self.ctx.store.sessions(),
+            scope_options: self.ctx.store.scope_options(),
+            selected_scope: self.active_scope(),
+            pending_session_ids,
+            running_session_ids,
+        }
     }
 
     pub fn apply_scope_options(&self, options: Vec<ScopeOption>) {
@@ -965,6 +1045,7 @@ impl BotTab {
         self.refresh_streaming_indicator();
         self.refresh_recovery_banner();
         self.refresh_lane_picker();
+        self.refresh_deadline_strip();
     }
 
     fn refresh_ui(&self) {
@@ -978,6 +1059,106 @@ impl BotTab {
         };
         self.messages.refresh(draft_mode, &scope_label);
         self.refresh_recovery_banner();
+        self.refresh_deadline_strip();
+    }
+
+    // MARK: - 本案期限条（只读）
+
+    /// 当前会话绑定的案件 id；草稿态与非案件会话返回 `None`。
+    fn active_case_id(&self) -> Option<i64> {
+        if self.state.borrow().draft_mode {
+            return None;
+        }
+        let active_id = self.ctx.store.active_session_id()?;
+        self.ctx
+            .store
+            .sessions()
+            .into_iter()
+            .find(|session| session.session_id == active_id)
+            .and_then(|session| session.case_id)
+    }
+
+    /// 当前会话换了案件才拉一次期限（零定时器、零轮询）；切走案件时旧胶囊直接收起。
+    ///
+    /// 拉取失败只记日志并收起期限条：期限是只读辅助提示，不应变成新的报错源。
+    fn refresh_deadline_strip(&self) {
+        let case_id = self.active_case_id();
+        if self.deadline_case_id.get() == case_id {
+            return;
+        }
+        self.deadline_case_id.set(case_id);
+        clear_box(&self.deadline_strip);
+        self.deadline_signature.replace(String::new());
+        let Some(case_id) = case_id else {
+            self.deadline_strip.set_visible(false);
+            return;
+        };
+        let client = self.ctx.client.clone();
+        let outcome_tx = self.outcome_tx.clone();
+        self.ctx.runtime.spawn(async move {
+            let params = reminders_list_query(case_id);
+            let wires = match client
+                .get::<Vec<ReminderWire>>("reminders/list", &params)
+                .await
+            {
+                Ok(wires) => wires,
+                Err(error) => {
+                    tracing::warn!(case_id, error = %error, "本案期限条拉取失败");
+                    Vec::new()
+                }
+            };
+            let _ = outcome_tx
+                .send(BotOutcome::Deadlines { case_id, wires })
+                .await;
+        });
+    }
+
+    /// 应用一次期限拉取结果；迟到响应（已切走案件）直接丢弃。
+    fn apply_deadlines(&self, case_id: i64, wires: Vec<ReminderWire>) {
+        if self.deadline_case_id.get() != Some(case_id) {
+            return;
+        }
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0);
+        let deadlines = CaseDeadlineBuilder::make_deadlines(&wires, now_unix);
+        self.render_deadlines(&deadlines);
+    }
+
+    fn render_deadlines(&self, deadlines: &[CaseDeadline]) {
+        let signature = deadline_strip_signature(deadlines);
+        if *self.deadline_signature.borrow() == signature {
+            return;
+        }
+        self.deadline_signature.replace(signature);
+        clear_box(&self.deadline_strip);
+        if deadlines.is_empty() {
+            self.deadline_strip.set_visible(false);
+            return;
+        }
+        let row = gtk4::Box::new(Orientation::Horizontal, 6);
+        let header = gtk4::Label::new(Some("本案期限"));
+        header.add_css_class("heading");
+        header.set_valign(Align::Center);
+        row.append(&header);
+        for deadline in deadlines.iter().take(DEADLINE_CHIP_LIMIT) {
+            let chip = gtk4::Label::new(Some(&deadline_chip_text(deadline)));
+            chip.add_css_class("chip");
+            chip.add_css_class("chip-meta");
+            chip.add_css_class(deadline_tone_class(deadline.tone));
+            chip.set_valign(Align::Center);
+            chip.set_tooltip_text(Some(&deadline.content));
+            row.append(&chip);
+        }
+        if let Some(overflow) = deadline_overflow_text(deadlines.len()) {
+            let label = gtk4::Label::new(Some(&overflow));
+            label.add_css_class("dim-label");
+            label.set_valign(Align::Center);
+            row.append(&label);
+        }
+        self.deadline_strip.append(&row);
+        self.deadline_strip.set_visible(true);
     }
 
     /// 刷新恢复条：当前稿位有可恢复的「未确认发送」快照就展开，否则收起。
@@ -1042,23 +1223,7 @@ impl BotTab {
         } else {
             self.ctx.store.active_session_id()
         };
-        let mut pending_ids: HashSet<String> = HashSet::new();
-        for approval in self.ctx.store.approvals() {
-            if let Some(session_id) = approval.session_id {
-                pending_ids.insert(session_id);
-            }
-        }
-        for question in self.ctx.store.questions() {
-            if !question.session_id.is_empty() {
-                pending_ids.insert(question.session_id);
-            }
-        }
-        let mut running_ids: HashSet<String> = HashSet::new();
-        if self.ctx.store.is_streaming() {
-            if let Some(active_id) = self.ctx.store.active_session_id() {
-                running_ids.insert(active_id);
-            }
-        }
+        let (pending_ids, running_ids) = pending_and_running_ids(&self.ctx);
         self.sidebar
             .refresh(&sessions, active.as_deref(), &pending_ids, &running_ids);
     }
@@ -2134,6 +2299,83 @@ fn scope_of_session(session: &AgentSession) -> SessionScope {
     SessionScope::chat()
 }
 
+fn clear_box(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+/// 侧栏与命令面板共用的「待处理 / 运行中」会话 id 集合：
+/// 待处理 = 有审批 / 提问挂着的会话；运行中 = 当前流式的会话。
+fn pending_and_running_ids(ctx: &AppContext) -> (HashSet<String>, HashSet<String>) {
+    let mut pending_ids: HashSet<String> = HashSet::new();
+    for approval in ctx.store.approvals() {
+        if let Some(session_id) = approval.session_id {
+            pending_ids.insert(session_id);
+        }
+    }
+    for question in ctx.store.questions() {
+        if !question.session_id.is_empty() {
+            pending_ids.insert(question.session_id);
+        }
+    }
+    let mut running_ids: HashSet<String> = HashSet::new();
+    if ctx.store.is_streaming() {
+        if let Some(active_id) = ctx.store.active_session_id() {
+            running_ids.insert(active_id);
+        }
+    }
+    (pending_ids, running_ids)
+}
+
+/// `reminders/list` 的查询参数：只拉当前案件的期限（服务端已给 `due_at`，客户端不推算规则）。
+fn reminders_list_query(case_id: i64) -> Vec<(&'static str, String)> {
+    vec![("case_id", case_id.to_string())]
+}
+
+/// 期限胶囊文案：分桶标题 + 倒计时（例：「3 日内 · 剩 3 天」）。只读，不改期限语义。
+fn deadline_chip_text(deadline: &CaseDeadline) -> String {
+    format!(
+        "{} · {}",
+        deadline.bucket.title(),
+        deadline.countdown_text
+    )
+}
+
+/// 期限配色 → 主题 CSS 类：红色只给已逾期 / 3 日内法定期限（`tone-error`），
+/// 开庭蓝与琥珀共用 `tone-warn`（主题里没有蓝色语义类），其余中性 `tone-muted`。
+fn deadline_tone_class(tone: CaseDeadlineTone) -> &'static str {
+    match tone {
+        CaseDeadlineTone::Red => "tone-error",
+        CaseDeadlineTone::Blue | CaseDeadlineTone::Amber => "tone-warn",
+        CaseDeadlineTone::Neutral => "tone-muted",
+    }
+}
+
+/// 超过胶囊上限时的溢出提示（对齐 Apple 的「另有 N 条」）；不溢出返回 `None`。
+fn deadline_overflow_text(total: usize) -> Option<String> {
+    if total <= DEADLINE_CHIP_LIMIT {
+        return None;
+    }
+    Some(format!("另有 {} 条，去 Web 查看", total - DEADLINE_CHIP_LIMIT))
+}
+
+/// 期限指纹：id + 分桶 + 倒计时，用来避免同一批期限重复重建胶囊。
+fn deadline_strip_signature(deadlines: &[CaseDeadline]) -> String {
+    deadlines
+        .iter()
+        .map(|deadline| {
+            format!(
+                "{}:{}:{}",
+                deadline.id,
+                deadline.bucket.raw_value(),
+                deadline.countdown_text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -2262,8 +2504,13 @@ fn quick_prompt_plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        lane_catalog, lane_choices, lane_chip_text, lane_selection, quick_prompt_plan,
-        resolve_lane_specs, toggle_lane_choice, LaneChoice,
+        deadline_chip_text, deadline_overflow_text, deadline_strip_signature,
+        deadline_tone_class, lane_catalog, lane_choices, lane_chip_text, lane_selection,
+        quick_prompt_plan, reminders_list_query, resolve_lane_specs, toggle_lane_choice,
+        LaneChoice, DEADLINE_CHIP_LIMIT,
+    };
+    use fachuan_core::case_deadline::{
+        CaseDeadline, CaseDeadlineBucket, CaseDeadlineBuilder, CaseDeadlineTone,
     };
     use fachuan_core::BackendOption;
 
@@ -2396,6 +2643,83 @@ mod tests {
         // 清单里没有的 kind（如后端已下线）：原样用 kind，不丢栏。
         let orphan: Vec<LaneChoice> = vec![("gone".to_string(), None, None)];
         assert_eq!(lane_chip_text(&orphan, &catalog).as_deref(), Some("多栏：gone"));
+    }
+
+    fn deadline(id: i64, days_left: i32, tone: CaseDeadlineTone) -> CaseDeadline {
+        CaseDeadline {
+            id,
+            content: format!("样例期限 {id}"),
+            reminder_type: "evidence_deadline".to_string(),
+            type_label: "举证到期日".to_string(),
+            due_at_unix: 0,
+            days_left,
+            bucket: CaseDeadlineBucket::Within3,
+            tone,
+            countdown_text: CaseDeadlineBuilder::countdown_text(days_left),
+        }
+    }
+
+    /// 胶囊文案 = 分桶标题 + 倒计时；倒计时口径完全来自 `CaseDeadlineBuilder`。
+    #[test]
+    fn deadline_chip_text_uses_bucket_title_and_countdown() {
+        assert_eq!(
+            deadline_chip_text(&deadline(1, 0, CaseDeadlineTone::Red)),
+            "3 日内 · 今天到期"
+        );
+        assert_eq!(
+            deadline_chip_text(&deadline(2, -2, CaseDeadlineTone::Red)),
+            "3 日内 · 逾期 2 天"
+        );
+        let later = CaseDeadline {
+            bucket: CaseDeadlineBucket::Later,
+            ..deadline(3, 8, CaseDeadlineTone::Neutral)
+        };
+        assert_eq!(deadline_chip_text(&later), "之后 · 剩 8 天");
+    }
+
+    /// 红色纪律：只有 Red 用 `tone-error`；开庭蓝 / 琥珀用 `tone-warn`；其余 `tone-muted`。
+    #[test]
+    fn deadline_tone_class_maps_red_before_warn_and_muted() {
+        assert_eq!(deadline_tone_class(CaseDeadlineTone::Red), "tone-error");
+        assert_eq!(deadline_tone_class(CaseDeadlineTone::Blue), "tone-warn");
+        assert_eq!(deadline_tone_class(CaseDeadlineTone::Amber), "tone-warn");
+        assert_eq!(deadline_tone_class(CaseDeadlineTone::Neutral), "tone-muted");
+    }
+
+    /// 胶囊上限 3 条：超过才出「另有 N 条」提示，恰好 3 条不提示。
+    #[test]
+    fn deadline_overflow_text_only_appears_past_the_chip_limit() {
+        assert_eq!(deadline_overflow_text(0), None);
+        assert_eq!(deadline_overflow_text(DEADLINE_CHIP_LIMIT), None);
+        assert_eq!(
+            deadline_overflow_text(DEADLINE_CHIP_LIMIT + 2),
+            Some("另有 2 条，去 Web 查看".to_string())
+        );
+    }
+
+    /// 指纹只跟期限内容走：同批不重建，倒计时变了才重建。
+    #[test]
+    fn deadline_strip_signature_changes_only_when_deadlines_change() {
+        let first = vec![deadline(1, 2, CaseDeadlineTone::Red)];
+        let second = vec![deadline(1, 3, CaseDeadlineTone::Red)];
+        assert_eq!(
+            deadline_strip_signature(&first),
+            deadline_strip_signature(&first.clone())
+        );
+        assert_ne!(
+            deadline_strip_signature(&first),
+            deadline_strip_signature(&second)
+        );
+        assert!(deadline_strip_signature(&[]).is_empty());
+    }
+
+    /// 拉取参数：只带 case_id，不拉全量提醒（避免把别的案子期限摆到本案条上）。
+    #[test]
+    fn reminders_list_query_is_scoped_to_one_case() {
+        assert_eq!(
+            reminders_list_query(42),
+            vec![("case_id", "42".to_string())]
+        );
     }
 
     /// 空稿 + 无材料 + 非后台 → 直接发送；其余一律只预填（对齐 Apple quickPrompt）。
