@@ -12,6 +12,14 @@ private struct SendableCompletion<Args>: @unchecked Sendable {
     func callAsFunction(_ args: Args) { call(args) }
 }
 
+/// FileProvider 的 `NSFileProviderItem` / `NSFileProviderItemVersion` / `NSFileProviderDomain` 均非 Sendable，
+/// 只在一次回调内交给后台 Task 消费；Swift 6.0 下 `nonisolated(unsafe)` 只解除隔离、不满足 Task 闭包的
+/// sending 检查，改用 `@unchecked Sendable` 盒显式承担这条一次性交接。
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
 /// MAC-09：`NSFileProviderReplicatedExtension`（非 UI）——访达「法穿案卷」云盘。
 ///
 /// - 按需拉取目录与文件内容（dataless，不把整棵树缓存到磁盘）；
@@ -107,11 +115,13 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
     ) -> Progress {
         let progress = Progress(totalUnitCount: 1); let session = self.urlSession
         let finish = SendableCompletion<(NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?)> { completionHandler($0, $1, $2, $3) }
-        // NSFileProviderItem / URL 非 Sendable（一次性交接给后台 Task）。
-        nonisolated(unsafe) let template = itemTemplate; let contents = newContents
+        // NSFileProviderItem 非 Sendable（一次性交接给后台 Task，经 @unchecked Sendable 盒承接）。
+        let templateBox = UncheckedSendableBox(itemTemplate); let contents = newContents
         Task {
             do {
-                let item = try await FachuanFileProviderExtension.createItem(template: template, contents: contents, session: session)
+                let item = try await FachuanFileProviderExtension.createItem(
+                    template: templateBox.value, contents: contents, session: session
+                )
                 finish((item, [], false, nil))
             } catch { finish((nil, [], false, FileProviderErrorFactory.from(error))) }
             progress.completedUnitCount = 1
@@ -131,13 +141,15 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
         completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
     ) -> Progress {
         let progress = Progress(totalUnitCount: 1); let session = self.urlSession
-        // NSFileProviderDomain 非 Sendable；仅一次性交给后台 Task 读 identifier，显式声明。
-        nonisolated(unsafe) let domain = self.domain
+        // NSFileProviderDomain / NSFileProviderItem / NSFileProviderItemVersion 非 Sendable；
+        // 仅一次性交给后台 Task，经 @unchecked Sendable 盒承接。
+        let domainBox = UncheckedSendableBox(self.domain)
         let finish = SendableCompletion<(NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?)> { completionHandler($0, $1, $2, $3) }
-        nonisolated(unsafe) let sourceItem = item; nonisolated(unsafe) let baseVersion = version
+        let sourceItemBox = UncheckedSendableBox(item); let baseVersionBox = UncheckedSendableBox(version)
         let fields = changedFields; let localURL = newContents
         Task {
             do {
+                let sourceItem = sourceItemBox.value; let baseVersion = baseVersionBox.value
                 guard fields.contains(.contents), let localURL else {
                     // 元数据类变更当前不支持：按系统约定回传同一组字段表示不支持，避免静默标成功。
                     finish((sourceItem, fields, false, nil))
@@ -157,7 +169,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
                     baseVersion: baseVersion,
                     localFileURL: localURL,
                     session: session,
-                    domain: domain
+                    domain: domainBox.value
                 ) {
                 case let .completed(updated, shouldFetchContent):
                     finish((updated, [], shouldFetchContent, nil))
