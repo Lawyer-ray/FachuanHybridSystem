@@ -476,6 +476,7 @@ class DebugToolkitTest {
 
     @Test
     fun `jank tracker buckets janky frames by ui state and resets cleanly`() {
+        DebugJankTracker.setRefreshRateForTest(60f)
         DebugJankTracker.reset()
         DebugJankTracker.recordFrame(10_000_000L, "bot/2P")
         DebugJankTracker.recordFrame(24_000_000L, "bot/2P/SSE")
@@ -492,6 +493,53 @@ class DebugToolkitTest {
 
         DebugJankTracker.reset()
         assertEquals(0L, DebugJankTracker.summary.value.totalFrames)
+        assertEquals(60f, DebugJankTracker.summary.value.refreshRateHz)
+    }
+
+    @Test
+    fun `jankThresholdFollowsRefreshRate`() {
+        assertEquals(16_666_667L, jankThresholdNsForRefreshRate(60f))
+        assertEquals(8_333_333L, jankThresholdNsForRefreshRate(120f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(0f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(-1f))
+        assertEquals(DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS, jankThresholdNsForRefreshRate(Float.NaN))
+
+        DebugJankTracker.setRefreshRateForTest(120f)
+        DebugJankTracker.reset()
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        var summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+        assertEquals(1L, summary.stateJanks["bot/2P/SSE"])
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
+        assertEquals(60f, DebugJankTracker.summary.value.refreshRateHz)
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(0L, summary.jankyFrames)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE", thresholdNs = jankThresholdNsForRefreshRate(120f))
+        summary = DebugJankTracker.summary.value
+        assertEquals(2L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+        assertEquals(1L, summary.stateJanks["bot/2P/SSE"])
+
+        val json = DebugJankTracker.formatJson()
+        assertTrue(json.contains("\"refreshRateHz\":60.0"))
+        assertTrue(json.contains("\"jankThresholdMs\":16.67"))
+
+        DebugJankTracker.setRefreshRateForTest(120f)
+        val json120 = DebugJankTracker.formatJson()
+        assertTrue(json120.contains("\"refreshRateHz\":120.0"))
+        assertTrue(json120.contains("\"jankThresholdMs\":8.33"))
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
     }
 
     @Test

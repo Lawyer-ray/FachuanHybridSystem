@@ -1,6 +1,7 @@
 package top.xlaw.fachuan.debug
 
 import android.app.Activity
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.FrameMetrics
@@ -11,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.WeakHashMap
+import kotlin.math.round
+import kotlin.math.roundToLong
 
 /** 按当前 UI 状态标签分桶统计的实时掉帧汇总（基于 Android SDK `Window.OnFrameMetricsAvailableListener`，零依赖）。 */
 data class DebugJankSummary(
@@ -19,13 +22,27 @@ data class DebugJankSummary(
     val frozenFrames: Long = 0L,
     val worstFrameMs: Int = 0,
     val stateJanks: Map<String, Long> = emptyMap(),
+    val refreshRateHz: Float = 60f,
+    val jankThresholdMs: Double = 16.67,
 ) {
     val jankPercent: Double
         get() = if (totalFrames == 0L) 0.0 else (jankyFrames * 100.0) / totalFrames
 }
 
+/**
+ * 按刷新率计算 jank 单帧预算（纳秒）。
+ *
+ * 60Hz → 16_666_667ns，120Hz → 8_333_333ns。刷新率非法（<=0 / NaN / ∞）时回退
+ * [JANK_THRESHOLD_NS]（60Hz 兼容值 16_670_000ns）。
+ */
+internal fun jankThresholdNsForRefreshRate(refreshRateHz: Float): Long {
+    if (!refreshRateHz.isFinite() || refreshRateHz <= 0f) return DebugJankTracker.DEFAULT_JANK_THRESHOLD_NS
+    return (1_000_000_000.0 / refreshRateHz).roundToLong()
+}
+
 object DebugJankTracker {
-    private const val JANK_THRESHOLD_NS = 16_670_000L
+    internal const val DEFAULT_JANK_THRESHOLD_NS = 16_670_000L
+    internal const val DEFAULT_REFRESH_RATE_HZ = 60f
     private const val FROZEN_THRESHOLD_NS = 700_000_000L
 
     private val lock = Any()
@@ -37,6 +54,20 @@ object DebugJankTracker {
 
     @Volatile
     private var currentStateLabel: String = "login"
+
+    /**
+     * 设备刷新率只在 [attach] 时读取一次（API 30+ 优先 `activity.display?.refreshRate`，
+     * 否则 `windowManager.defaultDisplay.refreshRate`），[detach] 不重置（设备属性）。
+     *
+     * 已知局限：系统动态切换刷新率（如 60↔120Hz LTPO）不会在本次 attach 期间更新，
+     * 需 detach/attach 或系统重建 Activity 才会重新采样；如需实时跟随，可后续注册
+     * DisplayManager.DisplayListener，但必须在 detach 注销以免泄漏。
+     */
+    @Volatile
+    private var refreshRateHz: Float = DEFAULT_REFRESH_RATE_HZ
+
+    @Volatile
+    private var activeThresholdNs: Long = DEFAULT_JANK_THRESHOLD_NS
 
     private var totalFrames = 0L
     private var jankyFrames = 0L
@@ -73,6 +104,12 @@ object DebugJankTracker {
             runCatching {
                 window.addOnFrameMetricsAvailableListener(listener, metricsHandler)
                 listeners[window] = listener
+                val rate = readRefreshRate(activity)
+                if (rate > 0f) {
+                    refreshRateHz = rate
+                    activeThresholdNs = jankThresholdNsForRefreshRate(rate)
+                    _summary.value = buildSummary()
+                }
             }
         }
     }
@@ -85,28 +122,47 @@ object DebugJankTracker {
         }
     }
 
-    internal fun recordFrame(durationNs: Long, stateLabel: String) {
+    @Suppress("DEPRECATION")
+    private fun readRefreshRate(activity: Activity): Float {
+        val apiRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display?.refreshRate ?: 0f
+        } else {
+            0f
+        }
+        val rate = if (apiRate.isFinite() && apiRate > 0f) {
+            apiRate
+        } else {
+            runCatching { activity.windowManager.defaultDisplay.refreshRate }.getOrDefault(0f)
+        }
+        return if (rate.isFinite() && rate > 0f) rate else 0f
+    }
+
+    /** 仅供测试注入刷新率；重置阈值与 summary 口径，不修改计数。 */
+    internal fun setRefreshRateForTest(rateHz: Float) {
+        synchronized(lock) {
+            refreshRateHz = if (rateHz.isFinite() && rateHz > 0f) rateHz else DEFAULT_REFRESH_RATE_HZ
+            activeThresholdNs = jankThresholdNsForRefreshRate(refreshRateHz)
+            _summary.value = buildSummary()
+        }
+    }
+
+    internal fun recordFrame(durationNs: Long, stateLabel: String, thresholdNs: Long = activeThresholdNs) {
         val durationMs = (durationNs / 1_000_000L).toInt()
         synchronized(lock) {
             totalFrames += 1L
             if (durationMs > worstFrameMs) worstFrameMs = durationMs
-            if (durationNs >= JANK_THRESHOLD_NS) {
+            if (durationNs >= thresholdNs) {
                 jankyFrames += 1L
                 stateJanks[stateLabel] = (stateJanks[stateLabel] ?: 0L) + 1L
             }
             if (durationNs >= FROZEN_THRESHOLD_NS) {
                 frozenFrames += 1L
             }
-            _summary.value = DebugJankSummary(
-                totalFrames = totalFrames,
-                jankyFrames = jankyFrames,
-                frozenFrames = frozenFrames,
-                worstFrameMs = worstFrameMs,
-                stateJanks = stateJanks.toMap(),
-            )
+            _summary.value = buildSummary()
         }
     }
 
+    /** 只清计数；刷新率与阈值是设备口径，保持不变。 */
     fun reset() {
         synchronized(lock) {
             totalFrames = 0L
@@ -114,9 +170,19 @@ object DebugJankTracker {
             frozenFrames = 0L
             worstFrameMs = 0
             stateJanks.clear()
-            _summary.value = DebugJankSummary()
+            _summary.value = buildSummary()
         }
     }
+
+    private fun buildSummary(): DebugJankSummary = DebugJankSummary(
+        totalFrames = totalFrames,
+        jankyFrames = jankyFrames,
+        frozenFrames = frozenFrames,
+        worstFrameMs = worstFrameMs,
+        stateJanks = stateJanks.toMap(),
+        refreshRateHz = refreshRateHz,
+        jankThresholdMs = activeThresholdNs / 1_000_000.0,
+    )
 
     fun formatJson(): String {
         val s = _summary.value
@@ -127,6 +193,8 @@ object DebugJankTracker {
             put("frozenFrames", s.frozenFrames)
             put("jankPercent", ((s.jankPercent * 100.0).toInt() / 100.0))
             put("worstFrameMs", s.worstFrameMs)
+            put("refreshRateHz", round(s.refreshRateHz * 10.0) / 10.0)
+            put("jankThresholdMs", round(s.jankThresholdMs * 100.0) / 100.0)
             put(
                 "byState",
                 buildJsonObject {
