@@ -83,6 +83,9 @@ object UiTestTags {
     /** 会话头绑定的专业 Bot 只读胶囊（`BotMetaRow`；`bots` 清单匹配到名字才显示）。 */
     const val BOT_BOUND_BOT = "bot.boundBot"
     const val BOT_CONFIG_SYNC_PENDING = "bot.config.syncPending"
+
+    /** 配置面板「专业 Bot」节：流式回答进行中不可切换的提示行。 */
+    const val BOT_CONFIG_BOTS_BUSY = "bot.config.botsBusy"
     const val BOT_CONTEXT_BADGE = "bot.context.badge"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
     const val BOT_CONTEXT_COMPACT_CANCEL = "bot.context.compactCancel"
