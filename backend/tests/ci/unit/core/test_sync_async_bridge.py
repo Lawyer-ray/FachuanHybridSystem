@@ -15,6 +15,14 @@ import pytest
 
 from apps.core.infrastructure.sync_async_bridge import run_coro_sync, run_sync_isolated
 
+#: ``run_coro_sync`` 收尾会调用 Django 的 ``close_old_connections()``（公开契约，见下方用例）。
+#: 无 ``django_db`` 标记时 pytest-django 的 db-blocker 处于封锁态：若同一 xdist worker
+#: 里前一个用例（``django_db`` 标记）留下了未关闭的线程局部连接，``close_if_unusable_or_obsolete``
+#: 会走 ``ensure_connection`` → 撞上 blocker 抛 ``RuntimeError: Database access not allowed``
+#: （PR #989 全量 CI 实测：模块被 loadscope 分到已跑过 db 用例的 gw 后 5 条全挂，单跑全绿）。
+#: 本模块直接触碰连接注册表，故整体声明为 ``django_db``（非事务，开销可忽略）。
+pytestmark = pytest.mark.django_db
+
 
 def _run_in_loop(coro):
     """在测试线程跑一个显式 loop（用于复现「当前线程已有运行中 loop」的嵌套场景）。"""
