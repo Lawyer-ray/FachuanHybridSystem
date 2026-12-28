@@ -215,6 +215,16 @@ object UiTestTags {
 
     fun settingsAppearance(wire: String): String = "settings.appearance.$wire"
 
+    // 生物识别锁设置（SettingsSheet「隐私安全」）与隐私遮罩（AppLockShield）
+    const val SETTINGS_APP_LOCK_SWITCH = "settings.appLock.switch"
+    const val SETTINGS_APP_LOCK_LOCK_ON_INACTIVE = "settings.appLock.lockOnInactive"
+
+    fun settingsAppLockTimeout(minutes: Int): String = "settings.appLock.timeout.$minutes"
+
+    const val APP_LOCK_SHIELD = "applock.shield"
+    const val APP_LOCK_UNLOCK = "applock.unlock"
+    const val APP_LOCK_LOGOUT = "applock.logout"
+
     // Web 页（FachuanWebTab）
     const val WEB_CONTAINER = "web.container"
 
