@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
@@ -8,7 +8,7 @@ import { FolderBindDialog } from './FolderBindDialog'
 import { FolderOrganizeDialog } from './FolderOrganizeDialog'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { FolderTree } from './FolderTree'
-import { RailAction } from './ui'
+import { HeaderAction, SectionHead } from './ui'
 
 /**
  * 右栏「合同文件夹」一节（诉讼页与非诉页共用）。
@@ -25,6 +25,10 @@ import { RailAction } from './ui'
  * **节级动作只有一行**：「新建」（在树里建子目录）与「改绑定」（换绑定目录）都是
  * 这一节的动作，拆成两行时「新建」看着像树里的一项，还白占一行高度。标题行的
  * 渲染因此交给 FolderTree（它持有新建的创建态），两处标题样式保持一致。
+ *
+ * 节头与节级动作统一走 `ui.tsx` 的 `SectionHead` / `HeaderAction`（与案件卡
+ * `FolderTree` / `CaseFolderPane` 同一套 hover 底、圆角、字号与焦点环），不再另写
+ * 一份 `RailAction` + 手抄标题。
  */
 export function ContractFolderSection({
   contractId,
@@ -63,13 +67,13 @@ export function ContractFolderSection({
     <div className={standalone ? 'px-[18px] pt-[15px] pb-[15px] max-[680px]:px-3.5' : 'border-t border-border-light px-[18px] pt-3.5 pb-[15px] max-[680px]:px-3.5'}>
       {bindingQ.isPending ? (
         <>
-          <SectionHeader />
+          <SectionHead title="合同文件夹" className="mb-1" />
           {/* 右栏节是紧密形态：靠 className 收窄，不另写一份裸 spinner（那样会掉 role="status"） */}
           <LoadingBlock size="sm" text="正在读取绑定…" className="justify-start py-2 text-meta" />
         </>
       ) : bindingQ.isError ? (
         <>
-          <SectionHeader />
+          <SectionHead title="合同文件夹" className="mb-1" />
           {/* 保持本节现有的紧凑灰字样式（与同目录其余右栏节一致），只补上读屏播报 */}
           <div
             role="alert"
@@ -78,7 +82,7 @@ export function ContractFolderSection({
             <span>文件夹绑定读取失败</span>
             <button
               type="button"
-              className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+              className="cursor-pointer rounded-tag underline underline-offset-2 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
               onClick={() => void bindingQ.refetch()}
             >
               重试
@@ -87,9 +91,11 @@ export function ContractFolderSection({
         </>
       ) : !binding ? (
         <>
-          <SectionHeader>
-            <RailAction onClick={() => setBindOpen(true)}>＋ 绑定文件夹</RailAction>
-          </SectionHeader>
+          <SectionHead
+            title="合同文件夹"
+            className="mb-1"
+            action={<HeaderAction onClick={() => setBindOpen(true)}>＋ 绑定文件夹</HeaderAction>}
+          />
           <p className="text-meta leading-[1.6] text-muted-foreground">
             这个项目还没有绑定合同文件夹——绑定后才能在这里看合同文件、发起 AI 审查。
           </p>
@@ -105,8 +111,8 @@ export function ContractFolderSection({
             <>
               {/* 「AI 整理」放在节级动作里：它作用于整层目录，不是某一行 */}
               {/* 不带图标：右栏标题行只有 300 多像素，图标一挤就把「AI 整理」折成两行 */}
-              <RailAction onClick={() => setOrganizeOpen(true)}>AI 整理</RailAction>
-              <RailAction onClick={() => setBindOpen(true)}>改绑定</RailAction>
+              <HeaderAction onClick={() => setOrganizeOpen(true)}>AI 整理</HeaderAction>
+              <HeaderAction onClick={() => setBindOpen(true)}>改绑定</HeaderAction>
             </>
           }
           selectedSubpath={selectedSubpath ?? null}
@@ -136,16 +142,6 @@ export function ContractFolderSection({
           onClose={() => setBindOpen(false)}
         />
       )}
-    </div>
-  )
-}
-
-/** 节标题行（已绑定时由 FolderTree 渲染同款标题 + 动作，见文件头说明） */
-function SectionHeader({ children }: { children?: ReactNode }) {
-  return (
-    <div className="mb-1 flex items-center gap-2">
-      <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">合同文件夹</h4>
-      {children && <span className="ml-auto flex items-center gap-2">{children}</span>}
     </div>
   )
 }

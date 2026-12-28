@@ -261,6 +261,10 @@ async def publish_ui_action(
     # 只有需要审计的档（confirm/guarded）才占位：safe 不写台账，也不该被拦。
     call_id = uuid.uuid4().hex
     reserved = False
+    # ``ledger_call_id`` 只有占位行真的插进去才非空：``reserve_dispatch`` 在写库失败时
+    # 返回 ``(True, "")``（不拦下发，但也没有那一行）。拿它决定要不要补 ``delivered``——
+    # 否则那条 UPDATE 同样打在空气上（契约见 ``audit.reserve_dispatch`` 的 Returns）。
+    ledger_call_id = ""
     if action.risk in audit.AUDITED_RISKS:
         reserved, existing = await audit.reserve_dispatch(
             call_id=call_id,
@@ -287,6 +291,11 @@ async def publish_ui_action(
                     "若律师换了设备/刷新过页面，让他重新说一次。"
                 ),
             }
+        ledger_call_id = existing
+    else:
+        # 非审计档（safe）：不占位、不写台账（按设计），但要把这个事实记下来，
+        # 回执端点据此跳过注定 0 行的条件 UPDATE（N-R7-02）。
+        ack.mark_unaudited_call(call_id)
 
     # 延迟 import：本模块要能被 ``python -m apps.agent.services.ui_action --ts``
     # 在无 Django settings 的环境里 import（生成器只碰 manifest/schema）。
@@ -331,7 +340,8 @@ async def publish_ui_action(
         # 这里只补「有没有页面在收听」。该不该写、失败要不要吞全由 audit 自己判定，
         # 也不会因为返回 False 就改下发结果（审计没有否决下发的权力）。
         # 批次身份在占位时就已进台账（审核「这一批 5 步」时要把它们串起来）。
-        if reserved:
+        # 用 ``ledger_call_id`` 而不是 ``reserved``：写库失败时后者也是 True，但库里没行。
+        if ledger_call_id:
             await audit.mark_delivered(call_id, delivered)
         observed = await ack.wait(call_id, wait_seconds)
     finally:

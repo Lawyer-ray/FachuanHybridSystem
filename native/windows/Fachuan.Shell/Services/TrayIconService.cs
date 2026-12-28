@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Fachuan.Core;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -140,7 +141,9 @@ public sealed class TrayIconService : IDisposable
     private string EffectiveTip()
     {
         var tip = string.IsNullOrWhiteSpace(_status) ? Tooltip : _status!.Trim();
-        return tip.Length > 127 ? tip[..127] : tip;
+        // NOTIFYICONDATAW.szTip is 128 WCHAR (127 + NUL): cap by UTF-16 length without splitting a
+        // surrogate pair / grapheme (a bare [..127] could leave a lone high surrogate).
+        return DisplayText.TruncateSafe(tip, 127);
     }
 
     /// <summary>
@@ -175,7 +178,7 @@ public sealed class TrayIconService : IDisposable
     private static string TrimTo(string? text, int max)
     {
         var t = (text ?? "").Trim();
-        return t.Length > max ? t[..max] : t;
+        return DisplayText.TruncateSafe(t, max);
     }
 
     /// <summary>Updates the taskbar tooltip (e.g. "正在生成…"); null restores the app name. No icon rebuild.

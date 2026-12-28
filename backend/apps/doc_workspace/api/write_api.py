@@ -15,9 +15,18 @@ from django.http import HttpRequest
 from ninja import Router, Schema
 
 from apps.core.exceptions import ValidationException
+from apps.core.security import get_request_access_context
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..services import write_service
+
+
+async def _ensure_multi_lane_write(request: HttpRequest, endpoint: str) -> None:
+    """R2-11：文档工作面所有落盘写入口统一过「多栏并答拒写」闸门（409）。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint=endpoint)
+
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +143,9 @@ async def apply_batch(request: HttpRequest, payload: DocApplyBatchIn) -> Any:
 
     半改过的文件既不是原稿也不是审完稿，律师无法判断哪几条生效了。
     """
-    user = getattr(request, "auth", None)
+    await _ensure_multi_lane_write(request, "doc_workspace.apply_batch")
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = await sync_to_async(write_service.apply_batch, thread_sensitive=True)(
         kind=payload.kind,
         owner_id=payload.owner_id,
@@ -142,7 +153,7 @@ async def apply_batch(request: HttpRequest, payload: DocApplyBatchIn) -> Any:
         patches=[p.model_dump() for p in payload.patches],
         base_mtime=payload.base_mtime,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocWriteResultOut(**result)
 
@@ -150,7 +161,9 @@ async def apply_batch(request: HttpRequest, payload: DocApplyBatchIn) -> Any:
 @router.post("/comments", response=DocWriteResultOut, summary="给若干段挂 Word 原生批注（不改正文）")
 async def apply_comments(request: HttpRequest, payload: DocApplyCommentsIn) -> Any:
     """批注不做全或无：部分成功仍是一份完整可用的文档。"""
-    user = getattr(request, "auth", None)
+    await _ensure_multi_lane_write(request, "doc_workspace.apply_comments")
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = await sync_to_async(write_service.apply_comments, thread_sensitive=True)(
         kind=payload.kind,
         owner_id=payload.owner_id,
@@ -158,7 +171,7 @@ async def apply_comments(request: HttpRequest, payload: DocApplyCommentsIn) -> A
         comments=[c.model_dump() for c in payload.comments],
         base_mtime=payload.base_mtime,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocWriteResultOut(**result)
 
@@ -204,7 +217,8 @@ async def canvas_presence(request: HttpRequest, payload: DocPresenceIn) -> dict[
     """
     from ..services import presence
 
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     if payload.kind == _KIND_DEMO:
         # 演示里一个登录态要演多个角色，才允许显式指名
         user_id = payload.user_id if payload.user_id is not None else getattr(user, "pk", None)
@@ -240,7 +254,8 @@ async def list_presence(request: HttpRequest, kind: str, owner_id: str, subpath:
     """
     from ..services import presence
 
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     if kind != _KIND_DEMO:
         await sync_to_async(_assert_folder_visible, thread_sensitive=True)(
             kind=kind, owner_id=owner_id, subpath=subpath, user=user
@@ -263,7 +278,9 @@ async def apply_span(request: HttpRequest, payload: DocApplySpanIn) -> Any:
     真正的并发冲突（mtime 变了）走 `ConflictError` → 全局处理器映射成 **409**：
     这不是「模型做错了」，而是「文件被别人改过」，必须让调用方重新读一遍再决定。
     """
-    user = getattr(request, "auth", None)
+    await _ensure_multi_lane_write(request, "doc_workspace.apply_span")
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = await sync_to_async(write_service.apply_span, thread_sensitive=True)(
         kind=payload.kind,
         owner_id=payload.owner_id,
@@ -272,7 +289,7 @@ async def apply_span(request: HttpRequest, payload: DocApplySpanIn) -> Any:
         suggested=payload.suggested,
         base_mtime=payload.base_mtime,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocApplySpanOut(**result)
 
@@ -308,9 +325,14 @@ class DocCreateFileOut(Schema):
 
 @router.get("/revisions", response=DocRevisionListOut, summary="文件里已有的修订（AI 避免重复提同一件事）")
 def list_revisions(request: HttpRequest, kind: str, owner_id: int, subpath: str) -> Any:
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     items = write_service.read_revisions(
-        kind=kind, owner_id=owner_id, subpath=subpath, user=user, org_access=getattr(user, "org_access", None)
+        kind=kind,
+        owner_id=owner_id,
+        subpath=subpath,
+        user=user,
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocRevisionListOut(items=[DocRevisionOut(**item) for item in items])
 
@@ -318,7 +340,11 @@ def list_revisions(request: HttpRequest, kind: str, owner_id: int, subpath: str)
 @router.post("/files", response=DocCreateFileOut, summary="在文件夹里新建 docx（同名不覆盖）")
 def create_file(request: HttpRequest, payload: DocCreateFileIn) -> Any:
     """新建文件。同名会自动加序号（`_unique_destination`），**绝不覆盖**已有文件。"""
-    user = getattr(request, "auth", None)
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
+    ensure_write_not_multi_lane(endpoint="doc_workspace.create_file", session_ids=[request_session_id(request)])
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = write_service.create_file(
         kind=payload.kind,
         owner_id=payload.owner_id,
@@ -327,7 +353,7 @@ def create_file(request: HttpRequest, payload: DocCreateFileIn) -> Any:
         paragraphs=payload.paragraphs or None,
         markdown=payload.markdown,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocCreateFileOut(**result)
 
@@ -389,9 +415,13 @@ def draft_document(request: HttpRequest, payload: DocDraftIn) -> Any:
     """
     from pathlib import Path
 
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
     from ..services import draft_service, queries
 
-    user = getattr(request, "auth", None)
+    ensure_write_not_multi_lane(endpoint="doc_workspace.draft_document", session_ids=[request_session_id(request)])
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     template, location = queries.document_template_file(payload.template_id)
     if template is None:
         return DocDraftOut(created=False, reason="模板不存在")
@@ -406,7 +436,7 @@ def draft_document(request: HttpRequest, payload: DocDraftIn) -> Any:
         subpath_dir=payload.subpath_dir,
         facts=payload.facts,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
         auto_review=payload.auto_review,
         stance=payload.stance,
         contract_type=payload.contract_type,
@@ -506,7 +536,8 @@ def assess_draft_readiness(request: HttpRequest, payload: DocDraftAssessIn) -> A
     """
     from ..services import draft_by_type
 
-    user = getattr(request, "auth", None)
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = draft_by_type.assess_readiness(
         case_id=payload.case_id,
         contract_id=payload.contract_id,
@@ -514,7 +545,7 @@ def assess_draft_readiness(request: HttpRequest, payload: DocDraftAssessIn) -> A
         instruction=payload.instruction,
         cause_of_action=payload.cause_of_action,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocDraftAssessOut(**result)
 
@@ -527,9 +558,15 @@ def draft_document_by_type(request: HttpRequest, payload: DocDraftByTypeIn) -> A
     `created=false` 时看 `reason`——多半是「这个文书还没有骨架」或「这个案件的文件夹里没有它的
     位置」，这两种情况都不该由调用方自己造格式或换路径。
     """
+    from apps.agent.services.approval.write_guard import ensure_write_not_multi_lane, request_session_id
+
     from ..services import draft_by_type
 
-    user = getattr(request, "auth", None)
+    ensure_write_not_multi_lane(
+        endpoint="doc_workspace.draft_document_by_type", session_ids=[request_session_id(request)]
+    )
+    ctx = get_request_access_context(request)
+    user = ctx.user or getattr(request, "auth", None)
     result = draft_by_type.draft_document(
         doc_type=payload.doc_type,
         case_id=payload.case_id,
@@ -541,6 +578,6 @@ def draft_document_by_type(request: HttpRequest, payload: DocDraftByTypeIn) -> A
         assess_first=payload.assess_first,
         force=payload.force,
         user=user,
-        org_access=getattr(user, "org_access", None),
+        org_access=ctx.org_access if ctx.org_access is not None else getattr(user, "org_access", None),
     )
     return DocDraftByTypeOut(**result)

@@ -14,6 +14,8 @@ export async function listContractsPage(opts: {
   pageSize?: number
   status?: string
   cat?: string
+  /** 诉讼/非诉分组（后端 case_group）：litigation = civil/criminal/administrative/labor/intl，nonlitigation = special/advisor */
+  caseGroup?: 'litigation' | 'nonlitigation'
   fee?: string
   q?: string
   /** 是否要 facets 计数（默认 true）。翻页时传 false：facets 是全库口径，
@@ -28,6 +30,7 @@ export async function listContractsPage(opts: {
         page_size: String(opts.pageSize ?? 50),
         ...(opts.status ? { status: opts.status } : {}),
         ...(opts.cat ? { case_type: opts.cat } : {}),
+        ...(opts.caseGroup ? { case_group: opts.caseGroup } : {}),
         ...(opts.fee ? { fee_mode: opts.fee } : {}),
         ...(opts.q ? { search: opts.q } : {}),
         ...(opts.includeFacets === false ? { include_facets: 'false' } : {}),

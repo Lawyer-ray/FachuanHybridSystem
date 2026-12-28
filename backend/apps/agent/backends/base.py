@@ -207,7 +207,14 @@ class BackendError(RuntimeError):
     包成 ``BackendError`` 会让 ``AgentRun`` 把取消记成失败。
     """
 
-    def __init__(self, kind: BackendErrorKind, message: str, *, retryable: bool = False):
+    def __init__(
+        self,
+        kind: BackendErrorKind,
+        message: str,
+        *,
+        retryable: bool = False,
+        detail: dict[str, Any] | None = None,
+    ):
         super().__init__(message)
         #: 错误分类；编排层只看它，不看异常类型本身。
         self.kind = kind
@@ -217,19 +224,29 @@ class BackendError(RuntimeError):
         self.retryable = retryable
         #: 原始消息。父类 ``args[0]`` 已有，这里给个具名属性便于结构化日志。
         self.message = message
+        #: 附加的结构化上下文（进 SSE ``error`` 帧 ``detail``，例如 ``undelivered_queued``）。
+        #: 只放标量/可序列化、非敏感的值；原文仍归 logger。
+        self.detail: dict[str, Any] = dict(detail or {})
 
     def __str__(self) -> str:
         suffix = "（可重试）" if self.retryable else ""
         return f"[{self.kind}]{suffix} {self.message}"
 
     @classmethod
-    def wrap(cls, exc: BaseException, kind: BackendErrorKind, *, retryable: bool = False) -> BackendError:
+    def wrap(
+        cls,
+        exc: BaseException,
+        kind: BackendErrorKind,
+        *,
+        retryable: bool = False,
+        detail: dict[str, Any] | None = None,
+    ) -> BackendError:
         """把一个后端私有异常转成 ``BackendError``，保留原始类型与堆栈作为 cause。
 
         保留 cause 而不是只留字符串：日志里要能看到 pi / Harness 的原始异常
         类型与 traceback，否则「转换」等于把排障信息丢掉。
         """
-        error = cls(kind, str(exc) or exc.__class__.__name__, retryable=retryable)
+        error = cls(kind, str(exc) or exc.__class__.__name__, retryable=retryable, detail=detail)
         error.__cause__ = exc
         return error
 

@@ -14,8 +14,9 @@ from typing import Any
 from apps.cases.models import CaseFolderBinding
 from apps.cases.services.case.case_access_policy import CaseAccessPolicy
 from apps.cases.services.case.case_query_service import CaseQueryService
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.filesystem.bound_folder_browse import BoundFolderBrowseService
+from apps.core.filesystem.path_validator import FolderPathValidator
 
 logger = logging.getLogger("apps.cases")
 
@@ -42,7 +43,13 @@ class CaseFolderBrowseService(BoundFolderBrowseService):
         storage_type = getattr(binding, "storage_type", "local")
         if storage_type != "local":
             raise NotFoundError(message="云存储绑定暂不支持在线浏览", code="FOLDER_CLOUD_UNSUPPORTED")
-        root = Path(str(binding.resolved_folder_path)).expanduser().resolve()
+        raw_root = str(binding.resolved_folder_path or "").strip()
+        # B-INJ-23：绑定/存储的路径落库后仍可能是 `smb://`、`//host/share`、`\\host\share`；
+        # POSIX 下 `Path("//host/share").resolve()` 会折成 `/host/share`，不拦住就会把
+        # 本地同名目录当作网络共享浏览。浏览入口统一拒。
+        if FolderPathValidator().is_network_path(raw_root):
+            raise ValidationException(message="网络路径不支持在线浏览", code="FOLDER_NETWORK_PATH_UNSUPPORTED")
+        root = Path(raw_root).expanduser().resolve()
         if not root.exists() or not root.is_dir():
             logger.warning("case_folder_browse_root_missing", extra={"case_id": owner_id, "root": str(root)})
             raise NotFoundError(message="绑定文件夹不可达，请检查路径", code="FOLDER_ROOT_MISSING")

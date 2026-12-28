@@ -76,10 +76,22 @@ internal fun formatTokenCount(value: Int): String {
 }
 
 /**
- * 上下文弹窗的明细行（基于 [ContextUsage] 现有字段）：已用 / 总窗口 / 剩余 / 占用比例。
+ * 缓存命中率（0..100 取整）：`cacheRead / (input + cacheRead + cacheWrite)`（对齐 Web `domain/usage.ts`
+ * 与 `MessageList.usageDetailLine` 口径）；分母 <= 0（或 cacheRead 缺失）返回 null，UI 显示「—」。
+ */
+internal fun contextCacheHitPercent(usage: ContextUsage): Int? {
+    val read = usage.cacheReadTokens ?: return null
+    val denom = (usage.inputTokens ?: 0) + read + (usage.cacheWriteTokens ?: 0)
+    if (denom <= 0) return null
+    return kotlin.math.round(read * 100.0 / denom).toInt()
+}
+
+/**
+ * 上下文弹窗的明细行（基于 [ContextUsage]）：已用 / 总窗口 / 剩余 / 占用比例。
  *
- * 说明：输入/输出/缓存读写 4 类 token 与缓存命中率存在 `SessionStats`，但 `BotUiState` 目前只
- * 透传 `contextUsage`（used/total）；待 store 补字段后再扩展此处，不在本类伪造数据。
+ * 当 store 从 SessionStats 透传了四类 token（输入/输出/缓存读写）任一非 null 时，追加：
+ * 输入 / 输出 / 缓存读 / 缓存写（千分位）与缓存命中率（分母 0 显示「—」）。
+ * 四类全为 null（旧构造 / 流式帧未刷新）时保持原 4 行不变，不在本类伪造数据。
  */
 internal fun contextDetailLines(usage: ContextUsage): List<String> {
     val used = usage.used
@@ -91,6 +103,19 @@ internal fun contextDetailLines(usage: ContextUsage): List<String> {
         lines += "剩余：${formatTokenCount((total - used).coerceAtLeast(0))} tokens"
     }
     lines += "占用：${contextPercentText(usage)}"
+    val tokenBuckets = listOf(
+        usage.inputTokens,
+        usage.outputTokens,
+        usage.cacheReadTokens,
+        usage.cacheWriteTokens,
+    )
+    if (tokenBuckets.any { it != null }) {
+        lines += "输入：${usage.inputTokens?.let(::formatTokenCount) ?: "—"}"
+        lines += "输出：${usage.outputTokens?.let(::formatTokenCount) ?: "—"}"
+        lines += "缓存读：${usage.cacheReadTokens?.let(::formatTokenCount) ?: "—"}"
+        lines += "缓存写：${usage.cacheWriteTokens?.let(::formatTokenCount) ?: "—"}"
+        lines += "缓存命中率：${contextCacheHitPercent(usage)?.let { "$it%" } ?: "—"}"
+    }
     return lines
 }
 
@@ -198,7 +223,12 @@ fun ContextUsageBadge(
             title = { Text("上下文窗口占用") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (current.tokenDetailText == null) {
+                    val hasAnyStats = current.tokenDetailText != null ||
+                        current.inputTokens != null ||
+                        current.outputTokens != null ||
+                        current.cacheReadTokens != null ||
+                        current.cacheWriteTokens != null
+                    if (!hasAnyStats) {
                         Text("token 统计暂未返回")
                     }
                     contextDetailLines(current).forEach { line ->

@@ -10,6 +10,24 @@ import { useResizablePanel } from './use-resizable-panel'
 export const DOC_SIDE_BY_SIDE_MIN = 1100
 
 /**
+ * 项目/案件详情页的外层 `<main>` 壳（诉讼页、非诉页、案件独立页共用同一套宽度）。
+ *
+ * **为什么超宽屏封顶 1600 而不是继续放大到 2200/2480**：这三个页面都是
+ * 「左主内容 + 右事实栏」两栏结构（与项目列表的卡片流 / 首页的四列工具卡不同），
+ * 主内容列真正有信息密度的宽度是 1000–1200px；再宽左栏只会把单案卡里的段头、
+ * 当事人行与文件夹树拉开成大片空行，而右栏事实卡本身是 380px 的窄栏，
+ * 拉宽到 440 也只会让「期限/当事人/收费」变成一条贴边的长孤柱。
+ * 1600 = 1540 内容区（px-[30px] 之后）= 左主列 1122 + 18 gap + 右栏 400：
+ * 两栏紧邻且整块在视口里居中，超过 1600 不再随视口增长。
+ *
+ * `@container` 必须留在 main 上：`COLUMNS_CLS` 量的是 main 的净宽（不是视口），
+ * 否则 Bot 抽屉并排让位掉的那几百像素会被算错，右栏会把左栏压扁（见下方注释）。
+ */
+export const DETAIL_PAGE_CLS =
+  'app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 ' +
+  'min-[1400px]:max-w-[1400px] min-[1600px]:max-w-[1600px] max-[680px]:px-3 max-[680px]:pt-4'
+
+/**
  * 未展开文档时的两栏栅格。
  *
  * **必须声明使用方名字**：此前写死成 `grid-cols-[minmax(0,1fr)_360px]`，
@@ -19,14 +37,19 @@ export const DOC_SIDE_BY_SIDE_MIN = 1100
  *
  * 容器查询量的是**页面 main**（两页都必须带 `@container`）——视口量不到并排 AI
  * 助手让位掉的那几百像素。
+ *
+ * 右栏封顶 400px（与 `DETAIL_PAGE_CLS` 的 1600 配套）：此前 1760→400、2200→440
+ * 的加宽档在全页面收窄后永远不会触发，且 440px 会把右栏的「期限/当事人/收费」
+ * 拉成一条贴边的纵向孤柱；400px 足够放下电话/金额行，其余宽度留给左主列。
+ * 断点 1520 量的是 main 的容器净宽（1540 内容区 - 18 gap - 400 = 1122 左列，
+ * 与左列 880→1122 的放宽配套）。
  */
 const COLUMNS_CLS =
   'grid items-start gap-[18px] grid-cols-1 ' +
   '@min-[820px]:grid-cols-[minmax(0,1fr)_320px] ' +
   '@min-[1100px]:grid-cols-[minmax(0,1fr)_340px] ' +
   '@min-[1400px]:grid-cols-[minmax(0,1fr)_360px] ' +
-  '@min-[1760px]:grid-cols-[minmax(0,1fr)_400px] ' +
-  '@min-[2200px]:grid-cols-[minmax(0,1fr)_440px]'
+  '@min-[1520px]:grid-cols-[minmax(0,1fr)_400px]'
 
 /** 正在就地预览的文件（null = 未展开）。诉讼页的 PickedFile 是它的超集（多带 kind/ownerId） */
 export interface PickedFile {

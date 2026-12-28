@@ -149,7 +149,8 @@ class TestContractServiceDelegationMethods:
 
         svc = ContractService()
         svc._mutation_service = MagicMock()
-        svc.delete_contract(1)
+        # A-11：delete_contract 服务层新增授权校验，委派行为用 perm_open_access=True 隔离
+        svc.delete_contract(1, perm_open_access=True)
         svc._mutation_service.delete_contract.assert_called_once_with(1)
 
     def test_get_finance_summary_delegates(self) -> None:
@@ -191,7 +192,8 @@ class TestContractServiceDelegationMethods:
 
         svc = ContractService()
         svc._mutation_service = MagicMock()
-        svc.update_contract_lawyers(1, [10, 20])
+        # A-11：update_contract_lawyers 服务层新增授权校验，委派行为用 perm_open_access=True 隔离
+        svc.update_contract_lawyers(1, [10, 20], perm_open_access=True)
         svc._mutation_service.update_contract_lawyers.assert_called_once_with(1, [10, 20])
 
     def test_create_contract_with_cases_delegates(self) -> None:

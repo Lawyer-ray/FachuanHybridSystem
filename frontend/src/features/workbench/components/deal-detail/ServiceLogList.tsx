@@ -25,7 +25,7 @@ export function ServiceLogList({
     <Card>
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-5 pt-3.5 pb-2 max-[680px]:px-3.5">
         <b className="text-body font-[680]">手记</b>
-        <span className="text-meta text-muted-foreground/70">电话答复、口头意见这类没有素材的往来</span>
+        <span className="text-meta text-muted-foreground">电话答复、口头意见这类没有素材的往来</span>
         <span className="ml-auto text-meta text-muted-foreground tabular-nums">{logs.length}</span>
       </div>
       <ul className="pb-1.5">

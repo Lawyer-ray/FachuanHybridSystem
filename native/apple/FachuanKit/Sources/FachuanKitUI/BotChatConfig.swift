@@ -4,6 +4,63 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+/// 统一「技能与 MCP」页面的 MCP 领域切片（数据与增删改/测活/全局审批回调聚合）。
+public struct BotMcpSlice {
+    public var overview: McpServerListOut
+    public var globalApprovalMode: GlobalApprovalMode
+    public var onRefresh: (() async -> Void)?
+    public var onCreate: ((McpServerCreateRequest) async throws -> ExternalMcpServerOut)?
+    public var onUpdate: ((String, McpServerUpdateRequest) async throws -> ExternalMcpServerOut)?
+    public var onToggle: ((String, Bool) async throws -> ExternalMcpServerOut)?
+    public var onProbe: ((String) async throws -> McpServerProbeOut)?
+    public var onDelete: ((String) async throws -> Void)?
+    public var onSetGlobalApprovalMode: ((GlobalApprovalMode) async throws -> Void)?
+
+    public init(
+        overview: McpServerListOut = McpServerListOut(),
+        globalApprovalMode: GlobalApprovalMode = .ask,
+        onRefresh: (() async -> Void)? = nil,
+        onCreate: ((McpServerCreateRequest) async throws -> ExternalMcpServerOut)? = nil,
+        onUpdate: ((String, McpServerUpdateRequest) async throws -> ExternalMcpServerOut)? = nil,
+        onToggle: ((String, Bool) async throws -> ExternalMcpServerOut)? = nil,
+        onProbe: ((String) async throws -> McpServerProbeOut)? = nil,
+        onDelete: ((String) async throws -> Void)? = nil,
+        onSetGlobalApprovalMode: ((GlobalApprovalMode) async throws -> Void)? = nil
+    ) {
+        self.overview = overview
+        self.globalApprovalMode = globalApprovalMode
+        self.onRefresh = onRefresh
+        self.onCreate = onCreate
+        self.onUpdate = onUpdate
+        self.onToggle = onToggle
+        self.onProbe = onProbe
+        self.onDelete = onDelete
+        self.onSetGlobalApprovalMode = onSetGlobalApprovalMode
+    }
+}
+
+/// 注入到视图树的全局审批模式上下文，供 `ComposerToolbar` 一键切换，无需层层透传。
+public struct FachuanGlobalApprovalContext: @unchecked Sendable {
+    public let mode: GlobalApprovalMode
+    public let onSetMode: ((GlobalApprovalMode) async throws -> Void)?
+
+    public init(mode: GlobalApprovalMode = .ask, onSetMode: ((GlobalApprovalMode) async throws -> Void)? = nil) {
+        self.mode = mode
+        self.onSetMode = onSetMode
+    }
+}
+
+private struct FachuanGlobalApprovalKey: EnvironmentKey {
+    static let defaultValue = FachuanGlobalApprovalContext()
+}
+
+public extension EnvironmentValues {
+    var fachuanGlobalApproval: FachuanGlobalApprovalContext {
+        get { self[FachuanGlobalApprovalKey.self] }
+        set { self[FachuanGlobalApprovalKey.self] = newValue }
+    }
+}
+
 /// 左侧会话树、归属范围、专业 Bot 与账号操作切片。
 public struct BotSessionSlice {
     public var sessions: [AgentSession]
@@ -133,6 +190,7 @@ public struct BotConversationSlice {
     public var onToggleSkill: ((String, Bool) -> Void)?
     public var onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)?
     public var onDeleteSkill: ((String) async throws -> Void)?
+    public var mcp: BotMcpSlice
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
@@ -212,6 +270,7 @@ public struct BotConversationSlice {
         onToggleSkill: ((String, Bool) -> Void)? = nil,
         onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? = nil,
         onDeleteSkill: ((String) async throws -> Void)? = nil,
+        mcp: BotMcpSlice = BotMcpSlice(),
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
@@ -285,6 +344,7 @@ public struct BotConversationSlice {
         self.onToggleSkill = onToggleSkill
         self.onCreateSkill = onCreateSkill
         self.onDeleteSkill = onDeleteSkill
+        self.mcp = mcp
         self.onDismissError = onDismissError
         self.onRetry = onRetry
         self.onLoadOlder = onLoadOlder
@@ -463,21 +523,18 @@ public struct CaseDeadlineSlice {
     public var hasLoaded: Bool
     public var errorMessage: String?
     public var onRetry: (() -> Void)?
+    public var onSyncToCalendar: (() -> Void)?
 
     public init(
         caseId: Int? = nil,
         deadlines: [CaseDeadline] = [],
         isLoading: Bool = false,
         hasLoaded: Bool = false,
-        errorMessage: String? = nil,
-        onRetry: (() -> Void)? = nil
+        errorMessage: String? = nil, onRetry: (() -> Void)? = nil, onSyncToCalendar: (() -> Void)? = nil
     ) {
-        self.caseId = caseId
-        self.deadlines = deadlines
-        self.isLoading = isLoading
-        self.hasLoaded = hasLoaded
-        self.errorMessage = errorMessage
-        self.onRetry = onRetry
+        self.caseId = caseId; self.deadlines = deadlines; self.isLoading = isLoading
+        self.hasLoaded = hasLoaded; self.errorMessage = errorMessage
+        self.onRetry = onRetry; self.onSyncToCalendar = onSyncToCalendar
     }
 }
 

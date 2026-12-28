@@ -114,7 +114,7 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
             logger.info("消息来源 #%s 已不存在，跳过同步", source_id)
             return
 
-        if source.source_type in (SourceType.IMAP, SourceType.COURT):
+        if source.source_type in (SourceType.IMAP, SourceType.COURT, SourceType.COURT_NOTICE):
             try:
                 mark_running(source)
             except DatabaseError:
@@ -241,7 +241,7 @@ def sync_all_sources(*_args: object) -> None:
 
     from apps.core.tasking import submit_task
 
-    court_types = {SourceType.COURT}
+    court_types = {SourceType.COURT, SourceType.COURT_NOTICE}
     for source_id, source_type in due:
         is_court = source_type in court_types
         submit_task(

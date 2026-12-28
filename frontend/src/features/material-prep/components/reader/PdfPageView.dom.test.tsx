@@ -31,6 +31,11 @@ const pdfLibMock = vi.hoisted(() => ({
 
 vi.mock('../../api', () => ({ fetchAttachmentBytes: pdfMock.fetchAttachmentBytes }))
 vi.mock('@/lib/pdf', () => pdfLibMock)
+// 驻留图登记表已单独成模块（不再经 @/lib/pdf 桶 re-export，见 lib/pdf.ts 注释）
+vi.mock('@/lib/pdf/retained-img', () => ({
+  canvasToRetainedImg: pdfLibMock.canvasToRetainedImg,
+  releaseRetainedImg: pdfLibMock.releaseRetainedImg,
+}))
 vi.mock('./SkeletonLines', () => ({ SkeletonLines: () => <div>SKELETON</div> }))
 
 import { PdfPageView } from './PdfPageView'

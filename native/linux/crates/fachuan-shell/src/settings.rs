@@ -112,6 +112,16 @@ pub struct Settings {
     stored_web_url: String,
 }
 
+/// 「恢复默认设置」的 5 项目标值（见 `Settings::reset_defaults`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResetDefaults {
+    pub appearance: Appearance,
+    pub notifications_enabled: bool,
+    pub default_backend: String,
+    pub stored_api_base_url: String,
+    pub stored_web_url: String,
+}
+
 impl Settings {
     pub fn load() -> Self {
         let stored = read_settings_file();
@@ -278,6 +288,50 @@ impl Settings {
         }
         self.web_url_issue = None;
         Ok(())
+    }
+
+    /// 「恢复默认设置」的目标值（纯函数，便于单测）：设置页里用户可改的 5 项回到默认——
+    /// 外观跟随系统、通知开启、默认后端留空（自动）、两个已存地址回到默认部署地址。
+    /// 窗口尺寸/最大化/侧栏可见等非设置页项不参与重置（R1 P2④）。
+    pub fn reset_defaults() -> ResetDefaults {
+        ResetDefaults {
+            appearance: Appearance::System,
+            notifications_enabled: true,
+            default_backend: String::new(),
+            stored_api_base_url: default_api_base_url(debug_local_default()),
+            stored_web_url: default_web_url(debug_local_default()),
+        }
+    }
+
+    /// 应用「恢复默认」：只改设置页可改的 5 项；环境变量覆盖的**生效**地址不被覆盖
+    ///（只重置 `stored_*`，下次无 env 时生效）；清掉 URL 校验 issue。返回是否真的发生了变化。
+    pub fn apply_reset_defaults(&mut self, defaults: &ResetDefaults) -> bool {
+        let mut changed = false;
+        if self.appearance != defaults.appearance {
+            self.appearance = defaults.appearance;
+            changed = true;
+        }
+        if self.notifications_enabled != defaults.notifications_enabled {
+            self.notifications_enabled = defaults.notifications_enabled;
+            changed = true;
+        }
+        if self.default_backend != defaults.default_backend {
+            self.default_backend = defaults.default_backend.clone();
+            changed = true;
+        }
+        if self.stored_api_base_url != defaults.stored_api_base_url
+            || self.api_base_issue.is_some()
+        {
+            if self.set_stored_api_base_url(&defaults.stored_api_base_url).is_ok() {
+                changed = true;
+            }
+        }
+        if self.stored_web_url != defaults.stored_web_url || self.web_url_issue.is_some() {
+            if self.set_stored_web_url(&defaults.stored_web_url).is_ok() {
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn save(&self) {
@@ -545,6 +599,80 @@ mod tests {
         assert_eq!(Appearance::parse("LIGHT"), Appearance::Light);
         assert_eq!(Appearance::parse(" dark "), Appearance::Dark);
         assert_eq!(Appearance::parse("unknown"), Appearance::System);
+    }
+
+    /// 「恢复默认」：5 项回到默认，窗口/侧栏/退出标记不动；再点一次返回未变化（幂等）。
+    #[test]
+    fn apply_reset_defaults_resets_only_settings_page_fields() {
+        let mut settings = Settings::from_json_with_env(
+            &json!({
+                "appearance": "dark",
+                "notifications_enabled": false,
+                "default_backend": "pi",
+                "window_width": 1600,
+                "window_height": 1000,
+                "window_maximized": true,
+                "sidebar_visible": false,
+                "clean_shutdown": false
+            }),
+            |_| None,
+            true,
+        );
+        assert!(settings.set_stored_api_base_url("https://staging.example.test/api/v1").is_ok());
+        assert!(settings.set_stored_web_url("https://staging.example.test").is_ok());
+
+        let defaults = Settings::reset_defaults();
+        assert!(settings.apply_reset_defaults(&defaults));
+        assert_eq!(settings.appearance, Appearance::System);
+        assert!(settings.notifications_enabled);
+        assert_eq!(settings.default_backend, "");
+        assert_eq!(settings.stored_api_base_url(), defaults.stored_api_base_url);
+        assert_eq!(settings.stored_web_url(), defaults.stored_web_url);
+        assert!(settings.api_base_issue.is_none());
+        assert!(settings.web_url_issue.is_none());
+        // 非设置页项保持原样。
+        assert_eq!(settings.window_width, 1600);
+        assert_eq!(settings.window_height, 1000);
+        assert!(settings.window_maximized);
+        assert!(!settings.sidebar_visible);
+        assert!(!settings.clean_shutdown);
+        // 幂等：已经是默认值后再点不报变化。
+        assert!(!settings.apply_reset_defaults(&defaults));
+    }
+
+    /// 环境变量覆盖下恢复默认：只重置 stored_*，生效地址仍由 env 决定（不被打回默认）。
+    #[test]
+    fn reset_defaults_does_not_override_effective_env_urls() {
+        let mut settings = Settings::from_json_with_env(
+            &json!({ "api_base_url": "https://staging.example.test/api/v1" }),
+            |key| match key {
+                "FACHUAN_API_BASE_URL" => Some("https://env.example.test/api/v1".to_string()),
+                "FACHUAN_WEB_URL" => Some("https://env.example.test".to_string()),
+                _ => None,
+            },
+            false,
+        );
+        let defaults = Settings::reset_defaults();
+        assert!(settings.apply_reset_defaults(&defaults));
+        assert_eq!(settings.stored_api_base_url(), defaults.stored_api_base_url);
+        assert_eq!(settings.stored_web_url(), defaults.stored_web_url);
+        assert_eq!(settings.api_base_url, "https://env.example.test/api/v1");
+        assert_eq!(settings.web_url, "https://env.example.test");
+    }
+
+    /// 非法历史 Web 地址（fail-closed 带 issue）也能被「恢复默认」修好并清掉 issue。
+    #[test]
+    fn reset_defaults_clears_url_issues_from_invalid_stored_values() {
+        let mut settings = Settings::from_json_with_env(
+            &json!({ "web_url": "http://attacker.example" }),
+            |_| None,
+            false,
+        );
+        assert!(settings.web_url_issue.is_some());
+        let defaults = Settings::reset_defaults();
+        assert!(settings.apply_reset_defaults(&defaults));
+        assert!(settings.web_url_issue.is_none());
+        assert_eq!(settings.web_url, defaults.stored_web_url);
     }
 
     #[test]

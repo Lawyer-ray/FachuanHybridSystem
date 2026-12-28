@@ -364,6 +364,61 @@ def test_submit_dedups_same_message_id_across_sources(
 
 
 @pytest.mark.django_db
+def test_submit_rescues_failed_sms_with_same_sdbh(
+    media_root: Path, use_fetcher: Any, dispatched: list[tuple[str, int, str]]
+) -> None:
+    """短信通道同 sdbh 下载失败后，一张网收件箱携真实附件进来必须放行补救，不能被失败记录挡死。"""
+    from apps.automation.models import CourtSMSSource, CourtSMSStatus
+
+    use_fetcher(_StubFetcher({0: b"%PDF-1.4 rescued"}))
+    failed_sms = CourtSMS.objects.create(
+        content="【某某法院】短信下载失败",
+        received_at=timezone.now(),
+        status=CourtSMSStatus.FAILED,
+        source_channel=CourtSMSSource.DEVICE_FORWARDER,
+        delivery_event_id="sdbh-rescue-1",
+    )
+    msg = _make_message(_make_source(), message_id="sdbh-rescue-1")
+
+    result = inbox_sms_bridge.InboxSmsBridgeService().submit(msg)
+
+    try:
+        assert result.created is True
+        assert result.sms.pk != failed_sms.pk
+        assert result.sms.inbox_message_id == msg.pk
+        assert len(dispatched) == 1
+    finally:
+        for path in result.sms.document_file_paths:
+            Path(path).unlink(missing_ok=True)
+
+
+@pytest.mark.django_db
+def test_submit_dedups_against_completed_sms_and_backfills_inbox_id(
+    media_root: Path, use_fetcher: Any, dispatched: list[tuple[str, int, str]]
+) -> None:
+    """短信通道先完成同 sdbh 后，收件箱再同步不新建记录，并回写 inbox_message_id 避免自动任务重复扫描。"""
+    from apps.automation.models import CourtSMSSource, CourtSMSStatus
+
+    use_fetcher(_StubFetcher({0: b"%PDF-1.4 dup"}))
+    done_sms = CourtSMS.objects.create(
+        content="【某某法院】短信已完成",
+        received_at=timezone.now(),
+        status=CourtSMSStatus.COMPLETED,
+        source_channel=CourtSMSSource.DEVICE_FORWARDER,
+        delivery_event_id="sdbh-done-first",
+    )
+    msg = _make_message(_make_source(), message_id="sdbh-done-first")
+
+    result = inbox_sms_bridge.InboxSmsBridgeService().submit(msg)
+
+    assert result.created is False
+    assert result.sms.pk == done_sms.pk
+    assert dispatched == []
+    done_sms.refresh_from_db()
+    assert done_sms.inbox_message_id == msg.pk
+
+
+@pytest.mark.django_db
 def test_submit_reuses_sms_found_by_delivery_event_key(media_root: Path, use_fetcher: Any) -> None:
     """兼容历史 admin 桥 / 手工提交：内容与接收时间都相同的记录不重复建。"""
     from apps.automation.services.sms.court_sms_delivery_dedup import build_delivery_event_key

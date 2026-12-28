@@ -70,6 +70,115 @@ export function dueLabel(due: string, today: Date): string {
   return due.slice(0, 4) === String(today.getFullYear()) ? due.slice(5) : due
 }
 
+/**
+ * 右栏期限行的紧迫度分档（纯函数，DetailRail / CaseDetailRail 共用）。
+ *
+ * 此前右栏只分「今天 / 非今天」两档，且靠 7/8px 手写圆点 + 颜色表意，读屏器念不出
+ * 任何信息。这里按客观天数分五档，标签直接读给用户听：
+ *
+ * - `overdue`：已过期（历史期限通常被 buildDeadlines 剔除，这里兜住直传数据）
+ * - `today`：今天到期
+ * - `soon3`：1–3 天内
+ * - `soon7`：4–7 天内
+ * - `later`：8 天以后（含日期解析失败 / 脏数据的兜底，不抛错）
+ */
+export type DueTone = 'overdue' | 'today' | 'soon3' | 'soon7' | 'later'
+
+/** 把 `Date` 或 `YYYY-MM-DD` 归一成本地零点 `Date`；解析失败返回 null */
+function normalizeToday(today: Date | string): Date | null {
+  if (today instanceof Date) {
+    if (Number.isNaN(today.getTime())) return null
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(today.trim())
+  if (!m) return null
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  return new Date(y, mo - 1, d)
+}
+
+/** 距今天数（负 = 已逾期）；`due` 或 `today` 不合法返回 null */
+export function dueDays(due: string, today: Date | string): number | null {
+  const base = normalizeToday(today)
+  if (!base) return null
+  return daysFromToday(due, base)
+}
+
+/** 按日期差把期限分档；坏日期回落 `later`（不抛错、不让脏数据标红） */
+export function dueTone(due: string, today: Date | string): DueTone {
+  const days = dueDays(due, today)
+  if (days == null) return 'later'
+  if (days < 0) return 'overdue'
+  if (days === 0) return 'today'
+  if (days <= 3) return 'soon3'
+  if (days <= 7) return 'soon7'
+  return 'later'
+}
+
+/** 中文读屏 / 可见文案：已逾期 N 天 / 今天到期 / N 天后 */
+export function dueToneLabel(tone: DueTone, days: number): string {
+  if (tone === 'overdue') return `已逾期 ${Math.max(0, -days)} 天`
+  if (tone === 'today') return '今天到期'
+  return `${Math.max(0, days)} 天后`
+}
+
+/** 页头「最近期限」chip 的候选：兼容右栏 `Deadline`（key）与后端 `ReminderOut`（id / is_completed） */
+export interface DeadlineCandidate {
+  id?: string | number
+  key?: string
+  content: string
+  due: string
+  /** 后端提醒的完成态；`buildDeadlines` 已剔完成，这里再兜一层 */
+  is_completed?: boolean
+  completed?: boolean
+}
+
+export interface NearestDeadline {
+  id: string
+  content: string
+  due: string
+  days: number
+  tone: DueTone
+}
+
+/**
+ * 未完成期限里最近的一条（`overdue` 天然排最前：days 为负，升序即最先）。
+ *
+ * - 已完成（`is_completed` / `completed`）跳过；
+ * - 日期解析失败（`dueDays == null`）跳过，不抛错；
+ * - 无候选返回 null（页头不渲染 chip、不占位）。
+ */
+export function nearestDeadline(
+  items: DeadlineCandidate[],
+  today: Date | string,
+): NearestDeadline | null {
+  let best: NearestDeadline | null = null
+  for (const item of items) {
+    if (item.is_completed || item.completed) continue
+    const days = dueDays(item.due, today)
+    if (days == null) continue
+    const due = item.due.slice(0, 10)
+    const cand: NearestDeadline = {
+      id: String(item.key ?? item.id ?? ''),
+      content: item.content,
+      due,
+      days,
+      tone: dueTone(due, today),
+    }
+    if (
+      !best ||
+      cand.days < best.days ||
+      (cand.days === best.days &&
+        (cand.due < best.due || (cand.due === best.due && cand.id < best.id)))
+    ) {
+      best = cand
+    }
+  }
+  return best
+}
+
 /** 法院联系人按机构分组；没填机构的归到该案审理机构，再退到程序名 */
 export function contactGroups(ordered: DealCase[]): Array<{ group: string; rows: DealContact[] }> {
   const groups: Array<{ group: string; rows: DealContact[] }> = []

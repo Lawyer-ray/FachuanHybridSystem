@@ -24,6 +24,10 @@ export const ROUTES = {
   materialPrep: '/material-prep',
   materialPrepDetail: '/material-prep/:id',
   projects: '/projects',
+  /** 诉讼案件一级入口（静态段；react-router 静态段优先于 :id，不抢 /projects/:id） */
+  litigationProjects: '/projects/litigation',
+  /** 非诉项目一级入口（静态段；同上） */
+  nonLitigationProjects: '/projects/nonlitigation',
   projectDetail: '/projects/:id',
   projectReview: '/projects/:id/review/:taskId',
   projectEdit: '/projects/:id/edit',
@@ -90,9 +94,19 @@ export function materialPrepDetail(id: number | string): string {
   return `/material-prep/${id}`
 }
 
-/** 项目列表（合同大行流 + 详情抽屉） */
+/** 项目列表（合同大行流 + 详情抽屉）；保留为「全部项目」兼容页 */
 export function projectList(): string {
   return ROUTES.projects
+}
+
+/** 诉讼案件列表（顶部导航一级入口，后端 case_group=litigation） */
+export function litigationProjectList(): string {
+  return ROUTES.litigationProjects
+}
+
+/** 非诉项目列表（顶部导航一级入口，后端 case_group=nonlitigation） */
+export function nonLitigationProjectList(): string {
+  return ROUTES.nonLitigationProjects
 }
 
 /** 当事人库：全所当事人的统一入口 */
@@ -189,6 +203,16 @@ export function isBotPath(pathname: string): boolean {
  * 手写正则的话，路由一改名就静默失效。
  */
 export function isProjectDetailPath(pathname: string): boolean {
+  // 两个一级入口是静态段（/projects/litigation、/projects/nonlitigation），不是详情页；
+  // 不排除的话它们会被判成详情页，壳层强制并排面板就会在列表页错位。
+  if (
+    pathname === ROUTES.litigationProjects ||
+    pathname.startsWith(`${ROUTES.litigationProjects}/`) ||
+    pathname === ROUTES.nonLitigationProjects ||
+    pathname.startsWith(`${ROUTES.nonLitigationProjects}/`)
+  ) {
+    return false
+  }
   return /^\/projects\/[^/]+/.test(pathname)
 }
 

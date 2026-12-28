@@ -5,8 +5,9 @@
 #    不安全样例（`assertFalse(url.startswith("https://"))`、假 token、内联
 #    HTML 夹具等），它们既不是可被攻击的生产面，又会以 note/error 形式长期
 #    占住告警存量（实测 backend/tests 贡献 31 条 note）。CodeQL 支持
-#    `paths-ignore` 的只有解释型语言（Python / JS-TS）与无编译语言，本仓
-#    恰好只扫这三类（python / javascript-typescript / actions）。
+#    `paths-ignore` 的只有解释型语言（Python / JS-TS）、无编译语言，以及以
+#    `build-mode: none` 分析的编译型语言；本仓主矩阵四类（python /
+#    javascript-typescript / actions / rust）均满足（rust 走 build-mode none）。
 #    ⚠️ 语法约束（GitHub 文档）：`**` 只能在路径首尾或两侧带 `/`，
 #    不能和别的字符混在同一个段里；含 `*` 的条目要加引号。
 # 2. `query-filters`：只排除 `actions/unpinned-tag`。该规则要求把 GitHub

@@ -209,6 +209,7 @@ struct SessionSidebarGroupHeader: View {
     let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScale
     /// 组头 hover 态下沉到行内 `@State`：滑过分组头只重算组头自身，不写父 `SessionListView` 的 `@State`。
     @State private var isHovered = false
 
@@ -247,7 +248,7 @@ struct SessionSidebarGroupHeader: View {
             }
             .padding(.leading, CGFloat(depth) * 10 + 6)
             .padding(.trailing, 8)
-            .frame(height: 26)
+            .frame(height: FachuanGeometryScale.scaled(26, textScale: textScale))
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
@@ -285,6 +286,7 @@ struct SessionSidebarRow: View {
     let onRequestDelete: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScale
     /// 行内 hover 态：只驱动本行高亮与「…」按钮显隐，不再回调父视图写 `@State` 重算整棵侧栏。
     @State private var isHovered = false
 
@@ -293,8 +295,6 @@ struct SessionSidebarRow: View {
     }
 
     var body: some View {
-        let pillShape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 3) {
                 // Line 1: 未读蓝点 + 单行标题（末端留位给悬停/选中「…」菜单）
@@ -358,7 +358,7 @@ struct SessionSidebarRow: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, FachuanGeometryScale.scaled(7, textScale: textScale))
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text(rowAccessibilityLabel))
@@ -369,13 +369,6 @@ struct SessionSidebarRow: View {
             isKeyboardFocused: isKeyboardFocused,
             cornerRadius: FachuanRadius.card
         ))
-        .overlay {
-            if isCurrent {
-                pillShape
-                    .strokeBorder(FachuanColor.border.opacity(0.6), lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
-        }
         .overlay(alignment: .topTrailing) {
             if showsMoreButton {
                 moreMenu
@@ -541,6 +534,7 @@ struct SessionSidebarFoldButton: View {
     let action: () -> Void
 
     @State private var isHovered = false
+    @Environment(\.fachuanTextScale) private var textScale
 
     var body: some View {
         Button(action: action) {
@@ -549,7 +543,7 @@ struct SessionSidebarFoldButton: View {
                 .foregroundStyle(isHovered ? FachuanColor.foreground : FachuanColor.mutedForeground)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
-                .frame(height: 24)
+                .frame(height: FachuanGeometryScale.scaled(26, textScale: textScale))
                 .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(

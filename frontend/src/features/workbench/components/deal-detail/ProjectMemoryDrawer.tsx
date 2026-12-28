@@ -211,7 +211,7 @@ function NoteGroup({
         {title}
         <span className="ml-1.5 font-normal text-muted-foreground">{notes.length}</span>
       </h3>
-      <p className="mt-0.5 mb-1.5 text-meta text-muted-foreground/80">{hint}</p>
+      <p className="mt-0.5 mb-1.5 text-meta text-muted-foreground">{hint}</p>
       {notes.length > 0 && (
         <ul className="space-y-1">
           {notes.map((note) => (

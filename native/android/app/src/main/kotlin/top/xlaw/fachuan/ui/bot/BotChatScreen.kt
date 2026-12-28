@@ -1,6 +1,8 @@
 package top.xlaw.fachuan.ui.bot
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,11 +65,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -73,26 +88,39 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.core.model.ChatRole
+import top.xlaw.fachuan.core.model.CopilotMessage
 import top.xlaw.fachuan.core.model.DraftAttachment
 import top.xlaw.fachuan.core.model.MessageAttachmentRef
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.RegenerateMode
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
+import top.xlaw.fachuan.core.state.SessionExportFormat
+import top.xlaw.fachuan.core.state.SessionExportOptions
+import top.xlaw.fachuan.core.state.SessionExporter
+import top.xlaw.fachuan.core.state.SessionFindHit
+import top.xlaw.fachuan.core.state.SessionFindPolicy
+import top.xlaw.fachuan.core.state.SessionJsonMode
 import top.xlaw.fachuan.core.state.SessionTitle
+import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.boundBotName
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -126,6 +154,25 @@ fun BotChatScreen(
     var showConfigSheet by remember { mutableStateOf(false) }
     var showScopePicker by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
+    // 会话内查找（Ctrl+F / 更多菜单）：输入框用 TextFieldState，关键词由 derivedStateOf 同步；
+    // 关键词一变化就把命中序号归零（对齐 Apple `onChange(of: query) { index = 0 }`）。
+    var showFind by remember { mutableStateOf(false) }
+    val findInputState = rememberTextFieldState()
+    val findQuery by remember(findInputState) {
+        derivedStateOf { findInputState.text.toString() }
+    }
+    var findIndex by remember { mutableIntStateOf(0) }
+    var jumpTarget by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(findQuery) { findIndex = 0 }
+    val context = LocalContext.current
+    var exportNotice by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    LaunchedEffect(exportNotice) {
+        if (exportNotice != null) {
+            delay(EXPORT_NOTICE_MS)
+            exportNotice = null
+        }
+    }
     // SheetState 必须建立在条件 `if (showConfigSheet)` 之外，并用稳定的 enabledValues 常量 + 显式
     // show()/hide() 驱动：旧实现把 rememberBottomSheetState(initialValue = Hidden) 放在 if 内，
     // 每次父级重组（如点选思考等级触发 store 状态更新）都可能重建回 Hidden 并重播 show 动画，
@@ -146,6 +193,63 @@ fun BotChatScreen(
     LaunchedEffect(showConfigSheet) {
         if (showConfigSheet && !configSheetState.isVisible) {
             configSheetState.show()
+        }
+    }
+    // 会话导出（对齐 Apple SessionExporter 语义）：系统 CreateDocument 选择落盘位置，写入后页面内提示条反馈。
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null || pending == null) return@rememberLauncherForActivityResult
+        screenScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openOutputStream(uri) ?: error("无法打开输出流")
+                    stream.use { it.write(pending.bytes) }
+                }.isSuccess
+            }
+            exportNotice = if (ok) "已导出 ${pending.filename}" else "导出失败"
+        }
+    }
+    fun exportSnapshot(): Pair<List<CopilotMessage>, SessionExportOptions> {
+        val snapshot = store.state.value
+        val title = snapshot.sessions.firstOrNull { it.sessionId == snapshot.currentSessionId }
+            ?.title?.trim()?.takeIf { it.isNotEmpty() } ?: "法穿问答"
+        val options = SessionExportOptions(
+            title = title,
+            completeness = if (snapshot.hasMoreHistory) "partial" else "complete",
+        )
+        return snapshot.messages to options
+    }
+    val copyAllReplies: () -> Unit = {
+        val (messages, options) = exportSnapshot()
+        if (messages.isNotEmpty()) {
+            val text = SessionExporter.clipboardText(messages, markdown = true, options = options)
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText("法穿", text))
+            val scopeLabel = if (options.completeness == "complete") "完整" else "部分记录"
+            exportNotice = "已复制整段答复：${messages.size} 条消息，$scopeLabel"
+        }
+    }
+    val startExport: (SessionExportFormat) -> Unit = { format ->
+        val (messages, options) = exportSnapshot()
+        if (messages.isNotEmpty()) {
+            val content = when (format) {
+                SessionExportFormat.Markdown -> SessionExporter.toMarkdown(messages, options)
+
+                SessionExportFormat.PlainText -> SessionExporter.toPlainText(messages, options)
+
+                SessionExportFormat.Json -> SessionExporter.toJson(
+                    messages = messages,
+                    mode = SessionJsonMode.Full,
+                    options = options,
+                    exportedAt = java.time.Instant.now().toString(),
+                )
+            }
+            val filename = SessionExporter.filename(format, System.currentTimeMillis())
+            pendingExport = PendingExport(filename, content.toByteArray(Charsets.UTF_8))
+            exportLauncher.launch(filename)
         }
     }
     val openConfig: () -> Unit = remember { { showConfigSheet = true } }
@@ -178,9 +282,58 @@ fun BotChatScreen(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .onPreviewKeyEvent { event ->
+                handleBotShortcut(
+                    event,
+                    store,
+                    shellViewModel,
+                    actions,
+                    onFind = { showFind = true },
+                )
+            },
     ) {
-        BotMetaRow(store = store, actions = actions)
+        BotMetaRow(
+            store = store,
+            actions = actions,
+            onCopyAll = copyAllReplies,
+            onExport = startExport,
+            onOpenFind = { showFind = true },
+        )
+
+        if (showFind) {
+            BotFindSection(
+                store = store,
+                inputState = findInputState,
+                index = findIndex,
+                onIndexChange = { findIndex = it },
+                onJump = { messageId -> jumpTarget = messageId },
+                onClose = {
+                    showFind = false
+                    findInputState.setTextAndPlaceCursorAtEnd("")
+                    findIndex = 0
+                },
+            )
+        }
+
+        exportNotice?.let { notice ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag(UiTestTags.BOT_EXPORT_NOTICE)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
 
         BotErrorBanner(store = store)
 
@@ -191,6 +344,8 @@ fun BotChatScreen(
             actions = actions,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             onPreviewPdf = { bytes -> previewPdf = PdfDocumentHandle.Bytes(bytes) },
+            jumpToMessageId = jumpTarget,
+            onJumpHandled = { jumpTarget = null },
         )
 
         BotPendingSection(store = store, actions = actions)
@@ -233,23 +388,106 @@ fun BotChatScreen(
     }
 }
 
+/** DeX / 外接键盘可触发的 Bot 快捷动作（纯逻辑；`Key` 是 Compose 类型不进 core）。 */
+internal enum class BotShortcut { NewChat, Find, SendOrSteer, Stop }
+
+/**
+ * 硬件键盘快捷键映射（对齐桌面聊天常见约定；软键盘不走 `onPreviewKeyEvent`，故不会与 IME 冲突）：
+ * - `Ctrl+N` → 新对话；
+ * - `Ctrl+F` → 会话内查找（不依赖 streaming）；
+ * - `Ctrl+Enter` / `Meta+Enter` → 流式中可插话则插话，否则发送；
+ * - `Escape` → 流式中停止生成。
+ * 普通字符键与 `Shift+Enter` 等返回 null，交默认 TextField 处理。
+ *
+ * 纯逻辑单测留待后续（`Key` 需 Compose 依赖且不在本次文件所有权内，故以注释说明并保持函数无副作用）。
+ */
+internal fun botShortcutFor(
+    key: Key,
+    ctrl: Boolean,
+    meta: Boolean,
+    streaming: Boolean,
+    canSteer: Boolean,
+): BotShortcut? {
+    val isEnter = key == Key.Enter || key == Key.NumPadEnter
+    return when {
+        ctrl && key == Key.N -> BotShortcut.NewChat
+        ctrl && key == Key.F -> BotShortcut.Find
+        isEnter && (ctrl || meta) -> BotShortcut.SendOrSteer
+        key == Key.Escape && streaming -> BotShortcut.Stop
+        else -> null
+    }
+}
+
+/** 键盘事件 → 执行；仅消费 KeyDown 且命中的快捷键，其余交默认分发。 */
+private fun handleBotShortcut(
+    event: KeyEvent,
+    store: AppSessionStore,
+    shellViewModel: ShellViewModel,
+    actions: BotChatActions,
+    onFind: () -> Unit,
+): Boolean {
+    if (event.type != KeyEventType.KeyDown) return false
+    val snapshot = store.state.value
+    val canSteer = SteerPolicy.canSteer(
+        streaming = snapshot.streaming,
+        currentSessionId = snapshot.currentSessionId,
+        selectedAgentKinds = snapshot.selectedAgentKinds,
+        selectedBackend = snapshot.selectedBackend,
+        backends = snapshot.backends,
+    )
+    val shortcut = botShortcutFor(
+        key = event.key,
+        ctrl = event.isCtrlPressed,
+        meta = event.isMetaPressed,
+        streaming = snapshot.streaming,
+        canSteer = canSteer,
+    ) ?: return false
+    when (shortcut) {
+        BotShortcut.NewChat -> {
+            shellViewModel.clearDraftState(store)
+            store.newLocalDraft()
+        }
+
+        BotShortcut.Find -> onFind()
+
+        BotShortcut.SendOrSteer -> {
+            if (snapshot.streaming && canSteer) actions.onSteer() else actions.onSend()
+        }
+
+        BotShortcut.Stop -> actions.onStop()
+    }
+    return true
+}
+
 /**
  * 超紧凑元信息条：仅在会话被重命名过 / 有业务归属 / 有上下文水位时显示。
  * 只订阅 `contextUsage`、`isCompacting`、`scope`、当前会话与首条用户消息（字符串切片），
  * 流式正文变化不会让本区块重组。
  */
 @Composable
-private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
+private fun BotMetaRow(
+    store: AppSessionStore,
+    actions: BotChatActions,
+    onCopyAll: () -> Unit,
+    onExport: (SessionExportFormat) -> Unit,
+    onOpenFind: () -> Unit,
+) {
     val contextUsage by store.stateSlice { it.contextUsage }
     val isCompacting by store.stateSlice { it.isCompacting }
     val sessionScope by store.stateSlice { it.scope }
     val session by store.stateSlice { s -> s.sessions.firstOrNull { it.sessionId == s.currentSessionId } }
+    val bots by store.stateSlice { it.bots }
     val firstUserMessage by store.stateSlice { s -> s.messages.firstOrNull { it.role == ChatRole.User }?.content }
+    // 只用布尔切片判断是否有消息，避免流式 delta 每次改写 messages 都让元信息条重组；点击时再读最新快照。
+    val hasMessages by store.stateSlice { it.messages.isNotEmpty() }
+    var moreMenuOpen by remember { mutableStateOf(false) }
     val sessionTitle = session?.title?.takeIf { SessionTitle.shouldShowHeader(it, firstUserMessage) }
     val hasScopeBanner = sessionScope.kind != SessionScope.Kind.Chat
+    // 会话头绑定的专业 Bot 只读胶囊：按 session.botId 在 bots 清单查名字，查不到/清单未加载不显示。
+    val boundBot = boundBotName(session?.botId, bots)
     // 水位未知（stats 未返回 / total<=0）时不显示徽标，避免冷启深链出现「上下文 —」
     val showContextBadge = isCompacting || contextUsage?.percent != null
-    if (sessionTitle == null && !hasScopeBanner && !showContextBadge) return
+    if (sessionTitle == null && !hasScopeBanner && !showContextBadge && boundBot == null && !hasMessages) return
 
     Row(
         modifier = Modifier
@@ -275,6 +513,22 @@ private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
                 )
             }
         }
+        if (boundBot != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.testTag(UiTestTags.BOT_BOUND_BOT),
+            ) {
+                Text(
+                    text = "专业 Bot · $boundBot",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
         if (sessionTitle != null) {
             Text(
                 text = sessionTitle,
@@ -292,6 +546,325 @@ private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
                 usage = contextUsage,
                 isCompacting = isCompacting,
                 onCompact = actions.onCompact,
+            )
+        }
+        if (hasMessages) {
+            Box {
+                IconButton(
+                    onClick = { moreMenuOpen = true },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag(UiTestTags.BOT_META_MORE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.MoreVert,
+                        contentDescription = "会话操作",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = moreMenuOpen,
+                    onDismissRequest = { moreMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("在会话中查找") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onOpenFind()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_FIND),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("复制整段答复") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onCopyAll()
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_COPY_ALL),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 Markdown") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.Markdown)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_MD),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出纯文本") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.PlainText)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_TXT),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("导出 JSON") },
+                        onClick = {
+                            moreMenuOpen = false
+                            onExport(SessionExportFormat.Json)
+                        },
+                        modifier = Modifier.testTag(UiTestTags.BOT_META_EXPORT_JSON),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 命中结果列表最多展示的条数（超过后仍可上下切换全部命中，避免查找条占满屏幕）。 */
+private const val MAX_VISIBLE_FIND_HITS = 20
+
+/**
+ * 会话内查找条（对齐 Apple `SessionFindSheet` 的 Android 内联版）：
+ * - 输入框 + 关闭「×」；
+ * - 信息条：范围「已加载 N 条 · 仅当前会话」+ 命中数/序号/上一下一个；无匹配时显示空态提示；
+ * - 结果列表：snippet 高亮分段 + 角色小标（我 / 助手），点击或上下切换跳转到对应消息。
+ *
+ * 只在 `showFind` 为真时组合，因此 `messages` 切片订阅不会影响主屏的流式重组边界。
+ */
+@Composable
+private fun BotFindSection(
+    store: AppSessionStore,
+    inputState: TextFieldState,
+    index: Int,
+    onIndexChange: (Int) -> Unit,
+    onJump: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val messages by store.stateSlice { it.messages }
+    if (messages.isEmpty()) return
+    val query by remember(inputState) { derivedStateOf { inputState.text.toString() } }
+    val keyword = query.trim()
+    val hits = remember(messages, keyword) { SessionFindPolicy.findHits(messages, keyword) }
+    val count = hits.size
+    val safeIndex = if (count > 0) index.coerceIn(0, count - 1) else 0
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    state = inputState,
+                    placeholder = {
+                        Text(
+                            text = "在当前会话中查找…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(UiTestTags.BOT_FIND_INPUT),
+                )
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag(UiTestTags.BOT_FIND_CLOSE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.Close,
+                        contentDescription = "关闭查找",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = SessionFindPolicy.scopeText(messages.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(UiTestTags.BOT_FIND_SCOPE),
+                )
+                if (count > 0) {
+                    Text(
+                        text = SessionFindPolicy.hitCountText(count),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.testTag(UiTestTags.BOT_FIND_COUNT),
+                    )
+                    SessionFindPolicy.indexBadgeText(safeIndex, count)?.let { badge ->
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.testTag(UiTestTags.BOT_FIND_INDEX),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = SessionFindPolicy.stepped(safeIndex, -1, count)
+                            onIndexChange(next)
+                            hits.getOrNull(next)?.let { onJump(it.messageId) }
+                        },
+                        enabled = safeIndex > 0,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .testTag(UiTestTags.BOT_FIND_PREV),
+                    ) {
+                        Icon(
+                            imageVector = FachuanIcons.ChevronDown,
+                            contentDescription = "上一个",
+                            modifier = Modifier
+                                .size(18.dp)
+                                .rotate(180f),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val next = SessionFindPolicy.stepped(safeIndex, 1, count)
+                            onIndexChange(next)
+                            hits.getOrNull(next)?.let { onJump(it.messageId) }
+                        },
+                        enabled = safeIndex < count - 1,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .testTag(UiTestTags.BOT_FIND_NEXT),
+                    ) {
+                        Icon(
+                            imageVector = FachuanIcons.ChevronDown,
+                            contentDescription = "下一个",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else if (keyword.isNotEmpty()) {
+                    Text(
+                        text = SessionFindPolicy.emptyHint(true),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(UiTestTags.BOT_FIND_EMPTY),
+                    )
+                }
+            }
+            if (count > 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    hits.take(MAX_VISIBLE_FIND_HITS).forEachIndexed { hitIndex, hit ->
+                        FindHitRow(
+                            hit = hit,
+                            keyword = keyword,
+                            active = hitIndex == safeIndex,
+                            onClick = {
+                                onIndexChange(hitIndex)
+                                onJump(hit.messageId)
+                            },
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (keyword.isEmpty()) {
+                        Text(
+                            text = SessionFindPolicy.emptyHint(false),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Text(
+                        text = SessionFindPolicy.emptyHintDetail(messages.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 单条查找命中行：角色小标 + snippet 高亮分段 + 点击跳转。 */
+@Composable
+private fun FindHitRow(hit: SessionFindHit, keyword: String, active: Boolean, onClick: () -> Unit) {
+    val matchColor = MaterialTheme.colorScheme.primary
+    val plainColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val annotated = remember(hit.snippet, keyword, matchColor, plainColor) {
+        buildAnnotatedString {
+            SessionFindPolicy.highlightedSegments(hit.snippet, keyword).forEach { segment ->
+                val start = length
+                append(segment.text)
+                val style = if (segment.isMatch) {
+                    SpanStyle(color = matchColor, fontWeight = FontWeight.SemiBold)
+                } else {
+                    SpanStyle(color = plainColor)
+                }
+                addStyle(style, start, length)
+            }
+        }
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (active) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.botFindHit(hit.messageId)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (hit.isUser) "我" else "助手",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hit.isUser) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                modifier = Modifier.widthIn(min = 28.dp),
+            )
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -377,6 +950,8 @@ private fun BotMessagesSection(
     actions: BotChatActions,
     modifier: Modifier = Modifier,
     onPreviewPdf: (ByteArray) -> Unit = {},
+    jumpToMessageId: String? = null,
+    onJumpHandled: () -> Unit = {},
 ) {
     val messages by store.stateSlice { it.messages }
     val loadingHistory by store.stateSlice { it.loadingHistory }
@@ -389,6 +964,60 @@ private fun BotMessagesSection(
     val historyAttachmentLoadingId by store.stateSlice { it.historyAttachmentLoadingId }
     val listState = rememberLazyListState()
     val recoverableSnapshotIds = remember(recoverableSends) { recoverableSends.map { it.id }.toSet() }
+    // 回调稳定化（N3 性能）：下面传给 [MessageList] 的 lambda 若每次组合新建，会让 `MessageList` 的
+    // 参数不稳定 → 强跳过失效，流式每批 delta（33–80ms）都可能把整个消息列表 + 每条消息行全部重组。
+    // 这里用 `remember(store, actions)` 固定 lambda 实例，随处变化的 `scope`/`streaming` 用
+    // `rememberUpdatedState` 读取最新值（lambda 内部解引用 State，不捕获变化的局部变量）。
+    val latestScope by rememberUpdatedState(scope)
+    val latestStreaming by rememberUpdatedState(streaming)
+    val latestOnPreviewPdf by rememberUpdatedState(onPreviewPdf)
+    val onRegenerateStable: (Int, RegenerateMode) -> Unit = remember(store) {
+        { fromMessageId, mode -> store.regenerate(fromMessageId, mode) }
+    }
+    val onQuoteMessageStable: (CopilotMessage) -> Unit = remember(store) {
+        { message ->
+            val outcome = MessageActions.quoteFromMessage(message, latestScope, latestStreaming)
+            val quote = outcome.quote
+            if (quote == null) {
+                store.showNotice(outcome.reason ?: "当前无法引用这条消息")
+            } else {
+                store.editDraft { it.copy(quote = quote) }
+                store.showNotice("已引用到输入框")
+            }
+        }
+    }
+    val onCopyToNewSessionStable: (CopilotMessage) -> Unit = remember(store) {
+        { message ->
+            val seed = MessageActions.newSessionSeedText(message)
+            if (seed == null) {
+                store.showNotice("这条消息没有可复制到新会话的正文")
+            } else {
+                store.newLocalDraft()
+                store.editDraft { it.copy(text = seed) }
+                store.showNotice(MessageActions.NEW_SESSION_NOTICE)
+            }
+        }
+    }
+    val onCancelToolStable: (String) -> Unit = remember(store) { { toolCallId -> store.cancelTool(toolCallId) } }
+    val onRetryFailedSendStable: (
+        String,
+    ) -> Unit = remember(store) { { snapshotId -> store.retryFailedSend(snapshotId) } }
+    val onRecoverFailedSendStable: (
+        String,
+    ) -> Unit = remember(store) { { snapshotId -> store.recoverFailedSend(snapshotId) } }
+    val onOpenDraftAttachmentStable: (DraftAttachment) -> Unit = remember {
+        { attachment -> attachment.data?.let(latestOnPreviewPdf) }
+    }
+    val onOpenHistoryAttachmentStable: (MessageAttachmentRef) -> Unit = remember(store) {
+        { ref: MessageAttachmentRef ->
+            val sessionId = store.state.value.currentSessionId
+            if (sessionId == null) {
+                store.showNotice("当前会话未保存，无法下载历史附件")
+            } else {
+                store.openHistoryAttachment(sessionId, ref.attachmentId, ref.name)
+            }
+        }
+    }
 
     // 切会话拉历史期间显示加载态（对齐 Apple `isLoadingHistory`），
     // 不能直接画「新对话」空态，否则抽屉收起时主画布会闪一下松鼠页。
@@ -427,45 +1056,20 @@ private fun BotMessagesSection(
             loadingMoreHistory = loadingMoreHistory,
             onLoadMoreHistory = actions.onLoadMoreHistory,
             onRateMessage = actions.onRateMessage,
-            onRegenerate = { fromMessageId, mode -> store.regenerate(fromMessageId, mode) },
-            onQuoteMessage = { message ->
-                val outcome = MessageActions.quoteFromMessage(message, scope, streaming)
-                val quote = outcome.quote
-                if (quote == null) {
-                    store.showNotice(outcome.reason ?: "当前无法引用这条消息")
-                } else {
-                    store.editDraft { it.copy(quote = quote) }
-                    store.showNotice("已引用到输入框")
-                }
-            },
-            onCopyToNewSession = { message ->
-                val seed = MessageActions.newSessionSeedText(message)
-                if (seed == null) {
-                    store.showNotice("这条消息没有可复制到新会话的正文")
-                } else {
-                    store.newLocalDraft()
-                    store.editDraft { it.copy(text = seed) }
-                    store.showNotice(MessageActions.NEW_SESSION_NOTICE)
-                }
-            },
-            onCancelTool = { toolCallId -> store.cancelTool(toolCallId) },
-            onRetryFailedSend = { snapshotId -> store.retryFailedSend(snapshotId) },
-            onRecoverFailedSend = { snapshotId -> store.recoverFailedSend(snapshotId) },
+            onRegenerate = onRegenerateStable,
+            onQuoteMessage = onQuoteMessageStable,
+            onCopyToNewSession = onCopyToNewSessionStable,
+            onCancelTool = onCancelToolStable,
+            onRetryFailedSend = onRetryFailedSendStable,
+            onRecoverFailedSend = onRecoverFailedSendStable,
             recoverableSnapshotIds = recoverableSnapshotIds,
             draftAttachments = draftAttachments,
-            onOpenDraftAttachment = { attachment ->
-                attachment.data?.let(onPreviewPdf)
-            },
-            onOpenHistoryAttachment = { ref: MessageAttachmentRef ->
-                val sessionId = store.state.value.currentSessionId
-                if (sessionId == null) {
-                    store.showNotice("当前会话未保存，无法下载历史附件")
-                } else {
-                    store.openHistoryAttachment(sessionId, ref.attachmentId, ref.name)
-                }
-            },
+            onOpenDraftAttachment = onOpenDraftAttachmentStable,
+            onOpenHistoryAttachment = onOpenHistoryAttachmentStable,
             seeingHistoryAttachmentId = historyAttachmentLoadingId,
             streaming = streaming,
+            jumpToMessageId = jumpToMessageId,
+            onJumpHandled = onJumpHandled,
         )
     }
 }
@@ -489,9 +1093,12 @@ private fun ColumnScope.BotPendingSection(store: AppSessionStore, actions: BotCh
         }
     }
     if (!hasPending) return
+    // N-R7-03：待办区不再参与 Column 的 weight 压缩（原先 weight(1f, fill=false) 与消息列表对半分剩余高度，
+    // 双栏 711dp 高度下高风险审批卡的说明文字会被压到仅约 10px）。改为固定夹在 120–320dp 的可滚动视口：
+    // 消息列表仍用 weight(1f) 吃掉剩余空间；卡片超出 320dp 时在 pending 区内滚动，不挤压卡片本身。
     Column(
         modifier = Modifier
-            .weight(1f, fill = false)
+            .heightIn(min = 120.dp, max = 320.dp)
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -581,6 +1188,19 @@ private fun BotComposerSection(
         ?: selectedBackend
         ?: "默认模型"
     val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
+    // L2：运行中插话/追问（仅单栏 + 当前后端 capabilities.steer == true）与排队条。
+    // 用 store 的 currentSessionId（权威值）而不是 `session?.sessionId`：首轮懒建会话/列表刷新滞后时
+    // `sessions` 里可能还查不到该会话，但流式已经开始了。
+    val currentSessionId by store.stateSlice { it.currentSessionId }
+    val queuedSteers by store.stateSlice { it.queuedSteers }
+    val isSteering by store.stateSlice { it.isSteering }
+    val canSteerNow = SteerPolicy.canSteer(
+        streaming = streaming,
+        currentSessionId = currentSessionId,
+        selectedAgentKinds = selectedAgentKinds,
+        selectedBackend = selectedBackend,
+        backends = backends,
+    )
     val modelPillLabel = remember(modelDisplay, backendDisplay, selectedThinkingLevel, selectedAgentKinds) {
         buildString {
             if (selectedAgentKinds.size > 1) {
@@ -905,6 +1525,13 @@ private fun BotComposerSection(
                 )
             }
 
+            // L2：已排队但未生效的插话/追问条（可一键撤回，撤回需后端确认）。
+            QueuedSteerBar(
+                queued = queuedSteers,
+                isSteering = isSteering,
+                onRevoke = actions.onRevokeQueued,
+            )
+
             // 底部工具行：附件 + 模型/引擎胶囊 + 归属 + 圆形发送/停止按钮
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1024,6 +1651,34 @@ private fun BotComposerSection(
                     }
                 }
 
+                if (canSteerNow) {
+                    // L2：流式中且当前单栏后端支持插话 → 发送球左侧出现「插话」「追问」两个小胶囊按钮
+                    // （对齐 Apple ComposerToolbar actionCluster）；文本非空且未在飞才可点。
+                    val canSubmitLive by remember(inputState, isSteering) {
+                        derivedStateOf { inputState.text.isNotBlank() && !isSteering }
+                    }
+                    ComposerSteerButton(
+                        label = "插话",
+                        enabled = canSubmitLive,
+                        primary = true,
+                        testTag = UiTestTags.BOT_COMPOSER_STEER,
+                        onClick = {
+                            dictation.cancel()
+                            actions.onSteer()
+                        },
+                    )
+                    ComposerSteerButton(
+                        label = "追问",
+                        enabled = canSubmitLive,
+                        primary = false,
+                        testTag = UiTestTags.BOT_COMPOSER_FOLLOW_UP,
+                        onClick = {
+                            dictation.cancel()
+                            actions.onFollowUp()
+                        },
+                    )
+                }
+
                 ComposerSendButton(
                     inputState = inputState,
                     streaming = streaming,
@@ -1036,6 +1691,84 @@ private fun BotComposerSection(
                 )
             }
         }
+    }
+}
+
+/**
+ * 排队插话/追问条（L2）：显示已排队条数与最新一条文本，右侧「撤回」调用
+ * `DELETE /agent/sessions/{id}/queue`（后端确认后才清空 `queuedSteers`）。
+ */
+@Composable
+private fun QueuedSteerBar(queued: List<String>, isSteering: Boolean, onRevoke: () -> Unit) {
+    if (queued.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, LocalFachuanColors.current.border),
+        modifier = Modifier.fillMaxWidth().testTag(UiTestTags.BOT_COMPOSER_QUEUED_BAR),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = SteerPolicy.queuedBarLabel(queued),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onRevoke,
+                enabled = !isSteering,
+                modifier = Modifier.testTag(UiTestTags.BOT_COMPOSER_QUEUED_REVOKE),
+            ) {
+                Text("撤回", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+/**
+ * 插话 / 追问小胶囊按钮（L2，流式中才出现）：颜色语义对齐 Apple `ComposerToolbar.actionCluster`：
+ * 「插话」主按钮（primary）「追问」次按钮（surfaceContainer + 描边）。
+ */
+@Composable
+private fun ComposerSteerButton(
+    label: String,
+    enabled: Boolean,
+    primary: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val semantic = LocalFachuanColors.current
+    Surface(
+        onClick = { if (enabled) onClick() },
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = if (primary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = if (primary) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        border = if (primary) null else BorderStroke(1.dp, semantic.border),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            color = if (enabled) {
+                if (primary) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            },
+        )
     }
 }
 
@@ -1217,6 +1950,9 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
     val selectedModel by store.stateSlice { it.selectedModel }
     val selectedThinkingLevel by store.stateSlice { it.selectedThinkingLevel }
     val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
+    val bots by store.stateSlice { it.bots }
+    val selectedBotId by store.stateSlice { it.selectedBotId }
+    val streaming by store.stateSlice { it.streaming }
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
     val models = selectedBackendOption?.models.orEmpty()
@@ -1246,6 +1982,41 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
             ) {
                 Text("同步待办")
             }
+        }
+
+        if (bots.isNotEmpty()) {
+            Text(
+                text = "专业 Bot",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                bots.forEach { bot ->
+                    SelectablePill(
+                        label = bot.name.ifBlank { bot.botId },
+                        selected = (selectedBotId ?: "").trim() == bot.botId.trim(),
+                        enabled = !streaming,
+                        onClick = { store.selectBot(bot) },
+                        modifier = Modifier.testTag(UiTestTags.botConfigBotPill(bot.botId)),
+                    )
+                }
+            }
+            if (streaming) {
+                Text(
+                    text = "本轮回答进行中，结束后可切换专业 Bot",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag(UiTestTags.BOT_CONFIG_BOTS_BUSY),
+                )
+            }
+            Text(
+                text = "带范围的 Bot 会切到对应归属的新对话；已建会话不能改绑",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         if (backends.isNotEmpty()) {
@@ -1496,6 +2267,12 @@ private fun SelectablePill(
         )
     }
 }
+
+/** 导出/复制整段反馈条停留时长。 */
+internal const val EXPORT_NOTICE_MS: Long = 2500L
+
+/** 待写入系统文件选择器 URI 的导出载荷。 */
+private data class PendingExport(val filename: String, val bytes: ByteArray)
 
 /** 配置面板允许的 Sheet 状态（稳定常量集合，避免每次重组新建 Set 导致 SheetState 被重建/重播动画）。 */
 @OptIn(ExperimentalMaterial3Api::class)

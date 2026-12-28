@@ -11,8 +11,8 @@ import type { ReactNode } from 'react'
 export function StatCell({ label, value, muted = false }: { label: string; value: string; muted?: boolean }) {
   return (
     <div className="flex min-w-0 flex-col items-center gap-px px-1 py-[7px]">
-      <span className="text-micro whitespace-nowrap text-muted-foreground/80">{label}</span>
-      <b className={'max-w-full truncate text-body font-[680] tabular-nums ' + (muted ? 'text-muted-foreground/50' : 'text-secondary-foreground')}>
+      <span className="text-micro whitespace-nowrap text-muted-foreground">{label}</span>
+      <b className={'max-w-full truncate text-body font-[680] tabular-nums ' + (muted ? 'text-muted-foreground' : 'text-secondary-foreground')}>
         {value}
       </b>
     </div>
@@ -38,8 +38,8 @@ export function Subhead({
 }) {
   return (
     <div className="mt-[13px] mb-[5px] flex items-center gap-1.5">
-      <span className="text-meta font-[650] text-muted-foreground/80">{title}</span>
-      <span className="text-micro tabular-nums text-muted-foreground/60">· {count}</span>
+      <span className="text-meta font-[650] text-muted-foreground">{title}</span>
+      <span className="text-micro tabular-nums text-muted-foreground">· {count}</span>
       {extra && <span className="ml-auto text-micro font-[620] text-status-yellow-fg">{extra}</span>}
       {action && <span className="ml-auto flex flex-none items-center">{action}</span>}
     </div>

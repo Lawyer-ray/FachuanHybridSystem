@@ -1,0 +1,86 @@
+name: scorecard
+
+# OpenSSF Scorecard 供应链健康度周扫（D-BENCHMARK Q4，安全专项第 2 轮）。
+#
+# 只在 `schedule`（每周六）+ `push: main` 上跑，**不在 pull_request 上跑**：
+# Scorecard 只看默认分支，且结果（SARIF）上传到 Security → Code scanning 的
+# `Scorecard` 类别，不参与 `Alerts gate`（`codeql.yml` 的告警门禁只统计 CodeQL；
+# 见本 PR 顺手加的 `tool_name=CodeQL` 过滤，避免 Scorecard 的供应链告警被
+# 误算进 CodeQL 告警数）。
+#
+# 工作流形态照 `ossf/scorecard` 官方模板（`scorecard-analysis.yml`），并按本仓规范加固：
+# - 顶层 `permissions: contents: read`（§2.12 最小权限）；job 级只开
+#   `security-events: write`（上传 SARIF）+ `id-token: write`（publish_results 的 OIDC）；
+# - 所有 `uses:` 钉 40 位 commit SHA + `# vX.Y.Z` 版本注释（结构守卫
+#   `test_workflow_actions_sha_pinned.py` 会检查）：`ossf/scorecard-action@v2.6.0`
+#   `23f22cd43608bae7a1f1fa2603d7314dee9538a5`、`actions/checkout@v7.0.1`、
+#   `actions/upload-artifact@v7.0.2`、`github/codeql-action/upload-sarif@v4.39.7`
+#   （与本仓 codeql.yml 同版本）；
+# - `publish_results: true` 免费把结果发布到 api.scorecard.dev（也为徽章/公开榜单提供数据）；
+#   它要求 workflow **不含顶层 env/defaults、不含 workflow 级写权限、只有 scorecard job 用
+#   `id-token: write`、job 不挂 containers/services、step 只用官方白名单 action** ——
+#   本文件全部满足（`fail_on_publish_error: false` 保持默认，Scorecard API 抖动不拖红）。
+# - `cache-mode: none`：Scorecard 官方示例要求，阻断缓存访问（GitHub Actions 2026-09 新增键）。
+#
+# 注：`permissions: {}` 的官方模板写法会与 §2.12「每个 workflow 顶层显式 contents: read」
+# 的最小权限口径冲突（空权限反而更窄，但下游工具会因缺 contents: read 读不了仓库），
+# 这里按本仓惯例写 `contents: read` 并在 job 级精确加权限。
+on:
+  # 仅在默认分支运行（Scorecard 只支持默认分支；非默认分支 ref 直接跳过）。
+  schedule:
+    - cron: "15 4 * * 6"
+  push:
+    branches:
+      - main
+  # 手动触发（workflow_dispatch 在 Scorecard v2 为实验性支持，用于验证本 workflow 能否跑通）
+  workflow_dispatch:
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Scorecard 只支持默认分支；非默认分支（如从分支手动 dispatch）直接跳过。
+    if: ${{ github.event.repository.default_branch == github.ref_name }}
+    permissions:
+      # 上传 SARIF 到 GitHub code scanning（Security → Code scanning 的 Scorecard 类别）
+      security-events: write
+      # publish_results: true 需要 GitHub OIDC token 签名
+      id-token: write
+      # Scorecard 读仓库内容（最小权限）
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 14
+
+      - name: Upload to GitHub code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif
+          category: scorecard

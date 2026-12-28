@@ -380,11 +380,19 @@ final class BotAssemblyTests: XCTestCase {
             }
             let item = try XCTUnwrap(sidebar(in: content))
             // 测系统的分栏项而不是 SwiftUI 声明值；工具栏修饰顺序曾让实际宽度回落到 140 pt。
-            XCTAssertEqual(item.minimumThickness, 272, accuracy: 1)
-            XCTAssertEqual(item.maximumThickness, 368, accuracy: 1)
+            let policy = ChatLayoutPolicy.default
+            XCTAssertEqual(item.minimumThickness, policy.sidebarMinimumWidth, accuracy: 1)
+            // 侧栏上限随可用宽度夹紧（给聊天保底 520 + 分栏 chrome），不得硬hover 在 368 把分栏撑出窗口。
+            let expectedMax = min(
+                policy.sidebarMaximumWidth,
+                size.width - policy.layoutChromeAllowance - policy.dividerWidth - policy.chatMinimumWidth
+            )
+            XCTAssertEqual(item.maximumThickness, expectedMax, accuracy: 1)
+            XCTAssertLessThanOrEqual(item.maximumThickness, policy.sidebarMaximumWidth + 1)
             let measured = item.viewController.view.bounds.width
-            XCTAssertGreaterThanOrEqual(measured, 272)
-            XCTAssertGreaterThanOrEqual(size.width - measured, 520)
+            XCTAssertGreaterThanOrEqual(measured, policy.sidebarMinimumWidth - 1)
+            XCTAssertLessThanOrEqual(measured, policy.sidebarMaximumWidth + 1)
+            XCTAssertGreaterThanOrEqual(size.width - measured, policy.chatMinimumWidth)
             XCTAssertEqual(store.draft, initial)
         }
         await app.logout()
@@ -683,12 +691,12 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertFalse(persistentInput.memoryOnly)
         XCTAssertNil(persistentInput.memoryOnlyNotice, "正常落盘时输入区不显示降级提示")
 
-        // 副窗口（AppModel.makeSecondaryWindowStore 传 storage: nil）→ memoryOnly → 必须提示。
+        // MAC-03：主窗 ProtectedDraftStorage 派生副窗 WAL 行级草稿仓（各写独立 draft_key），不再 memoryOnly。
         let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
-        XCTAssertTrue(secondary.draftsInMemoryOnly)
+        XCTAssertFalse(secondary.draftsInMemoryOnly)
         let secondaryInput = BotComposerInput(store: secondary)
-        XCTAssertTrue(secondaryInput.memoryOnly)
-        XCTAssertEqual(secondaryInput.memoryOnlyNotice, "身份或存储保护不可用，草稿仅本次可用")
+        XCTAssertFalse(secondaryInput.memoryOnly)
+        XCTAssertNil(secondaryInput.memoryOnlyNotice)
         await app.logout()
     }
 
@@ -819,7 +827,7 @@ final class BotAssemblyTests: XCTestCase {
         let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
         XCTAssertTrue(app.isOwnedStore(primary))
         XCTAssertTrue(app.isOwnedStore(secondary))
-        XCTAssertTrue(secondary.draftsInMemoryOnly, "辅助窗口遵循单写者原则，不抢写主窗口加密草稿档案")
+        XCTAssertFalse(secondary.draftsInMemoryOnly, "MAC-03：副窗派生行级草稿仓，各写独立 draft_key 不抢主窗草稿")
 
         try await waitFor { !secondary.sessions.isEmpty }
         await secondary.selectSession("B")

@@ -8,7 +8,7 @@
  * 加载失败错误态、助手上下文绑定 origin='case'。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -420,5 +420,99 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     expect(screen.getAllByText('某银行').length).toBeGreaterThan(0)
     expect(screen.getAllByText('我方').length).toBeGreaterThan(0)
     expect(screen.getAllByText('对方').length).toBeGreaterThan(0)
+  })
+
+  it('右栏期限行的状态图形带 role=img + 中文 aria-label；空态给「＋ 新增期限」按钮', async () => {
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const d = new Date()
+    d.setDate(d.getDate() + 3)
+    const threeDaysLater = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    api.listRemindersByCase.mockResolvedValue([
+      {
+        id: 90,
+        case: 11,
+        reminder_type: 'hearing',
+        reminder_type_label: '开庭',
+        content: '开庭审理',
+        due_at: threeDaysLater + 'T09:00:00+08:00',
+        is_completed: false,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      } as never,
+    ])
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByRole('img', { name: '3 天后' })).toBeTruthy()
+  })
+
+  it('期限空态（无任何提醒）带「＋ 新增期限」入口，点开新增期限弹窗；页头不渲染期限 chip', async () => {
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /到期/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+  })
+
+  it('页头「最近期限」chip：3 天内给 3 天后到期 + aria-label 拼全名/日期/剩余天数，点击滚到右栏期限节', async () => {
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const d = new Date()
+    d.setDate(d.getDate() + 3)
+    const threeDaysLater = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    api.listRemindersByCase.mockResolvedValue([
+      {
+        id: 91,
+        case: 11,
+        reminder_type: 'hearing',
+        reminder_type_label: '开庭',
+        content: '开庭审理',
+        due_at: threeDaysLater + 'T09:00:00+08:00',
+        is_completed: false,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      } as never,
+    ])
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    const chip = await screen.findByRole('button', { name: `开庭审理，${threeDaysLater}，3 天后` })
+    expect(chip.textContent).toBe('3 天后到期：开庭审理')
+    expect(document.getElementById('rail-deadlines')).toBeTruthy()
+    fireEvent.click(chip)
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' })
+  })
+
+  it('页头 ⋯ 菜单按「本次案件 / 项目」分组（分隔线 + 分组标题），办理保持描边次按钮、生成文书是唯一 dark 主按钮', async () => {
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    const header = screen.getByRole('heading', { level: 1 }).closest('header')!
+    // 主次：办理是描边次按钮，生成文书是 dark 主按钮，header 里 bg-foreground 实底只此一个
+    const handle = within(header).getByRole('button', { name: '办理' })
+    expect(handle.className).not.toContain('bg-foreground')
+    const draft = within(header).getByRole('button', { name: '＋ 生成文书' })
+    expect(draft.className).toContain('bg-foreground')
+    expect(
+      within(header)
+        .getAllByRole('button')
+        .filter((b) => b.className.includes('bg-foreground')),
+    ).toHaveLength(1)
+
+    fireEvent.pointerDown(within(header).getByRole('button', { name: '更多案件操作' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    })
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map((n) => n.textContent)).toEqual([
+      '关联前序案件',
+      '二审 · 二审案',
+      '回到项目',
+      '编辑项目',
+    ])
+    expect(within(menu).getAllByRole('separator')).toHaveLength(1)
+    expect(within(menu).getByText('本次案件')).toBeTruthy()
+    expect(within(menu).getByText('同项目其他案件')).toBeTruthy()
+    expect(within(menu).getByText('项目')).toBeTruthy()
   })
 })

@@ -78,6 +78,7 @@ def _call_id() -> str:
 def _clean_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """清掉进程级积压与下发模式：本机 shell 里导出过开关就会让用例随环境变色。"""
     ack._PENDING.clear()
+    ack._UNAUDITED_CALLS.clear()
     monkeypatch.delenv("FACHUAN_UI_ACTION", raising=False)
     monkeypatch.delenv(ack.ACK_WAIT_ENV, raising=False)
 
@@ -352,3 +353,54 @@ def test_dispatch_session_roundtrip(fake_cache: _FakeCache) -> None:
 
     assert ack.dispatch_session(call_id) == "session-1"
     assert ack.dispatch_session(_call_id()) is None
+
+
+def test_unaudited_call_roundtrip_with_cache(fake_cache: _FakeCache) -> None:
+    """N-R7-02：非审计标记（safe）写明后回执端点能认出来，未知 call_id 一律不认。"""
+    call_id = _call_id()
+    assert ack.is_unaudited_call(call_id) is False, "没标记过的 call_id 要照旧走台账更新（fail-safe）"
+
+    ack.mark_unaudited_call(call_id)
+
+    assert ack.is_unaudited_call(call_id) is True
+    assert fake_cache.store[f"{ack.UNAUDITED_KEY_PREFIX}{call_id}"] == "1"
+    assert ack.is_unaudited_call(_call_id()) is False
+
+
+def test_unaudited_marker_local_map_expires(no_cache: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """无 Redis 同进程路径：本地标记到 TTL 过期后自动失效（不再跳过 UPDATE）。"""
+    call_id = _call_id()
+    base = time.monotonic()
+    monkeypatch.setattr(ack.time, "monotonic", lambda: base)
+    ack.mark_unaudited_call(call_id)
+    assert ack.is_unaudited_call(call_id) is True
+
+    monkeypatch.setattr(ack.time, "monotonic", lambda: base + ack.UNAUDITED_TTL + 1)
+    assert ack.is_unaudited_call(call_id) is False
+
+
+def test_unaudited_marker_reads_redis_across_processes(fake_cache: _FakeCache) -> None:
+    """跨进程（派发在 MCP、回执 POST 在 Django）：只有 Redis 有标记也得认出来。"""
+    call_id = _call_id()
+    fake_cache.store[f"{ack.UNAUDITED_KEY_PREFIX}{call_id}"] = "1"
+
+    assert ack._UNAUDITED_CALLS.get(call_id) is None, "本地映射为空，证明确实是读 Redis 认出来的"
+    assert ack.is_unaudited_call(call_id) is True
+
+
+def test_unaudited_marker_cache_failure_fails_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """缓存写/读失败时绝不把审计行当成「无需更新」：写只 warn，读返回 False（照旧打 UPDATE）。"""
+    call_id = _call_id()
+
+    class _BrokenCache:
+        def set(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("redis down")
+
+        def get(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("redis down")
+
+    monkeypatch.setattr(ack, "redis_cache_enabled", lambda: True)
+    monkeypatch.setattr(ack, "_cache", lambda: _BrokenCache())
+
+    ack.mark_unaudited_call(call_id)  # 写失败只 warn，不抛异常
+    assert ack.is_unaudited_call(call_id) is False, "拿不准时必须退回「有占位行」照旧更新台账"

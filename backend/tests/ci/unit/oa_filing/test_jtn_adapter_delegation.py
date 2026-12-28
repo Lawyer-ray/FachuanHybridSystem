@@ -105,17 +105,21 @@ class TestCleanupStaleSessions:
 
 class TestExecuteFiling:
     @pytest.fixture
-    def _models(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
+    def _models(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         principal = [MagicMock(client=_make_client())]
+        beneficiary: list[Any] = []
         opposing = [MagicMock(client=_make_client(name="对方乙", client_type="natural"))]
 
         contract_party_model = MagicMock()
 
         def party_filter(**kwargs: Any) -> MagicMock:
             chain = MagicMock()
-            if kwargs.get("role") == "PRINCIPAL":
+            role = kwargs.get("role")
+            if role == "PRINCIPAL":
                 chain.select_related.return_value.aiterator.return_value = _agen(principal)
                 chain.values_list.return_value.aiterator.return_value = _agen([101])
+            elif role == "BENEFICIARY":
+                chain.select_related.return_value.aiterator.return_value = _agen(beneficiary)
             else:
                 chain.select_related.return_value.aiterator.return_value = _agen(opposing)
             return chain
@@ -188,8 +192,11 @@ class TestExecuteFiling:
             "ContractParty": contract_party_model,
             "ContractAssignment": assignment_model,
             "CaseParty": case_party_model,
-            # 测试侧注入用：当前委托下的案件（项目级建卷的解析源）
+            # 测试侧注入用：当前委托下的案件（项目级建卷的解析源）与各类合同当事人
             "project_cases": project_cases,
+            "principal_parties": principal,
+            "beneficiary_parties": beneficiary,
+            "opposing_parties": opposing,
         }
         monkeypatch.setattr(
             jtn_adapter_mod,
@@ -319,8 +326,8 @@ class TestExecuteFiling:
         assert case_info.kindtype == "KindType03_04"
 
     @pytest.mark.asyncio
-    async def test_litigation_without_case_raises(self, _models: dict[str, MagicMock]):
-        """诉讼项目但系统里没案件 → 报错，绝不静默建成顾问卷。"""
+    async def test_litigation_without_case_uses_contract_category(self, _models: dict[str, MagicMock]):
+        """诉讼项目没建案件也要能立案：按合同类型映射项目类型，绝不回落顾问 01。"""
         _models["Contract"].objects.aget = AsyncMock(
             return_value=SimpleNamespace(
                 id=1,
@@ -334,8 +341,159 @@ class TestExecuteFiling:
             )
         )
         adapter = JTNAdapter("acc", "p")
-        with pytest.raises(ScriptExecutionError, match="顾问项目"):
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
             await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "03"
+        assert case_info.stage == "0301"
+        assert case_info.which_side == "01"
+        assert case_info.kindtype == "KindType03_04"
+
+    @pytest.mark.asyncio
+    async def test_criminal_without_case_infers_investigation_stage(self, _models: dict[str, Any]):
+        """刑事案件无案件卡（如侦查阶段委托会见）→ 完整推导阶段/代理何方/三级业务种类/嫌疑人姓名与关系。"""
+        _models["principal_parties"][:] = [MagicMock(client=_make_client(name="张某女", client_type="natural"))]
+        _models["beneficiary_parties"][:] = [MagicMock(client=_make_client(name="张某父", client_type="natural"))]
+        _models["opposing_parties"][:] = []
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=478,
+                name="张某女就其父亲张某父涉及对非国家工作人员行贿罪一案侦查阶段委托会见一次",
+                case_type="criminal",
+                representation_stages=["investigation"],
+                start_date=date(2026, 12, 28),
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(
+                adapter,
+                "_fetch_pro_category_options",
+                AsyncMock(return_value=[{"id": "KindType05_0303009", "sc_name": "对非国家工作人员行贿罪"}]),
+            ),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=478, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0501"
+        assert case_info.which_side == "10"  # 犯罪嫌疑人
+        assert case_info.kindtype == "KindType05_03"
+        assert case_info.kindtype_sed == "KindType05_0303"
+        assert case_info.kindtype_thr == "KindType05_0303009"
+        assert case_info.criminal_party_name == "张某父"
+        assert case_info.criminal_client_relation == "父亲"
+        assert case_info.start_date == "2026-12-28"
+
+    @pytest.mark.asyncio
+    async def test_criminal_victim_reporting_infers_victim_which_side(self, _models: dict[str, Any]):
+        """刑事控告/报案（无受益人、有对方当事人）→ 代理何方为 27 受害人，不填嫌疑人/关系。"""
+        _models["principal_parties"][:] = [MagicMock(client=_make_client(name="甲公司", client_type="legal"))]
+        _models["beneficiary_parties"][:] = []
+        _models["opposing_parties"][:] = [MagicMock(client=_make_client(name="李某", client_type="natural"))]
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=385,
+                name="甲公司控告李某涉嫌职务侵占罪代理报案及侦查阶段",
+                case_type="criminal",
+                representation_stages=["investigation"],
+                start_date=date(2026, 12, 28),
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=385, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0501"
+        assert case_info.which_side == "27"  # 受害人
+        assert case_info.kindtype == "KindType05_05"
+        assert case_info.kindtype_sed == "KindType05_0501"
+        assert case_info.criminal_party_name == ""
+        assert case_info.criminal_client_relation == ""
+
+    @pytest.mark.asyncio
+    async def test_criminal_self_entrusted_sets_relation_self(self, _models: dict[str, Any]):
+        """刑事辩护自然人本人委托（无受益人）→ 姓名取委托人、与委托人关系为「本人」。"""
+        _models["principal_parties"][:] = [MagicMock(client=_make_client(name="王某", client_type="natural"))]
+        _models["beneficiary_parties"][:] = []
+        _models["opposing_parties"][:] = []
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=384,
+                name="王某涉嫌逃避商检罪辩护委托合同",
+                case_type="criminal",
+                representation_stages=[],
+                start_date=None,
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=384, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0503"
+        assert case_info.which_side == "13"  # 一审 → 被告人
+        assert case_info.kindtype == "KindType05_03"
+        assert case_info.kindtype_sed == "KindType05_0308"
+        assert case_info.criminal_party_name == "王某"
+        assert case_info.criminal_client_relation == "本人"
+
+    @pytest.mark.asyncio
+    async def test_criminal_without_case_defaults_to_first_trial_when_no_clue(self, _models: dict[str, Any]):
+        """刑事合同既未勾代理阶段、名称也无阶段关键词 → 默认一审 0503，未知罪名业务种类留空不盲猜。"""
+        _models["opposing_parties"][:] = []
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=1,
+                name="刑事辩护委托合同",
+                case_type="criminal",
+                representation_stages=[],
+                start_date=None,
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0503"
+        assert case_info.which_side == "13"
+        assert case_info.kindtype == ""
+        assert case_info.kindtype_sed == ""
 
     @pytest.mark.asyncio
     async def test_no_principal_raises(self, monkeypatch: pytest.MonkeyPatch):

@@ -53,7 +53,7 @@ from typing import Any
 
 from .rpc_client import PiError, PiRpcSession
 from .session_store import layout
-from .shared_mcp import YUANDIAN_API_KEY_ENV, McpEndpoint, write_pi_config
+from .shared_mcp import YUANDIAN_API_KEY_ENV, McpEndpoint, build_external_mcp_entries, write_pi_config
 
 logger = logging.getLogger(__name__)
 
@@ -362,6 +362,7 @@ class PiProcessPool:
         thinking_level: str | None = None,
         isolated: bool = False,
         system_prompt: str | None = None,
+        user_id: int | None = None,
     ) -> AsyncIterator[PiRpcSession]:
         """构造一个 pi 会话，退出时销毁进程并清理临时目录。
 
@@ -453,9 +454,17 @@ class PiProcessPool:
 
                     # 只有本轮显式给了档位才传 ``thinking_level``：``None`` 时调用
                     # 形状与引入本参数前逐字一致（老调用方/桩的签名无需变更）。
+                    external_mcp_env: dict[str, str] = {}
                     write_kwargs: dict[str, Any] = {"model_hint": effective_model or "", "api_key": api_key}
                     if thinking_level is not None:
                         write_kwargs["thinking_level"] = thinking_level
+                    if user_id and not isolated:
+                        from ..services.mcp_servers import resolve_runtime_servers
+
+                        ext_specs = await sync_to_async(resolve_runtime_servers, thread_sensitive=True)(user_id)
+                        if ext_specs:
+                            ext_entries, external_mcp_env = build_external_mcp_entries(ext_specs)
+                            write_kwargs["external_mcp_entries"] = ext_entries
                     await sync_to_async(write_pi_config, thread_sensitive=True)(
                         config_dir, self._config.mcp_endpoint, **write_kwargs
                     )
@@ -477,6 +486,7 @@ class PiProcessPool:
                         **(self._config.extra_env or {}),
                         "PI_CODING_AGENT_DIR": str(config_dir),
                         **yuandian_env,
+                        **external_mcp_env,
                     }
                     env.update(session_env or {})
                     session = PiRpcSession(

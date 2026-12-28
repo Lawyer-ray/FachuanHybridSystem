@@ -57,9 +57,42 @@ public sealed class MarkdownRenderer
         IReadOnlyList<Citation> citations,
         bool streaming,
         Action<int>? onCite)
+        => PatchBlocks(panel, state, state.Cache.Parse(text, streaming), citations, streaming, onCite);
+
+    /// <summary>
+    /// Message-aware overload (audit R1 T4): when <paramref name="visibleText"/> covers the whole
+    /// message (pacing off or caught up), the cache reads the message buffer directly
+    /// (<see cref="MarkdownBlockCache.Parse(CopilotMessage, bool)"/>) and only re-parses the trailing
+    /// block instead of re-normalizing and comparing the full string every 33ms tick. While smooth
+    /// pacing shows a shorter prefix the prefix string is parsed instead, so the paced reveal is
+    /// unchanged.
+    /// </summary>
+    public void Patch(
+        StackPanel panel,
+        IncrementalState state,
+        CopilotMessage message,
+        string visibleText,
+        IReadOnlyList<Citation> citations,
+        bool streaming,
+        Action<int>? onCite)
+    {
+        // The store thread may append between computing visibleText and reading ContentLength:
+        // then visibleText is a prefix shorter than the message and the string path is used.
+        var blocks = visibleText.Length >= message.ContentLength
+            ? state.Cache.Parse(message, streaming)
+            : state.Cache.Parse(visibleText, streaming);
+        PatchBlocks(panel, state, blocks, citations, streaming, onCite);
+    }
+
+    private void PatchBlocks(
+        StackPanel panel,
+        IncrementalState state,
+        IReadOnlyList<MarkdownBlock> blocks,
+        IReadOnlyList<Citation> citations,
+        bool streaming,
+        Action<int>? onCite)
     {
         var known = citations.Where(c => c.CiteNo > 0).Select(c => c.CiteNo).ToHashSet();
-        var blocks = state.Cache.Parse(text, streaming);
         // A citation set change only affects blocks containing a changed [K<n>] token; keep the
         // stable prefix up to the first such block instead of rebuilding the whole message.
         var keep = MarkdownIncremental.CitationAwareKeepCount(

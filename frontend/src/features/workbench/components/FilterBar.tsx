@@ -8,6 +8,8 @@ interface FilterBarProps {
   facets: ContractPageResponse | null
   filter: WorkbenchFilter
   onChange: (f: WorkbenchFilter) => void
+  /** 「类目」chips 覆盖项（诉讼/非诉页按组过滤）；不传时用 facets.cat_counts 全量 */
+  catOptions?: ContractFacetItem[]
 }
 
 const STATUS_OPTIONS: Array<{ value: NonNullable<WorkbenchFilter['status']>; label: string }> = [
@@ -35,7 +37,7 @@ function Chip({ label, count, on, onClick }: { label: string; count: number; on:
     >
       {on ? <Check className="size-3" aria-hidden /> : null}
       {label}
-      <span className={'text-micro tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground/70')}>
+      <span className={'text-micro tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground')}>
         {count}
       </span>
     </button>
@@ -64,7 +66,7 @@ function ActiveChip({ text, onRemove }: { text: string; onRemove: () => void }) 
  * 页头单行工具栏：搜索框 + 筛选弹层（状态/类目/收费 chips）+ 激活 chips。
  * 计数来自后端 facets（全库口径）；`/` 聚焦搜索；弹层内连续调整不关闭，点外部关闭。
  */
-export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
+export function FilterBar({ facets, filter, onChange, catOptions }: FilterBarProps) {
   const [panelOpen, setPanelOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -94,7 +96,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
 
   const statusCounts = facets?.status_counts ?? {}
   const total = facets?.total ?? 0
-  const catFacets = useMemo(() => facets?.cat_counts ?? [], [facets])
+  const catFacets = useMemo(() => catOptions ?? facets?.cat_counts ?? [], [catOptions, facets])
   const feeFacets = useMemo(() => facets?.fee_counts ?? [], [facets])
   const catLabel = (v: string) => catFacets.find((f: ContractFacetItem) => f.value === v)?.label ?? v
   const feeLabel = (v: string) => feeFacets.find((f: ContractFacetItem) => f.value === v)?.label ?? v

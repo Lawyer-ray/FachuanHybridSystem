@@ -25,6 +25,13 @@ public struct FolderPick: Equatable, Sendable {
     }
 }
 
+/// 空格速览当前悬停的文件行（MAC-02）：owner 与文件一起记住，onTrigger 才拉原件。
+struct FolderQuickLookTarget: Equatable, Sendable {
+    let ownerKind: String
+    let ownerId: Int
+    let file: FolderFileEntry
+}
+
 /// 目录树的数据与展开状态：一层一份 `FolderEntries` 缓存，展开时才调 loader。
 @MainActor
 @Observable
@@ -34,6 +41,7 @@ final class FolderTreeModel {
     private(set) var entries: [String: FolderEntries] = [:]
     private(set) var loading: Set<String> = []
     private(set) var expanded: Set<String> = []
+    var quickLookTarget: FolderQuickLookTarget?
 
     init(loadEntries: @escaping (String) async -> FolderEntries) {
         self.loadEntries = loadEntries
@@ -71,6 +79,8 @@ public struct FolderTreeSheet: View {
 
     @State private var model: FolderTreeModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fachuanPrivacyShielded) private var privacyShielded
+    @Environment(\.fachuanFolderFileLoader) private var environmentFolderFileLoader
 
     public init(
         title: String = "找材料",
@@ -118,7 +128,27 @@ public struct FolderTreeSheet: View {
                 }
             }
         }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: false,
+            isPrivacyShielded: privacyShielded || FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: model.quickLookTarget != nil
+        ) {
+            triggerQuickLook()
+        }
         .task { await model.load("") }
+    }
+
+    @MainActor
+    private func triggerQuickLook() {
+        guard let target = model.quickLookTarget else { return }
+        let loader = environmentFolderFileLoader ?? FachuanFilePreviewAccess.folderFileLoader
+        fachuanQuickLookFolderFile(
+            ownerKind: target.ownerKind,
+            ownerId: target.ownerId,
+            subpath: target.file.subpath,
+            fallbackName: target.file.name,
+            loader: loader
+        )
     }
 
     private var pathHeader: some View {
@@ -248,6 +278,15 @@ private struct FolderLevelView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("引用文件 \(file.name)")
         .help("\(file.subpath) · 点一下引用")
+        .onHover { hovering in
+            MainActor.assumeIsolated {
+                if hovering {
+                    model.quickLookTarget = FolderQuickLookTarget(ownerKind: ownerKind, ownerId: ownerId, file: file)
+                } else if model.quickLookTarget?.file.subpath == file.subpath {
+                    model.quickLookTarget = nil
+                }
+            }
+        }
     }
 
     private func note(_ text: String) -> some View {

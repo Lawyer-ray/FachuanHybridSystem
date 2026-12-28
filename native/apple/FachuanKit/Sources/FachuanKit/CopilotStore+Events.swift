@@ -117,8 +117,14 @@ extension CopilotStore {
         if let id = event.questionId, session.answered.contains(id) { return }
         let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
         if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
-            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
+            let restored = dePseudonymizedInbound(chunk, sessionID: sessionID, type: event.type)
+            if !restored.isEmpty {
+                enqueueStreamText(type: event.type, chunk: restored, bubbleID: bubbleID, in: session, run: run)
+            }
             return
+        }
+        if !replay && (event.type == "done" || event.type == "error") {
+            flushDePseudonymTail(sessionID: sessionID, bubbleID: bubbleID, in: session, run: run)
         }
         let mutatesTranscript = ["done", "error", "citations", "tool_call", "tool_result", "tool_cancelled"].contains(event.type)
         if mutatesTranscript && (!run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty) {
@@ -176,6 +182,25 @@ extension CopilotStore {
             run.inputTokens += usage.input
             run.cacheReadTokens += usage.cacheRead
             run.cacheWriteTokens += usage.cacheWrite
+            // 分栏账与整轮账同源（Web `turnStatsByLane[kind]` 对标）：event.agent 标明产这帧的后端，
+            // 多答时互斥；单栏统一记到空串栏（与 `run.bubbles` 的键口径一致，单栏不渲染栏头徽标）。
+            let usageLane = run.multi ? (event.agent ?? "") : ""
+            TurnStatsLedger.shared.recordUsage(
+                turnID: run.id,
+                lane: usageLane,
+                output: usage.output,
+                input: usage.input,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite
+            )
+        }
+        // 多答：每栏自己的 done 落该栏的 doneAt（先跑完的栏先落，用于栏头用量徽标展示该栏速度）。
+        if event.type == "done" {
+            TurnStatsLedger.shared.recordDone(turnID: run.id, lane: run.multi ? lane : "")
+        }
+        // 最后一栏 done 收口即本轮生成结束（多栏时等全部栏关闭）。
+        if event.type == "done", run.closedAll {
+            TurnStatsLedger.shared.recordDone(turnID: run.id)
         }
         if !replay { handleUIFrame(event, session: session, run: run) }
         if !replay, event.type == "approval_request", let approval = session.approvals.last(where: { $0.approvalId == event.approvalId }) {
@@ -246,6 +271,12 @@ extension CopilotStore {
                     session.uiActionPath = nil
                 }
             }
+        case "device_tool_call":
+            // MAC-15：白名单解析（未知工具 fail-closed 丢弃）→ 入确认队列 → 授权执行并回执后端。
+            guard let sessionID = session.key.sessionID,
+                  enqueueDeviceToolCall(event, sessionID: sessionID, run: run),
+                  let request = LocalDeviceToolRequest(event: event) else { return }
+            session.uiActionBanner = ("本地工具待确认：\(request.tool.displayName)", "pending")
         case "ui_snapshot_request":
             guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
             Task { [weak self] in
@@ -290,6 +321,16 @@ extension CopilotStore {
         run.pendingThinking.removeAll(keepingCapacity: true)
         run.pendingDeltas.removeAll(keepingCapacity: true)
         run.lastTextFlush = ContinuousClock.now
+        if !deltas.isEmpty {
+            TurnStatsLedger.shared.recordDelta(turnID: run.id, chunks: Array(deltas.values))
+            // 分栏账：按 `run.bubbles`（lane → bubbleID）反查每个正文增量属于哪一栏。
+            // 整轮采样窗口仍只由上面的 `recordDelta` 写一次（与引入分栏前频次一致）。
+            for (lane, bubbleID) in run.bubbles {
+                if let chunk = deltas[bubbleID], !chunk.isEmpty {
+                    TurnStatsLedger.shared.recordLaneDelta(turnID: run.id, lane: lane, chunks: [chunk])
+                }
+            }
+        }
         let publishToUI = !(session === runtime && isScrollInteracting)
         let bubbleIDs = Set(thinking.keys).union(deltas.keys)
         for bubbleID in bubbleIDs {

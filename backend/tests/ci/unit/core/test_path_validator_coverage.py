@@ -21,6 +21,17 @@ class TestFolderPathValidator:
         v = self._make()
         assert v.is_network_path("\\\\server\\share") is True
 
+    def test_is_network_path_posix_double_slash(self):
+        """B-INJ-23：`//host/share` 在 POSIX 上 Path.resolve() 会折成 `/host/share`，
+        必须归为网络路径，不能当本地路径浏览/绑定。"""
+        v = self._make()
+        assert v.is_network_path("//host/share") is True
+        assert v.is_network_path("  //host/share/sub") is True
+
+    def test_is_network_path_single_slash_still_local(self):
+        v = self._make()
+        assert v.is_network_path("/host/share") is False
+
     def test_is_network_path_local(self):
         v = self._make()
         assert v.is_network_path("/home/user") is False

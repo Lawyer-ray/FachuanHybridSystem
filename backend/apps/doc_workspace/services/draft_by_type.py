@@ -516,11 +516,14 @@ def _apply_headings(docx_bytes: bytes, headings: dict[str, str]) -> bytes:
 
     from lxml import etree
 
+    from apps.core.utils.safe_xml import parse_xml
+
     ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     w_p, w_t = f"{{{ns}}}p", f"{{{ns}}}t"
 
     src = zipfile.ZipFile(BytesIO(docx_bytes))
-    root = etree.fromstring(src.read("word/document.xml"))
+    # B-INJ-20 纵深：显式关闭实体解析 / 网络访问 / huge_tree
+    root = parse_xml(src.read("word/document.xml"))
     paragraphs = list(root.iter(w_p))
 
     def _text(node: Any) -> str:
@@ -604,11 +607,14 @@ def _apply_title_override(docx_bytes: bytes, title: str) -> bytes:
 
     from lxml import etree
 
+    from apps.core.utils.safe_xml import parse_xml
+
     ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     w_p, w_t = f"{{{ns}}}p", f"{{{ns}}}t"
 
     src = zipfile.ZipFile(BytesIO(docx_bytes))
-    root = etree.fromstring(src.read("word/document.xml"))
+    # B-INJ-20 纵深：显式关闭实体解析 / 网络访问 / huge_tree
+    root = parse_xml(src.read("word/document.xml"))
     for para in root.iter(w_p):
         texts = list(para.iter(w_t))
         if not any((node.text or "").strip() for node in texts):

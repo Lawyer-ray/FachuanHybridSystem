@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any
 
 from ...backends.toolface import tool_prefix
@@ -72,6 +73,24 @@ def _sync_tool_snapshot(mcp: Any) -> list[Any]:
     return list(tools.values())
 
 
+def _mcp_server_is_initializing() -> bool:
+    """``mcp_server.server`` 是否正在首次导入（模块尚未执行完、注册表残缺）。
+
+    为什么需要它：Django 进程懒加载注解表时会 ``from mcp_server.server import mcp``，
+    而 ``server.py`` 模块执行期每个 ``_t(fn)`` 都会调 ``_tool_annotations`` →
+    ``classify_risk`` → 本模块的 ``_annotation_table()``，形成重入。此刻
+    ``ToolManager`` 还是空表（或只注册了前几个工具），旧路径会把它当成
+    「读取失败」打出 warning（线上症状：日志出现「读取 MCP 工具注解失败，
+    审批退回纯名字判定: 事件循环内且 ToolManager 注册表为空」）。
+
+    判据用 importlib 在 ``exec_module`` 期间设置的标准标记
+    ``module.__spec__._initializing``：初始导入的重入必然命中；模块导入完成后
+    该标记为 ``False``，后续调用正常读取完整注册表。
+    """
+    module = sys.modules.get("mcp_server.server")
+    return bool(getattr(getattr(module, "__spec__", None), "_initializing", False))
+
+
 def _annotation_table() -> dict[str, dict[str, Any] | None]:
     """工具短名 → MCP 注解字典（进程内懒加载一次，失败时返回空表）。
 
@@ -85,6 +104,13 @@ def _annotation_table() -> dict[str, dict[str, Any] | None]:
     global _ANNOTATION_TABLE
     if _ANNOTATION_TABLE is not None:
         return _ANNOTATION_TABLE
+    if _mcp_server_is_initializing():
+        # ``mcp_server.server`` 正在导入：本函数是被它的 ``_t()`` 注册链重入调用的
+        # （见 ``_mcp_server_is_initializing``）。此时 ``ToolManager`` 尚未注册完，读到的
+        # 只会是空表/半张表；直接返回空表，**不告警、不缓存**（注册期每个 ``_t`` 都会
+        # 重入一次，所以这里连日志也不打，否则 470 行噪声）。发起导入的外层调用在
+        # import 返回后会继续读取完整注册表；下一次审批调用也会重试并正常缓存。
+        return {}
     try:
         from mcp_server.server import mcp
 

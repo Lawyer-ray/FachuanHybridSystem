@@ -35,6 +35,7 @@ const row = (id: number): InboxRow => ({
   attachment_count: 0,
   uploaded_by_id: null,
   uploaded_by_name: '',
+  urgency_tag: '',
   created_at: '2026-12-22T10:00:00+08:00',
   status: 'todo',
   segs: 0,

@@ -6,8 +6,10 @@ from .adoption import AgentReviewAdoption
 from .approval import AgentApproval, AgentApprovalPolicy
 from .attachment import AgentAttachment
 from .bot import AgentBot
+from .mcp_server import AgentMcpPreference, AgentMcpServer
 from .memory import AgentMemory, content_hash_of
 from .message import AgentMessage
+from .push import AgentPushDevice
 from .question import AgentQuestion
 from .review import AgentReview
 from .run import AgentRun
@@ -22,8 +24,11 @@ __all__ = [
     "AgentApprovalPolicy",
     "AgentAttachment",
     "AgentBot",
+    "AgentMcpPreference",
+    "AgentMcpServer",
     "AgentMemory",
     "AgentMessage",
+    "AgentPushDevice",
     "AgentQuestion",
     "AgentReview",
     "AgentReviewAdoption",

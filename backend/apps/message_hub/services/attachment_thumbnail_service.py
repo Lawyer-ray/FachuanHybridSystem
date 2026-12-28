@@ -335,15 +335,14 @@ def _pdf_page_image(content: bytes, *, page: int, width: int, message_pk: int, p
 
 
 def _image_page_image(content: bytes, *, width: int) -> Any:
-    """位图附件 → PIL Image（取首帧，转换到 RGB 以便编码 JPEG）。"""
-    from PIL import Image
+    """位图附件 → PIL Image（取首帧，转换到 RGB 以便编码 JPEG）。
 
-    max_pixels = Image.MAX_IMAGE_PIXELS
-    with Image.open(io.BytesIO(content)) as opened:
-        # 89M~178M 像素区间 Pillow 只发告警照常解码（convert("RGB") 约 267MB），
-        # 按 Pillow 自己的像素上限先拒单，不为一枚缩略图整图解码。
-        if max_pixels is not None and opened.width * opened.height > max_pixels:
-            raise ValueError(f"位图尺寸过大，拒绝解码: {opened.width}x{opened.height}")
+    R2-12：统一走 ``image_guard.open_image_checked``（40M 像素上限），不再沿用
+    Pillow 默认 MAX_IMAGE_PIXELS（≈89M，89M–178M 只告警仍整幅解码）。
+    """
+    from apps.core.utils.image_guard import open_image_checked
+
+    with open_image_checked(content, context="inbox-thumbnail") as opened:
         # GIF / TIFF 多帧：缩略图只取第一帧（与「这是哪份材料」的用途一致）
         converted = opened.convert("RGB")
     return _fit_size(converted, width)

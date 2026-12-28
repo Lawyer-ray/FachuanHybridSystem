@@ -102,6 +102,7 @@ def _default_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FACHUAN_UI_ACTION", raising=False)
     monkeypatch.setenv(ack.ACK_WAIT_ENV, "0")
     ack._PENDING.clear()
+    ack._UNAUDITED_CALLS.clear()
 
 
 def _install_bus(monkeypatch: pytest.MonkeyPatch, bus: _FakeBus) -> _FakeBus:
@@ -139,6 +140,56 @@ async def test_safe_action_writes_no_audit_row(monkeypatch: pytest.MonkeyPatch) 
 
     assert result["status"] == "dispatched"
     assert (await AgentUiAction.objects.acount()) == 0, "safe 动作不该在台账里留行"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_safe_ack_skips_audit_update_and_writes_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """N-R7-02：safe 动作按设计不占位/不写台账 → ack 回执不触发空 UPDATE、不落行。
+
+    R7 真机 ``ui_copilot_open``（safe）的 ``UPDATE ... WHERE outcome='unknown'`` 本就
+    0 行匹配（safe 无占位行）。这里钉住修复后的行为：``apply_receipt`` /
+    ``apply_verification`` 直接返回 False 且**不碰 ``AgentUiAction.objects``**（把
+    ``filter`` 换成炸弹性替身：一旦打空 UPDATE 就断言失败）。
+    """
+    session = await _make_session(await _make_user("uiaudit-safe-ack"))
+    _install_bus(monkeypatch, _FakeBus())
+
+    result = await publish_ui_action(action=NAVIGATE, arguments={"path": "/"}, session_id=str(session.session_id))
+
+    assert result["status"] == "dispatched"
+    assert ack.is_unaudited_call(result["call_id"]) is True, "safe 下发要登记非审计标记，回执靠它跳过空 UPDATE"
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("safe 动作的回执/核实不该在 AgentUiAction 上打任何查询或 UPDATE")
+
+    monkeypatch.setattr(AgentUiAction.objects, "filter", _boom)
+
+    assert await audit.apply_receipt(result["call_id"], outcome="aborted", code="", location="/projects") is False
+    assert await audit.apply_verification(result["call_id"], verified=False, note="safe 不核实") is False
+    assert await AgentUiAction.objects.acount() == 0, "safe 动作不该在台账里留行"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_confirm_ack_updates_reserved_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """N-R7-02 对照：confirm 占位行存在，ack 后 outcome 从 unknown 更新为真实结局。"""
+    session = await _make_session(await _make_user("uiaudit-confirm-ack"))
+    _install_bus(monkeypatch, _FakeBus())
+
+    result = await publish_ui_action(action=CONFIRM, arguments={"pack_id": 7}, session_id=str(session.session_id))
+
+    assert ack.is_unaudited_call(result["call_id"]) is False, "confirm 有占位行，绝不能被当成非审计档跳过"
+    row = await AgentUiAction.objects.filter(call_id=result["call_id"]).afirst()
+    assert row is not None
+    assert row.outcome == "unknown"
+
+    assert await audit.apply_receipt(result["call_id"], outcome="aborted", code="", location="/elsewhere") is True
+    row = await AgentUiAction.objects.filter(call_id=result["call_id"]).afirst()
+    assert row is not None
+    assert row.outcome == "aborted"
+    assert row.observed_location == "/elsewhere"
+    assert row.delivered is True
 
 
 @pytest.mark.django_db(transaction=True)

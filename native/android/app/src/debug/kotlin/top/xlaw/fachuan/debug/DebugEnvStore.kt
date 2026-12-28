@@ -58,6 +58,34 @@ object DebugEnvStore {
         return AppConfig(apiBaseUrl = api.trimEnd('/'), webBaseUrl = web.trimEnd('/'))
     }
 
+    /** `set_env` 指令的解析/校验决策：成功时 [resolved] 非空且 [issue] 为 null，失败时 [issue] 非空。 */
+    data class SetEnvDecision(val resolved: Pair<String, String>?, val issue: String?) {
+        /** 只有「已解析 + 校验通过（issue 为 null）」才算成功；避免 null 被 elvis 误判为失败。 */
+        val succeeded: Boolean get() = resolved != null && issue == null
+    }
+
+    /**
+     * 纯函数：解析 `set_env` 指令的 preset / api+web 覆写并校验。
+     *
+     * 注意：不能把 `resolved?.let { validateOverride(...) } ?: "无效环境参数"` 写成一行——
+     * 校验通过时 `validateOverride` 返回 null，elvis 会把「成功」误判成「无效环境参数」，
+     * 导致 `set_env` 恒返回 `invalid_env`（N-R8-02）。这里显式区分「未解析」与「已解析但校验失败」。
+     */
+    fun decideSetEnv(preset: String?, lanHost: String?, apiBaseUrl: String?, webBaseUrl: String?): SetEnvDecision {
+        val resolved = resolvePreset(preset, lanHost)
+            ?: if (!apiBaseUrl.isNullOrBlank() && !webBaseUrl.isNullOrBlank()) {
+                apiBaseUrl to webBaseUrl
+            } else {
+                null
+            }
+        val issue = if (resolved == null) {
+            "无效环境参数"
+        } else {
+            validateOverride(resolved.first, resolved.second)
+        }
+        return SetEnvDecision(resolved = resolved, issue = issue)
+    }
+
     /**
      * 校验一组 API/Web 覆写地址；合法返回 null，非法返回可读原因（不回显输入本体）。
      * 规则与 Apple `DeploymentURLValidator` / Windows `DeploymentUrl` / Linux `deployment.rs` 同口径。

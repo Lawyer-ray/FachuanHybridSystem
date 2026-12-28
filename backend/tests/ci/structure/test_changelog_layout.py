@@ -150,14 +150,22 @@ _PATCH_HOLE_EXEMPT = {
     # （refs/changelog-alloc/workbench/v27.70.3 等）但从未有提交落地，属并行取号遗留；
     # 登记豁免，不追溯改历史号。
     ("27", "70"),
-    # 临时缺口（2026-12-27 并行 worktree 在途 PR 互卡，全部合并后由 follow-up PR 删除本条）：
-    #   v27.77 只差 .1（PR #873 bot-contract）；.2 已随 #850 合入，.0/.3/.4 原已存在。
-    #   v27.75 / v27.79 的洞已由 #841/#845/#856/#857 填平，对应豁免已删除。
-    ("27", "77"),
-    # 临时缺口（2026-12-27 第三轮并行在途互卡，全部合并后由 follow-up PR 删除本条）：
-    #   v27.82 缺 .0 / .1（PR #874 acl-p2）/ .3 / .5（PR #875 android-r3-followups）；
-    #   .2 随 #871、.4 随 #870 已入 main。这些号已由各自分支取号、尚未合并。
+    # 并行取号/改号遗留（非在途、不会再补齐），与 ("27","70") 同类：
+    #   v27.82 缺 .0（#870 取号后改号 v27.82.4，原号从未落地）、
+    #   .3（占号未落地，git log --all 无对应文件）、
+    #   .6（commit 843be2c83 只在未合并分支 ci-fix-changelog-exempt-r3 上，#876 合的是 v27.82.7）。
+    #   .1/.2/.4/.5/.7/.8/.9/.10 现均在 main（#874/#871/#870/#875/#876/#877/#878/#882）。
+    # 保留本格并写明缺号来源，不追溯改历史号、也不回填伪造文件；是否按历史遗留正式永久保留待 owner 明确。
     ("27", "82"),
+    # 并行取号/改号遗留（非在途、不会再补齐），与 ("27","70") / ("27","82") 同类：
+    #   v27.88 缺 .3——PR #931（merge-gate + CODEOWNERS）最初占号 v27.88.3
+    #   （commit e6861eb0a，仅存在于未合并的旧分支，未进入任何远端分支），rebase 后
+    #   改号 v27.88.7 合并（3ef48f88f）；原 .3 从未落地，也无在途 PR 持有。
+    #   其余 .0/.1/.2/.4/.5/.6/.7/.8/.9 现均在 main（#935/#926/#930/#929/#940 等）。
+    # 保留本格并写明缺号来源，不追溯改历史号、也不回填伪造文件。
+    # （v27.87 的 .0–.9 已于 2026-12-27 晚间全部补齐，原临时豁免 ("27","87") 已随本 PR 删除，
+    #   该格恢复真守。）
+    ("27", "88"),
 }
 
 
@@ -422,9 +430,7 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
 def test_patch_number_never_exceeds_ten() -> None:
     """「逢十进一」：同一条线第三位最大 10，不许出现 `.11`。"""
     problems = _patch_ceiling_problems(_all_version_numbers())
-    assert not problems, (
-        "补丁号没有逢十进一：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.1。"
-    )
+    assert not problems, "补丁号没有逢十进一：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.1。"
 
 
 def test_new_minor_is_created_in_order() -> None:

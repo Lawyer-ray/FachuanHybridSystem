@@ -137,14 +137,15 @@ class PdfExportService:
         cell_h: float,
         font_name: str,
     ) -> int:
-        from PIL import Image
         from reportlab.lib.utils import ImageReader
+
+        from apps.core.utils.image_guard import open_image_checked
 
         max_w = cell_w - 12
         max_h = cell_h - 28
 
         try:
-            with shot.image.open("rb") as fh, Image.open(fh) as img:
+            with shot.image.open("rb") as fh, open_image_checked(fh, context="chat-records-pdf-export") as img:
                 rgb_img = img.convert("RGB")
                 iw, ih = rgb_img.size
 

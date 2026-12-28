@@ -78,11 +78,39 @@
 WCAG AA 的 4.5:1；而这三个色原本是对应 `amber-700 / emerald-700 / red-700` 的用途。
 第一版规范直接写「`text-status-yellow` 当提醒文字」，把全站 136 处 10–12px 小字压到
 看不清——**这是规范自己的缺陷，不是执行走样**。现在 `-fg` 档分别取
-`#a16207 / #15803d / #b91c1c`（4.63 / 4.60 / 6.47:1），暗色下反向提亮。
+`#9c5d07 / #15803d / #b91c1c`，暗色下反向提亮（`status-yellow-fg` 2026-12-28 从 `#a16207`
+加深到 `#9c5d07`：原值在 `--muted` 上只有 4.48:1，新值 `--muted` 4.80 / 白卡 5.27 / `--status-yellow-bg` 5.10:1）。
+`muted-foreground` 2026-12-28 从 `#71717a` 加深到 `#6b6b73`：on `--muted` 4.40 → 4.81:1、
+on `--card` 4.83 → 5.28:1；`destructive` 从 `#ef4444` 加深到 `#dc2626`：on `--card` 3.76 → 4.83:1
+（`--status-red` 是独立令牌，仍为 `#ef4444` 未动）。
 blue / purple 主色本身 5.17 / 5.70:1 已达标，不设 `-fg`，避免多出一档没必要的分叉。
 
-发丝线令牌 `border-light`：浅色 `#f4f4f5`、暗色 `oklch(0.31 0.015 270)`（与 `--card` 对比
-≥1.3:1；此前暗色与 card 同为 0.22，所有 `border-t border-border-light` 节间线在深色下消失）。
+发丝线令牌 `border-light`：浅色 `#d4d4d8`（zinc-300，对白卡 1.48:1 ≥1.3；原 `#f4f4f5` 只有
+1.10:1，2026-12-28 按对比度契约调深）、暗色 `oklch(0.31 0.015 270)`（暗色与 `--card` 实算
+1.32:1 ≥1.3；此前暗色与 card 同为 0.22，所有 `border-t border-border-light` 节间线在深色下消失）。
+**取舍**：浅色下 `border-light`（1.48:1）因此比 `--border`（`#e4e4e7`，1.27:1）深一档——这是把发丝线
+抬到 ≥1.3 的代价；普通描边继续用 `--border`，`border-light` 只用于节间发丝分隔。
+
+### 对比度契约
+
+`src/lib/contrast-contract.test.ts` 逐对算 `src/index.css` 里 `:root`（浅色）与 `.dark`（暗色）两块
+语义 token 的 WCAG 2.x 对比比例（hex 与 `oklch(...)` 都换算，**认不出的写法直接挂红，不跳过**）：
+
+- **文字 ≥4.5:1**：`muted-foreground` on `card` / `background` / `muted`、`foreground`、
+  `secondary-foreground`、`status-red-fg` / `status-green-fg` / `status-yellow-fg` / `status-blue` /
+  `status-purple` on `card` 与各自 `*-bg`、`destructive` on `card`、`primary-foreground` on `primary`。
+- **图形 ≥3:1**：`ring`（focus-visible 焦点环）on `card` / `background`。
+- **发丝线 ≥1.3:1**：`border-light` on `card`。
+
+**白名单（`ALLOWLIST`，只减不增）**：现状已不达标、且本 PR 不动的对，必须逐条写进测试文件里的
+`ALLOWLIST` 数组并注明实测比例与原因。**修好后必须删掉对应行**——测试里有一条反向断言，白名单里
+如果留着已达标（或写错名字）的条目会挂红，所以它既挡新增漂移也逼人清账。
+**2026-12-28 已清零（空数组）**：原先记名的 4 条浅色对全部通过调 `index.css` 浅色令牌修复——
+`muted-foreground on muted [light]` 4.40 → 4.81（`--muted-foreground` `#71717a` → `#6b6b73`）、
+`status-yellow-fg on muted [light]` 4.48 → 4.80（`--status-yellow-fg` `#a16207` → `#9c5d07`）、
+`destructive on card [light]` 3.76 → 4.83（`--destructive` `#ef4444` → `#dc2626`）、
+`border-light on card [light]` 1.10 → 1.48（`--border-light` `#f4f4f5` → `#d4d4d8`）。
+**不要靠加白名单过关**：调令牌（`index.css`）而不是在页面里换颜色（规则 1c）。
 
 **规则**
 
@@ -124,6 +152,7 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 | 存量治理 | `node scripts/codemod-design-tokens.mjs --write`（映射表写死在脚本里，与 §1/§2 同源） |
 | 新增豁免 | 只允许 `// eslint-disable-next-line … -- <一句话理由>`，理由必须能过 review |
 | `cn()` | **8 个字号令牌必须注册进 `tailwind-merge` 的 `font-size` 组**（`src/lib/utils.ts`）。不注册的话，`cn('text-meta', 'text-muted-foreground')` 会把 `text-meta` 当颜色类判冲突并**丢掉**，整页回退 16px 且无任何报错——2026-12-06 真机事故，护栏见 `src/lib/utils.test.ts` |
+| 对比度契约 | `pnpm exec vitest run src/lib/contrast-contract.test.ts`：读 `index.css` 的 `:root`/`.dark` 语义 token 逐对算 WCAG 比例（文字 ≥4.5 / 图形 ≥3 / 发丝线 ≥1.3），不达标的存量对必须在测试的 `ALLOWLIST` 里记名（只减不增），见 §3「对比度契约」 |
 | review | `DESIGN.md` 与 `CLAUDE.md` 同时被引用；违反者按"功能缺陷"处理，不按"风格意见"处理 |
 
 **为什么不做视觉回归测试**：这套仓库还没有截图基线设施，先补加一条截图 CI 属于独立工程。
@@ -139,7 +168,8 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 ## 8. 剩余批次（2026-12-06 体检实测，按「处数 × 风险」排序）
 
 已经清零的（门禁覆盖，新增即红）：任意字号/圆角/阴影、Tailwind 默认档、方向圆角、
-任意 hex 颜色、调色板状态色、状态色文字档。
+任意 hex 颜色、调色板状态色、状态色文字档、**对比度契约白名单**（2026-12-28：4 条浅色
+不达标对全部调令牌修复，`contrast-contract.test.ts` 的 `ALLOWLIST` 清零，vitest 门禁在跑）。
 
 **还没进门禁的，按这个顺序消化，不要跳序**：
 
@@ -151,6 +181,7 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 | 4 | 聚焦可见性（`focus:border-ring/40` 只有 2.52:1，低于 1.4.11 的 3:1） | 13 | `grep -rEo 'focus:border-ring/[0-9]+' src \| wc -l` | 无障碍缺口；补 `focus-visible:ring-2` 即可，仓里已有 39 处可作标尺 |
 | 5 | 任意间距（`gap-[7px]` / `py-[1px]` …） | 1,233 / 281 文件 | `grep -rEo '\b(p\|px\|py\|m\|mt\|gap\|w\|h|min-w\|max-w)-\[[^]]+\]' src \| wc -l` | **不要批量扫**：`h-[27px]` 这类是实测像素对齐，改会错行。只做 ratchet 冻结 + 触碰时消化 |
 | 6 | 结构上提（`QueueRow` / `DocRow` / `NextActionCard` / `SectionHead`） | 见 §4 | — | 需要设计决策，不是机械替换；按「触碰即上提」推进 |
+| 7 | 文字透明度档 `text-muted-foreground/NN`（白底上 `muted-foreground` 已 4.83，乘 0.5–0.85 立刻跌到 1.9–4.4，全在 AA 线下） | 49 / 39 文件（2026-12-27 晚 v27.95.6 实测；v27.91.4 已清 workbench 9 文件 44 处，v27.95.6 清 workbench/components 43 文件 80 处——该目录清零） | `rg -o 'text-muted-foreground/[0-9]+' src \| wc -l` | 机械替换：文字层 `/NN` → 纯 `text-muted-foreground`（`bg-`/`border-`/`decoration-` 装饰用途保留）；沿用 #907 在 `CaseSection`/`ui.tsx`/`CaseVerifyCard` 的清零口径，按目录分批消化 |
 
 **判据**：只有当某一批的处数降到一个工作日内能改完、且能用一条命令验收时，才把它加进门禁。
 先加门禁再改存量 = 全仓挂红 = 大家开始写 `eslint-disable`（本仓库已经踩过 `max-lines` 两档阈值的坑）。

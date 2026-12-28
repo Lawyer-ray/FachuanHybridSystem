@@ -323,6 +323,27 @@ class UiSnapshotRequestEvent(_RunScoped):
     timeout_seconds: int = 3
 
 
+class DeviceToolCallEvent(_RunScoped):
+    """端侧受控 Local MCP 工具调用请求（MAC-15）。
+
+    与 ``ApprovalRequestEvent`` 的区别：那条是服务端工具审批闸门，这条是**本机**
+    白名单工具（目录检索 / 本机 OCR / 模板导出 Word）的一次性请求。客户端收到后
+    必须先核验 ``tool_name`` 在本地编译期枚举白名单内，再弹原生确认条；用户点
+    「允许执行一次」后才执行，结果 POST 回 ``/agent/device-tool-results/{call_id}``
+    唤醒服务端等待方。
+
+    ``requires_approval`` 默认 ``true``：端侧工具一律要先经律师显式确认，服务端
+    即使显式传 ``false`` 客户端也不得跳过确认（绝对红线：不开放任意命令执行）。
+    ``tool_args`` 是强类型白名单工具的参数对象，不是任意 shell 命令。
+    """
+
+    type: Literal["device_tool_call"]
+    call_id: str
+    tool_name: str
+    tool_args: dict[str, Any]
+    requires_approval: bool = True
+
+
 class CitationRef(BaseModel):
     """一条**入站引用**（AI → 材料）——正文 `[K<cite_no>]` 角标指向的来源。
 
@@ -460,6 +481,7 @@ AgentStreamEvent = (
     | QuestionRequestEvent
     | UiActionEvent
     | UiSnapshotRequestEvent
+    | DeviceToolCallEvent
     | CompactionEvent
     | CitationsEvent
     | ErrorEvent
@@ -482,6 +504,7 @@ EVENT_MODELS: list[type[BaseModel]] = [
     QuestionRequestEvent,
     UiActionEvent,
     UiSnapshotRequestEvent,
+    DeviceToolCallEvent,
     CompactionEvent,
     CitationsEvent,
     ErrorEvent,

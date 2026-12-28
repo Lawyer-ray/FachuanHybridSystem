@@ -2,12 +2,17 @@ name: codeql
 
 # 安全扫描门禁（D-BENCHMARK §2.5）。
 #
-# 语言矩阵：python + javascript-typescript + actions（全部 buildless）。
+# 语言矩阵：python + javascript-typescript + actions + rust（全部 buildless / build-mode none）。
 # - javascript-typescript：frontend/ 全量 TS/TSX + backend 静态 JS + scripts/*.mjs +
 #   deploy 插件（本地实测扫描 2055 个文件，含模板内联脚本）。
-# - actions：.github/workflows 下全部 8 个 workflow。
-# - 编译型语言（java-kotlin / swift / csharp / rust）本轮不纳入：分别依赖 Android
-#   Gradle / macOS / Windows / cargo 构建，单次 CI 成本与失败面远高于收益（评估详见 PR）。
+# - actions：.github/workflows 下全部 workflow。
+# - rust：native/linux Rust 工作区（fachuan-core / fachuan-shell），`build-mode: none`
+#   （不跑 cargo、不依赖 GTK/WebKit 开发库；本地 CodeQL 2.27.7 实测建库约 96s + 分析约
+#   4.5min，修复测试字面量后 security-extended 0 条结果）。
+# - 其余编译型语言本轮不纳入本矩阵：java-kotlin（需 Android Gradle 构建，单轮约 8 分钟；
+#   且 `Alerts gate` 按 `tool_name=CodeQL` 全量计数、error/warning 与 note 基线均为 0，
+#   新语言首轮告警会直接把主门禁弄红，需先测出基线并处理后再接）、swift（需 macOS runner
+#   且 Xcode 27 的 traced 构建不受支持）、csharp（buildless 在 ubuntu 失败）。评估详见 PR。
 #
 # 查询套件：security-extended（只含安全查询，**不产 note 级告警**）。原先的
 # security-and-quality 把质量类 note 存量（337 条）灌进 Security tab，导致 push 路径的
@@ -45,6 +50,7 @@ on:
       - "scripts/**"
       - "deploy/**"
       - "native/apple/scripts/**"
+      - "native/linux/**"
       - ".github/workflows/**"
       - ".github/codeql/**"
   schedule:
@@ -65,7 +71,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ["python", "javascript-typescript", "actions"]
+        # CodeQL v4 的 `build-mode` 是单值 input，按 matrix 逐语言传入（`languages` 与
+        # `matrix.language` 同时使用时才合法）。四类语言全部 `none`：python / JS-TS /
+        # actions 本来就不需要构建，rust 由 CodeQL 2.27 起支持 build-mode none（不跑
+        # cargo、不依赖 GTK/WebKit 开发库）。逐项写明而非依赖缺省值，避免以后新增编译型
+        # 语言时忘了设 build-mode 而悄悄走 autobuild。
+        include:
+          - language: python
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: actions
+            build-mode: none
+          - language: rust
+            build-mode: none
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,6 +95,8 @@ jobs:
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
+          # 四类语言统一显式 build-mode: none（rust 走 buildless 抽取；见 matrix 注释）。
+          build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Analyze
@@ -93,7 +114,7 @@ jobs:
     name: Alerts gate
     needs: analyze
     # ⚠️ 这里必须加 job 级 `always()`（2026-12-02 补）：job 的 `if` 默认带隐式 success()，于是
-    # `Analyze (python / javascript-typescript / actions)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
+    # `Analyze (python / javascript-typescript / actions / rust)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
     # 在分支保护里**不算失败**，结果就是扫描炸了反而放行（本文件反复在防的那种假绿灯）。
     # 加 always() 让本 job 一定跑起来，再由第一个 step 显式把「分析没成功」判红：宁可红，不可绿。
     if: always()
@@ -142,7 +163,7 @@ jobs:
       - name: Assert analyze succeeded
         if: needs.analyze.result != 'success'
         run: |
-          echo "::error title=CodeQL alerts gate::Analyze 矩阵（python / javascript-typescript / actions）未全部成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
+          echo "::error title=CodeQL alerts gate::Analyze 矩阵（python / javascript-typescript / actions / rust）未全部成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
           exit 1
 
       - name: Report open CodeQL alerts
@@ -221,7 +242,9 @@ jobs:
           fetch_alerts() {
             local out="$1" ref="${2:-}" err url
             err="$(mktemp)"
-            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            # tool_name=CodeQL：本门禁只统计 CodeQL 告警（scorecard.yml 的供应链告警
+            # 也写进 Security → Code scanning，但属于 `Scorecard` 这个 tool，不算 CodeQL 基线）。
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100&tool_name=CodeQL"
             if [ -n "$ref" ]; then
               url="${url}&ref=${ref}"
             fi
@@ -431,7 +454,9 @@ jobs:
           fetch_alerts() {
             local out="$1" ref="${2:-}" err url
             err="$(mktemp)"
-            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            # tool_name=CodeQL：本门禁只统计 CodeQL 告警（scorecard.yml 的供应链告警
+            # 也写进 Security → Code scanning，但属于 `Scorecard` 这个 tool，不算 CodeQL 基线）。
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100&tool_name=CodeQL"
             if [ -n "$ref" ]; then
               url="${url}&ref=${ref}"
             fi

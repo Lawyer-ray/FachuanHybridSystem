@@ -330,8 +330,9 @@ class TestContractServiceAdapterDeleteContract:
         from apps.contracts.services.contract.contract_service_adapter import ContractServiceAdapter
 
         adapter = ContractServiceAdapter(contract_service=MagicMock())
-        adapter.delete_contract(1)
-        adapter.contract_service.delete_contract.assert_called_once_with(1)
+        # A-11：透传关键字参数（user/org_access/perm_open_access）
+        adapter.delete_contract(1, perm_open_access=True)
+        adapter.contract_service.delete_contract.assert_called_once_with(1, perm_open_access=True)
 
 
 class TestContractServiceAdapterContractModelInternal:

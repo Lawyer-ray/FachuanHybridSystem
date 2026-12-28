@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from apps.core.admin.mixins import import_export_mixin as mixin_mod
 from apps.core.admin.mixins.import_export_mixin import AdminImportExportMixin
 
 
@@ -81,3 +82,75 @@ def test_extract_files_rejects_zip_slip(mixin: AdminImportExportMixin) -> None:
         mixin._extract_files(zf)
 
     mock_save.assert_not_called()
+
+
+# ── ZIP 解压上限（安全审计 B-INJ-08）─────────────────────────────
+
+
+class _FakeUpload:
+    def __init__(self, payload: bytes, *, declared_size: int | None = None) -> None:
+        self._payload = payload
+        self.size = len(payload) if declared_size is None else declared_size
+
+    def read(self) -> bytes:
+        return self._payload
+
+
+def _zip_bytes(members: list[tuple[str, bytes]], *, compression: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression) as zf:
+        for name, content in members:
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def test_validate_zip_limits_rejects_compression_ratio_bomb(mixin: AdminImportExportMixin) -> None:
+    """高压缩比（zip bomb 形态）必须拒绝——即使解压后大小远低于单成员上限。"""
+    bomb = b"A" * (2 * 1024 * 1024)
+    zf = zipfile.ZipFile(io.BytesIO(_zip_bytes([("data.json", bomb)])))
+
+    with pytest.raises(ValueError, match="压缩比过高"):
+        mixin._validate_zip_limits(zf)
+
+
+def test_validate_zip_limits_rejects_oversized_member(mixin: AdminImportExportMixin) -> None:
+    zf = zipfile.ZipFile(io.BytesIO(_zip_bytes([("files/a.bin", b"x" * 1024)], compression=zipfile.ZIP_STORED)))
+
+    with patch.object(mixin_mod, "IMPORT_MAX_MEMBER_BYTES", 512):
+        with pytest.raises(ValueError, match="解压后过大"):
+            mixin._validate_zip_limits(zf)
+
+
+def test_validate_zip_limits_rejects_oversized_total(mixin: AdminImportExportMixin) -> None:
+    members = [(f"files/{i}.bin", b"x" * 600) for i in range(3)]
+    zf = zipfile.ZipFile(io.BytesIO(_zip_bytes(members, compression=zipfile.ZIP_STORED)))
+
+    with patch.object(mixin_mod, "IMPORT_MAX_TOTAL_BYTES", 1000):
+        with pytest.raises(ValueError, match="解压后总量过大"):
+            mixin._validate_zip_limits(zf)
+
+
+def test_process_import_rejects_oversized_upload_by_declared_size(mixin: AdminImportExportMixin) -> None:
+    payload = _zip_bytes([("data.json", b"{}")])
+    uploaded = _FakeUpload(payload, declared_size=mixin_mod.IMPORT_MAX_ZIP_BYTES + 1)
+
+    with pytest.raises(ValueError, match="ZIP 文件过大"):
+        mixin._process_import(uploaded, "tester")
+
+
+def test_process_import_rejects_oversized_upload_by_actual_bytes(mixin: AdminImportExportMixin) -> None:
+    payload = _zip_bytes([("data.json", b"{}")])
+    uploaded = _FakeUpload(payload, declared_size=10)  # 声明值不可信，按实际字节数兜底
+
+    with patch.object(mixin_mod, "IMPORT_MAX_ZIP_BYTES", 10):
+        with pytest.raises(ValueError, match="ZIP 文件过大"):
+            mixin._process_import(uploaded, "tester")
+
+
+def test_extract_files_also_enforces_zip_limits(mixin: AdminImportExportMixin) -> None:
+    """直接调 _extract_files（绕过 _process_import）也必须走上限校验。"""
+    zf = _make_zip([("files/a.bin", b"x" * 1024)])
+
+    with patch.object(mixin_mod, "IMPORT_MAX_MEMBER_BYTES", 512):
+        with pytest.raises(ValueError, match="解压后过大"):
+            mixin._extract_files(zf)

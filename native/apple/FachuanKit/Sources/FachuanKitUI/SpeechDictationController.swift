@@ -34,19 +34,34 @@ public final class SpeechDictationController {
 
     public func toggle(
         currentText: String,
+        contextualTerms: [String] = [],
+        requiresOnDeviceOnly: Bool = false,
         onTranscript: @escaping @MainActor (String) -> Void
     ) {
         if isRecording {
             stop()
         } else {
             Task { @MainActor in
-                await start(currentText: currentText, onTranscript: onTranscript)
+                await start(
+                    currentText: currentText,
+                    contextualTerms: contextualTerms,
+                    requiresOnDeviceOnly: requiresOnDeviceOnly,
+                    onTranscript: onTranscript
+                )
             }
         }
     }
 
+    /// 开始听写。
+    /// - Parameters:
+    ///   - contextualTerms: 当前案件/会话的动态短语（当事人、简称、文件名干等），
+    ///     会与内置法言法语词表合并去重后写入 `contextualStrings`，最多 100 条。
+    ///   - requiresOnDeviceOnly: 为 `true` 时若设备不支持端侧识别则直接报错拒绝，
+    ///     绝不静默回退到云端识别。
     public func start(
         currentText: String,
+        contextualTerms: [String] = [],
+        requiresOnDeviceOnly: Bool = false,
         onTranscript: @escaping @MainActor (String) -> Void
     ) async {
         guard !isRecording else { return }
@@ -69,8 +84,18 @@ public final class SpeechDictationController {
             return
         }
 
+        if let rejectionMessage = Self.onDeviceOnlyRejectionMessage(
+            requiresOnDeviceOnly: requiresOnDeviceOnly,
+            supportsOnDeviceRecognition: recognizer.supportsOnDeviceRecognition
+        ) {
+            errorMessage = rejectionMessage
+            FachuanLog.record(.speech_dictation_failed, level: .warning)
+            return
+        }
+
         stop()
         basePrefix = currentText
+        let mergedContextualStrings = Self.contextualStrings(for: contextualTerms)
 
         do {
             #if os(iOS)
@@ -82,7 +107,8 @@ public final class SpeechDictationController {
             let engine = AVAudioEngine()
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.shouldReportPartialResults = true
-            if recognizer.supportsOnDeviceRecognition {
+            req.contextualStrings = mergedContextualStrings
+            if requiresOnDeviceOnly || recognizer.supportsOnDeviceRecognition {
                 req.requiresOnDeviceRecognition = true
             }
 
@@ -163,6 +189,20 @@ public final class SpeechDictationController {
     /// 校验音频采样率与声道数，避免无麦克风硬件或虚拟空设备下 `installTap` 抛出不可捕获的 ObjC 异常。
     nonisolated static func isValidAudioFormat(_ format: AVAudioFormat) -> Bool {
         format.sampleRate > 0 && format.channelCount > 0
+    }
+
+    /// 强制端侧听写的纯函数门禁：`requiresOnDeviceOnly` 且识别器不支持端侧时返回拒绝文案，绝不静默回退上云。
+    nonisolated static func onDeviceOnlyRejectionMessage(
+        requiresOnDeviceOnly: Bool,
+        supportsOnDeviceRecognition: Bool
+    ) -> String? {
+        guard requiresOnDeviceOnly, !supportsOnDeviceRecognition else { return nil }
+        return "本机尚未下载中文离线语音包，无法开启强制离线听写（不会回退上传云端）。请先在系统「听写语言」中下载中文（普通话）离线语音包后重试。"
+    }
+
+    /// 把调用方传入的案件上下文短语与 432 条内置法律词表合并为有界的高权重 `contextualStrings`。
+    nonisolated static func contextualStrings(for contextualTerms: [String]) -> [String] {
+        LegalSpeechLexicon.mergedTerms(supplementalTerms: contextualTerms)
     }
 
     nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {

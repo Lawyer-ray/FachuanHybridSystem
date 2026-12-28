@@ -37,6 +37,10 @@ extension BotChatView {
     var messageArea: some View {
         let key = input.draft.key
         let groups = Self.messageGroups(messages)
+        let outlineTurns = TurnOutline.build(from: messages)
+        // 轮次大纲的滚动跟踪器：按 `SelectionEpoch` 隔离（切会话/切草稿自动换新），
+        // 只存几何数字，不存正文；滚动钩子写盒不触发整树重绘。
+        let outlineTracker = TurnOutlineScrollRegistry.shared.tracker(for: input.owner?.selection)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
         let liveTailBuffer = messages.last(where: { $0.role == .assistant && $0.streaming }).flatMap { liveStreamBuffer?($0.id) }
@@ -55,6 +59,8 @@ extension BotChatView {
                     emptyState
                 } else {
                     VStack(spacing: 0) {
+                        // macOS 14 / iOS 17 回退探针：内容顶部相对滚动视口的 minY → scrollTop（0 = 贴顶）。
+                        TurnOutlineScrollOffsetProbe(tracker: outlineTracker)
                         if hasOlder {
                             loadOlderRow(anchorID: groups.first?.id, key: key)
                         }
@@ -90,12 +96,20 @@ extension BotChatView {
                                 )
                                 .equatable()
                                 .id(group.id)
+                                // 每轮用户提问是轮次大纲的锚点：记录该行顶部 minY，
+                                // 宿主按「最后一个越过阅读线（顶部 +80pt）的提问」高亮当前轮。
+                                .background(alignment: .topLeading) {
+                                    if group.rows.first?.role == .user {
+                                        TurnOutlinePromptAnchor(promptId: group.id, tracker: outlineTracker)
+                                    }
+                                }
                             }
                             bottomAnchorSentinel(for: key)
                         }
-                        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+                        .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
                         .padding(.horizontal, FachuanSpacing.lg)
-                        .padding(.vertical, FachuanSpacing.lg)
+                        .padding(.top, FachuanSpacing.lg)
+                        .padding(.bottom, FachuanSpacing.lg)
                         .frame(maxWidth: .infinity)
                     }
                 }
@@ -103,6 +117,10 @@ extension BotChatView {
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
             #endif
+            // 轮次大纲的滚动坐标空间（与各轮次锚点共用）：named space 原点在滚动视口。
+            .coordinateSpace(.named(TurnOutlineScrollSpace.name))
+            // macOS 15+ / iOS 18+：直接取 scrollTop = contentOffset.y + contentInsets.top。
+            .modifier(TurnOutlineScrollGeometryObserver(tracker: outlineTracker))
             .modifier(ChatScrollTrackingModifier(
                 key: key,
                 isCurrent: input.isCurrent,
@@ -166,9 +184,29 @@ extension BotChatView {
                     readingStore.setAtBottom(true, for: key)
                     scrollToLast(proxy)
                 }
+                // 宽屏下贴正文列右缘，不再悬浮在离正文几百 pt 的窗口角落。
+                .padding(.trailing, overlayTrailingInset)
             }
+            // 轮次大纲（长会话导航）：对齐 Web `MessageList.tsx`——上翻超过 60pt 且 ≥4 轮才显示；
+            // 当前轮由滚动位置算（最后一个越过视口顶部 +80pt 的提问锚点），不是固定最后一条 user。
+            // 点击只设 `pendingJumpMessageID`，复用现有 `onChange` 路径滚到该轮用户提问（不动 store）。
+            .overlay(alignment: .topTrailing) {
+                TurnOutlineOverlayHost(
+                    turns: outlineTurns,
+                    fallbackPromptId: messages.last(where: { $0.role == .user })?.id,
+                    tracker: outlineTracker
+                ) { promptId in
+                    pendingJumpMessageID = promptId
+                }
+                .padding(.top, FachuanSpacing.sm)
+                .padding(.trailing, overlayTrailingInset)
+            }
+            // 注：本轮输出速度尾注已归位到输入区底部右侧，与「输出/输入 tokens」同一行，
+            // 不再悬在滚动区左下角。
         }
         .id(input.owner?.selection)
+        // FIX-5：⌘F 查找词沿环境下发到 TextKit 2 正文容器做黄色高亮（不改各层消息行签名）。
+        .fachuanSearchQuery(findQuery)
     }
 
     @ViewBuilder
@@ -193,6 +231,15 @@ extension BotChatView {
                     readingStore.setAtBottom(false, for: key)
                 }
         }
+    }
+
+    /// 宽屏 overlay（轮次大纲 / 回到底部）对齐正文列右缘的留白。
+    var overlayTrailingInset: CGFloat {
+        ChatLayout.overlayInset(
+            containerWidth: layoutDecision.chatWidth,
+            readingWidth: effectiveReadingWidth,
+            horizontalPadding: FachuanSpacing.sm
+        )
     }
 
     /// 显式上翻才加载：不做无限滚动（长会话里自动加载会让人丢掉正在读的位置）。
@@ -264,7 +311,7 @@ extension BotChatView {
             quickPromptAction: input.quickPromptAction,
             quickPromptHint: input.quickPromptHint,
             promptsDisabled: !input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true,
-            maxReadingWidth: layoutPolicy.maxReadingWidth,
+            maxReadingWidth: effectiveReadingWidth,
             showsCenteredComposer: showsCenteredComposer,
             isBackgroundMode: input.draft.sendMode == .background,
             enabledSkillsCount: skills.filter { $0.enabled && $0.effective }.count,
@@ -388,7 +435,8 @@ struct EquatableMessageGroupRow: View, Equatable {
                             onSaveAsMemoryNote: onSaveAsMemoryNote,
                             onOpenRewrite: onOpenRewrite,
                             isScrolling: isScrolling,
-                            liveStreamBuffer: liveStreamBuffer)
+                            liveStreamBuffer: liveStreamBuffer,
+                            ledger: .shared)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in

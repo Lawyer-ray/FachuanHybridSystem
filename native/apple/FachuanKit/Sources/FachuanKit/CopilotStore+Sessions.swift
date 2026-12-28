@@ -26,6 +26,27 @@ private final class CopilotBotSelectionBox {
 @MainActor
 private var fachuanBotSelectionBoxKey: UInt8 = 0
 
+// MARK: - 历史分页显式状态（R2-006）
+
+/// `CopilotStore` 的「服务端是否还有更早历史」分页状态盒（与 `CopilotBotSelectionBox` 同模式：
+/// `CopilotStore.swift` / `RunRegistry.swift` 不在本批文件所有权内，扩展不能加存储属性）。
+///
+/// 为什么不把「是否还有更早历史」寄托在 `messages.count >= 200` 上：
+/// - `TranscriptReconciler.merge` 会按 `superseded` 过滤、按 `serverId` 去重，
+///   服务端返回恰好 200 行时本地合并后的条数可能 < 200（旧判据会把入口藏掉）；
+/// - `noMoreHistory` 是单向标记，旧 `loadSelection` 首屏恰好满页时从未把它复位成
+///   false——短会话 runtime 随流式增长越过 200 条后再次选中，入口永远不出现。
+/// 这里把「服务端还有更早」与 `noMoreHistory` 双向显式同步：首屏/旧页满页 → 还有更早；
+/// 不足一页 → 到头；新会话绑定 → 没有更早。`hasOlderHistory` 只读这两个显式状态。
+@MainActor @Observable
+private final class CopilotHistoryPagingBox {
+    /// 最近一次权威回读返回完整一页（`historyPageSize` 条，大概率还有更早）的会话键集合。
+    var serverHasOlderKeys: Set<DraftKey> = []
+}
+
+@MainActor
+private var fachuanHistoryPagingBoxKey: UInt8 = 0
+
 extension CopilotStore {
     /// 当前收件人（专业 Bot）：下一个**新会话**用它建（`CreateSessionRequest.bot_id`）。
     ///
@@ -67,6 +88,36 @@ extension CopilotStore {
         let box = CopilotBotSelectionBox()
         objc_setAssociatedObject(self, &fachuanBotSelectionBoxKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return box
+    }
+
+    private var historyPagingBox: CopilotHistoryPagingBox {
+        if let existing = objc_getAssociatedObject(self, &fachuanHistoryPagingBoxKey) as? CopilotHistoryPagingBox {
+            return existing
+        }
+        let box = CopilotHistoryPagingBox()
+        objc_setAssociatedObject(self, &fachuanHistoryPagingBoxKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return box
+    }
+
+    /// 记录某会话最近一次权威回读是否满页（`historyPageSize` 条，大概率还有更早）。
+    func setServerHasOlderHistory(_ hasOlder: Bool, for key: DraftKey) {
+        if hasOlder {
+            historyPagingBox.serverHasOlderKeys.insert(key)
+        } else {
+            historyPagingBox.serverHasOlderKeys.remove(key)
+        }
+    }
+
+    func serverHasOlderHistory(for key: DraftKey) -> Bool {
+        historyPagingBox.serverHasOlderKeys.contains(key)
+    }
+
+    /// 删除会话时清掉该会话的分页状态，避免残留键长期占用存储。
+    func clearHistoryPaging(forSession sessionId: String) {
+        let remaining = historyPagingBox.serverHasOlderKeys.filter { $0.sessionID != sessionId }
+        if remaining.count != historyPagingBox.serverHasOlderKeys.count {
+            historyPagingBox.serverHasOlderKeys = remaining
+        }
     }
 
     // MARK: - Sessions
@@ -259,7 +310,12 @@ extension CopilotStore {
         runtime = target
         if target.historyRequest == request {
             mergeHistory(rows, into: target)
-            if rows.count < Self.historyPageSize { target.noMoreHistory = true }
+            // R2-006：首屏满页与否与「本地合并后的条数」解耦，并且**双向复位**：
+            // 短会话 runtime 随流式增长越过一页、或再次选中已变长的会话时，
+            // 旧逻辑只置 true 不复位，入口永远不出现。
+            let serverHasOlder = rows.count >= Self.historyPageSize
+            target.noMoreHistory = !serverHasOlder
+            setServerHasOlderHistory(serverHasOlder, for: target.key)
             if let cache {
                 let targetAccount = account
                 Task.detached(priority: .utility) {
@@ -280,15 +336,26 @@ extension CopilotStore {
     /// 首页分页大小（与 `loadSelection` / `loadOlderHistory` 一致）。
     static let historyPageSize = 200
 
-    /// 是否可向前翻页（MAC-R1-005）：
-    /// - `loadSelection` 首页 < 200 条 → `noMoreHistory = true`；
-    /// - 新会话首次绑定 / 显式 `newSession` → 同样在绑定后置 `noMoreHistory = true`；
-    /// - 再叠加「本地已加载 ≥ 200 条 + 有可作 beforeId 的已落库消息」守卫：
-    ///   任何尚未经过完整首页加载的临时 runtime（只有 2 条本地消息 / 只有流式气泡）
-    ///   都不会误显「加载更早的消息」；真实分页会话（≥ 200 条且未到头）仍可翻页。
+    /// 是否可向前翻页（MAC-R1-005 / R2-006）：
+    /// - `loadSelection` 首页满页（`rows.count == historyPageSize`）→ 显式记「服务端还有更早」，
+    ///   `noMoreHistory = false`；首页不足一页 → `noMoreHistory = true` 且清掉该标记；
+    /// - 新会话首次绑定 / 显式 `newSession` → 同样 `noMoreHistory = true` 且无满页标记；
+    /// - 再叠加「有可作 beforeId 的已落库消息」守卫（空/纯本地稿不误显入口）。
+    ///
+    /// 不再要求 `messages.count >= 200`：服务端恰好返回 200 行时，本地合并去重/过滤
+    /// 后条数可能 < 200，真实分页会话（服务端还有更早历史）仍须显示入口。
     public var hasOlderHistory: Bool {
-        !noMoreHistory && messages.count >= Self.historyPageSize
-            && messages.first(where: { $0.serverId != nil }) != nil
+        guard !noMoreHistory, serverHasOlderHistory(for: runtime.key) else { return false }
+        return messages.first(where: { $0.serverId != nil }) != nil
+    }
+
+    /// 已加载窗口是否覆盖会话全部历史（评审/综合权威轮次映射的前置条件）。
+    /// 首屏满页但未翻到头 → 不完整（即使合并后本地条数 < 200 也不能误判完整）；
+    /// 首屏不足一页 / 翻页到不足一页 / 新会话 → `noMoreHistory == true` → 完整。
+    public var isHistoryWindowComplete: Bool {
+        if noMoreHistory { return true }
+        if serverHasOlderHistory(for: runtime.key) { return false }
+        return messages.count < Self.historyPageSize
     }
 
     /// 往更早翻一页历史（`beforeId` = 当前最早一条已落库消息的主键）。
@@ -302,8 +369,16 @@ extension CopilotStore {
         let pageSize = Self.historyPageSize
         let rows = try? await api.fetchHistory(sessionId: sessionId, limit: pageSize, beforeId: beforeId)
         guard drafts.matches(epoch), turn == latestTurn, let rows else { return }
-        if rows.count < pageSize { runtime.noMoreHistory = true }
-        runtime.messages = TranscriptReconciler.merge(messages, rows: rows, page: .older, superseded: runtime.superseded)
+        let merged = TranscriptReconciler.merge(messages, rows: rows, page: .older, superseded: runtime.superseded)
+        // 不足一页 → 到头；满页但合并后没多出任何新行（异常重叠/去重）也收口，
+        // 否则同一个 beforeId 会被反复请求成死循环。
+        if rows.count < pageSize || merged.count == messages.count {
+            runtime.noMoreHistory = true
+            setServerHasOlderHistory(false, for: runtime.key)
+        } else {
+            setServerHasOlderHistory(true, for: runtime.key)
+        }
+        runtime.messages = merged
     }
 
     // MARK: - Create / Delete / Rename
@@ -346,6 +421,7 @@ extension CopilotStore {
             syncSelectedBot(with: session)
             // 刚创建的会话没有任何历史；避免后续发送后误显「加载更早的消息」（MAC-R1-005）。
             runtime.noMoreHistory = true
+            setServerHasOlderHistory(false, for: runtime.key)
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
         }
@@ -408,6 +484,7 @@ extension CopilotStore {
                 selectedBotId = nil
             }
             runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
+            clearHistoryPaging(forSession: sessionId)
             publishActiveRunCount()
             drafts.discardSession(sessionId)
             if let cache {

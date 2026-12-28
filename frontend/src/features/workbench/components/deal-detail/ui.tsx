@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { cn } from '@/lib/utils'
-import type { MetaPart, StepState } from './detail-domain'
+import type { DueTone, MetaPart, StepState } from './detail-domain'
 
 /**
  * 详情页子域共用的小原件。视觉语言沿用列表页/抽屉（zinc 灰阶 + 唯一红只给「今天」），
@@ -157,6 +157,35 @@ export function StateDot({ state, size = 11 }: { state: StepState; size?: number
         ? 'border-[2.5px] border-status-blue'
         : 'border-[1.5px] border-dashed border-border'
   return <span className={'inline-block flex-none rounded-full ' + cls} style={{ width: size, height: size }} />
+}
+
+/**
+ * 右栏期限行的统一状态图形（五档，替代两处手写的 7/8px 裸圆点）。
+ *
+ * 形状与颜色双通道表意，不靠颜色单独说话：逾期 = 红虚线圈、今天 = 红实点、
+ * 3 天内 = 黄实点（warning）、7 天内 = 中性空心环、更远 = 中性实点。
+ * 圆形本身挂 `role="img"` + 中文 `aria-label`（如「今天到期 / 3 天后 / 已逾期 3 天」），
+ * 读屏器能念出来，颜色看不清的人也能靠虚线圈与文字标签区分。
+ */
+export function DueGlyph({ tone, label, className = '' }: { tone: DueTone; label: string; className?: string }) {
+  const cls =
+    tone === 'overdue'
+      ? 'border-[1.5px] border-dashed border-status-red'
+      : tone === 'today'
+        ? 'bg-status-red'
+        : tone === 'soon3'
+          ? 'bg-status-yellow'
+          : tone === 'soon7'
+            ? 'border-[1.5px] border-muted-foreground bg-card'
+            : 'bg-muted-foreground/55'
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn('inline-block size-[8px] flex-none rounded-full', cls, className)}
+    />
+  )
 }
 
 /** 键值行（合同要素 / 右栏金额）：键固定宽、值 tabular；给 href 时值渲染为新标签页链接（如 OA 编号） */

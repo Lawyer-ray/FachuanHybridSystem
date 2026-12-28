@@ -85,7 +85,7 @@ def _clean_identity_contextvars() -> Any:
 # ──────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_verified_session_id_accepts_owner() -> None:
     owner = await _mk_user("mcp-sess-owner")
@@ -96,7 +96,7 @@ async def test_verified_session_id_accepts_owner() -> None:
     assert await identity.verified_session_id() == str(session.session_id)
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_verified_session_id_rejects_foreign_session() -> None:
     """攻击者 A 拿自己的验签身份 + 受害者 B 的 session_id → 空串（按无会话 fail-closed）。"""
@@ -109,7 +109,7 @@ async def test_verified_session_id_rejects_foreign_session() -> None:
     assert await identity.verified_session_id() == ""
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_verified_session_id_rejects_without_identity() -> None:
     """有名会话头但没有验签用户身份（stdio / REQUIRE_AUTH=0）→ 空串，绝不回退会话属主。"""
@@ -120,7 +120,7 @@ async def test_verified_session_id_rejects_without_identity() -> None:
     assert await identity.verified_session_id() == ""
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_verified_session_id_rejects_unknown_or_malformed() -> None:
     owner = await _mk_user("mcp-sess-malformed")
@@ -142,7 +142,7 @@ def fake_bus(monkeypatch: pytest.MonkeyPatch) -> _FakeBus:
     return bus
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_publish_ui_action_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     """C-07：A 带自己的 user_id + B 的 session_id 调 publish_ui_action → no_channel、总线零发布。"""
@@ -165,7 +165,7 @@ async def test_publish_ui_action_rejects_foreign_session(monkeypatch: pytest.Mon
     assert fake_bus.published == [], "不得向他人会话发布 ui_action"
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_publish_ui_action_accepts_owned_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     from apps.agent.services.ui_action import publish_ui_action
@@ -185,7 +185,7 @@ async def test_publish_ui_action_accepts_owned_session(monkeypatch: pytest.Monke
     assert fake_bus.published and fake_bus.published[0][0] == str(session.session_id)
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_request_snapshot_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     """C-07：A 用 B 的 session_id 请求页面快照 → no_channel、总线零发布（不泄露页面状态）。"""
@@ -204,7 +204,7 @@ async def test_request_snapshot_rejects_foreign_session(monkeypatch: pytest.Monk
     assert fake_bus.published == []
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_ui_action_tool_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     """C-07 工具入口：``ui_*`` 工具拿 B 的 session 头（验签身份是 A）→ no_channel、总线零发布。"""
@@ -224,7 +224,7 @@ async def test_mcp_ui_action_tool_rejects_foreign_session(monkeypatch: pytest.Mo
     assert fake_bus.published == []
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_ui_action_tool_serves_owner(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     from mcp_server.tools.ui.register import _tool_for
@@ -242,7 +242,7 @@ async def test_mcp_ui_action_tool_serves_owner(monkeypatch: pytest.MonkeyPatch, 
     assert fake_bus.published and fake_bus.published[0][0] == str(session.session_id)
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_page_state_tool_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     """C-07 工具入口：``ui_page_state`` 对他人会话 → no_channel，连订阅者都不碰。"""
@@ -262,7 +262,7 @@ async def test_mcp_page_state_tool_rejects_foreign_session(monkeypatch: pytest.M
     assert fake_bus.published == []
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_ui_batch_tool_rejects_foreign_session(monkeypatch: pytest.MonkeyPatch, fake_bus: _FakeBus) -> None:
     from mcp_server.tools.ui.batch_tool import _ui_action_batch_tool
@@ -281,7 +281,7 @@ async def test_mcp_ui_batch_tool_rejects_foreign_session(monkeypatch: pytest.Mon
     assert fake_bus.published == []
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_collect_ui_action_results_rejects_foreign_session() -> None:
     from apps.agent.services.ui_action import collect_ui_action_results
@@ -502,3 +502,70 @@ async def test_mcp_gate_rejects_foreign_session_no_approval_published(
     assert result.is_error is True
     assert fake_bus.published == [], "不得把审批卡投到他人会话的 SSE 通道"
     assert await AgentApproval.objects.filter(session=victim_session).acount() == 0
+
+
+# ──────────────────────────────────────────────────────────────────
+# R2-07：会话头唯一出口（verified → validated → client / write_patch / ask_user）
+# ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_unverified_session_header_never_reaches_client_headers() -> None:
+    """R2-07：未经过验证的原始 X-Fachuan-Session 不得透传到上游 REST。"""
+    from mcp_server.client import FachuanClient
+
+    owner = await _mk_user("mcp-client-raw-owner")
+    session = await AgentSession.objects.acreate(title="自己的会话", user=owner)
+    identity.request_user_id.set(owner.pk)
+    identity.request_session_id.set(str(session.session_id))
+
+    client = FachuanClient()
+    client._access_token = "service-token"
+    client._expires_at = 10**12
+    assert "x-fachuan-session" not in client._headers(), "未校验原始头不得透传（fail-closed）"
+
+    assert await identity.verified_session_id() == str(session.session_id)
+    assert client._headers()["x-fachuan-session"] == str(session.session_id)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_foreign_session_header_never_reaches_client_headers() -> None:
+    """R2-07：A 的验签身份 + B 的会话头 → 透传头里不得出现 B 的 session。"""
+    from mcp_server.client import FachuanClient
+
+    attacker, victim = await _mk_user("mcp-client-attacker"), await _mk_user("mcp-client-victim")
+    victim_session = await AgentSession.objects.acreate(title="受害会话", user=victim)
+    identity.request_user_id.set(attacker.pk)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    client = FachuanClient()
+    client._access_token = "service-token"
+    client._expires_at = 10**12
+    assert await identity.verified_session_id() == ""
+    assert "x-fachuan-session" not in client._headers()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_propose_write_patch_sends_only_verified_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-07：propose 的 session_id 只认 verified_session_id（越权/伪造 → 空串）。"""
+    from mcp_server.tools.contracts import write_patch
+
+    attacker, victim = await _mk_user("mcp-patch-attacker"), await _mk_user("mcp-patch-victim")
+    victim_session = await AgentSession.objects.acreate(title="受害会话", user=victim)
+    identity.request_user_id.set(attacker.pk)
+    identity.request_session_id.set(str(victim_session.session_id))
+
+    captured: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, **kwargs: Any) -> dict[str, Any]:
+        captured.append({"path": path, **kwargs})
+        return {"patch_id": "p1", "status": "proposed"}
+
+    monkeypatch.setattr(write_patch.client, "post", _fake_post)
+    await write_patch.propose_write_patch(subpath="a.docx", original="旧文", replacement="新文", contract_id=1)
+    assert captured[0]["json"]["session_id"] == "", "越权会话头不得写入草案行"
+    body = captured[0]["json"]
+    assert body["contract_id"] == 1

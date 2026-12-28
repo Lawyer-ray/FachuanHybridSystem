@@ -63,6 +63,48 @@ class TestCaseFolderArchiveService:
                 result = svc.archive_sms_documents(sms, ["/tmp/doc.pdf"])
                 assert result is True
 
+    def test_archive_skips_duplicate_folder_when_same_file_already_archived(self) -> None:
+        """同名事件目录已含完全相同内容的文件时，不再建出 _2 重复文件夹。"""
+        svc = self._make_service()
+        sms = self._make_sms(content="收到判决书")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            case_root = root / "case_root"
+            mail_dir = case_root / "1-邮件往来"
+            mail_dir.mkdir(parents=True)
+            src = root / "民事判决书.pdf"
+            src.write_bytes(b"%PDF-1.4 identical-judgment")
+
+            with patch.object(svc, "_get_bound_case_root", return_value=case_root):
+                first = svc.archive_sms_documents(sms, [str(src)])
+                second = svc.archive_sms_documents(sms, [str(src)])
+
+            assert first is True
+            assert second is True
+            event_dirs = sorted(p.name for p in mail_dir.iterdir() if p.is_dir())
+            assert event_dirs == ["2025.06.01-收到法院判决书"]
+
+    def test_archive_creates_second_folder_when_new_file_bytes_differ(self) -> None:
+        """同日同类型但文书内容不同时，正常创建 _2 文件夹，绝不遗漏。"""
+        svc = self._make_service()
+        sms = self._make_sms(content="收到判决书")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            case_root = root / "case_root"
+            mail_dir = case_root / "1-邮件往来"
+            mail_dir.mkdir(parents=True)
+            src1 = root / "判决书1.pdf"
+            src2 = root / "判决书2.pdf"
+            src1.write_bytes(b"%PDF-1.4 judgment-v1")
+            src2.write_bytes(b"%PDF-1.4 judgment-v2")
+
+            with patch.object(svc, "_get_bound_case_root", return_value=case_root):
+                assert svc.archive_sms_documents(sms, [str(src1)]) is True
+                assert svc.archive_sms_documents(sms, [str(src2)]) is True
+
+            event_dirs = sorted(p.name for p in mail_dir.iterdir() if p.is_dir())
+            assert event_dirs == ["2025.06.01-收到法院判决书", "2025.06.01-收到法院判决书_2"]
+
     # ─── _get_bound_case_root ───
 
     @patch("apps.automation.services.sms.case_folder_archive_service.CaseFolderBinding")

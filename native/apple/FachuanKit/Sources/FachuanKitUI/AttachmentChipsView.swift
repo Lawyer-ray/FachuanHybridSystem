@@ -31,6 +31,8 @@ public struct AttachmentChipsView: View {
     public let onRemove: (String) -> Void
     public let foldLimit: Int
     @State private var expanded = false
+    @State private var selectedAttachmentID: String?
+    @Environment(\.fachuanPrivacyShielded) private var privacyShielded
 
     public init(
         attachments: [DraftAttachment],
@@ -45,6 +47,16 @@ public struct AttachmentChipsView: View {
     /// 失效项给出明确原因，而不是只换一个颜色。
     public static func invalidReason(_ attachment: DraftAttachment) -> String? {
         attachment.needsReselection ? "原件已失效，需重新选择" : nil
+    }
+
+    /// 空格速览目标：优先悬停选中的有效附件，否则回落到第一份可本地预览的附件。
+    private var quickLookAttachment: DraftAttachment? {
+        if let selectedAttachmentID,
+           let match = attachments.first(where: { $0.id == selectedAttachmentID }),
+           match.data != nil {
+            return match
+        }
+        return attachments.first(where: { $0.data != nil })
     }
 
     public var body: some View {
@@ -80,6 +92,16 @@ public struct AttachmentChipsView: View {
                 }
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.vertical, FachuanSpacing.xs)
+            }
+            .fachuanQuickLookOnSpace(
+                isTextInputFocused: false,
+                isPrivacyShielded: privacyShielded || FachuanFilePreviewAccess.isPrivacyShielded(),
+                hasSelection: quickLookAttachment != nil
+            ) {
+                if !FachuanFilePreviewAccess.isPrivacyShielded(),
+                   let attachment = quickLookAttachment, let data = attachment.data {
+                    _ = QuickLookLocalPreview.shared.present(data: data, filename: attachment.filename)
+                }
             }
         }
     }
@@ -144,6 +166,35 @@ public struct AttachmentChipsView: View {
             )
         )
         .help(invalid.map { "\(attachment.filename)：\($0)" } ?? "\(attachment.filename)（\(fachuanFileSize(attachment.size))）")
+        .onHover { hovering in
+            if hovering {
+                selectedAttachmentID = attachment.id
+            } else if selectedAttachmentID == attachment.id && attachments.count > 1 {
+                selectedAttachmentID = nil
+            }
+        }
+        // MAC-01：附件芯片右键（QuickLook 速览 / 从草稿移除）。
+        .fachuanContextMenu(
+            items: ContextMenuPlanner.attachmentChip(
+                isDraft: true,
+                hasLocalData: attachment.data != nil,
+                needsReselection: attachment.needsReselection,
+                canDownload: false,
+                canRemove: true,
+                capabilities: ContextMenuCapabilities(isLoggedIn: true)
+            )
+        ) { action in
+            switch action {
+            case "attachment.quickLook":
+                if let data = attachment.data {
+                    _ = QuickLookLocalPreview.shared.present(data: data, filename: attachment.filename)
+                }
+            case "attachment.removeFromDraft":
+                onRemove(attachment.id)
+            default:
+                break
+            }
+        }
     }
 }
 

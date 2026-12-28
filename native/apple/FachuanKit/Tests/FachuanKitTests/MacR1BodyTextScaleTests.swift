@@ -44,7 +44,7 @@ final class MacR1BodyTextScaleTests: XCTestCase {
         XCTAssertEqual(FachuanType.scaledSize(.body, textScale: 1.1), 14) // 14.3 → 14
         XCTAssertEqual(FachuanType.scaledSize(.body, textScale: 0.9), 12) // 11.7 → 12
         XCTAssertEqual(FachuanType.scaledSize(.micro, textScale: 0.9), 9) // 9.0 → 9
-        XCTAssertEqual(FachuanType.scaledSize(.hero, textScale: 1.6), 42) // 41.6 → 42
+        XCTAssertEqual(FachuanType.scaledSize(.hero, textScale: 1.6), 33) // 阻尼曲线：26 + (41.6-26)*0.42 = 32.55 → 33
         // 非有限值回退 1.0（不产生 NaN 字号）。
         XCTAssertEqual(FachuanType.scaledSize(.body, textScale: .nan), 13)
         XCTAssertEqual(FachuanType.scaledSize(.body, textScale: .infinity), 13)
@@ -117,7 +117,7 @@ final class MacR1BodyTextScaleTests: XCTestCase {
         func expected(_ base: CGFloat) -> CGFloat { FachuanType.scaledSize(baseSize: base, textScale: scale) }
         let doc = UnifiedMarkdownDocumentBuilder.build(blocks: blocks, knownCitations: [], textScale: scale)
 
-        XCTAssertEqual(fontPointSize(doc, at: firstIndex(of: "一级标题", in: doc)!), expected(18)) // 29
+        XCTAssertEqual(fontPointSize(doc, at: firstIndex(of: "一级标题", in: doc)!), expected(18)) // 23（标题阻尼）
         XCTAssertEqual(fontPointSize(doc, at: firstIndex(of: "二级标题", in: doc)!), expected(14)) // 22
         XCTAssertEqual(fontPointSize(doc, at: firstIndex(of: "三级标题", in: doc)!), expected(13)) // 21
         let bodySize = expected(13)

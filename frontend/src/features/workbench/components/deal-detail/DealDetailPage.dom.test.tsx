@@ -738,7 +738,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     setupUi()
     await openCaseDoc()
     const view = screen.getByTestId('office-view')
-    // 档案卡（右栏那张 section）的子树里没有画布——以前它就在卡里面，为了放下
+    // 档案卡（右栏合同文件夹那张 section）的子树里没有画布——以前它就在卡里面，为了放下
     // A4 只能把整张卡拉到 720–780px，期限/当事人被摊成一排空行
     const railCard = screen.getByText('合同文件夹').closest('section')!
     expect(railCard.contains(view)).toBe(false)
@@ -870,11 +870,48 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(items[0]).toMatch(/补充代理意见递交/)
     expect(items[0]).toMatch(/^材料/)
     expect(items).toHaveLength(3)
-    expect(within(list).getByText(/· 今天/)).toBeTruthy()
+    // 期限行换成带 aria-label 的统一状态图形：今天到期可被读屏念出来，「· 今天」口径改说「今天到期」
+    expect(within(list).getByRole('img', { name: '今天到期' })).toBeTruthy()
+    expect(within(list).getByText(/今天到期/)).toBeTruthy()
+    expect(within(list).getAllByRole('img', { name: '10 天后' })).toHaveLength(2)
     expect(screen.queryByText('已完成的不该出现')).toBeNull()
     expect(screen.queryByText('昨天的已过期')).toBeNull()
     expect(remindersMock).toHaveBeenCalledWith(1)
     expect(remindersMock).toHaveBeenCalledWith(2)
+  })
+
+  it('页头「最近期限」chip：取未完成里最近一条（今天优先）、读屏拼全名+日期+剩余天数、点击滚到右栏期限节', async () => {
+    setupUi()
+    await screen.findByText('二审开庭')
+    const chip = screen.getByRole('button', { name: `补充代理意见递交，${TODAY}，今天到期` })
+    expect(chip.textContent).toBe('今天到期：补充代理意见递交')
+    expect(document.getElementById('rail-deadlines')).toBeTruthy()
+    fireEvent.click(chip)
+    const calls = vi.mocked(Element.prototype.scrollIntoView).mock.calls
+    expect(calls.at(-1)?.[0]).toMatchObject({ behavior: 'smooth', block: 'start' })
+  })
+
+  it('期限空态不是纯小字：有「＋ 新增期限」按钮，一点就开新增期限弹窗', async () => {
+    getContractMock.mockResolvedValueOnce(makeContract({ reminders: [] }))
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1, logs: [] })])
+    remindersMock.mockImplementation(async () => [])
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    // 无期限时页头不渲染 chip（不占位）
+    expect(screen.queryByRole('button', { name: /到期/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(screen.getByText('新增期限')).toBeTruthy()
+  })
+
+  it('合同未勾代理阶段且无案件：空态带「去编辑代理阶段」链接指向项目编辑页', async () => {
+    getContractMock.mockResolvedValueOnce(makeContract({ representation_stages: [] }))
+    casesMock.mockResolvedValueOnce([])
+    setupUi()
+    expect(await screen.findByText('合同没有勾选代理阶段，也还没有立案的程序')).toBeTruthy()
+    const link = screen.getByRole('link', { name: '去编辑代理阶段' })
+    expect(link.getAttribute('href')).toBe('/projects/7/edit')
   })
 
   it('法院联系人按机构分组、律师带证号、涉案与收费取链上标的与合同费用', async () => {
@@ -910,8 +947,11 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(within(facts).getByText('签订日期')).toBeTruthy()
     // 没有律所 ID 对应的 OA 地址：OA 编号是纯文本不是链接（与列表抽屉同一判定）
     expect(within(facts).getByText('2099GZT0001').tagName).toBe('SPAN') // privacy-allow 虚构案号
-    // 全部档案节都在 sticky 右栏卡里，与「期限」同一个 section 容器
-    const rail = screen.getByText('期限').closest('section')!
+    // 全部档案事实都在同一个右栏列（`<aside aria-label="项目档案">`）里。
+    // 2026-12-27 宽屏版式修复把原来的一张大卡按主题拆成三张 Card（时间人物 / 钱与合同事实 /
+    // 合同文件夹），所以不再断言「同一张 section 卡」——契约语义「都在右栏、左列没有档案卡」
+    // 改由 aside 容器钉住（左列不含这些事实，右栏 aside 全含）。
+    const rail = screen.getByRole('complementary', { name: '项目档案' })
     expect(rail.contains(screen.getByText('当事人 · 2'))).toBe(true)
     expect(rail.contains(screen.getByText('合同要素'))).toBe(true)
     expect(rail.contains(screen.getByRole('button', { name: '记收款' }))).toBe(true)
@@ -1074,6 +1114,30 @@ describe('DealDetailPage 右栏与档案', () => {
     setupUi()
     const evil = await screen.findByRole('link', { name: '2099GZT0001' }) // privacy-allow 虚构案号
     expect(evil.getAttribute('href')).toBe('#')
+  })
+})
+
+describe('DealDetailPage 宽屏版式', () => {
+  it('容器居中封顶 1600；单案左列不再被二次限宽 880；右栏三张主题卡同处 aside', async () => {
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1 })])
+    const { container } = setupUi()
+    await screen.findByText('（2025）粤0605民初1234号') // privacy-allow 虚构案号
+
+    const main = container.querySelector('main')!
+    expect(main.className).toContain('mx-auto')
+    expect(main.className).toContain('@container')
+    expect(main.className).toContain('min-[1600px]:max-w-[1600px]')
+    expect(main.className).not.toContain('2200px')
+    expect(main.className).not.toContain('2480px')
+
+    // 2389px 视口下中间 800px 空洞的直接根因：单案子 div 的 max-w-[880px]。
+    // 列宽统一由外层容器 + 栅格决定，页面里不再有任何 880 限宽。
+    expect(container.querySelector('.max-w-\\[880px\\]')).toBeNull()
+
+    // 右栏按主题分三张 Card（时间人物 / 钱与合同事实 / 合同文件夹），不再是
+    // 一张 1000px+ 的通高窄卡；三张仍在同一个 aside 列里。
+    const aside = screen.getByRole('complementary', { name: '项目档案' })
+    expect(aside.querySelectorAll(':scope > section').length).toBe(3)
   })
 })
 

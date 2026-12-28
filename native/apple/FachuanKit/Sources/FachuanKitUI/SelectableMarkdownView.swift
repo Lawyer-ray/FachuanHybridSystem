@@ -26,7 +26,8 @@ enum UnifiedMarkdownDocumentBuilder {
             FachuanType.scaledSize(baseSize: base, textScale: scale)
         }
         let bodySize = scaled(13)
-        let codeInlineMinSize = scaled(11)
+        let lineSpacing = FachuanReadingTypography.lineSpacing(bodySize: bodySize)
+        let paragraphSpacing = FachuanReadingTypography.paragraphSpacing(bodySize: bodySize); let codeInlineMinSize = scaled(11)
         let output = NSMutableAttributedString()
         for (idx, block) in blocks.enumerated() {
             if idx > 0 {
@@ -45,7 +46,7 @@ enum UnifiedMarkdownDocumentBuilder {
                     known: knownCitations,
                     codeInlineMinSize: codeInlineMinSize
                 )
-                applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6)
+                applyParagraphStyle(to: attr, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing)
                 output.append(attr)
 
             case .paragraph(let content):
@@ -57,7 +58,7 @@ enum UnifiedMarkdownDocumentBuilder {
                     known: knownCitations,
                     codeInlineMinSize: codeInlineMinSize
                 )
-                applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6)
+                applyParagraphStyle(to: attr, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing)
                 output.append(attr)
 
             case .bullet(let items):
@@ -85,7 +86,7 @@ enum UnifiedMarkdownDocumentBuilder {
                         line.append(NSAttributedString(string: "\n"))
                     }
                     let indent = CGFloat(parsed.indentLevel) * 16
-                    applyParagraphStyle(to: line, lineSpacing: 4, paragraphSpacing: 3, headIndent: 14 + indent, firstLineHeadIndent: indent)
+                    applyParagraphStyle(to: line, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: 14 + indent, firstLineHeadIndent: indent)
                     output.append(line)
                 }
 
@@ -106,7 +107,7 @@ enum UnifiedMarkdownDocumentBuilder {
                     if itemIdx < items.count - 1 {
                         prefix.append(NSAttributedString(string: "\n"))
                     }
-                    applyParagraphStyle(to: prefix, lineSpacing: 4, paragraphSpacing: 3, headIndent: 18, firstLineHeadIndent: 0)
+                    applyParagraphStyle(to: prefix, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: 18, firstLineHeadIndent: 0)
                     output.append(prefix)
                 }
 
@@ -119,7 +120,7 @@ enum UnifiedMarkdownDocumentBuilder {
                     known: knownCitations,
                     codeInlineMinSize: codeInlineMinSize
                 )
-                applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6, headIndent: 12, firstLineHeadIndent: 12)
+                applyParagraphStyle(to: attr, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: 12, firstLineHeadIndent: 12)
                 output.append(attr)
 
             case .math(let formula):
@@ -127,7 +128,7 @@ enum UnifiedMarkdownDocumentBuilder {
                     .font: monospacedPlatformFont(size: scaled(12.5)),
                     .foregroundColor: foregroundPlatformColor
                 ])
-                applyParagraphStyle(to: attr, lineSpacing: 4, paragraphSpacing: 6, headIndent: 10, firstLineHeadIndent: 10)
+                applyParagraphStyle(to: attr, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: 10, firstLineHeadIndent: 10)
                 output.append(attr)
 
             case .divider:
@@ -148,7 +149,6 @@ enum UnifiedMarkdownDocumentBuilder {
         }
         return output
     }
-
     private static func inlineNSAttributed(
         _ source: String,
         fontSize: CGFloat,

@@ -5,6 +5,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useToday } from '@/hooks/use-today'
 import { errMessage } from '@/lib/errors'
 import { listContractsPage } from '../api'
+import type { ProjectGroup } from '../constants'
 import { useAssignedLawyers } from './use-assigned-lawyers'
 import { buildDeals } from '../domain'
 import type { ContractPageResponse, WorkbenchDeal, WorkbenchFilter } from '../types'
@@ -12,8 +13,8 @@ import type { ContractPageResponse, WorkbenchDeal, WorkbenchFilter } from '../ty
 /** 本域 query key 工厂：分页合同（随筛选+页码变化）与律师各自缓存；详情页的单合同与逐案提醒另起键 */
 export const workbenchKeys = {
   lawyers: ['workbench', 'lawyers'] as const,
-  contractPage: (f: WorkbenchFilter, q: string, page: number) =>
-    ['workbench', 'contracts-page', f.status, f.cat, f.fee, q, page] as const,
+  contractPage: (f: WorkbenchFilter, q: string, page: number, caseGroup?: ProjectGroup | null) =>
+    ['workbench', 'contracts-page', f.status, f.cat, f.fee, q, page, caseGroup ?? 'all'] as const,
   contractCases: (contractId: number) => ['workbench', 'contract-cases', contractId] as const,
   contract: (contractId: number) => ['workbench', 'contract', contractId] as const,
   /** 单个案件详情（`/cases/:id` 独立页）：与合同下案件列表分开缓存，避免旧列表缺字段 */
@@ -66,7 +67,11 @@ export interface WorkbenchData {
  * 筛选/搜索全部下推后端（排序后端固定 id 倒序）；律师表独立缓存。
  * 案件明细不随列表加载——抽屉打开时按合同 ID 按需拉（useContractCases）。
  */
-export function useWorkbenchData(filter: WorkbenchFilter, page: number): WorkbenchData {
+export function useWorkbenchData(
+  filter: WorkbenchFilter,
+  page: number,
+  caseGroup?: ProjectGroup | null,
+): WorkbenchData {
   const queryClient = useQueryClient()
   // 搜索防抖：输入停 300ms 才进 queryKey，避免逐键打后端
   const dq = useDebouncedValue(filter.q.trim(), 300)
@@ -74,12 +79,13 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
   // 翻页传 include_facets=false 跳过后端那 4 次全表聚合。第 1 页的结果同时被
   // 后面所有页复用（见 facets 变量），切筛选条件会换 queryKey 重新拉。
   const pageQuery = useQuery({
-    queryKey: workbenchKeys.contractPage(filter, dq, page),
+    queryKey: workbenchKeys.contractPage(filter, dq, page, caseGroup),
     queryFn: () =>
       listContractsPage({
         page,
         status: filter.status,
         cat: filter.cat,
+        ...(caseGroup ? { caseGroup } : {}),
         fee: filter.fee,
         q: dq,
         includeFacets: page === 1,
@@ -104,7 +110,9 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
   // facets 只由第 1 页产生（page===1 时 includeFacets=true）。翻页后从 React Query
   // 缓存里读同一筛选条件下的第 1 页结果，chips 计数才不会随翻页归零；缓存由
   // 上方的 pageQuery 自己写入，无需额外状态。
-  const facetKey = queryClient.getQueryData<ContractPageResponse>(workbenchKeys.contractPage(filter, dq, 1))
+  const facetKey = queryClient.getQueryData<ContractPageResponse>(
+    workbenchKeys.contractPage(filter, dq, 1, caseGroup),
+  )
   const facetData = page === 1 ? pageQuery.data : facetKey
   const statusCounts = facetData?.status_counts ?? {}
   const totalContracts = Object.values(statusCounts).reduce((a, b) => a + b, 0)

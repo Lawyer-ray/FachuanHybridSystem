@@ -95,7 +95,7 @@ public actor AuthManager: TokenStore {
         refreshTask?.cancel()
         refreshTask = nil
         memoryFallback = nil
-        store.clear()
+        store.clear(); FileProviderTokenMirror.clear(apiURL: baseURL)
         clearCachedUser()
         tokenChangeHandler?(nil)
     }
@@ -298,7 +298,7 @@ public actor AuthManager: TokenStore {
         refreshTask?.cancel()
         refreshTask = nil
         memoryFallback = nil
-        store.clear()
+        store.clear(); FileProviderTokenMirror.clear(apiURL: baseURL)
         clearCachedUser()
         tokenChangeHandler?(nil)
     }
@@ -368,9 +368,9 @@ public actor AuthManager: TokenStore {
         do {
             try store.save(tokens)
             memoryFallback = nil
-        } catch {
-            memoryFallback = tokens
-        }
+        } catch { memoryFallback = tokens }
+        // MAC-09：仅把 Access Token 镜像到 FileProvider 共享钥匙串组（绝不写 Refresh Token）。
+        FileProviderTokenMirror.write(accessToken: tokens.access, apiURL: baseURL)
     }
 
     private func cachedUserSnapshot() -> LawyerUser? {

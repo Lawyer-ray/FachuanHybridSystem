@@ -210,8 +210,12 @@ def _build_script(
 
     # Build calendar filter: only query included calendars in AppleScript
     if included_calendars:
-        # Escape double quotes in calendar names for AppleScript string literals
-        escaped_names = [name.replace("\\", "\\\\").replace('"', '\\"') for name in included_calendars]
+        # B-INJ-19：AppleScript 字符串字面量里换行/回车会截断语句（注入面）；
+        # 与反斜杠、双引号一同转义。序列与 `approval-rules` 无关，纯粹是字面量转义。
+        escaped_names = [
+            name.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+            for name in included_calendars
+        ]
         cal_names_list = ", ".join(f'"{name}"' for name in escaped_names)
         cal_filter_start = f"""
 set includedCalNames to {{{cal_names_list}}}

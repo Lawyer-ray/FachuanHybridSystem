@@ -17,9 +17,10 @@
   可见；anyio 的 ``to_thread`` 会把 context 拷贝进工作线程，**同步工具同样
   读得到**。
 - 头的真伪由本模块**本地验签**（ninja_jwt 的 access token：签名 + ``exp`` +
-  token 类型，不查库）判定，不看前缀/长度——否则任意 ``Bearer x`` 都能过。
+  token 类型）判定，不看前缀/长度——否则任意 ``Bearer x`` 都能过；HTTP 模式下
+  还会查库确认账号仍存在且 ``is_active``（R2-06，停用/已删账号的旧 token 立即 401）。
 - stdio 模式 / 无 Authorization 头 / 头不是合法 Bearer：回退服务账号（保持
-  既有行为，手工 ``pi``、脚本等场景不受影响）。
+  既有行为，手工 ``pi``、脚本等场景不受影响）；HTTP 模式缺 Bearer 一律 401。
 
 另一个请求头 ``X-Fachuan-Run-Id``（运行标识）走同一套 ContextVar 机制，但它
 **不是身份**：缺失只是空串（``dispatch_research`` 据此记不下父运行、也就不
@@ -32,7 +33,7 @@ import logging
 from contextvars import ContextVar
 from typing import Any
 
-from .config import require_request_auth
+from .config import http_transport_enabled, require_request_auth
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,13 @@ request_user_id: ContextVar[int | None] = ContextVar("fachuan_request_user_id", 
 #: 服务所有律师的所有会话。pi 每请求起一个进程，``chat_service`` 已把
 #: ``FACHUAN_SESSION_ID`` 注入子进程 env，``mcp.json`` 再用 header 把它带过来。
 request_session_id: ContextVar[str] = ContextVar("fachuan_request_session_id", default="")
+
+#: 本请求内已校验的会话标识（``(校验时的当前值, 归一化 UUID)``）；未校验 / 不匹配时为空。
+#: ``validated_session_id`` 是同步消费者（如 ``client._with_session_header``）的唯一出口，
+#: 未经 ``verified_session_id()`` 校验的原始头永远读不到（fail-closed）。
+request_session_verified: ContextVar[tuple[str, str] | None] = ContextVar(
+    "fachuan_request_session_verified", default=None
+)
 
 #: 当前 HTTP 请求携带的运行标识（来自 ``X-Fachuan-Run-Id``）。
 #:
@@ -109,13 +117,15 @@ async def verified_session_id() -> str:
     会话头的入口调用（审批闸门 / 取消闸门 / 派子任务 / UI 动作），不要放进每个 HTTP
     请求都要跑的 ASGI 中间件。
     """
-    raw = current_session_id()
+    raw = request_session_id.get().strip()
     if not raw:
+        request_session_verified.set(None)
         return ""
     user_id = current_user_id()
     if user_id is None:
         logger.warning("收到 X-Fachuan-Session 但请求没有验签用户身份，按无会话处理")
         request_session_id.set("")
+        request_session_verified.set(None)
         return ""
     from apps.agent.services.session_service import owned_session_id
 
@@ -123,10 +133,27 @@ async def verified_session_id() -> str:
     if not owned:
         logger.warning("X-Fachuan-Session 不属于当前用户（或不存在），按无会话处理: user=%s", user_id)
         request_session_id.set("")
+        request_session_verified.set(None)
         return ""
     # 就地归一：同一请求后面的会话头消费者只能读到已校验的规范 UUID。
     request_session_id.set(owned)
+    request_session_verified.set((owned, owned))
     return owned
+
+
+def validated_session_id() -> str:
+    """同步读取**已由 ``verified_session_id()`` 校验过**的会话标识；未校验一律空串。
+
+    ``_with_session_header`` 等同步消费者只读这里，不再直接信任原始 ``X-Fachuan-Session``：
+    即使某条链路没有经过校验中间件，原始头也不会被透传（fail-closed）。
+    """
+    current = request_session_id.get().strip()
+    if not current:
+        return ""
+    verified = request_session_verified.get()
+    if verified is None or verified[0] != current:
+        return ""
+    return verified[1]
 
 
 def current_run_id() -> str:
@@ -162,6 +189,8 @@ class RequestAuthMiddleware:
 
     因此 HTTP 模式下：**缺 Bearer 或 Bearer 验签不过（签名 / 过期 / 非 access
     token）一律 401**，不再回退。身份只能来自每个请求自带的 Authorization 头。
+    R2-06 起还对验签通过的用户 id 查一次库：账号不存在或 ``is_active=False`` 同样
+    401（停用/删除账号的旧 access token 不能继续驱动直连 ORM 工具）。
     """
 
     def __init__(self, app: Any) -> None:
@@ -182,19 +211,27 @@ class RequestAuthMiddleware:
                 run_id = value.decode("latin-1")
 
         user_id = _verified_user_id(_bearer_token(raw_auth))
-        # 四个值只在本次 HTTP 请求内生效。缺失的标识也要覆盖外层上下文。
+        # 五个值只在本次 HTTP 请求内生效。缺失的标识也要覆盖外层上下文。
         auth_token = request_authorization.set(raw_auth)
         user_token = request_user_id.set(user_id)
         session_token = request_session_id.set(session_id)
+        verified_token = request_session_verified.set(None)
         run_token = request_run_id.set(run_id)
         try:
             if require_request_auth() and user_id is None:
                 await _send_401(send)
                 return
+            # HTTP 模式下本地验签只回答「这张票是不是本系统签发」；账号是否还存在 /
+            # 是否已停用必须再查一次库（fail-closed），否则已停用/已删账号的旧 token
+            # 仍可经直连 ORM 的 workflow 工具读数据（R2-06）。
+            if http_transport_enabled() and user_id is not None and not await _active_user_exists(user_id):
+                await _send_401(send, message="未认证：账号不存在或已停用（请重新登录）")
+                return
 
             await self._app(scope, receive, send)
         finally:
             request_run_id.reset(run_token)
+            request_session_verified.reset(verified_token)
             request_session_id.reset(session_token)
             request_user_id.reset(user_token)
             request_authorization.reset(auth_token)
@@ -211,9 +248,10 @@ def _bearer_token(value: str) -> str:
 def _verified_user_id(token: str) -> int | None:
     """本地验签并取 ``user_id`` claim；凭据无效 / 过期 / 非 access token 返回 ``None``。
 
-    只做纯 CPU 的验签（签名 + ``exp`` + token 类型），**不查库**：共享 MCP 每个请求
-    都要判一次，而「这个用户还在不在、是否已停用」由上游 REST 的 JWT 校验与工具内
-    的 ORM 查询负责，本函数只回答「这张票是不是本系统签发、过期没有」。
+    只做纯 CPU 的验签（签名 + ``exp`` + token 类型），**不查库**：本函数只回答
+    「这张票是不是本系统签发、过期没有」。「用户还在不在、是否已停用」由
+    :class:`RequestAuthMiddleware` 在 HTTP 模式下调用 :func:`_active_user_exists`
+    与工具层 :func:`load_active_user` 负责（R2-06）。
     """
     if not token:
         return None
@@ -223,14 +261,38 @@ def _verified_user_id(token: str) -> int | None:
 
     try:
         payload: Any = AccessToken(token)
-    except TokenError:
+    except (TokenError, ValueError, TypeError, KeyError):
         return None
 
     claimed = payload.get(USER_ID_CLAIM)
     return claimed if isinstance(claimed, int) else None
 
 
-async def _send_401(send: Any) -> None:
+def load_active_user(user_id: int) -> Any | None:
+    """按 id 取**已激活**用户；不存在 / 已停用时返回 None（调用方 fail-closed）。
+
+    用 ``get_user_model()`` 而非 import ``Lawyer``（与 ``core.security.auth`` 同口径）。
+    共享 MCP 的 Bearer 仅本地验签不查库；直连 ORM 的 workflow 工具必须经此统一加载，
+    不能把「查不到/已停用」当成匿名跳过 ACL。
+    """
+    from django.contrib.auth import get_user_model
+
+    user_model = get_user_model()
+    try:
+        user = user_model.objects.get(pk=user_id)
+    except user_model.DoesNotExist:
+        return None
+    return user if getattr(user, "is_active", False) else None
+
+
+async def _active_user_exists(user_id: int) -> bool:
+    """HTTP 中间件用的异步活跃校验（查一次 DB；不存在/停用 → False）。"""
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(load_active_user, thread_sensitive=True)(user_id) is not None
+
+
+async def _send_401(send: Any, *, message: str | None = None) -> None:
     """返回 401（JSON-RPC 风格 body，兼容 MCP 客户端错误展示）。"""
     import json
 
@@ -239,7 +301,7 @@ async def _send_401(send: Any) -> None:
             "jsonrpc": "2.0",
             "error": {
                 "code": -32001,
-                "message": "未认证：共享 MCP 要求每个请求携带 Authorization: Bearer <token>",
+                "message": message or "未认证：共享 MCP 要求每个请求携带 Authorization: Bearer <token>",
             },
             "id": None,
         },

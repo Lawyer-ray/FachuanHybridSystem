@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Toaster } from '@/components/ui/sonner'
 import App from './App'
 import { useAuth } from '@/features/auth'
+import { installNativeBridge } from '@/features/copilot/nativeBridge'
 import { setupGlobalErrorLogging } from '@/lib/error-logging'
 import { setupWebVitals } from '@/lib/web-vitals'
 import { errMessage, isCapacityRejection, SessionExpiredError } from '@/lib/errors'
@@ -19,6 +20,7 @@ installViewportHeightSync()
 installThemeSync()
 void setupWebVitals()
 useAuth.getState().init()
+installNativeBridge()
 
 const queryClient = new QueryClient({
   // 变更失败的统一兜底：useMutation 自带 onError 的视为局部已处理（跳过），

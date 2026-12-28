@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fachuan_core::log_redaction;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -97,7 +98,12 @@ fn install_panic_hook() {
             } else {
                 "non-string panic payload".to_string()
             };
-            let _ = writeln!(file, "[{ts}] PANIC at {location}: {payload}");
+            let _ = writeln!(
+                file,
+                "[{ts}] PANIC at {}: {}",
+                log_redaction::redact(&location),
+                log_redaction::redact(&payload)
+            );
             let _ = file.flush();
         }
         previous(info);
@@ -130,12 +136,15 @@ impl Subscriber for FileSubscriber {
         }
         let mut visitor = FieldFormatter::default();
         event.record(&mut visitor);
+        // C-24：所有日志行在落盘 / 镜像 stderr 前统一集中脱敏（token、Authorization、路径、邮箱等），
+        // 不再只依赖调用方自觉不传敏感值。
+        let body = redact_event_body(visitor.out.trim());
         let line = format!(
             "[{}] {:<5} {} {}\n",
             now_secs(),
             meta.level(),
             meta.target(),
-            visitor.out.trim()
+            body
         );
         if self.mirror_stderr {
             let _ = std::io::stderr().write_all(line.as_bytes());
@@ -176,6 +185,11 @@ impl Visit for FieldFormatter {
     }
 }
 
+/// 单条事件正文的集中脱敏入口（抽成函数便于单测钉住管线）。
+fn redact_event_body(raw: &str) -> String {
+    log_redaction::redact(raw)
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -205,4 +219,42 @@ fn open_private_append(path: &Path) -> std::io::Result<File> {
 #[cfg(not(unix))]
 fn open_private_append(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_event_body_masks_secrets_paths_and_emails() {
+        let raw = "token=abc123 Bearer eyJx.y.z /Users/alice/起诉状.docx: alice@example.com";
+        let out = redact_event_body(raw);
+        assert!(!out.contains("abc123"));
+        assert!(!out.contains("eyJx.y.z"));
+        assert!(!out.contains("alice"));
+        assert!(!out.contains("起诉状.docx"));
+        assert!(!out.contains("alice@example.com"));
+        assert!(out.contains("%Secret%"));
+        assert!(out.contains("%Path%"));
+        assert!(out.contains("%Email%"));
+    }
+
+    #[test]
+    fn redact_event_body_flattens_newlines_and_bounds_length() {
+        let injected = redact_event_body("first line\n[ERR] forged token=secretvalue");
+        assert!(!injected.contains('\n'));
+        assert!(injected.contains("first line [ERR] forged"));
+        assert!(!injected.contains("secretvalue"));
+
+        let long = "x".repeat(log_redaction::MAX_MESSAGE_CHARS + 20);
+        let bounded = redact_event_body(&long);
+        assert_eq!(bounded.chars().count(), log_redaction::MAX_MESSAGE_CHARS + 1);
+        assert!(bounded.ends_with('…'));
+    }
+
+    #[test]
+    fn redact_event_body_plain_text_unchanged() {
+        assert_eq!(redact_event_body("starting Fachuan Linux client"), "starting Fachuan Linux client");
+        assert_eq!(redact_event_body(""), "");
+    }
 }

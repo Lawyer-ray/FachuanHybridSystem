@@ -104,7 +104,7 @@ export function PaymentPasteZone({
               type="button"
               title="移除这张图"
               aria-label="移除这张图"
-              className="flex-none rounded-tag p-0.5 text-muted-foreground/70 hover:text-foreground"
+              className="flex-none rounded-tag p-0.5 text-muted-foreground hover:text-foreground"
               onClick={onClearImage}
             >
               <X className="size-3" />

@@ -31,11 +31,44 @@ public interface ICopilotApi
 
 public sealed class LiveCopilotApi : ICopilotApi, IDisposable
 {
-    private readonly ApiClient _client;
+    /// <summary>Default max gap between SSE reads/headers before the stream is aborted.</summary>
+    public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(120);
 
-    public LiveCopilotApi(string baseUrl, AuthManager auth, HttpClient? http = null)
+    /// <summary>Fixed diagnostic detail carried in <see cref="FachuanException.Body"/> on idle timeout.</summary>
+    public const string IdleTimeoutDetail = "流式响应超时";
+
+    private readonly ApiClient _client;
+    private readonly TimeSpan _idleTimeout;
+
+    public LiveCopilotApi(string baseUrl, AuthManager auth, HttpClient? http = null, TimeSpan? idleTimeout = null)
     {
         _client = new ApiClient(baseUrl, auth, http);
+        _idleTimeout = idleTimeout ?? DefaultIdleTimeout;
+    }
+
+    /// <summary>Effective idle timeout (null-ish/infinite values disable the watchdog).</summary>
+    public TimeSpan IdleTimeout => _idleTimeout;
+
+    private bool HasIdleTimeout => _idleTimeout > TimeSpan.Zero && _idleTimeout != Timeout.InfiniteTimeSpan;
+
+    private CancellationTokenSource CreateIdleCts(CancellationToken ct)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (HasIdleTimeout) cts.CancelAfter(_idleTimeout);
+        return cts;
+    }
+
+    private void ResetIdle(CancellationTokenSource idleCts)
+    {
+        if (!HasIdleTimeout) return;
+        try
+        {
+            idleCts.CancelAfter(_idleTimeout);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Stream already finished/disposed.
+        }
     }
 
     public void Dispose() => _client.Dispose();
@@ -161,8 +194,18 @@ public sealed class LiveCopilotApi : ICopilotApi, IDisposable
         var json = JsonSerializer.Serialize(body, FachuanJson.Options);
         var url = _client.BuildUrl($"agent/sessions/{sessionId}/regenerate");
         var access = await _client.TokenStore.AccessTokenAsync(ct);
-        using var response = await OpenStreamAsync(url, json, access, ct);
-        var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var idleCts = CreateIdleCts(ct);
+        HttpResponseMessage response;
+        try
+        {
+            response = await OpenStreamAsync(url, json, access, idleCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && idleCts.IsCancellationRequested)
+        {
+            throw FachuanException.Network(IdleTimeoutDetail);
+        }
+        using var _response = response;
+        var stream = await ReadBodyStreamAsync(response, idleCts, ct);
         var decoder = new SseDecoder();
         var buffer = new byte[8192];
         while (true)
@@ -170,17 +213,22 @@ public sealed class LiveCopilotApi : ICopilotApi, IDisposable
             int read;
             try
             {
-                read = await stream.ReadAsync(buffer, ct);
+                read = await stream.ReadAsync(buffer, idleCts.Token);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (OperationCanceledException) when (idleCts.IsCancellationRequested)
+            {
+                throw FachuanException.Network(IdleTimeoutDetail);
             }
             catch (Exception e) when (e is IOException or HttpRequestException)
             {
                 throw FachuanException.Network(e.Message);
             }
             if (read == 0) break;
+            ResetIdle(idleCts);
             var chunk = new byte[read];
             Buffer.BlockCopy(buffer, 0, chunk, 0, read);
             foreach (var frame in decoder.Push(chunk)) yield return frame;
@@ -204,8 +252,18 @@ public sealed class LiveCopilotApi : ICopilotApi, IDisposable
         var url = _client.BuildUrl($"agent/sessions/{sessionId}/messages");
 
         var access = await _client.TokenStore.AccessTokenAsync(ct);
-        using var response = await OpenStreamAsync(url, json, access, ct);
-        var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var idleCts = CreateIdleCts(ct);
+        HttpResponseMessage response;
+        try
+        {
+            response = await OpenStreamAsync(url, json, access, idleCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && idleCts.IsCancellationRequested)
+        {
+            throw FachuanException.Network(IdleTimeoutDetail);
+        }
+        using var _response = response;
+        var stream = await ReadBodyStreamAsync(response, idleCts, ct);
 
         var decoder = new SseDecoder();
         var buffer = new byte[8192];
@@ -214,22 +272,39 @@ public sealed class LiveCopilotApi : ICopilotApi, IDisposable
             int read;
             try
             {
-                read = await stream.ReadAsync(buffer, ct);
+                read = await stream.ReadAsync(buffer, idleCts.Token);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (OperationCanceledException) when (idleCts.IsCancellationRequested)
+            {
+                throw FachuanException.Network(IdleTimeoutDetail);
             }
             catch (Exception e) when (e is IOException or HttpRequestException)
             {
                 throw FachuanException.Network(e.Message);
             }
             if (read == 0) break;
+            ResetIdle(idleCts);
             var chunk = new byte[read];
             Buffer.BlockCopy(buffer, 0, chunk, 0, read);
             foreach (var frame in decoder.Push(chunk)) yield return frame;
         }
         foreach (var frame in decoder.Finish()) yield return frame;
+    }
+
+    private static async Task<Stream> ReadBodyStreamAsync(HttpResponseMessage response, CancellationTokenSource idleCts, CancellationToken callerCt)
+    {
+        try
+        {
+            return await response.Content.ReadAsStreamAsync(idleCts.Token);
+        }
+        catch (OperationCanceledException) when (!callerCt.IsCancellationRequested && idleCts.IsCancellationRequested)
+        {
+            throw FachuanException.Network(IdleTimeoutDetail);
+        }
     }
 
     private async Task<HttpResponseMessage> OpenStreamAsync(Uri url, string json, string? access, CancellationToken ct)

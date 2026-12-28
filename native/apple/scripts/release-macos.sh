@@ -17,6 +17,12 @@
 #   RELEASE_NOTES_LINK   sparkle:fullReleaseNotesLink 链接（可选）
 #   ALLOW_PLACEHOLDER_SPARKLE_KEY=1 仅本地演练：允许占位符/无效公钥继续（产物不会启用 Sparkle）
 #   ALLOW_DEFAULT_VERSION=1 仅本地演练：允许 1.0 / 1.0.0 占位版本继续（默认拒绝）
+#   RELEASE_CHANNEL      发布通道：stable（默认，全所稳定版）/ beta（先锋尝鲜）
+#   BUILD_DIR            构建缓存根目录（默认 dist；历史已发布 DMG 保留在 ${BUILD_DIR}/history 最近 3 个）
+#   SPARKLE_BIN_DIR      Sparkle 发行包 bin 目录（默认取 SPARKLE_SIGN_UPDATE 所在目录，内含 BinaryDelta）
+#   EXISTING_APPCAST     可选：已有 appcast.xml 路径（显式指定时优先于 APPCAST_FEED_PATH）
+#   APPCAST_FEED_PATH    可选：增量 appcast 缓存路径（默认 ${BUILD_DIR}/appcast.xml，存在则自动合并并回写）
+#   DSYM_ARCHIVE_DIR     可选：.dSYM 归档制品目录（默认与 OUT_DIR 相同）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -30,6 +36,11 @@ BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 DOWNLOAD_BASE_URL="${DOWNLOAD_BASE_URL:-https://app.xlaw.top/releases}"
 ALLOW_PLACEHOLDER_SPARKLE_KEY="${ALLOW_PLACEHOLDER_SPARKLE_KEY:-0}"
 ALLOW_DEFAULT_VERSION="${ALLOW_DEFAULT_VERSION:-0}"
+RELEASE_CHANNEL="${RELEASE_CHANNEL:-stable}"
+BUILD_DIR="${BUILD_DIR:-dist}"
+HISTORY_DIR="${BUILD_DIR}/history"
+HISTORY_KEEP=3
+SPARKLE_BIN_DIR="${SPARKLE_BIN_DIR:-$(dirname "${SPARKLE_SIGN_UPDATE}")}"
 VERSION_XCCONFIG="Version.xcconfig"
 APP_VERSION_INPUT="${APP_VERSION:-}"
 
@@ -135,6 +146,253 @@ sparkle_key_failure() {
   exit 1
 }
 
+# 将 archive 的 dSYMs 打包为 FachuanMac-<version>-<build>-dSYMs.zip，并写入 Version.xcconfig 的 commit SHA 清单。
+archive_dsyms() {
+  local archive_path="$1"
+  local out_dir="$2"
+  local app_version="$3"
+  local build_number="$4"
+  local dest_dir="$5"
+  local dsym_dir="${archive_path}/dSYMs"
+  if [[ ! -d "${dsym_dir}" ]]; then
+    echo "ERROR: 归档失败：archive 缺少 dSYMs 目录：${dsym_dir}" >&2
+    return 1
+  fi
+  local stem="FachuanMac-${app_version}-${build_number}-dSYMs"
+  local zip_name="${stem}.zip"
+  local manifest_name="${stem}.json"
+  local zip_path="${out_dir}/${zip_name}"
+  local manifest_path="${out_dir}/${manifest_name}"
+  ditto -c -k --keepParent "${dsym_dir}" "${zip_path}"
+  local git_sha="unknown"
+  if command -v git >/dev/null 2>&1 && git rev-parse --verify HEAD >/dev/null 2>&1; then
+    git_sha="$(git rev-parse HEAD)"
+  fi
+  local xcconfig_sha="unknown"
+  if command -v shasum >/dev/null 2>&1 && [[ -f "${VERSION_XCCONFIG}" ]]; then
+    xcconfig_sha="$(shasum -a 256 "${VERSION_XCCONFIG}" | awk '{print $1}')"
+  fi
+  python3 - "${manifest_path}" "${app_version}" "${build_number}" "${git_sha}" "${xcconfig_sha}" "${zip_name}" <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+manifest = Path(sys.argv[1])
+payload = {
+    "app": "FachuanMac",
+    "version": sys.argv[2],
+    "build": sys.argv[3],
+    "gitCommitSHA": sys.argv[4],
+    "versionXcconfig": "Version.xcconfig",
+    "versionXcconfigSHA256": sys.argv[5],
+    "dsymArchive": sys.argv[6],
+    "createdAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+manifest.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+  if [[ "${dest_dir}" != "${out_dir}" ]]; then
+    mkdir -p "${dest_dir}"
+    cp -f "${zip_path}" "${dest_dir}/${zip_name}"
+    cp -f "${manifest_path}" "${dest_dir}/${manifest_name}"
+  fi
+  echo "      .dSYM 归档：${zip_path}"
+  echo "      .dSYM 清单：${manifest_path}（git ${git_sha}）"
+}
+
+# 读取历史发布 DMG，调用 Sparkle BinaryDelta create 生成 FachuanMac-<old>-to-<new>.delta 并签名。
+# 工具缺失或生成/签名失败时跳过并明示（返回 0，不阻断发布）。
+generate_release_deltas() {
+  local history_dir="$1"
+  local out_dir="$2"
+  local dmg_path="$3"
+  local app_version="$4"
+  local build_number="$5"
+  local download_base_url="$6"
+  local sign_tool="$7"
+  local binary_delta="$8"
+  local manifest_path="$9"
+  local entries_dir="${out_dir}/.delta-entries"
+  rm -rf "${entries_dir}"
+  mkdir -p "${entries_dir}"
+  if [[ ! -x "${binary_delta}" ]]; then
+    echo "⚠️  跳过 .delta 差分生成：未找到可执行的 Sparkle BinaryDelta（${binary_delta}），appcast 仅含完整 DMG。" >&2
+    printf '{"deltas": []}\n' > "${manifest_path}"
+    return 0
+  fi
+  local index_file="${history_dir}/index.json"
+  local entry_index=0
+  if [[ -f "${index_file}" ]]; then
+    while IFS=$'\t' read -r old_version old_build old_dmg; do
+      if [[ -z "${old_version}" || -z "${old_build}" || ! -f "${old_dmg}" ]]; then
+        continue
+      fi
+      local delta_name="FachuanMac-${old_version}-to-${app_version}.delta"
+      local delta_path="${out_dir}/${delta_name}"
+      if ! "${binary_delta}" create "${old_dmg}" "${dmg_path}" "${delta_path}" >/dev/null 2>&1; then
+        echo "⚠️  .delta 生成失败，已跳过：${old_version} → ${app_version}" >&2
+        rm -f "${delta_path}"
+        continue
+      fi
+      local delta_attrs=""
+      if ! delta_attrs="$("${sign_tool}" "${delta_path}" 2>/dev/null)"; then
+        echo "⚠️  .delta 签名失败，已跳过：${delta_name}" >&2
+        rm -f "${delta_path}"
+        continue
+      fi
+      local delta_sig=""
+      delta_sig="$(printf '%s' "${delta_attrs}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
+      if [[ -z "${delta_sig}" ]]; then
+        echo "⚠️  .delta 签名提取失败，已跳过：${delta_name}" >&2
+        rm -f "${delta_path}"
+        continue
+      fi
+      local delta_url="${download_base_url}/${delta_name}"
+      entry_index=$((entry_index + 1))
+      python3 - "${entries_dir}/$(printf '%03d' "${entry_index}").json" \
+        "${old_build}" "${old_version}" "${delta_path}" "${delta_url}" "${delta_sig}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+Path(sys.argv[1]).write_text(
+    json.dumps(
+        {
+            "fromVersion": sys.argv[2],
+            "fromShortVersion": sys.argv[3],
+            "path": sys.argv[4],
+            "url": sys.argv[5],
+            "edSignature": sys.argv[6],
+        },
+        ensure_ascii=False,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+PY
+      echo "      .delta：${delta_name}"
+    done < <(python3 - "${index_file}" "${history_dir}" "${build_number}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+index_path = Path(sys.argv[1])
+history_dir = Path(sys.argv[2])
+current_build = sys.argv[3]
+try:
+    raw = json.loads(index_path.read_text(encoding="utf-8"))
+except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    raw = []
+entries = raw.get("releases", []) if isinstance(raw, dict) else raw
+if not isinstance(entries, list):
+    entries = []
+for entry in reversed(entries[-3:]):
+    if not isinstance(entry, dict):
+        continue
+    version = str(entry.get("version", "")).strip()
+    build = str(entry.get("build", "")).strip()
+    dmg_name = str(entry.get("dmg", "")).strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){1,2}", version) or not build.isdigit():
+        continue
+    if build == current_build or not dmg_name:
+        continue
+    dmg_path = history_dir / dmg_name
+    if not dmg_path.is_file():
+        continue
+    print(f"{version}\t{build}\t{dmg_path}")
+PY
+    )
+  fi
+  python3 - "${manifest_path}" "${entries_dir}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+entries_dir = Path(sys.argv[2])
+deltas = []
+if entries_dir.is_dir():
+    for entry_path in sorted(entries_dir.glob("*.json")):
+        try:
+            payload = json.loads(entry_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict):
+            deltas.append(payload)
+manifest_path.write_text(
+    json.dumps({"deltas": deltas}, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
+  rm -rf "${entries_dir}"
+  if [[ "${entry_index}" -eq 0 ]]; then
+    echo "      未生成 .delta（无历史 DMG 或工具跳过）；appcast 仅含完整 DMG。"
+  fi
+  return 0
+}
+
+# 把本次已发布 DMG 记入历史并只保留最近 N 个（默认 3），供下次发布生成 .delta。
+record_release_history() {
+  local history_dir="$1"
+  local dmg_path="$2"
+  local app_version="$3"
+  local build_number="$4"
+  local keep="$5"
+  mkdir -p "${history_dir}"
+  local dmg_name
+  dmg_name="$(basename "${dmg_path}")"
+  cp -f "${dmg_path}" "${history_dir}/${dmg_name}"
+  python3 - "${history_dir}/index.json" "${app_version}" "${build_number}" "${dmg_name}" "${keep}" <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+index_path = Path(sys.argv[1])
+version = sys.argv[2]
+build = sys.argv[3]
+dmg_name = sys.argv[4]
+keep = max(int(sys.argv[5]), 1)
+entries = []
+if index_path.is_file():
+    try:
+        raw = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raw = []
+    if isinstance(raw, dict):
+        raw = raw.get("releases", [])
+    if isinstance(raw, list):
+        entries = [
+            entry
+            for entry in raw
+            if isinstance(entry, dict)
+            and entry.get("version")
+            and entry.get("build")
+            and entry.get("dmg")
+        ]
+entries = [entry for entry in entries if str(entry.get("build")) != build]
+entries.append(
+    {
+        "version": version,
+        "build": build,
+        "dmg": dmg_name,
+        "publishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+)
+removed = entries[:-keep] if len(entries) > keep else []
+kept = entries[-keep:]
+for entry in removed:
+    stale = index_path.parent / str(entry["dmg"])
+    if stale.is_file():
+        stale.unlink()
+index_path.write_text(
+    json.dumps({"releases": kept}, ensure_ascii=False, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
+}
+
 PROJECT_SPARKLE_KEY="$(awk '
   /^[[:space:]]*SPARKLE_PUBLIC_ED_KEY:/ {
     val = $0
@@ -148,6 +406,10 @@ PROJECT_SPARKLE_KEY="$(awk '
 EFFECTIVE_SPARKLE_KEY="${SPARKLE_PUBLIC_ED_KEY:-${PROJECT_SPARKLE_KEY}}"
 
 echo "[0/6] Preflight 校验版本号与 Sparkle EdDSA 公钥..."
+if [[ "${RELEASE_CHANNEL}" != "stable" && "${RELEASE_CHANNEL}" != "beta" ]]; then
+  echo "ERROR: 发布中止：RELEASE_CHANNEL='${RELEASE_CHANNEL}' 非法（仅支持 stable 或 beta）。" >&2
+  exit 1
+fi
 # 版本号：Version.xcconfig 是单一来源；未传 APP_VERSION 时直接取它，传了则必须与它一致。
 if ! SOURCE_APP_VERSION="$(xcconfig_value "${VERSION_XCCONFIG}" MARKETING_VERSION)"; then
   echo "ERROR: 发布中止：无法从 ${VERSION_XCCONFIG} 读取唯一的 MARKETING_VERSION。" >&2
@@ -193,7 +455,7 @@ if [[ -n "${PREVIOUS_APP_VERSION:-}" ]]; then
     exit 1
   fi
 fi
-OUT_DIR="dist/macos-${APP_VERSION}"
+OUT_DIR="${BUILD_DIR}/macos-${APP_VERSION}"
 ARCHIVE_PATH="${OUT_DIR}/FachuanMac.xcarchive"
 EXPORT_DIR="${OUT_DIR}/export"
 APP_ZIP="${OUT_DIR}/Fachuan-macOS-${APP_VERSION}.app.zip"
@@ -224,6 +486,8 @@ xcodebuild -project Fachuan.xcodeproj \
   OTHER_CODE_SIGN_FLAGS="--timestamp --options runtime" \
   ${XCODEBUILD_KEY_ARGS[@]+"${XCODEBUILD_KEY_ARGS[@]}"} \
   archive
+
+archive_dsyms "${ARCHIVE_PATH}" "${OUT_DIR}" "${APP_VERSION}" "${BUILD_NUMBER}" "${DSYM_ARCHIVE_DIR:-${OUT_DIR}}"
 
 APP_PATH="${ARCHIVE_PATH}/Products/Applications/法穿SI Copilot.app"
 SIGNED_APP="${EXPORT_DIR}/法穿SI Copilot.app"
@@ -290,6 +554,17 @@ if [ -z "${ED_SIGNATURE}" ]; then
   echo "EdDSA 签名提取失败：${SIGN_ATTRS}" >&2
   exit 1
 fi
+DELTA_MANIFEST="${OUT_DIR}/delta-manifest.json"
+generate_release_deltas \
+  "${HISTORY_DIR}" \
+  "${OUT_DIR}" \
+  "${DMG_PATH}" \
+  "${APP_VERSION}" \
+  "${BUILD_NUMBER}" \
+  "${DOWNLOAD_BASE_URL}" \
+  "${SPARKLE_SIGN_UPDATE}" \
+  "${SPARKLE_BIN_DIR}/BinaryDelta" \
+  "${DELTA_MANIFEST}"
 APPCAST_ARGS=(
   --version "${APP_VERSION}"
   --build "${BUILD_NUMBER}"
@@ -298,6 +573,8 @@ APPCAST_ARGS=(
   --bundle-id "${BUNDLE_ID}"
   --ed-signature "${ED_SIGNATURE}"
   --require-ed-signature
+  --channel "${RELEASE_CHANNEL}"
+  --delta-manifest "${DELTA_MANIFEST}"
   --out-dir "${OUT_DIR}"
 )
 if [[ -n "${RELEASE_NOTES_FILE:-}" ]]; then
@@ -306,6 +583,19 @@ fi
 if [[ -n "${RELEASE_NOTES_LINK:-}" ]]; then
   APPCAST_ARGS+=(--release-notes-link "${RELEASE_NOTES_LINK}")
 fi
+APPCAST_FEED_PATH="${APPCAST_FEED_PATH:-${BUILD_DIR}/appcast.xml}"
+EXISTING_APPCAST_EFFECTIVE="${EXISTING_APPCAST:-}"
+if [[ -z "${EXISTING_APPCAST_EFFECTIVE}" && -f "${APPCAST_FEED_PATH}" ]]; then
+  EXISTING_APPCAST_EFFECTIVE="${APPCAST_FEED_PATH}"
+fi
+if [[ -n "${EXISTING_APPCAST_EFFECTIVE}" && -f "${EXISTING_APPCAST_EFFECTIVE}" ]]; then
+  APPCAST_ARGS+=(--existing-appcast "${EXISTING_APPCAST_EFFECTIVE}")
+fi
 python3 scripts/generate-appcast.py "${APPCAST_ARGS[@]}"
+mkdir -p "$(dirname "${APPCAST_FEED_PATH}")"
+if [[ "${OUT_DIR}/appcast.xml" != "${APPCAST_FEED_PATH}" ]]; then
+  cp -f "${OUT_DIR}/appcast.xml" "${APPCAST_FEED_PATH}"
+fi
+record_release_history "${HISTORY_DIR}" "${DMG_PATH}" "${APP_VERSION}" "${BUILD_NUMBER}" "${HISTORY_KEEP}"
 
 echo "完成：${DMG_PATH}"

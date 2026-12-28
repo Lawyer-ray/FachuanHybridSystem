@@ -292,6 +292,14 @@ def create_source(request: Any, payload: MessageSourceCreateIn) -> tuple[int, Me
         "sender_blacklist": payload.sender_blacklist,
     }
 
+    _validate_source_targets(
+        mail_protocol=kwargs["mail_protocol"],
+        imap_host=kwargs["imap_host"],
+        imap_port=kwargs["imap_port"],
+        ews_url=kwargs["ews_url"],
+        credential=credential,
+    )
+
     from apps.message_hub.services.inbox_query import create_source
 
     source = create_source(**kwargs)
@@ -361,9 +369,43 @@ def update_source(request: Any, source_id: int, payload: MessageSourceUpdateIn) 
             text = text.strip()
         setattr(source, field, text if field in _max_lengths else value)
         update_fields.append(field)
+    if update_fields and {"mail_protocol", "imap_host", "imap_port", "ews_url"} & set(update_fields):
+        # R2-02：改连接目标等于改后续同步/回源要连的地址，保存时就必须过与同步同口径的
+        # 出站守卫（公网 + IMAP 143/993 + EWS https/443），不让内网/明文地址落库后再被同步任务使用。
+        _validate_source_targets(
+            mail_protocol=source.mail_protocol,
+            imap_host=source.imap_host,
+            imap_port=int(source.imap_port or 993),
+            ews_url=source.ews_url,
+            credential=getattr(source, "credential", None),
+        )
     if update_fields:
         source.save(update_fields=update_fields)
     return source
+
+
+def _validate_source_targets(
+    *,
+    mail_protocol: str,
+    imap_host: str,
+    imap_port: int,
+    ews_url: str,
+    credential: Any | None,
+) -> None:
+    """保存消息来源前校验连接目标（R2-02：与同步/测连同口径的共享 SSRF 守卫）。"""
+    from apps.core.utils.outbound_guard import OutboundTargetError
+    from apps.message_hub.services.mail_target_guard import blocked_target_message, validate_source_connection_targets
+
+    try:
+        validate_source_connection_targets(
+            mail_protocol=mail_protocol,
+            imap_host=imap_host,
+            imap_port=imap_port,
+            ews_url=ews_url,
+            credential=credential,
+        )
+    except OutboundTargetError as exc:
+        raise ValidationException(blocked_target_message(exc), code="MAIL_TARGET_BLOCKED") from exc
 
 
 def _validate_mail_protocol(raw: str) -> str:

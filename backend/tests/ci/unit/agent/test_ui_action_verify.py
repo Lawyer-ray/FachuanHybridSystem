@@ -85,6 +85,7 @@ def _default_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FACHUAN_UI_ACTION", raising=False)
     monkeypatch.setenv(ack.ACK_WAIT_ENV, "0")
     ack._PENDING.clear()
+    ack._UNAUDITED_CALLS.clear()
 
 
 @pytest.fixture(autouse=True)

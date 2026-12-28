@@ -240,7 +240,7 @@ export function ConflictSidePanel({
             onClick={onClose}
             aria-label="关闭利冲详情"
             title="关闭"
-            className="flex-none rounded-tag p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground"
+            className="flex-none rounded-tag p-[1px] text-muted-foreground hover:bg-secondary-foreground/10 hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -268,7 +268,7 @@ export function ConflictSidePanel({
             </div>
             {/* 两个身份标签反复出现在这个栏里，就地给一行解释：不带这句，「案中他方」在律师眼里
                 就是「是我们自己的案子却被判成对方」，而这恰恰是判定依据最该被看懂的地方。 */}
-            <p className="text-micro leading-[1.55] text-muted-foreground/80">
+            <p className="text-micro leading-[1.55] text-muted-foreground">
               「本所客户」= 那件案子里我们代理的就是这个人；「案中他方」= 我们代理的是别人。
             </p>
           </>
@@ -276,7 +276,7 @@ export function ConflictSidePanel({
       </div>
 
       <footer className="flex flex-none items-center justify-between gap-2 border-t border-border-light px-3 py-1.5">
-        <span className="text-micro leading-[1.5] text-muted-foreground/80">
+        <span className="text-micro leading-[1.5] text-muted-foreground">
           预查结果，正式结论以 OA 立项申请里的利冲审批为准
         </span>
         {onRetry && !loading && (lookup.error || verdict === 'unknown') && (

@@ -186,7 +186,15 @@ data class CompactReceipt(
 )
 
 @Serializable
-data class ContextUsage(val used: Int? = null, val total: Int? = null) {
+data class ContextUsage(
+    val used: Int? = null,
+    val total: Int? = null,
+    // 会话累计（最新一轮 SessionStats 快照）四类 token 明细：旧构造/流式增量未刷新时为 null，不伪造 0。
+    @SerialName("input_tokens") val inputTokens: Int? = null,
+    @SerialName("output_tokens") val outputTokens: Int? = null,
+    @SerialName("cache_read_tokens") val cacheReadTokens: Int? = null,
+    @SerialName("cache_write_tokens") val cacheWriteTokens: Int? = null,
+) {
     val percent: Int?
         get() {
             val u = used ?: return null
@@ -250,6 +258,18 @@ data class AttachmentReceipt(
 
 @Serializable
 data class AbortReceipt(val success: Boolean = false, val disposition: String = "")
+
+/**
+ * 运行中插话 / 追问的回执（`POST /agent/sessions/{id}/steer` 与 `.../follow-up`，L2）。
+ * `disposition`：`queued` / `follow_up`（已排队，本轮结束后送达）、`handled`（已插入当前回答）、
+ * `dropped` / `queue_full`（未送达）。后端回执 `success` 与 disposition 同源（见 `chat_api._steer_out`）。
+ */
+@Serializable
+data class SteerReceipt(val success: Boolean = false, val disposition: String = "")
+
+/** `DELETE /agent/sessions/{id}/queue` 的回执：撤回的排队消息文本列表（L2）。 */
+@Serializable
+data class ClearQueueReceipt(val success: Boolean = false, val messages: List<String> = emptyList())
 
 @Serializable
 data class RatingReceipt(@SerialName("message_id") val messageId: Int = 0, val rating: String = "")
@@ -388,7 +408,7 @@ data class StreamActivityRecord(
     val work: JsonObject? = null,
 )
 
-/** `ui_action` / `ui_snapshot_request` 落点（本轮只保留记录，不发回执网络请求）。 */
+/** `ui_action` / `ui_snapshot_request` 落点（转录内保留记录；实时回执由 Store 发、replay 不重发）。 */
 data class UiActionRecord(
     val type: String,
     val id: String,
@@ -398,6 +418,14 @@ data class UiActionRecord(
     val batchId: String? = null,
     val sequence: Int? = null,
 )
+
+/** `POST /agent/ui-action-results` 回执（`success=false` 不是错误：等待方可能已超时）。 */
+@Serializable
+data class UiActionReceipt(val accepted: Boolean? = null, val success: Boolean? = null, val note: String? = null)
+
+/** `POST /agent/ui-snapshots/{request_id}` 回执（`success=false` 不是错误：等待方可能已超时）。 */
+@Serializable
+data class UiSnapshotReceipt(val accepted: Boolean? = null, val success: Boolean? = null, val note: String? = null)
 
 /** 历史用户消息里 `[已上传附件：name (attachment_id=…)]` 解析出的可点击附件引用（X4）。 */
 @Serializable
@@ -868,3 +896,26 @@ data class SkillSummary(
 /** `GET /agent/skills` 信封 `{skills: [...]}`。 */
 @Serializable
 data class SkillListDto(val skills: List<SkillSummary> = emptyList())
+
+/** `POST/DELETE /agent/devices/push` 回执（后端 `PushDeviceAck` 固定 `{"ok": true}`）。 */
+@Serializable
+data class PushDeviceAck(val ok: Boolean = true)
+
+/** `GET /agent/bots` 清单项：专业 Bot（按业务范围 `global`/`contract`/`case` 可复用）。 */
+@Serializable
+data class AgentBot(
+    @SerialName("bot_id") val botId: String = "",
+    val name: String = "",
+    @SerialName("agent_kind") val agentKind: String = "pi",
+    val model: String = "",
+    @SerialName("scope_origin") val scopeOrigin: String = "global",
+    @SerialName("scope_ref_id") val scopeRefId: Int? = null,
+    @SerialName("scope_title") val scopeTitle: String = "",
+    @SerialName("approval_tier") val approvalTier: String = "",
+    val skills: List<String> = emptyList(),
+    val instructions: String = "",
+    @SerialName("is_builtin") val isBuiltin: Boolean = false,
+    @SerialName("owner_id") val ownerId: Int? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)

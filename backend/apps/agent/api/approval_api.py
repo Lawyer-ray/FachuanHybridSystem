@@ -10,19 +10,23 @@ import logging
 import os
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.http import HttpResponse
 from django.utils import timezone
 from ninja import Query, Router, Schema
+from ninja.errors import HttpError
 
 from apps.core.http.download import build_download_response
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..models import AgentApproval
+from ..pi.approval_token import verify_approval_token
 from ..schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
 from ..services.approval import RiskLevel, _waiter_is_alive, classify_risk, decide_approval, get_approval_for_decision
 from ..services.approval import list_approvals as list_approval_records
 from ..services.approval import list_pending_for_user as list_pending_approvals
 from ..services.approval import needs_second_confirmation, request_approval
+from ..services.approval.policy import get_global_approval_mode, set_global_approval_mode
 from ..services.approval.queries import approval_export_csv, list_approvals_for_export
 from ._helpers import _current_user, _user_id
 
@@ -31,16 +35,31 @@ logger = logging.getLogger(__name__)
 router = Router(tags=["Agent 审批"], auth=JWTOrSessionAuth())
 
 
-def _internal_token_ok(request: Any) -> bool:
-    """extension 回调的服务间鉴权。
+def _internal_token_ok(
+    request: Any,
+    *,
+    user_id: int | None = None,
+    session_id: str | None = None,
+    run_id: str = "",
+) -> bool:
+    """extension 回调鉴权：会话级审批 token 优先，兼容共享密钥。
 
-    - 配置了 ``FACHUAN_INTERNAL_TOKEN``：常数时间比对（防时序侧信道）。
-    - 未配置：**仅 DEBUG 开发态放行**并告警；非 DEBUG 一律拒绝（fail-closed）。
-      extension 没有用户会话，这个 token 是该端点唯一的鉴权手段。
+    两条通路（A-13）：
+
+    - **会话级短期 token**（``FACHUAN_APPROVAL_TOKEN``，正常路径）：由
+      :mod:`apps.agent.pi.approval_token` 按本次 session/user/run 铸造，服务端校验
+      签名、时效与绑定字段完全一致才放行——令牌外泄也只能替这一场会话发审批。
+    - **共享密钥**（``FACHUAN_INTERNAL_TOKEN``，向后兼容旧 extension/运维脚本）：
+      常数时间比对。新部署不再把它注入 pi 子进程（见 ``services/chat/env.py``）。
+    - 两者均未配置：**仅 DEBUG 开发态放行**并告警；非 DEBUG 一律拒绝（fail-closed）。
     """
-    expected = os.environ.get("FACHUAN_INTERNAL_TOKEN", "").strip()
     headers = getattr(request, "headers", None)
-    provided = headers.get("X-Internal-Token", "") if headers is not None else ""
+    provided = str(headers.get("X-Internal-Token", "") if headers is not None else "").strip()
+    expected = os.environ.get("FACHUAN_INTERNAL_TOKEN", "").strip()
+    if expected and provided and hmac.compare_digest(provided.encode(), expected.encode()):
+        return True
+    if verify_approval_token(provided, session_id=session_id, user_id=user_id, run_id=run_id):
+        return True
     if not expected:
         from django.conf import settings as dj_settings
 
@@ -49,7 +68,7 @@ def _internal_token_ok(request: Any) -> bool:
             return True
         logger.error("生产环境未配置 FACHUAN_INTERNAL_TOKEN，审批回调已拒绝")
         return False
-    return hmac.compare_digest(str(provided).encode(), expected.encode())
+    return False
 
 
 def _may_decide(user: Any, record: AgentApproval) -> bool:
@@ -66,7 +85,12 @@ async def pi_approval_request(request: Any, payload: PiApprovalIn) -> Any:  # pr
 
     鉴权：``X-Internal-Token`` 头（extension 没有用户会话，不走 JWT）。
     """
-    if not _internal_token_ok(request):
+    if not _internal_token_ok(
+        request,
+        user_id=payload.user_id or None,
+        session_id=payload.session_id or None,
+        run_id=payload.run_id,
+    ):
         return PiApprovalOut(approved=False, reason="鉴权失败")
 
     level = classify_risk(payload.tool, payload.args)
@@ -187,6 +211,38 @@ async def list_approvals(request: Any, limit: int = 50) -> list[dict[str, Any]]:
         }
         for a in records
     ]
+
+
+class ApprovalModeIn(Schema):
+    mode: str
+
+
+class ApprovalModeOut(Schema):
+    mode: str
+    critical_protected: bool = True
+
+
+@router.get("/approval/mode", response=ApprovalModeOut)
+async def get_approval_mode(request: Any) -> ApprovalModeOut:
+    """读取当前用户的全局审批模式（``ask`` 默认需审批 / ``allow_all`` 放开全部权限）。"""
+    uid = _user_id(request)
+    if uid is None:
+        raise HttpError(401, "未登录")
+    mode = await sync_to_async(get_global_approval_mode, thread_sensitive=True)(user_id=uid)
+    return ApprovalModeOut(mode=mode, critical_protected=True)
+
+
+@router.put("/approval/mode", response=ApprovalModeOut)
+async def update_approval_mode(request: Any, body: ApprovalModeIn) -> ApprovalModeOut:
+    """切换当前用户的全局审批模式（复用 AgentApprovalPolicy，批量清空/全删等 critical 级仍受保护）。"""
+    uid = _user_id(request)
+    if uid is None:
+        raise HttpError(401, "未登录")
+    try:
+        saved = await sync_to_async(set_global_approval_mode, thread_sensitive=True)(user_id=uid, mode=body.mode)
+    except ValueError as exc:
+        raise HttpError(422, str(exc)) from exc
+    return ApprovalModeOut(mode=saved, critical_protected=True)
 
 
 @router.get("/approvals/export")

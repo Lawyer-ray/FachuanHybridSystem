@@ -22,7 +22,7 @@ function Field({
       {error ? (
         <span className="text-meta text-status-red-fg">{error}</span>
       ) : hint ? (
-        <span className="text-meta text-muted-foreground/80">{hint}</span>
+        <span className="text-meta text-muted-foreground">{hint}</span>
       ) : null}
     </label>
   )
@@ -131,7 +131,7 @@ export function BasicFieldsSection({
           onChange={(e) => onChange({ isFiled: e.target.checked })}
         />
         已建档
-        <span className="text-meta text-muted-foreground/80">（建档编号由后端生成，不在这里填）</span>
+        <span className="text-meta text-muted-foreground">（建档编号由后端生成，不在这里填）</span>
       </label>
 
       {stageOptions.length > 0 && (
@@ -156,7 +156,7 @@ export function BasicFieldsSection({
           {errors.stages ? (
             <span className="text-meta text-status-red-fg">{errors.stages}</span>
           ) : (
-            <span className="text-meta text-muted-foreground/80">
+            <span className="text-meta text-muted-foreground">
               这里勾的只是「合同约定了哪些程序」；具体案件在详情页左栏推进。
             </span>
           )}

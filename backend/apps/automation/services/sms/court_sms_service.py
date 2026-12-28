@@ -26,7 +26,13 @@ from ._sms_case_binding_mixin import SMSCaseBindingMixin
 from ._sms_document_mixin import SMSDocumentMixin
 from ._sms_download_mixin import SMSDownloadMixin
 from .case_matcher import CaseMatcher
-from .court_sms_delivery_dedup import build_delivery_event_key, build_lookup_keys
+from .court_sms_content_dedup import CourtSMSContentDedupService, case_dedup_lock
+from .court_sms_delivery_dedup import (
+    build_delivery_event_key,
+    build_lookup_keys,
+    extract_delivery_event_id_from_content,
+    find_active_delivery_duplicate,
+)
 from .court_sms_document_intake import CourtSMSDocumentIntakeService
 from .preservation_term_notice import PreservationTermNotice, detect_term_notice
 from .sms_parser_service import SMSParserService
@@ -358,7 +364,26 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 normalized_content = f"{normalized_content}\n\n【{materials_label}】{'、'.join(names)}"
 
         try:
-            # 提交前查重：命中窗口内同内容的既有记录则幂等返回
+            # 1. 跨通道送达事件 ID 查重（一张网 sdbh / 地方送达平台 ID）：
+            #    与收件箱桥接、后四位代收共用同一 delivery_event_id 口径；
+            #    失败记录不阻挡后续通道补救，有效/已完成记录直接幂等返回。
+            delivery_event_id = extract_delivery_event_id_from_content(normalized_content)
+            if delivery_event_id:
+                duplicate_by_event = find_active_delivery_duplicate(
+                    delivery_event_id,
+                    incoming_has_documents=bool(materials),
+                    model_cls=CourtSMS,
+                )
+                if duplicate_by_event is not None:
+                    logger.info(
+                        "法院送达命中跨通道去重（delivery_event_id=%s），复用既有记录: SMS ID=%s",
+                        delivery_event_id,
+                        duplicate_by_event.id,
+                    )
+                    duplicate_by_event.material_intake_result = None  # type: ignore[attr-defined]
+                    return duplicate_by_event
+
+            # 2. 窗口内同内容查重（转发器短时重试 / 重复点击）
             duplicate = (
                 CourtSMS.objects.filter(delivery_event_key__in=build_lookup_keys(normalized_content, received_at))
                 .order_by("id")
@@ -374,6 +399,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 received_at=received_at,
                 status=CourtSMSStatus.PENDING,
                 document_file_paths=[],
+                delivery_event_id=delivery_event_id,
                 delivery_event_key=build_delivery_event_key(normalized_content, received_at),
                 source_channel=source_channel or CourtSMSSource.COURT_SMS,
                 sender=(sender or "").strip()[:64],
@@ -464,26 +490,31 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
 
             logger.info("手动指定案件成功: SMS ID=%s, Case ID=%s", sms_id, case_id)
 
-            success = self._create_case_binding(sms)
-            if success:
-                # 检查文书是否已完成重命名，避免重复执行 renaming 阶段
-                has_renamed_files = self._has_renamed_documents(sms)
-                if has_renamed_files:
-                    # 文书已重命名，只需将附件重新绑定到新的 case_log
-                    self._reattach_existing_documents(sms)
-                    sms.status = CourtSMSStatus.NOTIFYING
-                    sms.save()
-                    logger.info("案件绑定创建成功，文书已重命名，跳过重命名阶段: SMS ID=%s", sms_id)
+            with case_dedup_lock(case_id):
+                dedup_result = self._apply_content_dedup_before_binding(sms)
+                if dedup_result == "skip_all":
+                    return sms
+
+                success = self._create_case_binding(sms)
+                if success:
+                    # 检查文书是否已完成重命名，避免重复执行 renaming 阶段
+                    has_renamed_files = self._has_renamed_documents(sms)
+                    if has_renamed_files:
+                        # 文书已重命名，只需将附件重新绑定到新的 case_log
+                        self._reattach_existing_documents(sms)
+                        sms.status = CourtSMSStatus.NOTIFYING
+                        sms.save()
+                        logger.info("案件绑定创建成功，文书已重命名，跳过重命名阶段: SMS ID=%s", sms_id)
+                    else:
+                        sms.status = CourtSMSStatus.RENAMING
+                        sms.save()
+                        logger.info("案件绑定创建成功，进入重命名阶段: SMS ID=%s", sms_id)
                 else:
-                    sms.status = CourtSMSStatus.RENAMING
+                    sms.status = CourtSMSStatus.FAILED
+                    sms.error_message = "创建案件绑定失败"
                     sms.save()
-                    logger.info("案件绑定创建成功，进入重命名阶段: SMS ID=%s", sms_id)
-            else:
-                sms.status = CourtSMSStatus.FAILED
-                sms.error_message = "创建案件绑定失败"
-                sms.save()
-                logger.error("案件绑定创建失败: SMS ID=%s", sms_id)
-                return sms
+                    logger.error("案件绑定创建失败: SMS ID=%s", sms_id)
+                    return sms
 
             # 入队必须等事务提交后再发：本方法整体在 @transaction.atomic 里，
             # 若在此期间就把任务推给 worker，worker 可能在事务未提交前就读 DB，
@@ -773,6 +804,10 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
 
             sms.sms_type = parse_result.sms_type
             sms.download_links = parse_result.download_links
+            if not getattr(sms, "delivery_event_id", None):
+                extracted_event_id = extract_delivery_event_id_from_content(sms.content, parse_result.download_links)
+                if extracted_event_id:
+                    sms.delivery_event_id = extracted_event_id
             # 客户转交材料没有可解析的短信原文，案号/当事人由匹配阶段的文书抽取补齐。
             # 解析器对占位清单只会返回空列表，这里只在「本通道来源」上避免把后
             # 续文书抽取的结果覆盖掉（同一方法可能被重复进入）。
@@ -892,13 +927,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
 
             if sms.case:
                 logger.info("短信 %s 已手动指定案件: %s", sms.id, sms.case.id)
-                success = self._create_case_binding(sms)
-                if success:
-                    sms.status = CourtSMSStatus.RENAMING
-                else:
-                    sms.status = CourtSMSStatus.FAILED
-                    sms.error_message = "创建案件绑定失败"
-                sms.save()
+                self._bind_case_with_dedup(sms)
                 return sms
 
             should_wait = self._should_wait_for_document_download(sms)
@@ -917,17 +946,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 sms.case_id = matched_case_dto.id
                 sms.save()
                 logger.info("案件匹配成功: SMS ID=%s, Case ID=%s", sms.id, matched_case_dto.id)
-
-                success = self._create_case_binding(sms)
-                if success:
-                    sms.status = CourtSMSStatus.RENAMING
-                    sms.save()
-                    logger.info("案件自动绑定成功: SMS ID=%s", sms.id)
-                else:
-                    sms.status = CourtSMSStatus.FAILED
-                    sms.error_message = "创建案件绑定失败"
-                    sms.save()
-                    logger.error("案件绑定失败: SMS ID=%s", sms.id)
+                self._bind_case_with_dedup(sms)
             else:
                 logger.info("案件匹配失败，标记为待人工处理: SMS ID=%s", sms.id)
                 sms.status = CourtSMSStatus.PENDING_MANUAL
@@ -949,6 +968,44 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             sms.error_message = f"案件匹配过程中发生错误: {e!s}"
             sms.save()
             raise
+
+    def _apply_content_dedup_before_binding(self, sms: CourtSMS) -> str:
+        """在创建 CaseLog / 重命名归档 / 群通知前执行同案件文书 SHA-256 去重。"""
+        content_dedup = CourtSMSContentDedupService()
+        dedup_result = content_dedup.evaluate(sms)
+        if dedup_result.action == "skip_all":
+            content_dedup.apply_skip_all(sms, dedup_result)
+            return "skip_all"
+        if dedup_result.action == "filter_partial":
+            logger.info(
+                "短信 %s 命中部分文书重复（%s 份已归档），仅保留 %s 份新文书继续处理",
+                sms.id,
+                len(dedup_result.skipped_paths),
+                len(dedup_result.kept_paths),
+            )
+            if isinstance(sms.document_file_paths, list) and sms.document_file_paths:
+                sms.document_file_paths = dedup_result.kept_paths
+                sms.save()
+            return "filter_partial"
+        return "keep"
+
+    def _bind_case_with_dedup(self, sms: CourtSMS) -> None:
+        """加同案件互斥锁后执行内容去重，再创建案件绑定并推进到 RENAMING。"""
+        case_id = getattr(sms, "case_id", None) or getattr(getattr(sms, "case", None), "id", None)
+        with case_dedup_lock(case_id):
+            if self._apply_content_dedup_before_binding(sms) == "skip_all":
+                return
+
+            success = self._create_case_binding(sms)
+            if success:
+                sms.status = CourtSMSStatus.RENAMING
+                sms.save()
+                logger.info("案件自动绑定成功: SMS ID=%s", sms.id)
+            else:
+                sms.status = CourtSMSStatus.FAILED
+                sms.error_message = "创建案件绑定失败"
+                sms.save()
+                logger.error("案件绑定失败: SMS ID=%s", sms.id)
 
     def _process_notifying(self, sms: CourtSMS) -> CourtSMS:  # pragma: no cover
         """处理通知阶段"""

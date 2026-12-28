@@ -3,10 +3,10 @@ package top.xlaw.fachuan
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.fragment.app.FragmentActivity
 import top.xlaw.fachuan.core.security.DeepLink
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.deeplink.DeepLinkHandler
@@ -23,7 +23,7 @@ import top.xlaw.fachuan.ui.FachuanRoot
  * - 通知点击（[PendingNotifier] 的 PendingIntent）：只带 navigation extra，不直接审批/执行；
  * - 分享入站（ACTION_SEND / ACTION_SEND_MULTIPLE）：[ShareIntake] 解析文本与附件，进本地草稿。
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     /** 入站事件（Compose 状态，Root 消费后清空）。 */
     private val incomingState = mutableStateOf<IncomingIntent?>(null)
 
@@ -63,7 +63,9 @@ class MainActivity : ComponentActivity() {
         var notifSession: String? = null
         var sharePayload: ShareIntake.SharePayload? = null
         var shareUris: List<Uri> = emptyList()
-        if (action == Intent.ACTION_VIEW) {
+        // N-R4-08：不仅认 ACTION_VIEW；`am start -a VIEW`（字面量短名，不展开）与 `-n <component> -d …`
+        // （action 被补全为 MAIN/null）也按深链处理；目的地仍由 DeepLinkHandler 的白名单校验决定。
+        if (DeepLinkHandler.isDeepLinkAction(action)) {
             val dest = DeepLinkHandler.parse(intent)
             if (dest != null) {
                 deepLink = dest

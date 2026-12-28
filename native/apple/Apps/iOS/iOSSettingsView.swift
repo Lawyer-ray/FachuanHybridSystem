@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import FachuanKit
+import FachuanKitUI
 
 /// iOS 原生设置面板（补齐 iOS 端缺失的设置入口：连接、外观、Face ID 锁、离线缓存、写回门禁、更新检查与脱敏诊断导出）。
 struct iOSSettingsView: View {
@@ -13,6 +14,7 @@ struct iOSSettingsView: View {
     @State private var isCheckingUpdate = false
     @State private var diagnosticExportURL: URL?
     @State private var diagnosticNotice: String?
+    @State private var showOpenSourceLicenses = false
 
     var body: some View {
         NavigationStack {
@@ -159,7 +161,15 @@ struct iOSSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+
+                    Button("开源许可") {
+                        showOpenSourceLicenses = true
+                    }
+                    .accessibilityIdentifier("settings.openSourceLicenses")
                 }
+            }
+            .sheet(isPresented: $showOpenSourceLicenses) {
+                OpenSourceLicensesView()
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)

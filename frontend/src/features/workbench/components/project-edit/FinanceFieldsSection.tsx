@@ -75,7 +75,7 @@ export function FinanceFieldsSection({
     <section className="flex flex-col gap-4 border-b border-border-light pb-5">
       <div className="flex flex-wrap items-baseline gap-2">
         <h2 className="text-body font-[650]">收费</h2>
-        <span className="text-meta text-muted-foreground/80">
+        <span className="text-meta text-muted-foreground">
           改动这几个字段会记一条财务日志，且需要管理员权限
         </span>
       </div>

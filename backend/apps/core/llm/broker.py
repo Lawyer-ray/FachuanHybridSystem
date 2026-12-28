@@ -48,7 +48,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -65,6 +65,8 @@ logger = logging.getLogger(__name__)
 
 BROKER_URL_ENV = "FACHUAN_KEY_BROKER_URL"
 BROKER_TOKEN_ENV = "FACHUAN_KEY_BROKER_TOKEN"
+#: 每客户端独立凭据（C-08 增强）：逗号分隔的 ``<调用方名>:<令牌>``，与单令牌兼容并存。
+BROKER_TOKENS_ENV = "FACHUAN_KEY_BROKER_TOKENS"
 #: 仅本机临时调试的显式无鉴权逃逸口（只允许回环监听；启动日志必告警，C-08）。
 BROKER_ALLOW_UNAUTH_ENV = "FACHUAN_KEY_BROKER_ALLOW_UNAUTH"
 BROKER_HOST_ENV = "FACHUAN_KEY_BROKER_HOST"
@@ -132,11 +134,48 @@ def broker_url() -> str:
 
 
 def broker_token() -> str:
-    """中央 Key Broker 鉴权令牌（优先 ``FACHUAN_KEY_BROKER_TOKEN``，兼容 ``FACHUAN_PI_GATEWAY_KEY``）。"""
+    """中央 Key Broker 鉴权令牌（优先 ``FACHUAN_KEY_BROKER_TOKEN``，兼容 ``FACHUAN_PI_GATEWAY_KEY``）。
+
+    这是客户端（各 Agent 进程）拿来当 apiKey 的**单值**令牌；Broker 侧的服务端校验
+    用 :func:`broker_auth_tokens`（单令牌 + 多令牌允许列表的并集）。
+    """
     token = (os.environ.get(BROKER_TOKEN_ENV) or "").strip()
     if token:
         return token
     return (os.environ.get("FACHUAN_PI_GATEWAY_KEY") or "").strip()
+
+
+def broker_auth_tokens() -> tuple[str, ...]:
+    """Broker 接受的全部客户端令牌（每客户端独立凭据，C-08 增强）。
+
+    两种配置合并后按出现顺序去重，任一命中即鉴权通过：
+
+    - 单令牌 ``FACHUAN_KEY_BROKER_TOKEN``（或旧名 ``FACHUAN_PI_GATEWAY_KEY``）——
+      老部署一行不动照常工作；
+    - 多令牌 ``FACHUAN_KEY_BROKER_TOKENS``：逗号分隔的 ``<调用方名>:<令牌>``
+      （也接受不带名字的裸令牌）。名字只作运维对账/日志用途，**不参与鉴权判定**；
+      空项与空令牌跳过，首尾空白去掉。裸令牌请勿含 ``:``（会被当成 ``名:令牌``）。
+
+    两者都为空时返回空元组（是否接受无鉴权请求只由
+    :func:`broker_allow_unauth` 决定，默认 fail-closed）。
+    """
+    tokens: list[str] = []
+    raw_many = os.environ.get(BROKER_TOKENS_ENV) or ""
+    for entry in raw_many.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" in item:
+            _name, _, candidate = item.partition(":")
+            candidate = candidate.strip()
+        else:
+            candidate = item
+        if candidate and candidate not in tokens:
+            tokens.append(candidate)
+    single = broker_token()
+    if single and single not in tokens:
+        tokens.append(single)
+    return tuple(tokens)
 
 
 def broker_allow_unauth() -> bool:
@@ -280,19 +319,28 @@ def _extract_client_token(headers: Any) -> str:
     return ""
 
 
-def _check_auth(headers: Any, expected_token: str, *, allow_unauth: bool = False) -> bool:
+def _check_auth(headers: Any, expected_tokens: str | Iterable[str], *, allow_unauth: bool = False) -> bool:
     """校验客户端令牌（fail-closed，C-08）。
 
-    没有配置 ``expected_token`` 时**默认拒绝**（返回 ``False``）：只有显式开启
+    ``expected_tokens`` 可以是单个令牌或令牌集合（每客户端独立凭据，**任一**命中即
+    通过）。没有任何已配置令牌时**默认拒绝**（返回 ``False``）：只有显式开启
     ``allow_unauth``（``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1``）才放行。回环地址并不
     构成信任边界——同机任意进程都能访问 ``127.0.0.1:8012``。
     """
-    if not expected_token:
+    if isinstance(expected_tokens, str):
+        candidates: tuple[str, ...] = (expected_tokens,) if expected_tokens else ()
+    else:
+        candidates = tuple(token for token in expected_tokens if token)
+    if not candidates:
         return bool(allow_unauth)
     provided = _extract_client_token(headers)
     if not provided:
         return False
-    return hmac.compare_digest(provided, expected_token)
+    # 不提前 return：每个候选都做一次常数时间比较，结果用按位或汇总。
+    matched = False
+    for candidate in candidates:
+        matched = hmac.compare_digest(provided, candidate) or matched
+    return matched
 
 
 def _passthrough_headers(upstream_headers: httpx.Headers) -> dict[str, str]:
@@ -546,12 +594,18 @@ class KeyBrokerApp:
         provider_loader: ProviderLoader | None = None,
         http_client: httpx.AsyncClient | None = None,
         auth_token: str | None = None,
+        auth_tokens: Iterable[str] | None = None,
         allow_unauth: bool | None = None,
     ) -> None:
         self._provider_loader: ProviderLoader = provider_loader or _default_load_providers
         self._external_client = http_client
         self._client: httpx.AsyncClient | None = http_client
-        self._auth_token = auth_token if auth_token is not None else broker_token()
+        if auth_tokens is not None:
+            self._auth_tokens: tuple[str, ...] = tuple(token for token in auth_tokens if token)
+        elif auth_token is not None:
+            self._auth_tokens = (auth_token,) if auth_token else ()
+        else:
+            self._auth_tokens = broker_auth_tokens()
         # 构造期不留「空令牌即放行」的静默默认：未显式注入 allow_unauth 时读环境变量，
         # 默认 False（缺令牌时所有需要鉴权的入口一律 401，C-08）。
         self._allow_unauth = allow_unauth if allow_unauth is not None else broker_allow_unauth()
@@ -594,7 +648,7 @@ class KeyBrokerApp:
     async def handle_status(self, request: Any) -> Any:
         from starlette.responses import JSONResponse
 
-        if not _check_auth(request.headers, self._auth_token, allow_unauth=self._allow_unauth):
+        if not _check_auth(request.headers, self._auth_tokens, allow_unauth=self._allow_unauth):
             return _json_error(401, "invalid broker token", code="authentication_error")
 
         providers = await self._provider_loader()
@@ -631,7 +685,7 @@ class KeyBrokerApp:
 
     async def handle_proxy(self, request: Any) -> Any:
         """代理入口：鉴权/白名单/体积 → 选平台 → （带入口配额地）占 Key 槽位转发。"""
-        if not _check_auth(request.headers, self._auth_token, allow_unauth=self._allow_unauth):
+        if not _check_auth(request.headers, self._auth_tokens, allow_unauth=self._allow_unauth):
             return _json_error(401, "invalid broker token", code="authentication_error")
 
         proxy_path = _normalize_proxy_path(request.url.path)
@@ -905,6 +959,7 @@ def create_broker_app(
     provider_loader: ProviderLoader | None = None,
     http_client: httpx.AsyncClient | None = None,
     auth_token: str | None = None,
+    auth_tokens: Iterable[str] | None = None,
     allow_unauth: bool | None = None,
 ) -> Any:
     """创建中央 Key Broker ASGI 应用（供 uvicorn 与单测复用）。"""
@@ -912,6 +967,7 @@ def create_broker_app(
         provider_loader=provider_loader,
         http_client=http_client,
         auth_token=auth_token,
+        auth_tokens=auth_tokens,
         allow_unauth=allow_unauth,
     ).asgi_app()
 
@@ -946,12 +1002,13 @@ def _requested_broker_host() -> str:
 def _ensure_safe_binding(host: str) -> None:
     """启动前强制鉴权检查（C-08：回环也必须有 token）。
 
-    - 配了 :func:`broker_token` → 放行（任何监听地址）。
+    - 配了任一种令牌（:func:`broker_auth_tokens` 非空：单令牌或多令牌列表）→ 放行
+      （任何监听地址）。
     - 非回环地址且无 token → **一律拒绝**（即使设了 ``ALLOW_UNAUTH=1`` 也不放行）。
     - 回环地址且无 token：只有显式 ``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1`` 才放行，
       并且启动日志打 WARNING（同机任意进程都能访问回环端口，不能静默无鉴权）。
     """
-    if broker_token():
+    if broker_auth_tokens():
         return
     if not _is_loopback_host(host):
         raise RuntimeError(f"禁止在非回环地址 ({host}) 上无鉴权启动中央 Key Broker；请先设置 {BROKER_TOKEN_ENV}")
@@ -988,7 +1045,7 @@ def main() -> None:
 
     host = (os.environ.get(BROKER_HOST_ENV) or DEFAULT_BROKER_HOST).strip()
     port = int(os.environ.get(BROKER_PORT_ENV) or DEFAULT_BROKER_PORT)
-    token = broker_token()
+    auth_tokens = broker_auth_tokens()
     workers = _resolve_workers()
     _ensure_safe_binding(host)
 
@@ -999,7 +1056,7 @@ def main() -> None:
         host,
         port,
         redis_leases_available(),
-        "enabled" if token else "disabled(ALLOW_UNAUTH opt-in)",
+        "enabled" if auth_tokens else "disabled(ALLOW_UNAUTH opt-in)",
         workers,
     )
     server_options: dict[str, Any] = {
@@ -1029,6 +1086,7 @@ __all__ = [
     "BROKER_PORT_ENV",
     "BROKER_REQUEST_WAIT_ENV",
     "BROKER_TOKEN_ENV",
+    "BROKER_TOKENS_ENV",
     "BROKER_URL_ENV",
     "BROKER_WORKERS_ENV",
     "DEFAULT_BROKER_HOST",
@@ -1039,6 +1097,7 @@ __all__ = [
     "DEFAULT_BROKER_WORKERS",
     "KeyBrokerApp",
     "broker_allow_unauth",
+    "broker_auth_tokens",
     "broker_enabled",
     "broker_max_inflight",
     "broker_overload_wait_seconds",

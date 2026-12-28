@@ -94,14 +94,14 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
           </button>
         </div>
       ) : categories.length === 0 ? (
-        <p className="text-small text-muted-foreground/70">
+        <p className="text-small text-muted-foreground">
           本案还没有绑定文书模板。点右上角「绑定模板」从模板库挑，绑定后一键生成 Word。
         </p>
       ) : (
         <div className="space-y-3">
           {categories.map((cat) => (
             <div key={cat.category}>
-              <div className="mb-1 text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">
+              <div className="mb-1 text-micro font-[650] tracking-[0.05em] text-muted-foreground">
                 {cat.category_display}
               </div>
               <ul className="space-y-1">
@@ -132,7 +132,7 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
                         type="button"
                         disabled={unbind.isPending}
                         onClick={() => unbind.mutate(t.binding_id as number)}
-                        className="text-meta text-muted-foreground/70 transition-colors hover:text-status-red-fg disabled:opacity-50"
+                        className="text-meta text-muted-foreground transition-colors hover:text-status-red-fg disabled:opacity-50"
                       >
                         解绑
                       </button>
@@ -160,7 +160,7 @@ export function CaseTemplatesCard({ caseId, raw }: { caseId: number; raw: CaseLi
               可绑定模板读取失败：{errMessage(availableQ.error, '请稍后重试')}
             </div>
           ) : available.length === 0 ? (
-            <p className="text-small text-muted-foreground/70">模板库里的活跃模板都已绑定，没有新的可绑。</p>
+            <p className="text-small text-muted-foreground">模板库里的活跃模板都已绑定，没有新的可绑。</p>
           ) : (
             <ul className="space-y-1">
               {available.map((t) => (

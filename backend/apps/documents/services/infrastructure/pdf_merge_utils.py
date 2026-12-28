@@ -20,14 +20,15 @@ logger = logging.getLogger(__name__)
 
 def convert_image_to_pdf(image_path: str) -> str:  # pragma: no cover
     try:
-        from PIL import Image
         from reportlab.lib.pagesizes import A4
         from reportlab.pdfgen import canvas
+
+        from apps.core.utils.image_guard import open_image_checked
 
         fd, pdf_path = tempfile.mkstemp(suffix=".pdf")
         os.close(fd)
 
-        img: _PILImage.Image = Image.open(image_path)
+        img = open_image_checked(image_path, context="pdf-merge-image")
         if img.mode == "RGBA":
             img = img.convert("RGB")
 

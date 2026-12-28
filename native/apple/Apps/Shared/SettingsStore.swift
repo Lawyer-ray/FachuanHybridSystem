@@ -54,10 +54,12 @@ final class SettingsStore {
         static let menuBarIdleTheatreEnabled = "fachuan.menuBarIdleTheatreEnabled"
         static let menuBarIdleTimeoutSeconds = "fachuan.menuBarIdleTimeoutSeconds"
         static let menuBarTheatreVideoBookmark = "fachuan.menuBarTheatreVideoBookmark"
+        static let screenShareStealthEnabled = "fachuan.screenShareStealthEnabled"
+        static let pasteboardHistoryOptOutEnabled = "fachuan.pasteboardHistoryOptOutEnabled"
+        static let updateChannel = "fachuan.updateChannel"
+        static let fileProviderEnabled = "fachuan.fileProviderEnabled", dockBadgeEnabled = "fachuan.dockBadgeEnabled", scaleChromeWithText = "fachuan.scaleChromeWithText"
     }
-
     // MARK: - 导出 / 重置（B09）
-
     /// 可导出的非敏感设备偏好键（13/16）。
     enum PortableKey: String, CaseIterable, Sendable {
         case appearance
@@ -166,54 +168,48 @@ final class SettingsStore {
     var textScale: CGFloat {
         didSet {
             let normalized = FachuanTextScale.clamped(textScale)
-            if normalized != textScale {
-                textScale = normalized
-            }
+            if normalized != textScale { textScale = normalized }
             defaults.set(Double(normalized), forKey: DefaultsKey.textScale)
         }
     }
-
     /// 系统通知开关（任务完成提醒）；默认开。
     var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: DefaultsKey.notificationsEnabled) }
     }
-
     /// 默认后端 id（空串 = 不指定，走后端默认）。
     var defaultBackend: String {
         didSet { defaults.set(defaultBackend, forKey: DefaultsKey.defaultBackend) }
     }
-
     /// 窗口非活跃时是否自动遮挡内容（iOS 默认开防后台截图；macOS 默认关避免双屏对照被误遮）。
     var lockOnInactive: Bool {
         didSet { defaults.set(lockOnInactive, forKey: DefaultsKey.lockOnInactive) }
     }
-
     /// 文档受控写回开关（C5 硬门禁：默认关闭，必须由律师显式开启）。
     var docWriteBackEnabled: Bool {
         didSet { defaults.set(docWriteBackEnabled, forKey: DefaultsKey.docWriteBackEnabled) }
     }
-
     /// 生物识别解锁（Face ID / Touch ID / 系统口令）：切后台超过超时阈值或锁屏返回时要求验证。
     var biometricLockEnabled: Bool {
         didSet { defaults.set(biometricLockEnabled, forKey: DefaultsKey.biometricLockEnabled) }
     }
-
     /// 切后台后触发生物识别锁定的超时分钟数（0 = 立即锁定）。
     var biometricLockTimeoutMinutes: Int {
         didSet { defaults.set(biometricLockTimeoutMinutes, forKey: DefaultsKey.biometricLockTimeoutMinutes) }
     }
-
     /// macOS 全局热键 `⌥Space` 呼出悬浮速问窗。
     var globalHotKeyEnabled: Bool {
         didSet { defaults.set(globalHotKeyEnabled, forKey: DefaultsKey.globalHotKeyEnabled) }
     }
-
+    var screenShareStealthEnabled: Bool { didSet { defaults.set(screenShareStealthEnabled, forKey: DefaultsKey.screenShareStealthEnabled) } }
+    var pasteboardHistoryOptOutEnabled: Bool { didSet { defaults.set(pasteboardHistoryOptOutEnabled, forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) } }
+    var updateChannel: String { didSet { let n = updateChannel == "beta" ? "beta" : "stable"; if n != updateChannel { updateChannel = n }; defaults.set(n, forKey: DefaultsKey.updateChannel) } }
+    /// 访达侧边栏「法穿案卷」云盘挂载开关（MAC-09；默认关闭，开启才向 FileProvider 注册 Domain）。
+    var fileProviderEnabled: Bool { didSet { defaults.set(fileProviderEnabled, forKey: DefaultsKey.fileProviderEnabled) } }
+    var dockBadgeEnabled: Bool { didSet { defaults.set(dockBadgeEnabled, forKey: DefaultsKey.dockBadgeEnabled) } }
+    var scaleChromeWithText: Bool { didSet { defaults.set(scaleChromeWithText, forKey: DefaultsKey.scaleChromeWithText) } }
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
     var windowRestorationPolicy: String {
-        didSet {
-            defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy)
-            applyWindowRestorationPolicy()
-        }
+        didSet { defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy); applyWindowRestorationPolicy() }
     }
 
     /// 本地加密 SQLite 只读离线缓存（冷启动秒开、弱网/法庭离线查阅）。
@@ -234,11 +230,8 @@ final class SettingsStore {
     /// 上次发起更新检查的时间（失败也记录）；nil = 从未检查（设置页显示「从未」）。
     var lastUpdateCheckAt: Date? {
         didSet {
-            if let lastUpdateCheckAt {
-                defaults.set(lastUpdateCheckAt, forKey: DefaultsKey.lastUpdateCheckAt)
-            } else {
-                defaults.removeObject(forKey: DefaultsKey.lastUpdateCheckAt)
-            }
+            if let lastUpdateCheckAt { defaults.set(lastUpdateCheckAt, forKey: DefaultsKey.lastUpdateCheckAt) }
+            else { defaults.removeObject(forKey: DefaultsKey.lastUpdateCheckAt) }
         }
     }
 
@@ -251,9 +244,7 @@ final class SettingsStore {
     var menuBarFlavor: String {
         didSet {
             let normalized = SettingsStore.normalizedMenuBarFlavor(menuBarFlavor)
-            if normalized != menuBarFlavor {
-                menuBarFlavor = normalized
-            }
+            if normalized != menuBarFlavor { menuBarFlavor = normalized }
             defaults.set(normalized, forKey: DefaultsKey.menuBarFlavor)
         }
     }
@@ -272,9 +263,7 @@ final class SettingsStore {
     var menuBarIdleTimeoutSeconds: Int {
         didSet {
             let clamped = MenuBarIdlePolicy.clampedTimeout(menuBarIdleTimeoutSeconds)
-            if clamped != menuBarIdleTimeoutSeconds {
-                menuBarIdleTimeoutSeconds = clamped
-            }
+            if clamped != menuBarIdleTimeoutSeconds { menuBarIdleTimeoutSeconds = clamped }
             defaults.set(clamped, forKey: DefaultsKey.menuBarIdleTimeoutSeconds)
         }
     }
@@ -282,11 +271,8 @@ final class SettingsStore {
     /// 用户自选的本地休憩剧场循环视频 Security-Scoped Bookmark；nil 时移除键。
     var menuBarTheatreVideoBookmark: Data? {
         didSet {
-            if let menuBarTheatreVideoBookmark {
-                defaults.set(menuBarTheatreVideoBookmark, forKey: DefaultsKey.menuBarTheatreVideoBookmark)
-            } else {
-                defaults.removeObject(forKey: DefaultsKey.menuBarTheatreVideoBookmark)
-            }
+            if let menuBarTheatreVideoBookmark { defaults.set(menuBarTheatreVideoBookmark, forKey: DefaultsKey.menuBarTheatreVideoBookmark) }
+            else { defaults.removeObject(forKey: DefaultsKey.menuBarTheatreVideoBookmark) }
         }
     }
 
@@ -381,6 +367,12 @@ final class SettingsStore {
         self.biometricLockEnabled = (defaults.object(forKey: DefaultsKey.biometricLockEnabled) as? Bool) ?? false
         self.biometricLockTimeoutMinutes = (defaults.object(forKey: DefaultsKey.biometricLockTimeoutMinutes) as? Int) ?? 5
         self.globalHotKeyEnabled = (defaults.object(forKey: DefaultsKey.globalHotKeyEnabled) as? Bool) ?? true
+        self.screenShareStealthEnabled = (defaults.object(forKey: DefaultsKey.screenShareStealthEnabled) as? Bool) ?? false
+        self.pasteboardHistoryOptOutEnabled = (defaults.object(forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) as? Bool) ?? true
+        self.updateChannel = defaults.string(forKey: DefaultsKey.updateChannel) == "beta" ? "beta" : "stable"
+        self.fileProviderEnabled = (defaults.object(forKey: DefaultsKey.fileProviderEnabled) as? Bool) ?? false
+        self.dockBadgeEnabled = (defaults.object(forKey: DefaultsKey.dockBadgeEnabled) as? Bool) ?? false
+        self.scaleChromeWithText = (defaults.object(forKey: DefaultsKey.scaleChromeWithText) as? Bool) ?? false
         self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
         let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
         self.textScale = FachuanTextScale.clamped(
@@ -557,6 +549,12 @@ final class SettingsStore {
         biometricLockEnabled = false
         biometricLockTimeoutMinutes = 5
         globalHotKeyEnabled = true
+        screenShareStealthEnabled = false
+        pasteboardHistoryOptOutEnabled = true
+        updateChannel = "stable"
+        fileProviderEnabled = false
+        dockBadgeEnabled = false
+        scaleChromeWithText = false
         windowRestorationPolicy = Self.defaultWindowRestorationPolicy
         textScale = FachuanTextScale.defaultValue
         offlineCacheEnabled = true

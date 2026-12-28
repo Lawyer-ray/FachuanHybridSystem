@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 
-import { loadPdfDocument, renderPdfPage } from '@/lib/pdf'
 import { errMessage } from '@/lib/errors'
 import { fetchAttachmentBytes } from '../../api'
 import { attachmentKind } from '../domain'
@@ -10,7 +9,21 @@ import type { InboxAttachment } from '../types'
 /** 渲染宽度（px）。画布按这个宽度画，显示尺寸交给 CSS 缩放——缩放不必重渲染。 */
 const PREVIEW_RENDER_WIDTH = 1400
 
-type PdfDoc = Awaited<ReturnType<typeof loadPdfDocument>>
+/**
+ * pdf 运行库**按需**加载（不静态 `import from '@/lib/pdf'`）。
+ *
+ * 本组件被首页收件箱卡的「点一行就地展开」静态引用，而首页首屏并不需要 pdf.js：
+ * 静态引会把 pdfjs-dist（`pdf-*.js` 436K）钉进首页 chunk 的静态依赖，首页冷加载
+ * 白多下一个 436K 的包。只有用户真的点开一份 PDF 附件预览时才需要它，所以收到
+ * 这里动态 import。阅读器（`PdfPageView`/`store`）那条链仍静态引，不受影响。
+ *
+ * **这不是懒加载 UI**：没有 Suspense、没有新的 loading 态，组件树与渲染时序不变——
+ * 上方那个 `useEffect` 本来就要先异步取字节再画，这里只是把 pdf 运行库的加载挂到同一个
+ * 异步链上；`pdfjs.ts` 的 worker 初始化仍在 `loadPdfDocument` 之前完成。
+ */
+const loadPdfLib = () => import('@/lib/pdf')
+
+type PdfDoc = Awaited<ReturnType<typeof import('@/lib/pdf').loadPdfDocument>>
 
 /**
  * 单个附件的应用内预览：PDF 逐页渲染，位图直接显示，其余只说明「不能在线看」。
@@ -91,6 +104,8 @@ export function AttachmentViewer({
           return
         }
         // 与阅读器同键：两边看同一份附件只加载一次
+        const { loadPdfDocument } = await loadPdfLib()
+        if (!alive) return
         const loaded = await loadPdfDocument(`${messageId}:${partIndex}`, bytes)
         if (!alive) return
         setDoc(loaded)
@@ -118,7 +133,8 @@ export function AttachmentViewer({
     const host = hostRef.current
     if (!host) return
     let cancelled = false
-    renderPdfPage(doc, page, PREVIEW_RENDER_WIDTH)
+    loadPdfLib()
+      .then(({ renderPdfPage }) => renderPdfPage(doc, page, PREVIEW_RENDER_WIDTH))
       .then((canvas) => {
         if (cancelled) return
         canvas.className = 'mx-auto block h-auto max-w-full rounded-tag bg-white shadow-sm'

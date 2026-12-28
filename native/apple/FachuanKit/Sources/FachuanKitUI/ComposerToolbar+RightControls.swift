@@ -48,7 +48,7 @@ extension ComposerToolbar {
                 Image(systemName: isRecording ? "mic.fill" : "mic")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(isRecording ? FachuanColor.statusRedFg : FachuanColor.mutedForeground)
-                    .frame(width: 28, height: 28)
+                    .frame(width: actionSize, height: actionSize)
                     .accessibilityHidden(true)
             }
             .buttonStyle(ComposerIconButtonStyle(
@@ -222,7 +222,7 @@ extension ComposerToolbar {
                             .fachuanFont(.meta, weight: .medium)
                             .foregroundStyle(canSteerNow ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
                             .padding(.horizontal, 9)
-                            .frame(height: 28)
+                            .frame(height: actionSize)
                             .background(
                                 canSteerNow ? FachuanColor.primary : FachuanColor.muted,
                                 in: Capsule()
@@ -238,7 +238,7 @@ extension ComposerToolbar {
                             .fachuanFont(.meta)
                             .foregroundStyle(canSteerNow ? FachuanColor.foreground : FachuanColor.mutedForeground)
                             .padding(.horizontal, 9)
-                            .frame(height: 28)
+                            .frame(height: actionSize)
                             .background(FachuanColor.secondary, in: Capsule())
                             .overlay(Capsule().strokeBorder(FachuanColor.border, lineWidth: 0.75))
                     }
@@ -257,7 +257,7 @@ extension ComposerToolbar {
                             .foregroundStyle(Color.white)
                             .accessibilityHidden(true)
                     }
-                    .frame(width: 30, height: 30)
+                    .frame(width: actionSize + 2, height: actionSize + 2)
                     .shadow(
                         color: FachuanColor.destructiveSolid.opacity(colorScheme == .dark ? 0.36 : 0.24),
                         radius: 4,
@@ -330,7 +330,7 @@ extension ComposerToolbar {
                         .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                 }
-                .frame(width: 30, height: 30)
+                .frame(width: actionSize + 2, height: actionSize + 2)
                 .shadow(
                     color: canSend ? Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16) : Color.clear,
                     radius: 4,

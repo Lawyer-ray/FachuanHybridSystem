@@ -15,7 +15,9 @@ def apply_rotation_for_pdf(image_bytes: bytes, rotation: int) -> bytes:
 
     if pil_angle == 0:
         try:
-            img: Image.Image = Image.open(io.BytesIO(image_bytes))
+            from apps.core.utils.image_guard import open_image_checked
+
+            img: Image.Image = open_image_checked(image_bytes, context="pdf-image")
             if img.format == "JPEG":
                 return image_bytes
             output = io.BytesIO()
@@ -28,7 +30,9 @@ def apply_rotation_for_pdf(image_bytes: bytes, rotation: int) -> bytes:
             return image_bytes
 
     try:
-        img2: Image.Image = Image.open(io.BytesIO(image_bytes))
+        from apps.core.utils.image_guard import open_image_checked
+
+        img2: Image.Image = open_image_checked(image_bytes, context="pdf-image-rotate")
         img2 = img2.rotate(pil_angle, expand=True)
 
         output = io.BytesIO()

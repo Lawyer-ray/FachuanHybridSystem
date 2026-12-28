@@ -99,6 +99,56 @@ class TestListEntriesAndResolveFile:
         assert out["files"][0]["subpath"] == "root-note.txt"
         assert out["files"][0]["size"] == 2
 
+    def test_folder_file_count_counts_direct_visible_files(self, svc, tmp_path):
+        """折叠目录的子项数：只算该目录下一层的非隐藏文件（不递归、跳过子目录）。"""
+        target = tmp_path / "1-起诉材料"
+        (target / "更深一层").mkdir(parents=True)
+        (target / "起诉状.pdf").write_bytes(b"%PDF-1.4")
+        (target / "证据目录.docx").write_bytes(b"x")
+        (target / ".DS_Store").write_text("junk")
+        (target / "更深一层" / "附件.pdf").write_bytes(b"y")
+        case = self._bind(tmp_path)
+
+        out = svc.list_entries(owner_id=case.id, subpath="", perm_open_access=True)
+
+        assert out["folders"] == [{"name": "1-起诉材料", "subpath": "1-起诉材料", "file_count": 2}]
+
+    def test_entries_endpoint_returns_file_count(self, authenticated_client, tmp_path: Path):
+        """HTTP 层契约：折叠目录（未展开）在 folder-entries 回包里就带 file_count。"""
+        root = tmp_path / "bound"
+        folder = root / "1-起诉材料"
+        (folder / "更深一层").mkdir(parents=True)
+        (folder / "起诉状.pdf").write_bytes(b"%PDF-1.4")
+        (folder / "证据目录.docx").write_bytes(b"x")
+        (folder / ".DS_Store").write_text("junk")
+        case = self._bind(root)
+
+        resp = authenticated_client.get(f"/api/v1/cases/{case.id}/folder-entries")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["folders"] == [{"name": "1-起诉材料", "subpath": "1-起诉材料", "file_count": 2}]
+        assert body["files"] == []
+
+    def test_schema_keeps_file_count_and_defaults_to_zero(self):
+        """API schema 必须带着 file_count（前端折叠目录就靠它），旧数据缺字段时默认 0。"""
+        from apps.cases.schemas.case_folder_browse_schemas import (
+            CaseFolderEntriesResponseSchema,
+            CaseFolderSubfolderSchema,
+        )
+
+        folder = CaseFolderSubfolderSchema(name="dir", subpath="dir", file_count=3)
+        assert folder.file_count == 3
+        # 可选字段：显式构造不传也不会炸，默认 0
+        assert CaseFolderSubfolderSchema(name="dir", subpath="dir").file_count == 0
+
+        payload = CaseFolderEntriesResponseSchema(
+            browsable=True,
+            folders=[{"name": "dir", "subpath": "dir", "file_count": 3}],
+            files=[],
+        ).model_dump()
+        assert payload["folders"][0]["file_count"] == 3
+
     def test_subfolder_drilldown(self, svc, tmp_path):
         mail = tmp_path / "2-邮件往来" / "2026.09.29-收到法院裁定书"
         mail.mkdir(parents=True)

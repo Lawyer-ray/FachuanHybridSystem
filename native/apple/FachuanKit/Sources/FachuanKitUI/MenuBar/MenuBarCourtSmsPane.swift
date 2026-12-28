@@ -70,6 +70,45 @@ public struct MenuBarCourtSmsPane: View {
         .onAppear { handleAppear() }
         .task { await loadInitialIfNeeded() }
         .onDisappear { toastTask?.cancel() }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: smsFocused || materialNoteFocused,
+            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: hasQuickLookTarget
+        ) {
+            triggerQuickLook()
+        }
+    }
+
+    var hasQuickLookTarget: Bool {
+        if mode == .material, !materials.isEmpty { return true }
+        if store.isCourtSmsFlowActive, let detail = store.courtSmsDetail, !detail.documents.isEmpty { return true }
+        return store.courtSmsItems.contains { $0.isCompleted && $0.hasDocuments }
+    }
+
+    /// MAC-02：空格速览客户材料首份或当前处理/最近完成短信的首件文书。
+    func triggerQuickLook() {
+        guard !FachuanFilePreviewAccess.isPrivacyShielded() else { return }
+        if mode == .material, let file = materials.first {
+            _ = QuickLookLocalPreview.shared.present(data: file.data, filename: file.filename)
+            return
+        }
+        if store.isCourtSmsFlowActive, let detail = store.courtSmsDetail, !detail.documents.isEmpty {
+            let smsId = detail.id
+            let fallbackName = detail.documents[0].name
+            Task { @MainActor in
+                guard let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: 0) else { return }
+                guard !FachuanFilePreviewAccess.isPrivacyShielded() else { return }
+                let name = file.filename.isEmpty ? fallbackName : file.filename
+                _ = QuickLookLocalPreview.shared.present(data: file.data, filename: name)
+            }
+            return
+        }
+        guard let item = store.courtSmsItems.first(where: { $0.isCompleted && $0.hasDocuments }) else { return }
+        Task { @MainActor in
+            guard let file = await store.downloadCourtSmsDocument(smsId: item.id, refIndex: 0) else { return }
+            guard !FachuanFilePreviewAccess.isPrivacyShielded() else { return }
+            _ = QuickLookLocalPreview.shared.present(data: file.data, filename: file.filename)
+        }
     }
 
     var isBusy: Bool {

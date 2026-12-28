@@ -151,7 +151,9 @@ class ONNXOrientationService:
         - 输入: float32 [1, 3, 384, 384]
         - 归一化: ImageNet 标准 (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
         """
-        img = Image.open(io.BytesIO(image_data))
+        from apps.core.utils.image_guard import open_image_checked
+
+        img = open_image_checked(image_data, context="orientation-onnx")
 
         # EXIF 转正：与训练时 prepare_data.py 的 ImageOps.exif_transpose() 保持一致
         img = ImageOps.exif_transpose(img) or img

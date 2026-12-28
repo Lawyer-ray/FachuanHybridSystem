@@ -208,6 +208,56 @@ def ensure_policy_first(payload: dict[str, Any]) -> dict[str, Any]:
     return {"content_policy": content_policy(), **rest}
 
 
+#: 判定工具结果携带外部内容的标记（JSON 键名 / 长格式包裹头）。
+_EXTERNAL_RESULT_MARKERS: tuple[str, ...] = (
+    '"content_policy"',
+    '"external_content_nonce"',
+    f"〔{MARKER}:",
+)
+
+
+def _string_has_external_marker(text: str) -> bool:
+    if not text:
+        return False
+    return any(marker in text for marker in _EXTERNAL_RESULT_MARKERS)
+
+
+def result_has_untrusted_content(result: Any, *, _depth: int = 0) -> bool:
+    """wire 形态的工具结果是否携带 B-INJ-11 外部内容标记。
+
+    审批闸门用它在工具执行完后判断「本轮/本会话是否读过外部内容」，从而对后续
+    中风险写工具升级为人工审批（B-INJ-11 遗留）。只认 B-INJ-11 统一标记：
+
+    - 结构化工具（收件箱 / 法院短信 / fetch_url / 附件元数据）的 JSON 文本或
+      ``structuredContent`` 里的 ``content_policy`` / ``external_content_nonce`` 键；
+    - 文本工具（web_search / 附件正文）的长格式包裹头 ``〔EXTERNAL-CONTENT:<nonce>``。
+
+    宁漏不误：标记只在本次响应文本里出现才返回 True（不解析完整 JSON、不做猜测）。
+    """
+    if result is None or _depth > 8:
+        return False
+    if isinstance(result, str):
+        return _string_has_external_marker(result)
+    if isinstance(result, dict):
+        for key, value in result.items():
+            if key in ("content_policy", "external_content_nonce"):
+                return True
+            if isinstance(key, str) and _string_has_external_marker(key):
+                return True
+            if result_has_untrusted_content(value, _depth=_depth + 1):
+                return True
+        return False
+    if isinstance(result, list | tuple):
+        return any(result_has_untrusted_content(item, _depth=_depth + 1) for item in result)
+    dump = getattr(result, "model_dump", None)
+    if callable(dump):
+        try:
+            return result_has_untrusted_content(dump(mode="json"), _depth=_depth + 1)
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
 __all__ = [
     "MARKER",
     "NONCE_BYTES",
@@ -222,6 +272,7 @@ __all__ = [
     "header_for",
     "new_nonce",
     "open_marker",
+    "result_has_untrusted_content",
     "truncate_on_nonce",
     "unwrap_field_value",
     "wrap_external_content",

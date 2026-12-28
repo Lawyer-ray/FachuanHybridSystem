@@ -477,7 +477,9 @@ def _gray_from_bytes(image_bytes: bytes) -> np.ndarray | None:
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         return None
     try:
-        with Image.open(io.BytesIO(bytes(image_bytes))) as image:
+        from apps.core.utils.image_guard import open_image_checked
+
+        with open_image_checked(bytes(image_bytes), context="table-geometry") as image:
             return np.asarray(image.convert("L"), dtype=np.uint8)
     except (OSError, ValueError):
         return None
