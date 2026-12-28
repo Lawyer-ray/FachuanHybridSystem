@@ -10,6 +10,7 @@ public struct CaseSituationCard: View {
     public let recentIntakeCount: Int
     public let onOpenInWeb: (() -> Void)?
     public let onOpenContext: (() -> Void)?
+    public let expandsToContainer: Bool
 
     public init(
         scope: SessionScope,
@@ -17,7 +18,8 @@ public struct CaseSituationCard: View {
         runningCount: Int = 0,
         recentIntakeCount: Int = 0,
         onOpenInWeb: (() -> Void)? = nil,
-        onOpenContext: (() -> Void)? = nil
+        onOpenContext: (() -> Void)? = nil,
+        expandsToContainer: Bool = false
     ) {
         self.scope = scope
         self.pendingCount = pendingCount
@@ -25,6 +27,7 @@ public struct CaseSituationCard: View {
         self.recentIntakeCount = recentIntakeCount
         self.onOpenInWeb = onOpenInWeb
         self.onOpenContext = onOpenContext
+        self.expandsToContainer = expandsToContainer
     }
 
     public var body: some View {
@@ -75,7 +78,7 @@ public struct CaseSituationCard: View {
         }
         .padding(.horizontal, FachuanSpacing.md)
         .padding(.vertical, FachuanSpacing.sm)
-        .frame(maxWidth: 420, alignment: .leading)
+        .frame(maxWidth: expandsToContainer ? .infinity : 420, alignment: .leading)
         .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
     }
 
