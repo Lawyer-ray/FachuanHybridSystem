@@ -348,6 +348,27 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   - 文档开始脚本还注册窗口快捷键转发桥（`WindowAccelerators.WebAcceleratorBridgeScript`，R1 F-01）：
     `keydown` 捕获阶段命中白名单手势 → `postMessage({type:'accelerator', gesture})`，`OnWebMessageReceived`
     在 origin 校验之后交给 `MainWindow.HandleWebAcceleratorGesture`。
+  - **WebBridge v2**（MAC-06）：`NativeBridgeProtocol` 解析 `{ v: 2, type, payload }` 信封（`v != 2`/缺 `v` 回落 v1）；
+    上行 `contextSync`（`WebBridgeActiveContext`：route 单斜杠 ≤512 拒 `//`/`\`/控制字符；scopeKind
+    `case|contract|global`，global 时 refId 必空否则 >0；title ≤120；subpath 相对路径逐段拒 `./..`/空段；
+    selectionQuote 归一 CRLF 并截 500）与 `onlyOfficeDirty`（ownerKind `case|contract`、ownerId>0、subpath 同校验）
+    校验失败 fail-closed 丢弃；`uiActionAck`/`uiSnapshotReply` 宽容解析；未知 type 保留并丢弃。
+    `WebTabView` 公开 `ContextSynced` / `OnlyOfficeDirtySeen` / `NativeBridgeAck` 事件与 `LastActiveContext`；
+    `WebBridge.SplitFlagScript()` 注入 `window.__FACHUAN_NATIVE_SPLIT__ = true` + `fachuan:native-split` 事件（仅主框架；
+    宿主按并排态注册）。`WebTabView.Navigate(string path)` 校验站内相对路由后 `pushState + popstate`（未就绪时排队到下次应用源导航完成）。
+  - **剪贴板保护（MAC-04）**：Shell 唯一复制路径 `MainWindow.CopyTextWithGuard(text, sensitive)`：
+    `ClipboardGuardEnabled` 开 → `ClipboardGuard.CopyText`（高敏 60s 自动清空 + 历史/云剪贴板排除标记）；
+    关 → `MarkdownRenderer.CopyText` 直写。`BotChatView.CopyTextProvider = CopyTextWithGuard`；
+    `BotChatView.SetComposerText(text)` 用于深链预填等外部写稿同步到可见输入框。
+  - **深链**：`fachuan://` 经 `LaunchArguments.DeepLink` → `DeepLinkParser.TryParse` → `MainWindow.ApplyDeepLink`：
+    session（复用 UUID 校验与可选会话检查）/ task-center / new-chat?q=（预填不自动发送）/ web / case / contract /
+    wechat-intake（前端无页，仅切 Web）；`OpenGlobalSearchHit` 按 bucket 映射站内路由
+    （`clients`→`/clients/:id`、`cases`→`/cases/:id`、`contracts`→`/projects/:id`、`inbox`→`/material-prep/:id`）。
+    协议 HKCU 注册未做（仅运行时参数/重定向解析）。
+  - **全局热键 / 命令面板 / 任务中心 / 置顶加速器**：`Ctrl+Shift+K` 命令面板、`Ctrl+Shift+T` 任务中心、
+    `Ctrl+Shift+P` 窗口置顶（`WindowAccelerators`/`ShortcutCatalog`/`MainWindow.xaml` 三处一致，不网页转发）；
+    全局速问热键 `Ctrl+Alt+Space`（`GlobalHotKeyService`，`Alt+Space` 被系统窗菜单占用，注册失败 fail-closed 回滚设置）；
+    `QuickAskPanel` 速问窗（独立短会话流，不改主窗口会话）。
   - 启动参数 `--session` / 通知激活的 `session_id`（C-17）：`LaunchArguments.IsValidSessionId` 只接受严格 UUID
     （8-4-4-4-12 或 32 hex；拒 `/ ? # ..`、控制字符、`{}`/`urn:`），入口先 `SanitizeActivationSession` 再在
     `ApplyNotificationActivation` 用 `AccountIdentity.IsSelectableSession` 校验该 id 在当前账号会话列表中存在才

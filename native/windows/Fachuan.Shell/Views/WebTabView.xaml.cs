@@ -43,6 +43,9 @@ public sealed partial class WebTabView : UserControl
     private string? _bootstrapScriptId;
     private string? _acceleratorScriptId;
     private string? _pendingUrl;
+    // 站内路由（深链 / 命令面板全局搜索命中）在应用文档还没起来时先存这里，
+    // 下一次应用源导航完成后由 FlushPendingRoute 推进 SPA 历史。
+    private string? _pendingRoute;
     private CoreWebView2Environment? _environment;
     private CancellationTokenSource? _webRefreshCts;
     private bool _needsClearCookiesOnInit;
@@ -201,6 +204,85 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
+    /// <summary>
+    /// In-app navigation entry point (<c>fachuan://</c> 深链、命令面板的全局搜索命中）。
+    /// 只接受站内相对路由（单斜杠开头、拒 <c>//</c> / 反斜杠 / 控制字符、≤ 512 scalar，
+    /// 校验口径复用 <see cref="WebBridgeActiveContext.SanitizeRoute"/>）。应用文档已在时用
+    /// <c>history.pushState</c> + <c>popstate</c> 走 SPA 路由（不整页重载）；应用文档还没起来
+    /// （首次初始化 / 登出清会话 / 进程崩溃重建）时先记住，下一次应用源导航完成后推进。
+    /// 路由被拒或宿主不可用时返回 false，路径原文永不进日志。
+    /// </summary>
+    public async Task<bool> Navigate(string path)
+    {
+        if (_closed || string.IsNullOrEmpty(_webUrl))
+        {
+            AppLogger.Warn("web", "Ignored in-app navigation: web host unavailable");
+            return false;
+        }
+        var route = WebBridgeActiveContext.SanitizeRoute(path);
+        if (route == null)
+        {
+            AppLogger.Warn("web", "Ignored in-app navigation: route failed validation");
+            return false;
+        }
+        if (!_ready || _needsNavigate || WebView.CoreWebView2 is not { } core || !IsOnAppDocument(core))
+        {
+            _pendingRoute = route;
+            return true;
+        }
+        if (await TryPushRouteAsync(core, route)) return true;
+        // 页面拒绝了 pushState（文档状态异常）：退回整页导航，由错误面板报失败。
+        AppLogger.Warn("web", "In-app pushState rejected; falling back to a full navigation");
+        await NavigateAsync(_webUrl + route);
+        return true;
+    }
+
+    /// <summary>活着的文档是不是应用源（<c>history.pushState</c> 只在该文档里有意义）。</summary>
+    private bool IsOnAppDocument(CoreWebView2 core)
+    {
+        try { return IsAllowedWebUrl(core.Source); }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>
+    /// 把已校验的站内路由推进活着的 SPA 历史；页面拒绝（返回 false 或脚本抛异常）时返回 false。
+    /// 脚本内没有任何外部输入以外的拼接：<paramref name="route"/> 必须已过
+    /// <see cref="WebBridgeActiveContext.SanitizeRoute"/>，字面量用 <see cref="WebBridge.JsStringLiteral"/>。
+    /// </summary>
+    private static async Task<bool> TryPushRouteAsync(CoreWebView2 core, string route)
+    {
+        var script = "(function(){try{window.history.pushState({}, '', " + WebBridge.JsStringLiteral(route)
+            + ");window.dispatchEvent(new PopStateEvent('popstate'));return true;}catch(e){return false;}})()";
+        try
+        {
+            return await core.ExecuteScriptAsync(script) == "true";
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"In-app pushState failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 推进在应用文档起来之前记下的站内路由。只在应用源导航完成时调用（pushState 必须落在
+    /// 真实文档里）：登出清会话进行中或文档不是应用源时保持待办，等下一次导航。
+    /// </summary>
+    private void FlushPendingRoute(CoreWebView2 core)
+    {
+        var route = _pendingRoute;
+        if (route == null || _closed || _clearDepth != 0 || _needsNavigate) return;
+        if (!IsOnAppDocument(core)) return;
+        _pendingRoute = null;
+        AppLogger.RunSafe(async () =>
+        {
+            if (!await TryPushRouteAsync(core, route))
+            {
+                AppLogger.Warn("web", "Pending in-app navigation rejected by page");
+            }
+        }, "web");
+    }
+
     /// <summary>Clear cookies and localStorage so switching accounts never leaks the prior lawyer's session.</summary>
     public async Task ClearSessionAsync()
     {
@@ -209,6 +291,8 @@ public sealed partial class WebTabView : UserControl
         Interlocked.Increment(ref _sessionEpoch);
         // 账号切换后不得沿用上一个账号的案件上下文（v2 contextSync）。
         LastActiveContext = null;
+        // 上一个账号的站内深链目的地同样不能带进新账号。
+        _pendingRoute = null;
         // Cancel any in-flight bridge refresh so it cannot resolve after logout / land stale tokens.
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         // Mark first: even if the script/cookie calls throw, the next login must navigate home.
@@ -723,6 +807,7 @@ public sealed partial class WebTabView : UserControl
             WebErrorPanel.Visibility = Visibility.Collapsed;
             // Navigation to an allowed origin completed: normal bridge messages are valid again.
             try { if (_clearDepth == 0 && IsAllowedWebUrl(sender.Source)) _needsNavigate = false; } catch (Exception) { }
+            FlushPendingRoute(sender);
             return;
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
