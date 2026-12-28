@@ -119,7 +119,9 @@ enum MetricKitRedactor {
         } else {
             normalizedHang = nil
         }
-        let frames = callStackTreeJSON.map { frames(fromCallStackTreeJSON: $0) } ?? []
+        // 局部变量不能与同名静态方法 `frames(fromCallStackTreeJSON:)` 冲突（Swift 6.0 解析更严格），
+        // 显式限定类型名并改用具名局部变量。
+        let resolvedFrames = callStackTreeJSON.map { MetricKitRedactor.frames(fromCallStackTreeJSON: $0) } ?? []
         return MetricKitTelemetryPayload(
             kind: kind,
             appVersion: sanitizedHeaderField(appVersion),
@@ -127,7 +129,7 @@ enum MetricKitRedactor {
             osVersion: sanitizedHeaderField(osVersion),
             arch: sanitizedHeaderField(arch),
             hangDurationMs: normalizedHang,
-            frames: frames
+            frames: resolvedFrames
         )
     }
 
