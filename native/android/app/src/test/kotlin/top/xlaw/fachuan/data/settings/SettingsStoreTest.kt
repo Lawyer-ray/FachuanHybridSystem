@@ -56,6 +56,40 @@ class SettingsStoreTest {
         assertEquals("system", settings.appearance)
         // 动态取色默认关闭：保持与 Apple/macOS 同源的品牌色
         assertFalse(settings.dynamicColor)
+        // 生物识别锁默认安全且不打扰：关闭 / 5 分钟 / 切后台不自动遮挡
+        assertFalse(settings.biometricLockEnabled)
+        assertEquals(5, settings.biometricLockTimeoutMinutes)
+        assertFalse(settings.lockOnInactive)
+    }
+
+    @Test
+    fun appLockSettingsPersistRoundTrip() = runBlocking {
+        store.update {
+            it.copy(
+                biometricLockEnabled = true,
+                biometricLockTimeoutMinutes = 1,
+                lockOnInactive = true,
+            )
+        }
+        val settings = store.flow.first()
+        assertTrue(settings.biometricLockEnabled)
+        assertEquals(1, settings.biometricLockTimeoutMinutes)
+        assertTrue(settings.lockOnInactive)
+        assertEquals(settings, store.latest)
+
+        // 落盘后另开 DataStore 重读：三字段完整往返
+        val copy = File(temp.root, "applock.preferences_pb")
+        settingsFile.copyTo(copy, overwrite = true)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val reopened = SettingsStore(PreferenceDataStoreFactory.create(scope = secondScope) { copy })
+            val reloaded = reopened.flow.first()
+            assertTrue(reloaded.biometricLockEnabled)
+            assertEquals(1, reloaded.biometricLockTimeoutMinutes)
+            assertTrue(reloaded.lockOnInactive)
+        } finally {
+            secondScope.cancel()
+        }
     }
 
     @Test

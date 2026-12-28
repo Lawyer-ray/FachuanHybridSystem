@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import org.koin.compose.koinInject
 import top.xlaw.fachuan.BuildConfig
 import top.xlaw.fachuan.core.model.AppearanceMode
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.security.AppLockPolicy
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.AppSettings
 import top.xlaw.fachuan.data.settings.DefaultsSync
@@ -102,6 +104,7 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     var notificationPermissionGranted by remember {
         mutableStateOf(PendingNotifier.hasPostNotificationPermission(context))
     }
+    var biometricAvailable by remember { mutableStateOf(isBiometricUnlockAvailable(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -112,6 +115,7 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationPermissionGranted = PendingNotifier.hasPostNotificationPermission(context)
+                biometricAvailable = isBiometricUnlockAvailable(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -152,6 +156,15 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                 onCheckedChange = { enabled ->
                     scope.launch { settingsStore.update { it.copy(dynamicColor = enabled) } }
                 },
+            )
+
+            HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+            SectionLabel(text = "隐私安全")
+            AppLockSettingsSection(
+                settings = settings,
+                biometricAvailable = biometricAvailable,
+                onUpdate = { transform -> scope.launch { settingsStore.update(transform) } },
             )
 
             HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
@@ -331,6 +344,132 @@ private fun DynamicColorRow(supported: Boolean, checked: Boolean, onCheckedChang
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** 设备是否具备可用的生物识别或设备凭证（关闭/未设置时返回 false，不抛异常）。 */
+internal fun isBiometricUnlockAvailable(context: android.content.Context): Boolean = runCatching {
+    val allowed = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    BiometricManager.from(context).canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
+}.getOrDefault(false)
+
+/** 超时档位显示文案（分钟 → 中文）。 */
+internal fun appLockTimeoutLabel(minutes: Int): String = when (minutes) {
+    0 -> "立即"
+    else -> "$minutes 分钟"
+}
+
+/** 「隐私安全」节：生物识别锁总开关、设备能力提示、后台锁定超时与切后台遮挡。 */
+@Composable
+private fun AppLockSettingsSection(
+    settings: AppSettings,
+    biometricAvailable: Boolean,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "启用生物识别锁",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Switch(
+                checked = settings.biometricLockEnabled,
+                modifier = Modifier.testTag(UiTestTags.SETTINGS_APP_LOCK_SWITCH),
+                onCheckedChange = { enabled ->
+                    onUpdate { it.copy(biometricLockEnabled = enabled) }
+                },
+            )
+        }
+        if (settings.biometricLockEnabled) {
+            if (!biometricAvailable) {
+                Text(
+                    text = "当前设备未录入指纹/未设置锁屏密码，解锁时可能不可用",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Text(
+                text = "后台锁定超时",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AppLockPolicy.TIMEOUT_OPTIONS_MINUTES.forEach { minutes ->
+                    val selected = settings.biometricLockTimeoutMinutes == minutes
+                    Surface(
+                        onClick = {
+                            onUpdate { it.copy(biometricLockTimeoutMinutes = minutes) }
+                        },
+                        modifier = Modifier.weight(1f).testTag(UiTestTags.settingsAppLockTimeout(minutes)),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                LocalFachuanColors.current.border
+                            },
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = appLockTimeoutLabel(minutes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "切入后台时自动遮挡画面",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = settings.lockOnInactive,
+                    modifier = Modifier.testTag(UiTestTags.SETTINGS_APP_LOCK_LOCK_ON_INACTIVE),
+                    onCheckedChange = { enabled ->
+                        onUpdate { it.copy(lockOnInactive = enabled) }
+                    },
+                )
+            }
+            Text(
+                text = "开启后切到其他应用立即遮挡；关闭时仅超过上面超时后才锁定",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                text = "开启后离开应用需验证生物识别或锁屏密码才能继续查看案件内容",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

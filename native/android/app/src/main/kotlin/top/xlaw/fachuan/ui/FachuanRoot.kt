@@ -1,5 +1,9 @@
 package top.xlaw.fachuan.ui
 
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -14,6 +18,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -43,6 +48,8 @@ import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.data.settings.AppSettings
 import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.debug.appDebugBridge
+import top.xlaw.fachuan.lock.AppLockConfig
+import top.xlaw.fachuan.lock.AppLockController
 import top.xlaw.fachuan.push.PushDeviceSync
 import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.sms.CourtSmsScheduler
@@ -50,6 +57,7 @@ import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.store.IncomingRouter
 import top.xlaw.fachuan.store.SessionScopeAction
 import top.xlaw.fachuan.ui.auth.LoginScreen
+import top.xlaw.fachuan.ui.lock.AppLockShield
 import top.xlaw.fachuan.ui.shell.ShellScreen
 import top.xlaw.fachuan.ui.tasks.TaskCenterScreen
 import top.xlaw.fachuan.ui.theme.FachuanTheme
@@ -92,7 +100,23 @@ fun FachuanRoot(
     val dynamicColor = settingsSlice.third && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     FachuanTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
         val store: AppSessionStore = koinInject()
+        val lockController: AppLockController = koinInject()
         val context = LocalContext.current
+        // 生物识别锁设置切片（只订阅三字段，其它设置变动不触发锁相关重组/副作用）。
+        val lockConfig by remember(settingsStore) {
+            settingsStore.flow
+                .map { settings ->
+                    AppLockConfig(
+                        enabled = settings.biometricLockEnabled,
+                        timeoutMinutes = settings.biometricLockTimeoutMinutes,
+                        lockOnInactive = settings.lockOnInactive,
+                    )
+                }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = AppLockConfig())
+        val lockState by lockController.state.collectAsStateWithLifecycle()
+        val currentLockConfig by rememberUpdatedState(lockConfig)
+        val hostActivity: Activity? = remember(context) { context.findHostActivity() }
         val user by store.stateSlice { it.user }
         val loggedOutByAuth by store.stateSlice { it.loggedOutByAuth }
         val sessionsLoaded by store.stateSlice { it.sessionsLoaded }
@@ -267,6 +291,49 @@ fun FachuanRoot(
             incoming.value = null
         }
 
+        // 生物识别锁：账号绑定/换号重锁（登出后回登录页自动 reset；换号且开启时立即重锁）。
+        LaunchedEffect(accountId, lockConfig) {
+            lockController.bindAccount(accountId, lockConfig)
+        }
+        // 前后台监听：统计 started Activity 数，归零=进后台（lockOnInactive 时立即锁）；
+        // 0→1=回前台，按 biometricLockTimeoutMinutes 判断是否锁定。
+        DisposableEffect(context) {
+            val app = context.applicationContext as? Application
+            if (app == null) {
+                onDispose {}
+            } else {
+                val callbacks = object : Application.ActivityLifecycleCallbacks {
+                    private var startedCount = 0
+
+                    override fun onActivityStarted(activity: Activity) {
+                        startedCount += 1
+                        if (startedCount == 1) {
+                            lockController.onForeground(config = currentLockConfig)
+                        }
+                    }
+
+                    override fun onActivityStopped(activity: Activity) {
+                        startedCount = (startedCount - 1).coerceAtLeast(0)
+                        if (startedCount == 0) {
+                            lockController.onBackground(config = currentLockConfig)
+                        }
+                    }
+
+                    override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) = Unit
+
+                    override fun onActivityResumed(activity: Activity) = Unit
+
+                    override fun onActivityPaused(activity: Activity) = Unit
+
+                    override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) = Unit
+
+                    override fun onActivityDestroyed(activity: Activity) = Unit
+                }
+                app.registerActivityLifecycleCallbacks(callbacks)
+                onDispose { app.unregisterActivityLifecycleCallbacks(callbacks) }
+            }
+        }
+
         if (restoring) {
             top.xlaw.fachuan.ui.shell.SplashScreen()
             return@FachuanTheme
@@ -333,6 +400,28 @@ fun FachuanRoot(
                 },
                 onInjectIncoming = onInjectIncoming,
             )
+            // 隐私遮罩：Box 内最后绘制 + zIndex(10f)，盖住 NavDisplay / DebugHost / RootHudOverlay；
+            // 锁定时底层 Shell 不销毁，解锁后原会话与流式状态继续。
+            AppLockShield(
+                state = lockState,
+                onUnlock = { lockController.unlock(hostActivity) },
+                onLogout = {
+                    lockController.handleLogout()
+                    store.logout()
+                    backStack.clear()
+                    backStack.add(LoginRoute)
+                },
+            )
         }
     }
+}
+
+/** 从 Compose LocalContext 向上找宿主 Activity（FragmentActivity 用于 BiometricPrompt）。 */
+private fun Context.findHostActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
 }
