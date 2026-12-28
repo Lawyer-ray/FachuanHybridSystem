@@ -44,19 +44,26 @@ use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use serde_json::Value;
 
+use crate::device_tool::{
+    LocalDeviceToolExecutor, LocalDeviceToolScope, PendingDeviceToolCall,
+};
 use crate::draft::{
     ComposerDraft, DraftDestination, DraftKey, DraftOwner, SendIntent, SendMode, SendSnapshot,
 };
 use crate::draft_book::DraftBook;
 use crate::draft_storage::AccountNamespace;
 use crate::live_api::CopilotAPI;
+use crate::mcp::{
+    ExternalMcpServerOut, GlobalApprovalMode, GlobalApprovalModeOut, McpServerCreateRequest,
+    McpServerListOut, McpServerProbeOut, McpServerUpdateRequest,
+};
 use crate::mention::MentionCandidate;
 use crate::models::{
     AgentSession, AgentSpec, AgentTaskReceipt, BackendOption, BackgroundOut, CopilotMessage,
     FolderEntries, FolderFileEntry, GlobalSearchResult, MessageRole, PendingApproval,
     PendingQuestion, QuestionAnswerItem, RegenerateMode, ScopeKind, ScopeOption,
-    SearchResultItem, SelectionQuote, SessionScope, SkillOut, TaskCancelReceipt, ToolState,
-    UsageSummary, SSEFrame,
+    SearchResultItem, SelectionQuote, SessionScope, SkillCreateRequest, SkillOut,
+    TaskCancelReceipt, ToolState, UsageSummary, SSEFrame,
 };
 
 use crate::outgoing_builder::OutgoingBuilder;
@@ -87,6 +94,16 @@ struct StoreState {
     skills: Vec<SkillOut>,
     usage: Option<UsageSummary>,
     background: Option<BackgroundOut>,
+    /// 内置 + 外部 MCP 服务概览（`GET /agent/mcp-servers`）。
+    mcp_servers: McpServerListOut,
+    /// 当前用户的全局审批模式（`GET/PUT /agent/approval/mode`）。
+    global_approval_mode: GlobalApprovalModeOut,
+    /// 壳层注入的已授权本机参考目录；`None` = 未授权，本地工具一律回执 `denied`。
+    device_tool_scope: Option<LocalDeviceToolScope>,
+    /// 待律师确认的本机白名单工具请求（确认条一次展示一条）。
+    device_tool_pending: Vec<PendingDeviceToolCall>,
+    /// 已入队或已决定的 `call_id`：晚到的重放帧不能把它们再变回待确认。
+    device_tool_seen: std::collections::HashSet<String>,
     drafts: DraftBook,
     runs: RunRegistry,
     is_loading_history: bool,
@@ -118,6 +135,14 @@ impl StoreState {
             skills: Vec::new(),
             usage: None,
             background: None,
+            mcp_servers: McpServerListOut::default(),
+            global_approval_mode: GlobalApprovalModeOut {
+                mode: GlobalApprovalMode::Ask.as_str().to_string(),
+                critical_protected: true,
+            },
+            device_tool_scope: None,
+            device_tool_pending: Vec::new(),
+            device_tool_seen: std::collections::HashSet::new(),
             drafts: DraftBook::new(account, storage),
             runs: RunRegistry::new(),
             is_loading_history: false,
@@ -1321,6 +1346,220 @@ impl CopilotStore {
             }
             Err(error) => self.record_error(error),
         }
+    }
+
+    /// 新建技能：成功后直接入列表（不重拉全量），回执交给调用方。
+    pub async fn create_skill(&self, payload: SkillCreateRequest) -> Option<SkillOut> {
+        match self.api.create_skill(&payload).await {
+            Ok(skill) => {
+                {
+                    let mut state = self.write_state();
+                    if let Some(existing) = state
+                        .skills
+                        .iter_mut()
+                        .find(|item| item.key == skill.key)
+                    {
+                        *existing = skill.clone();
+                    } else {
+                        state.skills.push(skill.clone());
+                    }
+                }
+                Some(skill)
+            }
+            Err(error) => {
+                self.record_error(error);
+                None
+            }
+        }
+    }
+
+    /// 删除技能：后端确认后才从列表摸掉。
+    pub async fn delete_skill(&self, key: &str) {
+        match self.api.delete_skill(key).await {
+            Ok(()) => {
+                self.write_state().skills.retain(|skill| skill.key != key);
+            }
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    // MARK: - External MCP servers / global approval mode
+
+    pub fn mcp_servers(&self) -> McpServerListOut {
+        self.read_state().mcp_servers.clone()
+    }
+
+    pub async fn load_mcp_servers(&self) {
+        match self.api.fetch_mcp_servers().await {
+            Ok(list) => self.write_state().mcp_servers = list,
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    pub async fn create_mcp_server(
+        &self,
+        payload: McpServerCreateRequest,
+    ) -> Option<ExternalMcpServerOut> {
+        match self.api.create_mcp_server(&payload).await {
+            Ok(server) => {
+                self.write_state().mcp_servers.upsert(server.clone());
+                Some(server)
+            }
+            Err(error) => {
+                self.record_error(error);
+                None
+            }
+        }
+    }
+
+    pub async fn update_mcp_server(
+        &self,
+        id: &str,
+        payload: McpServerUpdateRequest,
+    ) -> Option<ExternalMcpServerOut> {
+        match self.api.update_mcp_server(id, &payload).await {
+            Ok(server) => {
+                self.write_state().mcp_servers.upsert(server.clone());
+                Some(server)
+            }
+            Err(error) => {
+                self.record_error(error);
+                None
+            }
+        }
+    }
+
+    pub async fn toggle_mcp_server(&self, id: &str, enabled: bool) {
+        match self.api.toggle_mcp_server(id, enabled).await {
+            Ok(server) => self.write_state().mcp_servers.upsert(server),
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    /// 拨测成功后把刷新的工具数 / 探活状态写回列表，回执交给调用方提示。
+    pub async fn probe_mcp_server(&self, id: &str) -> Option<McpServerProbeOut> {
+        match self.api.probe_mcp_server(id).await {
+            Ok(probe) => {
+                if !probe.server.id.is_empty() {
+                    self.write_state().mcp_servers.upsert(probe.server.clone());
+                }
+                Some(probe)
+            }
+            Err(error) => {
+                self.record_error(error);
+                None
+            }
+        }
+    }
+
+    pub async fn delete_mcp_server(&self, id: &str) {
+        match self.api.delete_mcp_server(id).await {
+            Ok(()) => self.write_state().mcp_servers.remove(id),
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    pub fn global_approval_mode(&self) -> GlobalApprovalModeOut {
+        self.read_state().global_approval_mode.clone()
+    }
+
+    pub async fn load_global_approval_mode(&self) {
+        match self.api.fetch_global_approval_mode().await {
+            Ok(mode) => self.write_state().global_approval_mode = mode,
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    /// 切换全局审批模式：以后端回执为准写回（不乐观改本地）。
+    pub async fn set_global_approval_mode(&self, mode: GlobalApprovalMode) {
+        match self.api.set_global_approval_mode(&mode).await {
+            Ok(saved) => self.write_state().global_approval_mode = saved,
+            Err(error) => self.record_error(error),
+        }
+    }
+
+    // MARK: - Local device tools (MAC-15)
+
+    /// 壳层注入用户显式授权的本机参考目录；传 `None` = 收回授权，之后的请求一律 `denied`。
+    pub fn set_device_tool_scope(&self, scope: Option<LocalDeviceToolScope>) {
+        self.write_state().device_tool_scope = scope;
+    }
+
+    pub fn device_tool_scope_name(&self) -> Option<String> {
+        self.read_state()
+            .device_tool_scope
+            .as_ref()
+            .map(|scope| scope.display_name.clone())
+    }
+
+    /// 待确认的本机工具请求（按到达顺序；确认条一次展示一条）。
+    pub fn device_tool_pending(&self) -> Vec<PendingDeviceToolCall> {
+        self.read_state().device_tool_pending.clone()
+    }
+
+    /// 律师对一次本地工具请求的显式决定：拒绝 → 回执 `denied`；允许 → 在已授权目录内
+    /// 执行白名单工具，然后把结果 POST 回后端唤醒当前轮次。未授权目录同样 `denied`
+    /// （fail-closed，不猜路径）。
+    pub async fn resolve_device_tool_call(&self, call_id: &str, allow: bool) {
+        let (pending, scope) = {
+            let mut state = self.write_state();
+            let scope = state.device_tool_scope.clone();
+            let Some(index) = state
+                .device_tool_pending
+                .iter()
+                .position(|item| item.call_id == call_id)
+            else {
+                return;
+            };
+            let pending = state.device_tool_pending.remove(index);
+            (pending, scope)
+        };
+        let result = if !allow {
+            LocalDeviceToolExecutor::denied_result(&pending.request, "律师已拒绝本次本地工具执行")
+        } else if let Some(scope) = scope {
+            LocalDeviceToolExecutor::execute(&pending.request, &scope)
+        } else {
+            LocalDeviceToolExecutor::denied_result(
+                &pending.request,
+                "尚未授权本机参考目录，已拒绝本地工具执行",
+            )
+        };
+        // 待确认队列变了：复用 Approvals 事件，不新增 StoreEvent 变体（壳层穷举匹配）。
+        self.emit(StoreEvent::Approvals);
+        self.submit_device_tool_result(result, &pending.session_id).await;
+    }
+
+    /// 回执送达后端的收尾：拒绝/送达失败只在当前会话上提示，不打断其他会话。
+    async fn submit_device_tool_result(
+        &self,
+        result: crate::device_tool::LocalDeviceToolResult,
+        session_id: &str,
+    ) {
+        match self.api.submit_device_tool_result(&result).await {
+            Ok(receipt) => {
+                if receipt.accepted {
+                    return;
+                }
+                let message = receipt.error.unwrap_or_default().trim().to_string();
+                let message = if message.is_empty() {
+                    "本地工具结果未被服务端接受".to_string()
+                } else {
+                    message
+                };
+                self.set_device_tool_error(session_id, message);
+            }
+            Err(error) => self.set_device_tool_error(session_id, error.to_string()),
+        }
+    }
+
+    fn set_device_tool_error(&self, session_id: &str, message: String) {
+        let mut state = self.write_state();
+        if state.active_session_id().as_deref() != Some(session_id) {
+            return;
+        }
+        state.set_error(message.clone());
+        drop(state);
+        self.emit(StoreEvent::Error(message));
     }
 
     pub async fn load_usage(&self, days: i32) {
@@ -3186,6 +3425,7 @@ impl CopilotStore {
     fn consume_frame(&self, key: &DraftKey, run_id: &str, frame: SSEFrame, replay: bool) -> FrameEffect {
         let mut effect = FrameEffect::default();
         let mut ui_requests: Vec<(String, String, String)> = Vec::new();
+        let mut device_calls: Vec<PendingDeviceToolCall> = Vec::new();
         {
             let mut state = self.write_state();
             let Some(runtime) = state.runs.get_mut(key) else {
@@ -3386,8 +3626,45 @@ impl CopilotStore {
                             }
                         }
                     }
+                    // MAC-15：本机白名单工具请求 → 确认队列。白名单外的工具名 / 不合法的
+                    // `call_id` 在这一步就丢弃（fail-closed），绝不入队也绝不上行。
+                    "device_tool_call" => {
+                        if let Some(pending) = crate::device_tool::pending_from_event(
+                            &event,
+                            session_id.as_deref().unwrap_or_default(),
+                            "",
+                        ) {
+                            if run.handled.insert(format!("device:{}", pending.call_id)) {
+                                device_calls.push(pending);
+                            }
+                        }
+                    }
                     _ => {}
                 }
+            }
+        }
+        // 本机工具确认队列在锁外入队（去重靠 `device_tool_seen`：晚到的重放帧不能复活）。
+        if !device_calls.is_empty() {
+            let mut queued = false;
+            {
+                let mut state = self.write_state();
+                let scope_name = state
+                    .device_tool_scope
+                    .as_ref()
+                    .map(|scope| scope.display_name.clone())
+                    .unwrap_or_default();
+                for mut pending in device_calls {
+                    if !state.device_tool_seen.insert(pending.call_id.clone()) {
+                        continue;
+                    }
+                    pending.scope_name = scope_name.clone();
+                    state.device_tool_pending.push(pending);
+                    queued = true;
+                }
+            }
+            if queued {
+                // 待确认卡片变了：复用 Approvals 事件，不新增 StoreEvent 变体。
+                effect.approvals = true;
             }
         }
         // UI frame acknowledgements run after the state lock is released.
@@ -4055,6 +4332,11 @@ mod tests {
         list_error: Mutex<Option<FachuanError>>,
         created: Mutex<Vec<AgentSession>>,
         regenerate_stream: Mutex<Option<BoxStream<'static, Result<SSEFrame, FachuanError>>>>,
+        mcp_servers: Mutex<McpServerListOut>,
+        approval_mode: Mutex<GlobalApprovalModeOut>,
+        device_tool_results: Mutex<Vec<crate::device_tool::LocalDeviceToolResult>>,
+        created_skills: Mutex<Vec<SkillCreateRequest>>,
+        deleted_skills: Mutex<Vec<String>>,
         #[allow(dead_code)]
         style: Mutex<u8>,
     }
@@ -4079,6 +4361,14 @@ mod tests {
                 list_error: Mutex::new(None),
                 created: Mutex::new(Vec::new()),
                 regenerate_stream: Mutex::new(None),
+                mcp_servers: Mutex::new(McpServerListOut::default()),
+                approval_mode: Mutex::new(GlobalApprovalModeOut {
+                    mode: "ask".to_string(),
+                    critical_protected: true,
+                }),
+                device_tool_results: Mutex::new(Vec::new()),
+                created_skills: Mutex::new(Vec::new()),
+                deleted_skills: Mutex::new(Vec::new()),
                 style: Mutex::new(0),
             }
         }
@@ -4491,6 +4781,150 @@ mod tests {
                 Ok(SkillToggleReceipt {
                     key: key.to_string(),
                     enabled,
+                })
+            })
+        }
+
+        fn create_skill<'a>(
+            &'a self,
+            payload: &'a SkillCreateRequest,
+        ) -> BoxFuture<'a, Result<SkillOut, FachuanError>> {
+            Box::pin(async move {
+                self.inner
+                    .created_skills
+                    .lock()
+                    .unwrap()
+                    .push(payload.clone());
+                Ok(SkillOut {
+                    key: "skill:new-1".to_string(),
+                    name: "fictional".to_string(),
+                    title: payload.title.clone(),
+                    description: payload.description.clone(),
+                    scope: payload.scope.clone(),
+                    editable: true,
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn delete_skill<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+            Box::pin(async move {
+                self.inner
+                    .deleted_skills
+                    .lock()
+                    .unwrap()
+                    .push(key.to_string());
+                Ok(())
+            })
+        }
+
+        fn fetch_mcp_servers(&self) -> BoxFuture<'_, Result<McpServerListOut, FachuanError>> {
+            Box::pin(async { Ok(self.inner.mcp_servers.lock().unwrap().clone()) })
+        }
+
+        fn create_mcp_server<'a>(
+            &'a self,
+            payload: &'a McpServerCreateRequest,
+        ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+            Box::pin(async move {
+                Ok(ExternalMcpServerOut {
+                    id: "s-new".to_string(),
+                    name: "fictional".to_string(),
+                    title: payload.title.clone(),
+                    url: payload.url.clone(),
+                    enabled: payload.enabled,
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn update_mcp_server<'a>(
+            &'a self,
+            id: &'a str,
+            payload: &'a McpServerUpdateRequest,
+        ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+            Box::pin(async move {
+                Ok(ExternalMcpServerOut {
+                    id: id.to_string(),
+                    title: payload.title.clone().unwrap_or_default(),
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn toggle_mcp_server<'a>(
+            &'a self,
+            id: &'a str,
+            enabled: bool,
+        ) -> BoxFuture<'a, Result<ExternalMcpServerOut, FachuanError>> {
+            Box::pin(async move {
+                Ok(ExternalMcpServerOut {
+                    id: id.to_string(),
+                    enabled,
+                    server_enabled: true,
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn probe_mcp_server<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> BoxFuture<'a, Result<McpServerProbeOut, FachuanError>> {
+            Box::pin(async move {
+                Ok(McpServerProbeOut {
+                    ok: true,
+                    tool_count: 4,
+                    error: String::new(),
+                    server: ExternalMcpServerOut {
+                        id: id.to_string(),
+                        tool_count: 4,
+                        last_probe_status: "ok".to_string(),
+                        ..Default::default()
+                    },
+                })
+            })
+        }
+
+        fn delete_mcp_server<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<(), FachuanError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn fetch_global_approval_mode(
+            &self,
+        ) -> BoxFuture<'_, Result<GlobalApprovalModeOut, FachuanError>> {
+            Box::pin(async { Ok(self.inner.approval_mode.lock().unwrap().clone()) })
+        }
+
+        fn set_global_approval_mode<'a>(
+            &'a self,
+            mode: &'a GlobalApprovalMode,
+        ) -> BoxFuture<'a, Result<GlobalApprovalModeOut, FachuanError>> {
+            Box::pin(async move {
+                let saved = GlobalApprovalModeOut {
+                    mode: mode.as_str().to_string(),
+                    critical_protected: true,
+                };
+                *self.inner.approval_mode.lock().unwrap() = saved.clone();
+                Ok(saved)
+            })
+        }
+
+        fn submit_device_tool_result<'a>(
+            &'a self,
+            result: &'a crate::device_tool::LocalDeviceToolResult,
+        ) -> BoxFuture<'a, Result<crate::device_tool::DeviceToolResultReceipt, FachuanError>> {
+            Box::pin(async move {
+                self.inner
+                    .device_tool_results
+                    .lock()
+                    .unwrap()
+                    .push(result.clone());
+                Ok(crate::device_tool::DeviceToolResultReceipt {
+                    accepted: true,
+                    success: true,
+                    error: None,
+                    note: None,
                 })
             })
         }
@@ -5686,4 +6120,280 @@ mod tests {
         assert!(!run.handled.insert("action:call-1".into()));
     }
 
+    /// MCP 服务列表 / 开关 / 拨测 / 删除与全局审批模式都要能把 store 里的快照推到最新。
+    #[tokio::test]
+    async fn mcp_servers_and_global_approval_mode_round_trip() {
+        let mock = MockApi::new();
+        *mock.inner.mcp_servers.lock().unwrap() = McpServerListOut {
+            builtin_servers: Vec::new(),
+            external_servers: vec![ExternalMcpServerOut {
+                id: "s1".into(),
+                title: "虚构服务".into(),
+                url: "https://example.invalid/mcp".into(),
+                enabled: true,
+                approval_mode: "confirm_writes".into(),
+                ..Default::default()
+            }],
+            can_manage_firm: false,
+        };
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+
+        store.load_mcp_servers().await;
+        assert_eq!(store.mcp_servers().external_servers.len(), 1);
+
+        let created = store
+            .create_mcp_server(McpServerCreateRequest::new(
+                "虚构新服务",
+                "https://example.invalid/mcp2",
+            ))
+            .await
+            .expect("create");
+        assert_eq!(created.id, "s-new");
+        assert!(store.mcp_servers().server("s-new").is_some());
+
+        let updated = store
+            .update_mcp_server(
+                "s1",
+                McpServerUpdateRequest {
+                    title: Some("改过的标题".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update");
+        assert_eq!(updated.title, "改过的标题");
+        assert_eq!(store.mcp_servers().server("s1").unwrap().title, "改过的标题");
+
+        store.toggle_mcp_server("s1", false).await;
+        assert!(!store.mcp_servers().server("s1").unwrap().enabled);
+        // 开关回执只带 id/enabled：其他字段变空也得保住列表里那一台不重复。
+        assert_eq!(store.mcp_servers().external_servers.len(), 2);
+
+        let probe = store.probe_mcp_server("s1").await.expect("probe");
+        assert!(probe.ok);
+        assert_eq!(
+            store.mcp_servers().server("s1").unwrap().tool_count,
+            4
+        );
+        assert_eq!(
+            store.mcp_servers().server("s1").unwrap().last_probe_status,
+            "ok"
+        );
+
+        store.delete_mcp_server("s1").await;
+        assert!(store.mcp_servers().server("s1").is_none());
+        assert_eq!(store.mcp_servers().external_servers.len(), 1);
+
+        // 全局审批模式：默认 ask；改成 allow_all 以后端回执为准。
+        assert_eq!(
+            store.global_approval_mode().resolved_mode(),
+            GlobalApprovalMode::Ask
+        );
+        store.load_global_approval_mode().await;
+        store
+            .set_global_approval_mode(GlobalApprovalMode::AllowAll)
+            .await;
+        let mode = store.global_approval_mode();
+        assert_eq!(mode.resolved_mode(), GlobalApprovalMode::AllowAll);
+        assert_eq!(mode.mode, "allow_all");
+        assert!(mode.critical_protected);
+        assert_eq!(
+            mock.inner.approval_mode.lock().unwrap().mode,
+            "allow_all".to_string()
+        );
+    }
+
+    /// 新建技能直接入列表；删除以后端确认后才摸掉。
+    #[tokio::test]
+    async fn skill_create_and_delete_keep_list_in_sync() {
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+
+        let created = store
+            .create_skill(SkillCreateRequest::new("虚构技能", "说明", "正文"))
+            .await
+            .expect("created");
+        assert_eq!(created.key, "skill:new-1");
+        assert_eq!(store.skills().len(), 1);
+        assert_eq!(store.skills()[0].title, "虚构技能");
+        assert_eq!(mock.inner.created_skills.lock().unwrap().len(), 1);
+
+        // 同名 key 再次创建是替换，不重复追加。
+        store
+            .create_skill(SkillCreateRequest::new("虚构技能二版", "说明", "正文"))
+            .await
+            .expect("created again");
+        assert_eq!(store.skills().len(), 1);
+        assert_eq!(store.skills()[0].title, "虚构技能二版");
+
+        store.delete_skill("skill:new-1").await;
+        assert!(store.skills().is_empty());
+        assert_eq!(
+            mock.inner.deleted_skills.lock().unwrap().as_slice(),
+            ["skill:new-1".to_string()]
+        );
+    }
+
+    /// `device_tool_call` 帧：白名单外的工具 / 不合格的 call_id 一律丢弃；
+    /// 同一帧重放不能重复入队；律师拒绝时回执 `denied`。
+    #[tokio::test]
+    async fn device_tool_call_frame_enqueues_whitelisted_calls_once() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            title: "虚构会话".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        mock.set_history("s-1", Vec::new());
+
+        let mut allowed = AgentStreamEvent::new("device_tool_call");
+        allowed.call_id = Some("call-1".into());
+        allowed.tool_name = Some("local_folder_list_and_grep".into());
+        allowed.tool_args = Some(serde_json::json!({"subpath": "参考"}));
+        allowed.requires_approval = Some(true);
+        let mut unknown_tool = AgentStreamEvent::new("device_tool_call");
+        unknown_tool.call_id = Some("call-2".into());
+        unknown_tool.tool_name = Some("local_shell_exec".into());
+        let mut bad_id = AgentStreamEvent::new("device_tool_call");
+        bad_id.call_id = Some("call/3".into());
+        bad_id.tool_name = Some("local_folder_list_and_grep".into());
+        let mut done = AgentStreamEvent::new("done");
+        done.message_id = Some(9);
+        done.finish_reason = Some("ok".into());
+        mock.set_stream(
+            futures_util::stream::iter(vec![
+                frame(allowed.clone()),
+                // 同一 call_id 重放一次（同轮内去重）。
+                frame(allowed),
+                frame(unknown_tool),
+                frame(bad_id),
+                frame(done),
+            ])
+            .boxed(),
+        );
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.select_session("s-1").await;
+        drain(&rx);
+
+        assert!(
+            store
+                .send(
+                    "虚构提问".to_string(),
+                    vec![AgentSpec {
+                        kind: "pi".into(),
+                        model: None,
+                        thinking_level: None,
+                    }],
+                )
+                .await
+        );
+        wait_for_event(&rx, StoreEvent::StreamFinished).await;
+
+        let pending = store.device_tool_pending();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].call_id, "call-1");
+        assert_eq!(pending[0].session_id, "s-1");
+        assert!(pending[0].request.requires_approval);
+        // 未注入授权目录 → 范围名为空，执行也一律 denied。
+        assert_eq!(store.device_tool_scope_name(), None);
+
+        store.resolve_device_tool_call("call-1", false).await;
+        assert!(store.device_tool_pending().is_empty());
+        let results = mock.inner.device_tool_results.lock().unwrap().clone();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].status,
+            crate::device_tool::LocalDeviceToolResultStatus::Denied
+        );
+        assert_eq!(results[0].output, "律师已拒绝本次本地工具执行");
+        assert_eq!(results[0].tool_name, "local_folder_list_and_grep");
+
+        // 对已决定的 call_id 再点一次：不重执行、不重复上行。
+        store.resolve_device_tool_call("call-1", true).await;
+        assert_eq!(mock.inner.device_tool_results.lock().unwrap().len(), 1);
+    }
+
+    /// 授权目录注入后允许执行：回执带真实目录列表；未授权时即使允许也 denied（fail-closed）。
+    #[tokio::test]
+    async fn device_tool_call_executes_only_inside_authorized_scope() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            title: "虚构会话".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        mock.set_history("s-1", Vec::new());
+        let root = std::env::temp_dir().join(format!("fachuan-store-device-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("参考")).unwrap();
+        std::fs::write(root.join("参考").join("notes.md"), "虚构条款").unwrap();
+
+        let mut first = AgentStreamEvent::new("device_tool_call");
+        first.call_id = Some("call-1".into());
+        first.tool_name = Some("local_folder_list_and_grep".into());
+        first.tool_args = Some(serde_json::json!({"subpath": "参考"}));
+        let mut second = AgentStreamEvent::new("device_tool_call");
+        second.call_id = Some("call-2".into());
+        second.tool_name = Some("local_folder_list_and_grep".into());
+        second.tool_args = Some(serde_json::json!({"keyword": "条款"}));
+        let mut done = AgentStreamEvent::new("done");
+        done.message_id = Some(11);
+        done.finish_reason = Some("ok".into());
+        mock.set_stream(
+            futures_util::stream::iter(vec![frame(first), frame(second), frame(done)]).boxed(),
+        );
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.select_session("s-1").await;
+        drain(&rx);
+        store.send(
+            "虚构提问".to_string(),
+            vec![AgentSpec {
+                kind: "pi".into(),
+                model: None,
+                thinking_level: None,
+            }],
+        )
+        .await;
+        wait_for_event(&rx, StoreEvent::StreamFinished).await;
+        assert_eq!(store.device_tool_pending().len(), 2);
+
+        // 尚未授权目录：允许也 denied，不猜路径。
+        store.resolve_device_tool_call("call-1", true).await;
+        let results = mock.inner.device_tool_results.lock().unwrap().clone();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].status,
+            crate::device_tool::LocalDeviceToolResultStatus::Denied
+        );
+        assert!(results[0].output.contains("尚未授权本机参考目录"));
+
+        store.set_device_tool_scope(Some(crate::device_tool::LocalDeviceToolScope::new(
+            &root,
+            Some("虚构参考目录"),
+        )));
+        assert_eq!(
+            store.device_tool_scope_name().as_deref(),
+            Some("虚构参考目录")
+        );
+        store.resolve_device_tool_call("call-2", true).await;
+        let results = mock.inner.device_tool_results.lock().unwrap().clone();
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            results[1].status,
+            crate::device_tool::LocalDeviceToolResultStatus::Ok
+        );
+        assert!(results[1].output.contains("参考/notes.md"), "{}", results[1].output);
+        assert!(store.device_tool_pending().is_empty());
+
+        store.set_device_tool_scope(None);
+        assert_eq!(store.device_tool_scope_name(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

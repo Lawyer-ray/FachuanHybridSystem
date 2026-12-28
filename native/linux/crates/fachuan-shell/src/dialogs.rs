@@ -10,7 +10,7 @@ use libadwaita::prelude::*;
 
 use crate::actions;
 use crate::app::{AppContext, APP_ID};
-use crate::settings::{Appearance, Settings};
+use crate::settings::{text_scale, Appearance, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderMenuAction {
@@ -76,7 +76,7 @@ pub fn install_header_menu(
 
 /// 「服务器地址」分组默认说明：地址类设置需重启才生效，其余立即生效。
 const SERVER_GROUP_DESCRIPTION: &str =
-    "服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。";
+    "服务器地址修改后需重启应用生效；外观、通知、默认后端与界面字号立即生效。";
 /// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
 /// 「恢复默认设置」实际改了值后的反馈（副标题 + 读屏播报共用）。
@@ -128,6 +128,7 @@ pub fn open_settings_dialog(
         appearance,
         notifications,
         default_backend,
+        text_scale_value,
         api_from_env,
         web_from_env,
         stored_api,
@@ -140,6 +141,7 @@ pub fn open_settings_dialog(
             settings.appearance,
             settings.notifications_enabled,
             settings.default_backend.clone(),
+            settings.text_scale,
             settings.api_base_from_env,
             settings.web_url_from_env,
             settings.stored_api_base_url().to_string(),
@@ -169,6 +171,35 @@ pub fn open_settings_dialog(
         Appearance::Dark => 2,
     });
     ui_group.add(&appearance_row);
+
+    // 「界面字号」：对齐 macOS `FachuanTextScale`（0.9..1.6，步进 0.1，默认 100%）。
+    let text_scale_row = libadwaita::ActionRow::new();
+    text_scale_row.set_title("界面字号");
+    text_scale_row.set_subtitle("仅影响原生界面文字大小，Web 标签页不受影响");
+    let text_scale_label =
+        gtk4::Label::new(Some(&format!("{}%", text_scale::percent(text_scale_value))));
+    text_scale_label.add_css_class("numeric");
+    text_scale_label.set_width_chars(4);
+    let decrease_button = gtk4::Button::with_label("−");
+    decrease_button.set_valign(Align::Center);
+    decrease_button.set_tooltip_text(Some("减小界面字号"));
+    decrease_button.update_property(&[gtk4::accessible::Property::Label("减小界面字号")]);
+    let increase_button = gtk4::Button::with_label("+");
+    increase_button.set_valign(Align::Center);
+    increase_button.set_tooltip_text(Some("增大界面字号"));
+    increase_button.update_property(&[gtk4::accessible::Property::Label("增大界面字号")]);
+    let text_scale_reset_button = gtk4::Button::with_label("恢复默认");
+    text_scale_reset_button.set_valign(Align::Center);
+    text_scale_reset_button.set_tooltip_text(Some("恢复默认字号（100%）"));
+    text_scale_reset_button.set_sensitive(!text_scale::is_default(text_scale_value));
+    let text_scale_box = gtk4::Box::new(Orientation::Horizontal, 6);
+    text_scale_box.set_valign(Align::Center);
+    text_scale_box.append(&text_scale_label);
+    text_scale_box.append(&decrease_button);
+    text_scale_box.append(&increase_button);
+    text_scale_box.append(&text_scale_reset_button);
+    text_scale_row.add_suffix(&text_scale_box);
+    ui_group.add(&text_scale_row);
 
     let notifications_row = libadwaita::SwitchRow::new();
     notifications_row.set_title("后台任务完成通知");
@@ -326,13 +357,13 @@ pub fn open_settings_dialog(
     server_group.add(&restart_row);
     page.add(&server_group);
 
-    // 「恢复默认设置」：把设置页可改的 5 项（外观/通知/默认后端/两个已存地址）重置为默认值，
+    // 「恢复默认设置」：把设置页可改的 6 项（外观/通知/默认后端/界面字号/两个已存地址）重置为默认值，
     // 立即应用并落盘；窗口尺寸、侧栏开合、登录态不受影响（R1 P2④）。破坏性动作先二次确认。
     let reset_group = libadwaita::PreferencesGroup::new();
     reset_group.set_title("恢复默认");
     let reset_row = libadwaita::ActionRow::new();
     reset_row.set_title("恢复默认设置");
-    reset_row.set_subtitle("外观跟随系统、通知开启、默认后端自动，服务器地址恢复默认；不改窗口尺寸与登录状态");
+    reset_row.set_subtitle("外观跟随系统、通知开启、默认后端自动、界面字号 100%，服务器地址恢复默认；不改窗口尺寸与登录状态");
     let reset_button = gtk4::Button::with_label("恢复默认");
     reset_button.add_css_class("destructive-action");
     reset_button.set_valign(Align::Center);
@@ -344,12 +375,65 @@ pub fn open_settings_dialog(
 
     let on_saved = Rc::new(on_saved);
 
+    // 「界面字号」改动（−/+ 与「恢复默认」共用）：写盘 → 重建样式表（即时生效）→
+    // 刷百分比与按钮态 → 读屏播报。
+    let apply_text_scale: Rc<dyn Fn(f64, &gtk4::Button)> = {
+        let ctx = ctx.clone();
+        let label_ref = text_scale_label.downgrade();
+        let reset_ref = text_scale_reset_button.downgrade();
+        Rc::new(move |requested: f64, host: &gtk4::Button| {
+            let next = text_scale::clamped(requested);
+            {
+                let mut settings = ctx.settings.borrow_mut();
+                settings.text_scale = next;
+                settings.save();
+            }
+            crate::theme::install_with_scale(next);
+            let percent = text_scale::percent(next);
+            if let Some(label) = label_ref.upgrade() {
+                label.set_text(&format!("{percent}%"));
+            }
+            if let Some(button) = reset_ref.upgrade() {
+                button.set_sensitive(!text_scale::is_default(next));
+            }
+            crate::a11y::announce_status(
+                host,
+                &format!("界面字号 {percent}%"),
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+        })
+    };
+    {
+        let ctx = ctx.clone();
+        let apply_text_scale = apply_text_scale.clone();
+        decrease_button.connect_clicked(move |button| {
+            let current = ctx.settings.borrow().text_scale;
+            apply_text_scale(text_scale::stepped(current, -text_scale::STEP), button);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        let apply_text_scale = apply_text_scale.clone();
+        increase_button.connect_clicked(move |button| {
+            let current = ctx.settings.borrow().text_scale;
+            apply_text_scale(text_scale::stepped(current, text_scale::STEP), button);
+        });
+    }
+    {
+        let apply_text_scale = apply_text_scale.clone();
+        text_scale_reset_button.connect_clicked(move |button| {
+            apply_text_scale(text_scale::DEFAULT, button);
+        });
+    }
+
     // 「恢复默认」：弹 AdwAlertDialog 确认 → apply_reset_defaults + save + 立即应用外观 +
-    // 把 4 个可见控件刷成默认值 + 读屏播报结果。所有闭包只持弱引用，避免与行/对话框成环。
+    // 把 5 个可见控件刷成默认值 + 读屏播报结果。所有闭包只持弱引用，避免与行/对话框成环。
     {
         let ctx = ctx.clone();
         let on_saved = on_saved.clone();
         let appearance_row_ref = appearance_row.downgrade();
+        let text_scale_label_ref = text_scale_label.downgrade();
+        let text_scale_reset_button_ref = text_scale_reset_button.downgrade();
         let notifications_row_ref = notifications_row.downgrade();
         let backend_row_ref = backend_row.downgrade();
         let api_row_ref = api_row.downgrade();
@@ -360,6 +444,8 @@ pub fn open_settings_dialog(
             let ctx = ctx.clone();
             let on_saved = on_saved.clone();
             let appearance_row_ref = appearance_row_ref.clone();
+            let text_scale_label_ref = text_scale_label_ref.clone();
+            let text_scale_reset_button_ref = text_scale_reset_button_ref.clone();
             let notifications_row_ref = notifications_row_ref.clone();
             let backend_row_ref = backend_row_ref.clone();
             let api_row_ref = api_row_ref.clone();
@@ -369,7 +455,7 @@ pub fn open_settings_dialog(
             confirm_dialog(
                 Some(button.clone().upcast()),
                 "恢复默认设置？",
-                "外观、通知、默认后端与服务器地址会回到默认值；窗口尺寸与登录状态不受影响。",
+                "外观、通知、默认后端、界面字号与服务器地址会回到默认值；窗口尺寸与登录状态不受影响。",
                 "恢复默认",
                 move || {
                     let defaults = Settings::reset_defaults();
@@ -383,6 +469,14 @@ pub fn open_settings_dialog(
                     };
                     // 立即应用外观（即使外观没变也套一次，幂等）。
                     ctx.settings.borrow().appearance.apply();
+                    // 界面字号回到默认（100%）：重建样式表并刷新百分比与按钮态。
+                    crate::theme::install_with_scale(defaults.text_scale);
+                    if let Some(label) = text_scale_label_ref.upgrade() {
+                        label.set_text(&format!("{}%", text_scale::percent(defaults.text_scale)));
+                    }
+                    if let Some(button) = text_scale_reset_button_ref.upgrade() {
+                        button.set_sensitive(!text_scale::is_default(defaults.text_scale));
+                    }
                     // 同步可见控件：程序化 set 会触发各自的 notify 处理器，但此时 settings
                     // 已是默认值，处理器读到的就是默认值再存一次 → 幂等，无副作用。
                     if let Some(row) = appearance_row_ref.upgrade() {

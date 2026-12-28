@@ -42,6 +42,9 @@ pub struct WebTab {
     reloaded_after_crash: Rc<Cell<bool>>,
     /// 桥 nonce 状态：`(当前文档 nonce, 上一枚 nonce)`；`Finished` 时清掉上一枚（UX-208c）。
     bridge_nonce: Rc<RefCell<(String, Option<String>)>>,
+    /// FachuanBridge v2 内存状态（MAC-06）：上行 `contextSync` / `onlyOfficeDirty` /
+    /// `uiActionAck` / `uiSnapshotReply` 在这里更新，供原生侧读取当前网页上下文。
+    bridge_state: Rc<RefCell<web_bridge::WebBridgeState>>,
     /// 独立验证页首次由严格 Access 登录 URL 发现的那一个网关 origin（C-14）。
     verify_gateway: Rc<RefCell<Option<String>>>,
 }
@@ -73,6 +76,8 @@ impl WebTab {
         // 其消息带上一枚 nonce；保留上一枚避免导航在途期间丢桥消息（UX-208b）。
         let bridge_nonce: Rc<RefCell<(String, Option<String>)>> =
             Rc::new(RefCell::new((glib::uuid_string_random().to_string(), None)));
+        let bridge_state: Rc<RefCell<web_bridge::WebBridgeState>> =
+            Rc::new(RefCell::new(web_bridge::WebBridgeState::default()));
 
         let (refresh_tx, refresh_rx) = async_channel::unbounded::<RefreshResult>();
         let view_holder: Rc<RefCell<Option<glib::WeakRef<WebView>>>> =
@@ -84,6 +89,7 @@ impl WebTab {
             let allowed_origins = allowed_origins.clone();
             let view_holder = view_holder.clone();
             let bridge_nonce = bridge_nonce.clone();
+            let bridge_state = bridge_state.clone();
             let auth = auth.clone();
             let runtime = runtime.clone();
             let ui_tx = ui_tx.clone();
@@ -104,16 +110,35 @@ impl WebTab {
                         .and_then(|uri| Url::parse(uri.as_str()).ok())
                         .map(|url| web_bridge::is_allowed(&url, &allowed_origins))
                         .unwrap_or(false);
-                    if !origin_ok {
-                        return;
-                    }
                     // 桥消息必须带当前或上一枚主文档的 nonce（子帧的独立包装对象带不上）（UX-208）。
-                    let accepted = {
+                    let nonce_ok = {
                         let state = bridge_nonce.borrow();
                         bridge_nonce_accepted(&state.0, state.1.as_deref(), &body)
                     };
-                    if !accepted {
+                    // 准入门槛（UX-208 + MAC-06）：主框架 + 同源白名单 + per-document nonce
+                    // 三项全过才放行，v1 与 v2 一视同仁。WebKitGTK 的脚本消息不暴露帧信息，
+                    // 而 `nativeAuth` 脚本只注入主框架（`UserContentInjectedFrames::TopFrame`）、
+                    // 子帧的独立包装对象带不上 nonce，故主框架判定由注入范围 + nonce 共同保证。
+                    let Some(admission) =
+                        web_bridge::admit_bridge_message(&body, true, origin_ok, nonce_ok)
+                    else {
+                        if !origin_ok {
+                            // 非白名单来源：静默丢弃（与既有 v1 行为一致）。
+                            return;
+                        }
                         warn_rejected_bridge_message_once();
+                        return;
+                    };
+                    // MAC-06：`v: 2` 信封走 FachuanBridge v2 业务分发；非 v2 消息继续走下方
+                    // 既有的旧 `nativeAuth` v1 分支（tokenUpdate / logout / refresh）。
+                    if let web_bridge::BridgeAdmission::Envelope(envelope) = admission {
+                        let message = web_bridge::NativeBridgeMessage::parse(&envelope);
+                        if !bridge_state.borrow_mut().apply(message) {
+                            tracing::debug!(
+                                kind = %envelope.message_type,
+                                "nativeAuth bridge v2 message ignored"
+                            );
+                        }
                         return;
                     }
                     let Some(kind) = body.get("type").and_then(|value| value.as_str()) else {
@@ -265,6 +290,7 @@ impl WebTab {
             has_loaded: has_loaded.clone(),
             reloaded_after_crash: reloaded_after_crash.clone(),
             bridge_nonce: bridge_nonce.clone(),
+            bridge_state: bridge_state.clone(),
             verify_gateway,
         };
         tab.wire_access_verification(&verify_done);
@@ -776,6 +802,28 @@ impl WebTab {
         self.webview.load_uri(self.web_url.as_str());
     }
 
+    /// 把一段已转义的脚本交给主 WebView 求值。
+    ///
+    /// 下发桥命令一律走 [`web_bridge::NativeBridgeCommand::javascript`]（信封 JSON 先经
+    /// `js_string_literal` 转义再 `JSON.parse`）：绝不把未转义字符串拼进 JS。
+    fn evaluate_javascript(&self, script: &str) {
+        self.webview.evaluate_javascript(
+            script,
+            None,
+            None,
+            None::<&webkit6::gio::Cancellable>,
+            |_| {},
+        );
+    }
+
+    /// 向 Web 页下发一条 FachuanBridge v2 命令（MAC-06）：`dispatchUiAction` /
+    /// `requestUiSnapshot` / `onlyOfficeDirty` 统一经 `window.__fachuanNativeBridge.receive(envelope)`
+    /// （未装桥时退回 `fachuan:native-bridge` 事件）。
+    #[allow(dead_code)] // 并排工作台的 Bot 指令 / 快照 / 画布脏态下行接线读取（MAC-06）
+    pub fn send_bridge_command(&self, command: &web_bridge::NativeBridgeCommand) {
+        self.evaluate_javascript(&command.javascript());
+    }
+
     pub fn apply_tokens(&self, tokens: Option<TokenPair>) {
         let was_signed_in = self
             .current_tokens
@@ -796,13 +844,7 @@ impl WebTab {
 
         write_cookies(&self.session, &self.web_url, tokens.as_ref());
         let script = build_localstorage_script(tokens.as_ref(), &self.api_base);
-        self.webview.evaluate_javascript(
-            &script,
-            None,
-            None,
-            None::<&webkit6::gio::Cancellable>,
-            |_| {},
-        );
+        self.evaluate_javascript(&script);
 
         if signed_in_transition && self.has_loaded.get() && !self.did_reload_for_injected.get() {
             let on_login = self
@@ -823,13 +865,7 @@ impl WebTab {
         write_cookies(&self.session, &self.web_url, None);
         self.clear_all_cookies();
         let script = build_localstorage_script(None, &self.api_base);
-        self.webview.evaluate_javascript(
-            &script,
-            None,
-            None,
-            None::<&webkit6::gio::Cancellable>,
-            |_| {},
-        );
+        self.evaluate_javascript(&script);
         self.verify_box.set_visible(false);
         self.webview.set_visible(true);
         self.verify_gateway.replace(None);
@@ -841,6 +877,8 @@ impl WebTab {
         self.has_loaded.set(false);
         // 登出后下一个会话不应继承上一个 Web 页的崩溃重载标记（UX-209b）。
         self.reloaded_after_crash.set(false);
+        // 同理：上个账号的网页上下文与画布脏态不得跨账号残留（MAC-06）。
+        self.bridge_state.replace(web_bridge::WebBridgeState::default());
     }
 
     /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存、

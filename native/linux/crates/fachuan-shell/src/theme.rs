@@ -218,24 +218,193 @@ const CSS: &str = r#"
 }
 "#;
 
-pub fn install() {
-    let provider = gtk4::CssProvider::new();
-    provider.load_from_string(CSS);
-    if let Some(display) = gtk4::gdk::Display::default() {
+// MARK: - 界面字号倍率（对齐 macOS FachuanChromeScale / FachuanMetadataScale / FachuanReadingTypography）
+
+/// 界面铬件域（侧栏行 / 顶栏 / 操作按钮）阻尼：默认 0.25，封顶 1.15、下限 0.95。
+pub fn chrome_scale(text_scale: f64) -> f64 {
+    damped_scale(text_scale, 0.25, 0.95, 1.15)
+}
+
+/// 微弱元数据域（未读徽标 / 元信息 chip）阻尼：默认 0.15，封顶 1.08、下限 0.97。
+pub fn metadata_scale(text_scale: f64) -> f64 {
+    damped_scale(text_scale, 0.15, 0.97, 1.08)
+}
+
+/// 三域共用的阻尼曲线：倍率入 clamp → 默认倍率附近严格返回 1.0 → `1 + (applied - 1) * damping` 再入界。
+fn damped_scale(text_scale: f64, damping: f64, minimum: f64, maximum: f64) -> f64 {
+    let applied = crate::settings::text_scale::clamped(text_scale);
+    if (applied - 1.0).abs() < 0.0001 {
+        return 1.0;
+    }
+    (1.0 + (applied - 1.0) * damping).clamp(minimum, maximum)
+}
+
+/// 正文行距（13pt → 4pt 基线；18pt → 8pt；21pt → 9pt，维持 ~1.5x 中文呼吸感）。
+pub fn line_spacing(body_size: f64) -> f64 {
+    if !body_size.is_finite() || body_size <= 13.5 {
+        return 4.0;
+    }
+    (body_size * 0.42).round().max(4.0)
+}
+
+/// 正文段距（13pt → 6pt 基线）。
+pub fn paragraph_spacing(body_size: f64) -> f64 {
+    if !body_size.is_finite() || body_size <= 13.5 {
+        return 6.0;
+    }
+    (body_size * 0.55).round().max(6.0)
+}
+
+/// 正文列最大阅读宽（1.0 保持基准；1.4 约 +18%，封顶 960）。
+pub fn reading_column_width(base: f64, text_scale: f64) -> f64 {
+    if !base.is_finite() {
+        return base;
+    }
+    let applied = crate::settings::text_scale::clamped(text_scale);
+    if applied <= 1.0 {
+        return base;
+    }
+    (base * (1.0 + (applied - 1.0) * 0.45)).round().min(960.0)
+}
+
+// MARK: - 分域字号表（基线倍数与 `CSS` 里的原始 `font-size` 一致）
+
+/// 内容/可读性域（聊天正文、输入框、Markdown、气泡、空态、chip）：按完整倍率放大。
+const CONTENT_FONT_BASELINES: &[(&str, f64)] = &[
+    (".composer-text", 1.0),
+    (".md-h1", 1.35),
+    (".md-h2", 1.2),
+    (".md-h3", 1.08),
+    (".md-h4", 1.0),
+    (".md-code-body", 1.0),
+    (".md-quote", 1.0),
+    (".md-table-cell", 1.0),
+    (".bubble-assistant", 1.0),
+    (".bubble-user", 1.0),
+    (".empty-state", 1.15),
+    (".chip", 0.85),
+    (".thinking-text", 0.92),
+    (".dim-label", 1.0),
+];
+
+/// 铬件域（侧栏行 / 分组头 / 滚动到底按钮）：走 [`chrome_scale`] 阻尼。
+const CHROME_FONT_BASELINES: &[(&str, f64)] = &[
+    (".session-row", 1.0),
+    (".group-header", 1.0),
+    (".scroll-bottom-fab", 1.0),
+];
+
+/// 元数据域（未读徽标 / 元信息 chip）：走 [`metadata_scale`] 阻尼。
+const METADATA_FONT_BASELINES: &[(&str, f64)] = &[(".badge-dot", 0.8), (".chip-meta", 1.0)];
+
+/// 把 em 倍数格式化成 CSS 长度：最多 3 位小数、去尾零（`2.16em` / `1em`）。
+fn em(value: f64) -> String {
+    let rounded = (value * 1000.0).round() / 1000.0;
+    let mut text = format!("{rounded:.3}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    format!("{text}em")
+}
+
+/// 按界面字号倍率生成完整样式表：`CSS`（配色 / 对比度规则）原样保留，
+/// 仅当倍率不是默认 1.0 时在末尾追加一段 `font-size` 覆盖块（同优先级后写覆盖前写）。
+pub fn stylesheet(text_scale: f64) -> String {
+    let content = crate::settings::text_scale::clamped(text_scale);
+    if crate::settings::text_scale::is_default(content) {
+        return CSS.to_string();
+    }
+    let mut sheet = String::from(CSS);
+    sheet.push_str("/* 界面字号倍率：内容域完整放大，铬件/元数据域阻尼。 */\n");
+    push_font_sizes(&mut sheet, CONTENT_FONT_BASELINES, content);
+    push_font_sizes(&mut sheet, CHROME_FONT_BASELINES, chrome_scale(content));
+    push_font_sizes(&mut sheet, METADATA_FONT_BASELINES, metadata_scale(content));
+    sheet
+}
+
+fn push_font_sizes(sheet: &mut String, baselines: &[(&str, f64)], factor: f64) {
+    for (selector, baseline) in baselines {
+        sheet.push_str(&format!("{selector} {{ font-size: {}; }}\n", em(baseline * factor)));
+    }
+}
+
+thread_local! {
+    /// 当前生效的 provider：改字号时复用同一个 `CssProvider` 重新加载，
+    /// 不再往 display 上叠加一层优先级相同的新 provider。
+    static PROVIDER: std::cell::RefCell<Option<gtk4::CssProvider>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 安装按 `text_scale` 缩放的样式表（默认倍率下与 [`install`] 等价）。
+pub fn install_with_scale(text_scale: f64) {
+    let sheet = stylesheet(text_scale);
+    PROVIDER.with(|slot| {
+        let existing = slot.borrow().clone();
+        if let Some(provider) = existing {
+            provider.load_from_string(&sheet);
+            return;
+        }
+        let Some(display) = gtk4::gdk::Display::default() else {
+            return;
+        };
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(&sheet);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-    }
+        slot.replace(Some(provider));
+    });
+}
+
+/// 默认倍率入口（等价于 `install_with_scale(1.0)`）。启动路径现在由 `app.rs` 直接传
+/// 用户字号，这里保留旧入口（bin crate 内暂无调用点）。
+#[allow(dead_code)]
+pub fn install() {
+    install_with_scale(crate::settings::text_scale::DEFAULT);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::CSS;
+    use super::*;
 
     /// `--dim-label` 等辅助文字实际使用的混色百分比。
     const DIM_MIX_PERCENT: f64 = 72.0;
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "字号倍数 {actual} 与期望 {expected} 不符"
+        );
+    }
+
+    /// 从生成样式表里读出某个选择器的 `font-size`（em）。
+    fn generated_font_size(sheet: &str, selector: &str) -> f64 {
+        let needle = format!("{selector} {{ font-size: ");
+        let start = sheet
+            .rfind(&needle)
+            .unwrap_or_else(|| panic!("样式表里没有 {selector} 的 font-size 规则"))
+            + needle.len();
+        let end = sheet[start..]
+            .find("em;")
+            .unwrap_or_else(|| panic!("{selector} 的 font-size 缺少 em 单位"));
+        sheet[start..start + end]
+            .parse()
+            .unwrap_or_else(|_| panic!("{selector} 的 font-size 不是数字"))
+    }
+
+    /// 从 `CSS` 基线样式里读出某个选择器的 `font-size`（em）；未声明则为 `None`。
+    fn baseline_font_size(selector: &str) -> Option<f64> {
+        let start = CSS.find(&format!("{selector} {{"))?;
+        let end = start + CSS[start..].find('}')?;
+        let block = &CSS[start..end];
+        let value_start = block.find("font-size: ")? + "font-size: ".len();
+        let value_end = value_start + block[value_start..].find("em")?;
+        block[value_start..value_end].trim().parse().ok()
+    }
 
     fn srgb_to_linear(channel: f64) -> f64 {
         if channel <= 0.04045 {
@@ -334,5 +503,127 @@ mod tests {
                 "{token} 应统一用 72% 混色以保证 AA：{block}"
             );
         }
+    }
+
+    /// 默认倍率 1.0 下生成的样式表与基线 `CSS` 完全一致（不追加任何 font-size 覆盖）。
+    #[test]
+    fn stylesheet_at_default_scale_equals_baseline() {
+        assert_eq!(stylesheet(1.0), CSS);
+        // 防御性 clamp 内的近默认值也视为默认（与 Apple clamp 后 isDefault 同义）。
+        assert_eq!(stylesheet(f64::NAN), CSS);
+    }
+
+    /// 基线倍数表与 `CSS` 里已声明的 font-size 逐项一致，避免两处漂移。
+    #[test]
+    fn font_size_baselines_match_stylesheet_declarations() {
+        for (selector, baseline) in CONTENT_FONT_BASELINES
+            .iter()
+            .chain(CHROME_FONT_BASELINES)
+            .chain(METADATA_FONT_BASELINES)
+        {
+            if let Some(declared) = baseline_font_size(selector) {
+                assert_close(*baseline, declared);
+            }
+        }
+        // 抽检几处 CSS 确实写了的基线值。
+        assert_eq!(baseline_font_size(".md-h1"), Some(1.35));
+        assert_eq!(baseline_font_size(".chip"), Some(0.85));
+        assert_eq!(baseline_font_size(".empty-state"), Some(1.15));
+        assert_eq!(baseline_font_size(".thinking-text"), Some(0.92));
+        assert_eq!(baseline_font_size(".badge-dot"), Some(0.8));
+    }
+
+    /// 1.6 倍率：内容域完整 ×1.6，铬件域阻尼后 ≤ 1.15，元数据域阻尼后 ≤ 1.08。
+    #[test]
+    fn stylesheet_scales_content_fully_and_damps_chrome_and_metadata() {
+        let sheet = stylesheet(1.6);
+        assert!(sheet.starts_with(CSS), "放大后的样式表必须保留基线 CSS");
+
+        // 内容/可读性域：基线倍数 × 1.6。
+        assert_close(generated_font_size(&sheet, ".composer-text"), 1.6);
+        assert_close(generated_font_size(&sheet, ".md-h1"), 1.35 * 1.6);
+        assert_close(generated_font_size(&sheet, ".md-h2"), 1.2 * 1.6);
+        assert_close(generated_font_size(&sheet, ".md-h3"), 1.08 * 1.6);
+        assert_close(generated_font_size(&sheet, ".empty-state"), 1.15 * 1.6);
+        assert_close(generated_font_size(&sheet, ".chip"), 0.85 * 1.6);
+        assert_close(generated_font_size(&sheet, ".thinking-text"), 0.92 * 1.6);
+        assert_close(generated_font_size(&sheet, ".bubble-assistant"), 1.6);
+        assert_close(generated_font_size(&sheet, ".bubble-user"), 1.6);
+        assert_close(generated_font_size(&sheet, ".dim-label"), 1.6);
+
+        // 铬件域：0.25 阻尼 → 1.6 时封顶 1.15。
+        assert_close(generated_font_size(&sheet, ".session-row"), 1.15);
+        assert!(generated_font_size(&sheet, ".session-row") <= 1.15 + 1e-6);
+        assert_close(generated_font_size(&sheet, ".group-header"), 1.15);
+
+        // 元数据域：0.15 阻尼 → 1.6 时封顶 1.08。
+        assert_close(generated_font_size(&sheet, ".badge-dot"), 0.8 * 1.08);
+        assert_close(generated_font_size(&sheet, ".chip-meta"), 1.08);
+        assert!(generated_font_size(&sheet, ".chip-meta") <= 1.08 + 1e-6);
+
+        // 全表校验：铬件 ≤1.15×基线、元数据 ≤1.08×基线。
+        for (selector, baseline) in CHROME_FONT_BASELINES {
+            assert!(generated_font_size(&sheet, selector) <= baseline * 1.15 + 1e-6);
+        }
+        for (selector, baseline) in METADATA_FONT_BASELINES {
+            assert!(generated_font_size(&sheet, selector) <= baseline * 1.08 + 1e-6);
+        }
+    }
+
+    /// 缩小时同样生效：内容域 0.9、铬件/元数据阻尼后分别不低于 0.95 / 0.97。
+    #[test]
+    fn stylesheet_shrinks_content_but_holds_chrome_and_metadata_floors() {
+        let sheet = stylesheet(0.9);
+        assert_close(generated_font_size(&sheet, ".composer-text"), 0.9);
+        assert_close(generated_font_size(&sheet, ".md-h1"), 1.35 * 0.9);
+        assert_close(chrome_scale(0.9), 0.975);
+        assert_close(generated_font_size(&sheet, ".session-row"), 0.975);
+        assert_close(metadata_scale(0.9), 0.985);
+        assert_close(generated_font_size(&sheet, ".chip-meta"), 0.985);
+        // 防御性 clamp 下限 0.85：铬件 0.9625（> 0.95）、元数据 0.9775（> 0.97）。
+        assert_close(chrome_scale(0.85), 0.9625);
+        assert_close(metadata_scale(0.85), 0.9775);
+        assert_close(chrome_scale(0.5), 0.9625);
+    }
+
+    /// 阻尼与阅读排版纯函数逐项对齐 Apple `FachuanChromeScale` / `FachuanMetadataScale` /
+    /// `FachuanReadingTypography`。
+    #[test]
+    fn damping_and_reading_typography_match_apple() {
+        // 默认倍率附近严格返回 1.0。
+        assert_eq!(chrome_scale(1.0), 1.0);
+        assert_eq!(metadata_scale(1.0), 1.0);
+        assert_eq!(chrome_scale(1.00005), 1.0);
+        // 1.6 → 铬件 1 + 0.6*0.25 = 1.15（恰好封顶）、元数据 1.09 → 封顶 1.08。
+        assert_close(chrome_scale(1.6), 1.15);
+        assert_close(metadata_scale(1.6), 1.08);
+        // 中间档不封顶：1.4 → 1.1 / 1.06。
+        assert_close(chrome_scale(1.4), 1.1);
+        assert_close(metadata_scale(1.4), 1.06);
+        // 越界持久化值先入 clamp（1.65）：铬件 1.1625 → 1.15，元数据 1.0975 → 1.08。
+        assert_close(chrome_scale(9.0), 1.15);
+        assert_close(metadata_scale(9.0), 1.08);
+        // 非有限值回落默认倍率。
+        assert_eq!(chrome_scale(f64::NAN), 1.0);
+        assert_eq!(metadata_scale(f64::NAN), 1.0);
+
+        // 行距 / 段距：13pt 保底 4 / 6，18pt → 8 / 10，21pt → 9 / 12。
+        assert_close(line_spacing(13.0), 4.0);
+        assert_close(line_spacing(13.5), 4.0);
+        assert_close(line_spacing(14.0), 6.0);
+        assert_close(line_spacing(18.0), 8.0);
+        assert_close(line_spacing(21.0), 9.0);
+        assert_close(line_spacing(f64::NAN), 4.0);
+        assert_close(paragraph_spacing(13.0), 6.0);
+        assert_close(paragraph_spacing(18.0), 10.0);
+        assert_close(paragraph_spacing(21.0), 12.0);
+        assert_close(paragraph_spacing(f64::INFINITY), 6.0);
+
+        // 阅读列宽：1.0 及以下保持基准；1.4 约 +18%；封顶 960。
+        assert_close(reading_column_width(720.0, 1.0), 720.0);
+        assert_close(reading_column_width(720.0, 0.9), 720.0);
+        assert_close(reading_column_width(720.0, 1.4), 850.0);
+        assert_close(reading_column_width(720.0, 1.6), 914.0);
+        assert_close(reading_column_width(800.0, 1.6), 960.0);
     }
 }

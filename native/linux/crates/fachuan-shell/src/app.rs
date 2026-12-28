@@ -343,7 +343,7 @@ pub fn build_application(ctx: Arc<AppContext>) -> libadwaita::Application {
                 window.present();
                 return;
             }
-            crate::theme::install();
+            crate::theme::install_with_scale(ctx.settings.borrow().text_scale);
             let appearance = ctx.settings.borrow().appearance;
             appearance.apply();
             build_window(app, ctx.clone());
