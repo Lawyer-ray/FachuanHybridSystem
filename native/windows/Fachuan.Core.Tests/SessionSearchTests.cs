@@ -109,6 +109,35 @@ public class SessionSearchTests
     }
 
     [Fact]
+    public void Rank_QueuedCountsAsActive_WhilePendingGetsNoBonus()
+    {
+        var sessions = new[]
+        {
+            S("plain", "案件", updated: "2026-10-01T00:00:00+08:00"),
+            S("queued", "案件", updated: "2026-10-01T00:00:00+08:00", state: "queued"),
+            S("pending", "案件", updated: "2026-10-01T00:00:00+08:00", state: "pending"),
+        };
+        var hits = SessionSearch.Rank(sessions, "案件", Now);
+        // queued carries the running bonus; pending (not in the backend enum) does not.
+        Assert.Equal("queued", hits[0].Session.SessionId);
+        Assert.Equal(new[] { "plain", "pending" }, hits.Skip(1).Select(h => h.Session.SessionId).ToArray());
+    }
+
+    [Theory]
+    [InlineData("queued", true)]
+    [InlineData("running", true)]
+    [InlineData("pending", false)]
+    [InlineData("succeeded", false)]
+    [InlineData("failed", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void AgentTaskState_IsActive_MatchesBackendEnum(string? state, bool expected)
+    {
+        Assert.Equal(expected, AgentTaskState.IsActive(state));
+    }
+
+    [Fact]
     public void Rank_NoMatches_ReturnsEmpty()
     {
         var sessions = new[] { S("a", "合同审查"), S("b", "起诉状") };
