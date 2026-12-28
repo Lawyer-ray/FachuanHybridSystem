@@ -549,6 +549,9 @@ private struct WebConfigurationErrorView: View {
                 }
             #endif
         }
+        // R3-002：Bot 层恒为 opacity 1（给 Web 淡入垫底），错误页必须自带不透明底，否则文字与对话正文叠成一团。
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FachuanColor.background.ignoresSafeArea())
     }
 }
 
@@ -577,6 +580,9 @@ private struct StartupConfigurationErrorView: View {
                 }
             #endif
         }
+        // 同 R3-002：整页不透明底，避免透明 ContentUnavailableView 与底层内容重叠。
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FachuanColor.background.ignoresSafeArea())
     }
 }
 
