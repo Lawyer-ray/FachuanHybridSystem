@@ -201,6 +201,7 @@ public struct SkillDrawerSheet: View {
                 }
             )
         }
+        #if os(iOS)
         .sheet(isPresented: $showMcpEditor) {
             McpServerEditorSheet(
                 existing: editingMcpServer,
@@ -210,6 +211,42 @@ public struct SkillDrawerSheet: View {
                 }
             )
         }
+        #else
+        .overlay {
+            if showMcpEditor {
+                ZStack {
+                    Color.black.opacity(colorScheme == .dark ? 0.36 : 0.16)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            showMcpEditor = false
+                        }
+                        .accessibilityLabel("关闭编辑器")
+                        .accessibilityAddTraits(.isButton)
+
+                    McpServerEditorSheet(
+                        existing: editingMcpServer,
+                        canManageFirm: mcp.overview.canManageFirm,
+                        onSave: { submission in
+                            try await saveMcpSubmission(submission)
+                        },
+                        onDismiss: {
+                            showMcpEditor = false
+                        }
+                    )
+                    .background {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture {}
+                    }
+                    .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
+                    .padding(24)
+                }
+                .transition(.opacity)
+                .zIndex(60)
+            }
+        }
+        #endif
         #if os(iOS)
         .fileImporter(
             isPresented: $showIOSFileImporter,

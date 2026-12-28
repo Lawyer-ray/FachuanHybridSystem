@@ -6,6 +6,7 @@ struct McpServerEditorSheet: View {
     let existing: ExternalMcpServerOut?
     let canManageFirm: Bool
     let onSave: (McpServerEditorSubmission) async throws -> Void
+    let onDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var scope: String
@@ -27,11 +28,13 @@ struct McpServerEditorSheet: View {
     init(
         existing: ExternalMcpServerOut?,
         canManageFirm: Bool,
-        onSave: @escaping (McpServerEditorSubmission) async throws -> Void
+        onSave: @escaping (McpServerEditorSubmission) async throws -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.existing = existing
         self.canManageFirm = canManageFirm
         self.onSave = onSave
+        self.onDismiss = onDismiss
         _scope = State(initialValue: existing?.scope ?? "lawyer")
         _title = State(initialValue: existing?.title ?? "")
         _name = State(initialValue: existing?.name ?? "")
@@ -46,6 +49,14 @@ struct McpServerEditorSheet: View {
     }
 
     private var isEditing: Bool { existing != nil }
+
+    private func closeEditor() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
 
     private var canSubmit: Bool {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,11 +82,21 @@ struct McpServerEditorSheet: View {
                     .fachuanFont(.title, weight: .semibold)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer()
-                Button("取消") { dismiss() }
-                    .buttonStyle(.plain)
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .keyboardShortcut(.cancelAction)
+                Button {
+                    closeEditor()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .frame(width: 26, height: 26)
+                        .background(FachuanColor.muted.opacity(0.6), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .fachuanInteractivePointer()
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("关闭")
+                .help("关闭（Esc）")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -232,7 +253,7 @@ struct McpServerEditorSheet: View {
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 Spacer()
-                Button("取消") { dismiss() }
+                Button("取消") { closeEditor() }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
                 Button(isSaving ? "保存中…" : (isEditing ? "保存更改" : "添加服务")) {
@@ -339,7 +360,7 @@ struct McpServerEditorSheet: View {
                 try await onSave(submission)
                 await MainActor.run {
                     isSaving = false
-                    dismiss()
+                    closeEditor()
                 }
             } catch {
                 await MainActor.run {
