@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fachuan_core::mcp::GlobalApprovalMode;
 use fachuan_core::mention::{Mention, MentionCandidate, MentionMenuStatus, MentionToken};
 use fachuan_core::slash_command::{SlashCommand, SlashItem};
 use fachuan_core::SessionScope;
@@ -94,6 +95,12 @@ pub struct ComposerInner {
     model_ids: RefCell<Vec<String>>,
     thinking_dropdown: gtk4::DropDown,
     thinking_ids: RefCell<Vec<String>>,
+    /// 全局审批模式开关（需审批 ↔ 免审批，对齐 Apple `ComposerToolbar.globalApprovalPill`）。
+    approval_button: gtk4::Button,
+    /// 是否已经发起过一次全局审批模式的惰性拉取（首次刷新只拉一次）。
+    approval_mode_requested: Cell<bool>,
+    /// 审批按钮当前 tooltip（两态切换，变化才写）。
+    approval_tooltip: RefCell<String>,
     context_button: gtk4::Button,
     /// 「预览」按钮：非流式且正文非空时显示（Apple `onPreview`，UX-249）。
     preview_button: gtk4::Button,
@@ -277,6 +284,11 @@ impl Composer {
         let thinking_dropdown = gtk4::DropDown::from_strings(&["默认思考档位"]);
         thinking_dropdown.set_tooltip_text(Some("思考档位"));
         thinking_dropdown.update_property(&[gtk4::accessible::Property::Label("思考档位")]);
+        let approval_button =
+            gtk4::Button::with_label(approval_button_label(GlobalApprovalMode::Ask));
+        approval_button.add_css_class("flat");
+        approval_button.set_tooltip_text(Some(approval_button_tooltip(GlobalApprovalMode::Ask)));
+        approval_button.update_property(&[gtk4::accessible::Property::Label("全局审批模式")]);
 
         let background_check = gtk4::CheckButton::with_label("后台");
         background_check.set_tooltip_text(Some("后台模式发送：任务在服务端持续运行"));
@@ -310,6 +322,7 @@ impl Composer {
         controls.append(&agent_dropdown);
         controls.append(&model_dropdown);
         controls.append(&thinking_dropdown);
+        controls.append(&approval_button);
         controls.append(&background_check);
         controls.append(&context_button);
         controls.append(&spacer);
@@ -370,6 +383,11 @@ impl Composer {
                 model_ids: RefCell::new(vec![String::new()]),
                 thinking_dropdown,
                 thinking_ids: RefCell::new(vec![String::new()]),
+                approval_button,
+                approval_mode_requested: Cell::new(false),
+                approval_tooltip: RefCell::new(
+                    approval_button_tooltip(GlobalApprovalMode::Ask).to_string(),
+                ),
                 context_button,
                 preview_button,
                 background_check,
@@ -767,6 +785,31 @@ impl Composer {
                         if value.is_empty() { None } else { Some(value) };
                     (composer.callbacks.on_changed)();
                 });
+        }
+        {
+            let weak = Rc::downgrade(&self.inner);
+            self.approval_button.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
+                let next = approval_toggle_target(
+                    composer.ctx.store.global_approval_mode().resolved_mode(),
+                );
+                composer.approval_button.set_sensitive(false);
+                let store = composer.ctx.store.clone();
+                let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+                composer.ctx.runtime.spawn(async move {
+                    store.set_global_approval_mode(next).await;
+                    let _ = done_tx.send(()).await;
+                });
+                // 后端回执为准：回来后重刷按钮文案与置灰状态。
+                let weak = Rc::downgrade(&composer.inner);
+                glib::spawn_future_local(async move {
+                    let _ = done_rx.recv().await;
+                    if let Some(inner) = weak.upgrade() {
+                        Composer { inner }.refresh_controls();
+                    }
+                });
+            });
         }
         {
             let weak = Rc::downgrade(&self.inner);
@@ -1772,8 +1815,46 @@ impl Composer {
             || self.ctx.store.is_loading_history()
     }
 
+    /// 全局审批按钮：文案与 tooltip 跟 store 模式走，流式/插话/加载历史时置灰。
+    /// 首次刷新时模式未知（store 默认值不可区分）——惰性拉一次，回来后自己再刷一遍。
+    fn refresh_approval_button(&self) {
+        if !self.approval_mode_requested.replace(true) {
+            let store = self.ctx.store.clone();
+            let weak = Rc::downgrade(&self.inner);
+            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+            self.ctx.runtime.spawn(async move {
+                store.load_global_approval_mode().await;
+                let _ = done_tx.send(()).await;
+            });
+            glib::spawn_future_local(async move {
+                let _ = done_rx.recv().await;
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.refresh_controls();
+                }
+            });
+        }
+        let mode = self.ctx.store.global_approval_mode().resolved_mode();
+        let label = approval_button_label(mode);
+        if self.approval_button.label().as_deref() != Some(label) {
+            self.approval_button.set_label(label);
+        }
+        let tooltip = approval_button_tooltip(mode);
+        if self.approval_tooltip.borrow().as_str() != tooltip {
+            self.approval_tooltip.replace(tooltip.to_string());
+            self.approval_button.set_tooltip_text(Some(tooltip));
+        }
+        // 免审批态给一个可见的弱提醒：按钮加 warn 色调（需审批回归平态）。
+        if mode == GlobalApprovalMode::AllowAll {
+            self.approval_button.add_css_class("chip-warn");
+        } else {
+            self.approval_button.remove_css_class("chip-warn");
+        }
+        self.approval_button.set_sensitive(!self.composer_busy());
+    }
+
     /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
     pub fn refresh_controls(&self) {
+        self.refresh_approval_button();
         let backends = self.ctx.store.backends();
         let default_backend = self.ctx.settings.borrow().default_backend.clone();
         {
@@ -2282,6 +2363,31 @@ fn send_button_sensitive(loading_history: bool, streaming: bool, has_text: bool)
     !loading_history && (streaming || has_text)
 }
 
+/// 全局审批开关文案：需审批 / 免审批（同核心 `GlobalApprovalMode::short_label`）。
+fn approval_button_label(mode: GlobalApprovalMode) -> &'static str {
+    mode.short_label()
+}
+
+/// 全局审批开关 tooltip：说清当前态与点一下会发生什么（对齐 Apple `.help`）。
+fn approval_button_tooltip(mode: GlobalApprovalMode) -> &'static str {
+    match mode {
+        GlobalApprovalMode::Ask => {
+            "当前默认需审批（高危操作会弹窗确认）；点击一键放开全部权限（免审批）"
+        }
+        GlobalApprovalMode::AllowAll => {
+            "已放开全部常规审批（紧急操作仍保留二次确认）；点击恢复默认需审批"
+        }
+    }
+}
+
+/// 点一下要切到的模式：需审批 ↔ 免审批（两态互斥，无第三态）。
+fn approval_toggle_target(current: GlobalApprovalMode) -> GlobalApprovalMode {
+    match current {
+        GlobalApprovalMode::Ask => GlobalApprovalMode::AllowAll,
+        GlobalApprovalMode::AllowAll => GlobalApprovalMode::Ask,
+    }
+}
+
 /// 预览按钮是否可见（对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`，UX-249/UX-253b）。
 fn preview_button_visible(streaming: bool, has_text: bool) -> bool {
     !streaming && has_text
@@ -2348,6 +2454,41 @@ fn placeholder_text(
 mod tests {
     use super::{input_height_metrics, placeholder_text, InputHeightMetrics};
     use fachuan_core::ScopeKind;
+
+    /// 全局审批开关：两态各对应固定文案与 tooltip，且切换目标是彼此（对齐 Apple pill）。
+    #[test]
+    fn approval_button_label_and_tooltip_follow_mode() {
+        use super::{approval_button_label, approval_button_tooltip};
+        use fachuan_core::mcp::GlobalApprovalMode;
+        assert_eq!(approval_button_label(GlobalApprovalMode::Ask), "需审批");
+        assert_eq!(approval_button_label(GlobalApprovalMode::AllowAll), "免审批");
+        // tooltip 两态必须不同：否则用户看不出点一下会发生什么。
+        assert!(approval_button_tooltip(GlobalApprovalMode::Ask).contains("免审批"));
+        assert!(approval_button_tooltip(GlobalApprovalMode::AllowAll).contains("恢复默认需审批"));
+        assert_ne!(
+            approval_button_tooltip(GlobalApprovalMode::Ask),
+            approval_button_tooltip(GlobalApprovalMode::AllowAll)
+        );
+    }
+
+    /// 点一下在两态间互切（来回两次回到原态），不会落在第三态。
+    #[test]
+    fn approval_toggle_target_flips_between_two_modes() {
+        use super::approval_toggle_target;
+        use fachuan_core::mcp::GlobalApprovalMode;
+        assert_eq!(
+            approval_toggle_target(GlobalApprovalMode::Ask),
+            GlobalApprovalMode::AllowAll
+        );
+        assert_eq!(
+            approval_toggle_target(GlobalApprovalMode::AllowAll),
+            GlobalApprovalMode::Ask
+        );
+        // 未知枚举字面量先兜底到 ask（核心 from_raw 同口径），再切才会到 allow_all。
+        let fallback = GlobalApprovalMode::from_raw("future_mode");
+        assert_eq!(fallback, GlobalApprovalMode::Ask);
+        assert_eq!(approval_toggle_target(fallback), GlobalApprovalMode::AllowAll);
+    }
 
     /// 输入框高度随界面字号放大：100% 严格等于旧常量，160% 各项 ×1.6（四舍五入）。
     #[test]
