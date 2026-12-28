@@ -158,7 +158,7 @@ def _emit(text: str) -> None:
 
     不走 ``print()``：``security_guard.py`` 的 forbid-added-print 只放行
     ``scripts/verify_*`` / ``scripts/perf/``，``backend/devtools/`` 不在白名单；
-    本文件的 stdout 就是结果输出接口（与 ``devtools/privacy_review.py`` 同写法）。
+    本文件的 stdout 就是结果输出接口（与 ``devtools/security_guard.py`` 同写法）。
     """
     sys.stdout.write(text + "\n")
 
