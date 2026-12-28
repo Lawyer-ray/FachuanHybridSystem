@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
-import { projectEdit } from '@/app/paths'
+import { litigationProjectList, nonLitigationProjectList, projectEdit, projectList } from '@/app/paths'
 
 import type { WorkbenchDeal } from '../../types'
 import type { DeadlineCandidate, StepState } from './detail-domain'
@@ -69,6 +69,13 @@ export function DetailHeader({
   const near = deadlines && today ? nearestDeadline(deadlines, today) : null
   const chip = deadlineChipView(near)
   const chipCls = chip ? deadlineChipClasses(chip.tone) : null
+  // 面包屑「项目」按合同诉讼/非诉归属指到对应一级入口；无 lit 时回全部项目兼容页
+  const projectListPath =
+    typeof deal.lit === 'boolean'
+      ? deal.lit
+        ? litigationProjectList()
+        : nonLitigationProjectList()
+      : projectList()
   const goDeadlines = () => {
     const el = document.getElementById('rail-deadlines')
     if (!el) return
@@ -79,7 +86,7 @@ export function DetailHeader({
   return (
     <>
       <nav className="mb-3.5 flex flex-wrap items-center gap-x-[7px] gap-y-0.5 text-small text-muted-foreground">
-        <Link to="/projects" className="flex-none transition-colors hover:text-foreground">
+        <Link to={projectListPath} className="flex-none transition-colors hover:text-foreground">
           项目
         </Link>
         <span className="flex-none">/</span>

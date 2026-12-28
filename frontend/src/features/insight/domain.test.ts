@@ -46,6 +46,21 @@ describe('parseFrontendRouteContext', () => {
       action: 'ui:client_detail',
     })
 
+    expect(parseFrontendRouteContext('/projects/litigation')).toEqual({
+      targetType: 'contract',
+      targetId: null,
+      caseId: null,
+      contractId: null,
+      action: 'ui:project_list',
+    })
+    expect(parseFrontendRouteContext('/projects/nonlitigation')).toEqual({
+      targetType: 'contract',
+      targetId: null,
+      caseId: null,
+      contractId: null,
+      action: 'ui:project_list',
+    })
+
     expect(parseFrontendRouteContext('/bot/abc-123').action).toBe('ui:bot')
     expect(parseFrontendRouteContext('/').action).toBe('ui:home')
   })

@@ -8,7 +8,7 @@
  * 分页按钮状态与翻页下推、错误重试。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -97,13 +97,13 @@ function makePage(partial: Partial<ContractPageResponse> = {}): ContractPageResp
   }
 }
 
-function setupUi() {
+function setupUi(path = '/') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[path]}>
         <WorkbenchPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -211,6 +211,79 @@ describe('WorkbenchPage FilterBar 交互下推', () => {
     await waitFor(() =>
       expect(listPageMock).toHaveBeenLastCalledWith(expect.objectContaining({ cat: 'civil' })),
     )
+  })
+})
+
+describe('WorkbenchPage 诉讼案件 / 非诉项目两个一级入口', () => {
+  it('诉讼页：标题「诉讼案件」、摘要用诉讼量词、列表请求带 caseGroup=litigation，类目只留诉讼类', async () => {
+    listPageMock.mockResolvedValue(makePage({ status_counts: { active: 2 } }))
+    setupUi('/projects/litigation')
+    expect(await screen.findByRole('heading', { name: '诉讼案件' })).toBeTruthy()
+    expect(await screen.findByText('王五委托')).toBeTruthy()
+    expect(listPageMock).toHaveBeenCalledWith(expect.objectContaining({ caseGroup: 'litigation' }))
+    expect(
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '2 个诉讼案件 · 2 在办'),
+    ).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }))
+    expect(screen.getByRole('button', { name: /^民事诉讼/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /法律顾问/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^民事诉讼/ }))
+    await waitFor(() =>
+      expect(listPageMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ caseGroup: 'litigation', cat: 'civil' }),
+      ),
+    )
+  })
+
+  it('非诉页：标题「非诉项目」、请求带 caseGroup=nonlitigation，类目固定为 常法顾问/专项服务', async () => {
+    setupUi('/projects/nonlitigation')
+    expect(await screen.findByRole('heading', { name: '非诉项目' })).toBeTruthy()
+    expect(listPageMock).toHaveBeenCalledWith(expect.objectContaining({ caseGroup: 'nonlitigation' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }))
+    // 非诉页只列两类：常法顾问（advisor）/ 专项服务（special），诉讼类目不得出现
+    expect(screen.getByRole('button', { name: /常法顾问/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /专项服务/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /民事诉讼/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /常法顾问/ }))
+    await waitFor(() =>
+      expect(listPageMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ caseGroup: 'nonlitigation', cat: 'advisor' }),
+      ),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /专项服务/ }))
+    await waitFor(() =>
+      expect(listPageMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ caseGroup: 'nonlitigation', cat: 'special' }),
+      ),
+    )
+  })
+
+  it('诉讼/非诉页空态文案随组变化', async () => {
+    listPageMock.mockResolvedValue(makePage({ items: [], total: 0, status_counts: {} }))
+    setupUi('/projects/litigation')
+    expect(await screen.findByText('还没有诉讼案件')).toBeTruthy()
+    expect(screen.queryByText('还没有项目数据')).toBeNull()
+
+    cleanup()
+    listPageMock.mockResolvedValue(makePage({ items: [], total: 0, status_counts: {} }))
+    setupUi('/projects/nonlitigation')
+    expect(await screen.findByText('还没有非诉项目')).toBeTruthy()
+  })
+
+  it('/projects 兼容页保持现状：不传 caseGroup，显示全部类目', async () => {
+    setupUi('/projects')
+    expect(await screen.findByRole('heading', { name: '项目' })).toBeTruthy()
+    expect(await screen.findByText('王五委托')).toBeTruthy()
+    const firstCall = listPageMock.mock.calls[0]?.[0]
+    expect(firstCall).toBeDefined()
+    expect('caseGroup' in (firstCall ?? {})).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }))
+    // 筛选面板里两类类目都在（行内也有同名类型标签，用计数后缀区分 chip）
+    expect(screen.getByRole('button', { name: /^民事诉讼\s*3$/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^法律顾问\s*2$/ })).toBeTruthy()
   })
 })
 

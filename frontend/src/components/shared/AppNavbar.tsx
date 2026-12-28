@@ -3,7 +3,14 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Search, Sparkles, User } from 'lucide-react'
 
-import { isCaseDetailPath, loginPath, materialPrep, projectList, ROUTES, settings } from '@/app/paths'
+import {
+  litigationProjectList,
+  loginPath,
+  materialPrep,
+  nonLitigationProjectList,
+  ROUTES,
+  settings,
+} from '@/app/paths'
 import { preloadPartyPages } from '@/app/preload'
 import { useAuth, type User as AuthUser } from '@/features/auth'
 import { api } from '@/lib/api'
@@ -147,9 +154,11 @@ export function AppNavbar({
     navigateTo(to)
   }
 
-  // 一级导航只保留「预处理」「项目」两项（点品牌 Logo 回首页，不再单占一个「首页」按钮；
-  // 两项在手机端也能直接平铺在顶栏，不再折叠进 ☰ 汉堡抽屉）。
+  // 一级导航三项：「预处理」「诉讼案件」「非诉项目」（点品牌 Logo 回首页，不再单占一个「首页」按钮；
+  // 三项在手机端也能直接平铺在顶栏，不再折叠进 ☰ 汉堡抽屉）。
   // 「收件箱」与「材料预处理」已合并为一个入口，active 同时覆盖 /inbox 旧前缀。
+  // 「项目」拆为诉讼/非诉两个一级入口：/projects/litigation* → 诉讼高亮，/projects/nonlitigation* → 非诉高亮；
+  // /projects 兼容页、/projects/:id 详情与 /cases/* 不猜归属，两个新入口都不高亮。
   const navItems = [
     {
       to: materialPrep(),
@@ -157,9 +166,14 @@ export function AppNavbar({
       active: navPath.startsWith(ROUTES.materialPrep) || navPath.startsWith(ROUTES.inbox),
     },
     {
-      to: projectList(),
-      label: '项目',
-      active: navPath.startsWith(ROUTES.projects) || isCaseDetailPath(navPath),
+      to: litigationProjectList(),
+      label: '诉讼案件',
+      active: navPath === ROUTES.litigationProjects || navPath.startsWith(`${ROUTES.litigationProjects}/`),
+    },
+    {
+      to: nonLitigationProjectList(),
+      label: '非诉项目',
+      active: navPath === ROUTES.nonLitigationProjects || navPath.startsWith(`${ROUTES.nonLitigationProjects}/`),
     },
   ]
 
