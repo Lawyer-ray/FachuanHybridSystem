@@ -344,7 +344,7 @@ extension SettingsView {
                     Text("先锋尝鲜（beta）").tag("beta")
                 }
                 .labelsHidden()
-                .frame(width: 168)
+                .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
             }
 
             OpenSourceLicensesRow()
