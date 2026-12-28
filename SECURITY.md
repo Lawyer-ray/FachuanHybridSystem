@@ -85,7 +85,7 @@
 
 ## 安全基线（现状一句话）
 
-仓库内置 `pre-commit` 钩子（`backend/devtools/security_guard.py` 敏感 / 隐私正则与大模型复审、detect-secrets 只读基线）、CodeQL 与告警门禁、`pip-audit` 依赖审计（豁免带复评日期）、bandit 静态扫描、Trivy 镜像扫描、GitHub secret scanning 与 push protection 等多层门禁；历史安全修复记录见 `changelog/` 中安全相关条目。
+仓库内置 `pre-commit` 钩子（`backend/devtools/security_guard.py` 敏感 / 隐私正则，以及依赖本机后端 LLM 池的本地 `llm-privacy-guard`；detect-secrets 只读基线）、PR CI 的确定性隐私门禁（`security_guard.py --check privacy`，无密钥、无 LLM）、CodeQL 与告警门禁、`pip-audit` 依赖审计（豁免带复评日期）、bandit 静态扫描、Trivy 镜像扫描、GitHub secret scanning 与 push protection 等多层门禁；CI 端不运行 LLM 隐私复审（无可用外部 LLM 通道，原 `privacy-review-llm.yml` 已撤除）；历史安全修复记录见 `changelog/` 中安全相关条目。
 
 ## 威胁模型与安全架构
 
