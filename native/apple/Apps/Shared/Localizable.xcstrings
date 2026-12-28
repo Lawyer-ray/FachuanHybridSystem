@@ -184,6 +184,36 @@
         }
       }
     },
+    "端侧识别中…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognizing on device…"
+          }
+        }
+      }
+    },
+    "扫描件可检索" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scanned document searchable"
+          }
+        }
+      }
+    },
+    "端侧未识别到文字" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No text recognized on device"
+          }
+        }
+      }
+    },
     "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
       "shouldTranslate" : false
     },

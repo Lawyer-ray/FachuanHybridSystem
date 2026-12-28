@@ -196,6 +196,7 @@ public struct MessageRow: View {
             }
             Spacer(minLength: 0)
         }
+        .fachuanAssistantRowContext(self)
         #if os(macOS)
         .onHover { hovered in
             if hovered && (isScrolling?() == true) { return }
@@ -266,11 +267,11 @@ public struct MessageRow: View {
                     .accessibilityLabel(MessageActions.citationAccessibilityLabel(citeNo: item.citeNo, name: item.displayName))
                     .accessibilityHint(item.conflict ? "查看来源编号冲突" : "查看来源节选")
                     .accessibilityIdentifier("bot.message.citation.\(item.citeNo)")
+                    .fachuanCitationRowContext(self, item: item, open: { openCitation(item.citeNo) })
                 }
             }
         }
     }
-
     private var canRegenerate: Bool {
         guard message.role == .assistant, message.serverId != nil else { return false }
         if message.streaming { return false }
@@ -507,7 +508,6 @@ public struct MessageRow: View {
             .padding(.vertical, 2)
             .background(bg, in: Capsule())
     }
-
 }
 
 /// 仅订阅单个 `StreamingMessageBuffer` 的叶子视图：

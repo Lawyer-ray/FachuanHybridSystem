@@ -280,7 +280,9 @@ public struct WorkspaceView: View {
                         file: loadedFile,
                         searchQuery: bodyState.text ?? sourceCitation?.text,
                         pageAnchor: evidenceAnchor,
-                        locateRequest: locateRequest
+                        locateRequest: locateRequest,
+                        visionAccount: state.account,
+                        onQuoteVisionText: onInsertExcerpt
                     )
                     .frame(minHeight: 340).modifier(WorkspaceSpaceQuickLookModifier(file: loadedFile))
                 }
@@ -307,7 +309,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     /// 点「在原件中定位」：原件未打开时先读取，已打开时只递增定位令牌让 PDF 重新跳转。
     private func locateAction(
         anchor: (ownerKind: String, ownerId: Int, subpath: String)?,
@@ -344,7 +345,6 @@ public struct WorkspaceView: View {
             }
         }
     }
-
     /// C2：成果区里的引用动作。引用载荷带可信归属+路径且目标匹配时才能组成选段，
     /// 否则只能显式作为文字摘录插入或复制，不伪造结构化引用。
     /// 按钮实现统一在 `EvidenceActionBar`（与证据卡 `EvidenceView` 共用）。

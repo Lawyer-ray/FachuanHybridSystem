@@ -51,6 +51,13 @@ public struct MenuBarFinancePane: View {
                 .allowsHitTesting(false)
         }
         .onDisappear { toastTask?.cancel() }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: false,
+            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: fachuanInvoiceQuickLookTarget(store: store, selectedConfirmed: selectedConfirmedInvoice) != nil
+        ) {
+            fachuanRunInvoiceQuickLook(store: store, selectedConfirmed: selectedConfirmedInvoice)
+        }
     }
 
     // MARK: - 左栏 · 筛选 / 计数 / 列表

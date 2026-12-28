@@ -67,6 +67,39 @@ public struct MenuBarInboxPane: View {
             searchTask?.cancel()
             toastTask?.cancel()
         }
+        .fachuanQuickLookOnSpace(
+            isTextInputFocused: false,
+            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+            hasSelection: quickLookAttachment != nil
+        ) {
+            triggerQuickLook()
+        }
+    }
+
+    @MainActor
+    var quickLookAttachment: InboxAttachment? {
+        guard let detail = store.inboxDetail, detail.id == store.inboxSelectedMessageId else { return nil }
+        return detail.attachments.first
+    }
+
+    /// MAC-02：空格速览当前邮件详情首件附件（焦点在搜索框/编辑器时由 QuickLookFocusGuard 原样放行）。
+    @MainActor
+    func triggerQuickLook() {
+        guard !FachuanFilePreviewAccess.isPrivacyShielded(),
+              let detail = store.inboxDetail, detail.id == store.inboxSelectedMessageId,
+              let attachment = detail.attachments.first else { return }
+        let messageId = detail.id
+        let partIndex = attachment.partIndex
+        let fallbackName = attachment.displayName
+        Task { @MainActor in
+            guard let file = await store.fetchInboxAttachment(messageId: messageId, partIndex: partIndex) else { return }
+            guard !FachuanFilePreviewAccess.isPrivacyShielded() else { return }
+            let trimmed = file.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = QuickLookLocalPreview.shared.present(
+                data: file.data,
+                filename: trimmed.isEmpty ? fallbackName : trimmed
+            )
+        }
     }
 
     // MARK: - Left column (270pt)

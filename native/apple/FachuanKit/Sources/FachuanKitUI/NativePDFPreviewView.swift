@@ -9,7 +9,6 @@ import AppKit
 #elseif os(iOS)
 import UIKit
 #endif
-
 struct PDFViewerCommand: Equatable {
     enum Action: Equatable {
         case previousPage, nextPage
@@ -33,7 +32,6 @@ final class PDFFindDelegate: NSObject, PDFDocumentDelegate, @unchecked Sendable 
     private var buffer: [(generation: Int, selection: PDFSelection)] = []
     private var generation = 0
     private var flushScheduled = false
-
     var onBatch: (@MainActor @Sendable (PDFMatchBatch) -> Void)?
     var onEnd: (@MainActor @Sendable (Int) -> Void)?
 
@@ -104,7 +102,7 @@ struct NativePDFRepresentable {
     let onSearchChange: @MainActor (Int, Bool) -> Void
     let onPageChange: @MainActor (Int, Int) -> Void
     let onScaleChange: @MainActor (CGFloat) -> Void
-
+    var visionOverlay: PDFVisionOverlayModel? = nil
     @MainActor
     final class Coordinator: NSObject {
         var lastLoadID: UUID?
@@ -127,7 +125,6 @@ struct NativePDFRepresentable {
         var lastReportedPageCount = -1
         var lastReportedScale: CGFloat = -1
         weak var hostView: PDFView?
-
         let findDelegate = PDFFindDelegate()
         var onSearchChange: @MainActor (Int, Bool) -> Void = { _, _ in }
         var onPageChange: @MainActor (Int, Int) -> Void = { _, _ in }
@@ -384,7 +381,6 @@ struct NativePDFRepresentable {
             coordinator?.handleEnd(endedGeneration)
         }
         coordinator.activeMatchIndex = activeMatchIndex
-
         var didLoad = false
         if coordinator.lastLoadID != loadID || pdfView.document == nil {
             coordinator.lastLoadID = loadID
@@ -431,6 +427,7 @@ struct NativePDFRepresentable {
             coordinator.lastAnchorKey = anchorKey
         }
         coordinator.navigateIfNeeded(force: locateChanged || anchorChanged)
+        coordinator.syncVisionOverlay(visionOverlay, in: pdfView)
         coordinator.reportPageIfNeeded(pdfView)
         coordinator.reportScaleIfNeeded(pdfView)
     }
@@ -438,12 +435,14 @@ struct NativePDFRepresentable {
 
 #if os(macOS)
 /// PDFView 不会在系统外观切换时自行重设 backgroundColor；用子类在外观变化时重新解析动态 token。
-private final class FachuanPDFView: PDFView {
+final class FachuanPDFView: PDFView {
+    var visionOverlay: PDFVisionOverlayModel?
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         backgroundColor = NSColor(FachuanColor.muted)
         needsDisplay = true
     }
+    override func menu(for event: NSEvent) -> NSMenu? { VisionPDFQuoteMenu.inject(into: super.menu(for: event), event: event, in: self) }
 }
 
 extension NativePDFRepresentable: NSViewRepresentable {
