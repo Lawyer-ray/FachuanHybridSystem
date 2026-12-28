@@ -13,6 +13,7 @@ import pytest
 from apps.agent.backends import builtin as builtin_module
 from apps.agent.backends import pydantic_ai_backend as mod
 from apps.agent.backends import pydantic_ai_control as ctrl_mod
+from apps.agent.backends import pydantic_ai_external_mcp as ext_mcp_mod
 from apps.agent.backends import pydantic_ai_gateway as gw_mod
 from apps.agent.backends import pydantic_ai_history as hist_mod
 from apps.agent.backends import pydantic_ai_mcp as mcp_mod
@@ -30,6 +31,11 @@ from apps.agent.backends.base import (
 from apps.agent.backends.gateway_cache import GatewaySettings
 
 pytestmark = [pytest.mark.unit]
+
+
+async def _no_external_mcp(_ctx: RunContext, *, approval_on: bool) -> ext_mcp_mod.PreparedExternalMcp:
+    del _ctx, approval_on
+    return ext_mcp_mod.PreparedExternalMcp()
 
 
 def _make_ctx(
@@ -618,6 +624,7 @@ class TestLiveControlSteerAndEndToEnd:
             return None
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _fake_acquire_mcp)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _fake_release)
         monkeypatch.setattr(
             mod,
@@ -696,6 +703,7 @@ class TestLiveControlSteerAndEndToEnd:
             return None
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
         monkeypatch.setattr(
             backend,
@@ -790,6 +798,7 @@ class TestUndeliveredQueuedOnRunFailure:
             return None
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
         monkeypatch.setattr(
             backend,
@@ -1231,6 +1240,7 @@ class TestSuperCarClosures:
             return None
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
         monkeypatch.setattr(
             backend,
@@ -1520,6 +1530,7 @@ class TestHardeningRegressions:
             releases += 1
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _fake_acquire)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _fake_release)
         monkeypatch.setattr(
             backend,
@@ -1820,6 +1831,7 @@ class TestHardeningRegressions:
             yield "multi-ok"
 
         monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "acquire_external_mcp_surfaces", _no_external_mcp)
         monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
         monkeypatch.setattr(
             mod,
