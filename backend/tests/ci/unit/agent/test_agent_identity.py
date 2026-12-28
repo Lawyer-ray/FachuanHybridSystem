@@ -290,7 +290,7 @@ async def test_auto_title_strips_anchor_prefix(monkeypatch: pytest.MonkeyPatch) 
     assert session.title == "梳理一下本案材料要点"
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mint_failure_rejects_turn_without_persisting(monkeypatch: pytest.MonkeyPatch) -> None:
     """铸不出用户凭证：整轮拒绝，用户消息也不落库（不退回超管服务账号）。"""

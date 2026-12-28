@@ -18,7 +18,7 @@ async def _mk_lawyer(username: str) -> Any:
     return await Lawyer.objects.acreate(username=username, law_firm=firm, password="x")
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_question_never_bound_to_foreign_session() -> None:
     attacker, victim = await _mk_lawyer("bind-a"), await _mk_lawyer("bind-b")
@@ -37,7 +37,7 @@ async def test_question_never_bound_to_foreign_session() -> None:
     assert await AgentQuestion.objects.filter(session_id=own.id).aexists(), "正常链路不该被误伤"
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_tool_forwards_verified_user_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """R2-07：ask_user 工具只把**已验证归属**的会话交给 service，并带上验签用户 id。"""
@@ -65,7 +65,7 @@ async def test_mcp_tool_forwards_verified_user_id(monkeypatch: pytest.MonkeyPatc
     assert (captured["user_id"], captured["session_id"]) == (owner.pk, str(session.session_id))
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_mcp_tool_drops_foreign_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """R2-07：越权会话头不得随 ask_user 交给 service（传 None = 无通道）。"""
