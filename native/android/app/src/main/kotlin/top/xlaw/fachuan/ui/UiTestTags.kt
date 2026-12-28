@@ -18,7 +18,10 @@ object UiTestTags {
 
     // 壳层与顶栏（ShellScreen）
     const val SHELL_DRAWER_TOGGLE = "shell.drawer.toggle"
+    const val SHELL_DRAWER_COLLAPSE = "shell.drawer.collapse"
     const val SHELL_DRAWER_SHEET = "shell.drawer.sheet"
+    const val SHELL_TAB_TRACK = "shell.tab.track"
+    const val SHELL_TAB_INDICATOR = "shell.tab.indicator"
     const val SHELL_TAB_BOT = "shell.tab.bot"
     const val SHELL_TAB_WEB = "shell.tab.web"
     const val SHELL_NEW_CHAT = "shell.newChat"

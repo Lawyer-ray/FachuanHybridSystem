@@ -6,9 +6,11 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -72,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -84,7 +89,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -128,10 +135,13 @@ import top.xlaw.fachuan.ui.stateSlice
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
+import top.xlaw.fachuan.ui.theme.LocalFachuanIsDark
+import top.xlaw.fachuan.ui.theme.motionTweenSpec
 import top.xlaw.fachuan.ui.web.AccessVerificationActivity
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import top.xlaw.fachuan.ui.web.FachuanWebTab
 import top.xlaw.fachuan.ui.web.WebTabController
+import kotlin.math.roundToInt
 
 /** 启动占位（等待会话恢复完成）。 */
 @Composable
@@ -188,6 +198,25 @@ fun ShellScreen(
     var showSettings by remember { mutableStateOf(false) }
     var scopePickerRequestNonce by remember { mutableIntStateOf(0) }
     val webController = remember { WebTabController() }
+    // 平板双栏 Bot 侧边栏收起状态（B15）：本地立即翻转（不等 DataStore 往返），同时异步落盘
+    // `settings.sidebar_collapsed`；首次进入时以持久化值为准，用户手动切换后不再被后续发射覆盖。
+    val settingsStore: SettingsStore = koinInject()
+    val scope = rememberCoroutineScope()
+    var sidebarCollapsed by rememberSaveable { mutableStateOf(settingsStore.latest.sidebarCollapsed) }
+    var sidebarTouched by rememberSaveable { mutableStateOf(false) }
+    val setSidebarCollapsed: (Boolean) -> Unit = remember(settingsStore, scope) {
+        { next ->
+            sidebarTouched = true
+            sidebarCollapsed = next
+            scope.launch { settingsStore.update { it.copy(sidebarCollapsed = next) } }
+        }
+    }
+    LaunchedEffect(settingsStore) {
+        settingsStore.flow
+            .map { it.sidebarCollapsed }
+            .distinctUntilChanged()
+            .collect { stored -> if (!sidebarTouched) sidebarCollapsed = stored }
+    }
 
     // 根层只订阅控制字段（每帧 SSE delta 不会命中这些字段 → 根组件不重组）
     val needsAccessVerification by store.stateSlice { it.needsAccessVerification }
@@ -217,13 +246,14 @@ fun ShellScreen(
         runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull().orEmpty()
     }
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semantic = LocalFachuanColors.current
 
     val liveSnapshot = DebugShellSnapshot(
         selectedTab = if (selectedTab == ShellTab.Web) "web" else "bot",
         twoPane = twoPane,
+        // 口径保持为「单栏 Modal 抽屉是否展开」：不把双栏常驻侧栏算作 drawerOpen，
+        // 避免 DebugJankTracker 把全部双栏帧打成 `/Drawer` 以及既有 STATE_DUMP 断言漂移（见 changelog 取舍）。
         drawerOpen = drawerState.isOpen,
         widthDp = widthDp,
         heightDp = heightDp,
@@ -232,6 +262,7 @@ fun ShellScreen(
     )
     val latestSnapshot by rememberUpdatedState(liveSnapshot)
     val latestTwoPane by rememberUpdatedState(twoPane)
+    val latestSetSidebarCollapsed by rememberUpdatedState(setSidebarCollapsed)
     LaunchedEffect(liveSnapshot) {
         appDebugBridge.updateLiveSnapshot(liveSnapshot)
     }
@@ -247,11 +278,12 @@ fun ShellScreen(
                 }
             },
             setDrawerOpen = { open ->
-                scope.launch {
-                    if (open && !latestTwoPane) {
-                        drawerState.open()
-                    } else {
-                        drawerState.close()
+                if (latestTwoPane) {
+                    // 双栏：侧栏「展开」= sidebarCollapsed=false；不存在 Modal drawerState。
+                    latestSetSidebarCollapsed(!open)
+                } else {
+                    scope.launch {
+                        if (open) drawerState.open() else drawerState.close()
                     }
                 }
             },
@@ -621,7 +653,19 @@ fun ShellScreen(
             performLogout()
         }
     }
-    val onOpenDrawer: () -> Unit = remember(scope, drawerState) { { scope.launch { drawerState.open() } } }
+    // 顶栏左侧按钮：单栏 → 打开 Modal 抽屉；双栏（仅收起态显示）→ 直接展开常驻侧栏，不走 drawerState。
+    val onOpenDrawer: () -> Unit = remember(scope, drawerState, twoPane, setSidebarCollapsed) {
+        {
+            if (twoPane) {
+                setSidebarCollapsed(false)
+            } else {
+                scope.launch { drawerState.open() }
+            }
+        }
+    }
+    val onToggleSidebar: () -> Unit = remember(sidebarCollapsed, setSidebarCollapsed) {
+        { setSidebarCollapsed(!sidebarCollapsed) }
+    }
     val onSelectTab: (ShellTab) -> Unit = remember {
         { next ->
             if (next == ShellTab.Web) webVisited = true
@@ -712,7 +756,12 @@ fun ShellScreen(
                 // ── 统一超紧凑顶栏（单行居中 [ Bot | Web ] 分段胶囊，与 macOS 同构） ──
                 UnifiedTopBar(
                     selectedTab = selectedTab,
-                    showMenuButton = !twoPane,
+                    menuMode = when {
+                        selectedTab != ShellTab.Bot -> TopBarMenuMode.Hidden
+                        !twoPane -> TopBarMenuMode.OpenDrawer
+                        sidebarCollapsed -> TopBarMenuMode.ExpandSidebar
+                        else -> TopBarMenuMode.Hidden
+                    },
                     onSelectTab = onSelectTab,
                     onOpenDrawer = onOpenDrawer,
                     onNewChat = onDirectNewChat,
@@ -751,6 +800,8 @@ fun ShellScreen(
                             scopePickerRequestNonce = scopePickerRequestNonce,
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
+                            sidebarCollapsed = sidebarCollapsed,
+                            onToggleSidebar = onToggleSidebar,
                         )
                     }
                     if (webVisited) {
@@ -780,10 +831,18 @@ private fun DraftSyncEffect(store: AppSessionStore, shellViewModel: ShellViewMod
     }
 }
 
+/**
+ * 顶栏左侧按钮形态：
+ * - [Hidden]：不显示（双栏且侧栏已展开 / Web Tab）；
+ * - [OpenDrawer]：单栏 → 打开 Modal 抽屉；
+ * - [ExpandSidebar]：双栏且侧栏已收起 → 直接展开常驻侧栏。
+ */
+internal enum class TopBarMenuMode { Hidden, OpenDrawer, ExpandSidebar }
+
 @Composable
-private fun UnifiedTopBar(
+internal fun UnifiedTopBar(
     selectedTab: ShellTab,
-    showMenuButton: Boolean,
+    menuMode: TopBarMenuMode,
     onSelectTab: (ShellTab) -> Unit,
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
@@ -800,22 +859,32 @@ private fun UnifiedTopBar(
     ) {
         // 左侧操作位（固定 48dp 宽度保证中间分段胶囊严格居中，且满足触控目标下限）
         Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            when (selectedTab) {
-                ShellTab.Bot -> if (showMenuButton) {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
-                    ) {
-                        Icon(
-                            imageVector = FachuanIcons.Menu,
-                            contentDescription = "打开会话列表",
-                            modifier = Modifier.size(21.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+            when (menuMode) {
+                TopBarMenuMode.OpenDrawer -> IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.Menu,
+                        contentDescription = "打开会话列表",
+                        modifier = Modifier.size(21.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
 
-                ShellTab.Web -> Unit
+                TopBarMenuMode.ExpandSidebar -> IconButton(
+                    onClick = onOpenDrawer,
+                    modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_TOGGLE),
+                ) {
+                    Icon(
+                        imageVector = FachuanIcons.SidebarExpand,
+                        contentDescription = "展开会话列表",
+                        modifier = Modifier.size(21.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                TopBarMenuMode.Hidden -> Unit
             }
         }
 
@@ -855,28 +924,90 @@ private fun UnifiedTopBar(
     }
 }
 
-/** 顶部极简分段切换器（对齐 macOS `.segmented`：冷灰轨道 + 纯白浮起滑块）。 */
+private val SegmentTrackPadding = 3.dp
+private val SegmentGap = 2.dp
+private val SegmentWidth = 78.dp
+private val SegmentHeight = 28.dp
+private val SegmentTrackShape = RoundedCornerShape(11.dp)
+private val SegmentThumbShape = RoundedCornerShape(8.dp)
+private const val SEGMENT_SLIDE_MILLIS = 200
+
+/** 滑块目标位移（px）：0 号段 0，1 号段 `segmentWidth + gap`。 */
+internal fun segmentIndicatorTargetOffsetPx(selectedIndex: Int, stepPx: Int): Float =
+    selectedIndex.coerceIn(0, 1) * stepPx.toFloat()
+
+/**
+ * 顶部 [ Bot | Web ] 分段控制（B15 重做）：
+ * - 外层一块无边框冷灰轨道（34dp 高、11dp 圆角、3dp 内边距），两段等宽 78dp、2dp 缝；
+ * - 选中指示器是一块独立滑动的 thumb（28dp 高、8dp 圆角，与轨道同心），200ms FastOutSlowIn
+ *   位移（`motionTweenSpec` 遵循系统「移除动画」→ 直接 snap）；thumb 只做 offset 位移，
+ *   动画帧不触发重组；
+ * - 每段保留 78×48dp 触控区与 `selectable(role = Role.Tab)` 语义（TalkBack「Bot，标签页，已选中」）；
+ * - 深色模式：track = `surfaceContainerLow`（比背景略亮）、thumb = `surfaceContainerHighest` +
+ *   `outlineVariant` 细描边，保证 thumb 明显亮于 track；未选中文字 `onSurfaceVariant` 与选中
+ *   `onSurface` 在两套主题下对各自底色对比度均 ≥ 4.5:1。
+ */
 @Composable
-private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> Unit) {
-    val semantic = LocalFachuanColors.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.75.dp, semantic.border),
+internal fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = LocalFachuanIsDark.current
+    val trackColor = if (isDark) colors.surfaceContainerLow else colors.surfaceContainer
+    val thumbColor = if (isDark) colors.surfaceContainerHighest else colors.surfaceContainerLowest
+    val selectedIndex = if (selectedTab == ShellTab.Bot) 0 else 1
+    val density = LocalDensity.current
+    val stepPx = with(density) { (SegmentWidth + SegmentGap).roundToPx() }
+    val indicatorOffsetPx by animateFloatAsState(
+        targetValue = segmentIndicatorTargetOffsetPx(selectedIndex, stepPx),
+        animationSpec = motionTweenSpec(SEGMENT_SLIDE_MILLIS),
+        label = "segmentIndicatorOffset",
+    )
+    Box(
+        modifier = modifier.height(48.dp),
+        contentAlignment = Alignment.Center,
     ) {
+        Surface(
+            modifier = Modifier
+                .width(SegmentWidth * 2 + SegmentGap + SegmentTrackPadding * 2)
+                .height(SegmentHeight + SegmentTrackPadding * 2)
+                .testTag(UiTestTags.SHELL_TAB_TRACK),
+            shape = SegmentTrackShape,
+            color = trackColor,
+            border = if (isDark) BorderStroke(0.75.dp, colors.outlineVariant) else null,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(SegmentTrackPadding),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
+                        .width(SegmentWidth)
+                        .height(SegmentHeight)
+                        .testTag(UiTestTags.SHELL_TAB_INDICATOR),
+                    shape = SegmentThumbShape,
+                    color = thumbColor,
+                    shadowElevation = if (isDark) 0.dp else 1.5.dp,
+                    border = if (isDark) BorderStroke(0.75.dp, colors.outlineVariant) else null,
+                ) {}
+            }
+        }
         Row(
-            modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.dp),
+            modifier = Modifier.height(48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             SegmentButton(
                 label = "Bot",
+                icon = FachuanIcons.Sparkle,
                 selected = selectedTab == ShellTab.Bot,
                 onClick = { onSelectTab(ShellTab.Bot) },
                 modifier = Modifier.testTag(UiTestTags.SHELL_TAB_BOT),
             )
+            Spacer(modifier = Modifier.width(SegmentGap))
             SegmentButton(
                 label = "Web",
+                icon = FachuanIcons.Globe,
                 selected = selectedTab == ShellTab.Web,
                 onClick = { onSelectTab(ShellTab.Web) },
                 modifier = Modifier.testTag(UiTestTags.SHELL_TAB_WEB),
@@ -886,40 +1017,48 @@ private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> 
 }
 
 /**
- * 分段按钮：视觉尺寸保持 68×28dp，外层用 `minimumInteractiveComponentSize` 补足 48dp 触控高度，
- * 并用 `selectable(role = Role.Tab)` 提供选中态语义（TalkBack 读「Bot，标签页，已选中」）。
+ * 分段标签：78×48dp 透明触控区（视觉高度只占轨道 28dp，其余为触控留白），无 ripple（由
+ * 滑块位移与字重/颜色变化提供反馈），保留 `Role.Tab` 选中语义。
  */
 @Composable
-private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
+private fun SegmentButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .width(SegmentWidth)
+            .height(48.dp)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(7.dp),
-            color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
-            shadowElevation = if (selected) 1.dp else 0.dp,
-            modifier = Modifier.clip(RoundedCornerShape(7.dp)),
-        ) {
-            Box(
-                modifier = Modifier.width(68.dp).heightIn(min = 28.dp).padding(vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = if (selected) colors.onSurface else colors.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+        )
     }
 }
 
@@ -937,6 +1076,8 @@ private fun BotTabContent(
     scopePickerRequestNonce: Int,
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
+    sidebarCollapsed: Boolean,
+    onToggleSidebar: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
     // 回调容器只建一次：BotChatScreen 与抽屉收到的 lambda 全部稳定，重组时不被判脏
@@ -945,6 +1086,8 @@ private fun BotTabContent(
     AdaptiveBotShell(
         widthSizeClass = widthSizeClass,
         heightSizeClass = heightSizeClass,
+        sidebarCollapsed = sidebarCollapsed,
+        onToggleSidebar = onToggleSidebar,
         drawer = {
             Row(modifier = Modifier.fillMaxWidth(0.32f).fillMaxHeight()) {
                 ShellDrawerContent(
@@ -960,6 +1103,8 @@ private fun BotTabContent(
                     onOpenSettings = onOpenSettings,
                     onOpenTaskCenter = onOpenTaskCenter,
                     onLogout = onLogout,
+                    showSidebarCollapse = true,
+                    onCollapseSidebar = onToggleSidebar,
                 )
                 Box(
                     modifier = Modifier
@@ -1086,6 +1231,81 @@ private fun ShellDrawerSheet(
 }
 
 /**
+ * 抽屉头部品牌行（B15 提取为 internal 便于单独测试）：左「法穿」品牌，右侧操作组。
+ * 双栏常驻侧栏时在「新对话」左侧多一个「收起侧边栏」按钮（48dp 触控目标，tag
+ * `shell.drawer.collapse`）；单栏 Modal 抽屉不显示收起按钮（已有手势/遮罩关闭）。
+ */
+@Composable
+internal fun ShellDrawerHeader(
+    showSidebarCollapse: Boolean,
+    onCollapseSidebar: (() -> Unit)?,
+    onNewChat: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FachuanBrandMark(size = 28.dp)
+            Text(
+                text = "法穿",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            DrawerHeaderAction(
+                show = showSidebarCollapse && onCollapseSidebar != null,
+                icon = FachuanIcons.SidebarCollapse,
+                contentDescription = "收起侧边栏",
+                modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_COLLAPSE),
+                onClick = { onCollapseSidebar?.invoke() },
+            )
+            DrawerHeaderAction(
+                show = true,
+                icon = FachuanIcons.NewChat,
+                contentDescription = "新对话",
+                modifier = Modifier.testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
+                onClick = onNewChat,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerHeaderAction(
+    show: Boolean,
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (show) {
+        IconButton(
+            onClick = onClick,
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .size(36.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(19.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
  * 会话抽屉内容：自己订阅 `user / sessions / currentSessionId` 三个切片（抽屉只在展开时渲染，
  * 不再由 ShellScreen 根把整份 state 捕获进来）。
  *
@@ -1105,6 +1325,8 @@ private fun ShellDrawerContent(
     onOpenSettings: () -> Unit,
     onOpenTaskCenter: () -> Unit,
     onLogout: () -> Unit,
+    showSidebarCollapse: Boolean = false,
+    onCollapseSidebar: (() -> Unit)? = null,
 ) {
     val semantic = LocalFachuanColors.current
     val user by store.stateSlice { it.user }
@@ -1159,37 +1381,11 @@ private fun ShellDrawerContent(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FachuanBrandMark(size = 28.dp)
-                Text(
-                    text = "法穿",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            IconButton(
-                onClick = onNewChat,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(36.dp)
-                    .testTag(UiTestTags.SHELL_DRAWER_NEW_CHAT),
-            ) {
-                Icon(
-                    imageVector = FachuanIcons.NewChat,
-                    contentDescription = "新对话",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
+        ShellDrawerHeader(
+            showSidebarCollapse = showSidebarCollapse,
+            onCollapseSidebar = onCollapseSidebar,
+            onNewChat = onNewChat,
+        )
         OutlinedTextField(
             state = searchState,
             placeholder = { Text("搜索会话标题或归属") },
