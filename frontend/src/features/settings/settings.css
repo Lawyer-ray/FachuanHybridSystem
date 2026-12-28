@@ -1,0 +1,103 @@
+/**
+ * 设置域专属样式：
+ * 1. 现代原生 `<input type="checkbox" switch>` 控件（遵循 modern-web-guidance `switch` 指南：
+ *    支持原生 switch 的浏览器直接使用原生交互，不支持的浏览器通过样式化复选框优雅降级，
+ *    并保证 focus-visible 对比度 ≥ 3:1）。
+ * 2. 交互后表单校验反馈（`:user-invalid`）：首次交互失焦或提交后才呈现错误态，
+ *    避免用户在输入过程中被过早标红打断。
+ * 3. 外观选择器微型预览卡（隔离浅色/深色主题变量，两种主题下均保持真实对比）。
+ */
+
+/* ─── 原生 Switch + 跨浏览器降级轨道 ──────────────────────────────────────── */
+
+.fc-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background-color: var(--secondary);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.fc-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background-color: var(--card);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fc-switch:checked {
+  border-color: var(--primary);
+  background-color: var(--primary);
+}
+
+.fc-switch:checked::after {
+  transform: translateX(14px);
+  background-color: var(--primary-foreground);
+}
+
+.fc-switch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.fc-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+@media (pointer: coarse) {
+  .fc-switch {
+    position: relative;
+  }
+  .fc-switch::before {
+    content: '';
+    position: absolute;
+    inset: -12px -6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fc-switch,
+  .fc-switch::after {
+    transition: none;
+  }
+}
+
+/* ─── 交互后校验（:user-invalid）──────────────────────────────────────────── */
+
+.fc-settings-field:is(:user-invalid) {
+  border-color: var(--destructive);
+}
+
+/* ─── 外观预览微型卡（隔离主题令牌，不随页面明暗反相）──────────────────────── */
+
+.fc-theme-swatch-light {
+  --swatch-bg: #fafafa;
+  --swatch-card: #ffffff;
+  --swatch-border: #e4e4e7;
+  --swatch-ink: #18181b;
+  --swatch-muted: #d4d4d8;
+}
+
+.fc-theme-swatch-dark {
+  --swatch-bg: oklch(0.17 0.015 270);
+  --swatch-card: oklch(0.24 0.015 270);
+  --swatch-border: oklch(0.35 0.015 270);
+  --swatch-ink: oklch(0.92 0.008 270);
+  --swatch-muted: oklch(0.45 0.015 270);
+}
