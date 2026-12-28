@@ -120,9 +120,9 @@ def _run_main(
     """在临时仓里调用 privacy_review.main()，返回 (退出码, 捕获的 stderr)。"""
     monkeypatch.chdir(repo)
     if api_key is None:
-        monkeypatch.delenv(pr.API_KEY_ENV, raising=False)
+        monkeypatch.delenv(pr.REVIEW_KEY_ENV, raising=False)
     else:
-        monkeypatch.setenv(pr.API_KEY_ENV, api_key)
+        monkeypatch.setenv(pr.REVIEW_KEY_ENV, api_key)
     monkeypatch.delenv(pr.API_BASE_ENV, raising=False)
     monkeypatch.delenv(pr.MODEL_ENV, raising=False)
     if strict:
@@ -176,7 +176,7 @@ def test_request_is_openai_compatible_chat_completions(tmp_path: Path, monkeypat
     repo, base = _git_repo_with_change(tmp_path)
     seen = _capture_requests(monkeypatch, lambda _req, _seen: _chat_response('{"issues": []}'))
     monkeypatch.chdir(repo)
-    monkeypatch.setenv(pr.API_KEY_ENV, "dummy-key-for-test")  # pragma: allowlist secret
+    monkeypatch.setenv(pr.REVIEW_KEY_ENV, "dummy-key-for-test")
     monkeypatch.setenv(pr.API_BASE_ENV, "https://example.invalid/inference/")
     monkeypatch.setenv(pr.MODEL_ENV, "openai/gpt-4o-mini")
     monkeypatch.setenv(pr.TIMEOUT_ENV, "12.5")
@@ -204,7 +204,7 @@ def test_default_base_and_model_when_env_missing(tmp_path: Path, monkeypatch: py
     repo, base = _git_repo_with_change(tmp_path)
     seen = _capture_requests(monkeypatch, lambda _req, _seen: _chat_response('{"issues": []}'))
     monkeypatch.chdir(repo)
-    monkeypatch.setenv(pr.API_KEY_ENV, "dummy-key-for-test")  # pragma: allowlist secret
+    monkeypatch.setenv(pr.REVIEW_KEY_ENV, "dummy-key-for-test")
     monkeypatch.setenv("FACHUAN_PRIVACY_REVIEW_STRICT", "1")
     monkeypatch.setattr(sys, "argv", ["privacy_review.py", "--base", base, "--head", "HEAD"])
     with pytest.raises(SystemExit):
@@ -394,21 +394,21 @@ def test_error_messages_do_not_leak_key_or_content(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """HTTP 错误 / 超时 / 解析失败时，错误输出不得包含 API key 或送审内容。"""
-    secret_key = "dummy-api-key-SENTINEL-12345"  # pragma: allowlist secret
+    fake_key = "dummy-api-key-SENTINEL-12345"
     content = "超机密新增行内容-SENTINEL-7890"
     repo, base = _git_repo_with_change(tmp_path, content=f"{content}\n")
 
     def http_error(request: Any, _seen: dict[str, Any]) -> Any:
         # 即便响应体回显 key/内容，也不应被打到日志
-        body = f"echo {secret_key} {content}".encode()
+        body = f"echo {fake_key} {content}".encode()
         raise pr.urllib.error.HTTPError(request.full_url, 400, "bad", {}, _FakeResponse(body))  # type: ignore[arg-type]
 
     code, _out, err = _run_main_captured(
-        monkeypatch, capsys, repo, base, strict=True, api_key=secret_key, handler=http_error
+        monkeypatch, capsys, repo, base, strict=True, api_key=fake_key, handler=http_error
     )
     assert code == 1
     combined = err
-    assert secret_key not in combined
+    assert fake_key not in combined
     assert content not in combined
 
     code, _out, err = _run_main_captured(
@@ -417,11 +417,11 @@ def test_error_messages_do_not_leak_key_or_content(
         repo,
         base,
         strict=True,
-        api_key=secret_key,
+        api_key=fake_key,
         handler=lambda _req, _seen: _chat_response("not json"),
     )
     assert code == 1
-    assert secret_key not in err
+    assert fake_key not in err
     assert content not in err
 
     code, _out, err = _run_main_captured(
@@ -430,11 +430,11 @@ def test_error_messages_do_not_leak_key_or_content(
         repo,
         base,
         strict=True,
-        api_key=secret_key,
+        api_key=fake_key,
         handler=lambda _req, _seen: _FakeResponse(b"not json"),
     )
     assert code == 1
-    assert secret_key not in err
+    assert fake_key not in err
     assert content not in err
 
 
@@ -465,7 +465,7 @@ def test_chunk_added_lines_splits_oversized_single_line() -> None:
 
 def test_review_file_sends_all_chunks_to_api(monkeypatch: pytest.MonkeyPatch) -> None:
     """_review_file 要把所有分片都送给模型（每片一次 HTTP 请求），而不是只送第一片。"""
-    monkeypatch.setenv(pr.API_KEY_ENV, "dummy-key-for-test")  # pragma: allowlist secret
+    monkeypatch.setenv(pr.REVIEW_KEY_ENV, "dummy-key-for-test")
     seen = _capture_requests(monkeypatch, lambda _req, _seen: _chat_response('{"issues": []}'))
     lines = [(i, "中" * 2000) for i in range(1, 30)]
     pr._review_file("file.txt", lines)

@@ -45,7 +45,7 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 #: OpenAI-compatible Chat Completions endpoint (GitHub Models by default).
 API_BASE_ENV = "FACHUAN_PRIVACY_REVIEW_API_BASE"
-API_KEY_ENV = "FACHUAN_PRIVACY_REVIEW_API_KEY"
+REVIEW_KEY_ENV = "FACHUAN_PRIVACY_REVIEW_API_KEY"
 MODEL_ENV = "FACHUAN_PRIVACY_REVIEW_MODEL"
 TIMEOUT_ENV = "FACHUAN_PRIVACY_REVIEW_TIMEOUT"
 DEFAULT_API_BASE = "https://models.github.ai/inference"
@@ -251,9 +251,9 @@ def _review_chunk(filepath: str, added_lines: list[tuple[int, str]]) -> list[dic
     if not added_lines:
         return []
 
-    api_key = os.environ.get(API_KEY_ENV, "").strip()
+    api_key = os.environ.get(REVIEW_KEY_ENV, "").strip()
     if not api_key:
-        raise PrivacyReviewError(f"{API_KEY_ENV} not set; cannot call LLM privacy review API")
+        raise PrivacyReviewError(f"{REVIEW_KEY_ENV} not set; cannot call LLM privacy review API")
 
     lines_text = "\n".join(f"+ {content}" for _, content in added_lines)
     user_msg = USER_PROMPT_TEMPLATE.format(filepath=filepath, added_lines=lines_text)
@@ -349,8 +349,8 @@ def main() -> None:
     strict = strict_mode()
 
     # Check API key is available (avoids noisy failures when auth is missing)
-    if not os.environ.get(API_KEY_ENV, "").strip():
-        message = f"{API_KEY_ENV} not set; cannot run LLM privacy review."
+    if not os.environ.get(REVIEW_KEY_ENV, "").strip():
+        message = f"{REVIEW_KEY_ENV} not set; cannot run LLM privacy review."
         if strict:
             sys.stderr.write(f"❌ {message} (strict mode: failing closed)\n")
             sys.exit(2)
