@@ -93,9 +93,10 @@ class SystemConfigService:
 
         if value is not None:
             # 复审结论：加密判定用「生效值」——PATCH 同时把 is_secret 升为 true 时
-            # 新值必须加密落库，不能按旧标志走明文路径。
+            # 新值必须加密落库，不能按旧标志走明文路径。显式清空（""）原样落空串，
+            # 避免把空串加密成非空密文导致 has_value 误判为 True。
             effective_secret = bool(is_secret) if is_secret is not None else bool(config.is_secret)
-            if effective_secret:
+            if effective_secret and value:
                 from apps.core.security.secret_codec import SecretCodec
 
                 codec = SecretCodec()
@@ -257,6 +258,58 @@ class SystemConfigService:
         """
         return self._repository.get_all_active()
 
+    def get_all_configs(self) -> list[SystemConfig]:
+        """获取全部系统配置（含已禁用项），按分类与键名排序。"""
+        return self._repository.get_all_ordered()
+
+    @transaction.atomic
+    def init_default_configs(self) -> dict[str, Any]:
+        """初始化缺失的默认配置项（与 Django Admin 口径一致：跳过 ai / document_parsing）。"""
+        from apps.core.admin._system_config_data import get_default_configs
+
+        created_keys: list[str] = []
+        for item in get_default_configs():
+            if item.get("category") in ("ai", "document_parsing"):
+                continue
+            raw_value = str(item.get("value", "") or "")
+            is_secret = bool(item.get("is_secret", False))
+            stored_value = raw_value
+            if is_secret and raw_value:
+                from apps.core.security.secret_codec import SecretCodec
+
+                codec = SecretCodec()
+                stored_value = raw_value if codec.is_encrypted(raw_value) else codec.encrypt(raw_value)
+            _, created = self._repository.get_or_create(
+                key=str(item["key"]),
+                defaults={
+                    "value": stored_value,
+                    "category": str(item["category"]),
+                    "description": str(item.get("description", "") or ""),
+                    "is_secret": is_secret,
+                },
+            )
+            if created:
+                created_keys.append(str(item["key"]))
+
+        if created_keys:
+
+            def _clear_created() -> None:
+                cache.delete("system_config:all")
+                for created_key in created_keys:
+                    cache.delete(f"system_config:{created_key}")
+
+            transaction.on_commit(_clear_created)
+
+        return {"created_count": len(created_keys), "created_keys": created_keys}
+
+    def clear_all_cache(self) -> int:
+        """清除所有系统配置缓存（与 Django Admin 清缓存按钮同口径）。"""
+        configs = self._repository.get_all_ordered()
+        cache.delete("system_config:all")
+        for cfg in configs:
+            cache.delete(f"system_config:{cfg.key}")
+        return len(configs)
+
     def get_config_by_key(self, key: str) -> SystemConfig | None:
         """按配置键获取系统配置
 
@@ -311,7 +364,7 @@ class SystemConfigService:
             SystemConfig 实例
         """
         stored_value = value
-        if is_secret:
+        if is_secret and value:
             from apps.core.security.secret_codec import SecretCodec
 
             stored_value = SecretCodec().encrypt(value)

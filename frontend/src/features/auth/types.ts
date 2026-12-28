@@ -14,7 +14,7 @@ import type { components, operations } from '@/types/api-schema'
  *  store/social 回填等占位对象只有 id/username，real_name 故作可选。头像/真名
  *  供头像位消费（navbar 菜单、AI 对话气泡），未设置时回退名字首字。 */
 export type User = Pick<components['schemas']['LawyerOut'], 'id' | 'username' | 'avatar_url'> &
-  Partial<Pick<components['schemas']['LawyerOut'], 'real_name'>>
+  Partial<Pick<components['schemas']['LawyerOut'], 'real_name' | 'is_admin'>>
 
 /** 登录入参（POST /token/pair 的 requestBody）。
  *  生成物 schema 名随后端密码绑定改造更新：现为 PasswordBoundTokenObtainPairInputSchema */

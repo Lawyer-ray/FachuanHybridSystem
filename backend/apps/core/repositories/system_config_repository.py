@@ -44,11 +44,17 @@ class SystemConfigRepository:
     def get_all(self) -> QuerySet[SystemConfig]:
         return SystemConfig.objects.all()
 
+    def get_all_ordered(self) -> list[SystemConfig]:
+        return list(SystemConfig.objects.all().order_by("category", "key"))
+
     def get_all_active(self) -> list[SystemConfig]:
         return list(SystemConfig.objects.filter(is_active=True))
 
     def get_by_category(self, category: str) -> QuerySet[SystemConfig]:
         return SystemConfig.objects.filter(category=category, is_active=True)
+
+    def get_or_create(self, *, key: str, defaults: dict[str, Any]) -> tuple[SystemConfig, bool]:
+        return SystemConfig.objects.get_or_create(key=key, defaults=defaults)
 
     def update_or_create(self, *, key: str, defaults: dict[str, Any]) -> SystemConfig:
         config, _created = SystemConfig.objects.update_or_create(key=key, defaults=defaults)
