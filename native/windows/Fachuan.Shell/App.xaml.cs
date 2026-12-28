@@ -45,6 +45,28 @@ public partial class App : Application
     }
     private static bool _pendingActivation;
     private static NotificationActivation? _pendingNotificationArgs;
+    // fachuan:// link that arrived before the window existed: consumed right after it is created.
+    private static string? _pendingDeepLink;
+
+    /// <summary>
+    /// Hands one parsed command line to the window. A fachuan:// deep link wins; otherwise the
+    /// --approval / --session whitelist applies. Returns false when the command line carried nothing
+    /// usable (the caller then just brings the existing window forward).
+    /// </summary>
+    private static bool ApplyLaunchRequest(MainWindow window, AppLaunchRequest request)
+    {
+        if (!string.IsNullOrEmpty(request.DeepLink))
+        {
+            window.HandleDeepLink(request.DeepLink!);
+            return true;
+        }
+        if (ToActivation(request) is { } launchActivation)
+        {
+            window.HandleLaunchNotification(launchActivation);
+            return true;
+        }
+        return false;
+    }
 
     private static NotificationActivation? ToActivation(AppLaunchRequest request)
     {
@@ -98,13 +120,15 @@ public partial class App : Application
                 _pendingNotificationArgs = null;
                 Window.HandleLaunchNotification(pendingNotification);
             }
+            if (_pendingDeepLink is { } pendingDeepLink)
+            {
+                _pendingDeepLink = null;
+                Window.HandleDeepLink(pendingDeepLink);
+            }
             if (Program.InitialLaunch is { } initialLaunch)
             {
                 Program.InitialLaunch = null;
-                if (ToActivation(initialLaunch) is { } launchActivation)
-                {
-                    Window.HandleLaunchNotification(launchActivation);
-                }
+                ApplyLaunchRequest(Window, initialLaunch);
             }
             // Cold start from a toast: Register() already ran in MainWindow ctor, so read the args
             // now and hand them to the window (it consumes them after login).
@@ -161,8 +185,17 @@ public partial class App : Application
                 // queued AppNotification activation (higher priority) instead of overwriting it.
                 try
                 {
-                    var launchActivation = ToActivation(LaunchArguments.ParseCommandLine(pendingLaunch.Arguments));
-                    if (launchActivation != null && _pendingNotificationArgs == null) _pendingNotificationArgs = launchActivation;
+                    var request = LaunchArguments.ParseCommandLine(pendingLaunch.Arguments);
+                    if (!string.IsNullOrEmpty(request.DeepLink))
+                    {
+                        // Keep an already queued AppNotification activation (higher priority).
+                        _pendingDeepLink ??= request.DeepLink;
+                    }
+                    else
+                    {
+                        var launchActivation = ToActivation(request);
+                        if (launchActivation != null && _pendingNotificationArgs == null) _pendingNotificationArgs = launchActivation;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -184,9 +217,8 @@ public partial class App : Application
             // command line synchronously here, before the redirecting process exits (COM proxy).
             try
             {
-                if (ToActivation(LaunchArguments.ParseCommandLine(launchArgs.Arguments)) is { } launchActivation)
+                if (ApplyLaunchRequest(Window, LaunchArguments.ParseCommandLine(launchArgs.Arguments)))
                 {
-                    Window.HandleLaunchNotification(launchActivation);
                     return;
                 }
             }

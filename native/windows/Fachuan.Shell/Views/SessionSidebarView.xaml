@@ -8,6 +8,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -45,8 +46,44 @@
                  AutomationProperties.HelpText="按 Ctrl+K 可从任意位置聚焦搜索框"
                  ToolTipService.ToolTip="搜索会话（Ctrl+K）" />
 
+        <!-- Quick filters (Mac SessionQuickFilter): 最近 / 置顶 / 待处理 / 运行中, each with its count.
+             Archived sessions are never in these four; they live in the separate archived section. -->
+        <Grid Grid.Row="2" Margin="10,0,10,6" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <ToggleButton Grid.Column="0" x:Name="FilterRecentButton" Tag="recent" Click="QuickFilter_Click"
+                          HorizontalAlignment="Stretch" MinWidth="0" Padding="4,3" CornerRadius="6" FontSize="10"
+                          ToolTipService.ToolTip="未归档的会话" AutomationProperties.Name="快筛：最近">
+                <TextBlock x:Name="FilterRecentText" Text="最近" FontSize="10" TextTrimming="CharacterEllipsis" />
+            </ToggleButton>
+            <ToggleButton Grid.Column="1" x:Name="FilterPinnedButton" Tag="pinned" Click="QuickFilter_Click"
+                          HorizontalAlignment="Stretch" MinWidth="0" Padding="4,3" CornerRadius="6" FontSize="10"
+                          ToolTipService.ToolTip="本机置顶的会话" AutomationProperties.Name="快筛：置顶">
+                <TextBlock x:Name="FilterPinnedText" Text="置顶" FontSize="10" TextTrimming="CharacterEllipsis" />
+            </ToggleButton>
+            <ToggleButton Grid.Column="2" x:Name="FilterPendingButton" Tag="pending" Click="QuickFilter_Click"
+                          HorizontalAlignment="Stretch" MinWidth="0" Padding="4,3" CornerRadius="6" FontSize="10"
+                          ToolTipService.ToolTip="等待处理或审批的会话" AutomationProperties.Name="快筛：待处理">
+                <TextBlock x:Name="FilterPendingText" Text="待处理" FontSize="10" TextTrimming="CharacterEllipsis" />
+            </ToggleButton>
+            <ToggleButton Grid.Column="3" x:Name="FilterRunningButton" Tag="running" Click="QuickFilter_Click"
+                          HorizontalAlignment="Stretch" MinWidth="0" Padding="4,3" CornerRadius="6" FontSize="10"
+                          ToolTipService.ToolTip="正在运行的会话" AutomationProperties.Name="快筛：运行中">
+                <TextBlock x:Name="FilterRunningText" Text="运行中" FontSize="10" TextTrimming="CharacterEllipsis" />
+            </ToggleButton>
+        </Grid>
+
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
-        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
+        <Grid Grid.Row="3">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ListView Grid.Row="0" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
                   AutomationProperties.LandmarkType="Navigation"
                   ItemClick="SessionList_ItemClick"
                   SelectionChanged="SessionList_SelectionChanged" KeyDown="SessionList_KeyDown"
@@ -98,13 +135,53 @@
             </ListView.ItemTemplate>
         </ListView>
 
-        <TextBlock Grid.Row="2" x:Name="EmptyHint" Visibility="Collapsed"
+        <TextBlock Grid.Row="0" x:Name="EmptyHint" Visibility="Collapsed"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,0"
                    Text="暂无会话" TextWrapping="Wrap" TextAlignment="Center" FontSize="12"
                    Foreground="{ThemeResource FachuanMutedForeground}" />
 
+        <!-- Archived section: local-only view cut (SessionLocalState.Archived), never deletes the session. -->
+        <Expander Grid.Row="1" x:Name="ArchivedExpander" Visibility="Collapsed" Margin="6,0,6,6" Padding="0"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                  AutomationProperties.Name="已归档会话">
+            <Expander.Header>
+                <TextBlock x:Name="ArchivedHeaderText" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" />
+            </Expander.Header>
+            <ListView x:Name="ArchivedList" SelectionMode="Single" IsItemClickEnabled="True"
+                      ItemClick="ArchivedList_ItemClick" SelectionChanged="ArchivedList_SelectionChanged"
+                      BorderThickness="0" Background="Transparent" Padding="0,4,0,0" MaxHeight="220"
+                      AutomationProperties.Name="已归档会话列表">
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0,1,0,1" />
+                        <Setter Property="MinHeight" Value="36" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="views:SessionRowVm">
+                        <Grid MinHeight="34" Padding="10,0,8,0" CornerRadius="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="12"
+                                       Foreground="{ThemeResource FachuanMutedForeground}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1" />
+                            <TextBlock Grid.Column="1" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="10"
+                                       Foreground="{ThemeResource FachuanMutedForeground}"
+                                       VerticalAlignment="Center" Margin="6,0,0,0"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+        </Expander>
+        </Grid>
+
         <!-- Account / Settings footer -->
-        <Border Grid.Row="3" Padding="10,8" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="4" Padding="10,8" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />

@@ -16,7 +16,7 @@ native/windows/
 ├── README.md                   # 构建 / 运行 / 环境变量说明
 ├── Fachuan.sln
 ├── Directory.Build.props       # Nullable enable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 65 个文件
+├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 66 个文件
 │   ├── AccountIdentity.cs      # 账号身份判定（换号 / tokenUpdate 决策）
 │   ├── ApiClient.cs            # Bearer 注入 + 401 单飞刷新后重放一次（含 PUT/DELETE 空体/GetRaw）
 │   ├── AppPaths.cs             # 数据目录（FACHUAN_DATA_DIR 覆盖）
@@ -54,6 +54,7 @@ native/windows/
 │   ├── MessageSearch.cs        # 会话内消息搜索（缓存）
 │   ├── Models.cs               # 全部 wire 模型 + 宽容反序列化（FachuanJson）
 │   ├── MultiLaneModel.cs       # 多栏回答纯模型（目录/校验/选择/发前计划/运行投影）
+│   ├── NativeBridgeProtocol.cs # WebBridge v2 信封（contextSync/onlyOfficeDirty/ack）解析
 │   ├── NudgeCircuitBreaker.cs  # 主动态势 Nudge 模型 + 三忽略静音/永久墓碑熔断
 │   ├── OriginPolicy.cs         # WebView 允许 origin 判定（loopback 别名）
 │   ├── OutgoingBuilder.cs      # 出站快照组装（选段→业务→@引用→附件，与 Transcript 互逆）
@@ -308,6 +309,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   - `FACHUAN_DATA_DIR`（覆盖数据根目录，Core `AppPaths`；UI 验收用隔离目录不碰真实 settings/草稿）
   - `FACHUAN_UPDATE_MANIFEST_URL`（手动检查更新清单地址；缺省则不启用「检查更新」）
   - `FACHUAN_FRAME_DIAG=1` + `FACHUAN_REFRESH_HZ=<n>`（仅 `#if DEBUG` 且 `FACHUAN_DIAG` 开：帧采样诊断）
+  - `__FACHUAN_NATIVE_SPLIT__`（WebBridge v2 并排工作台注入标记，前端 `nativeBridge.ts` 读；不是环境变量，仅 CONST 名）
 - 地址校验（C-03/C-05）：`FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL` / 登录表单 / `settings.json.LastServerUrl`
   统一走 `DeploymentUrl`（仅 http/https；拒 userinfo/query/fragment；非回环强制 https，明文 http 仅允许
   127.0.0.1/localhost/::1）。非法 env 被忽略并回退生产默认；非法 Web 地址 fail-closed（不创建 WebView、不注入 token）。
@@ -362,8 +364,25 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 - **已实现（原「首版不做」清单中已落地）**：附件上传 UI（`PickAndUploadFilesAsync` / 拖放 / 粘贴图片，
   单件 ≤20 MB）、模型/思考强度选择器（`LoadBackendsAsync` + `SelectModel` / `SelectThinkingLevel`）、
   草稿持久化（`DraftStorage`，400ms debounce + flush）、重生成/续写（`RegenerateAsync` + 气泡动作行）、
-  steer/follow-up（生成中发送或 `SteerAsync`）。
-- **仍未做：多栏回答、技能抽屉、后台任务中心**。
+  steer/follow-up（生成中发送或 `SteerAsync`；`FollowUpAsync` 续跑、`ClearQueueAsync` 撤回排队）、
+  多栏回答（`MultiLaneModel` + `CopilotStore.SelectedAgents` 多栏发送/逐栏收尾/`CanStartLane` 多栏重生成；
+  Shell 多栏选择器 UI 后续接入）、技能抽屉（`SkillModels` + `SkillMcpDialog`：列表/启停/新建/删除）、
+  MCP 管理（`McpServerModels` + `SkillMcpDialog`：列表/新建/编辑/探针/启停/删除）、全局审批模式（`GlobalApprovalMode` 药丸按钮）、
+  后台任务中心（`TaskMonitor` + `TaskCenterDialog`：状态归类/取消/背景清单）、用量与专业 Bot（`UsageSummary` / `AgentBotSummary`）、
+  会话本地状态（置顶/归档/已读/四快筛）、消息右键菜单（`ContextMenuPlanner`）、会话导出（`SessionExporter`）、
+  轮次大纲与 tok/s（`TurnOutline` + 浮层）、设备工具审批条（`device_tool_call` 回执）、
+  隐私与安全（屏幕共享隐身 `CaptureProtectionService` / 锁屏护盾 `SessionPrivacyService` / 剪贴板保护 `ClipboardGuard` / 窗口置顶）、
+  全局热键速问（`GlobalHotKeyService` + `QuickAskPanel`）、命令面板（`Ctrl+Shift+K`）、任务中心快捷键（`Ctrl+Shift+T`）、
+  深链 `fachuan://`（`DeepLinkParser` + 启动参数/重定向）、WebBridge v2（`NativeBridgeProtocol`：`contextSync`/`onlyOfficeDirty`/ack）、
+  假名化（`Pseudonymizer`）、利冲三色（`ConflictCheck`）、XLSX 导出（`XlsxExporter`）、法务引注（`LegalCitation`）、
+  Nudge 熔断（`NudgeCircuitBreaker`）、@ 引用/斜杠命令/出站组装（`Mention`/`SlashCommand`/`OutgoingBuilder`）。
+- **仍未做（macOS 平台专属或后续分期）**：EventKit 系统日历（先用 `.ics` 导出替代）、桌面小组件板（需 MSIX 身份）、
+  Finder/Cloud Files 云盘、系统级 NSServices/Share Target（需包身份）、Spotlight 索引、Handoff/AppIntents、
+  Safari/浏览器扩展 Native Host、本地 Word 编辑会话、LCS 证据册渲染层（`EvidenceBinderEngine` 仅规划纯逻辑可移植）、
+  多栏选择器 Shell UI（Core 多栏发送已就绪）、离线 SQLite 缓存、附件/原件预览完整渲染器。
+
+- **测试基线**：Core xUnit **1121** 用例（`dotnet test native/windows/Fachuan.Core.Tests`）；Shell 在 Linux 上由
+  `/home/huangsong/.cache/winprobe/run_probe.sh` Roslyn 语义探针 + XAML 元数据检查（非真 XamlCompiler）。
 
 ## 6. 测试与验收
 

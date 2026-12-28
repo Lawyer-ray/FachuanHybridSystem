@@ -182,6 +182,19 @@ public sealed class CopilotStore : IDisposable
     public FolderEntries? FolderListing { get; private set; }
     /// <summary>Lanes picked for the next answer; empty = the single-lane default in <see cref="BuildAgentSpecs"/>.</summary>
     public List<AgentSpec> SelectedAgents { get; private set; } = new();
+    // Multi-lane run bookkeeping for the current stream generation: normalized agent kind ->
+    // assistant placeholder id (insertion order = spec order) plus each lane's terminal outcome.
+    // Empty for single-lane turns, so the single-lane path never consults it.
+    private readonly Dictionary<string, string> _laneBubbles = new(StringComparer.Ordinal);
+    private readonly List<string> _laneOrder = new();
+    private readonly Dictionary<string, string> _laneDone = new(StringComparer.Ordinal);
+    private IReadOnlyList<string> _activeLaneAgents = Array.Empty<string>();
+    /// <summary>
+    /// Agent kinds that took part in this turn's multi-lane answer, in spec order; empty for a
+    /// single-lane turn and after a session switch. Kept until the next send so the UI can still
+    /// draw the finished lanes' headers.
+    /// </summary>
+    public IReadOnlyList<string> ActiveLaneAgents => Volatile.Read(ref _activeLaneAgents);
     private sealed record ApprovalModeState(GlobalApprovalMode Mode, bool CriticalProtected);
     private ApprovalModeState _approvalMode = new(GlobalApprovalMode.Ask, true);
     /// <summary>Account-wide approval mode; <c>AllowAll</c> lifts HIGH-risk prompts only (critical stays protected).</summary>
@@ -332,6 +345,109 @@ public sealed class CopilotStore : IDisposable
     public IReadOnlyList<AgentSpec> GetSelectedAgentsSnapshot()
     {
         lock (_lock) return SelectedAgents.ToList();
+    }
+
+    // MARK: - Multi-lane lanes
+
+    /// <summary>Clears the lane map: no lanes left over from a previous turn or session.</summary>
+    private void ResetLanesLocked()
+    {
+        _laneBubbles.Clear();
+        _laneOrder.Clear();
+        _laneDone.Clear();
+        Volatile.Write(ref _activeLaneAgents, Array.Empty<string>());
+    }
+
+    /// <summary>
+    /// Effective lanes for one send: explicit caller specs win, a null list falls back to the
+    /// composer picks (<see cref="BuildAgentSpecs"/>). Only 2+ distinct kinds (whitespace trimmed,
+    /// first wins — backend <c>normalize_agents</c> dedupes the same way) run multi-lane; anything
+    /// below returns an empty list so the single-lane path and its wire body stay byte-identical.
+    /// </summary>
+    private List<AgentSpec> ResolveMultiLaneSpecs(IReadOnlyList<AgentSpec>? agents)
+    {
+        var source = agents ?? BuildAgentSpecs();
+        if (source == null || source.Count < 2) return new List<AgentSpec>();
+        var specs = new List<AgentSpec>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var spec in source)
+        {
+            var kind = LaneText.Trim(spec.Kind);
+            if (kind == null || !seen.Add(kind)) continue;
+            specs.Add(new AgentSpec
+            {
+                Kind = kind,
+                Model = LaneText.Trim(spec.Model),
+                ThinkingLevel = LaneText.Trim(spec.ThinkingLevel),
+            });
+        }
+        return specs.Count >= 2 ? specs : new List<AgentSpec>();
+    }
+
+    /// <summary>
+    /// Multi-lane frames that carry no lane and still apply: turn-level control/cards plus the
+    /// tool rows, which are keyed by <c>tool_call_id</c> and never by a lane bubble. Every other
+    /// lane-less frame (delta / thinking / citations) is dropped instead of guessing a lane.
+    /// </summary>
+    private static bool AppliesWithoutLane(string eventType) =>
+        eventType is "meta" or "activity" or "usage" or "compaction" or "approval_request"
+            or "question_request" or "error" or "done" or "tool_call" or "tool_result"
+            or "tool_cancelled" or "ui_action" or "ui_snapshot_request" or "device_tool_call";
+
+    /// <summary>Wire finish reason -> turn outcome, same vocabulary as <see cref="LastTurnOutcome"/>.</summary>
+    private static string OutcomeOf(string? finishReason) => (finishReason ?? "").ToLowerInvariant() switch
+    {
+        "cancelled" or "canceled" => "cancelled",
+        "error" or "failed" => "error",
+        _ => "done",
+    };
+
+    /// <summary>
+    /// Folds the lanes' outcomes into one turn outcome: any failed lane makes the turn "error",
+    /// otherwise any stopped lane makes it "cancelled", otherwise it completed (macOS
+    /// <c>run.phase</c> severity: failed / cancelled / completed).
+    /// </summary>
+    private static string FoldLaneOutcomes(IEnumerable<string> outcomes)
+    {
+        var folded = "done";
+        foreach (var outcome in outcomes)
+        {
+            if (outcome == "error") return "error";
+            if (outcome == "cancelled") folded = "cancelled";
+        }
+        return folded;
+    }
+
+    /// <summary>
+    /// One lane's terminal outcome: the done frame's finish reason, upgraded to "error" when the
+    /// lane's bubble already carries a failure from an earlier error frame (macOS
+    /// <c>run.failed.contains(lane)</c>).
+    /// </summary>
+    private string LaneOutcomeLocked(string? laneBubbleId, string? finishReason)
+    {
+        var outcome = OutcomeOf(finishReason);
+        if (outcome != "done" || laneBubbleId is null) return outcome;
+        var bubble = Messages.FirstOrDefault(m => m.Id == laneBubbleId);
+        return bubble?.Failed == true ? "error" : outcome;
+    }
+
+    /// <summary>
+    /// Closes every lane bubble still streaming when the server ends the turn with a lane-less
+    /// <c>done</c>: the authoritative per-lane ids and counts are reloaded from history.
+    /// </summary>
+    private void CloseRemainingLanesLocked(AgentStreamEvent evt)
+    {
+        foreach (var bubbleId in _laneBubbles.Values)
+        {
+            var msg = Messages.FirstOrDefault(m => m.Id == bubbleId);
+            if (msg is null || !msg.Streaming) continue;
+            msg.Streaming = false;
+            msg.ThinkingDone = true;
+            msg.SealStreamingText();
+            msg.FinishReason ??= evt.FinishReason ?? "ok";
+            if (evt.ContextUsedTokens is { } used) msg.ContextUsedTokens = used;
+            if (evt.ContextTotalTokens is { } total) msg.ContextTotalTokens = total;
+        }
     }
 
     // MARK: - Sync helpers
@@ -579,6 +695,9 @@ public sealed class CopilotStore : IDisposable
             PendingAttachments = new List<PendingAttachment>();
             PendingDeviceTools = new List<PendingDeviceTool>();
             _turnControlIds.Clear();
+            // Lane ids point at bubbles of the session being left: a stale pump must never find
+            // them, and the new session starts single-lane.
+            ResetLanesLocked();
             _folderRowsCache.Clear();
             Background = null;
             FolderListing = null;
@@ -937,6 +1056,7 @@ public sealed class CopilotStore : IDisposable
     /// </summary>
     public void SelectBackend(string kind)
     {
+        ClearSelectedAgents();
         SelectedBackend = kind ?? "";
         var backend = Backends.FirstOrDefault(b => b.Kind == SelectedBackend);
         if (backend != null)
@@ -955,13 +1075,30 @@ public sealed class CopilotStore : IDisposable
     /// <summary>Change the model for the next turn. Empty string = backend default.</summary>
     public void SelectModel(string model)
     {
+        ClearSelectedAgents();
         SelectedModel = model ?? "";
         Raise(StoreEvent.Backends);
+    }
+
+    /// <summary>
+    /// The single-lane pickers (<see cref="SelectBackend"/>, <see cref="SelectModel"/>,
+    /// <see cref="SelectThinkingLevel"/>) and the multi-lane picks are mutually exclusive: using a
+    /// single-lane picker drops <see cref="SelectedAgents"/> so the next send is one lane again.
+    /// <see cref="SetSelectedAgents"/> leaves the single-lane picks alone, so clearing the
+    /// multi-lane picks returns to the user's previous single-lane choice.
+    /// </summary>
+    private void ClearSelectedAgents()
+    {
+        lock (_lock)
+        {
+            if (SelectedAgents.Count > 0) SelectedAgents = new List<AgentSpec>();
+        }
     }
 
     /// <summary>Change the thinking level; unsupported levels are ignored (macOS parity).</summary>
     public void SelectThinkingLevel(string level)
     {
+        ClearSelectedAgents();
         var backend = Backends.FirstOrDefault(b => b.Kind == SelectedBackend);
         if (backend != null && level.Length > 0 && backend.ThinkingLevels.Count > 0
             && !backend.ThinkingLevels.Contains(level))
@@ -994,6 +1131,8 @@ public sealed class CopilotStore : IDisposable
     /// <summary>
     /// Replaces the lanes picked for the next answer (empty/null clears back to the single-lane
     /// default). Specs are copied so a caller editing its own list cannot mutate store state.
+    /// The single-lane picks (backend / model / thinking) are left untouched, so clearing the
+    /// multi-lane picks returns to the previous single-lane choice.
     /// </summary>
     public void SetSelectedAgents(IReadOnlyList<AgentSpec>? agents)
     {
@@ -1214,13 +1353,39 @@ public sealed class CopilotStore : IDisposable
             var userMessage = Transcript.UserBubble(Guid.NewGuid().ToString(), wireText);
             userMessage.Streaming = false;
             userMessage.OutboundText = wireText;
-            var assistantPlaceholder = new CopilotMessage
+            // Multi-lane (2+ distinct kinds): one streaming placeholder per lane, each tagged with
+            // its agent kind so the UI can render lane headers. A single lane keeps the exact old
+            // shape (one untagged placeholder, caller's agents untouched on the wire).
+            var lanes = ResolveMultiLaneSpecs(agents);
+            var multiLane = lanes.Count >= 2;
+            var placeholders = new List<CopilotMessage>();
+            if (multiLane)
             {
-                Id = Guid.NewGuid().ToString(),
-                Role = MessageRole.Assistant,
-                Streaming = true,
-                CreatedAt = DateTime.Now,
-            };
+                foreach (var spec in lanes)
+                {
+                    placeholders.Add(new CopilotMessage
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        Role = MessageRole.Assistant,
+                        Streaming = true,
+                        CreatedAt = DateTime.Now,
+                        AgentKind = spec.Kind,
+                        Model = spec.Model,
+                    });
+                }
+            }
+            else
+            {
+                placeholders.Add(new CopilotMessage
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Role = MessageRole.Assistant,
+                    Streaming = true,
+                    CreatedAt = DateTime.Now,
+                });
+            }
+            var assistantPlaceholder = placeholders[0];
+            var wireAgents = multiLane ? lanes : agents;
             var sendSessionId = sessionId;
             long generation;
             CancellationTokenSource cts;
@@ -1245,8 +1410,18 @@ public sealed class CopilotStore : IDisposable
                     m.ThinkingDone = true;
                     m.SealStreamingText();
                 }
+                ResetLanesLocked();
+                if (multiLane)
+                {
+                    for (var i = 0; i < lanes.Count; i++)
+                    {
+                        _laneBubbles[lanes[i].Kind] = placeholders[i].Id;
+                        _laneOrder.Add(lanes[i].Kind);
+                    }
+                    Volatile.Write(ref _activeLaneAgents, _laneOrder.ToList());
+                }
                 Messages.Add(userMessage);
-                Messages.Add(assistantPlaceholder);
+                Messages.AddRange(placeholders);
                 PendingAttachments = new List<PendingAttachment>();
                 IsSubmitting = false;
                 IsStreaming = true;
@@ -1275,7 +1450,7 @@ public sealed class CopilotStore : IDisposable
             var sendCts = cts;
             _ = Task.Run(async () =>
             {
-                await PumpStreamAsync(sendSessionId, wireText, agents, idempotencyKey, assistantPlaceholder.Id, generation, sendCts);
+                await PumpStreamAsync(sendSessionId, wireText, wireAgents, idempotencyKey, assistantPlaceholder.Id, generation, sendCts);
             }, CancellationToken.None);
             return true;
         }
@@ -1448,32 +1623,106 @@ public sealed class CopilotStore : IDisposable
                 if (usage is { } u) AddTurnUsage(u.Output, u.Input, u.CacheRead, u.CacheWrite);
                 return;
             }
-            StreamAccumulator.ApplyToBubble(evt, Messages, bubbleId, null, Approvals, Questions);
+            // Multi-lane routing: the lane comes from the frame's agent kind (whitespace trimmed).
+            // A frame without an agent only applies when it is turn-level (or a tool row keyed by
+            // tool_call_id); a frame naming a lane outside this turn (e.g. the synthesis summary
+            // row) is dropped — macOS CopilotStore+Events.accept drops exactly these two cases.
+            var multiLane = _laneBubbles.Count > 0;
+            string? laneKind = null;
+            string? laneBubble = null;
+            if (multiLane)
+            {
+                var agent = LaneText.Trim(evt.Agent);
+                if (agent is null)
+                {
+                    if (!AppliesWithoutLane(evt.EventType)) return;
+                }
+                else if (_laneBubbles.TryGetValue(agent, out var knownBubble))
+                {
+                    laneKind = agent;
+                    laneBubble = knownBubble;
+                }
+                else
+                {
+                    return;
+                }
+            }
+            StreamAccumulator.ApplyToBubble(evt, Messages, multiLane ? laneBubble : bubbleId, null, Approvals, Questions);
+            var turnSettled = !multiLane;
             if (evt.EventType == "done")
             {
                 if (evt.ContextUsedTokens is not null || evt.ContextTotalTokens is not null)
                     UpdateContextUsage(evt.ContextUsedTokens, evt.ContextTotalTokens);
-                LastTurnOutcome = (evt.FinishReason ?? "").ToLowerInvariant() switch
+                if (!multiLane)
                 {
-                    "cancelled" or "canceled" => "cancelled",
-                    "error" or "failed" => "error",
-                    _ => "done",
-                };
-                IsStreaming = false;
+                    LastTurnOutcome = OutcomeOf(evt.FinishReason);
+                    IsStreaming = false;
+                }
+                else if (laneKind is not null)
+                {
+                    // Per-lane terminal: the accumulator already closed just that lane's bubble, so
+                    // the other lanes keep streaming and the turn only ends once all lanes are done.
+                    _laneDone.TryAdd(laneKind, LaneOutcomeLocked(laneBubble, evt.FinishReason));
+                    turnSettled = _laneOrder.Count > 0 && _laneOrder.All(_laneDone.ContainsKey);
+                    if (turnSettled)
+                    {
+                        LastTurnOutcome = FoldLaneOutcomes(_laneDone.Values);
+                        IsStreaming = false;
+                    }
+                }
+                else
+                {
+                    // A lane-less done ends the whole turn: every lane still streaming takes it.
+                    foreach (var pair in _laneBubbles) _laneDone.TryAdd(pair.Key, LaneOutcomeLocked(pair.Value, evt.FinishReason));
+                    CloseRemainingLanesLocked(evt);
+                    LastTurnOutcome = FoldLaneOutcomes(_laneDone.Values);
+                    IsStreaming = false;
+                    turnSettled = true;
+                }
             }
             else if (evt.EventType == "error")
             {
-                IsStreaming = false;
                 // R1 F-05: the error frame carries the human-readable reason (backend projects every
                 // failure through errors.py). Surface it so the banner + ErrorClassifier action bar
                 // open; a bare "本轮未完成 / 生成失败" badge is a dead end.
                 if (!string.IsNullOrWhiteSpace(evt.Message)) SetError(evt.Message);
-                // The stream is failing: the pump's FinishStream runs soon, but a SendAsync that
-                // slips in before it would bump generation and skip that seal, so seal here too
-                // (the message stays Streaming so a late delta/error still attaches).
-                foreach (var m in Messages)
+                if (multiLane && laneKind is not null)
                 {
-                    if (m.Streaming) m.SealStreamingText();
+                    // Per-lane failure: only this lane's bubble (marked Failed by the accumulator)
+                    // is sealed; the other lanes keep streaming (macOS parity).
+                    foreach (var m in Messages)
+                    {
+                        if (m.Streaming && m.Id == laneBubble) m.SealStreamingText();
+                    }
+                }
+                else if (multiLane)
+                {
+                    // Turn-level error: every lane still streaming fails and the turn stops. Set the
+                    // terminal outcome here (not only in FinishStream) so a caller that observes
+                    // IsStreaming flip immediately reads the failed outcome, and clear Streaming so
+                    // the failed bubbles are not left rendering as in-flight rows.
+                    foreach (var m in Messages)
+                    {
+                        if (m.Role != MessageRole.Assistant || !m.Streaming) continue;
+                        m.Failed = true;
+                        m.Streaming = false;
+                        m.ThinkingDone = true;
+                        m.FinishReason ??= "error";
+                        m.SealStreamingText();
+                    }
+                    LastTurnOutcome = "error";
+                    IsStreaming = false;
+                }
+                else
+                {
+                    IsStreaming = false;
+                    // The stream is failing: the pump's FinishStream runs soon, but a SendAsync that
+                    // slips in before it would bump generation and skip that seal, so seal here too
+                    // (the message stays Streaming so a late delta/error still attaches).
+                    foreach (var m in Messages)
+                    {
+                        if (m.Streaming) m.SealStreamingText();
+                    }
                 }
             }
             switch (evt.EventType)
@@ -1502,11 +1751,12 @@ public sealed class CopilotStore : IDisposable
                 case "done":
                     // Terminal frame carries the final transcript including every tool row:
                     // absorb any pending coalesced row refresh so a late timer cannot raise a
-                    // second full Messages rebuild after done.
+                    // second full Messages rebuild after done. A multi-lane turn only refreshes
+                    // sessions/stats once every lane is done.
                     Interlocked.And(ref _tickFlags, ~RowsFlag);
                     raise = StoreEvent.Messages;
-                    refreshSessionsAfterRaise = true;
-                    refreshStatsAfterRaise = true;
+                    refreshSessionsAfterRaise = turnSettled;
+                    refreshStatsAfterRaise = turnSettled;
                     break;
                 case "error":
                     if ((Interlocked.And(ref _tickFlags, ~RowsFlag) & RowsFlag) != 0) raiseRows = true;
@@ -1656,6 +1906,7 @@ public sealed class CopilotStore : IDisposable
             };
             var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             long generation;
+            string laneAgent;
             lock (_lock)
             {
                 if (_disposed || ActiveSessionId != sessionId)
@@ -1665,11 +1916,11 @@ public sealed class CopilotStore : IDisposable
                     return Task.FromResult(false);
                 }
                 var index = Messages.FindIndex(m => m.ServerId == fromMessageId);
-                // Defensive gate: the backend only supersedes the target's (turn_no, lane), while
-                // the local truncation below drops everything after the prompting user row. Reject
-                // anything but the final single-lane assistant so a reload cannot revive rows the
-                // client already dropped (old turns, sibling lanes, trailing other-lane tools).
-                if (index < 0 || !MessageReplay.CanStart(Messages, index, replayMode))
+                // Lane-aware gate: the backend supersedes exactly (turn_no, agent_kind), so a
+                // final multi-lane turn may be replayed one lane at a time as long as the local
+                // truncation drops only that lane's rows (below) and the same lane goes on the
+                // wire. Old turns, synthesis rows and an undeterminable lane stay rejected.
+                if (index < 0 || !MessageReplay.CanStartLane(Messages, index, replayMode, out laneAgent))
                 {
                     IsSubmitting = false;
                     cts.Dispose();
@@ -1689,12 +1940,24 @@ public sealed class CopilotStore : IDisposable
                 if (replayMode == ReplayMode.Regenerate)
                 {
                     // Keep everything up to and including the user message that prompted the
-                    // target assistant bubble; drop the target answer (and any tool rows after
-                    // the prompt). The loop leaves cut = userIndex + 1 (or 0 when no user row).
-                    var cut = index;
-                    while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
-                    Messages = Messages.Take(cut).ToList();
+                    // target assistant bubble, plus the sibling lanes' rows of the same turn (the
+                    // server leaves them visible); drop only the target lane's own rows — the
+                    // target answer and its same-lane tool rows.
+                    var promptIndex = index;
+                    while (promptIndex >= 0 && Messages[promptIndex].Role != MessageRole.User) promptIndex--;
+                    var keep = new List<CopilotMessage>();
+                    for (var i = 0; i <= promptIndex; i++) keep.Add(Messages[i]);
+                    for (var i = promptIndex + 1; i < Messages.Count; i++)
+                    {
+                        var row = Messages[i];
+                        if (row.Role == MessageRole.User || (row.AgentKind ?? "").Trim() != laneAgent) keep.Add(row);
+                    }
+                    Messages = keep;
                 }
+                // The replay streams into one bubble, so the turn is single-lane again; the new
+                // bubble carries the replayed lane so the next lane check matches history.
+                placeholder.AgentKind = laneAgent.Length > 0 ? laneAgent : null;
+                ResetLanesLocked();
                 Messages.Add(placeholder);
                 IsSubmitting = false;
                 IsStreaming = true;
@@ -1712,7 +1975,7 @@ public sealed class CopilotStore : IDisposable
             var sendCts = cts;
             _ = Task.Run(async () =>
             {
-                await PumpRegenerateAsync(targetSession, fromMessageId, canonicalMode, placeholder.Id, generation, sendCts);
+                await PumpRegenerateAsync(targetSession, fromMessageId, canonicalMode, laneAgent, placeholder.Id, generation, sendCts);
             }, CancellationToken.None);
             return Task.FromResult(true);
         }
@@ -1734,12 +1997,15 @@ public sealed class CopilotStore : IDisposable
         }
     }
 
-    private async Task PumpRegenerateAsync(string sessionId, long fromMessageId, string mode,
+    private async Task PumpRegenerateAsync(string sessionId, long fromMessageId, string mode, string laneAgent,
         string bubbleId, long generation, CancellationTokenSource cts)
     {
         try
         {
-            await foreach (var frame in _api.RegenerateAsync(sessionId, fromMessageId, mode, null, cts.Token))
+            // The lane goes on the wire so the server supersedes and re-answers the same one
+            // (empty = the legacy unlabelled lane, omitted from the body).
+            var agent = laneAgent.Length > 0 ? laneAgent : null;
+            await foreach (var frame in _api.RegenerateAsync(sessionId, fromMessageId, mode, agent, cts.Token))
             {
                 if (!IsCurrentStreamLocked(generation, sessionId)) return;
                 ApplyFrame(frame, sessionId, bubbleId, generation);

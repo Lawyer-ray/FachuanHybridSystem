@@ -110,13 +110,20 @@ public class ContractDriftTests
     public void Contract_NoLongerListsImplementedFeaturesAsNotPlanned()
     {
         var contract = File.ReadAllText(ContractPath());
-        // Audit R1 §2.5: attachment UI, model/thinking pickers, draft persistence, regenerate/continue
-        // and steer are all implemented now; only multi-column answers, the skill drawer and a
-        // background task center remain unimplemented.
+        // Audit R1 §2.5 + Mac parity: attachment UI, model/thinking pickers, draft persistence,
+        // regenerate/continue, steer/follow-up, multi-column answers, the skill drawer and a
+        // background task center are all implemented now; the remaining unimplemented list only
+        // holds macOS-only platform integrations and later-stage items.
         Assert.DoesNotContain("首版不做（与 linux 首版一致）：附件上传 UI", contract);
         Assert.Contains("已实现（原「首版不做」清单中已落地）", contract);
-        Assert.Contains("仍未做：多栏回答、技能抽屉、后台任务中心", contract);
-        foreach (var feature in new[] { "附件上传 UI", "模型/思考强度选择器", "草稿持久化", "重生成/续写", "steer/follow-up" })
+        Assert.DoesNotContain("仍未做：多栏回答、技能抽屉、后台任务中心", contract);
+        Assert.Contains("仍未做（macOS 平台专属或后续分期）", contract);
+        foreach (var feature in new[]
+                 {
+                     "附件上传 UI", "模型/思考强度选择器", "草稿持久化", "重生成/续写", "steer/follow-up",
+                     "多栏回答", "技能抽屉", "MCP 管理", "全局审批模式", "后台任务中心", "命令面板",
+                     "屏幕共享隐身", "锁屏护盾", "WebBridge v2", "fachuan://", "假名化", "轮次大纲",
+                 })
         {
             Assert.Contains(feature, contract);
         }

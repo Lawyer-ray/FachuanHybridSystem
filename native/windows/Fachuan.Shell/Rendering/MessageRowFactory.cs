@@ -35,6 +35,16 @@ public sealed class MessageRowCallbacks
     public required Action<long, string> OnRate { get; init; }
     /// <summary>R1 F-05: retries a failed turn by re-sending the prompting user message.</summary>
     public required Action<string> OnRetry { get; init; }
+    /// <summary>Same-origin state the context-menu planners gate on (read at menu-open time).</summary>
+    public required Func<ContextMenuCapabilities> ContextCapabilities { get; init; }
+    /// <summary>
+    /// Writes an already-sanitised copy payload to the clipboard. The payload always comes from
+    /// <see cref="MessageContentActions.CopyText"/> / <see cref="SessionExporter.MessageCopyText"/>,
+    /// so thinking blocks and outbound protocol markers can never be copied.
+    /// </summary>
+    public required Action<string> OnCopyText { get; init; }
+    /// <summary>Puts one message back into the composer (draft guard lives in BotChatView).</summary>
+    public required Action<CopilotMessage> OnRetrieveDraft { get; init; }
 }
 
 /// <summary>
@@ -225,6 +235,7 @@ public sealed class MessageRowFactory
         }
 
         outer.Children.Add(col);
+        AttachContextFlyout(outer, m, canRegenerate: false, canContinue: false, isUser: true);
 
         var avatar = new Border
         {
@@ -374,6 +385,7 @@ public sealed class MessageRowFactory
         if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m, canRegenerate, canContinue));
 
         outer.Children.Add(col);
+        AttachContextFlyout(outer, m, canRegenerate, canContinue, isUser: false);
         return (outer, handles);
     }
 
@@ -685,8 +697,8 @@ public sealed class MessageRowFactory
                 };
                 return b;
             }
-            row.Children.Add(CopyBtn("\uE8C8", "复制 Markdown", () => m.Content));
-            row.Children.Add(CopyBtn("\uE77F", "复制纯文本", () => MarkdownInline.ToPlainText(m.Content)));
+            row.Children.Add(CopyBtn("\uE8C8", "复制 Markdown", () => MessageContentActions.CopyText(m, markdown: true)));
+            row.Children.Add(CopyBtn("\uE77F", "复制纯文本", () => MessageContentActions.CopyText(m, markdown: false)));
         }
         if (m.ServerId is { } rateId)
         {
@@ -707,6 +719,87 @@ public sealed class MessageRowFactory
             });
         }
         return row;
+    }
+
+    // MARK: - Row context menus (ContextMenuPlanner-driven)
+
+    /// <summary>
+    /// Attaches a per-row context flyout (never shared: each row owns its own instance) whose
+    /// items are replanned on every open, so streaming / capability changes are picked up without
+    /// rebuilding the row. Only the actions this Shell can actually perform are added; the rest of
+    /// the planner's items (multi-lane session, memory note, candidate draft, copy to new session)
+    /// are omitted until those surfaces land.
+    /// </summary>
+    private void AttachContextFlyout(FrameworkElement row, CopilotMessage m, bool canRegenerate, bool canContinue, bool isUser)
+    {
+        var flyout = new MenuFlyout();
+        flyout.Opening += (_, _) =>
+        {
+            flyout.Items.Clear();
+            var capabilities = _callbacks.ContextCapabilities();
+            var items = isUser
+                ? ContextMenuPlanner.UserBubble(
+                    hasText: !string.IsNullOrWhiteSpace(m.Content),
+                    hasAttachments: m.AttachmentNames.Count > 0,
+                    hasRefs: m.Refs.Count > 0,
+                    hasQuote: m.Quote != null && !string.IsNullOrEmpty(m.Quote.Text),
+                    capabilities)
+                : ContextMenuPlanner.AssistantRow(
+                    hasContent: !string.IsNullOrWhiteSpace(m.Content),
+                    hasServerId: m.ServerId != null,
+                    canRegenerate: canRegenerate,
+                    canContinue: canContinue,
+                    canInsertToDraft: true,
+                    canCopyToNewSession: false,
+                    canOpenCandidateDraft: false,
+                    canSaveAsMemoryNote: false,
+                    capabilities);
+            foreach (var item in items)
+            {
+                if (ToMenuAction(item.Id, m) is not { } action) continue;
+                var menuItem = new MenuFlyoutItem
+                {
+                    Text = item.Title,
+                    IsEnabled = item.IsEnabled,
+                    Icon = new FontIcon { Glyph = item.Glyph, FontSize = 12 },
+                };
+                if (!item.IsEnabled && item.DisabledReason is { Length: > 0 } reason)
+                {
+                    ToolTipService.SetToolTip(menuItem, reason);
+                }
+                menuItem.Click += (_, _) => action();
+                flyout.Items.Add(menuItem);
+            }
+        };
+        row.ContextFlyout = flyout;
+    }
+
+    /// <summary>Maps a planner action id to the Shell callback for this row; null = not offered.</summary>
+    private Action? ToMenuAction(string id, CopilotMessage m)
+    {
+        switch (id)
+        {
+            case "user.copyText":
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false));
+            case "user.editAndResend":
+                return () => _callbacks.OnRetrieveDraft(m);
+            case "assistant.copyMarkdown":
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: true));
+            case "assistant.copyPlainText":
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false));
+            case "assistant.insertToDraft":
+                return () => _callbacks.OnRetrieveDraft(m);
+            case "assistant.regenerate":
+                return m.ServerId is { } regenerateId
+                    ? () => _callbacks.OnRegenerate(regenerateId, "regenerate")
+                    : null;
+            case "assistant.continueWriting":
+                return m.ServerId is { } continueId
+                    ? () => _callbacks.OnRegenerate(continueId, "continue")
+                    : null;
+            default:
+                return null;
+        }
     }
 
     private static string FinishReasonText(string? reason) => (reason ?? "").Trim().ToLowerInvariant() switch

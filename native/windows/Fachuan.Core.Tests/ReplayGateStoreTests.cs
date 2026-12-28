@@ -65,19 +65,49 @@ public class ReplayGateStoreTests
     }
 
     [Fact]
-    public async Task Regenerate_MultiLaneSameTurn_BothLanesRejected()
+    public async Task Regenerate_MultiLaneFinalTurn_ReplaysOneLaneAndKeepsSibling()
     {
         var (store, api) = Make();
         api.Sessions.Add(new AgentSession { SessionId = "s-1" });
         api.History.Add(Row(1, "user", "问题"));
         api.History.Add(Row(2, "assistant", "答A", "pi", "ok"));
         api.History.Add(Row(3, "assistant", "答B", "dsh", "ok"));
+        api.RegenerateStream.Add(Frame("delta", e => { e.Agent = "pi"; e.Content = "新A"; }));
+        api.RegenerateStream.Add(Frame("done", e => { e.Agent = "pi"; e.MessageId = 9; e.FinishReason = "ok"; }));
+        await store.SelectSessionAsync("s-1");
+
+        Assert.True(await store.RegenerateAsync(2, "regenerate"));
+        // Only the replayed lane is dropped locally: the backend supersedes exactly
+        // (turn_no, agent_kind), so the sibling lane's row must survive the truncation.
+        var immediate = store.GetMessagesSnapshot();
+        Assert.Equal(3, immediate.Count);
+        Assert.Equal("答B", immediate[1].Content);
+        Assert.Equal("dsh", immediate[1].AgentKind);
+        Assert.Equal("pi", immediate[2].AgentKind);
+        Assert.Empty(store.ActiveLaneAgents);
+        await WaitUntil(() => !store.IsStreaming);
+        var after = store.GetMessagesSnapshot();
+        Assert.Equal(3, after.Count);
+        Assert.Equal("新A", after[2].Content);
+        Assert.Equal(9, after[2].ServerId);
+        Assert.Equal(new[] { (2L, "regenerate") }, api.RegenerateCalls);
+    }
+
+    [Fact]
+    public async Task Regenerate_MultiLaneTurnWithSynthesisRow_Rejected()
+    {
+        var (store, api) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.History.Add(Row(1, "user", "问题"));
+        api.History.Add(Row(2, "assistant", "答A", "pi", "ok"));
+        api.History.Add(Row(3, "assistant", "答B", "dsh", "ok"));
+        api.History.Add(Row(4, "assistant", "汇总", "synthesis", "ok"));
         await store.SelectSessionAsync("s-1");
 
         Assert.False(await store.RegenerateAsync(2, "regenerate"));
         Assert.False(await store.RegenerateAsync(3, "regenerate"));
         Assert.Empty(api.RegenerateCalls);
-        Assert.Equal(3, store.GetMessagesSnapshot().Count);
+        Assert.Equal(4, store.GetMessagesSnapshot().Count);
         Assert.False(store.IsSubmitting);
     }
 

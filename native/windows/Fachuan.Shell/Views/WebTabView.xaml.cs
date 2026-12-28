@@ -70,6 +70,30 @@ public sealed partial class WebTabView : UserControl
     /// </summary>
     public Func<LawyerUser, TokenPair, Task<TokenUpdateDecision>>? TokenUpdateVerified;
 
+    /// <summary>
+    /// MAC-06：Web 上报的当前业务上下文（v2 <c>contextSync</c>，已通过来源校验与字段校验）。
+    /// 主控据此驱动「吸附当前网页案件」范围胶囊 —— 本轮只广播，不自动改会话范围。
+    /// </summary>
+    public event Action<WebBridgeActiveContext>? ContextSynced;
+
+    /// <summary>
+    /// MAC-06：并排态下 OnlyOffice 画布脏态（v2 <c>onlyOfficeDirty</c>）。<c>Dirty == true</c>
+    /// 表示磁盘已领先画布，接线方据此提示刷新/合并而不是用旧缓存覆盖新稿。
+    /// </summary>
+    public event Action<OnlyOfficeDirtyEvent>? OnlyOfficeDirtySeen;
+
+    /// <summary>
+    /// MAC-06：Web 对下行 v2 命令的回执（<c>uiActionAck</c> / <c>uiSnapshotReply</c>），已解析且
+    /// 字段合规；接线方按 <see cref="NativeBridgeMessageKind"/> 区分 <c>Ack</c> 与 <c>Snapshot</c>。
+    /// </summary>
+    public event Action<NativeBridgeMessage>? NativeBridgeAck;
+
+    /// <summary>
+    /// 最近一次通过校验的 <c>contextSync</c>；清会话 / 登出时清空，
+    /// 避免新账号继承上一个账号的案件上下文。
+    /// </summary>
+    public WebBridgeActiveContext? LastActiveContext { get; private set; }
+
     public WebTabView()
     {
         InitializeComponent();
@@ -183,6 +207,8 @@ public sealed partial class WebTabView : UserControl
         // Bump the session epoch: any bridge message queued before this logout is discarded when it
         // reaches the gate (a late tokenUpdate must never resurrect the session).
         Interlocked.Increment(ref _sessionEpoch);
+        // 账号切换后不得沿用上一个账号的案件上下文（v2 contextSync）。
+        LastActiveContext = null;
         // Cancel any in-flight bridge refresh so it cannot resolve after logout / land stale tokens.
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         // Mark first: even if the script/cookie calls throw, the next login must navigate home.
@@ -967,8 +993,56 @@ public sealed partial class WebTabView : UserControl
             catch (Exception ex) { AppLogger.Warn("web", $"Accelerator bridge failed: {ex.GetType().Name}"); }
             return;
         }
+        // MAC-06 WebBridge v2：非 v2 信封（缺 v / v != 2 / 非对象 / 解析失败）返回 null，
+        // 继续走下面的 v1 nativeAuth 路径，两条通道互不干扰。
+        var bridge = NativeBridgeProtocol.Parse(raw);
+        if (bridge != null)
+        {
+            HandleNativeBridgeMessage(bridge);
+            return;
+        }
         var epoch = Interlocked.Read(ref _sessionEpoch);
         AppLogger.RunSafe(() => HandleWebMessageSerializedAsync(raw, epoch), "web");
+    }
+
+    /// <summary>
+    /// MAC-06 WebBridge v2 上行分流。消息已在 <see cref="OnWebMessageReceived"/> 过过来源白名单与
+    /// 长度上限，且不进 v1 的 token 闸门（这里不碰 token / 会话）；登出或清会话进行中一律丢弃。
+    /// 未知 type 与非法 payload 只记 type（经 <see cref="LogRedaction.Redact"/> 去换行 + 截断，
+    /// 永不记 payload 原文）并丢弃。
+    /// </summary>
+    private void HandleNativeBridgeMessage(NativeBridgeMessage message)
+    {
+        if (_closed || _needsNavigate) return;
+        switch (message.Kind)
+        {
+            case NativeBridgeMessageKind.ContextSync:
+                if (message.Context is not { } context) return;
+                LastActiveContext = context;
+                InvokeNativeBridgeHandler(ContextSynced, context, "ContextSynced");
+                return;
+            case NativeBridgeMessageKind.OnlyOfficeDirty:
+                if (message.OnlyOfficeDirty is not { } dirty) return;
+                InvokeNativeBridgeHandler(OnlyOfficeDirtySeen, dirty, "OnlyOfficeDirtySeen");
+                return;
+            case NativeBridgeMessageKind.UiActionAck:
+            case NativeBridgeMessageKind.UiSnapshotReply:
+                if (message.Ack == null && message.Snapshot == null) return;
+                InvokeNativeBridgeHandler(NativeBridgeAck, message, "NativeBridgeAck");
+                return;
+            default:
+                AppLogger.Warn("web",
+                    $"Ignored WebBridge v2 {message.Kind} message type={LogRedaction.Redact(message.Type, 64)}");
+                return;
+        }
+    }
+
+    /// <summary>一个抛异常的订阅者不能把桥消息循环弄挂（同 AcceleratorGestureRequested 的做法）。</summary>
+    private static void InvokeNativeBridgeHandler<T>(Action<T>? handler, T payload, string name)
+    {
+        if (handler == null) return;
+        try { handler(payload); }
+        catch (Exception ex) { AppLogger.Warn("web", $"{name} handler failed: {ex.GetType().Name}"); }
     }
 
     /// <summary>

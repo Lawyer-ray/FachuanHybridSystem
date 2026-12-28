@@ -34,12 +34,24 @@ public sealed class AppSettings
     public const int DefaultAppearance = 0;
     public const bool DefaultNotificationsEnabled = true;
     public const bool DefaultCloseToTray = true;
+    public const bool DefaultCaptureProtectionEnabled = false;
+    public const bool DefaultClipboardGuardEnabled = true;
+    public const bool DefaultGlobalHotKeyEnabled = false;
+    public const bool DefaultPrivacyShieldOnLock = true;
 
     /// <summary>0 = System, 1 = Light, 2 = Dark.</summary>
     public int Appearance { get; set; } = DefaultAppearance;
     public bool NotificationsEnabled { get; set; } = DefaultNotificationsEnabled;
     /// <summary>Hide the window to the tray on close instead of exiting (default on).</summary>
     public bool CloseToTray { get; set; } = DefaultCloseToTray;
+    /// <summary>屏幕共享隐身（<c>SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)</c>）；默认关闭。</summary>
+    public bool CaptureProtectionEnabled { get; set; } = DefaultCaptureProtectionEnabled;
+    /// <summary>剪贴板保护：不写入历史、高敏内容自动清空；默认开启。</summary>
+    public bool ClipboardGuardEnabled { get; set; } = DefaultClipboardGuardEnabled;
+    /// <summary>全局速问热键（Ctrl+Alt+Space）；默认关闭，需用户显式开启。</summary>
+    public bool GlobalHotKeyEnabled { get; set; } = DefaultGlobalHotKeyEnabled;
+    /// <summary>Windows 锁屏时退出屏幕共享隐身（护盾不残留到锁屏/登录界面）；默认开启。</summary>
+    public bool PrivacyShieldOnLock { get; set; } = DefaultPrivacyShieldOnLock;
     public string? LastServerUrl { get; set; }
     /// <summary>Last selected backend/model/thinking (names only, never secrets).</summary>
     public string? LastBackend { get; set; }
@@ -108,6 +120,8 @@ public sealed class AppSettings
     public void Normalize()
     {
         // Version handling happens in AdoptLoaded (load) and Save (stamp): Normalize only clamps.
+        // The four privacy flags are booleans: a settings.json without them (older file) keeps the
+        // defaults from the property initializers, so there is nothing to clamp here.
         Appearance = Math.Clamp(Appearance, 0, 2);
         if (ActiveTab is not ("bot" or "web")) ActiveTab = null;
         if (LastBackend is { Length: > 128 }) LastBackend = null;
@@ -216,6 +230,10 @@ public sealed class AppSettings
         Appearance = DefaultAppearance;
         NotificationsEnabled = DefaultNotificationsEnabled;
         CloseToTray = DefaultCloseToTray;
+        CaptureProtectionEnabled = DefaultCaptureProtectionEnabled;
+        ClipboardGuardEnabled = DefaultClipboardGuardEnabled;
+        GlobalHotKeyEnabled = DefaultGlobalHotKeyEnabled;
+        PrivacyShieldOnLock = DefaultPrivacyShieldOnLock;
     }
 
     // True when settings.json could not be read (IO error): keep a copy before the first overwrite.

@@ -13,6 +13,9 @@
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="AccelTabBot_Invoked" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="AccelTabWeb_Invoked" />
             <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="AccelSettings_Invoked" />
+            <KeyboardAccelerator Key="K" Modifiers="Control,Shift" Invoked="AccelCommandPalette_Invoked" />
+            <KeyboardAccelerator Key="T" Modifiers="Control,Shift" Invoked="AccelTaskCenter_Invoked" />
+            <KeyboardAccelerator Key="P" Modifiers="Control,Shift" Invoked="AccelTogglePin_Invoked" />
             <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="AccelBack_Invoked" />
             <KeyboardAccelerator Key="Tab" Modifiers="Control" Invoked="AccelNextTab_Invoked" />
             <KeyboardAccelerator Key="Tab" Modifiers="Control,Shift" Invoked="AccelNextTab_Invoked" />

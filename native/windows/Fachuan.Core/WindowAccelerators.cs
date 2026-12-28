@@ -18,6 +18,9 @@ public enum WindowAccelerator
     NextTab,
     Help,
     CloseWindow,
+    CommandPalette,
+    TaskCenter,
+    TogglePin,
 }
 
 /// <summary>
@@ -55,9 +58,16 @@ public static class WindowAccelerators
         ("Ctrl+Shift+Tab", WindowAccelerator.NextTab),
         ("F1", WindowAccelerator.Help),
         ("Ctrl+W", WindowAccelerator.CloseWindow),
+        ("Ctrl+Shift+K", WindowAccelerator.CommandPalette),
+        ("Ctrl+Shift+T", WindowAccelerator.TaskCenter),
+        ("Ctrl+Shift+P", WindowAccelerator.TogglePin),
     };
 
-    /// <summary>Gestures the WebView2 bridge forwards to the host (subset of <see cref="Table"/>).</summary>
+    /// <summary>
+    /// Gestures the WebView2 bridge forwards to the host (subset of <see cref="Table"/>). The
+    /// palette/task-center/pin chords stay local to the native window: the web page keeps
+    /// Ctrl+Shift+K / Ctrl+Shift+T / Ctrl+Shift+P for itself, so they are in the table but not here.
+    /// </summary>
     private static readonly string[] ForwardedGestures =
     {
         "Ctrl+N",

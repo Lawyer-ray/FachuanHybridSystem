@@ -1,23 +1,32 @@
 namespace Fachuan.Core;
 
 /// <summary>Whitelisted launch request parsed from a command line (first launch or redirected second instance).</summary>
-public sealed record AppLaunchRequest(string? SessionId = null, string? ApprovalId = null)
+public sealed record AppLaunchRequest(string? SessionId = null, string? ApprovalId = null, string? DeepLink = null)
 {
-    public bool IsEmpty => string.IsNullOrEmpty(SessionId) && string.IsNullOrEmpty(ApprovalId);
+    public bool IsEmpty => string.IsNullOrEmpty(SessionId) && string.IsNullOrEmpty(ApprovalId) && string.IsNullOrEmpty(DeepLink);
 }
 
 /// <summary>
 /// Pure command-line parser for the small whitelist the app supports:
-/// <c>--session &lt;id&gt;</c> / <c>--session=&lt;id&gt;</c> and <c>--approval &lt;id&gt;</c> / <c>--approval=&lt;id&gt;</c>.
+/// <c>--session &lt;id&gt;</c> / <c>--session=&lt;id&gt;</c>, <c>--approval &lt;id&gt;</c> / <c>--approval=&lt;id&gt;</c>
+/// and a <c>fachuan://</c> deep link (bare argument or <c>--url &lt;url&gt;</c>).
 /// Unknown flags are ignored (never logged with values). Accepts either an already-split argv or a
 /// raw Windows command line (which includes the exe path and keeps original quotes).
 /// <c>--session</c> values are strict UUIDs because the id is interpolated into API paths
 /// (<c>agent/sessions/{id}/...</c>): allowing '/', '?', '#', '..' or control characters would let a
 /// crafted command line escape the intended endpoint (C-17).
+/// A deep link is only gated here (scheme prefix, control characters, length); what it may open is
+/// decided by <see cref="DeepLinkParser"/> in the shell before any navigation happens.
 /// </summary>
 public static class LaunchArguments
 {
     private const int MaxIdLength = 128;
+
+    /// <summary>
+    /// Raw deep-link argument length cap: the parser's own path + query budget plus room for the
+    /// scheme/host, so an oversized argument is dropped before it reaches <see cref="DeepLinkParser"/>.
+    /// </summary>
+    public const int MaxDeepLinkLength = DeepLinkParser.MaxPathLength + DeepLinkParser.MaxEncodedQueryLength + 128;
 
     /// <summary>
     /// Strict UUID check for a session id (canonical 8-4-4-4-12 or 32 hex, case-insensitive).
@@ -53,6 +62,7 @@ public static class LaunchArguments
     {
         string? session = null;
         string? approval = null;
+        string? deepLink = null;
         for (var i = 1; i < tokens.Count; i++)
         {
             var t = tokens[i];
@@ -70,8 +80,35 @@ public static class LaunchArguments
                 var value = inline ?? (i + 1 < tokens.Count ? tokens[++i] : null);
                 approval = Clean(value) ?? approval;
             }
+            else if (MatchOption(t, "--url", out inline))
+            {
+                // --url is a general-purpose option (another protocol handler may pass an https
+                // address): only a fachuan:// value becomes a deep link, anything else is ignored.
+                var value = inline ?? (i + 1 < tokens.Count ? tokens[++i] : null);
+                if (CleanDeepLink(value) is { } url) deepLink = url;
+            }
+            else if (CleanDeepLink(t) is { } bareDeepLink)
+            {
+                deepLink = bareDeepLink;
+            }
         }
-        return new AppLaunchRequest(session, approval);
+        return new AppLaunchRequest(session, approval, deepLink);
+    }
+
+    /// <summary>
+    /// Keeps the raw deep link untouched (the shell re-parses it with <see cref="DeepLinkParser"/>):
+    /// only the scheme prefix, control characters and length are enforced here.
+    /// </summary>
+    private static string? CleanDeepLink(string? raw)
+    {
+        var s = (raw ?? "").Trim();
+        if (s.Length == 0 || s.Length > MaxDeepLinkLength) return null;
+        if (!s.StartsWith(DeepLinkParser.Scheme + "://", StringComparison.OrdinalIgnoreCase)) return null;
+        foreach (var ch in s)
+        {
+            if (char.IsControl(ch)) return null;
+        }
+        return s;
     }
 
     private static bool MatchOption(string token, string name, out string? inline)

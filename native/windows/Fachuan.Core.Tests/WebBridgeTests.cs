@@ -50,6 +50,25 @@ public class WebBridgeTests
     }
 
     [Fact]
+    public void SplitFlagScript_SetsTheSplitMarkerOnTheMainFrameOnly()
+    {
+        var script = WebBridge.SplitFlagScript();
+        // 标记名只有一处拼写（NativeBridgeProtocol.SplitLayoutFlag），按裸 JS 标识符内插。
+        Assert.Contains("window.__FACHUAN_NATIVE_SPLIT__ = true", script);
+        Assert.Contains("'fachuan:native-split'", script);
+        // 只主框架写标记（iframe 不能自称并排态）。
+        Assert.Contains("window.top !== window", script);
+        // 脚本不内插外部输入：每次调用结果完全一致，不存在可注入的占位符/字面量。
+        Assert.Equal(script, WebBridge.SplitFlagScript());
+        Assert.DoesNotContain("__API_BASE_LITERAL__", script);
+        Assert.DoesNotContain("</script", script, StringComparison.OrdinalIgnoreCase);
+        // 内插到 JS 代码里的常量必须是合法标识符，否则脚本语法直接碎。
+        Assert.Matches("^[A-Za-z_$][A-Za-z0-9_$]*$", NativeBridgeProtocol.SplitLayoutFlag);
+        // 并排标记不进入 bootstrap：旧页面不自动进入并排态，v1 行为一字不变。
+        Assert.DoesNotContain("__FACHUAN_NATIVE_SPLIT__", WebBridge.BootstrapScript("http://127.0.0.1:8002/api/v1"));
+    }
+
+    [Fact]
     public void Parse_RefreshNumberAndStringIds()
     {
         Assert.Equal("7", WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":7}").RefreshIdLiteral);
