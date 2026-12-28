@@ -105,7 +105,8 @@ class TaskCenterLogicTest {
         )
         assertEquals(1, single.size)
         assertEquals("2026-12-28", single[0].day)
-        assertEquals(100L, single[0].tokens)
+        // cacheRead(30) 不计入（对齐 UsageSummary.total_tokens）：10 + 20 + 40。
+        assertEquals(70L, single[0].tokens)
         assertEquals(1f, single[0].fraction)
     }
 
@@ -119,8 +120,38 @@ class TaskCenterLogicTest {
         )
         val bars = usageTrendBars(rows)
         assertEquals(listOf("2026-12-26", "2026-12-27", "2026-12-28"), bars.map { it.day })
-        assertEquals(listOf(50L, 0L, 50L), bars.map { it.tokens })
-        assertEquals(listOf(1f, 0f, 1f), bars.map { it.fraction })
+        // 2026-12-26 只有 output(25) + cacheRead(25)，不含 cacheRead 后为 25。
+        assertEquals(listOf(25L, 0L, 50L), bars.map { it.tokens })
+        assertEquals(listOf(0.5f, 0f, 1f), bars.map { it.fraction })
+    }
+
+    @Test
+    fun usageTrendBarsExcludesCacheReadToMatchSummaryTotal() {
+        val withoutCacheRead = UsageDailyRow(
+            day = "2026-12-28",
+            inputTokens = 100,
+            outputTokens = 50,
+            cacheWriteTokens = 30,
+        )
+        val withCacheRead = withoutCacheRead.copy(cacheReadTokens = 9_000)
+        val bar = usageTrendBars(listOf(withCacheRead)).single()
+        assertEquals(180L, bar.tokens)
+        assertEquals(1f, bar.fraction)
+        // 与卡头 UsageSummary.total_tokens（input + output + cacheWrite）同口径。
+        assertEquals(UsageSummary(totalTokens = 180).totalTokens, bar.tokens)
+        // cacheRead 变化不影响趋势 tokens / 归一化。
+        assertEquals(
+            usageTrendBars(listOf(withoutCacheRead)).single(),
+            bar,
+        )
+    }
+
+    @Test
+    fun usageBilledTokensMatchesSummaryTotalFormula() {
+        // 与后端 UsageSummary.total_tokens 一致：input + output + cacheWrite，不含 cacheRead。
+        assertEquals(180L, usageBilledTokens(inputTokens = 100, outputTokens = 50, cacheWriteTokens = 30))
+        assertEquals(0L, usageBilledTokens(inputTokens = 0, outputTokens = 0, cacheWriteTokens = 0))
+        assertEquals(60L, usageBilledTokens(inputTokens = 10, outputTokens = 20, cacheWriteTokens = 30))
     }
 
     @Test
