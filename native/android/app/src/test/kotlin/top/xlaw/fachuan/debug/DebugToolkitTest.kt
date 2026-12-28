@@ -543,6 +543,53 @@ class DebugToolkitTest {
     }
 
     @Test
+    fun `display change updates jank refresh rate and threshold live without clearing counts`() {
+        DebugJankTracker.setRefreshRateForTest(120f)
+        DebugJankTracker.reset()
+        var summary = DebugJankTracker.summary.value
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.onRefreshRateChanged(60f)
+        summary = DebugJankTracker.summary.value
+        assertEquals(60f, summary.refreshRateHz)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+        assertEquals(1L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        summary = DebugJankTracker.summary.value
+        assertEquals(2L, summary.totalFrames)
+        assertEquals(1L, summary.jankyFrames)
+
+        DebugJankTracker.onRefreshRateChanged(0f)
+        DebugJankTracker.onRefreshRateChanged(-1f)
+        DebugJankTracker.onRefreshRateChanged(Float.NaN)
+        summary = DebugJankTracker.summary.value
+        assertEquals(60f, summary.refreshRateHz)
+        assertEquals(16.67, summary.jankThresholdMs, 0.01)
+
+        DebugJankTracker.onRefreshRateChanged(120f)
+        summary = DebugJankTracker.summary.value
+        assertEquals(120f, summary.refreshRateHz)
+        assertEquals(8.33, summary.jankThresholdMs, 0.01)
+        DebugJankTracker.recordFrame(10_000_000L, "bot/2P/SSE")
+        assertEquals(2L, DebugJankTracker.summary.value.jankyFrames)
+
+        val json = DebugJankTracker.formatJson()
+        assertTrue(json.contains("\"refreshRateHz\":120.0"))
+        assertTrue(json.contains("\"jankThresholdMs\":8.33"))
+
+        DebugJankTracker.setRefreshRateForTest(60f)
+        DebugJankTracker.reset()
+    }
+
+    @Test
     fun `diagnostic formatter never leaks message text or credentials`() {
         val secretBody = "高度机密当事人真实姓名与合同金额"
         val state = BotUiState(
