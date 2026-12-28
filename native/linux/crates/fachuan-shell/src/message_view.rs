@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fachuan_core::device_tool::{LocalDeviceToolScope, PendingDeviceToolCall};
 use fachuan_core::markdown::{
@@ -18,6 +18,7 @@ use fachuan_core::turn_outline::{
     LaneUsageChipPresentation, TurnLaneStats, TurnOutline, TurnOutlineActiveSelection,
     TurnOutlineItem, TurnOutlineVisibility, TurnRunStats, TurnStatsFormatting, TurnStatsLedger,
 };
+use fachuan_core::xlsx::XlsxExporter;
 use fachuan_core::{
     smooth_stream, Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion,
     QuestionAnswerItem, QuestionSpec, ToolState, Transcript,
@@ -45,6 +46,8 @@ pub struct MessageCallbacks {
     pub on_open_question_window: Rc<dyn Fn(PendingQuestion)>,
     /// 空态快捷卡点击（参数为要插入/发送的提示词，对齐 Apple `quickPrompt`，UX-251）。
     pub on_quick_prompt: Rc<dyn Fn(String)>,
+    /// 本机假名化：把回答里的占位符还原成本机原文（映射为空时原样返回）。
+    pub restore_text: Rc<dyn Fn(&str) -> String>,
 }
 
 struct Countdown {
@@ -346,11 +349,17 @@ impl MessageList {
     pub fn refresh(&self, draft_mode: bool, scope_label: &str) {
         let store = &self.ctx.store;
         let active = store.active_session_id();
-        let messages = if draft_mode {
+        let mut messages = if draft_mode {
             Vec::new()
         } else {
             store.messages()
         };
+        // 假名化还原的唯一入口：回答进渲染前把占位符换回本机原文（仅正文，不含思考/工具行）。
+        for message in &mut messages {
+            if message.role == MessageRole::Assistant && !message.content.is_empty() {
+                message.content = (self.callbacks.restore_text)(&message.content);
+            }
+        }
         let approvals: Vec<PendingApproval> = if draft_mode {
             Vec::new()
         } else {
@@ -2514,6 +2523,31 @@ fn table_block_widget(
         });
     }
     bar.append(&copy_tsv);
+
+    // 导出 Excel：把同一张表（表头 + 行）写成 `.xlsx`（列类型推断 + SUM 合计）。
+    let export_xlsx = gtk4::Button::with_label("导出 Excel");
+    export_xlsx.add_css_class("flat");
+    export_xlsx.set_tooltip_text(Some("导出为 Excel 工作簿（数字列自动识别，末尾补合计行）"));
+    export_xlsx.update_property(&[gtk4::accessible::Property::Label("导出表格为 Excel")]);
+    {
+        let header = header.to_vec();
+        let rows = rows.to_vec();
+        let on_notice = on_notice.clone();
+        export_xlsx.connect_clicked(move |button| {
+            let workbook = xlsx_workbook_bytes(&header, &rows);
+            let filename = xlsx_default_filename(unix_now());
+            let parent = button.root().and_downcast::<gtk4::Window>();
+            crate::export_dialog::save_bytes_via_dialog(
+                parent.as_ref(),
+                &filename,
+                "Excel 工作簿 (*.xlsx)",
+                "xlsx",
+                workbook,
+                on_notice.clone(),
+            );
+        });
+    }
+    bar.append(&export_xlsx);
     wrap.append(&bar);
 
     let grid = gtk4::Grid::new();
@@ -2548,6 +2582,23 @@ fn table_block_widget(
 }
 
 // MARK: - Helpers
+
+/// 表格导出的默认文件名：`表格-<时间戳>.xlsx`（纯函数，文件对话框的初始名）。
+fn xlsx_default_filename(now_unix: i64) -> String {
+    format!("表格-{}.xlsx", crate::export_dialog::filename_stamp(now_unix))
+}
+
+/// 表格（表头 + 行）→ `.xlsx` 字节（走 core 的 `XlsxExporter::from_markdown_table`）。
+fn xlsx_workbook_bytes(header: &[String], rows: &[Vec<String>]) -> Vec<u8> {
+    XlsxExporter::from_markdown_table(header, rows, "表格")
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 fn clear_box(container: &gtk4::Box) {
     while let Some(child) = container.first_child() {
@@ -3659,7 +3710,8 @@ mod tests {
         device_tool_bar_text, lane_chip_presentation, lane_column_key, lane_layout_digest,
         message_digest, multi_lane_turns, outline_a11y_label, outline_button_label,
         outline_digest, pending_entries, resolve_outline_active, should_pace_stream,
-        shows_loading_history, stats_growth, turn_indices,
+        shows_loading_history, stats_growth, turn_indices, xlsx_default_filename,
+        xlsx_workbook_bytes,
     };
     use fachuan_core::device_tool::{LocalDeviceToolRequest, PendingDeviceToolCall};
     use fachuan_core::turn_outline::{TurnLaneStats, TurnOutlineItem, TurnStatsLedger};
@@ -4311,5 +4363,35 @@ mod tests {
 
         // 无变化时 digest 保持稳定，避免无谓重绘。
         assert_eq!(message_digest(&base), message_digest(&base.clone()));
+    }
+
+    /// 表格导出的默认文件名：`表格-<时间戳>.xlsx`，后缀唯一且时间戳按 UTC。
+    #[test]
+    fn xlsx_default_filename_carries_timestamp_and_extension() {
+        assert_eq!(xlsx_default_filename(0), "表格-19700101-0000.xlsx");
+        assert_eq!(xlsx_default_filename(1_700_000_000), "表格-20231114-2213.xlsx");
+        let name = xlsx_default_filename(1_700_000_000);
+        assert_eq!(name.matches(".xlsx").count(), 1);
+        assert!(name.starts_with("表格-"));
+    }
+
+    /// 表头 + 行 → 真实 `.xlsx`（STORE ZIP）：表头与单元格文字进了工作表，金额列自动转数值。
+    #[test]
+    fn xlsx_workbook_bytes_writes_header_and_rows() {
+        let header = vec!["项目".to_string(), "金额".to_string()];
+        let rows = vec![
+            vec!["本金".to_string(), "1,000.00".to_string()],
+            vec!["利息".to_string(), "¥200.50".to_string()],
+        ];
+        let bytes = xlsx_workbook_bytes(&header, &rows);
+        assert_eq!(&bytes[..2], b"PK");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(text.contains("本金"));
+        assert!(text.contains("利息"));
+        // 金额列被推成数值单元格：千分位/货币符号被剔掉。
+        assert!(text.contains(">1000<"));
+        assert!(text.contains(">200.5<"));
+        // 空表也要产出合法工作簿。
+        assert_eq!(&xlsx_workbook_bytes(&[], &[])[..2], b"PK");
     }
 }
