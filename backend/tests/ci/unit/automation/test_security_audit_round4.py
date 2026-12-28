@@ -238,7 +238,7 @@ class TestCourtSmsWriteAdminOnly:
 
 class TestCaptchaRateLimit:
     @pytest.mark.django_db
-    def test_recognize_rate_limited_after_bucket_exhausted(self) -> None:
+    def test_recognize_rate_limited_after_bucket_exhausted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # fallback 必须与实现同口径：装饰器 `rate_limit_from_settings("UPLOAD")` 在**导入时**
         # 求值，用的是 `fallback_requests=100`；这里若写 20，在「settings 里没配 UPLOAD 限额」的
         # 环境（CI 就是）就会出现「实现放行 100 次、用例只打 20 次就期待 429」→ DID NOT RAISE
@@ -249,6 +249,12 @@ class TestCaptchaRateLimit:
         request.META["REMOTE_ADDR"] = f"10.77.{secrets.randbelow(254) + 1}.{secrets.randbelow(254) + 1}"
         # M-5 之后端点要求服务间共享密钥，本用例测的是限流，先过授权门
         request.META["HTTP_X_CAPTCHA_SECRET"] = "round4-test-value"  # pragma: allowlist secret
+        # 固定窗口计数（bucket = int(time.time()) // window）：若 600 次调用恰好跨过
+        # 60s 边界，计数会归新桶，第 601 次不抛 RateLimitError → 用例闪红
+        # （2026-12-28 #903 backend-unit-coverage 实测 22:22:59→22:23:00 命中）。
+        # 把 time.time 钉在窗口正中（3_600_030 → bucket 60_000，窗口 [3_600_000, 3_600_060)），
+        # 让计数窗口与墙钟解耦；不改变被测限流逻辑本身。
+        monkeypatch.setattr("apps.core.infrastructure.throttling.time.time", lambda: 3_600_030.0)
 
         with override_settings(CAPTCHA_RECOGNIZE_SECRET="round4-test-value"):  # pragma: allowlist secret
             with patch("apps.core.dependencies.build_captcha_service") as mock_build:
