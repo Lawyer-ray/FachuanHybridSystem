@@ -834,14 +834,14 @@ private fun AssistantMessageRow(
         }
 
         if (message.content.isNotBlank()) {
-            // 消息正文长按文本选择/复制（系统 SelectionContainer，与 N1 操作栏并存）
-            SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(message.id))) {
-                MarkdownBody(
-                    content = message.content,
-                    streaming = message.streaming,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            // 消息正文长按文本选择/复制（系统 SelectionContainer，与 N1 操作栏并存）。
+            // 批13 重组隔离：正文区收窄成只接 messageId/content/streaming 的独立 composable，
+            // 流式期间 thinking / usage / processLine / 操作栏等字段变化但正文未变时该子树可被跳过。
+            AssistantMessageMarkdown(
+                messageId = message.id,
+                content = message.content,
+                streaming = message.streaming,
+            )
         } else if (message.streaming && message.thinking.isBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1033,6 +1033,24 @@ private fun AssistantMessageRow(
                 }
             }
         }
+    }
+}
+
+/**
+ * 助手正文区（批13 重组隔离）：只依赖 messageId / content / streaming 三个稳定参数。
+ *
+ * 流式每批合帧会整体换成新的 `CopilotMessage`（data class），`AssistantMessageRow` 因此整行重启；
+ * 把 MarkdownBody 包进这个窄参数 composable 后，只有正文内容或流式状态真正变化时才重组正文子树，
+ * 思考块/引用/操作栏/过程小字的更新不会连带触发 MarkdownBody 重启（其内部逐块稳定缓存继续生效）。
+ */
+@Composable
+private fun AssistantMessageMarkdown(messageId: String, content: String, streaming: Boolean) {
+    SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(messageId))) {
+        MarkdownBody(
+            content = content,
+            streaming = streaming,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
