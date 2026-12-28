@@ -9,14 +9,13 @@ import XCTest
 
 @MainActor
 final class FinalWiringIntegrationTests: XCTestCase {
-    override func tearDown() async throws {
+    private func resetSharedState() {
         PseudonymFeatureFlag.setEnabled(false)
         PseudonymSessionCoordinator.shared.clearAllSensitiveState()
         DeviceToolApprovalCenter.shared.denyAllPending()
         DeviceToolApprovalCenter.shared.isPrivacyLocked = { false }
         DeviceToolApprovalCenter.shared.resultSubmitter = nil
         LPRRatesMemoryCache.shared.clear()
-        try await super.tearDown()
     }
 
     // MARK: - 1. LegalTableView 单元格级右键菜单接线
@@ -41,6 +40,8 @@ final class FinalWiringIntegrationTests: XCTestCase {
     // MARK: - 2. LPRCalculatorCardView 在线服务桥 + 离线缓存回退
 
     func testLPRServiceBridgeOnlineAndOfflineFallbackViaMemoryCache() async {
+        resetSharedState()
+        defer { resetSharedState() }
         let sampleRates = [
             LPRRatePoint(effectiveDate: "2024-07-22", rate1y: Decimal(string: "3.35")!, rate5y: Decimal(string: "3.85")!)
         ]
@@ -97,6 +98,8 @@ final class FinalWiringIntegrationTests: XCTestCase {
     // MARK: - 3. CopilotStore 假名化流式接线 + device_tool_call 入队闭环
 
     func testCopilotStoreWiresPseudonymizationOnSendAndSplitStreamInbound() async {
+        resetSharedState()
+        defer { resetSharedState() }
         let session = AgentSession(
             sessionId: "sess-pseudo-1",
             title: "示例测试会话",
@@ -156,6 +159,8 @@ final class FinalWiringIntegrationTests: XCTestCase {
     }
 
     func testCopilotStoreDeviceToolCallEnqueuesApprovalAndSubmitsReceiptOnDeny() async {
+        resetSharedState()
+        defer { resetSharedState() }
         let session = AgentSession(
             sessionId: "sess-device-1",
             title: "端侧工具测试",
