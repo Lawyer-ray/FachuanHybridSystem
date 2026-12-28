@@ -20,7 +20,7 @@ afterEach(() => {
 })
 
 describe('defaultOrder', () => {
-  it('返回默认 6 块，首块是钉住块，且每次是新数组', () => {
+  it('返回默认 7 块，首块是钉住块，且每次是新数组', () => {
     const a = defaultOrder()
     const b = defaultOrder()
     expect(a).toEqual([...OVERVIEW_BLOCK_IDS])
@@ -41,7 +41,7 @@ describe('normalizeOrder', () => {
   })
 
   it('接受 { schemaVersion: 1, order: [...] } 与裸 string[] 两种形状', () => {
-    const swapped: OverviewBlockId[] = ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers']
+    const swapped: OverviewBlockId[] = ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger']
     expect(normalizeOrder({ schemaVersion: 1, order: swapped })).toEqual(swapped)
     expect(normalizeOrder([...swapped])).toEqual(swapped)
   })
@@ -58,11 +58,12 @@ describe('normalizeOrder', () => {
       'conflict',
       'parties',
       'lawyers',
+      'ledger',
     ])
   })
 
   it('首块被挪到别处 / 缺失时，强制回到首位', () => {
-    const raw = ['basic', 'numbers', 'readiness-material', 'conflict', 'parties', 'lawyers']
+    const raw = ['basic', 'numbers', 'readiness-material', 'conflict', 'parties', 'lawyers', 'ledger']
     expect(normalizeOrder(raw)).toEqual([
       'readiness-material',
       'basic',
@@ -70,6 +71,7 @@ describe('normalizeOrder', () => {
       'conflict',
       'parties',
       'lawyers',
+      'ledger',
     ])
     expect(normalizeOrder(['basic', 'numbers'])).toEqual([
       'readiness-material',
@@ -78,6 +80,7 @@ describe('normalizeOrder', () => {
       'conflict',
       'parties',
       'lawyers',
+      'ledger',
     ])
   })
 
@@ -85,7 +88,7 @@ describe('normalizeOrder', () => {
     const many = Array.from({ length: MAX_OVERVIEW_BLOCKS + 20 }, () => 'conflict')
     const res = normalizeOrder(many)
     expect(res.length).toBeLessThanOrEqual(MAX_OVERVIEW_BLOCKS)
-    // 已知块只有 6 个，其余按默认序补齐，不会超出 knownIds
+    // 已知块只有 7 个，其余按默认序补齐，不会超出 knownIds
     expect(res).toEqual(defaultOrder())
   })
 
@@ -105,7 +108,7 @@ describe('moveBlock', () => {
   it('正常交换：下移 / 上移返回新数组', () => {
     const base = defaultOrder()
     const down = moveBlock(base, 'conflict', 1)
-    expect(down).toEqual(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers'])
+    expect(down).toEqual(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'])
     expect(base).toEqual(defaultOrder()) // 原数组不变
     expect(down).not.toBe(base)
 
@@ -123,8 +126,8 @@ describe('moveBlock', () => {
     const base = defaultOrder()
     // 第二位块上移会撞到钉住首块 → 不动
     expect(moveBlock(base, 'conflict', -1)).toBe(base)
-    // 末位块下移 → 不动
-    expect(moveBlock(base, 'lawyers', 1)).toBe(base)
+    // 末位块下移 → 不动（ledger 现在是末位）
+    expect(moveBlock(base, 'ledger', 1)).toBe(base)
   })
 
   it('未知 id 原样返回', () => {
@@ -161,14 +164,14 @@ describe('loadOrder / saveOrder', () => {
     }
     vi.stubGlobal('window', fakeWindow)
 
-    saveOrder(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers'])
+    saveOrder(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'])
     const raw = store.get(OVERVIEW_ORDER_STORAGE_KEY)
     expect(raw).toBeTruthy()
     expect(JSON.parse(raw!)).toEqual({
       schemaVersion: 1,
-      order: ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers'],
+      order: ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'],
     })
-    expect(loadOrder()).toEqual(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers'])
+    expect(loadOrder()).toEqual(['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'])
   })
 
   it('localStorage 里是坏 JSON / 脏结构 → 回落默认序 / 归一化', () => {
@@ -192,6 +195,7 @@ describe('loadOrder / saveOrder', () => {
       'numbers',
       'parties',
       'lawyers',
+      'ledger',
     ])
   })
 

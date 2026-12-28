@@ -5,13 +5,14 @@
  * 只验交互与顺序契约，不重复测各卡片内部（见 CaseReadinessCards / CaseInfoCards 各自单测）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getCaseReadiness: vi.fn(),
   getCaseMaterialStatus: vi.fn(),
   checkCaseConflict: vi.fn(),
+  listCasesByContract: vi.fn(),
 }))
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -24,6 +25,7 @@ vi.mock('../party-picker/PartyPicker', () => ({
 
 import type { CaseListItem, ContractListItem } from '../../types'
 import { CaseOverviewTab } from './CaseOverviewTab'
+import { LEDGER_COLUMN_STORAGE_KEY } from './ledger-columns'
 import { OVERVIEW_ORDER_STORAGE_KEY } from './overview-block-order'
 
 function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
@@ -165,10 +167,14 @@ beforeEach(() => {
     slots: [{ key: 'contract', label: '借款/主合同', status: 'ok', file_names: [], reason: '' }],
   })
   api.checkCaseConflict.mockResolvedValue({ case_id: 1, checked_parties: 2, hits: [], blocked: false })
+  api.listCasesByContract.mockResolvedValue([
+    makeCase(),
+    makeCase({ id: 12, name: '示例乙公司买卖合同纠纷', current_stage: '二审' }), // privacy-allow 虚构案由
+  ])
 })
 
 describe('CaseOverviewTab 块顺序', () => {
-  it('默认渲染 6 块（就绪与材料 → 利冲 → 基本信息 → 案号 → 当事人 → 办案律师）', async () => {
+  it('默认渲染 7 块（就绪与材料 → 利冲 → 基本信息 → 案号 → 当事人 → 办案律师 → 案件清单）', async () => {
     renderTab()
     await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
 
@@ -179,8 +185,9 @@ describe('CaseOverviewTab 块顺序', () => {
       'numbers',
       'parties',
       'lawyers',
+      'ledger',
     ])
-    // 标题顺序：就绪度/材料在首块内，之后依次利冲、基本信息、案号、当事人、办案律师
+    // 标题顺序：就绪度/材料在首块内，之后依次利冲、基本信息、案号、当事人、办案律师、案件清单
     const titles = screen
       .getAllByRole('heading', { level: 4 })
       .map((h) => h.textContent ?? '')
@@ -192,6 +199,7 @@ describe('CaseOverviewTab 块顺序', () => {
       '案号 · 1',
       '当事人 · 2',
       '办案律师 · 1',
+      '案件清单 · 2',
     ])
   })
 
@@ -208,6 +216,7 @@ describe('CaseOverviewTab 块顺序', () => {
       'numbers',
       'parties',
       'lawyers',
+      'ledger',
     ])
     const titles = screen
       .getAllByRole('heading', { level: 4 })
@@ -241,6 +250,7 @@ describe('CaseOverviewTab 块顺序', () => {
       'numbers',
       'parties',
       'lawyers',
+      'ledger',
     ])
   })
 
@@ -254,7 +264,38 @@ describe('CaseOverviewTab 块顺序', () => {
     expect(raw).toBeTruthy()
     expect(JSON.parse(raw!)).toEqual({
       schemaVersion: 1,
-      order: ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers'],
+      order: ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'],
     })
+  })
+
+  it('案件清单块用 LedgerTable 渲染同项目案件：列头、行数、列设置持久化到 v2 键', async () => {
+    renderTab()
+    await waitFor(() => expect(screen.getByText('案件清单 · 2')).toBeTruthy())
+
+    const ledger = screen.getByTestId('ledger-table')
+    expect(within(ledger).getAllByRole('columnheader').map((h) => h.querySelector('span, button')?.textContent)).toEqual([
+      '案件名称',
+      '案号',
+      '程序',
+      '当事人',
+      '承办律师',
+      '收案日',
+      '标的额',
+      '状态',
+    ])
+    // 同项目两案都在表里（含本案一条 + 同项目另一案）
+    expect(within(ledger).getByText('某银行诉某公司金融借款合同纠纷')).toBeTruthy()
+    expect(within(ledger).getByText('示例乙公司买卖合同纠纷')).toBeTruthy()
+    expect(within(ledger).getAllByText('（2025）粤0605民初1234号').length).toBe(2) // privacy-allow 虚构案号
+
+    // 列设置（勾选隐藏列「案由」）写进 fc.caseLedger.columns.v2
+    fireEvent.click(within(ledger).getByRole('button', { name: '列设置' }))
+    const dialog = screen.getByRole('dialog', { name: '列设置' })
+    fireEvent.click(within(dialog).getByLabelText('案由'))
+    const saved = window.localStorage.getItem(LEDGER_COLUMN_STORAGE_KEY)
+    expect(saved).toBeTruthy()
+    const parsed = JSON.parse(saved!) as { schemaVersion: number; columns: Array<{ id: string; visible: boolean }> }
+    expect(parsed.schemaVersion).toBe(2)
+    expect(parsed.columns.find((c) => c.id === 'cause')?.visible).toBe(true)
   })
 })
