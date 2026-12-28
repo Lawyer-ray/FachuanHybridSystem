@@ -23,6 +23,7 @@ from ..auth.service import JtnAuthService
 from ..case_dialog import (
     confirm_case_selection,
     poll_until,
+    read_layui_layer_text,
     select_case_radio_in_frame,
     wait_for_frame,
     wait_for_save_feedback,
@@ -312,10 +313,7 @@ class PlaywrightArchiveMixin:  # pragma: no cover
             initial_url = page.url
             await save_btn.first.click()
             await wait_for_save_feedback(page, dialog_messages, initial_url)
-            layer_text = await page.evaluate(
-                "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
-                "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
-            )
+            layer_text = await read_layui_layer_text(page)
         finally:
             page.remove_listener("dialog", _handle_dialog)
 
