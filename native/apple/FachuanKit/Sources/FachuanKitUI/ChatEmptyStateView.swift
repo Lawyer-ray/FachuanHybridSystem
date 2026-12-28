@@ -258,7 +258,7 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
 
             Text(heroSubtitle)
                 .fachuanFont(.small)
-                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.88))
+                .foregroundStyle(FachuanColor.mutedForeground)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -276,7 +276,7 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
             if enabledSkillsCount > 0 {
                 Text("·")
                     .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.6))
+                    .foregroundStyle(FachuanColor.mutedForeground)
                     .accessibilityHidden(true)
                 Text("\(enabledSkillsCount) 项技能就绪")
                     .fachuanFont(.micro)
@@ -418,6 +418,7 @@ private struct EmptyQuickPromptCardView: View {
 
                 Image(systemName: "arrow.up.right")
                     .fachuanFont(.micro, weight: .medium)
+                    // a11y-allow-nontext-alpha: 卡片箭头装饰图标（SC 1.4.11 非文本 3:1）
                     .foregroundStyle(isHovered ? FachuanColor.foreground.opacity(0.75) : FachuanColor.mutedForeground.opacity(0.32))
                     .offset(
                         x: (!reduceMotion && isHovered) ? 1.5 : 0,
