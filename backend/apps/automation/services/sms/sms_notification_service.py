@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 
 _PARTIAL_FILES_SENT_RE = re.compile(r"部分文件发送成功 \((\d+)/\d+ 个文件\)")
 
+#: 法院短信自动通知默认排除的平台：
+#: 个人电脑版微信（WECHAT_LOCAL）通过本机 GUI 键盘/剪贴板驱动，高频自动扇出有封号风险，
+#: 默认不纳入自动推送（保留飞书、企业微信、钉钉、Telegram 等官方 API 通道）。
+_EXCLUDED_AUTO_NOTIFY_PLATFORMS: frozenset[ChatPlatform] = frozenset({ChatPlatform.WECHAT_LOCAL})
+
 
 def _resolve_sent_file_count(message: str, total_files: int) -> int:
     """从通知结果文案解析实际送达的文件数。
@@ -249,14 +254,20 @@ class SMSNotificationService:
             )
 
     def _get_available_platforms(self) -> list[ChatPlatform]:
-        """获取所有可用的群聊平台"""
+        """获取所有可用于法院短信自动通知的群聊平台（默认排除个人电脑版微信）。"""
         try:
             from apps.automation.services.chat.factory import ChatProviderFactory
 
-            return list(ChatProviderFactory.get_available_platforms())
+            platforms = list(ChatProviderFactory.get_available_platforms())
         except Exception as e:
             logger.warning("获取可用平台失败，回退到飞书: %s", e)
             return [ChatPlatform.FEISHU]
+
+        filtered = [p for p in platforms if p not in _EXCLUDED_AUTO_NOTIFY_PLATFORMS]
+        if len(filtered) != len(platforms):
+            excluded = [p.value for p in platforms if p in _EXCLUDED_AUTO_NOTIFY_PLATFORMS]
+            logger.info("法院短信自动通知已默认排除个人微信推送平台: %s", excluded)
+        return filtered
 
     async def asend_case_chat_notification(
         self, sms: CourtSMS, document_paths: list[str] | None = None

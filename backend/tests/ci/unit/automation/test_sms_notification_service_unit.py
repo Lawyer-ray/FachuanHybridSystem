@@ -136,6 +136,17 @@ class TestGetAvailablePlatforms:
             factory.get_available_platforms.return_value = [ChatPlatform.FEISHU]
             assert svc._get_available_platforms() == [ChatPlatform.FEISHU]
 
+    def test_excludes_wechat_local_from_auto_notification(self) -> None:
+        """个人电脑版微信默认不参与法院短信自动扇出（保留飞书与企业微信）。"""
+        svc = SMSNotificationService(case_chat_service=_chat_service())
+        with patch("apps.automation.services.chat.factory.ChatProviderFactory") as factory:
+            factory.get_available_platforms.return_value = [
+                ChatPlatform.FEISHU,
+                ChatPlatform.WECHAT_WORK,
+                ChatPlatform.WECHAT_LOCAL,
+            ]
+            assert svc._get_available_platforms() == [ChatPlatform.FEISHU, ChatPlatform.WECHAT_WORK]
+
     def test_factory_failure_falls_back_to_feishu(self) -> None:
         svc = SMSNotificationService(case_chat_service=_chat_service())
         with patch("apps.automation.services.chat.factory.ChatProviderFactory") as factory:
