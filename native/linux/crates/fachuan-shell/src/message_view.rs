@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fachuan_core::device_tool::{LocalDeviceToolScope, PendingDeviceToolCall};
 use fachuan_core::markdown::{
     first_changed_block, inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv,
     MarkdownBlock,
@@ -30,6 +31,9 @@ pub struct MessageCallbacks {
     pub on_approve: Rc<dyn Fn(String, bool, String)>,
     pub on_answer: Rc<dyn Fn(String, Vec<QuestionAnswerItem>, bool)>,
     pub on_cancel_tool: Rc<dyn Fn(String)>,
+    /// 本机白名单工具确认条的决定：`(call_id, allow)`，壳层转
+    /// `store.resolve_device_tool_call`（拒绝 = 回执 `denied`，允许 = 在授权目录内执行）。
+    pub on_resolve_device_tool: Rc<dyn Fn(String, bool)>,
     pub on_rate: Rc<dyn Fn(i64, &'static str)>,
     pub on_load_older: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
@@ -267,6 +271,17 @@ impl MessageList {
                 .filter(|question| active.as_deref() == Some(question.session_id.as_str()))
                 .collect()
         };
+        // 本机白名单工具（Local MCP）待确认请求：只展示当前会话的，贴在待确认区顶部。
+        let device_calls: Vec<PendingDeviceToolCall> = if draft_mode {
+            Vec::new()
+        } else {
+            store
+                .device_tool_pending()
+                .into_iter()
+                .filter(|call| active.as_deref() == Some(call.session_id.as_str()))
+                .collect()
+        };
+        let device_scope_name = store.device_tool_scope_name();
 
         // 快捷卡按 scope 分组：把 scope 也放进空态重建键，切归属时卡片跟着换（UX-251）。
         let ctx_key = format!(
@@ -284,7 +299,10 @@ impl MessageList {
         }
 
         let show_empty = draft_mode
-            || (messages.is_empty() && approvals.is_empty() && questions.is_empty());
+            || (messages.is_empty()
+                && approvals.is_empty()
+                && questions.is_empty()
+                && device_calls.is_empty());
         if show_empty {
             self.clear_all_rows();
             clear_box(&self.load_more_holder);
@@ -318,7 +336,7 @@ impl MessageList {
 
         self.refresh_load_more(draft_mode);
         self.reconcile_messages(&messages);
-        self.reconcile_pending(&approvals, &questions);
+        self.reconcile_pending(&device_calls, &approvals, &questions, device_scope_name.as_deref());
 
         if session_switched {
             self.scroll_to_bottom_if_stuck();
@@ -463,27 +481,12 @@ impl MessageList {
 
     fn reconcile_pending(
         &self,
+        device_calls: &[PendingDeviceToolCall],
         approvals: &[PendingApproval],
         questions: &[PendingQuestion],
+        device_scope_name: Option<&str>,
     ) {
-        let mut desired: Vec<(String, String)> = Vec::with_capacity(approvals.len() + questions.len());
-        for a in approvals {
-            desired.push((
-                format!("ap:{}", a.approval_id),
-                format!(
-                    "{}:{}:{}",
-                    a.tool_name,
-                    a.waiter_dead,
-                    a.risk_level.as_deref().unwrap_or("")
-                ),
-            ));
-        }
-        for q in questions {
-            desired.push((
-                format!("q:{}", q.question_id),
-                format!("{}:{}", q.questions.len(), q.timeout_seconds.unwrap_or(0.0)),
-            ));
-        }
+        let desired = pending_entries(device_calls, approvals, questions, device_scope_name);
 
         let unchanged = {
             let existing = self.pending_rows.borrow();
@@ -491,7 +494,7 @@ impl MessageList {
                 && existing
                     .iter()
                     .zip(desired.iter())
-                    .all(|(row, (k, d))| row.key == *k && row.digest == *d)
+                    .all(|(row, entry)| row.key == entry.key && row.digest == entry.digest)
         };
         if unchanged {
             return;
@@ -502,29 +505,16 @@ impl MessageList {
         self.countdowns.borrow_mut().clear();
 
         let mut next_rows = Vec::with_capacity(desired.len());
-        for approval in approvals {
-            let widget = self.approval_card(approval);
+        for entry in desired {
+            let widget = match entry.item {
+                PendingItem::DeviceTool(call) => self.device_tool_card(call, device_scope_name),
+                PendingItem::Approval(approval) => self.approval_card(approval),
+                PendingItem::Question(question) => self.question_card(question),
+            };
             self.pending_box.append(&widget);
             next_rows.push(RenderedPending {
-                key: format!("ap:{}", approval.approval_id),
-                digest: format!(
-                    "{}:{}:{}",
-                    approval.tool_name,
-                    approval.waiter_dead,
-                    approval.risk_level.as_deref().unwrap_or("")
-                ),
-            });
-        }
-        for question in questions {
-            let widget = self.question_card(question);
-            self.pending_box.append(&widget);
-            next_rows.push(RenderedPending {
-                key: format!("q:{}", question.question_id),
-                digest: format!(
-                    "{}:{}",
-                    question.questions.len(),
-                    question.timeout_seconds.unwrap_or(0.0)
-                ),
+                key: entry.key,
+                digest: entry.digest,
             });
         }
         *self.pending_rows.borrow_mut() = next_rows;
@@ -1393,6 +1383,131 @@ impl MessageList {
         row.upcast()
     }
 
+    // MARK: - Local device tool approval bar
+
+    /// 本机白名单工具确认条（对齐 Apple `DeviceToolApprovalBar`）：工具显示名 + 操作摘要 +
+    /// 授权目录状态 + [拒绝] [允许执行]（未授权目录时禁用，store 侧同样 fail-closed）。
+    fn device_tool_card(
+        &self,
+        call: &PendingDeviceToolCall,
+        scope_name: Option<&str>,
+    ) -> gtk4::Widget {
+        let text = device_tool_bar_text(call, scope_name);
+        let card = gtk4::Box::new(Orientation::Vertical, 6);
+        card.add_css_class("bubble-card-pending");
+        card.set_halign(Align::Fill);
+        card.set_margin_end(40);
+
+        let header = gtk4::Box::new(Orientation::Horizontal, 6);
+        let title = gtk4::Label::new(Some("本地工具请求待确认"));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        header.append(&title);
+        let tool_label = gtk4::Label::new(Some(&text.tool_display_name));
+        tool_label.add_css_class("dim-label");
+        tool_label.set_xalign(0.0);
+        header.append(&tool_label);
+        card.append(&header);
+
+        let summary_label = gtk4::Label::new(Some(&text.operation_summary));
+        summary_label.set_wrap(true);
+        summary_label.set_xalign(0.0);
+        summary_label.set_selectable(true);
+        card.append(&summary_label);
+
+        let scope_label = gtk4::Label::new(Some(&text.scope_line));
+        scope_label.set_wrap(true);
+        scope_label.set_xalign(0.0);
+        if text.scope_authorized {
+            scope_label.add_css_class("dim-label");
+        } else {
+            scope_label.add_css_class("tone-error");
+        }
+        card.append(&scope_label);
+
+        let scope_row = gtk4::Box::new(Orientation::Horizontal, 8);
+        scope_row.set_halign(Align::Start);
+        let authorize_button = gtk4::Button::with_label("授权参考目录…");
+        authorize_button.add_css_class("flat");
+        scope_row.append(&authorize_button);
+        if text.scope_authorized {
+            let revoke_button = gtk4::Button::with_label("撤销授权");
+            revoke_button.add_css_class("flat");
+            let store = self.ctx.store.clone();
+            let ctx = self.ctx.clone();
+            revoke_button.connect_clicked(move |_| {
+                store.set_device_tool_scope(None);
+                ctx.notify("已撤销本机参考目录授权");
+                resync_pending_after_scope_change(&ctx);
+            });
+            scope_row.append(&revoke_button);
+        }
+        card.append(&scope_row);
+
+        {
+            let store = self.ctx.store.clone();
+            let ctx = self.ctx.clone();
+            let card_widget = card.clone().upcast::<gtk4::Widget>();
+            authorize_button.connect_clicked(move |_| {
+                let file_dialog = gtk4::FileDialog::new();
+                file_dialog.set_title("选择本机参考目录");
+                // 未找到父窗口时仍可弹出（GTK 允许 parent = NULL）。
+                let parent = card_widget.root().and_downcast::<gtk4::Window>();
+                let store = store.clone();
+                let ctx = ctx.clone();
+                file_dialog.select_folder(
+                    parent.as_ref(),
+                    None::<&gtk4::gio::Cancellable>,
+                    move |result| {
+                        let Ok(folder) = result else {
+                            return;
+                        };
+                        let Some(path) = folder.path() else {
+                            return;
+                        };
+                        let scope = LocalDeviceToolScope::new(&path, None);
+                        let name = scope.display_name.clone();
+                        store.set_device_tool_scope(Some(scope));
+                        ctx.notify(format!("已授权本机参考目录：{name}"));
+                        resync_pending_after_scope_change(&ctx);
+                    },
+                );
+            });
+        }
+
+        let button_row = gtk4::Box::new(Orientation::Horizontal, 8);
+        button_row.set_halign(Align::End);
+        let deny_button = gtk4::Button::with_label("拒绝");
+        deny_button.add_css_class("destructive-action");
+        let allow_button = gtk4::Button::with_label("允许执行");
+        allow_button.add_css_class("suggested-action");
+        allow_button.set_sensitive(text.can_allow());
+        if !text.can_allow() {
+            allow_button.set_tooltip_text(Some("先授权本机参考目录再执行"));
+        }
+        button_row.append(&deny_button);
+        button_row.append(&allow_button);
+        card.append(&button_row);
+
+        {
+            let on_resolve = self.callbacks.on_resolve_device_tool.clone();
+            let call_id = call.call_id.clone();
+            deny_button.connect_clicked(move |button| {
+                button.set_sensitive(false);
+                on_resolve(call_id.clone(), false);
+            });
+        }
+        {
+            let on_resolve = self.callbacks.on_resolve_device_tool.clone();
+            let call_id = call.call_id.clone();
+            allow_button.connect_clicked(move |button| {
+                button.set_sensitive(false);
+                on_resolve(call_id.clone(), true);
+            });
+        }
+        card.upcast()
+    }
+
     // MARK: - Approval card
 
     fn approval_card(&self, approval: &PendingApproval) -> gtk4::Widget {
@@ -2085,6 +2200,119 @@ fn update_marks_label(label: &gtk4::Label, message: &CopilotMessage) {
     }
 }
 
+// MARK: - Pending row planning / device tool bar (pure)
+
+/// 待确认区里的一张卡片来源（确认条 / 工具审批 / 待答提问）。
+enum PendingItem<'a> {
+    DeviceTool(&'a PendingDeviceToolCall),
+    Approval(&'a PendingApproval),
+    Question(&'a PendingQuestion),
+}
+
+/// 待确认区的一行规划结果：`key` + `digest` 决定是否重建，`item` 决定渲染哪张卡。
+struct PendingEntry<'a> {
+    item: PendingItem<'a>,
+    key: String,
+    digest: String,
+}
+
+/// 本机白名单工具确认条的目标文本（纯值，可单测）。
+struct DeviceToolBarText {
+    tool_display_name: String,
+    operation_summary: String,
+    /// 已授权：`已授权参考目录：<名>`；未授权：固定告警，绝不展示本机绝对路径。
+    scope_line: String,
+    scope_authorized: bool,
+}
+
+impl DeviceToolBarText {
+    /// 「允许执行」是否可用：未授权目录时禁用（store 侧同样 fail-closed 拒绝）。
+    fn can_allow(&self) -> bool {
+        self.scope_authorized
+    }
+}
+
+/// 确认条文案：工具显示名 + 操作摘要 + **当前**授权目录状态。
+///
+/// 授权状态只看实时 scope（`store.device_tool_scope_name()`），不看入队时的快照：
+/// 入队后被收权时，允许执行必失败，界面必须显示未授权。
+fn device_tool_bar_text(
+    call: &PendingDeviceToolCall,
+    live_scope_name: Option<&str>,
+) -> DeviceToolBarText {
+    let authorized = live_scope_name.map(str::trim).filter(|name| !name.is_empty());
+    DeviceToolBarText {
+        tool_display_name: call.request.tool.display_name().to_string(),
+        operation_summary: call.request.operation_summary(),
+        scope_line: match authorized {
+            Some(name) => format!("已授权参考目录：{name}"),
+            None => "未授权本机参考目录".to_string(),
+        },
+        scope_authorized: authorized.is_some(),
+    }
+}
+
+/// 待确认区的行规划：确认条贴顶（一次一条，按到达顺序），然后审批，最后提问。
+///
+/// digest 带上实时授权目录名，否则用户在确认条上授权 / 撤销后不会重建卡片。
+fn pending_entries<'a>(
+    device_calls: &'a [PendingDeviceToolCall],
+    approvals: &'a [PendingApproval],
+    questions: &'a [PendingQuestion],
+    live_scope_name: Option<&str>,
+) -> Vec<PendingEntry<'a>> {
+    let scope_key = live_scope_name.map(str::trim).unwrap_or_default();
+    let mut entries = Vec::with_capacity(device_calls.len() + approvals.len() + questions.len());
+    for call in device_calls {
+        entries.push(PendingEntry {
+            item: PendingItem::DeviceTool(call),
+            key: format!("dt:{}", call.call_id),
+            digest: format!(
+                "{}:{}:{}:{}",
+                call.session_id,
+                call.request.tool.raw(),
+                call.request.operation_summary(),
+                scope_key
+            ),
+        });
+    }
+    for approval in approvals {
+        entries.push(PendingEntry {
+            item: PendingItem::Approval(approval),
+            key: format!("ap:{}", approval.approval_id),
+            digest: format!(
+                "{}:{}:{}",
+                approval.tool_name,
+                approval.waiter_dead,
+                approval.risk_level.as_deref().unwrap_or("")
+            ),
+        });
+    }
+    for question in questions {
+        entries.push(PendingEntry {
+            item: PendingItem::Question(question),
+            key: format!("q:{}", question.question_id),
+            digest: format!(
+                "{}:{}",
+                question.questions.len(),
+                question.timeout_seconds.unwrap_or(0.0)
+            ),
+        });
+    }
+    entries
+}
+
+/// 改完授权目录后刷新待确认区。
+///
+/// `set_device_tool_scope` 不发 `StoreEvent`，又不想新增变体（壳层对 `StoreEvent` 穷举匹配）；
+/// 直接复用 `load_pending()` 的重同步（它一定会 emit `StoreEvent::Approvals`）。
+fn resync_pending_after_scope_change(ctx: &Arc<AppContext>) {
+    let store = ctx.store.clone();
+    ctx.runtime.spawn(async move {
+        store.load_pending().await;
+    });
+}
+
 /// 内容指纹（FNV-1a 64-bit）：同长度替换也能区分，避免 `message_digest` 漏判（UX-220）。
 fn content_fingerprint(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -2752,10 +2980,124 @@ pub mod context_menu {
 #[cfg(test)]
 mod tests {
     use super::{
-        context_menu, context_menu_gesture_phase, content_fingerprint, message_digest,
-        should_pace_stream, shows_loading_history,
+        context_menu, context_menu_gesture_phase, content_fingerprint, device_tool_bar_text,
+        message_digest, pending_entries, should_pace_stream, shows_loading_history,
     };
-    use fachuan_core::{Citation, CopilotMessage};
+    use fachuan_core::device_tool::{LocalDeviceToolRequest, PendingDeviceToolCall};
+    use fachuan_core::{Citation, CopilotMessage, PendingApproval};
+
+    /// 白名单内的本机工具请求（参数同后端 `device_tool_call` 帧）。
+    fn device_call(call_id: &str, tool: &str, args: serde_json::Value) -> PendingDeviceToolCall {
+        let map = args.as_object().cloned().unwrap_or_default();
+        PendingDeviceToolCall {
+            call_id: call_id.to_string(),
+            request: LocalDeviceToolRequest::new(call_id, tool, map, true).expect("白名单工具"),
+            session_id: "s-1".to_string(),
+            scope_name: String::new(),
+        }
+    }
+
+    /// 已授权目录时，确认条展示「已授权参考目录：<名>」且允许执行可用。
+    #[test]
+    fn device_tool_bar_shows_scope_name_when_authorized() {
+        let call = device_call(
+            "call-1",
+            "local_folder_list_and_grep",
+            serde_json::json!({"subpath": "参考", "keyword": "条款"}),
+        );
+        let text = device_tool_bar_text(&call, Some("参考"));
+        assert_eq!(text.tool_display_name, "本地目录检索");
+        assert_eq!(text.operation_summary, "在「参考」内检索关键词「条款」");
+        assert_eq!(text.scope_line, "已授权参考目录：参考");
+        assert!(text.scope_authorized);
+        assert!(text.can_allow());
+    }
+
+    /// 未授权（或入队后被收权）时只给固定告警，不允许执行；快照里的旧目录名不算授权。
+    #[test]
+    fn device_tool_bar_warns_when_scope_missing() {
+        let mut call = device_call(
+            "call-2",
+            "local_vision_ocr_extract",
+            serde_json::json!({"path": "材料/a.pdf", "page": 2}),
+        );
+        call.scope_name = "参考".to_string();
+        for scope in [None, Some(""), Some("   ")] {
+            let text = device_tool_bar_text(&call, scope);
+            assert_eq!(text.scope_line, "未授权本机参考目录", "scope={scope:?}");
+            assert!(!text.scope_authorized);
+            assert!(!text.can_allow());
+            assert_eq!(text.operation_summary, "识别「材料/a.pdf」第 2 页文字");
+        }
+    }
+
+    /// 确认条贴在待确认区顶部，审批/提问依次排后；未授权状态下不渲染旧的目录名。
+    #[test]
+    fn pending_entries_puts_device_bar_first() {
+        let calls = vec![device_call(
+            "call-1",
+            "local_folder_list_and_grep",
+            serde_json::json!({"keyword": "条款"}),
+        )];
+        let approvals = vec![PendingApproval {
+            approval_id: "ap-1".to_string(),
+            ..PendingApproval::default()
+        }];
+        let entries = pending_entries(&calls, &approvals, &[], None);
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["dt:call-1", "ap:ap-1"]);
+        assert!(matches!(entries[0].item, super::PendingItem::DeviceTool(_)));
+        // 未授权时 digest 的授权目录位为空（末尾 `:`），不得夹带任何目录名。
+        assert!(entries[0].digest.ends_with(':'));
+    }
+
+    /// 授权 / 撤销目录后 digest 必须变化，否则 reconcile 会跳过重建，确认条仍显示旧状态。
+    #[test]
+    fn pending_entries_digest_changes_when_scope_authorized() {
+        let calls = vec![device_call(
+            "call-1",
+            "local_folder_list_and_grep",
+            serde_json::json!({"keyword": "条款"}),
+        )];
+        let unauthorized = pending_entries(&calls, &[], &[], None);
+        let authorized = pending_entries(&calls, &[], &[], Some("参考"));
+        assert_ne!(unauthorized[0].digest, authorized[0].digest);
+        assert!(authorized[0].digest.ends_with("参考"));
+    }
+
+    /// 队列变化（新增请求 / 参数变化）时 digest 必须变化，确认条跟着刷新。
+    #[test]
+    fn pending_entries_digest_tracks_queue_changes() {
+        let single = vec![device_call(
+            "call-1",
+            "local_folder_list_and_grep",
+            serde_json::json!({"keyword": "条款"}),
+        )];
+        let deeper = vec![
+            device_call(
+                "call-1",
+                "local_folder_list_and_grep",
+                serde_json::json!({"keyword": "条款"}),
+            ),
+            device_call(
+                "call-2",
+                "local_docx_export_with_template",
+                serde_json::json!({"template_path": "t.docx", "output_path": "out.docx"}),
+            ),
+        ];
+        let other_args = vec![device_call(
+            "call-1",
+            "local_folder_list_and_grep",
+            serde_json::json!({"keyword": "违约金"}),
+        )];
+        let single_entries = pending_entries(&single, &[], &[], Some("参考"));
+        let deeper_entries = pending_entries(&deeper, &[], &[], Some("参考"));
+        let other_entries = pending_entries(&other_args, &[], &[], Some("参考"));
+        assert_eq!(deeper_entries.len(), 2);
+        assert_ne!(single_entries[0].digest, other_entries[0].digest);
+        assert_eq!(deeper_entries[0].digest, single_entries[0].digest);
+        assert_eq!(deeper_entries[1].key, "dt:call-2");
+    }
 
     /// 已登录、空闲、可编辑重发的能力基准；各用例只改自己关心的位。
     fn signed_in() -> context_menu::ContextMenuCapabilities {
