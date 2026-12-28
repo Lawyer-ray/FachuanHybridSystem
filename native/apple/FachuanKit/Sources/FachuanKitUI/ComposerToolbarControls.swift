@@ -226,12 +226,17 @@ struct ContextUsageRing: View {
     }
 }
 
-// MARK: - 按需极简尾注
+// MARK: - 按需极简尾注（左侧后台提示，右侧输出/输入 tokens + 轮次速度统计）
 
 struct ComposerDisclaimerFooter: View {
     let bgMode: Bool
     let outputTokens: Int
     let inputTokens: Int
+    /// 当前轮次统计挂点（稳定气泡 id；nil 时只显示 output/input 左下角旧位置的回退）。
+    var turnStatsBubbleID: String? = nil
+    var turnStatsDraftKey: DraftKey? = nil
+    var isStreaming: Bool = false
+    var ledger: TurnStatsLedger = .shared
 
     private var turnStatsText: String? {
         guard outputTokens > 0 else { return nil }
@@ -239,9 +244,13 @@ struct ComposerDisclaimerFooter: View {
         return "输出 \(outputTokens) tokens"
     }
 
+    private var showsFooter: Bool {
+        bgMode || turnStatsText != nil || turnStatsBubbleID != nil
+    }
+
     var body: some View {
-        if bgMode || turnStatsText != nil {
-            HStack(spacing: FachuanSpacing.sm) {
+        if showsFooter {
+            HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
                 if bgMode {
                     HStack(spacing: 4) {
                         Image(systemName: "clock.badge.checkmark")
@@ -255,13 +264,26 @@ struct ComposerDisclaimerFooter: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if let stats = turnStatsText {
-                    Text(stats)
-                        .fachuanFont(.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                // 右侧统计组：与 Web ComposerFooter 一致靠右，不飘到左边。
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let bubbleID = turnStatsBubbleID {
+                        TurnStatsFooterView(
+                            isStreaming: isStreaming,
+                            bubbleID: bubbleID,
+                            draftKey: turnStatsDraftKey,
+                            ledger: ledger
+                        )
+                    }
+                    if let stats = turnStatsText {
+                        Text(stats)
+                            .fachuanFont(.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
+                .layoutPriority(1)
             }
             .padding(.horizontal, 6)
             .padding(.top, 5)

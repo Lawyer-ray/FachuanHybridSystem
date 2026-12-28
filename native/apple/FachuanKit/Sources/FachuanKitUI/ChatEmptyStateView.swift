@@ -27,6 +27,7 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScaleEnvironment
     @State private var hoveredPromptID: String?
     @State private var isMedallionHovered = false
     @State private var isRevealed = false
@@ -95,14 +96,26 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
     }
 
     private var heroContentWidth: CGFloat {
-        min(maxReadingWidth, 680)
+        ChatLayoutPolicy.heroContentWidth(readingWidth: maxReadingWidth)
+    }
+
+    /// 首页主问候（Gemini 风）：极简一句，「{称呼}，想聊点什么？」/「想聊点什么？」。
+    static func homeGreetingTitle(userName: String?) -> String {
+        let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "想聊点什么？" }
+        return "\(fachuanLawyerAddressee(from: trimmed))，想聊点什么？"
+    }
+
+    /// 快捷建议列宽：与输入卡左缘对齐，宽屏 360–420。
+    private var suggestionColumnWidth: CGFloat {
+        min(max(heroContentWidth, 360), 420)
     }
 
     private var scopedTitle: String {
         switch currentScope?.kind {
         case .caseGroup: return "在本案中提问"
         case .contract: return "在本委托中提问"
-        default: return fachuanGreeting(userName: userName)
+        default: return Self.homeGreetingTitle(userName: userName)
         }
     }
 
@@ -119,7 +132,7 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
         GeometryReader { proxy in
             ZStack {
                 if showsCenteredComposer {
-                    BotHomeAtmosphere(
+                    GeminiGlowBackdrop(
                         colorScheme: colorScheme,
                         increaseContrast: colorSchemeContrast == .increased
                     )
@@ -148,15 +161,13 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                             }
 
                             if showsCenteredComposer {
-                                VStack(spacing: 14) {
-                                    ZStack {
-                                        composerAmbientHalo
-                                        composerSlot()
-                                            .frame(maxWidth: heroContentWidth)
-                                            .frame(maxWidth: .infinity)
-                                    }
+                                VStack(spacing: 16) {
+                                    composerSlot()
+                                        .frame(maxWidth: heroContentWidth)
+                                        .frame(maxWidth: .infinity)
 
                                     quickPromptPills
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                 }
                             } else {
                                 quickPromptPills
@@ -229,14 +240,12 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                 .background(FachuanColor.accentPillBg, in: Capsule())
 
                 Text(scopedTitle)
-                    .fachuanFont(showsCenteredComposer ? .hero : .display, weight: .semibold, design: .serif)
-                    .tracking(-0.3)
+                    .fachuanFont(showsCenteredComposer ? .hero : .display, weight: .semibold)
+                    .tracking(-0.2)
                     .foregroundStyle(FachuanColor.foreground)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                brandMedallion
-                statusEyebrow
                 greetingHeading
             }
 
@@ -249,192 +258,51 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
             }
         }
         .frame(maxWidth: heroContentWidth)
-    }
-
-    private var brandMedallion: some View {
-        let isDark = colorScheme == .dark
-        let increaseContrast = colorSchemeContrast == .increased
-        let medallionFill = RadialGradient(
-            colors: isDark
-                ? [Color(red: 0.19, green: 0.19, blue: 0.25), Color(red: 0.12, green: 0.12, blue: 0.16)]
-                : [Color.white, Color(red: 0.96, green: 0.96, blue: 0.985)],
-            center: UnitPoint(x: 0.34, y: 0.22),
-            startRadius: 2,
-            endRadius: 42
-        )
-        let rimGradient = LinearGradient(
-            colors: isDark
-                ? [Color.white.opacity(0.20), Color.white.opacity(0.04)]
-                : [Color.white, FachuanColor.border.opacity(0.95)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        let outerRingColor = isDark
-            ? Color.white.opacity(isMedallionHovered ? 0.14 : 0.07)
-            : Color(red: 0.22, green: 0.22, blue: 0.32).opacity(isMedallionHovered ? 0.14 : 0.065)
-
-        return ZStack {
-            if !increaseContrast {
-                // 极细外环轨道，悬停时微幅舒展
-                Circle()
-                    .strokeBorder(outerRingColor, lineWidth: 0.65)
-                    .frame(width: 72, height: 72)
-                    .scaleEffect(isMedallionHovered && !reduceMotion ? 1.045 : 1.0)
-                    .animation(FachuanMotion.animation(.easeOut(duration: 0.24), reduceMotion: reduceMotion), value: isMedallionHovered)
-            }
-
-            Circle()
-                .fill(medallionFill)
-                .frame(width: 58, height: 58)
-                .overlay(
-                    Circle().strokeBorder(
-                        increaseContrast ? AnyShapeStyle(FachuanColor.borderStrong) : AnyShapeStyle(rimGradient),
-                        lineWidth: increaseContrast ? 1.5 : 0.75
-                    )
-                )
-                .shadow(
-                    color: Color(red: 0.96, green: 0.66, blue: 0.26).opacity(isDark ? 0.12 : 0.08),
-                    radius: 16,
-                    x: 0,
-                    y: 4
-                )
-                .shadow(
-                    color: Color.black.opacity(isDark ? 0.36 : 0.06),
-                    radius: 10,
-                    x: 0,
-                    y: 4
-                )
-
-            SquirrelPet(size: 36)
-        }
-        .frame(width: 72, height: 72)
-        #if os(macOS)
-        .onHover { isMedallionHovered = $0 }
-        #endif
-    }
-
-    private var statusEyebrow: some View {
-        HStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .fill(FachuanColor.statusGreen.opacity(colorScheme == .dark ? 0.26 : 0.20))
-                    .frame(width: 9, height: 9)
-                Circle()
-                    .fill(FachuanColor.statusGreen)
-                    .frame(width: 4.5, height: 4.5)
-            }
-            .accessibilityHidden(true)
-
-            Text(Self.homeStatusEyebrow(enabledSkillsCount: enabledSkillsCount))
-                .fachuanFont(.meta, weight: .medium)
-                .tracking(0.35)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .lineLimit(1)
-        }
-        .padding(.top, 2)
+        // 标题与输入卡间距 20–24（Gemini 节奏）。
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
     private var greetingHeading: some View {
-        let parts = fachuanGreetingParts(userName: userName)
-        let style: FachuanTypeStyle = showsCenteredComposer ? .hero : .display
-        if let highlight = parts.highlight {
-            (Text(parts.lead).fontWeight(.regular) + Text(highlight).fontWeight(.semibold))
-                .fachuanFont(style, design: .serif)
-                .tracking(-0.35)
-                .foregroundStyle(FachuanColor.foreground)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(parts.lead)
-                .fachuanFont(style, weight: .medium, design: .serif)
-                .tracking(-0.35)
-                .foregroundStyle(FachuanColor.foreground)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        Text(scopedTitle)
+            .fachuanFont(showsCenteredComposer ? .hero : .display, weight: .semibold)
+            .tracking(-0.2)
+            .foregroundStyle(FachuanColor.foreground)
+            .multilineTextAlignment(.center)
+            .minimumScaleFactor(0.82)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    // 居中输入框背后的微光托盘：赋予卡片丝绒般的悬浮景深
-    @ViewBuilder
-    private var composerAmbientHalo: some View {
-        if colorSchemeContrast != .increased {
-            let isDark = colorScheme == .dark
-            Ellipse()
-                .fill(
-                    RadialGradient(
-                        colors: isDark
-                            ? [
-                                Color(red: 0.44, green: 0.40, blue: 0.84).opacity(0.11),
-                                Color(red: 0.94, green: 0.66, blue: 0.28).opacity(0.03),
-                                Color.clear,
-                            ]
-                            : [
-                                Color(red: 0.36, green: 0.36, blue: 0.62).opacity(0.045),
-                                Color(red: 0.94, green: 0.68, blue: 0.30).opacity(0.025),
-                                Color.clear,
-                            ],
-                        center: .center,
-                        startRadius: 12,
-                        endRadius: 280
-                    )
-                )
-                .frame(maxWidth: heroContentWidth + 80, minHeight: 150, maxHeight: 170)
-                .blur(radius: 22)
-                .allowsHitTesting(false)
-        }
-    }
-
-    // 单色锌灰静谧玻璃快捷胶囊：克制、轻盈、微浮悬停反馈
+    // Gemini 风快捷建议：竖排左对齐列表（icon + 文本，hover 整行淡填充，无外框胶囊）。
     private var quickPromptPills: some View {
-        QuickPromptFlowLayout(spacing: 10, lineSpacing: FachuanSpacing.sm) {
+        let rowHeight = FachuanGeometryScale.scaled(36, textScale: _emptyStateTextScale)
+        return VStack(alignment: .leading, spacing: 3) {
             ForEach(quickPrompts) { item in
                 let isHovered = hoveredPromptID == item.id
-                let increaseContrast = colorSchemeContrast == .increased
-                let isDark = colorScheme == .dark
                 Button {
                     onQuickPrompt(item)
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 10) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 11, weight: .regular))
+                            .font(.system(size: 14, weight: .regular))
                             .foregroundStyle(isHovered ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                            .frame(width: 18, alignment: .center)
                             .accessibilityHidden(true)
                         Text(item.label)
-                            .fachuanFont(.small, weight: isHovered ? .medium : .regular)
+                            .fachuanFont(.body, weight: isHovered ? .medium : .regular)
                             .foregroundStyle(FachuanColor.foreground)
                             .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 12)
+                    .frame(height: rowHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        isHovered
-                            ? FachuanColor.card
-                            : FachuanColor.card.opacity(isDark ? 0.76 : 0.88),
-                        in: Capsule()
+                        isHovered ? FachuanColor.secondary : Color.clear,
+                        in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
                     )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            increaseContrast
-                                ? FachuanColor.borderStrong
-                                : (isHovered
-                                    ? FachuanColor.borderStrong.opacity(isDark ? 0.55 : 0.45)
-                                    : FachuanColor.border.opacity(isDark ? 0.72 : 0.82)),
-                            lineWidth: increaseContrast ? 1.5 : 0.7
-                        )
-                    )
-                    .shadow(
-                        color: Color.black.opacity(
-                            isHovered
-                                ? (isDark ? 0.28 : 0.07)
-                                : (isDark ? 0.14 : 0.03)
-                        ),
-                        radius: isHovered ? 8 : 3,
-                        x: 0,
-                        y: isHovered ? 3 : 1
-                    )
-                    .offset(y: isHovered && !reduceMotion ? -1.5 : 0)
-                    .contentShape(Capsule())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(promptsDisabled)
@@ -442,14 +310,18 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                 .onHover { hovered in
                     hoveredPromptID = hovered ? item.id : (hoveredPromptID == item.id ? nil : hoveredPromptID)
                 }
-                .animation(FachuanMotion.animation(.easeOut(duration: 0.16), reduceMotion: reduceMotion), value: isHovered)
+                .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isHovered)
                 #endif
                 .help(quickPromptHint ?? item.prompt)
                 .accessibilityLabel(item.label)
                 .accessibilityHint(quickPromptAction == .prefill ? "插入到输入框" : "直接发送")
             }
         }
-        .frame(maxWidth: heroContentWidth)
+        .frame(maxWidth: suggestionColumnWidth)
+    }
+
+    private var _emptyStateTextScale: CGFloat {
+        textScaleEnvironment
     }
 
     private var compactInputHint: String {
@@ -461,185 +333,39 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
     }
 }
 
-// MARK: - Quiet Luxury Atmospheric Canvas (丝绒环境光 + 静态精密建筑几何线)
+// MARK: - Gemini-style Soft Glow Backdrop (极淡两团 radial 渐变，无环无线)
 
-private struct BotHomeAtmosphere: View {
+private struct GeminiGlowBackdrop: View {
     let colorScheme: ColorScheme
     let increaseContrast: Bool
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        ZStack {
-            // 第一层：极低饱和双色天光（暖松鼠琥珀 + 暮色靛蓝，克制而有空间层次）
+        if increaseContrast {
+            Color.clear
+        } else {
+            let isDark = colorScheme == .dark
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                let span = max(w, h)
-
-                RadialGradient(
-                    colors: isDark
-                        ? [Color(red: 0.96, green: 0.66, blue: 0.26).opacity(0.055), Color.clear]
-                        : [Color(red: 0.96, green: 0.70, blue: 0.32).opacity(0.058), Color.clear],
-                    center: UnitPoint(x: 0.44, y: 0.29),
-                    startRadius: 10,
-                    endRadius: span * 0.48
-                )
-
-                RadialGradient(
-                    colors: isDark
-                        ? [Color(red: 0.45, green: 0.40, blue: 0.88).opacity(0.088), Color.clear]
-                        : [Color(red: 0.36, green: 0.36, blue: 0.74).opacity(0.048), Color.clear],
-                    center: UnitPoint(x: 0.58, y: 0.45),
-                    startRadius: 12,
-                    endRadius: span * 0.54
-                )
-            }
-
-            // 第二层：静态精密同心弧线 + 建筑基准十字星（零动画零 CPU；高对比度模式自动隐藏）
-            if !increaseContrast {
-                Canvas { context, size in
-                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.42)
-                    let ink = isDark ? Color.white : Color(red: 0.14, green: 0.15, blue: 0.24)
-                    let minDim = min(size.width, size.height)
-                    let scale = max(0.82, min(1.18, minDim / 760))
-
-                    // 三重克制同心基准弧
-                    let rings: [(radius: CGFloat, alpha: Double)] = [
-                        (168 * scale, isDark ? 0.055 : 0.042),
-                        (294 * scale, isDark ? 0.068 : 0.052),
-                        (432 * scale, isDark ? 0.042 : 0.032),
-                    ]
-                    for ring in rings {
-                        let rect = CGRect(
-                            x: center.x - ring.radius,
-                            y: center.y - ring.radius,
-                            width: ring.radius * 2,
-                            height: ring.radius * 2
-                        )
-                        context.stroke(
-                            Path(ellipseIn: rect),
-                            with: .color(ink.opacity(ring.alpha)),
-                            lineWidth: 0.6
-                        )
-                    }
-
-                    // 纵横发丝基准轴
-                    let axisAlpha = isDark ? 0.045 : 0.034
-                    let hSpan = min(size.width * 0.44, 480 * scale)
-                    let vSpan = min(size.height * 0.40, 340 * scale)
-
-                    var hLine = Path()
-                    hLine.move(to: CGPoint(x: center.x - hSpan, y: center.y))
-                    hLine.addLine(to: CGPoint(x: center.x + hSpan, y: center.y))
-                    context.stroke(hLine, with: .color(ink.opacity(axisAlpha)), lineWidth: 0.55)
-
-                    var vLine = Path()
-                    vLine.move(to: CGPoint(x: center.x, y: center.y - vSpan))
-                    vLine.addLine(to: CGPoint(x: center.x, y: center.y + vSpan))
-                    context.stroke(vLine, with: .color(ink.opacity(axisAlpha)), lineWidth: 0.55)
-
-                    // 中环四向精密定位十字星 `+`
-                    let midR = 294 * scale
-                    let tickAlpha = isDark ? 0.16 : 0.13
-                    let arm: CGFloat = 4.5
-                    let anchors = [
-                        CGPoint(x: center.x - midR, y: center.y),
-                        CGPoint(x: center.x + midR, y: center.y),
-                        CGPoint(x: center.x, y: center.y - midR),
-                        CGPoint(x: center.x, y: center.y + midR),
-                    ]
-                    for pt in anchors {
-                        var cross = Path()
-                        cross.move(to: CGPoint(x: pt.x - arm, y: pt.y))
-                        cross.addLine(to: CGPoint(x: pt.x + arm, y: pt.y))
-                        cross.move(to: CGPoint(x: pt.x, y: pt.y - arm))
-                        cross.addLine(to: CGPoint(x: pt.x, y: pt.y + arm))
-                        context.stroke(
-                            cross,
-                            with: .color(ink.opacity(tickAlpha)),
-                            style: StrokeStyle(lineWidth: 0.85, lineCap: .round)
-                        )
-                    }
-                }
-                // 外缘渐隐蒙版：让几何线在周边自然消散入纯白/深空画布
-                .mask {
+                let span = max(geo.size.width, geo.size.height)
+                ZStack {
                     RadialGradient(
-                        colors: [Color.black, Color.black.opacity(0.85), Color.clear],
-                        center: UnitPoint(x: 0.5, y: 0.42),
-                        startRadius: 80,
-                        endRadius: 520
+                        colors: isDark
+                            ? [Color(red: 0.37, green: 0.42, blue: 0.96).opacity(0.10), Color.clear]
+                            : [Color(red: 0.38, green: 0.50, blue: 0.98).opacity(0.075), Color.clear],
+                        center: UnitPoint(x: 0.36, y: 0.30),
+                        startRadius: 8,
+                        endRadius: span * 0.42
+                    )
+                    RadialGradient(
+                        colors: isDark
+                            ? [Color(red: 0.87, green: 0.48, blue: 0.72).opacity(0.055), Color.clear]
+                            : [Color(red: 0.94, green: 0.66, blue: 0.78).opacity(0.05), Color.clear],
+                        center: UnitPoint(x: 0.68, y: 0.52),
+                        startRadius: 8,
+                        endRadius: span * 0.38
                     )
                 }
             }
+            .ignoresSafeArea()
         }
-        .ignoresSafeArea()
-    }
-}
-
-// MARK: - Centered Wrapping Flow Layout for Quick-Action Pills
-
-private struct QuickPromptFlowLayout: Layout {
-    let spacing: CGFloat
-    let lineSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
-        var height: CGFloat = 0
-        var width: CGFloat = 0
-        for (idx, row) in rows.enumerated() {
-            if idx > 0 { height += lineSpacing }
-            height += row.height
-            width = max(width, row.width)
-        }
-        return CGSize(width: min(width, maxWidth), height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
-        var y = bounds.minY
-        for row in rows {
-            var x = bounds.minX + max(0, (bounds.width - row.width) * 0.5)
-            for item in row.items {
-                let yOffset = (row.height - item.size.height) * 0.5
-                item.subview.place(
-                    at: CGPoint(x: x, y: y + yOffset),
-                    proposal: ProposedViewSize(item.size)
-                )
-                x += item.size.width + spacing
-            }
-            y += row.height + lineSpacing
-        }
-    }
-
-    private struct RowItem {
-        let subview: LayoutSubview
-        let size: CGSize
-    }
-
-    private struct Row {
-        var items: [RowItem] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
-        var rows: [Row] = []
-        var current = Row()
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            let needed = current.items.isEmpty ? size.width : current.width + spacing + size.width
-            if !current.items.isEmpty && needed > maxWidth {
-                rows.append(current)
-                current = Row()
-            }
-            current.width = current.items.isEmpty ? size.width : current.width + spacing + size.width
-            current.height = max(current.height, size.height)
-            current.items.append(RowItem(subview: subview, size: size))
-        }
-        if !current.items.isEmpty {
-            rows.append(current)
-        }
-        return rows
     }
 }

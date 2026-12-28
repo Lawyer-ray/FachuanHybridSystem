@@ -17,7 +17,8 @@ final class TurnOutlineSurfaceTests: XCTestCase {
         XCTAssertTrue(source.contains("pendingJumpMessageID = promptId"), "点击只走现有跳转路径，不动 store")
         XCTAssertTrue(source.contains("TurnOutlineScrollGeometryObserver(tracker: outlineTracker)"))
         XCTAssertTrue(source.contains("TurnOutlinePromptAnchor(promptId: group.id, tracker: outlineTracker)"))
-        XCTAssertTrue(source.contains("TurnStatsFooterView("))
+        let footer = try self.source("FachuanKit/Sources/FachuanKitUI/ComposerToolbarControls.swift")
+        XCTAssertTrue(footer.contains("TurnStatsFooterView("), "TurnStats 归位到 Composer footer 右侧")
         XCTAssertFalse(source.contains("if outlineTurns.count >= 2"), "不再固定 ≥2 轮显示")
     }
 

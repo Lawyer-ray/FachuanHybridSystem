@@ -2,9 +2,9 @@
 //
 // - `TurnOutlineOverlayButton`：消息区右上角小胶囊，展开 `TurnOutlineListView` popover；
 //   点击某一轮回调 `promptId`（由宿主复用 `pendingJumpMessageID` 滚到该轮提问）。
-// - `TurnStatsFooterView`：消息区左下角一行小字。流式期每 250ms 刷新 `≈ N tok/s`；
-//   结束后切 `[≈] N tokens · 平均 M tok/s · 用时 Ss`。数据来自 `TurnStatsLedger`（内存账，
-//   不存正文）；没有任何可展示数字时整段隐藏，不虚构。
+// - `TurnStatsFooterView`：输入区底部右侧一行小字（与「输出/输入 tokens」同一行）。
+//   流式期每 250ms 刷新 `≈ N tok/s`；结束后切 `[≈] N tokens · 平均 M tok/s · 用时 Ss`。
+//   数据来自 `TurnStatsLedger`（内存账，不存正文）；没有任何可展示数字时整段隐藏，不虚构。
 import Foundation
 import SwiftUI
 import FachuanKit
@@ -355,7 +355,45 @@ public struct TurnOutlineOverlayButton: View {
     }
 }
 
-/// 轮次大纲列表（竖排：轮号 + 问题预览 + 提问时刻；长会话内部滚动）。
+/// 轮次大纲 popover 的版式纯函数（高度按实际行数收缩，短列表不留大片空白）。
+public enum TurnOutlinePanelMetrics {
+    public static let width: CGFloat = 348
+    public static let padding: CGFloat = 10
+    public static let headerHeight: CGFloat = 34
+    public static let rowBaseHeight: CGFloat = 44
+    public static let rowSpacing: CGFloat = 3
+    public static let scrollMaxHeight: CGFloat = 360
+    public static let maxVisibleRows = 12
+
+    public static func rowHeight(textScale: CGFloat = 1) -> CGFloat {
+        FachuanGeometryScale.scaled(rowBaseHeight, textScale: textScale)
+    }
+
+    public static func rowSpacing(textScale: CGFloat = 1) -> CGFloat {
+        max(2, FachuanGeometryScale.scaled(rowSpacing, textScale: textScale))
+    }
+
+    /// 结果视口高度：按行数与行距精确累加，超过 12 行封顶 360（内部滚动）。
+    public static func viewportHeight(turnCount: Int, textScale: CGFloat = 1) -> CGFloat {
+        let count = max(0, turnCount)
+        guard count > 0 else { return 0 }
+        let row = rowHeight(textScale: textScale)
+        let gap = rowSpacing(textScale: textScale)
+        let raw = CGFloat(count) * row + CGFloat(max(0, count - 1)) * gap
+        return min(raw, scrollMaxHeight)
+    }
+
+    /// popover 总高度 = 内边距 + 头部 + 视口（无固定 +82 留白）。
+    public static func panelHeight(turnCount: Int, textScale: CGFloat = 1) -> CGFloat {
+        let pad = FachuanGeometryScale.scaled(padding, textScale: textScale)
+        let header = FachuanGeometryScale.scaled(headerHeight, textScale: textScale)
+        let gap = rowSpacing(textScale: textScale)
+        let viewport = viewportHeight(turnCount: turnCount, textScale: textScale)
+        return pad * 2 + header + gap + viewport
+    }
+}
+
+/// 轮次大纲列表（竖排：轮号 badge + 两行问题预览 + 提问时刻；长会话内部滚动）。
 public struct TurnOutlineListView: View {
     public let turns: [TurnOutlineItem]
     public let activePromptId: String?
@@ -363,10 +401,12 @@ public struct TurnOutlineListView: View {
 
     /// 超过这个轮数才内部滚动，短会话不出现第二条滚动条（对齐 Web `SCROLL_AFTER`）。
     static let scrollAfter = 12
-    /// 每行高度估计，仅用于给 popover 一个收敛的初始高度。
-    static let rowHeight: CGFloat = 30
+    /// 每行高度（基准 44）：保留别名兼容旧读数。
+    static let rowHeight = TurnOutlinePanelMetrics.rowBaseHeight
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fachuanTextScale) private var textScale
+    @State private var hoveredPromptId: String?
 
     public init(
         turns: [TurnOutlineItem],
@@ -378,72 +418,118 @@ public struct TurnOutlineListView: View {
         self.onJump = onJump
     }
 
-    private var panelHeight: CGFloat {
-        let rows = min(max(turns.count, 1), 12)
-        return CGFloat(rows) * Self.rowHeight + CGFloat(turns.count > Self.scrollAfter ? 20 : 82)
-    }
-
     public var body: some View {
-        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-            Text("轮次大纲")
-                .fachuanFont(.meta, weight: .semibold)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .padding(.horizontal, FachuanSpacing.sm)
-                .padding(.top, FachuanSpacing.sm)
-
+        let pad = FachuanGeometryScale.scaled(TurnOutlinePanelMetrics.padding, textScale: textScale)
+        let headerH = FachuanGeometryScale.scaled(TurnOutlinePanelMetrics.headerHeight, textScale: textScale)
+        let viewport = TurnOutlinePanelMetrics.viewportHeight(turnCount: turns.count, textScale: textScale)
+        let gap = TurnOutlinePanelMetrics.rowSpacing(textScale: textScale)
+        VStack(alignment: .leading, spacing: 0) {
+            panelHeader(pad: pad, height: headerH)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: gap) {
                     ForEach(turns) { turn in
                         row(for: turn)
                     }
                 }
-                .padding(.horizontal, FachuanSpacing.xs)
-                .padding(.bottom, FachuanSpacing.xs)
+                .padding(.horizontal, pad)
+                .padding(.top, gap)
+                .padding(.bottom, pad)
             }
-            .frame(maxHeight: turns.count > Self.scrollAfter ? 360 : nil)
+            .frame(height: viewport)
         }
-        .frame(width: 320)
-        .frame(height: min(panelHeight, 372), alignment: .top)
+        .frame(width: TurnOutlinePanelMetrics.width)
+        .frame(height: TurnOutlinePanelMetrics.panelHeight(turnCount: turns.count, textScale: textScale))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("轮次大纲")
+    }
+
+    private func panelHeader(pad: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "list.number")
+                    .fachuanFont(.meta, weight: .medium)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityHidden(true)
+                Text("轮次大纲")
+                    .fachuanFont(.body, weight: .semibold)
+                    .foregroundStyle(FachuanColor.foreground)
+                Spacer(minLength: 4)
+                Text("\(turns.count) 轮")
+                    .fachuanFont(.micro, weight: .medium)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, pad)
+            .frame(height: height)
+            Rectangle()
+                .fill(FachuanColor.border.opacity(0.5))
+                .frame(height: 0.5)
+        }
     }
 
     @ViewBuilder
     private func row(for turn: TurnOutlineItem) -> some View {
         let isActive = turn.promptId == activePromptId
+        let isHovered = hoveredPromptId == turn.promptId
+        let rowH = TurnOutlinePanelMetrics.rowHeight(textScale: textScale)
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
         Button {
             onJump(turn.promptId)
             dismiss()
         } label: {
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
                 Text("\(turn.turn)")
-                    .fachuanFont(.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .fachuanFont(.micro, weight: .medium)
+                    .foregroundStyle(isActive ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
                     .monospacedDigit()
-                    .frame(width: 20, alignment: .trailing)
+                    .frame(width: 22, height: 20)
+                    .background(
+                        isActive ? FachuanColor.accentPillBg : FachuanColor.muted.opacity(0.6),
+                        in: RoundedRectangle(cornerRadius: FachuanRadius.tag + 2, style: .continuous)
+                    )
                 Text(turn.preview.isEmpty ? "（无内容）" : turn.preview)
-                    .fachuanFont(.meta, weight: isActive ? .semibold : nil)
+                    .fachuanFont(.small, weight: isActive ? .semibold : nil)
                     .foregroundStyle(isActive ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
                 if let clock = TurnOutline.clockText(for: turn.at) {
                     Text(clock)
                         .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
+                        .fixedSize()
+                        .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: rowH, alignment: .topLeading)
             .background(
-                isActive ? FachuanColor.secondary : Color.clear,
-                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+                isActive ? FachuanColor.secondary : (isHovered ? FachuanColor.secondary.opacity(0.6) : Color.clear),
+                in: shape
             )
+            .overlay(alignment: .leading) {
+                if isActive {
+                    Capsule()
+                        .fill(FachuanColor.accentPillFg)
+                        .frame(width: 3)
+                        .padding(.vertical, 7)
+                }
+            }
+            .overlay {
+                if isActive {
+                    shape.strokeBorder(FachuanColor.accentPillFg.opacity(0.22), lineWidth: 0.6)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering { hoveredPromptId = turn.promptId }
+            else if hoveredPromptId == turn.promptId { hoveredPromptId = nil }
+        }
         .accessibilityLabel(accessibilityText(for: turn))
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .help(tooltipText(for: turn))
@@ -474,6 +560,8 @@ public struct TurnStatsFooterView: View {
     public let draftKey: DraftKey?
     /// 账本（默认全局共享；单测可注入隔离实例）。
     let ledger: TurnStatsLedger
+    /// 直接指定气泡 id（Equatable 边界外只传稳定 key，避免 messages 整数组参与判等）。
+    private let directBubbleID: String?
 
     public init(
         isStreaming: Bool,
@@ -485,19 +573,34 @@ public struct TurnStatsFooterView: View {
         self.messages = messages
         self.draftKey = draftKey
         self.ledger = ledger
+        self.directBubbleID = nil
+    }
+
+    /// footer 轻量入口：只持稳定气泡 id + 草稿键，不把 33ms 变化的 messages 拉进 Composer 判等。
+    public init(
+        isStreaming: Bool,
+        bubbleID: String?,
+        draftKey: DraftKey?,
+        ledger: TurnStatsLedger = .shared
+    ) {
+        self.isStreaming = isStreaming
+        self.messages = []
+        self.draftKey = draftKey
+        self.ledger = ledger
+        self.directBubbleID = bubbleID
     }
 
     public var body: some View {
         if isStreaming {
             TimelineView(.periodic(from: .now, by: 0.25)) { context in
                 if let stats = Self.statsForDisplay(
-                    isStreaming: true, messages: messages, draftKey: draftKey, ledger: ledger
+                    isStreaming: true, messages: messages, draftKey: draftKey, ledger: ledger, bubbleID: directBubbleID
                 ), let text = TurnStatsFormatting.streamingText(for: stats, now: context.date) {
                     label(text)
                 }
             }
         } else if let stats = Self.statsForDisplay(
-            isStreaming: false, messages: messages, draftKey: draftKey, ledger: ledger
+            isStreaming: false, messages: messages, draftKey: draftKey, ledger: ledger, bubbleID: directBubbleID
         ), let text = TurnStatsFormatting.completedText(for: stats) {
             label(text)
         }
@@ -510,8 +613,15 @@ public struct TurnStatsFooterView: View {
         isStreaming: Bool,
         messages: [CopilotMessage],
         draftKey: DraftKey?,
-        ledger: TurnStatsLedger
+        ledger: TurnStatsLedger,
+        bubbleID: String? = nil
     ) -> TurnRunStats? {
+        if let bubbleID {
+            if isStreaming { return ledger.stats(forBubbleID: bubbleID) }
+            if let stats = ledger.stats(forBubbleID: bubbleID), stats.doneAt != nil { return stats }
+            if let key = draftKey, let latest = ledger.latestStats(for: key), latest.doneAt != nil { return latest }
+            return nil
+        }
         if isStreaming {
             guard let bubble = messages.last(where: { $0.role == .assistant && $0.streaming }) else { return nil }
             return ledger.stats(forBubbleID: bubble.id)
@@ -530,10 +640,7 @@ public struct TurnStatsFooterView: View {
             .foregroundStyle(FachuanColor.mutedForeground)
             .monospacedDigit()
             .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(FachuanColor.card.opacity(0.9), in: Capsule())
-            .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel(text)
     }
 

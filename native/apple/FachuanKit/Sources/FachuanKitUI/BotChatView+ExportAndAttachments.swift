@@ -148,7 +148,7 @@ extension BotChatView {
             .foregroundStyle(FachuanColor.statusBlueFg)
             .padding(.horizontal, FachuanSpacing.lg)
             .padding(.vertical, 4)
-            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+            .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
             .accessibilityIdentifier("bot.export.fullProgress")
         } else if let prompt = exportPrompt {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -187,7 +187,7 @@ extension BotChatView {
             }
             .padding(.horizontal, FachuanSpacing.lg)
             .padding(.vertical, FachuanSpacing.xs)
-            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+            .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("bot.export.prompt")
         }

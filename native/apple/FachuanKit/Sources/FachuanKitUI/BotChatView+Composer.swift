@@ -54,11 +54,11 @@ extension BotChatView {
                     )
                 }
             }
-            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: effectiveReadingWidth)
             .frame(maxWidth: .infinity)
         }
         BackgroundRunsBar(background: background)
-            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: effectiveReadingWidth)
             .frame(maxWidth: .infinity)
     }
 
@@ -101,7 +101,7 @@ extension BotChatView {
             }
         }
         .padding(FachuanSpacing.sm)
-        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+        .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
         .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         .padding(.horizontal, FachuanSpacing.lg)
         .accessibilityIdentifier("bot.quote.replacement")
@@ -180,6 +180,9 @@ extension BotChatView {
             transportFailureKind: transportFailureKind,
             activeScopeTitle: activeScopeTitle,
             showsDisclaimerFooter: !usesCenteredEmptyHero,
+            maxContentWidth: effectiveReadingWidth,
+            turnStatsBubbleID: messages.last(where: { $0.role == .assistant })?.id,
+            turnStatsDraftKey: input.draft.key,
             scopeOptions: scopeOptions,
             selectedScope: currentScope ?? selectedScope,
             localDraftMenuTokens: localDraftMenus.map { "\($0.id)|\($0.title)" },
@@ -381,6 +384,9 @@ private struct EquatableComposerContainer: View, Equatable {
     let transportFailureKind: TransportFailureKind?
     let activeScopeTitle: String?
     let showsDisclaimerFooter: Bool
+    let maxContentWidth: CGFloat
+    let turnStatsBubbleID: String?
+    let turnStatsDraftKey: DraftKey?
     let scopeOptions: [ScopeOption]
     let selectedScope: SessionScope
     let localDraftMenuTokens: [String]
@@ -436,6 +442,9 @@ private struct EquatableComposerContainer: View, Equatable {
             && lhs.transportFailureKind == rhs.transportFailureKind
             && lhs.activeScopeTitle == rhs.activeScopeTitle
             && lhs.showsDisclaimerFooter == rhs.showsDisclaimerFooter
+            && lhs.maxContentWidth == rhs.maxContentWidth
+            && lhs.turnStatsBubbleID == rhs.turnStatsBubbleID
+            && lhs.turnStatsDraftKey == rhs.turnStatsDraftKey
             && lhs.scopeOptions == rhs.scopeOptions
             && lhs.selectedScope == rhs.selectedScope
             && lhs.localDraftMenuTokens == rhs.localDraftMenuTokens
@@ -489,6 +498,9 @@ private struct EquatableComposerContainer: View, Equatable {
             transportFailureKind: transportFailureKind,
             activeScopeTitle: activeScopeTitle,
             showsDisclaimerFooter: showsDisclaimerFooter,
+            maxContentWidth: maxContentWidth,
+            turnStatsBubbleID: turnStatsBubbleID,
+            turnStatsDraftKey: turnStatsDraftKey,
             scopeOptions: scopeOptions,
             selectedScope: selectedScope,
             onSelectScope: onSelectScope,

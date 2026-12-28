@@ -25,6 +25,14 @@ struct SettingsGroup<Content: View>: View {
     }
 }
 
+/// 设置页行尾控件统一对齐口径：所有 menu Picker 的固定宽列与 Toggle / Button 的右缘齐平。
+enum SettingsLayout {
+    /// 行尾控件标准列宽（160–180 之间的统一值）。
+    static let trailingControlWidth: CGFloat = 168
+    /// 行尾统一对齐方式：整理 menu Picker 在固定宽 frame 内居中绘制导致右缘缩进。
+    static let trailingAlignment: Alignment = .trailing
+}
+
 struct SettingsRow<Trailing: View>: View {
     let title: String
     var description: String? = nil
@@ -47,6 +55,7 @@ struct SettingsRow<Trailing: View>: View {
                 }
                 Spacer(minLength: 16)
                 trailing()
+                    .frame(minWidth: 0, alignment: SettingsLayout.trailingAlignment)
             }
             .padding(.vertical, 14)
 

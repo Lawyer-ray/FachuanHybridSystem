@@ -271,6 +271,7 @@ private struct SessionGroupingModeToggle: View {
     let mode: SessionGroupingMode
     let onToggle: () -> Void
     @State private var isHovered = false
+    @Environment(\.fachuanTextScale) private var textScale
 
     var body: some View {
         Button(action: onToggle) {
@@ -286,7 +287,7 @@ private struct SessionGroupingModeToggle: View {
                 isHovered ? FachuanColor.foreground : FachuanColor.mutedForeground
             )
             .padding(.horizontal, 6)
-            .frame(height: 22)
+            .frame(height: FachuanGeometryScale.scaled(24, textScale: textScale))
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(

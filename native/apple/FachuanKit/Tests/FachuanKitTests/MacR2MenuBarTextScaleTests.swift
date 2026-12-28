@@ -43,11 +43,11 @@ final class MacR2MenuBarTextScaleTests: XCTestCase {
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 11.5, textScale: 1.6), 18) // 18.4 → 18
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 12.5, textScale: 1.6), 20) // 20.0 → 20
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 12.5, textScale: 0.9), 11) // 11.25 → 11
-        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 26, textScale: 1.6), 42) // 41.6 → 42
+        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 26, textScale: 1.6), 33) // 标题阻尼：26 + (41.6-26)*0.42 = 32.55 → 33
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 10, textScale: 0.9), 9) // 9.0 → 9
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 9, textScale: 0.9), 8) // 8.1 → 8（仍 > 0）
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 10.5, textScale: 1.6), 17) // 16.8 → 17
-        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 22, textScale: 1.6), 35) // 35.2 → 35
+        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 22, textScale: 1.6), 28) // 标题阻尼：22 + (35.2-22)*0.42 = 27.54 → 28
     }
 
     func testNonFiniteAndOutOfRangeScaleAreClamped() {
@@ -60,7 +60,7 @@ final class MacR2MenuBarTextScaleTests: XCTestCase {
         // 越界走 FachuanTextScale.clamped（0.85...1.65）。
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 11, textScale: 0.5), 9) // 11 * 0.85 = 9.35 → 9
         XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 11, textScale: 2.0), 18) // 11 * 1.65 = 18.15 → 18
-        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 20, textScale: 2.0), 33) // 20 * 1.65 = 33.0
+        XCTAssertEqual(MenuBarFontMetrics.scaledSize(baseSize: 20, textScale: 2.0), 25) // 阻尼：20 + (33-20)*0.42 = 25.46 → 25
 
         // 每个输入都产出有限正数（不会把 NaN / 0 传给 Font.system）。
         for scale in [CGFloat.nan, .infinity, -.infinity, 0, 0.1, 0.9, 1.0, 1.6, 10] {
