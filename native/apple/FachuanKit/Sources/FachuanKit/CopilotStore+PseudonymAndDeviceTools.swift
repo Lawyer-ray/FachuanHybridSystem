@@ -164,6 +164,11 @@ extension CopilotStore {
     public func clearPseudonymSensitiveState() {
         PseudonymSessionCoordinator.shared.clearAllSensitiveState()
     }
+
+    /// MAC-03：同窗双会话分屏对照专用只读历史拉取（不修改当前会话 runtime 或草稿状态）。
+    public func fetchReadOnlyHistory(sessionId: String, limit: Int = 80) async throws -> [AgentHistoryMessage] {
+        try await api.fetchHistory(sessionId: sessionId, limit: limit, beforeId: nil)
+    }
 }
 
 // MARK: - MAC-15 回执通道与授权目录

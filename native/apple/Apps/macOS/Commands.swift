@@ -41,6 +41,7 @@ struct FachuanCommands: Commands {
     let settings: SettingsStore
     let model: AppModel
     @FocusedValue(\.fachuanWindowCommands) private var windowCommands
+    @FocusedValue(\.fachuanSplitCommands) private var splitCommands
     @FocusedValue(\.fachuanSwitchTab) private var switchTab
     @FocusedValue(\.fachuanOpenSettings) private var openInWindowSettings
     @Environment(\.openWindow) private var openWindow
@@ -131,6 +132,19 @@ struct FachuanCommands: Commands {
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
             .disabled(!canToggleInspector)
+
+            // MAC-03：同窗双会话分屏对照（⌘D / ⌘⇧W）。
+            Button(splitCommands?.isSplitEnabled == true ? "退出双会话分屏" : "双会话分屏对照") {
+                performToggleSplitConversation()
+            }
+            .keyboardShortcut("d", modifiers: .command)
+
+            if splitCommands?.isSplitEnabled == true {
+                Button("关闭对照分屏") {
+                    splitCommands?.exitSplit()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
+            }
 
             Divider()
 
@@ -279,6 +293,14 @@ struct FachuanCommands: Commands {
             return
         }
         postFallback(.fachuanToggleInspector)
+    }
+
+    private func performToggleSplitConversation() {
+        if let splitCommands {
+            splitCommands.toggleSplit()
+            return
+        }
+        postFallback(.fachuanToggleSplitConversation)
     }
 
     private func performOpenTaskCenter() {

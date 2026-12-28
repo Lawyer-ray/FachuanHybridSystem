@@ -135,6 +135,8 @@ targets:
         embed: true
       - target: FachuanFileProvider
         embed: true
+      - target: FachuanSafariExtension
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac
@@ -267,6 +269,38 @@ targets:
           CODE_SIGN_STYLE: Automatic
           CODE_SIGN_IDENTITY: Apple Development
 
+  FachuanSafariExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Apps/SafariWebExtension/SafariWebExtensionHandler.swift
+      - path: Apps/macOS/WebCaptureNativeHost.swift
+      - path: Apps/SafariWebExtension/manifest.json
+        buildPhase: resources
+      - path: Apps/SafariWebExtension/background.js
+        buildPhase: resources
+      - path: Apps/SafariWebExtension/content.js
+        buildPhase: resources
+      - path: Apps/SafariWebExtension/popup.html
+        buildPhase: resources
+      - path: Apps/SafariWebExtension/popup.js
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: FachuanSafariExtension
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac.safari-extension
+        INFOPLIST_FILE: Apps/SafariWebExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/SafariWebExtension/FachuanSafariExtension.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
   FachuanBotTests:
     type: bundle.unit-test
@@ -277,6 +311,7 @@ targets:
       - path: Apps/Shared/WebLifecycleController.swift
       - path: Apps/Shared/AppModel+AuthAndWeb.swift
       - path: Apps/Shared/AppModel+Ecosystem.swift
+      - path: Apps/Shared/AppModel+RuntimeSecurityBridges.swift
       - path: Apps/Shared/AppModel+WidgetAndRouteWiring.swift
       - path: Apps/Shared/OpenEventBridge.swift
       - path: Apps/Shared/BiometricLockController.swift
@@ -284,6 +319,8 @@ targets:
       - path: Apps/Shared/CopilotScreen.swift
       - path: Apps/Shared/CopilotScreen+Lifecycle.swift
       - path: Apps/Shared/CopilotScreen+CaseAndReview.swift
+      - path: Apps/Shared/CopilotScreen+RuntimeBridges.swift
+      - path: Apps/Shared/CopilotScreen+SplitPane.swift
       - path: Apps/Shared/CopilotScreen+WriteBack.swift
       - path: Apps/Shared/FachuanAppIntents.swift
       - path: Apps/Shared/FachuanAppIntents+Entities.swift
@@ -297,6 +334,10 @@ targets:
       - path: Apps/macOS/ServicesProvider.swift
       - path: Apps/macOS/QuickAskSessionController.swift
       - path: Apps/macOS/DeadlineCalendarSyncController.swift
+      - path: Apps/macOS/LocalDocumentEditSession.swift
+      - path: Apps/macOS/LocalWordEditCoordinator.swift
+      - path: Apps/macOS/WebCaptureNativeHost.swift
+      - path: Apps/SafariWebExtension/SafariWebExtensionHandler.swift
       - path: Apps/MacWidgets/MacWidgetSnapshotPublisher.swift
       - path: Apps/macOS/SettingsPermissionMonitor.swift
     dependencies:

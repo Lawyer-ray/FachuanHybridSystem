@@ -119,6 +119,18 @@ public struct APIClient: Sendable {
     }
 
     public func upload<T: Decodable>(_ path: String, filename: String, mime: String, data: Data) async throws -> T {
+        try await upload(path, query: [:], fieldName: "file", filename: filename, mime: mime, data: data)
+    }
+
+    /// 通用受权 multipart 文件上传（支持 query 与自定义表单字段名，如案卷目录的 `files` / `file`）。
+    public func upload<T: Decodable>(
+        _ path: String,
+        query: [String: String] = [:],
+        fieldName: String = "file",
+        filename: String,
+        mime: String,
+        data: Data
+    ) async throws -> T {
         let boundary = "FachuanKit-\(UUID().uuidString)"
         let safeFilename = filename
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -130,7 +142,7 @@ public struct APIClient: Sendable {
 
         var body = Data()
         body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(safeFilename)\"\r\n".utf8))
         body.append(Data("Content-Type: \(safeMime)\r\n\r\n".utf8))
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
@@ -138,10 +150,29 @@ public struct APIClient: Sendable {
         let request = makeRequest(
             method: "POST",
             path: path,
+            query: query,
             body: body,
             contentType: "multipart/form-data; boundary=\(boundary)"
         )
         return try await execute(request)
+    }
+
+    /// 原始 JSON POST（调用方自行控制蛇形编码/解码，仍共用 Bearer 注入与 401 单飞刷新）。
+    public func postRawJSON(_ path: String, query: [String: String] = [:], bodyData: Data) async throws -> Data {
+        let request = makeRequest(method: "POST", path: path, query: query, body: bodyData)
+        var attempt = try await authorizedRequest(request)
+        var (data, http) = try await perform(attempt)
+        if http.statusCode == 401 {
+            let refreshed = try await tokenStore.refreshTokens()
+            attempt = authorizedRequest(request, accessToken: refreshed.access)
+            (data, http) = try await perform(attempt)
+            if http.statusCode == 401 { throw FachuanAPIError.unauthorized }
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw FachuanAPIError.http(status: http.statusCode, body: String(decoding: data.prefix(2000), as: UTF8.self))
+        }
+        await monitor?.markSuccess()
+        return data
     }
 
     // MARK: - Request building (shared with LiveCopilotAPI for SSE)

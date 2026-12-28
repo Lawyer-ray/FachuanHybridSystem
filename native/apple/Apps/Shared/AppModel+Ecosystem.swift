@@ -416,6 +416,7 @@ extension AppModel {
     /// 磁盘密文与 Keychain 项保留，解锁后读写按需重取；仅在确实会要求重新解锁（生物识别锁或
     /// 切后台遮罩）时生效，避免普通切窗多一次 Keychain 读取。
     func evictSensitiveMemoryKeys() {
+        handlePrivacyShieldActivated()
         guard settings.biometricLockEnabled || settings.lockOnInactive else { return }
         if let account = currentAccount {
             Task { [cacheStore] in await cacheStore.evictKey(for: account) }

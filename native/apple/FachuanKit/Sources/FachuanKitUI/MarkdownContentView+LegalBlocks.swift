@@ -152,8 +152,9 @@ struct LegalMarkdownCodeBlockView: View {
         let privacyBlocked = environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
         switch LegalMarkdownBlockParser.specialBlock(language: language, content: content) {
         case .lpr(let seed):
-            LPRCalculatorCardView(
+            LPRLiveCalculatorCardHost(
                 seed: seed,
+                privacyBlocked: privacyBlocked,
                 onExportXLSX: { data in
                     guard !privacyBlocked else { return }
                     _ = fachuanSaveLegalExport(data, suggestedName: LPRInterestExport.suggestedFileName)

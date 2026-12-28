@@ -247,7 +247,9 @@ extension CopilotStore {
         session.messages[index] = user
         run.phase = .submitting
         run.submitted = true
-        return try await api.sendMessage(sessionId: sessionID, message: wire, agents: run.agents, idempotencyKey: key)
+        // MAC-31：出站按开关端侧假名化（默认关闭为直通），本地 user 气泡仍保留原文。
+        let outgoingWire = pseudonymizedOutgoing(wire, sessionID: sessionID)
+        return try await api.sendMessage(sessionId: sessionID, message: outgoingWire, agents: run.agents, idempotencyKey: key)
     }
 
     private func failBeforeSubmission(_ session: SessionRuntime, _ run: SessionRun, error: Error?) {

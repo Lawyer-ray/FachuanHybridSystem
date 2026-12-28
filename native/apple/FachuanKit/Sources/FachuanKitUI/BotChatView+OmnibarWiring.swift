@@ -219,7 +219,7 @@ extension BotChatView {
 
     private var omnibarSkillItems: [OmnibarItem] {
         var items: [OmnibarItem] = []
-        if let onToggleSkill {
+        if onToggleSkill != nil {
             for skill in skills {
                 let scopeLabel = SkillDrawerSheet.scopeLabel(skill.scope)
                 items.append(OmnibarItem(

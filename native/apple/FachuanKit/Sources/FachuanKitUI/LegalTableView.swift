@@ -131,6 +131,7 @@ public struct LegalTableView: View {
 
     @State private var measuredWidth: CGFloat = 0
     @State private var contentOrigin: CGPoint = .zero
+    @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
 
     private enum Metrics {
         static let headerHeight: CGFloat = 34
@@ -249,6 +250,8 @@ public struct LegalTableView: View {
                     .padding(.horizontal, FachuanSpacing.sm)
                     .padding(.vertical, FachuanSpacing.sm)
                     .frame(maxWidth: .infinity, alignment: alignment)
+                    .contentShape(Rectangle())
+                    .modifier(cellContextMenuModifier(cellValue: value, rowCells: cells))
                 if column < columnCount - 1 {
                     Rectangle()
                         .fill(FachuanColor.border)
@@ -325,7 +328,7 @@ public struct LegalTableView: View {
                 let value = column < cells.count ? cells[column] : ""
                 let kind = column < kinds.count ? kinds[column] : .text
                 let width = column < widths.count ? widths[column] : 96
-                wideCell(value, kind: kind, width: width, isHeader: isHeader, background: background)
+                wideCell(value, rowCells: cells, kind: kind, width: width, isHeader: isHeader, background: background)
             }
         }
         .frame(width: widths.reduce(0, +), height: isHeader ? Metrics.headerHeight : Metrics.rowHeight,
@@ -335,6 +338,7 @@ public struct LegalTableView: View {
 
     private func wideCell(
         _ value: String,
+        rowCells: [String],
         kind: LegalTableParsing.ColumnKind,
         width: CGFloat,
         isHeader: Bool,
@@ -352,6 +356,8 @@ public struct LegalTableView: View {
                 .frame(width: 1)
         }
         .background(background)
+        .contentShape(Rectangle())
+        .modifier(cellContextMenuModifier(cellValue: value, rowCells: rowCells))
     }
 
     private func frozenColumn(
@@ -363,13 +369,13 @@ public struct LegalTableView: View {
         let kind = kinds.first ?? .text
         let bodyRows = VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                wideCell(row.first ?? "", kind: kind, width: frozenWidth, isHeader: false,
+                wideCell(row.first ?? "", rowCells: row, kind: kind, width: frozenWidth, isHeader: false,
                          background: index % 2 == 1 ? FachuanColor.muted : FachuanColor.card)
             }
         }
         let viewportHeight = max(tableHeight - Metrics.headerHeight, 0)
         return VStack(spacing: 0) {
-            wideCell(header.first ?? "", kind: kind, width: frozenWidth, isHeader: true,
+            wideCell(header.first ?? "", rowCells: header, kind: kind, width: frozenWidth, isHeader: true,
                      background: FachuanColor.muted)
             Color.clear
                 .frame(width: frozenWidth, height: viewportHeight)
@@ -379,6 +385,23 @@ public struct LegalTableView: View {
                 .clipped()
         }
         .frame(width: frozenWidth, height: tableHeight, alignment: .topLeading)
+    }
+
+    // MARK: 单元格级右键菜单（MAC-01 / MAC-08）
+
+    @MainActor
+    private func cellContextMenuModifier(cellValue: String, rowCells: [String]) -> LegalTableCellContextMenuModifier {
+        let privacyBlocked = environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
+        let rowText = rowCells.joined(separator: "\t")
+        let tsvText = MarkdownExport.tableTSV(header: header, rows: rows)
+        return LegalTableCellContextMenuModifier(
+            cellText: cellValue,
+            rowText: rowText,
+            tsvText: tsvText,
+            streaming: streaming,
+            privacyBlocked: privacyBlocked,
+            onExportXLSX: privacyBlocked ? nil : onExportXLSX
+        )
     }
 
     // MARK: 单元格文本
@@ -422,6 +445,39 @@ private struct LegalTableSelectionModifier: ViewModifier {
             content.textSelection(.enabled)
         } else {
             content
+        }
+    }
+}
+
+private struct LegalTableCellContextMenuModifier: ViewModifier {
+    let cellText: String
+    let rowText: String
+    let tsvText: String
+    let streaming: Bool
+    let privacyBlocked: Bool
+    let onExportXLSX: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let capabilities = ContextMenuCapabilities(
+            isLoggedIn: true,
+            isStreaming: streaming,
+            isPrivacyShielded: privacyBlocked
+        )
+        return content.fachuanTableContextMenu(
+            cellText: cellText,
+            rowText: rowText,
+            tsvText: tsvText,
+            canExportXLSX: !privacyBlocked && onExportXLSX != nil,
+            capabilities: capabilities
+        ) { action in
+            guard !privacyBlocked else { return }
+            switch action {
+            case "table.copyCell": fachuanCopy(cellText)
+            case "table.copyRow": fachuanCopy(rowText)
+            case "table.copyTSV": fachuanCopy(tsvText)
+            case "table.exportXLSX": onExportXLSX?()
+            default: break
+            }
         }
     }
 }

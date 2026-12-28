@@ -317,11 +317,15 @@ public final class LPRCalculatorModel {
     public private(set) var errorMessage: String?
     public private(set) var isCalculating = false
     @ObservationIgnored private let calculateOnServer: @MainActor (LPRCalculateRequest) async throws -> LPRCalculateResponse
-    @ObservationIgnored private let cachedRates: [LPRRatePoint]
-    public init(seed: LPRCalculatorSeed = LPRCalculatorSeed(), cachedRates: [LPRRatePoint] = [],
+    @ObservationIgnored private let cachedRatesProvider: @MainActor () -> [LPRRatePoint]
+    public convenience init(seed: LPRCalculatorSeed = LPRCalculatorSeed(), cachedRates: [LPRRatePoint] = [],
+                calculate: @escaping @MainActor (LPRCalculateRequest) async throws -> LPRCalculateResponse = { _ in throw URLError(.notConnectedToInternet) }) {
+        self.init(seed: seed, ratesProvider: { cachedRates }, calculate: calculate)
+    }
+    public init(seed: LPRCalculatorSeed = LPRCalculatorSeed(), ratesProvider: @escaping @MainActor () -> [LPRRatePoint],
                 calculate: @escaping @MainActor (LPRCalculateRequest) async throws -> LPRCalculateResponse = { _ in throw URLError(.notConnectedToInternet) }) {
         principal = seed.principal; startDate = seed.startDate; endDate = seed.endDate; rateType = seed.rateType; multiplier = seed.multiplier
-        yearDays = seed.yearDays; dateInclusion = seed.dateInclusion; principalChanges = seed.principalChanges; self.cachedRates = cachedRates; self.calculateOnServer = calculate
+        yearDays = seed.yearDays; dateInclusion = seed.dateInclusion; principalChanges = seed.principalChanges; self.cachedRatesProvider = ratesProvider; self.calculateOnServer = calculate
     }
     public var currentRequest: LPRCalculateRequest {
         let changes = principalChanges.filter { !($0.startDate.isEmpty && $0.endDate.isEmpty && $0.principal.isEmpty) }.map {
@@ -348,7 +352,7 @@ public final class LPRCalculatorModel {
         guard let result, result.success else { return nil }; return LPRInterestExport.xlsxData(request: currentRequest, response: result, source: source ?? .server)
     }
     private func applyLocalEstimate(request: LPRCalculateRequest) {
-        let local = LPREngine.calculate(request: request, rates: cachedRates)
+        let local = LPREngine.calculate(request: request, rates: cachedRatesProvider())
         if local.success { result = local; source = .localEstimate } else { result = nil; source = nil; errorMessage = local.message ?? "计算失败，请检查日期与本机缓存的 LPR 利率" }
     }
     private func trimmedOrNil(_ text: String) -> String? {
@@ -395,22 +399,23 @@ public struct LPRCalculatorCardView: View {
     @MainActor
     public init(seed: LPRCalculatorSeed = LPRCalculatorSeed(), cachedRates: [LPRRatePoint] = [],
                 calculate: @escaping @MainActor (LPRCalculateRequest) async throws -> LPRCalculateResponse = { _ in throw URLError(.notConnectedToInternet) }, onExportXLSX: ((Data) -> Void)? = nil) {
-        _model = State(initialValue: LPRCalculatorModel(seed: seed, cachedRates: cachedRates, calculate: calculate)); self.onExportXLSX = onExportXLSX
+        self.init(seed: seed, ratesProvider: { cachedRates }, calculate: calculate, onExportXLSX: onExportXLSX)
+    }
+    @MainActor
+    public init(seed: LPRCalculatorSeed = LPRCalculatorSeed(), ratesProvider: @escaping @MainActor () -> [LPRRatePoint],
+                calculate: @escaping @MainActor (LPRCalculateRequest) async throws -> LPRCalculateResponse = { _ in throw URLError(.notConnectedToInternet) }, onExportXLSX: ((Data) -> Void)? = nil) {
+        _model = State(initialValue: LPRCalculatorModel(seed: seed, ratesProvider: ratesProvider, calculate: calculate)); self.onExportXLSX = onExportXLSX
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-            header
-            form
+            header; form
             if let error = model.errorMessage, !error.isEmpty {
-                Text(error).fachuanFont(.meta).foregroundStyle(FachuanColor.statusRedFg)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("lpr.error")
+                Text(error).fachuanFont(.meta).foregroundStyle(FachuanColor.statusRedFg).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("lpr.error")
             }
             if let result = model.result, result.success { resultSection(result) }
         }
-        .padding(FachuanSpacing.md)
-        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border, lineWidth: 1))
-        .accessibilityIdentifier("lpr.card")
+        .padding(FachuanSpacing.md).background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border, lineWidth: 1)).accessibilityIdentifier("lpr.card")
     }
     private var header: some View {
         HStack(spacing: FachuanSpacing.xs) {
@@ -476,12 +481,8 @@ public struct LPRCalculatorCardView: View {
             [period.startDate, period.endDate, LPRDisplayFormat.money(period.principal), LPRDisplayFormat.rate(period.rate),
              "\(period.days)", "\(period.yearDays)", LPRDisplayFormat.money(period.interest)]
         }
-        if !periodRows.isEmpty {
-            LegalTableView(header: ["起始日", "截止日", "本金（元）", "年利率（%）", "天数", "年基准", "利息（元）"], rows: periodRows)
-        }
-        if let syncInfo = result.syncInfo, !syncInfo.isEmpty {
-            Text(syncInfo).fachuanFont(.micro).foregroundStyle(FachuanColor.mutedForeground).fixedSize(horizontal: false, vertical: true)
-        }
+        if !periodRows.isEmpty { LegalTableView(header: ["起始日", "截止日", "本金（元）", "年利率（%）", "天数", "年基准", "利息（元）"], rows: periodRows) }
+        if let syncInfo = result.syncInfo, !syncInfo.isEmpty { Text(syncInfo).fachuanFont(.micro).foregroundStyle(FachuanColor.mutedForeground).fixedSize(horizontal: false, vertical: true) }
     }
     private func summary(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -489,8 +490,7 @@ public struct LPRCalculatorCardView: View {
             Text(value).fachuanFont(.lead, weight: .semibold).foregroundStyle(FachuanColor.foreground).monospacedDigit()
         }
     }
-    @MainActor
-    private func exportXLSX() {
+    @MainActor private func exportXLSX() {
         guard let data = model.exportXLSXData() else { return }
         if let onExportXLSX { onExportXLSX(data) } else { fachuanSaveData(data, suggestedName: LPRInterestExport.suggestedFileName) }
     }

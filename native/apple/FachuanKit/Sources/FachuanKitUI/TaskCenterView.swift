@@ -468,7 +468,7 @@ public struct TaskCenterView: View {
                         }
                     }
                     .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
+                    .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
