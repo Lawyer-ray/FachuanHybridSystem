@@ -89,6 +89,13 @@ public sealed partial class BotChatView : UserControl
     public event Action<string>? SessionTitleChanged;
     public event Action? SettingsRequested;
 
+    /// <summary>
+    /// Clipboard sink the host injects (<c>ClipboardGuard.CopyText</c>): text + sensitivity →
+    /// success. Unset falls back to the plain Windows clipboard, so a view without a host keeps
+    /// working; leaving it null also means no clipboard protection (capture-shield stays off).
+    /// </summary>
+    public Func<string, bool, bool>? CopyTextProvider { get; set; }
+
     public BotChatView()
     {
         InitializeComponent();
@@ -395,6 +402,28 @@ public sealed partial class BotChatView : UserControl
 
     public void FocusComposer() => ComposerBox.Focus(FocusState.Programmatic);
 
+    /// <summary>
+    /// Prefills the composer from outside the view (<c>new-chat?q=</c> deep links, command palette
+    /// prompts). Writes through to the store draft as well so the text survives a session switch,
+    /// and leaves the caret at the end so the user can keep typing.
+    /// </summary>
+    public void SetComposerText(string text)
+    {
+        var value = text ?? "";
+        _suppressDraftSync = true;
+        try
+        {
+            ComposerBox.Text = value;
+            ComposerBox.SelectionStart = value.Length;
+        }
+        finally
+        {
+            _suppressDraftSync = false;
+        }
+        _store?.SetDraftText(value);
+        if (IsLoaded && IsEffectivelyVisible()) ComposerBox.Focus(FocusState.Programmatic);
+    }
+
     private void SyncSessionTitleAndDraft()
     {
         if (_store == null) return;
@@ -440,6 +469,18 @@ public sealed partial class BotChatView : UserControl
                 _suppressDraftSync = false;
             }
         }
+        else if (ComposerBox.Text.Length == 0)
+        {
+            // The store can gain a draft without a session switch (deep-link prefill written by
+            // the host): show it, but only into an empty composer so live typing is never replaced.
+            var draft = _store.DraftText;
+            if (draft.Length > 0 && !_composerIme.IsComposing)
+            {
+                _suppressDraftSync = true;
+                try { ComposerBox.Text = draft; }
+                finally { _suppressDraftSync = false; }
+            }
+        }
     }
 
     // MARK: - Messages & Incremental Streaming
@@ -453,6 +494,9 @@ public sealed partial class BotChatView : UserControl
         // Turn count drives the outline overlay's visibility (TurnOutlineVisibility.ShouldShow):
         // computed once per render (Messages events), never on the 30Hz streaming tick.
         _turnCount = messages.Count == 0 ? 0 : TurnOutline.Build(messages).Count;
+        // Lane headers only make sense for a live multi-lane turn: ActiveLaneAgents holds this
+        // turn's backend kinds (retained after the lanes settle, cleared on session switch).
+        var multiLaneTurn = _store.ActiveLaneAgents.Count >= MultiLaneSelection.ExplicitMultiMinLanes;
         // Same-session reload (Ctrl+R / sidebar re-click / error-bar reload): Messages briefly go
         // non-empty -> empty; treat it like an explicit reload so we land back at the tail.
         if (_renderedSessionId == _store.ActiveSessionId && _rowEntries.Count > 0 && messages.Count == 0)
@@ -474,7 +518,7 @@ public sealed partial class BotChatView : UserControl
             MessageScroller.UpdateLayout();
             anchor = ScrollAnchorMath.Capture(MeasureRows(), oldOffset);
         }
-        var specs = BuildRowSpecs(messages);
+        var specs = BuildRowSpecs(messages, multiLaneTurn);
         var full = _forceFullRender
             || _renderedSessionId != _store.ActiveSessionId
             || _rowEntries.Count == 0
@@ -587,6 +631,7 @@ public sealed partial class BotChatView : UserControl
         public bool CanRegenerate;
         public bool CanContinue;
         public bool CanRetry;
+        public bool ShowLaneHeader;
     }
 
     private sealed class ToolSnap
@@ -632,12 +677,12 @@ public sealed partial class BotChatView : UserControl
         public bool IsGroup;
         public CopilotMessage? Message;
         public bool Streaming, Failed, Truncated, ThinkingDone;
-        public string? FinishReason, Rating, Model;
+        public string? FinishReason, Rating, Model, AgentKind;
         public long? ServerId;
         public DateTime? CreatedAt;
         public object? ContentRef, ThinkingRef, CitationsRef;
         public int CitationCount;
-        public bool CanRegenerate, CanContinue, CanRetry;
+        public bool CanRegenerate, CanContinue, CanRetry, ShowLaneHeader;
         public List<ToolSnap>? RunSnaps;
 
         public bool Matches(RowSpec spec)
@@ -660,7 +705,11 @@ public sealed partial class BotChatView : UserControl
                 return Message == m && ReferenceEquals(ContentRef, m.Content);
             }
             if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
-            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue || CanRetry != spec.CanRetry) return false;
+            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue || CanRetry != spec.CanRetry
+                || ShowLaneHeader != spec.ShowLaneHeader)
+            {
+                return false;
+            }
             if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
                 || FinishReason != m.FinishReason
                 || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId
@@ -672,7 +721,7 @@ public sealed partial class BotChatView : UserControl
             // content/thinking/citations AND ThinkingDone (delta flips it true, thinking false) must
             // not trigger a rebuild, or tool events would jump the visible text to the full answer.
             if (m.Streaming) return true;
-            if (ThinkingDone != m.ThinkingDone) return false;
+            if (ThinkingDone != m.ThinkingDone || AgentKind != m.AgentKind) return false;
             return ReferenceEquals(ContentRef, m.Content)
                 && ReferenceEquals(ThinkingRef, m.Thinking)
                 && ReferenceEquals(CitationsRef, m.Citations)
@@ -697,7 +746,7 @@ public sealed partial class BotChatView : UserControl
         return "";
     }
 
-    private static List<RowSpec> BuildRowSpecs(IReadOnlyList<CopilotMessage> messages)
+    private static List<RowSpec> BuildRowSpecs(IReadOnlyList<CopilotMessage> messages, bool multiLaneTurn)
     {
         var specs = new List<RowSpec>();
         if (messages.Count == 0)
@@ -732,12 +781,18 @@ public sealed partial class BotChatView : UserControl
             {
                 Key = Unique("m:" + m.Id),
                 Message = m,
-                // Only the final single-lane assistant may replay: backend mark_superseded is per
-                // (turn_no, lane) while the client truncates locally, so older turns would revive.
-                CanRegenerate = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Regenerate),
-                CanContinue = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Continue),
+                // CanStartLane is the gate the store replays through (it truncates only the target
+                // lane and sends that lane on the wire), so the buttons match what a click will
+                // actually do: one lane of the final turn is replayable, while older turns,
+                // synthesis rows and lanes that cannot be told apart stay hidden.
+                CanRegenerate = m.Role == MessageRole.Assistant
+                    && MessageReplay.CanStartLane(messages, index, ReplayMode.Regenerate, out _),
+                CanContinue = m.Role == MessageRole.Assistant
+                    && MessageReplay.CanStartLane(messages, index, ReplayMode.Continue, out _),
                 // R1 F-05: a failed bubble can be retried only when its prompting user text is known.
                 CanRetry = MessageActions.RetryPrompt(messages, index) != null,
+                ShowLaneHeader = multiLaneTurn && m.Role == MessageRole.Assistant
+                    && !string.IsNullOrEmpty(m.AgentKind),
             });
             i++;
         }
@@ -785,13 +840,15 @@ public sealed partial class BotChatView : UserControl
             entry.ContentRef = m.Content;
             return entry;
         }
-        var (row, handles) = _rows!.BuildAssistantRow(m, spec.CanRegenerate, spec.CanContinue, spec.CanRetry);
+        var (row, handles) = _rows!.BuildAssistantRow(
+            m, spec.CanRegenerate, spec.CanContinue, spec.CanRetry, spec.ShowLaneHeader);
         entry.Row = row;
         entry.Handles = handles;
         entry.Message = m;
         entry.CanRegenerate = spec.CanRegenerate;
         entry.CanContinue = spec.CanContinue;
         entry.CanRetry = spec.CanRetry;
+        entry.ShowLaneHeader = spec.ShowLaneHeader;
         entry.Streaming = m.Streaming;
         entry.Failed = m.Failed;
         entry.Truncated = m.Truncated;
@@ -799,6 +856,7 @@ public sealed partial class BotChatView : UserControl
         entry.FinishReason = m.FinishReason;
         entry.Rating = m.Rating;
         entry.Model = m.Model;
+        entry.AgentKind = m.AgentKind;
         entry.ServerId = m.ServerId;
         entry.CreatedAt = m.CreatedAt;
         entry.ContentRef = m.Content;
@@ -935,30 +993,79 @@ public sealed partial class BotChatView : UserControl
 
     private void PatchStreamingBubble()
     {
-        if (_store == null || _markdown == null) return;
+        if (_store == null || _markdown is not { } markdown) return;
         var patchStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         var messages = _store.GetMessagesSnapshot();
-        CopilotMessage? streaming = null;
-        for (var i = messages.Count - 1; i >= 0; i--)
+        // A multi-lane turn streams one assistant bubble per lane, so every streaming bubble is
+        // patched in place (handles are keyed by bubble id). A streaming bubble without handles is
+        // one the panel has not built yet (a new lane): rebuild so it gets a bubble, then resume
+        // the 33ms path.
+        var tail = default(CopilotMessage);
+        StreamingBubbleHandles? tailHandles = null;
+        var needsMore = false;
+        for (var i = 0; i < messages.Count; i++)
         {
             var m = messages[i];
-            if (m.Role == MessageRole.Assistant && m.Streaming)
+            if (m.Role != MessageRole.Assistant || !m.Streaming) continue;
+            if (!_streamingHandles.TryGetValue(m.Id, out var handles))
             {
-                streaming = m;
+                tail = null;
                 break;
             }
+            PatchStreamingContent(m, handles, markdown);
+            if (handles.VisibleContent.Length < m.ContentLength) needsMore = true;
+            tail = m;
+            tailHandles = handles;
         }
-        if (streaming == null)
+        if (tail == null || tailHandles == null)
         {
-            if (_lastStreamingId != null) RenderMessages();
-            return;
-        }
-        if (_lastStreamingId != streaming.Id || !_streamingHandles.TryGetValue(streaming.Id, out var handles))
-        {
-            RenderMessages();
+            // Either no bubble streams any more (the turn ended without a rebuild) or one appeared
+            // that has no handles yet; both are resolved by reconciling rows from the snapshot.
+            if (_lastStreamingId != null || HasStreamingAssistant(messages)) RenderMessages();
             return;
         }
 
+        RenderTurnStats();
+        EnsureSmoothTimer(needsMore);
+
+        // The scroll throttle keeps a single node: it follows the trailing lane's visible length,
+        // so one lane finishing early never shorts the pacing of the others.
+        var visible = tailHandles.VisibleContent;
+        if (_stickToBottom)
+        {
+            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up,
+            // or when rendered content grew taller than the throttle would notice, e.g. line wraps).
+            var delta = visible.Length - _lastScrolledLength;
+            var behind = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold;
+            if (visible.Length >= tail.ContentLength || delta < 0 || delta >= 24 || behind)
+            {
+                _lastScrolledLength = visible.Length;
+                ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+            }
+        }
+        else
+        {
+            UpdateScrollChrome();
+        }
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.Perf("stream.patch", patchStart, 16, $"chars={visible.Length}");
+        }
+    }
+
+    private static bool HasStreamingAssistant(IReadOnlyList<CopilotMessage> messages)
+    {
+        for (var i = 0; i < messages.Count; i++)
+        {
+            if (messages[i].Role == MessageRole.Assistant && messages[i].Streaming) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Patches one streaming bubble in place (33ms smooth pacing, per-bubble markdown state).</summary>
+    private void PatchStreamingContent(
+        CopilotMessage streaming, StreamingBubbleHandles handles, MarkdownRenderer markdown)
+    {
         if (handles.ThinkingText != null && handles.ThinkingText.Text != streaming.Thinking)
         {
             handles.ThinkingText.Text = streaming.Thinking;
@@ -972,7 +1079,6 @@ public sealed partial class BotChatView : UserControl
         // Message-aware pacing (audit R1 T4): read the O(1) length and the live buffer directly
         // instead of materializing the whole answer via streaming.Content every tick; a broken
         // prefix invariant (rewrite/shrink) is detected inside NextVisible via ContentStartsWith.
-        var fullLength = streaming.ContentLength;
         var shown = handles.VisibleContent;
         var visible = SmoothStream.NextVisible(streaming, shown);
         handles.VisibleContent = visible;
@@ -999,7 +1105,7 @@ public sealed partial class BotChatView : UserControl
                     if (found != null) AppLogger.RunSafe(() => ShowCitationDialogAsync(found), "bot");
                 }
 
-                _markdown.Patch(
+                markdown.Patch(
                     handles.BodyPanel,
                     handles.MarkdownState,
                     streaming,
@@ -1010,30 +1116,6 @@ public sealed partial class BotChatView : UserControl
                 handles.RenderedContent = visible;
                 handles.CitationCount = citationsSnapshot.Count;
             }
-        }
-
-        RenderTurnStats();
-        EnsureSmoothTimer(visible.Length < streaming.ContentLength && streaming.Streaming);
-
-        if (_stickToBottom)
-        {
-            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up,
-            // or when rendered content grew taller than the throttle would notice, e.g. line wraps).
-            var delta = visible.Length - _lastScrolledLength;
-            var behind = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold;
-            if (visible.Length >= fullLength || delta < 0 || delta >= 24 || behind)
-            {
-                _lastScrolledLength = visible.Length;
-                ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
-            }
-        }
-        else
-        {
-            UpdateScrollChrome();
-        }
-        if (AppDiagnostics.Enabled)
-        {
-            AppDiagnostics.Perf("stream.patch", patchStart, 16, $"chars={visible.Length}");
         }
     }
 
@@ -1575,6 +1657,19 @@ public sealed partial class BotChatView : UserControl
         var kind = current?.Kind ?? _store.SelectedBackend;
         var label = current?.Label ?? (kind.Length > 0 ? kind : "Agent");
 
+        // The picker is rebuilt from the store on every Backends event, so the checked lanes below
+        // always mirror SelectedAgents (a single-lane pick clears them store-side and they go blank
+        // here; a session/account switch starts from whatever the store now holds).
+        var pickedKinds = _store.GetSelectedAgentsSnapshot()
+            .Select(a => a.Kind ?? "")
+            .Where(k => k.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (pickedKinds.Count >= MultiLaneSelection.ExplicitMultiMinLanes)
+        {
+            label = $"{pickedKinds.Count} 栏对照";
+        }
+
         var agentMenu = new MenuFlyout();
         foreach (var b in _store.Backends.Where(x => x.Available))
         {
@@ -1588,10 +1683,34 @@ public sealed partial class BotChatView : UserControl
             item.Click += (_, _) => _store.SelectBackend(bKind);
             agentMenu.Items.Add(item);
         }
+        // Explicit multi-lane picks sit below the single-lane radios: each available backend is a
+        // checkable lane, and 2+ checked lanes make the next send ask all of them at once.
+        var lanesMenu = new MenuFlyoutSubItem { Text = $"多栏对照（最多 {MultiLaneSelection.ExplicitMultiMaxLanes} 栏）" };
+        foreach (var b in _store.Backends.Where(x => x.Available))
+        {
+            var backend = b;
+            var laneItem = new ToggleMenuFlyoutItem
+            {
+                Text = string.IsNullOrEmpty(backend.Label) ? backend.Kind : backend.Label,
+                IsChecked = pickedKinds.Contains(backend.Kind, StringComparer.Ordinal),
+            };
+            if (!laneItem.IsChecked && pickedKinds.Count >= MultiLaneSelection.ExplicitMultiMaxLanes)
+            {
+                laneItem.IsEnabled = false;
+                ToolTipService.SetToolTip(laneItem, MultiLaneCapReason);
+            }
+            laneItem.Click += (_, _) => ToggleMultiLane(backend);
+            lanesMenu.Items.Add(laneItem);
+        }
+        agentMenu.Items.Add(new MenuFlyoutSeparator());
+        agentMenu.Items.Add(lanesMenu);
         AgentDropDown.Flyout = agentMenu;
         AgentDropDownText.Text = label;
-        ToolTipService.SetToolTip(AgentDropDown, $"选择 Agent（当前：{label}）");
-        AutomationProperties.SetName(AgentDropDown, $"选择 Agent（当前：{label}）");
+        var tip = pickedKinds.Count >= MultiLaneSelection.ExplicitMultiMinLanes
+            ? $"多栏对照（当前 {pickedKinds.Count} 栏：{string.Join("、", pickedKinds)}）"
+            : $"选择 Agent（当前：{label}）";
+        ToolTipService.SetToolTip(AgentDropDown, tip);
+        AutomationProperties.SetName(AgentDropDown, tip);
 
         var models = current?.Models ?? new List<string>();
         if (models.Count == 0)
@@ -1664,6 +1783,60 @@ public sealed partial class BotChatView : UserControl
     }
 
     // MARK: - Attachments (picker + drag-drop + clipboard image paste)
+
+    private static readonly string MultiLaneCapReason =
+        $"最多同时选择 {MultiLaneSelection.ExplicitMultiMaxLanes} 栏；再选请先取消一栏";
+
+    /// <summary>
+    /// Toggles one backend as a multi-lane pick. The edit goes through <see cref="MultiLaneSelection"/>
+    /// so the Core rules apply unchanged (one lane per kind, at most ExplicitMultiMaxLanes picked);
+    /// the store is then handed the whole list, and an empty list falls back to the single-lane
+    /// picks (SetSelectedAgents never rewrites SelectedBackend/Model/ThinkingLevel).
+    /// </summary>
+    private void ToggleMultiLane(BackendOption backend)
+    {
+        var store = _store;
+        if (store == null) return;
+        var picked = store.GetSelectedAgentsSnapshot()
+            .Where(a => !string.IsNullOrEmpty(a.Kind))
+            .Select(a => new MultiLaneChoice(a.Kind, a.Model, a.ThinkingLevel))
+            .ToList();
+        var selection = new MultiLaneSelection(picked, store.SelectedBackend);
+        if (picked.Any(c => c.Kind == backend.Kind))
+        {
+            selection.Toggle(backend.Kind);
+        }
+        else
+        {
+            if (picked.Count >= MultiLaneSelection.ExplicitMultiMaxLanes)
+            {
+                ShowTransientStatus(MultiLaneCapReason);
+                return;
+            }
+            var added = selection.Add(LaneChoiceFor(backend, store.SelectedThinkingLevel));
+            if (added.IsRejected)
+            {
+                ShowTransientStatus(added.Issues[0].Message);
+                return;
+            }
+        }
+        store.SetSelectedAgents(selection.Lanes
+            .Select(c => new AgentSpec { Kind = c.Kind, Model = c.Model, ThinkingLevel = c.ThinkingLevel })
+            .ToList());
+    }
+
+    /// <summary>
+    /// One lane as picked: the backend's default model and the composer's current thinking level,
+    /// each only when that backend actually offers it (a level it does not list would be rejected
+    /// by the backend, and a model is never silently substituted).
+    /// </summary>
+    private static MultiLaneChoice LaneChoiceFor(BackendOption backend, string thinkingLevel)
+    {
+        var defaultModel = backend.DefaultModel ?? "";
+        var model = defaultModel.Length > 0 && backend.Models.Contains(defaultModel) ? defaultModel : null;
+        var level = thinkingLevel.Length > 0 && backend.ThinkingLevels.Contains(thinkingLevel) ? thinkingLevel : null;
+        return new MultiLaneChoice(backend.Kind, model, level);
+    }
 
     private void RenderAttachments()
     {
@@ -2412,14 +2585,21 @@ public sealed partial class BotChatView : UserControl
     // MARK: - Row context-menu callbacks
 
     /// <summary>Writes a payload that the Core helpers already stripped and sanitised.</summary>
-    private void CopyTextToClipboard(string text)
+    /// <param name="sensitive">
+    /// A whole answer / summary: the host clipboard guard keeps it out of clipboard history and
+    /// clears it shortly after. Ordinary copies pass <c>false</c>.
+    /// </param>
+    private bool CopyTextToClipboard(string text, bool sensitive = false)
     {
         if (string.IsNullOrEmpty(text))
         {
             ScreenReaderService.AnnounceError("没有可复制的正文");
-            return;
+            return false;
         }
-        if (MarkdownRenderer.CopyText(text))
+        // MainWindow wires CopyTextProvider to the capture-protected clipboard (ClipboardGuard);
+        // the plain Windows clipboard is only the fallback for views without a host.
+        var copied = CopyTextProvider?.Invoke(text, sensitive) ?? MarkdownRenderer.CopyText(text);
+        if (copied)
         {
             ScreenReaderService.Announce("已复制");
         }
@@ -2427,6 +2607,7 @@ public sealed partial class BotChatView : UserControl
         {
             ScreenReaderService.AnnounceError("复制失败，请重试");
         }
+        return copied;
     }
 
     /// <summary>

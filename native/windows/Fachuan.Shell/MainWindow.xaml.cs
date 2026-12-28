@@ -77,6 +77,9 @@ public sealed partial class MainWindow : Window
     private string? _quickAskSessionId;
     // Deep link that arrived before login / before the session list finished loading.
     private DeepLinkTarget? _pendingDeepLink;
+    // Last v2 contextSync pushed by the Web tab: the record the Web workspace is showing. Account
+    // scoped like the Web cookies — dropped when the backend clients are rebuilt.
+    private WebBridgeActiveContext? _lastWebContext;
 
     public MainWindow()
     {
@@ -437,6 +440,9 @@ public sealed partial class MainWindow : Window
             AppLogger.RunSafe(() => DoLoginFromFormAsync(server, username, password), "auth");
 
         BotView.Initialize(this, _theme, _dialogs, () => Initial(_user?.RealName ?? _user?.Username));
+        // MAC-04: every copy surface in BotChatView goes through the clipboard guard so the
+        // Settings toggle (history/cloud exclusion + 60s auto-clear) has a real effect.
+        BotView.CopyTextProvider = CopyTextWithGuard;
         SidebarView.Initialize(_theme);
         BotView.SessionTitleChanged += title =>
         {
@@ -484,6 +490,8 @@ public sealed partial class MainWindow : Window
         host.LogoutFromWebRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
         host.TokenUpdateVerified = HandleVerifiedWebTokenUpdateAsync;
         host.AcceleratorGestureRequested += HandleWebAcceleratorGesture;
+        // The host is created once per window, so this subscription survives every account switch.
+        host.ContextSynced += HandleWebContextSynced;
         MainRoot.Children.Add(host);
         if (_auth != null) host.Configure(_auth, _apiBaseUrl, _webUrl);
         return host;
@@ -598,6 +606,9 @@ public sealed partial class MainWindow : Window
         _quickAskSessionOwner = null;
         _quickAskSessionId = null;
         try { api?.Dispose(); } catch (Exception ex) { AppLogger.Warn("bot", $"Api dispose failed: {ex.GetType().Name}"); }
+        // The Web page context belongs to the account being torn down (the Web view clears its own
+        // LastActiveContext in ClearSessionAsync).
+        _lastWebContext = null;
         var auth = _auth;
         _auth = null;
         if (auth != null) auth.TokenChanged -= OnAuthTokenChanged;
@@ -1170,6 +1181,31 @@ public sealed partial class MainWindow : Window
         if (wasInWeb) BotView.FocusComposer();
     }
 
+    /// <summary>
+    /// Switches to the Web tab and, when the destination resolved to a site-relative route, asks the
+    /// Web host to open it. Navigation is best-effort: <see cref="WebTabView.Navigate"/> queues the
+    /// route when the app document is not up yet and logs its own refusals.
+    /// </summary>
+    private void ShowWebTabRoute(string? route)
+    {
+        if (MainRoot.Visibility != Visibility.Visible) return;
+        ShowWebTab(persist: true);
+        if (string.IsNullOrEmpty(route)) return;
+        if (_webViewHost is { } web) AppLogger.RunSafe(() => web.Navigate(route), "web");
+    }
+
+    /// <summary>
+    /// v2 <c>contextSync</c> from the Web tab (MAC-06): remembers the record the Web workspace is on
+    /// for the follow-up wiring (scope capsule / task center). The log only carries the scope kind
+    /// and only when the bound record actually moved — the title and selection quote are user content.
+    /// </summary>
+    private void HandleWebContextSynced(WebBridgeActiveContext context)
+    {
+        var moved = _lastWebContext?.ScopeKind != context.ScopeKind || _lastWebContext?.RefId != context.RefId;
+        _lastWebContext = context;
+        if (moved) AppLogger.Breadcrumb("webbridge", $"contextSync kind={context.ScopeKind}");
+    }
+
     private void ShowWebTab(bool persist = false)
     {
         var wasInBot = IsFocusWithin(FocusedElement(), BotPanel);
@@ -1668,15 +1704,44 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// A global-search hit is a Web-workspace record (client / case / contract / inbox / court SMS /
-    /// contact). <see cref="WebTabView"/> exposes no Navigate API yet, so the pick only lands on the
-    /// Web tab; the bucket name goes to the log (never the hit's title) for the follow-up wiring.
+    /// A global-search hit is a Web-workspace record (<c>"{bucket}:{id}"</c>, see
+    /// <see cref="CommandPaletteDialog"/>). The bucket maps to the Web route of the same record and
+    /// the pick navigates there; court SMS and contacts have no Web page yet, so those picks still
+    /// land on the Web tab. The log records the bucket name only (never the hit's title).
     /// </summary>
     private void OpenGlobalSearchHit(string id)
     {
-        AppLogger.Breadcrumb("palette", $"global search pick bucket={id.Split(':', 2)[0]}");
-        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
-        ScreenReaderService.Announce("已切换到 Web 标签页");
+        var bucket = id.Split(':', 2)[0];
+        var route = GlobalSearchRoute(id);
+        AppLogger.Breadcrumb("palette", $"global search pick bucket={bucket} navigated={route != null}");
+        ShowWebTabRoute(route);
+        ScreenReaderService.Announce(route == null ? "已切换到 Web 标签页" : "已在 Web 标签页打开所选记录");
+    }
+
+    /// <summary>
+    /// Maps a palette global-search id to the Web route of the same record (paths from the frontend
+    /// route table: <c>/clients/:id</c>, <c>/cases/:id</c>, <c>/projects/:id</c> for contracts,
+    /// <c>/material-prep/:id</c> for inbox). Returns null when the bucket has no Web page or the id
+    /// is not a positive integer. A case that hangs off a contract still opens through
+    /// <c>/cases/:id</c>: the palette id does not carry the contract id.
+    /// </summary>
+    private static string? GlobalSearchRoute(string id)
+    {
+        var parts = id.Split(':', 2);
+        if (parts.Length != 2) return null;
+        if (!long.TryParse(parts[1], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var recordId) || recordId <= 0)
+        {
+            return null;
+        }
+        return parts[0] switch
+        {
+            "clients" => $"/clients/{recordId}",
+            "cases" => $"/cases/{recordId}",
+            "contracts" => $"/projects/{recordId}",
+            "inbox" => $"/material-prep/{recordId}",
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -1755,13 +1820,26 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Clipboard guard switch. Nothing in the shell copies through <see cref="ClipboardGuard"/> yet
-    /// (BotChatView owns its copy path), so switching protection off only releases a pending
-    /// high-sensitivity auto-clear; the guard instance itself lives for the whole window.
+    /// Clipboard guard switch. The copy path is <see cref="CopyTextWithGuard"/>; while no surface is
+    /// wired to it yet, switching protection off only releases a pending high-sensitivity
+    /// auto-clear. The guard instance itself lives for the whole window.
     /// </summary>
     private void ApplyClipboardGuard()
     {
         if (!_settings.ClipboardGuardEnabled) _clipboard.CancelPendingAutoClear();
+    }
+
+    /// <summary>
+    /// The shell's single copy path (MAC-04): with clipboard protection on, the write goes through
+    /// <see cref="ClipboardGuard"/> so high-sensitivity text stays out of clipboard history and
+    /// clears itself; with it off the clipboard is written directly. BotChatView takes this as its
+    /// copy provider so <c>MarkdownRenderer</c>'s code/table copy buttons follow the same switch.
+    /// </summary>
+    internal bool CopyTextWithGuard(string text, bool sensitive)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (_settings.ClipboardGuardEnabled) return _clipboard.CopyText(text, sensitive);
+        return Rendering.MarkdownRenderer.CopyText(text);
     }
 
     private void OnQuickAskHotKey()
@@ -1990,13 +2068,31 @@ public sealed partial class MainWindow : Window
                 AppLogger.RunSafe(ShowTaskCenterAsync, "deeplink");
                 return;
             default:
-                // Web / case / contract / wechat-intake: WebTabView has no Navigate API yet, so every
-                // web-side destination lands on the Web tab.
-                if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
-                AppLogger.Breadcrumb("deeplink", $"web destination kind={target.Kind}");
-                ScreenReaderService.Announce("已切换到 Web 标签页");
+                // Web / case / contract / wechat-intake: every web-side destination lands on the Web
+                // tab; only the kinds that map to a real Web route are navigated.
+                OpenWebDestination(target);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Routes a Web-side deep link target. The route is built from already validated parts: a
+    /// positive numeric id (<c>/cases/:id</c>, <c>/projects/:id</c> for contracts) or the whitelisted
+    /// site-relative <see cref="DeepLinkTarget.WebPath"/>; WeChat intake has no Web page yet, so it
+    /// only switches tabs.
+    /// </summary>
+    private void OpenWebDestination(DeepLinkTarget target)
+    {
+        var route = target.Kind switch
+        {
+            DeepLinkKind.CaseDetail => $"/cases/{target.RefId}",
+            DeepLinkKind.ContractDetail => $"/projects/{target.RefId}",
+            DeepLinkKind.Web => target.WebPath,
+            _ => null,
+        };
+        ShowWebTabRoute(route);
+        AppLogger.Breadcrumb("deeplink", $"web destination kind={target.Kind} navigated={route != null}");
+        ScreenReaderService.Announce(route == null ? "已切换到 Web 标签页" : "已在 Web 标签页打开链接指向的内容");
     }
 
     /// <summary>
@@ -2013,6 +2109,9 @@ public sealed partial class MainWindow : Window
         if (!string.IsNullOrEmpty(prefill) && store.ActiveSessionId == session.SessionId)
         {
             store.SetDraftText(prefill);
+            // Mirror the deep-link prefill into the visible composer (same-session draft writes
+            // do not refresh the box on their own).
+            BotView.SetComposerText(prefill);
             ScreenReaderService.Announce("已新建会话并填入链接内容，请检查后发送");
         }
     }

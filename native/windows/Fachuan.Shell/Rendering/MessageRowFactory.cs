@@ -38,11 +38,13 @@ public sealed class MessageRowCallbacks
     /// <summary>Same-origin state the context-menu planners gate on (read at menu-open time).</summary>
     public required Func<ContextMenuCapabilities> ContextCapabilities { get; init; }
     /// <summary>
-    /// Writes an already-sanitised copy payload to the clipboard. The payload always comes from
+    /// Writes an already-sanitised copy payload to the clipboard and returns whether it landed;
+    /// <c>sensitive</c> marks a whole answer / summary payload the host must keep out of clipboard
+    /// history. The payload always comes from
     /// <see cref="MessageContentActions.CopyText"/> / <see cref="SessionExporter.MessageCopyText"/>,
     /// so thinking blocks and outbound protocol markers can never be copied.
     /// </summary>
-    public required Action<string> OnCopyText { get; init; }
+    public required Func<string, bool, bool> OnCopyText { get; init; }
     /// <summary>Puts one message back into the composer (draft guard lives in BotChatView).</summary>
     public required Action<CopilotMessage> OnRetrieveDraft { get; init; }
 }
@@ -267,8 +269,13 @@ public sealed class MessageRowFactory
         return outer;
     }
 
+    /// <param name="showLaneHeader">
+    /// The turn ran multi-lane, so name the lane (backend kind + model) above the bubble; without
+    /// it the row keeps the single-lane bare model line.
+    /// </param>
     public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(
-        CopilotMessage m, bool canRegenerate = false, bool canContinue = false, bool canRetry = false)
+        CopilotMessage m, bool canRegenerate = false, bool canContinue = false, bool canRetry = false,
+        bool showLaneHeader = false)
     {
         var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 780 };
         outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -291,7 +298,17 @@ public sealed class MessageRowFactory
         var col = new StackPanel { Spacing = 6 };
         Grid.SetColumn(col, 1);
 
-        if (!string.IsNullOrEmpty(m.Model))
+        if (showLaneHeader && !string.IsNullOrEmpty(m.AgentKind))
+        {
+            col.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(m.Model) ? m.AgentKind : $"{m.AgentKind} · {m.Model}",
+                FontSize = 10,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+        else if (!string.IsNullOrEmpty(m.Model))
         {
             col.Children.Add(new TextBlock { Text = m.Model, FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground") });
         }
@@ -679,20 +696,14 @@ public sealed class MessageRowFactory
                 var b = IconButton(glyph, tip, () => { });
                 b.Click += (_, _) =>
                 {
-                    if (MarkdownRenderer.CopyText(payload()))
+                    // Copying an answer is a highly sensitive payload: the host clipboard guard
+                    // keeps it out of clipboard history and clears it shortly after. The callback
+                    // announces the result (single announcement across every copy path), so this
+                    // button only flashes its glyph so sighted users see the copy landed.
+                    if (_callbacks.OnCopyText(payload(), true) && b.Content is FontIcon fi)
                     {
-                        ScreenReaderService.Announce("已复制");
-                        // Brief glyph check so sighted users see the copy succeeded (same pattern as
-                        // the code-block copy button).
-                        if (b.Content is FontIcon fi)
-                        {
-                            fi.Glyph = "\uE73E";
-                            _ = FlashIconBackAsync(fi, glyph);
-                        }
-                    }
-                    else
-                    {
-                        ScreenReaderService.AnnounceError("复制失败，请重试");
+                        fi.Glyph = "\uE73E";
+                        _ = FlashIconBackAsync(fi, glyph);
                     }
                 };
                 return b;
@@ -780,13 +791,13 @@ public sealed class MessageRowFactory
         switch (id)
         {
             case "user.copyText":
-                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false));
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false), false);
             case "user.editAndResend":
                 return () => _callbacks.OnRetrieveDraft(m);
             case "assistant.copyMarkdown":
-                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: true));
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: true), true);
             case "assistant.copyPlainText":
-                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false));
+                return () => _callbacks.OnCopyText(MessageContentActions.CopyText(m, markdown: false), true);
             case "assistant.insertToDraft":
                 return () => _callbacks.OnRetrieveDraft(m);
             case "assistant.regenerate":
