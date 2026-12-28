@@ -54,6 +54,16 @@ struct FachuanStealthToolbarBadge: View {
     }
 }
 
+/// MAC-09：按开关与登录态同步访达云盘 Domain（抽成独立函数，避免 SwiftUI 大 body 类型检查超时）。
+@MainActor
+private func syncFileProviderMount(settings: SettingsStore, model: AppModel) {
+    FileProviderMountCoordinator.shared.sync(
+        enabled: settings.fileProviderEnabled,
+        isSignedIn: model.user != nil,
+        apiBaseURL: settings.apiBaseURLValue
+    )
+}
+
 extension View {
     /// 把 MAC-05/19/30/36/18 的壳层观察器集中挂到根视图（`FachuanApp.swift` 保持行数水位）。
     func fachuanMacShellGlue(
@@ -93,6 +103,12 @@ extension View {
             }
             .onChange(of: settings.updateChannel, initial: true) { _, channel in
                 AppUpdaterBridge.shared.applyChannel(channel)
+            }
+            .onChange(of: settings.fileProviderEnabled, initial: true) { _, _ in
+                syncFileProviderMount(settings: settings, model: model)
+            }
+            .onChange(of: model.user?.id) { _, _ in
+                syncFileProviderMount(settings: settings, model: model)
             }
             .task {
                 NotificationCenterBridge.bannerSuppressionProvider = {

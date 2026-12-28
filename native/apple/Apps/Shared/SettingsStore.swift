@@ -57,6 +57,7 @@ final class SettingsStore {
         static let screenShareStealthEnabled = "fachuan.screenShareStealthEnabled"
         static let pasteboardHistoryOptOutEnabled = "fachuan.pasteboardHistoryOptOutEnabled"
         static let updateChannel = "fachuan.updateChannel"
+        static let fileProviderEnabled = "fachuan.fileProviderEnabled"
     }
 
     // MARK: - 导出 / 重置（B09）
@@ -173,27 +174,22 @@ final class SettingsStore {
             defaults.set(Double(normalized), forKey: DefaultsKey.textScale)
         }
     }
-
     /// 系统通知开关（任务完成提醒）；默认开。
     var notificationsEnabled: Bool {
         didSet { defaults.set(notificationsEnabled, forKey: DefaultsKey.notificationsEnabled) }
     }
-
     /// 默认后端 id（空串 = 不指定，走后端默认）。
     var defaultBackend: String {
         didSet { defaults.set(defaultBackend, forKey: DefaultsKey.defaultBackend) }
     }
-
     /// 窗口非活跃时是否自动遮挡内容（iOS 默认开防后台截图；macOS 默认关避免双屏对照被误遮）。
     var lockOnInactive: Bool {
         didSet { defaults.set(lockOnInactive, forKey: DefaultsKey.lockOnInactive) }
     }
-
     /// 文档受控写回开关（C5 硬门禁：默认关闭，必须由律师显式开启）。
     var docWriteBackEnabled: Bool {
         didSet { defaults.set(docWriteBackEnabled, forKey: DefaultsKey.docWriteBackEnabled) }
     }
-
     /// 生物识别解锁（Face ID / Touch ID / 系统口令）：切后台超过超时阈值或锁屏返回时要求验证。
     var biometricLockEnabled: Bool {
         didSet { defaults.set(biometricLockEnabled, forKey: DefaultsKey.biometricLockEnabled) }
@@ -212,6 +208,8 @@ final class SettingsStore {
     var screenShareStealthEnabled: Bool { didSet { defaults.set(screenShareStealthEnabled, forKey: DefaultsKey.screenShareStealthEnabled) } }
     var pasteboardHistoryOptOutEnabled: Bool { didSet { defaults.set(pasteboardHistoryOptOutEnabled, forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) } }
     var updateChannel: String { didSet { let n = updateChannel == "beta" ? "beta" : "stable"; if n != updateChannel { updateChannel = n }; defaults.set(n, forKey: DefaultsKey.updateChannel) } }
+    /// 访达侧边栏「法穿案卷」云盘挂载开关（MAC-09；默认关闭，开启才向 FileProvider 注册 Domain）。
+    var fileProviderEnabled: Bool { didSet { defaults.set(fileProviderEnabled, forKey: DefaultsKey.fileProviderEnabled) } }
 
     /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
     var windowRestorationPolicy: String {
@@ -376,6 +374,7 @@ final class SettingsStore {
         self.screenShareStealthEnabled = (defaults.object(forKey: DefaultsKey.screenShareStealthEnabled) as? Bool) ?? false
         self.pasteboardHistoryOptOutEnabled = (defaults.object(forKey: DefaultsKey.pasteboardHistoryOptOutEnabled) as? Bool) ?? true
         self.updateChannel = defaults.string(forKey: DefaultsKey.updateChannel) == "beta" ? "beta" : "stable"
+        self.fileProviderEnabled = (defaults.object(forKey: DefaultsKey.fileProviderEnabled) as? Bool) ?? false
         self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
         let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
         self.textScale = FachuanTextScale.clamped(
@@ -555,6 +554,7 @@ final class SettingsStore {
         screenShareStealthEnabled = false
         pasteboardHistoryOptOutEnabled = true
         updateChannel = "stable"
+        fileProviderEnabled = false
         windowRestorationPolicy = Self.defaultWindowRestorationPolicy
         textScale = FachuanTextScale.defaultValue
         offlineCacheEnabled = true

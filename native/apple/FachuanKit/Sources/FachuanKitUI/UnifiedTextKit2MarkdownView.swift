@@ -284,10 +284,12 @@ struct UnifiedTextKit2MarkdownView: View {
     static let nonContiguousCharacterThreshold = UnifiedTextKit2LayoutPolicy.nonContiguousCharacterThreshold
     let blocks: [MarkdownBlock]; let streaming: Bool; let textScale: CGFloat; let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?; let onQuoteSelection: ((String) -> Void)?; let onCopy: ((String) -> Void)?
+    var searchQuery: String? = nil
+    @Environment(\.fachuanSearchQuery) private var envSearchQuery
     init(blocks: [MarkdownBlock], streaming: Bool = false, textScale: CGFloat = FachuanTextScale.defaultValue,
          knownCitations: Set<Int> = [], onCitationTap: ((Int) -> Void)? = nil,
-         onQuoteSelection: ((String) -> Void)? = nil, onCopy: ((String) -> Void)? = nil) {
-        self.blocks = blocks; self.streaming = streaming; self.textScale = textScale
+         onQuoteSelection: ((String) -> Void)? = nil, onCopy: ((String) -> Void)? = nil, searchQuery: String? = nil) {
+        self.blocks = blocks; self.streaming = streaming; self.textScale = textScale; self.searchQuery = searchQuery
         self.knownCitations = knownCitations; self.onCitationTap = onCitationTap
         self.onQuoteSelection = onQuoteSelection; self.onCopy = onCopy
     }
@@ -297,14 +299,16 @@ struct UnifiedTextKit2MarkdownView: View {
             if !split.closedBlocks.isEmpty {
                 UnifiedTextKit2Representable(
                     blocks: split.closedBlocks, textScale: textScale, knownCitations: knownCitations,
-                    onCitationTap: onCitationTap, onQuoteSelection: onQuoteSelection, onCopy: onCopy
+                    onCitationTap: onCitationTap, onQuoteSelection: onQuoteSelection, onCopy: onCopy,
+                    searchQuery: searchQuery ?? envSearchQuery
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let tail = split.tailBlock {
                 UnifiedTextKit2Representable(
                     blocks: [tail], textScale: textScale, knownCitations: knownCitations,
-                    onCitationTap: onCitationTap, onQuoteSelection: onQuoteSelection, onCopy: onCopy
+                    onCitationTap: onCitationTap, onQuoteSelection: onQuoteSelection, onCopy: onCopy,
+                    searchQuery: searchQuery ?? envSearchQuery
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, split.closedBlocks.last.map(UnifiedMarkdownHeightModel.interBlockGap(after:)) ?? 0)
@@ -313,7 +317,6 @@ struct UnifiedTextKit2MarkdownView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
-
 // MARK: - macOS
 
 #if os(macOS)
@@ -332,6 +335,7 @@ final class UnifiedTextKit2TextView: NSTextView {
 struct UnifiedTextKit2Representable: NSViewRepresentable {
     let blocks: [MarkdownBlock]; let textScale: CGFloat; let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?; let onQuoteSelection: ((String) -> Void)?; let onCopy: ((String) -> Void)?
+    var searchQuery: String? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> UnifiedTextKit2TextView {
         let textView = UnifiedTextKit2TextView(usingTextLayoutManager: true)
@@ -366,6 +370,7 @@ struct UnifiedTextKit2Representable: NSViewRepresentable {
         weak var textView: UnifiedTextKit2TextView?
         let sync = UnifiedTextKit2DocumentSync()
         private(set) var usesNonContiguousViewport = false
+        private var highlightState = UnifiedTextKit2SearchHighlight.State()
         init(_ parent: UnifiedTextKit2Representable) { self.parent = parent }
         func update(in textView: UnifiedTextKit2TextView) {
             guard let storage = textView.textStorage ?? textView.textContentStorage?.textStorage else { return }
@@ -381,6 +386,7 @@ struct UnifiedTextKit2Representable: NSViewRepresentable {
                 layoutManager.textViewportLayoutController.layoutViewport()
             }
             if mutated { textView.needsDisplay = true }
+            UnifiedTextKit2SearchHighlight.apply(query: parent.searchQuery, to: textView, state: &highlightState, force: mutated)
         }
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url: URL? = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
@@ -435,6 +441,7 @@ final class UnifiedTextKit2UITextView: UITextView {
 struct UnifiedTextKit2Representable: UIViewRepresentable {
     let blocks: [MarkdownBlock]; let textScale: CGFloat; let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?; let onQuoteSelection: ((String) -> Void)?; let onCopy: ((String) -> Void)?
+    var searchQuery: String? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UnifiedTextKit2UITextView {
         let textView = UnifiedTextKit2UITextView(usingTextLayoutManager: true)

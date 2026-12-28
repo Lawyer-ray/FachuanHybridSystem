@@ -76,7 +76,7 @@ def create_captured_source(
             errors={"capture": str(exc)},
         ) from exc
 
-    _ensure_target_exists(case_id=case_id, contract_id=contract_id)
+    _ensure_target_accessible(case_id=case_id, contract_id=contract_id, user=user)
     content_sha256 = compute_content_sha256(
         content_markdown=content_markdown,
         selected_excerpt=selected_excerpt,
@@ -154,20 +154,27 @@ def _optional_positive_int(value: Any, *, field: str) -> int | None:
     return value
 
 
-def _ensure_target_exists(*, case_id: int | None, contract_id: int | None) -> None:
+def _ensure_target_accessible(*, case_id: int | None, contract_id: int | None, user: Any | None) -> None:
+    """校验绑定目标既存在、又对当前登录用户可访问（防跨案件越权探测与非法绑定）。
+
+    存在性与访问权任一不满足时统一抛同一错误码与文案，避免向调用方泄露
+    「该 ID 是否存在」的差异。
+    """
     if case_id is not None:
         case_model = django_apps.get_model("cases", "Case")
-        if not case_model.objects.filter(pk=case_id).exists():
+        exists = case_model.objects.filter(pk=case_id).exists()
+        if not exists or user is None or not _user_can_access_case(case_id, user):
             raise ValidationException(
-                message="关联案件不存在",
+                message="关联案件不存在或无访问权限",
                 code="CAPTURE_CASE_NOT_FOUND",
                 errors={"case_id": case_id},
             )
     if contract_id is not None:
         contract_model = django_apps.get_model("contracts", "Contract")
-        if not contract_model.objects.filter(pk=contract_id).exists():
+        exists = contract_model.objects.filter(pk=contract_id).exists()
+        if not exists or user is None or not _user_can_access_contract(contract_id, user):
             raise ValidationException(
-                message="关联合同不存在",
+                message="关联合同不存在或无访问权限",
                 code="CAPTURE_CONTRACT_NOT_FOUND",
                 errors={"contract_id": contract_id},
             )

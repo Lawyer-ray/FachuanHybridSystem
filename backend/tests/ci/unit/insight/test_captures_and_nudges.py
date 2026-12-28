@@ -22,6 +22,7 @@ from django.utils import timezone
 from ninja_jwt.tokens import RefreshToken
 
 from apps.cases.models import CaseAssignment, CaseFolderBinding
+from apps.contracts.models import ContractAssignment
 from apps.insight.domain.captures import (
     STATUS_DEGRADED,
     CaptureValidationError,
@@ -42,7 +43,7 @@ from apps.insight.services.nudge_rules import (
 )
 from apps.message_hub.models import InboxMessage, MessageSource, SourceType, UrgencyTag
 from apps.reminders.models import Reminder
-from apps.testing.factories import CaseFactory, LawyerFactory
+from apps.testing.factories import CaseFactory, ContractFactory, LawyerFactory
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 CAPTURE_URL = "/api/v1/insight/captures"
@@ -284,6 +285,50 @@ def test_capture_isolation_separates_lawyers_and_syncs_bound_case_folder(tmp_pat
     assert "示例甲公司买卖合同纠纷一审判决书" in synced_text
     # B 未绑定任何案卷，不产生卷宗同步
     assert result_b["archived_to_case_folder"] is False
+
+
+@pytest.mark.django_db
+def test_capture_rejects_cross_case_binding_without_leaking_existence() -> None:
+    """越权探测：无权律师传他人 case_id 与不存在的 case_id 得到完全一致的拒因，且数据库不落行。"""
+    owner = LawyerFactory()
+    intruder = LawyerFactory()
+    case = CaseFactory()
+    CaseAssignment.objects.create(case=case, lawyer=owner)
+
+    with pytest.raises(capture_service.ValidationException) as forbidden_exc:
+        capture_service.create_captured_source(
+            lawyer_id=intruder.pk, payload=_capture_payload(case_id=case.pk), user=intruder
+        )
+    with pytest.raises(capture_service.ValidationException) as missing_exc:
+        capture_service.create_captured_source(
+            lawyer_id=intruder.pk, payload=_capture_payload(case_id=999_999_999), user=intruder
+        )
+
+    assert forbidden_exc.value.code == missing_exc.value.code == "CAPTURE_CASE_NOT_FOUND"
+    assert forbidden_exc.value.message == missing_exc.value.message == "关联案件不存在或无访问权限"
+    assert CapturedSource.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_capture_rejects_cross_contract_binding_without_leaking_existence() -> None:
+    """合同侧同样防越权探测：无权/不存在 contract_id 拒因一致，数据库不落行。"""
+    owner = LawyerFactory()
+    intruder = LawyerFactory()
+    contract = ContractFactory()
+    ContractAssignment.objects.create(contract=contract, lawyer=owner)
+
+    with pytest.raises(capture_service.ValidationException) as forbidden_exc:
+        capture_service.create_captured_source(
+            lawyer_id=intruder.pk, payload=_capture_payload(contract_id=contract.pk), user=intruder
+        )
+    with pytest.raises(capture_service.ValidationException) as missing_exc:
+        capture_service.create_captured_source(
+            lawyer_id=intruder.pk, payload=_capture_payload(contract_id=999_999_999), user=intruder
+        )
+
+    assert forbidden_exc.value.code == missing_exc.value.code == "CAPTURE_CONTRACT_NOT_FOUND"
+    assert forbidden_exc.value.message == missing_exc.value.message == "关联合同不存在或无访问权限"
+    assert CapturedSource.objects.count() == 0
 
 
 def test_nudge_rules_reminder_due_and_conflict_ranking() -> None:

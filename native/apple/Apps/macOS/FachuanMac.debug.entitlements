@@ -24,6 +24,7 @@
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)top.xlaw.fachuan.mac</string>
+		<string>$(AppIdentifierPrefix)top.xlaw.fachuan.shared</string>
 	</array>
 </dict>
 </plist>

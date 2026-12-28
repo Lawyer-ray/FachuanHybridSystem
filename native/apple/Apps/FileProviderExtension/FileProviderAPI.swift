@@ -31,6 +31,12 @@ enum FileProviderCredentials {
 
     private static func readAccessToken(baseURL: URL) -> String? {
         guard DeploymentIdentity(apiURL: baseURL) != nil else { return nil }
+        // FIX-3：主 App 只把纯 Access Token 写到共享钥匙串组（`top.xlaw.fachuan.shared`），
+        // 扩展优先读该镜像（Refresh Token 永不进入共享组）。
+        if let mirrored = FileProviderTokenMirror.read(apiURL: baseURL) {
+            return mirrored
+        }
+        // 回退：扩展的默认 access group 内旧条目 / 本地调试直接写入的 TokenPair（只取 access）。
         let plan = DeploymentIdentity.keychainPlan(apiURL: baseURL)
         for account in [plan.account] + plan.legacyAccounts {
             if let token = readAccessToken(service: KeychainStore.defaultService, account: account) {

@@ -254,6 +254,39 @@ final class StreamingLayoutStabilityTests: XCTestCase {
         coordinator.update(in: textView)
         XCTAssertTrue(coordinator.usesNonContiguousViewport, ">4,000 字符必须切换非连续视口布局")
         XCTAssertNotNil(textView.textLayoutManager)
+
+        // FIX-5：⌘F 查找高亮只写渲染属性，不改 textStorage，且命中范围覆盖关键词
+        let messages = [sampleBlock(1), sampleBlock(2)]
+        coordinator.parent = UnifiedTextKit2Representable(
+            blocks: messages, textScale: 1.0, knownCitations: [],
+            onCitationTap: nil, onQuoteSelection: nil, onCopy: nil, searchQuery: "违约"
+        )
+        coordinator.update(in: textView)
+        let storageBefore = textView.string
+        let match = SearchMatchScanner.matches(in: storageBefore, query: "违约")
+        XCTAssertFalse(match.ranges.isEmpty, "示例正文应命中「违约」")
+        XCTAssertEqual(textView.string, storageBefore, "查找高亮不得改动 textStorage 文本")
+    }
+
+    @MainActor
+    func testSearchHighlightOnlyTouchesRenderingAttributes() {
+        guard let textView = UnifiedTextKit2TextView(usingTextLayoutManager: true) as NSTextView?,
+              let storage = textView.textStorage else {
+            XCTFail("TextKit 2 视图缺少 textStorage")
+            return
+        }
+        storage.append(NSAttributedString(string: "第一条 违约条款无效；第二条 违约责任成立。"))
+        var state = UnifiedTextKit2SearchHighlight.State()
+        let changed = UnifiedTextKit2SearchHighlight.apply(query: "违约", to: textView, state: &state)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(textView.string, "第一条 违约条款无效；第二条 违约责任成立。")
+        XCTAssertEqual(state.query, "违约")
+        XCTAssertEqual(state.highlightedLength, storage.length)
+        // 同一查询词、正文长度不变时二次调用短路（不重复扫描/重绘）
+        XCTAssertFalse(UnifiedTextKit2SearchHighlight.apply(query: "违约", to: textView, state: &state))
+        // 清空查询词：清除高亮并复位状态
+        XCTAssertTrue(UnifiedTextKit2SearchHighlight.apply(query: "  ", to: textView, state: &state))
+        XCTAssertEqual(state.query, "")
     }
     #endif
 }

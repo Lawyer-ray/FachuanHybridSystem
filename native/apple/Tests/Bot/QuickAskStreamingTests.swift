@@ -474,6 +474,15 @@ final class QuickAskStreamingTests: XCTestCase {
         XCTAssertTrue(provider.contains("QuickAskServiceGate.allows(canUseQuickAsk: canUseQuickAsk(), isPrivacyShielded: isPrivacyShielded())"))
     }
 
+    func testFirstShowAppliesStealthShieldBeforeOrderFrontAndPinPolarity() throws {
+        let panel = try source("Apps/macOS/QuickAskPanelController.swift")
+        XCTAssertTrue(panel.contains("targetPanel.hidesOnDeactivate = !newSession.isPinned"), "未钉住失焦收起、钉住保持显示")
+        XCTAssertFalse(panel.contains("hidesOnDeactivate = newSession.isPinned"), "禁止置顶布尔取反")
+        let applyIdx = try XCTUnwrap(panel.range(of: "ScreenShareStealthController.shared.applyToAllWindows()"))
+        let orderIdx = try XCTUnwrap(panel.range(of: "targetPanel.orderFrontRegardless()"))
+        XCTAssertLessThan(applyIdx.lowerBound, orderIdx.lowerBound, "隐身护盾须先于 orderFrontRegardless 施加")
+    }
+
     func testPanelControllerWiresStreamingSessionWithoutInlineIngest() throws {
         let panel = try source("Apps/macOS/QuickAskPanelController.swift")
         XCTAssertTrue(panel.contains("QuickAskSessionController("))

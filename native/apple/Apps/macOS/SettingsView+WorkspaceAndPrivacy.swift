@@ -100,6 +100,18 @@ extension SettingsView {
             }
         }
 
+        SettingsGroup(title: "访达云盘") {
+            SettingsRow(
+                title: "在访达侧边栏挂载「法穿案卷」云盘",
+                description: "默认关闭。开启并在访达侧边栏「位置」中查看按需拉取的项目与案件案卷；退登或关闭会自动卸载并清除本机缓存。",
+                showsDivider: false
+            ) {
+                Toggle("在访达侧边栏挂载「法穿案卷」云盘", isOn: $settings.fileProviderEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+        }
+
         SettingsGroup(title: "文书工作区") {
             SettingsRow(
                 title: "允许候选稿经确认后写回原 DOCX",

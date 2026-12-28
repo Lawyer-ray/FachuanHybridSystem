@@ -164,6 +164,26 @@
     "命令面板" : {
       "shouldTranslate" : false
     },
+    "在访达侧边栏「位置」中查看按需拉取的项目与案件案卷；退登或关闭会自动卸载并清除本机缓存。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View on-demand contracts and case files under Locations in the Finder sidebar. Signing out or turning this off unmounts it and clears local cache."
+          }
+        }
+      }
+    },
+    "在访达侧边栏挂载「法穿案卷」云盘" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mount the Fachuan Case Vault in the Finder sidebar"
+          }
+        }
+      }
+    },
     "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
       "shouldTranslate" : false
     },

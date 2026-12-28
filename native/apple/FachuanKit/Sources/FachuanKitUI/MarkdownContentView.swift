@@ -16,19 +16,22 @@ public struct MarkdownContentView: View {
     public let onCitationTap: ((Int) -> Void)?
     /// 跨段落划词右键/菜单「引用选段到输入框」回调（流式期间即启用统一 TextKit 2 文本视图）。
     public let onQuoteSelection: ((String) -> Void)?
+    /// FIX-5：会话内查找（⌘F）关键词，透传给 TextKit 2 容器做黄色高亮（不改 textStorage）。
+    public let searchQuery: String?
 
     @Environment(\.markdownRenderCache) private var renderCache
     @Environment(\.fachuanTextScale) private var textScale
 
     public init(text: String, citations: [Citation] = [], streaming: Bool = false,
                 stableID: String? = nil, onCitationTap: ((Int) -> Void)? = nil,
-                onQuoteSelection: ((String) -> Void)? = nil) {
+                onQuoteSelection: ((String) -> Void)? = nil, searchQuery: String? = nil) {
         self.text = text
         self.citations = citations
         self.streaming = streaming
         self.stableID = stableID
         self.onCitationTap = onCitationTap
         self.onQuoteSelection = onQuoteSelection
+        self.searchQuery = searchQuery
     }
 
     private var knownCitations: Set<Int> {
@@ -50,7 +53,8 @@ public struct MarkdownContentView: View {
                             textScale: textScale,
                             knownCitations: knownCitations,
                             onCitationTap: onCitationTap,
-                            onQuoteSelection: onQuoteSelection
+                            onQuoteSelection: onQuoteSelection,
+                            searchQuery: searchQuery
                         )
                     case .card(let parsed, let index):
                         EquatableMarkdownBlockView(
@@ -98,7 +102,6 @@ public struct MarkdownContentView: View {
         case prose([MarkdownBlock])
         case card(MarkdownParsedBlock, Int)
     }
-
     /// 把连续的段落/标题/列表/引用/公式合为统一可跨段拖选段，保留代码卡与表格卡的独立交互。
     private static func groupedSegments(_ blocks: [MarkdownParsedBlock]) -> [RenderSegment] {
         var result: [RenderSegment] = []
@@ -121,7 +124,6 @@ public struct MarkdownContentView: View {
         return result
     }
 }
-
 /// 块级 `Equatable` 隔离视图：
 /// 流式期间前 N-1 个已闭合块完全跳过 `body`、`inlineAttributed` 查表与 SwiftUI diff；
 /// 同时在 `streaming == true` 时延后挂载 `.textSelection(.enabled)`（流式一结束即切入 `SelectableMarkdownView` 支持跨段划词）。
@@ -143,7 +145,6 @@ struct EquatableMarkdownBlockView: View, Equatable {
             && lhs.contentHash == rhs.contentHash
             && lhs.textScale == rhs.textScale
     }
-
     var body: some View {
         switch block {
         case .heading(let level, let content):
@@ -287,7 +288,6 @@ struct EquatableMarkdownBlockView: View, Equatable {
             }
         }
     }
-
     private func tableRow(_ cells: [String], columnCount: Int, isHeader: Bool) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(0..<columnCount, id: \.self) { column in

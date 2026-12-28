@@ -103,7 +103,7 @@ final class QuickAskPanelController {
             self.panel = created
             targetPanel = created
         }
-        targetPanel.hidesOnDeactivate = newSession.isPinned
+        targetPanel.hidesOnDeactivate = !newSession.isPinned
         // 初始态固定 580×176（两段式第一段），再按可见区顶部居中对齐。
         let collapsed = NSRect(origin: .zero, size: QuickAskPanelMetrics.collapsedSize)
         let frameSize = targetPanel.frameRect(forContentRect: collapsed).size
@@ -113,9 +113,9 @@ final class QuickAskPanelController {
             let y = frame.maxY - frameSize.height - 120
             targetPanel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: frameSize.width, height: frameSize.height), display: false)
         }
-        // 焦点时序：先 orderFrontRegardless（App 未激活也能把面板放到本 level 最前，不改变 key/main），
-        // 再 makeKey 让面板成 key（QuickAskPanel.canBecomeKey=true），重建的 contentViewController
-        // 触发 SwiftUI .onAppear { isFocused = true } 落焦；不主动激活整个 App，避免把 Word/PDF 踢到后台。
+        // 先施加隐身护盾（MAC-19 首帧不闪）再 orderFrontRegardless 置本 level 最前；不主动激活 App（避免把 Word/PDF 踢后台），
+        // 随后 makeKey 触发 SwiftUI .onAppear 落焦。
+        ScreenShareStealthController.shared.applyToAllWindows()
         targetPanel.orderFrontRegardless()
         targetPanel.makeKey()
     }

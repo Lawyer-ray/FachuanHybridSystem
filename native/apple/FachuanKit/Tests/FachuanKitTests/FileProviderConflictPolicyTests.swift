@@ -362,6 +362,41 @@ final class FileProviderConflictPolicyTests: XCTestCase {
         XCTAssertFalse(combined.contains("refreshTokens"), "扩展内绝不调用刷新接口")
     }
 
+    // MARK: - FIX-3：共享钥匙串组只镜像 Access Token
+
+    func testTokenMirrorSharedGroupDerivationAndTokenValidation() {
+        XCTAssertEqual(
+            FileProviderTokenMirror.sharedAccessGroup(fromAppGroupIdentifier: "TEAM123456.top.xlaw.fachuan"),
+            "TEAM123456.top.xlaw.fachuan.shared"
+        )
+        XCTAssertNil(FileProviderTokenMirror.sharedAccessGroup(fromAppGroupIdentifier: "group.top.xlaw.fachuan"))
+        XCTAssertNil(FileProviderTokenMirror.sharedAccessGroup(fromAppGroupIdentifier: "TEAM.top.xlaw.other"))
+        XCTAssertNil(FileProviderTokenMirror.sharedAccessGroup(fromAppGroupIdentifier: nil))
+
+        XCTAssertTrue(FileProviderTokenMirror.acceptsAccessToken("eyJhbGciOi.payload.sig"))
+        XCTAssertFalse(FileProviderTokenMirror.acceptsAccessToken(""))
+        XCTAssertFalse(FileProviderTokenMirror.acceptsAccessToken("line1\nline2"), "控制字符拒绝")
+        let apiURL = URL(string: "https://app.xlaw.top/api/v1")!
+        let key = FileProviderTokenMirror.Key.deployment(apiURL: apiURL)
+        XCTAssertEqual(key?.account, "fileprovider.access:tokens", "镜像键与主 token 条目命名空间隔离")
+        XCTAssertNil(FileProviderTokenMirror.Key.deployment(apiURL: URL(string: "ftp://x/y")!))
+    }
+
+    func testMainAppEntitlementsShareAccessGroupAndExtensionReadsMirrorFirst() throws {
+        for path in ["Apps/macOS/FachuanMac.entitlements", "Apps/macOS/FachuanMac.debug.entitlements"] {
+            let text = try source(path)
+            XCTAssertTrue(text.contains("<string>$(AppIdentifierPrefix)top.xlaw.fachuan.mac</string>"), "\(path) 保留原访问组")
+            XCTAssertTrue(text.contains("<string>$(AppIdentifierPrefix)top.xlaw.fachuan.shared</string>"), "\(path) 需补共享访问组")
+        }
+        let api = try source("Apps/FileProviderExtension/FileProviderAPI.swift")
+        let mirrorIdx = try XCTUnwrap(api.range(of: "FileProviderTokenMirror.read(apiURL: baseURL)"))
+        let legacyIdx = try XCTUnwrap(api.range(of: "DeploymentIdentity.keychainPlan(apiURL: baseURL)"))
+        XCTAssertLessThan(mirrorIdx.lowerBound, legacyIdx.lowerBound, "扩展优先读共享组 Access Token 镜像")
+        let mirror = try source("FachuanKit/Sources/FachuanKit/FileProviderTokenMirror.swift")
+        XCTAssertFalse(mirror.contains("pair.refresh"), "镜像器绝不写 Refresh Token")
+        XCTAssertTrue(mirror.contains("accessToken"), "镜像器只接收 accessToken 参数")
+    }
+
     private func base64URL(_ raw: String) -> String {
         Data(raw.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
