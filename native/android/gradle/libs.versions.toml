@@ -32,7 +32,7 @@ markdown = "0.46.0"
 # 测试（REVIEW §2.3）
 junit = "4.13.2"
 robolectric = "4.18.1"
-roborazzi = "1.83.0"
+roborazzi = "1.84.0"
 turbine = "1.2.1"
 
 # 性能基准 / Baseline Profile（J2；生成需真机/模拟器）
