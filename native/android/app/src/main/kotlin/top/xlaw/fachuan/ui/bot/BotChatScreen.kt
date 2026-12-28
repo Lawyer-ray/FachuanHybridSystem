@@ -106,6 +106,7 @@ import top.xlaw.fachuan.core.state.MentionDetector
 import top.xlaw.fachuan.core.state.MessageActions
 import top.xlaw.fachuan.core.state.SessionTitle
 import top.xlaw.fachuan.core.state.SteerPolicy
+import top.xlaw.fachuan.core.state.boundBotName
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.UiTestTags
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
@@ -324,12 +325,15 @@ private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
     val isCompacting by store.stateSlice { it.isCompacting }
     val sessionScope by store.stateSlice { it.scope }
     val session by store.stateSlice { s -> s.sessions.firstOrNull { it.sessionId == s.currentSessionId } }
+    val bots by store.stateSlice { it.bots }
     val firstUserMessage by store.stateSlice { s -> s.messages.firstOrNull { it.role == ChatRole.User }?.content }
     val sessionTitle = session?.title?.takeIf { SessionTitle.shouldShowHeader(it, firstUserMessage) }
     val hasScopeBanner = sessionScope.kind != SessionScope.Kind.Chat
+    // 会话头绑定的专业 Bot 只读胶囊：按 session.botId 在 bots 清单查名字，查不到/清单未加载不显示。
+    val boundBot = boundBotName(session?.botId, bots)
     // 水位未知（stats 未返回 / total<=0）时不显示徽标，避免冷启深链出现「上下文 —」
     val showContextBadge = isCompacting || contextUsage?.percent != null
-    if (sessionTitle == null && !hasScopeBanner && !showContextBadge) return
+    if (sessionTitle == null && !hasScopeBanner && !showContextBadge && boundBot == null) return
 
     Row(
         modifier = Modifier
@@ -349,6 +353,22 @@ private fun BotMetaRow(store: AppSessionStore, actions: BotChatActions) {
                     text = "$kindLabel · $nameText",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+        }
+        if (boundBot != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.testTag(UiTestTags.BOT_BOUND_BOT),
+            ) {
+                Text(
+                    text = "专业 Bot · $boundBot",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -1453,6 +1473,8 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
     val selectedModel by store.stateSlice { it.selectedModel }
     val selectedThinkingLevel by store.stateSlice { it.selectedThinkingLevel }
     val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
+    val bots by store.stateSlice { it.bots }
+    val selectedBotId by store.stateSlice { it.selectedBotId }
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
     val models = selectedBackendOption?.models.orEmpty()
@@ -1482,6 +1504,33 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
             ) {
                 Text("同步待办")
             }
+        }
+
+        if (bots.isNotEmpty()) {
+            Text(
+                text = "专业 Bot",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                bots.forEach { bot ->
+                    SelectablePill(
+                        label = bot.name.ifBlank { bot.botId },
+                        selected = (selectedBotId ?: "").trim() == bot.botId.trim(),
+                        enabled = true,
+                        onClick = { store.selectBot(bot) },
+                        modifier = Modifier.testTag(UiTestTags.botConfigBotPill(bot.botId)),
+                    )
+                }
+            }
+            Text(
+                text = "带范围的 Bot 会切到对应归属的新对话；已建会话不能改绑",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         if (backends.isNotEmpty()) {
