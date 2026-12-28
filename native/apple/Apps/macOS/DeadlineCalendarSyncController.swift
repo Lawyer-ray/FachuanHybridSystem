@@ -46,23 +46,40 @@ final class DeadlineCalendarSyncController {
         lastError = nil
         defer { isSyncing = false }
 
-        do {
-            let eventsGranted = try await store.requestFullAccessToEvents()
-            guard eventsGranted else {
-                markAccessDenied()
-                return false
-            }
-            let remindersGranted = try await store.requestFullAccessToReminders()
-            guard remindersGranted else {
-                markAccessDenied()
-                return false
-            }
-            isEnabled = true
-            defaults.set(true, forKey: Self.enabledDefaultsKey)
-            return true
-        } catch {
+        let storeBox = EventStoreBox(store)
+        let eventsGranted = await Self.requestAccess(storeBox: storeBox, entity: .event)
+        guard eventsGranted else {
             markAccessDenied()
             return false
+        }
+        let remindersGranted = await Self.requestAccess(storeBox: storeBox, entity: .reminder)
+        guard remindersGranted else {
+            markAccessDenied()
+            return false
+        }
+        isEnabled = true
+        defaults.set(true, forKey: Self.enabledDefaultsKey)
+        return true
+    }
+
+    /// `EKEventStore` 非 Sendable，Swift 6.0 不允许把 `@MainActor` 持有的 `store` 直接送进
+    /// nonisolated async 的 `requestFullAccessToEvents()`；改用 completion-handler API +
+    /// continuation 做一次性交接（与下方 `syncedReminders` 同一模式）。
+    private nonisolated static func requestAccess(storeBox: EventStoreBox, entity: EKEntityType) async -> Bool {
+        nonisolated(unsafe) let eventStore = storeBox.store
+        return await withCheckedContinuation { continuation in
+            switch entity {
+            case .event:
+                eventStore.requestFullAccessToEvents { granted, error in
+                    continuation.resume(returning: granted && error == nil)
+                }
+            case .reminder:
+                eventStore.requestFullAccessToReminders { granted, error in
+                    continuation.resume(returning: granted && error == nil)
+                }
+            @unknown default:
+                continuation.resume(returning: false)
+            }
         }
     }
 
@@ -273,6 +290,13 @@ final class DeadlineCalendarSyncController {
     /// 用 `@unchecked Sendable` 盒显式承担跨越 continuation 的交接。
     private struct ReminderFetchBox: @unchecked Sendable {
         let reminders: [EKReminder]
+    }
+
+    /// `EKEventStore` 非 Sendable；只用于把 MainActor 持有的 store 一次性交给
+    /// `nonisolated static` 的授权请求桥（Swift 6.0 的 sending 检查要求显式盒）。
+    private struct EventStoreBox: @unchecked Sendable {
+        let store: EKEventStore
+        init(_ store: EKEventStore) { self.store = store }
     }
 
     private static func hasFullAccess() -> Bool {
