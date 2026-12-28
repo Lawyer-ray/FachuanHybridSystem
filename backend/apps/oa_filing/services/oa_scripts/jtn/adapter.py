@@ -207,6 +207,81 @@ _CATEGORY_BY_CASE_TYPE: dict[str | None, str] = {
     "advisor": "01",
 }
 
+# 案件阶段 → OA stage_id（按 OA 项目类型分组，与 `_map_case_stage` 同一口径）。
+_STAGE_BY_CASE_STAGE: dict[str, dict[str | None, str]] = {
+    "03": {
+        "first_trial": "0301",
+        "second_trial": "0305",
+        "labor_arbitration": "0304",
+        "enforcement": "0314",
+        "apply_retrial": "0310",
+        "retrial_first": "0313",
+        "retrial_second": "0313",
+        "rehearing_first": "0313",
+        "rehearing_second": "0313",
+        "petition": "0308",
+        "apply_protest": "0309",
+        "petition_protest": "0309",
+        "review": "0310",
+    },
+    "04": {
+        "administrative_review": "0401",
+        "first_trial": "0402",
+        "second_trial": "0403",
+        "retrial_first": "0404",
+        "retrial_second": "0405",
+        "petition": "0406",
+        "apply_retrial": "0408",
+        "review": "0409",
+        "rehearing_first": "0410",
+        "rehearing_second": "0411",
+    },
+    "05": {
+        "private_prosecution": "0500",
+        "investigation": "0501",
+        "prosecution_review": "0502",
+        "first_trial": "0503",
+        "second_trial": "0504",
+        "retrial_first": "0507",
+        "retrial_second": "0508",
+        "petition": "0509",
+        "review": "0510",
+        "death_penalty_review": "0511",
+        "rehearing_first": "0512",
+        "rehearing_second": "0513",
+        "apply_retrial": "0509",
+        "apply_protest": "0509",
+        "petition_protest": "0509",
+    },
+}
+
+# 无案件时从合同名称兜底的阶段关键词（顺序即优先级：更具体的阶段在前，
+# 避免「重审一审」被「一审」先吞、「再审一审」被「再审」先吞）。
+_STAGE_KEYWORD_RULES: tuple[tuple[str, str], ...] = (
+    ("再审一审", "rehearing_first"),
+    ("再审二审", "rehearing_second"),
+    ("重审一审", "retrial_first"),
+    ("重审二审", "retrial_second"),
+    ("死刑复核", "death_penalty_review"),
+    ("审查起诉", "prosecution_review"),
+    ("劳动仲裁", "labor_arbitration"),
+    ("行政复议", "administrative_review"),
+    ("申请再审", "apply_retrial"),
+    ("申请抗诉", "apply_protest"),
+    ("申诉抗诉", "petition_protest"),
+    ("破产债权申报", "bankruptcy_claim"),
+    ("二审", "second_trial"),
+    ("上诉", "second_trial"),
+    ("一审", "first_trial"),
+    ("侦查", "investigation"),
+    ("自诉", "private_prosecution"),
+    ("执行", "enforcement"),
+    ("再审", "apply_retrial"),
+    ("提审", "review"),
+    ("申诉", "petition"),
+    ("破产", "bankruptcy_claim"),
+)
+
 # 利冲表「法律地位」取值（通用原告/被告/第三人标签，与阶段无关的保守映射）
 _CONFLICT_RELATION_BY_STATUS: dict[str, str] = {
     "plaintiff": "01",
@@ -276,6 +351,25 @@ def format_contract_amount(amount: Decimal | None) -> str:
     if amount is None:
         return ""
     return f"{amount:.2f}"
+
+
+def map_stage_code(category: str, stage_code: str | None) -> str:
+    """案件阶段码 → OA stage_id；未命中/为空时回落该类型的默认起始审级。"""
+    if category == "03":
+        mapping, default = _STAGE_BY_CASE_STAGE["03"], "0301"
+    elif category == "04":
+        mapping, default = _STAGE_BY_CASE_STAGE["04"], "0402"
+    else:
+        mapping, default = _STAGE_BY_CASE_STAGE["05"], "0503"
+    return mapping.get(stage_code or "", default)
+
+
+def infer_stage_code_from_text(text: str) -> str:
+    """从合同名称/案由文本推断案件阶段码（无案件时的兜底线索）；无线索返回空串。"""
+    for keyword, code in _STAGE_KEYWORD_RULES:
+        if keyword in text:
+            return code
+    return ""
 
 
 def map_case_contact(clients: list[Any]) -> tuple[str, str]:
@@ -511,17 +605,15 @@ class JTNAdapter(
             # 民事案由用于业务种类映射；案由缺失时用案件名称兜底
             cause_text = str(getattr(case, "cause_of_action", "") or "") or str(getattr(case, "name", "") or "")
         else:
+            # 诉讼/仲裁项目还没建案件（如刑事侦查阶段委托会见，合同下暂无案件卡）时
+            # 也必须能立案：项目类型按合同 case_type 映射（criminal→05，绝不回落
+            # 顾问 01），阶段取合同勾选的首个代理阶段 / 名称关键词 / 类型默认起始审级，
+            # 代理何方按阶段选项推导（行政/刑事阶段未实测选项表时留空由用户在 OA 手选）。
+            # OA 提交的是草稿，用户可在「我的申请列表」里改阶段与地位，不能因为
+            # 系统里还没建案件就整单拒绝。
             category = self._map_contract_category(contract)
-            if category not in ("01", "02"):
-                # 诉讼/仲裁类项目没有案件 → 阶段与「代理何方」无从推导，硬提交只会得到
-                # 一张项目类型对、阶段和地位全错的卷。宁可报错，也不静默错建。
-                raise ScriptExecutionError(
-                    f"「{contract.name}」是诉讼/仲裁类项目，但系统里没有对应的案件："
-                    "请先建本案案件（或在案件卡里提交 OA 建卷），再从这里提交；"
-                    "否则 OA 会把这张卷建成顾问项目。"
-                )
-            stage = ""
-            which_side = "01"
+            stage = self._map_contract_stage(contract, category)
+            which_side = map_which_side_value("", stage) if stage else "01"
             start_date = str(contract.start_date) if contract.start_date else ""
             cause_text = str(contract.name or "")
 
@@ -959,7 +1051,7 @@ class JTNAdapter(
         """项目级建卷时挑出「代表这一张卷的案件」；返回 None 表示委托下确实没有案件。
 
         OA 的卷是**一个委托一张**，但立案表单仍要求填阶段与代理何方，所以项目级提交
-        也必须落到某个具体案件上（见 execute_filing 里那段事故注释）。
+        优先落到某个具体案件上；委托下没有案件时由 `_map_contract_stage` 从合同推导。
 
         选取规则（可预测优先）：
         1. 只有一个案件 → 就是它；
@@ -992,59 +1084,29 @@ class JTNAdapter(
         category = self._map_case_category(case)
         if category in ("01", "02"):
             return ""
+        return map_stage_code(category, getattr(case, "current_stage", None))
 
-        stage: str | None = case.current_stage
+    def _map_contract_stage(self, contract: Any, category: str) -> str:
+        """无案件时从合同推导 OA stage_id。
 
-        civil: dict[str | None, str] = {
-            "first_trial": "0301",
-            "second_trial": "0305",
-            "labor_arbitration": "0304",
-            "enforcement": "0314",
-            "apply_retrial": "0310",
-            "retrial_first": "0313",
-            "retrial_second": "0313",
-            "rehearing_first": "0313",
-            "rehearing_second": "0313",
-            "petition": "0308",
-            "apply_protest": "0309",
-            "petition_protest": "0309",
-            "review": "0310",
-        }
-        admin: dict[str | None, str] = {
-            "administrative_review": "0401",
-            "first_trial": "0402",
-            "second_trial": "0403",
-            "retrial_first": "0404",
-            "retrial_second": "0405",
-            "petition": "0406",
-            "apply_retrial": "0408",
-            "review": "0409",
-            "rehearing_first": "0410",
-            "rehearing_second": "0411",
-        }
-        criminal: dict[str | None, str] = {
-            "private_prosecution": "0500",
-            "investigation": "0501",
-            "prosecution_review": "0502",
-            "first_trial": "0503",
-            "second_trial": "0504",
-            "retrial_first": "0507",
-            "retrial_second": "0508",
-            "petition": "0509",
-            "review": "0510",
-            "death_penalty_review": "0511",
-            "rehearing_first": "0512",
-            "rehearing_second": "0513",
-            "apply_retrial": "0509",
-            "apply_protest": "0509",
-            "petition_protest": "0509",
-        }
-
-        if category == "03":
-            return civil.get(stage, "0301")
-        if category == "04":
-            return admin.get(stage, "0402")
-        return criminal.get(stage, "0503")
+        优先取合同勾选的第一项代理阶段（一个委托勾多个审级时，OA 卷取起始审级）；
+        未勾选时从合同名称里找阶段关键词（如「侦查阶段」）；仍无线索则取该类型
+        默认起始审级。只影响 OA 草稿的默认值，用户可在 OA 里改。
+        """
+        if category in ("01", "02"):
+            return ""
+        stages = [str(s) for s in (getattr(contract, "representation_stages", None) or [])]
+        if stages:
+            return map_stage_code(category, stages[0])
+        inferred = infer_stage_code_from_text(str(getattr(contract, "name", "") or ""))
+        if inferred:
+            logger.info(
+                "合同未勾选代理阶段，按名称推断阶段: contract=%s stage=%s",
+                getattr(contract, "id", None),
+                inferred,
+            )
+            return map_stage_code(category, inferred)
+        return map_stage_code(category, None)
 
     async def _async_map_which_side(self, case: Any, contract_id: int) -> str:
         """从我方当事人诉讼地位推断代理何方（按阶段映射，见 _WHICH_SIDE_* 注释）。"""

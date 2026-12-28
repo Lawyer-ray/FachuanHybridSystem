@@ -319,8 +319,8 @@ class TestExecuteFiling:
         assert case_info.kindtype == "KindType03_04"
 
     @pytest.mark.asyncio
-    async def test_litigation_without_case_raises(self, _models: dict[str, MagicMock]):
-        """诉讼项目但系统里没案件 → 报错，绝不静默建成顾问卷。"""
+    async def test_litigation_without_case_uses_contract_category(self, _models: dict[str, MagicMock]):
+        """诉讼项目没建案件也要能立案：按合同类型映射项目类型，绝不回落顾问 01。"""
         _models["Contract"].objects.aget = AsyncMock(
             return_value=SimpleNamespace(
                 id=1,
@@ -334,8 +334,69 @@ class TestExecuteFiling:
             )
         )
         adapter = JTNAdapter("acc", "p")
-        with pytest.raises(ScriptExecutionError, match="顾问项目"):
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
             await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "03"
+        assert case_info.stage == "0301"
+        assert case_info.which_side == "01"
+        assert case_info.kindtype == "KindType03_04"
+
+    @pytest.mark.asyncio
+    async def test_criminal_without_case_infers_investigation_stage(self, _models: dict[str, MagicMock]):
+        """刑事案件无案件卡（如侦查阶段委托会见）→ category=05，阶段按名称推断侦查 0501。"""
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=478,
+                name="缪某就其父亲涉嫌对非国家工作人员行贿罪一案侦查阶段委托会见一次",
+                case_type="criminal",
+                representation_stages=[],
+                start_date=date(2026, 12, 28),
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=478, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0501"
+        # 刑事阶段未实测代理何方选项表，留空由用户在 OA 手选（不硬填原告 01）
+        assert case_info.which_side == ""
+        assert case_info.start_date == "2026-12-28"
+
+    @pytest.mark.asyncio
+    async def test_criminal_without_case_defaults_to_first_trial_when_no_clue(self, _models: dict[str, MagicMock]):
+        """刑事合同既未勾代理阶段、名称也无阶段关键词 → 默认一审 0503。"""
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=1,
+                name="刑事辩护委托合同",
+                case_type="criminal",
+                representation_stages=[],
+                start_date=None,
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "05"
+        assert case_info.stage == "0503"
 
     @pytest.mark.asyncio
     async def test_no_principal_raises(self, monkeypatch: pytest.MonkeyPatch):
