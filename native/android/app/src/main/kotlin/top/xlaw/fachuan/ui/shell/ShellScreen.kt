@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -1040,7 +1041,12 @@ private fun SegmentButton(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-            ),
+            )
+            // TalkBack / uiautomator 合并语义：节点 content-desc 非空（Bot/Web），selected 仍由
+            // selectable 提供（「Bot，标签页，已选中」）；子 Icon 无描述、Text 不再单独成节点。
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -1058,6 +1064,26 @@ private fun SegmentButton(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
             color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 双栏侧栏内容外框（B15 修复 R13 P1 回归）：宽度由 `AdaptiveBotShell` 的双栏槽位统一按
+ * `SIDEBAR_WIDTH_FRACTION`（32%）限制，本 Row 必须**占满槽位**（`fillMaxWidth()`），
+ * 不能再乘一次 0.32f——否则侧栏实际宽度变成 0.32×0.32=10.24% 屏宽（R13 实测 262px/1137dp）。
+ * 右侧 0.5dp 竖向分隔线随内容一起收起/展开。
+ */
+@Composable
+internal fun BotSidebarFrame(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val semantic = LocalFachuanColors.current
+    Row(modifier = modifier.fillMaxWidth().fillMaxHeight()) {
+        content()
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .background(semantic.border)
+                .padding(horizontal = 0.5.dp),
         )
     }
 }
@@ -1089,7 +1115,7 @@ private fun BotTabContent(
         sidebarCollapsed = sidebarCollapsed,
         onToggleSidebar = onToggleSidebar,
         drawer = {
-            Row(modifier = Modifier.fillMaxWidth(0.32f).fillMaxHeight()) {
+            BotSidebarFrame {
                 ShellDrawerContent(
                     store = store,
                     modifier = Modifier
@@ -1105,12 +1131,6 @@ private fun BotTabContent(
                     onLogout = onLogout,
                     showSidebarCollapse = true,
                     onCollapseSidebar = onToggleSidebar,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .background(semantic.border)
-                        .padding(horizontal = 0.5.dp),
                 )
             }
         },
@@ -1289,15 +1309,18 @@ private fun DrawerHeaderAction(
     modifier: Modifier = Modifier,
 ) {
     if (show) {
+        // 48dp 实心触控目标（不再用 36dp 视觉尺寸压掉 minimumInteractiveComponentSize 的 48dp），
+        // 并把 contentDescription 挂在 IconButton 自身语义节点上——uiautomator 拿到的就是
+        // testTag 所在节点的 bounds ≥ 48×48dp 且 content-desc 非空（R13 P3-1）。
         IconButton(
             onClick = onClick,
             modifier = modifier
-                .minimumInteractiveComponentSize()
-                .size(36.dp),
+                .size(48.dp)
+                .semantics { this.contentDescription = contentDescription },
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 modifier = Modifier.size(19.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
