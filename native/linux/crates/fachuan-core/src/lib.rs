@@ -4,6 +4,16 @@
 pub mod api;
 pub mod auth;
 pub mod background_model;
+pub mod case_deadline;
+pub mod chat_scroll;
+pub mod command_palette;
+pub mod context_menu;
+pub mod device_tool;
+pub mod legal_citation;
+pub mod mcp;
+pub mod multi_lane;
+pub mod nudge;
+pub mod turn_outline;
 pub mod citation_view;
 pub mod diff_model;
 pub mod draft;
