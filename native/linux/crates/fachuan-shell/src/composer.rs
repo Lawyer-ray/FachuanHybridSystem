@@ -21,8 +21,14 @@ use crate::bot_tab::BotState;
 
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS: [&str; 8] = ["pdf", "docx", "doc", "png", "jpg", "jpeg", "tif", "tiff"];
+// 输入框高度基线（100% 界面字号）。字号倍率非 1.0 时由 `input_height_metrics` 一起放大：
+// `.composer-text` 属内容域，按完整倍率长，高度不跟着长的话 160% 字号的文字会被裁掉。
 const INPUT_MIN_HEIGHT: i32 = 36;
 const INPUT_MAX_HEIGHT: i32 = 140;
+/// 单行行高基线（像素）。
+const INPUT_LINE_HEIGHT: i32 = 22;
+/// 上下内边距合计基线（像素）。
+const INPUT_PADDING: i32 = 14;
 
 pub struct ComposerCallbacks {
     pub on_send: Rc<dyn Fn()>,
@@ -212,8 +218,9 @@ impl Composer {
         input_view.add_css_class("composer-text");
         let input_scroll = gtk4::ScrolledWindow::new();
         input_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        input_scroll.set_min_content_height(INPUT_MIN_HEIGHT);
-        input_scroll.set_max_content_height(INPUT_MAX_HEIGHT);
+        let input_metrics = input_height_metrics(ctx.settings.borrow().text_scale);
+        input_scroll.set_min_content_height(input_metrics.min);
+        input_scroll.set_max_content_height(input_metrics.max);
         input_scroll.set_propagate_natural_height(true);
         input_scroll.set_hexpand(true);
         input_scroll.set_child(Some(&input_view));
@@ -1245,10 +1252,13 @@ impl Composer {
     }
 
     fn adjust_input_height(&self) {
+        // 每次重算都读当前界面字号：快捷键改字号后用户一敲字（或刷新）就跟上。
+        let metrics = input_height_metrics(self.ctx.settings.borrow().text_scale);
         let buffer = self.input_view.buffer();
         let lines = buffer.line_count().clamp(1, 7) as i32;
-        let height = (lines * 22 + 14).clamp(INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT);
+        let height = (lines * metrics.line + metrics.padding).clamp(metrics.min, metrics.max);
         self.input_scroll.set_min_content_height(height);
+        self.input_scroll.set_max_content_height(metrics.max);
     }
 
     fn request_mention_candidates(&self, query: &str) {
@@ -2282,6 +2292,33 @@ fn preview_button_available(loading_history: bool, streaming: bool, has_text: bo
     !loading_history && preview_button_visible(streaming, has_text)
 }
 
+/// 输入框高度参数（像素）：空态最小高度 / 单行行高 / 上下内边距合计 / 自动长高上限。
+/// 默认 100% 时逐项等于旧常量（36 / 22 / 14 / 140）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InputHeightMetrics {
+    min: i32,
+    line: i32,
+    padding: i32,
+    max: i32,
+}
+
+/// 输入框高度推演（纯函数）：按界面字号倍率（内容域完整倍率）放大输入区高度，
+/// 保证放大字号后文字不被基线 36px 的行高裁掉。倍率统一走 `settings::text_scale::clamped`。
+fn input_height_metrics(text_scale: f64) -> InputHeightMetrics {
+    let factor = crate::settings::text_scale::clamped(text_scale);
+    InputHeightMetrics {
+        min: scaled_px(INPUT_MIN_HEIGHT, factor),
+        line: scaled_px(INPUT_LINE_HEIGHT, factor),
+        padding: scaled_px(INPUT_PADDING, factor),
+        max: scaled_px(INPUT_MAX_HEIGHT, factor),
+    }
+}
+
+/// 基线像素 × 倍率，四舍五入到整像素。
+fn scaled_px(base: i32, factor: f64) -> i32 {
+    (f64::from(base) * factor).round() as i32
+}
+
 /// 空输入框占位文案（对齐 Apple `ComposerView.placeholder` 的优先级）：
 /// 流式（可插话 / 生成中）→ 后台模式 → 归属（本案 / 本委托）→ 默认（UX-248）。
 fn placeholder_text(
@@ -2309,8 +2346,54 @@ fn placeholder_text(
 
 #[cfg(test)]
 mod tests {
-    use super::placeholder_text;
+    use super::{input_height_metrics, placeholder_text, InputHeightMetrics};
     use fachuan_core::ScopeKind;
+
+    /// 输入框高度随界面字号放大：100% 严格等于旧常量，160% 各项 ×1.6（四舍五入）。
+    #[test]
+    fn input_height_metrics_follow_text_scale() {
+        let base = input_height_metrics(1.0);
+        assert_eq!(
+            base,
+            InputHeightMetrics {
+                min: 36,
+                line: 22,
+                padding: 14,
+                max: 140,
+            }
+        );
+
+        // 160%：36 × 1.6 = 57.6 → 58，140 × 1.6 = 224，22 × 1.6 → 35，14 × 1.6 → 22。
+        let large = input_height_metrics(1.6);
+        assert_eq!(large.min, 58);
+        assert_eq!(large.line, 35);
+        assert_eq!(large.padding, 22);
+        assert_eq!(large.max, 224);
+
+        // 90%：36 × 0.9 = 32.4 → 32。
+        assert_eq!(input_height_metrics(0.9).min, 32);
+        // 越界 / 非有限值先走 settings::text_scale::clamped（9.0 → 1.65，NaN → 100%）。
+        assert_eq!(input_height_metrics(9.0), input_height_metrics(1.65));
+        assert_eq!(input_height_metrics(f64::NAN), base);
+
+        // 任一档位下：上限必须大于下限，且单行高度 + 内边距不被上限吃掉。
+        for scale in [0.9, 1.0, 1.3, 1.6, 1.65] {
+            let metrics = input_height_metrics(scale);
+            assert!(
+                metrics.max > metrics.min,
+                "倍率 {scale} 下 max {} 未大于 min {}",
+                metrics.max,
+                metrics.min
+            );
+            assert!(
+                metrics.line + metrics.padding < metrics.max,
+                "倍率 {scale} 下单行高度 {}+{} 超过上限 {}",
+                metrics.line,
+                metrics.padding,
+                metrics.max
+            );
+        }
+    }
 
     #[test]
     fn placeholder_text_follows_apple_priority() {
