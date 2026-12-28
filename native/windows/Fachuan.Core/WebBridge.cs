@@ -19,6 +19,28 @@ public static class WebBridge
     public static string JsStringLiteral(string value) => JsonSerializer.Serialize(value);
 
     /// <summary>
+    /// WebBridge v2（MAC-06）并排标记 documentStart 脚本：React 启动前写入
+    /// <c>window.__FACHUAN_NATIVE_SPLIT__ = true</c>，前端 nativeBridge.ts 据此隐藏 Web 端重复的
+    /// AI 入口（普通浏览器/非并排态零副作用）。只在真正进入并排布局后由宿主额外注册
+    /// (<c>AddScriptToExecuteOnDocumentCreatedAsync</c>)；脚本本身只认主框架，iframe 不写标记。
+    /// 脚本不内插任何外部输入，唯一的动态片段是 <see cref="NativeBridgeProtocol.SplitLayoutFlag"/>
+    /// 这个裸 JS 标识符常量，因此不存在转义面。
+    /// </summary>
+    public static string SplitFlagScript() => SplitFlagTemplate;
+
+    private static readonly string SplitFlagTemplate = $$"""
+    (function () {
+      // Only the top-level document may declare itself the native split layout (not iframes).
+      try { if (window.top !== window) { return; } } catch (e) { return; }
+      try { window.{{NativeBridgeProtocol.SplitLayoutFlag}} = true; } catch (e) {}
+      // 前端 nativeBridge.ts 监听同一通知，实现运行中切换时立即隐藏/恢复 Web 端入口。
+      try {
+        window.dispatchEvent(new CustomEvent('fachuan:native-split', { detail: { enabled: true } }));
+      } catch (e) {}
+    })();
+    """;
+
+    /// <summary>
     /// documentStart bootstrap:
     /// 1) write api_base_url;
     /// 2) restore tokens in localStorage from the same-origin cookies the shell keeps;

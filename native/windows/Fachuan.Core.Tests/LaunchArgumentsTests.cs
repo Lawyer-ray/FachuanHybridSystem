@@ -94,4 +94,36 @@ public class LaunchArgumentsTests
         var r = LaunchArguments.Parse(new[] { "exe", "--session", SessionA, "--session", "../evil" });
         Assert.Null(r.SessionId);
     }
+
+    [Fact]
+    public void ParsesDeepLinkAsBareArgumentOrUrlFlag()
+    {
+        var sessionLink = $"fachuan://session/{SessionA}";
+        Assert.Equal(sessionLink, LaunchArguments.ParseCommandLine($"Fachuan.Shell.exe {sessionLink}").DeepLink);
+        Assert.Equal(sessionLink, LaunchArguments.ParseCommandLine($"Fachuan.Shell.exe --url {sessionLink}").DeepLink);
+        Assert.Equal(sessionLink, LaunchArguments.Parse(new[] { "exe", "--url=" + sessionLink }).DeepLink);
+        // The scheme prefix is case-insensitive, like DeepLinkParser.Parse; the argument is kept verbatim.
+        Assert.Equal("FACHUAN://session/" + SessionA,
+            LaunchArguments.Parse(new[] { "exe", "FACHUAN://session/" + SessionA }).DeepLink);
+        // A deep link does not collide with the existing flags and is kept verbatim (the shell re-parses it).
+        var both = LaunchArguments.Parse(new[] { "exe", "--session", SessionB, "fachuan://task-center" });
+        Assert.Equal(SessionB, both.SessionId);
+        Assert.Equal("fachuan://task-center", both.DeepLink);
+        Assert.False(both.IsEmpty);
+    }
+
+    [Fact]
+    public void NonDeepLinkUrlArgumentAndUnsafeDeepLinksAreDropped()
+    {
+        // --url with a web address is not a deep link and must not consume the flag as a session/approval.
+        var https = LaunchArguments.Parse(new[] { "exe", "--url", "https://example.invalid/x" });
+        Assert.Null(https.DeepLink);
+        Assert.True(https.IsEmpty);
+        // Control characters and oversized arguments are rejected before DeepLinkParser sees them.
+        Assert.Null(LaunchArguments.Parse(new[] { "exe", "fachuan://task\u0001-center" }).DeepLink);
+        Assert.Null(LaunchArguments.Parse(new[] { "exe", "fachuan://" + new string('a', LaunchArguments.MaxDeepLinkLength) }).DeepLink);
+        Assert.Null(LaunchArguments.Parse(new[] { "exe", "--url" }).DeepLink);
+        // An unknown scheme never becomes a deep link.
+        Assert.Null(LaunchArguments.Parse(new[] { "exe", "other://session/" + SessionA }).DeepLink);
+    }
 }

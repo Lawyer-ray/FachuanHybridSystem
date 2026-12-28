@@ -5,6 +5,7 @@ using Fachuan.Shell.Services;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -39,7 +40,8 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 
     public string DisplayTitle => SessionText.DisplayTitle(Session.Title);
     public string TimeLabel => TimeText.ShortDate(Session.UpdatedAt);
-    public bool IsRunning => Session.TaskState is "running" or "pending";
+    /// <summary>Row spinner: same "active task" predicate the search ranking uses (queued or running).</summary>
+    public bool IsRunning => AgentTaskState.IsActive(Session.TaskState);
     public Visibility RunningVisibility => IsRunning ? Visibility.Visible : Visibility.Collapsed;
     public FontWeight TitleWeight => _isActive ? FontWeights.SemiBold : FontWeights.Normal;
 
@@ -56,7 +58,7 @@ public sealed class SessionRowVm : INotifyPropertyChanged
         var wasActive = _isActive;
         var titleChanged = old.Title != session.Title;
         var timeChanged = old.UpdatedAt != session.UpdatedAt;
-        var runningChanged = (old.TaskState is "running" or "pending") != (session.TaskState is "running" or "pending");
+        var runningChanged = AgentTaskState.IsActive(old.TaskState) != AgentTaskState.IsActive(session.TaskState);
         var scopeChanged = old.ScopeName != session.ScopeName || old.Origin != session.Origin;
         Session = session;
         _isActive = isActive;
@@ -90,11 +92,20 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 public sealed partial class SessionSidebarView : UserControl
 {
     private readonly ObservableCollection<SessionRowVm> _items = new();
+    private readonly ObservableCollection<SessionRowVm> _archivedItems = new();
     private readonly MenuFlyout _rowMenu;
+    private readonly MenuFlyoutItem _pinItem;
+    private readonly MenuFlyoutItem _archiveItem;
+    private readonly MenuFlyoutItem _markReadItem;
     private SessionRowVm? _menuTarget;
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
     private IReadOnlyList<ScopeOption> _scopeOptions = Array.Empty<ScopeOption>();
     private string? _activeSessionId;
+    // Local-only session prefs (pin / archive / read marks) + active quick filter, scoped to the
+    // signed-in account by _accountKey (SessionLocalStateFile). Never sent to the server.
+    private SessionLocalState _localState = SessionLocalState.Empty;
+    private SessionQuickFilter _quickFilter = SessionQuickFilter.Recent;
+    private string? _accountKey;
     private string _searchQuery = "";
     private readonly ImeGuard _searchIme = new();
     private bool _syncingSelection;
@@ -121,6 +132,21 @@ public sealed partial class SessionSidebarView : UserControl
         // Single shared context menu: one set of MenuFlyoutItems for every row, opened through
         // ContextRequested so mouse right-click, Shift+F10/Menu key and touch long-press all work.
         _rowMenu = new MenuFlyout();
+        _pinItem = new MenuFlyoutItem { Text = "置顶" };
+        _pinItem.Click += (_, _) =>
+        {
+            if (_menuTarget != null) ApplyLocalState(_localState.TogglingPinned(_menuTarget.SessionId));
+        };
+        _archiveItem = new MenuFlyoutItem { Text = "归档" };
+        _archiveItem.Click += (_, _) =>
+        {
+            if (_menuTarget != null) ApplyLocalState(_localState.TogglingArchived(_menuTarget.SessionId));
+        };
+        _markReadItem = new MenuFlyoutItem { Text = "标为已读" };
+        _markReadItem.Click += (_, _) =>
+        {
+            if (_menuTarget != null) MarkSessionRead(_menuTarget.SessionId);
+        };
         var rename = new MenuFlyoutItem { Text = "重命名…" };
         rename.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2 });
         rename.Click += (_, _) =>
@@ -133,9 +159,15 @@ public sealed partial class SessionSidebarView : UserControl
         {
             if (_menuTarget != null) DeleteRequested?.Invoke(_menuTarget.Session);
         };
+        _rowMenu.Items.Add(_pinItem);
+        _rowMenu.Items.Add(_archiveItem);
+        _rowMenu.Items.Add(_markReadItem);
+        _rowMenu.Items.Add(new MenuFlyoutSeparator());
         _rowMenu.Items.Add(rename);
         _rowMenu.Items.Add(delete);
         SessionList.ContextRequested += SessionList_ContextRequested;
+        ArchivedList.ContextRequested += SessionList_ContextRequested;
+        ArchivedList.ItemsSource = _archivedItems;
         SessionList.ContainerContentChanging += SessionList_ContainerContentChanging;
         ActualThemeChanged += (_, _) => RefreshRealizedHighlights();
         // MenuFlyoutItem accelerators only fire while the flyout is open; register F2/Delete on the
@@ -165,7 +197,7 @@ public sealed partial class SessionSidebarView : UserControl
 
     private SessionRowVm? ResolveMenuTarget()
     {
-        var target = _menuTarget ?? SessionList.SelectedItem as SessionRowVm;
+        var target = _menuTarget ?? SessionList.SelectedItem as SessionRowVm ?? ArchivedList.SelectedItem as SessionRowVm;
         _menuTarget = null;
         return target;
     }
@@ -181,6 +213,23 @@ public sealed partial class SessionSidebarView : UserControl
     {
         SidebarUserName.Text = name;
         SidebarAvatar.Text = initial;
+        // The sidebar has no user object of its own: the display name doubles as the storage
+        // namespace for this account's local pin/archive/read prefs (SetAccountKey re-reads it).
+        SetAccountKey(name);
+    }
+
+    /// <summary>
+    /// Binds the account whose local session prefs (pin / archive / read + quick filter) this
+    /// sidebar shows. Switching account reloads them from disk so the next account never inherits
+    /// the previous one's pins or archive cut.
+    /// </summary>
+    public void SetAccountKey(string? accountKey)
+    {
+        var key = (accountKey ?? "").Trim();
+        if (string.Equals(key, _accountKey, StringComparison.Ordinal)) return;
+        _accountKey = key;
+        _localState = LoadLocalState();
+        ApplyFilter();
     }
 
     /// <summary>
@@ -202,6 +251,8 @@ public sealed partial class SessionSidebarView : UserControl
             UserName = SidebarUserName.Text ?? "",
             UserInitial = SidebarAvatar.Text ?? "",
             ScopeOptions = _scopeOptions,
+            LocalStateJson = _accountKey == null ? "" : _localState.Serialize(),
+            QuickFilter = _quickFilter.ToString(),
         });
         _searchDebounce?.Stop();
         _searchIme.Reset();
@@ -213,6 +264,11 @@ public sealed partial class SessionSidebarView : UserControl
         _searchQuery = state.SearchQuery;
         _announcedFilteredEmpty = state.AnnouncedFilteredEmpty;
         SetUser(state.UserName, state.UserInitial);
+        // SetUser above bound the (now empty) account key: drop the in-memory local prefs too and
+        // forget the key so the next sign-in reloads from disk instead of reusing this account's.
+        _accountKey = null;
+        _localState = SessionLocalState.Empty;
+        _quickFilter = SessionQuickFilter.Recent;
         UpdateScopeOptions(state.ScopeOptions);
         if ((SearchBox.Text ?? "").Length > 0) SearchBox.Text = state.SearchBoxText;
         ApplyFilter();
@@ -299,8 +355,24 @@ public sealed partial class SessionSidebarView : UserControl
 
         var query = _searchQuery;
         var hits = SessionSearch.Rank(_allSessions, query);
+        // The active quick filter and the local archive cut are view-only: SessionLocalState owns
+        // the predicates (Core) so counts, filters and the archived section can never disagree.
+        var visibleIds = new HashSet<string>(
+            SessionLocalState.Filter(_allSessions, _quickFilter, _localState).Select(s => s.SessionId),
+            StringComparer.Ordinal);
         var wanted = new List<RowWant>(hits.Count);
-        foreach (var hit in hits) wanted.Add(new RowWant(hit.Session, hit.TitleMatchStart, hit.TitleMatchLength));
+        foreach (var hit in hits)
+        {
+            if (visibleIds.Contains(hit.Session.SessionId))
+            {
+                wanted.Add(new RowWant(hit.Session, hit.TitleMatchStart, hit.TitleMatchLength));
+            }
+        }
+        var archivedWanted = new List<RowWant>();
+        foreach (var session in SessionLocalState.Archived(_allSessions, _localState, query))
+        {
+            archivedWanted.Add(new RowWant(session, -1, 0));
+        }
 
         // Collection edits below can make WinUI clear/move the selected container; guard the whole
         // reconcile (not just the SelectedItem assignment) so no spurious SessionSelected fires.
@@ -323,12 +395,21 @@ public sealed partial class SessionSidebarView : UserControl
             {
                 SessionList.SelectedItem = selected;
             }
+            SessionListSync.Apply(
+                _archivedItems,
+                archivedWanted,
+                vm => vm.SessionId,
+                w => w.Session.SessionId,
+                (existing, w) => existing.Update(w.Session, w.Session.SessionId == _activeSessionId, w.MatchStart, w.MatchLength),
+                w => new SessionRowVm(w.Session, w.Session.SessionId == _activeSessionId, w.MatchStart, w.MatchLength));
         }
         finally
         {
             _syncingSelection = false;
         }
 
+        UpdateArchivedSection(archivedWanted.Count);
+        UpdateQuickFilterButtons();
         UpdateEmptyState();
         RefreshRealizedHighlights();
 
@@ -377,6 +458,104 @@ public sealed partial class SessionSidebarView : UserControl
             if (ReferenceEquals(cur, ancestor)) return true;
         }
         return false;
+    }
+
+    // MARK: - Local prefs (pin / archive / read) and quick filters
+
+    private static string LocalStatePath => Path.Combine(AppPaths.DataDirectory, SessionLocalStateFile.FileName);
+
+    private SessionLocalState LoadLocalState()
+    {
+        try
+        {
+            var path = LocalStatePath;
+            var json = File.Exists(path) ? File.ReadAllText(path) : "";
+            return SessionLocalStateFile.LoadForAccount(json, _accountKey);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("nav", $"Session local state read failed: {ex.GetType().Name}");
+            return SessionLocalState.Empty;
+        }
+    }
+
+    private void ApplyLocalState(SessionLocalState next)
+    {
+        _localState = next;
+        try
+        {
+            var path = LocalStatePath;
+            Directory.CreateDirectory(AppPaths.DataDirectory);
+            var existing = File.Exists(path) ? File.ReadAllText(path) : "";
+            File.WriteAllText(path, SessionLocalStateFile.SaveForAccount(existing, _accountKey, _localState));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("nav", $"Session local state write failed: {ex.GetType().Name}");
+        }
+        ApplyFilter();
+    }
+
+    private void MarkSessionRead(string sessionId)
+    {
+        var session = _allSessions.FirstOrDefault(s => s.SessionId == sessionId);
+        if (session == null) return;
+        ApplyLocalState(_localState.MarkingRead(session));
+        ScreenReaderService.Announce("已标为已读");
+    }
+
+    private void QuickFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag }) return;
+        var next = tag switch
+        {
+            "pinned" => SessionQuickFilter.Pinned,
+            "pending" => SessionQuickFilter.Pending,
+            "running" => SessionQuickFilter.Running,
+            _ => SessionQuickFilter.Recent,
+        };
+        if (_quickFilter == next)
+        {
+            // Toggle buttons must stay exclusive: clicking the active one re-checks it instead of
+            // leaving all four off (which would silently mean "no filter").
+            UpdateQuickFilterButtons();
+            return;
+        }
+        _quickFilter = next;
+        UpdateQuickFilterButtons();
+        ApplyFilter();
+    }
+
+    private void UpdateQuickFilterButtons()
+    {
+        var counts = SessionLocalState.QuickFilterCounts(_allSessions, _localState);
+        Sync(SessionQuickFilter.Recent, FilterRecentButton, FilterRecentText, counts);
+        Sync(SessionQuickFilter.Pinned, FilterPinnedButton, FilterPinnedText, counts);
+        Sync(SessionQuickFilter.Pending, FilterPendingButton, FilterPendingText, counts);
+        Sync(SessionQuickFilter.Running, FilterRunningButton, FilterRunningText, counts);
+
+        void Sync(
+            SessionQuickFilter filter,
+            ToggleButton button,
+            TextBlock label,
+            IReadOnlyDictionary<SessionQuickFilter, int> counts)
+        {
+            var count = counts.TryGetValue(filter, out var n) ? n : 0;
+            var title = SessionQuickFilterText.Title(filter);
+            var text = count > 0 ? $"{title} {count}" : title;
+            if (label.Text != text) label.Text = text;
+            var isChecked = _quickFilter == filter;
+            if (button.IsChecked != isChecked) button.IsChecked = isChecked;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{title}，{count} 个会话");
+        }
+    }
+
+    private void UpdateArchivedSection(int count)
+    {
+        var want = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (ArchivedExpander.Visibility != want) ArchivedExpander.Visibility = want;
+        var header = $"已归档（{count}）";
+        if (ArchivedHeaderText.Text != header) ArchivedHeaderText.Text = header;
     }
 
     private void UpdateEmptyState()
@@ -620,6 +799,24 @@ public sealed partial class SessionSidebarView : UserControl
         }
     }
 
+    private void ArchivedList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingSelection) return;
+        if (ArchivedList.SelectedItem is SessionRowVm vm && vm.SessionId != _activeSessionId)
+        {
+            SessionSelected?.Invoke(vm.SessionId);
+        }
+    }
+
+    private void ArchivedList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is SessionRowVm vm
+            && (vm.SessionId == _activeSessionId || ReferenceEquals(vm, ArchivedList.SelectedItem)))
+        {
+            SessionSelected?.Invoke(vm.SessionId);
+        }
+    }
+
     private void SessionList_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         // Re-selecting the already-active row would not raise SelectionChanged; Enter re-opens it
@@ -638,6 +835,9 @@ public sealed partial class SessionSidebarView : UserControl
         if (target == null) return; // blank area: leave the event unhandled
         if (target.DataContext is not SessionRowVm vm) return;
         _menuTarget = vm;
+        // One shared flyout for every row: the pin/archive labels reflect the targeted row.
+        _pinItem.Text = _localState.IsPinned(vm.SessionId) ? "取消置顶" : "置顶";
+        _archiveItem.Text = _localState.IsArchived(vm.SessionId) ? "取消归档" : "归档";
         if (_rowMenu.IsOpen) _rowMenu.Hide();
         if (args.TryGetPosition(target, out var pt))
         {

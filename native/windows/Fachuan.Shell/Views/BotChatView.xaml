@@ -33,6 +33,17 @@
                             AutomationProperties.AcceleratorKey="Ctrl+R">
                         <FontIcon Glyph="&#xE72C;" FontSize="12" />
                     </Button>
+                    <DropDownButton x:Name="ExportButton" FontSize="11" Padding="6,4"
+                                    ToolTipService.ToolTip="导出当前会话（已加载的消息）" AutomationProperties.Name="导出当前会话">
+                        <FontIcon Glyph="&#xE74E;" FontSize="12" />
+                        <DropDownButton.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem Text="导出为 Markdown（.md）" Click="ExportMarkdownItem_Click" />
+                                <MenuFlyoutItem Text="导出为纯文本（.txt）" Click="ExportPlainTextItem_Click" />
+                                <MenuFlyoutItem Text="导出为 JSON（.json）" Click="ExportJsonItem_Click" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
                 </StackPanel>
             </Grid>
         </Border>
@@ -88,6 +99,16 @@
                 <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center" />
             </ScrollViewer>
 
+            <!-- Turn outline overlay: appears only when the list is scrolled up off a long session
+                 (TurnOutlineVisibility.ShouldShow: >= 4 turns and > 60pt from the top). -->
+            <Button x:Name="TurnOutlineButton" Click="TurnOutlineButton_Click" Visibility="Collapsed"
+                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,22,0"
+                    Height="30" MinWidth="30" Padding="8,0" CornerRadius="15"
+                    Background="{ThemeResource FachuanAcrylic}" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1"
+                    ToolTipService.ToolTip="轮次大纲（跳到某一轮提问）" AutomationProperties.Name="轮次大纲">
+                <FontIcon Glyph="&#xE8FD;" FontSize="12" Foreground="{ThemeResource FachuanForeground}" />
+            </Button>
+
             <!-- Floating jump-to-bottom pill -->
             <Button x:Name="ScrollToBottomButton" Click="ScrollToBottomButton_Click" Visibility="Collapsed"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,22,16"
@@ -107,6 +128,19 @@
                     <InfoBar.ActionButton>
                         <Button x:Name="ErrorActionButton" Click="ErrorActionButton_Click" Visibility="Collapsed" />
                     </InfoBar.ActionButton>
+                </InfoBar>
+
+                <!-- Local device tool call waiting for the user's confirmation (device_tool_call frame) -->
+                <InfoBar x:Name="DeviceToolBar" IsOpen="False" Severity="Informational" IsClosable="False"
+                         Title="设备工具请求">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock x:Name="DeviceToolNameText" FontSize="12" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" MaxWidth="320" />
+                        <Button x:Name="DeviceToolAllowButton" Content="允许" FontSize="11" Padding="8,3"
+                                Click="DeviceToolAllowButton_Click" ToolTipService.ToolTip="允许本次设备工具调用" />
+                        <Button x:Name="DeviceToolDenyButton" Content="拒绝" FontSize="11" Padding="8,3"
+                                Click="DeviceToolDenyButton_Click" ToolTipService.ToolTip="拒绕本次设备工具调用" />
+                    </StackPanel>
                 </InfoBar>
 
                 <!-- Pending attachments bar -->
@@ -142,6 +176,8 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
@@ -194,7 +230,22 @@
                                 </DropDownButton.Content>
                             </DropDownButton>
 
-                            <Button Grid.Column="6" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
+                            <!-- Global approval mode pill (server-side allow_all; critical risk stays protected) -->
+                            <Button Grid.Column="6" x:Name="ApprovalModeButton" FontSize="11" Padding="10,4" Margin="0,0,4,0"
+                                    VerticalAlignment="Center" CornerRadius="12" Background="Transparent"
+                                    BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1"
+                                    Click="ApprovalModeButton_Click"
+                                    ToolTipService.ToolTip="全局审批模式" AutomationProperties.Name="全局审批模式">
+                                <TextBlock x:Name="ApprovalModeText" FontSize="11" Text="需审批" />
+                            </Button>
+
+                            <!-- Drops any steer / follow-up still queued for the running turn -->
+                            <Button Grid.Column="7" x:Name="ClearQueueButton" Content="撤回排队" Visibility="Collapsed"
+                                    FontSize="11" Padding="8,4" Margin="0,0,4,0" VerticalAlignment="Center"
+                                    Click="ClearQueueButton_Click"
+                                    ToolTipService.ToolTip="撤回已排队但尚未执行的插话 / 追问" AutomationProperties.Name="撤回排队" />
+
+                            <Button Grid.Column="8" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
                                     ToolTipService.ToolTip="发送（Ctrl+Enter）" AutomationProperties.Name="发送"
                                     AutomationProperties.AcceleratorKey="Ctrl+Enter" />
@@ -206,13 +257,17 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
                                VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                     <Button Grid.Column="1" x:Name="PendingEntryButton" Visibility="Collapsed" FontSize="11" Padding="8,2"
                             VerticalAlignment="Center" Click="PendingEntryButton_Click"
                             ToolTipService.ToolTip="重新打开已稍后处理的审批或问题" />
-                    <TextBlock Grid.Column="2" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                    <TextBlock Grid.Column="2" x:Name="TurnStatsLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.Name="本轮用量" />
+                    <TextBlock Grid.Column="3" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
                                VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                MaxWidth="320" HorizontalAlignment="Right" />
                 </Grid>

@@ -30,6 +30,8 @@ public class SidebarResetPolicyTests
             new ScopeOption { Id = "case:1", Kind = "case", Name = "示例案件" },
             new ScopeOption { Id = "contract:2", Kind = "contract", Name = "示例合同" },
         },
+        LocalStateJson = "{\"pinned_ids\":[\"s-1\"],\"archived_ids\":[\"s-2\"],\"last_read_updated_at\":{}}",
+        QuickFilter = "pinned",
     };
 
     [Fact]
@@ -47,6 +49,8 @@ public class SidebarResetPolicyTests
         Assert.Equal("", clean.UserName);
         Assert.Equal("", clean.UserInitial);
         Assert.Empty(clean.ScopeOptions);
+        Assert.Equal("", clean.LocalStateJson);
+        Assert.Equal("", clean.QuickFilter);
         Assert.False(SidebarResetPolicy.HasResidualData(clean));
     }
 
@@ -62,6 +66,8 @@ public class SidebarResetPolicyTests
         Assert.Equal("示例", dirty.SearchQuery);
         Assert.Equal("示例自然人", dirty.UserName);
         Assert.Equal(2, dirty.ScopeOptions.Count);
+        Assert.Contains("pinned_ids", dirty.LocalStateJson);
+        Assert.Equal("pinned", dirty.QuickFilter);
         Assert.NotSame(dirty.Sessions, clean.Sessions);
         Assert.Equal(snapshot.Sessions.Select(s => s.SessionId), dirty.Sessions.Select(s => s.SessionId));
     }
@@ -114,6 +120,48 @@ public class SidebarResetPolicyTests
         Assert.False(SidebarResetPolicy.NeedsClear(SessionSidebarState.Empty, storeSwapped: false));
         Assert.True(SidebarResetPolicy.NeedsClear(SessionSidebarState.Empty, storeSwapped: true));
         Assert.True(SidebarResetPolicy.NeedsClear(DirtyState(), storeSwapped: false));
+    }
+
+    [Fact]
+    public void LocalStateFile_IsolatesAccountsAndSurvivesCorruptSiblings()
+    {
+        // Pin/archive state has no server contract: two accounts sharing one machine must never
+        // read each other's entries, and one unreadable entry must not sink the whole file.
+        var alpha = SessionLocalState.Empty.TogglingPinned("s-alpha").TogglingArchived("s-alpha-2");
+        var saved = SessionLocalStateFile.SaveForAccount(null, "示例甲公司账号", alpha);
+
+        var loadedAlpha = SessionLocalStateFile.LoadForAccount(saved, "示例甲公司账号");
+        Assert.True(loadedAlpha.IsPinned("s-alpha"));
+        Assert.True(loadedAlpha.IsArchived("s-alpha-2"));
+        Assert.Empty(SessionLocalStateFile.LoadForAccount(saved, "示例乙公司账号").PinnedIds);
+
+        // A second account writes without touching the first account's entry.
+        var beta = SessionLocalState.Empty.TogglingPinned("s-beta");
+        var both = SessionLocalStateFile.SaveForAccount(saved, "示例乙公司账号", beta);
+        Assert.True(SessionLocalStateFile.LoadForAccount(both, "示例甲公司账号").IsPinned("s-alpha"));
+        Assert.True(SessionLocalStateFile.LoadForAccount(both, "示例乙公司账号").IsPinned("s-beta"));
+        Assert.False(SessionLocalStateFile.LoadForAccount(both, "示例乙公司账号").IsPinned("s-alpha"));
+
+        // Blank account key lands in the anonymous namespace, never in a signed-in account.
+        var anon = SessionLocalStateFile.SaveForAccount(both, null, SessionLocalState.Empty.TogglingPinned("s-anon"));
+        Assert.True(SessionLocalStateFile.LoadForAccount(anon, "  ").IsPinned("s-anon"));
+        Assert.False(SessionLocalStateFile.LoadForAccount(anon, "示例甲公司账号").IsPinned("s-anon"));
+
+        // Corrupt envelope / non-object root / bad sibling entry: degrade to empty, never throw.
+        Assert.Empty(SessionLocalStateFile.LoadForAccount("{ not json", "示例甲公司账号").PinnedIds);
+        Assert.Empty(SessionLocalStateFile.LoadForAccount("[1,2,3]", "示例甲公司账号").PinnedIds);
+        const string broken = "{\"fachuan.sessionLocal.v1.示例甲公司账号\": 42}";
+        Assert.Empty(SessionLocalStateFile.LoadForAccount(broken, "示例甲公司账号").PinnedIds);
+        var recovered = SessionLocalStateFile.SaveForAccount(broken, "示例乙公司账号", beta);
+        Assert.True(SessionLocalStateFile.LoadForAccount(recovered, "示例乙公司账号").IsPinned("s-beta"));
+    }
+
+    [Fact]
+    public void LocalStateFile_UsesTheSingleAccountScopedFileName()
+    {
+        Assert.Equal("session-local.json", SessionLocalStateFile.FileName);
+        Assert.StartsWith(SessionLocalState.StorageKeyPrefix, SessionLocalState.StorageKey("示例甲公司账号"));
+        Assert.NotEqual(SessionLocalState.StorageKey("示例甲公司账号"), SessionLocalState.StorageKey("示例乙公司账号"));
     }
 
     [Fact]

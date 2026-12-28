@@ -26,9 +26,26 @@ public class WindowAcceleratorsTests
     [InlineData("Ctrl+R", WindowAccelerator.Reload)]
     [InlineData("Ctrl+W", WindowAccelerator.CloseWindow)]
     [InlineData("Alt+ArrowLeft", WindowAccelerator.Back)]
+    [InlineData("Ctrl+Shift+K", WindowAccelerator.CommandPalette)]
+    [InlineData("Ctrl+Shift+T", WindowAccelerator.TaskCenter)]
+    [InlineData("Ctrl+Shift+P", WindowAccelerator.TogglePin)]
     public void Map_RecognizesEveryWindowShortcut(string gesture, WindowAccelerator expected)
     {
         Assert.Equal(expected, WindowAccelerators.Map(gesture));
+    }
+
+    [Fact]
+    public void PaletteTaskCenterAndPinGesturesAreWindowLocalOnly()
+    {
+        // They live in the XAML accelerator table (and the F1 shortcut catalog) but are never
+        // forwarded from the web page: the page keeps those chords for itself.
+        foreach (var gesture in new[] { "Ctrl+Shift+K", "Ctrl+Shift+T", "Ctrl+Shift+P" })
+        {
+            Assert.Contains(gesture, WindowAccelerators.AllGestures);
+            Assert.DoesNotContain(gesture, WindowAccelerators.WebForwarded);
+            Assert.False(WindowAccelerators.IsForwardedGesture(gesture));
+        }
+        Assert.Equal(WindowAccelerators.AllGestures.Count, WindowAccelerators.AllGestures.Distinct().Count());
     }
 
     [Theory]

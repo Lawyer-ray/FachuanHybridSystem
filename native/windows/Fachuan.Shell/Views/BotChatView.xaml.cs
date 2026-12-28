@@ -81,6 +81,10 @@ public sealed partial class BotChatView : UserControl
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _draftTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _transientTimer;
     private string _transientTimerMessage = "";
+    // Turn count of the rendered transcript, drives the outline overlay visibility (Core predicate).
+    private int _turnCount;
+    // Device tool call currently shown in the confirmation bar (null = bar closed).
+    private string? _pendingDeviceToolCallId;
 
     public event Action<string>? SessionTitleChanged;
     public event Action? SettingsRequested;
@@ -199,6 +203,15 @@ public sealed partial class BotChatView : UserControl
             {
                 if (_store != null) AppLogger.RunSafe(() => _store.RetryFailedAsync(id), "bot");
             },
+            // Read at menu-open time so the planner sees the live streaming state.
+            ContextCapabilities = () => new ContextMenuCapabilities
+            {
+                IsLoggedIn = _store != null,
+                IsStreaming = _store?.IsStreaming == true,
+                IsPrivacyShielded = false,
+            },
+            OnCopyText = CopyTextToClipboard,
+            OnRetrieveDraft = RetrieveDraftIntoComposer,
         });
     }
 
@@ -268,6 +281,7 @@ public sealed partial class BotChatView : UserControl
         // pending approval dialog still opens when the window comes back from the tray.
         RenderApprovals();
         RenderQuestions();
+        RenderDeviceTools();
     }
 
     /// <summary>
@@ -311,6 +325,7 @@ public sealed partial class BotChatView : UserControl
         RenderMessages();
         RenderBackends();
         RenderAttachments();
+        RenderDeviceTools();
         RenderStatus();
     }
 
@@ -360,6 +375,9 @@ public sealed partial class BotChatView : UserControl
                 break;
             case StoreEvent.Questions:
                 RenderQuestions();
+                break;
+            case StoreEvent.DeviceTools:
+                RenderDeviceTools();
                 break;
             case StoreEvent.Status:
             case StoreEvent.Error:
@@ -432,6 +450,9 @@ public sealed partial class BotChatView : UserControl
         var renderStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         _rowsBuilt = 0;
         var messages = _store.GetMessagesSnapshot();
+        // Turn count drives the outline overlay's visibility (TurnOutlineVisibility.ShouldShow):
+        // computed once per render (Messages events), never on the 30Hz streaming tick.
+        _turnCount = messages.Count == 0 ? 0 : TurnOutline.Build(messages).Count;
         // Same-session reload (Ctrl+R / sidebar re-click / error-bar reload): Messages briefly go
         // non-empty -> empty; treat it like an explicit reload so we land back at the tail.
         if (_renderedSessionId == _store.ActiveSessionId && _rowEntries.Count > 0 && messages.Count == 0)
@@ -991,6 +1012,7 @@ public sealed partial class BotChatView : UserControl
             }
         }
 
+        RenderTurnStats();
         EnsureSmoothTimer(visible.Length < streaming.ContentLength && streaming.Streaming);
 
         if (_stickToBottom)
@@ -1123,6 +1145,12 @@ public sealed partial class BotChatView : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
         if (ScrollToBottomButton.Visibility != want) ScrollToBottomButton.Visibility = want;
+        // Outline overlay: only on a long session (>= 4 turns) the user has scrolled up off the top;
+        // scrolling back to the bottom hides it again.
+        var showOutline = TurnOutlineVisibility.ShouldShow(
+            _turnCount, TurnOutlineVisibility.IsScrolledUp(MessageScroller.VerticalOffset));
+        var outlineVisibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
+        if (TurnOutlineButton.Visibility != outlineVisibility) TurnOutlineButton.Visibility = outlineVisibility;
     }
 
     private async Task LoadOlderAsync()
@@ -2023,7 +2051,10 @@ public sealed partial class BotChatView : UserControl
             if (ctrlDown)
             {
                 e.Handled = true;
-                AppLogger.RunSafe(SendFromComposerAsync, "bot");
+                // Ctrl+Shift+Enter queues a follow-up instead of steering into the running turn.
+                var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(CoreVirtualKeyStates.Down);
+                AppLogger.RunSafe(shiftDown ? SendFollowUpFromComposerAsync : SendFromComposerAsync, "bot");
             }
             // Bare Enter always inserts newline (PIT-006).
         }
@@ -2164,6 +2195,263 @@ public sealed partial class BotChatView : UserControl
             UpdateScrollChrome();
             AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
         }
+    }
+
+    // MARK: - Session export (markdown / plain text / json)
+
+    private void ExportMarkdownItem_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(() => ExportSessionAsync(SessionExportFormat.Markdown), "export");
+
+    private void ExportPlainTextItem_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(() => ExportSessionAsync(SessionExportFormat.PlainText), "export");
+
+    private void ExportJsonItem_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(() => ExportSessionAsync(SessionExportFormat.Json), "export");
+
+    /// <summary>
+    /// Exports the loaded message window through <see cref="SessionExporter"/> (strips thinking /
+    /// tool / protocol blocks and sanitises paths and credentials) and writes it to a user-picked
+    /// file. Failures always use fixed copy — never the server's error text.
+    /// </summary>
+    private async Task ExportSessionAsync(SessionExportFormat format)
+    {
+        var store = _store;
+        if (store == null || _hostWindow == null) return;
+        var messages = store.GetMessagesSnapshot();
+        if (messages.Count == 0)
+        {
+            ShowTransientStatus("当前会话没有可导出的消息");
+            return;
+        }
+        var title = SessionTitle.Text ?? "";
+        var options = new SessionExportOptions
+        {
+            Title = title,
+            // Only the loaded window is exported: unloaded older history makes the file Partial.
+            Completeness = store.HasMoreHistory ? ExportCompleteness.Partial : ExportCompleteness.Complete,
+        };
+        var content = format switch
+        {
+            SessionExportFormat.PlainText => SessionExporter.ToPlainText(messages, options),
+            SessionExportFormat.Json => SessionExporter.ToJson(messages, SessionJsonMode.Full, options),
+            _ => SessionExporter.ToMarkdown(messages, options),
+        };
+        var picker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = Path.GetFileNameWithoutExtension(SessionExporter.Filename(title, format)),
+        };
+        picker.FileTypeChoices.Add("法穿导出", new List<string> { "." + SessionExporter.FileExtension(format) });
+        StorageFile? file;
+        try
+        {
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow));
+            file = await picker.PickSaveFileAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("export", $"Save picker failed: {ex.GetType().Name}");
+            ShowTransientStatus("无法打开保存对话框，请重试");
+            return;
+        }
+        if (file == null) return;
+        try
+        {
+            await FileIO.WriteTextAsync(file, content, UnicodeEncoding.Utf8);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("export", $"Export write failed: {ex.GetType().Name}");
+            ShowTransientStatus("导出失败，请重试");
+            return;
+        }
+        ShowTransientStatus($"已导出：{file.Name}");
+    }
+
+    // MARK: - Turn outline overlay
+
+    private void TurnOutlineButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var items = TurnOutline.Build(_store.GetMessagesSnapshot());
+        if (items.Count == 0) return;
+        var flyout = new MenuFlyout();
+        foreach (var item in items)
+        {
+            var segments = new List<string> { $"第 {item.Turn} 轮" };
+            if (item.Preview.Length > 0) segments.Add(item.Preview);
+            if (item.Agents.Count > 0) segments.Add(string.Join("/", item.Agents));
+            if (TurnOutline.ClockText(item.At) is { Length: > 0 } clock) segments.Add(clock);
+            var entry = new MenuFlyoutItem { Text = string.Join(" · ", segments) };
+            var promptId = item.PromptId;
+            entry.Click += (_, _) => ScrollToTurn(promptId);
+            flyout.Items.Add(entry);
+        }
+        flyout.ShowAt(TurnOutlineButton);
+    }
+
+    /// <summary>Jumps to the user row that opened a turn (same geometry helpers as the search bar).</summary>
+    private void ScrollToTurn(string promptId)
+    {
+        var entry = FindRowForMessage(promptId);
+        if (entry == null) return;
+        MessageScroller.UpdateLayout();
+        if (!TryGetRowTop(entry.Frame, out var top)) return;
+        _stickToBottom = false;
+        _userScrollInFlight = false;
+        _suppressTopLoad = false; // jumping inside the loaded window, not reaching for history
+        UpdateScrollChrome();
+        ProgrammaticScrollTo(Math.Max(0, top - MessagePanel.Padding.Top));
+    }
+
+    // MARK: - Global approval mode pill
+
+    private void ApprovalModeButton_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(ToggleApprovalModeAsync, "approval");
+
+    private async Task ToggleApprovalModeAsync()
+    {
+        var store = _store;
+        if (store == null) return;
+        // Re-read the server's mode first: the pill only shows the last known value (the safe
+        // default Ask before any load), so flipping blindly could re-send the current mode.
+        await store.LoadApprovalModeAsync();
+        if (!ReferenceEquals(_store, store)) return;
+        var next = store.GlobalApprovalMode == GlobalApprovalMode.AllowAll
+            ? GlobalApprovalMode.Ask
+            : GlobalApprovalMode.AllowAll;
+        var saved = await store.SetApprovalModeAsync(next);
+        if (!ReferenceEquals(_store, store)) return;
+        if (!saved)
+        {
+            ShowTransientStatus("审批模式切换失败，请重试");
+            return;
+        }
+        ShowTransientStatus(next == GlobalApprovalMode.AllowAll ? "已开启免审批" : "已恢复逐项审批");
+    }
+
+    // MARK: - Queue (follow-up / clear queue)
+
+    private void ClearQueueButton_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(ClearQueuedMessagesAsync, "bot");
+
+    private async Task ClearQueuedMessagesAsync()
+    {
+        var store = _store;
+        if (store == null) return;
+        var receipt = await store.ClearQueueAsync();
+        if (!ReferenceEquals(_store, store)) return;
+        ShowTransientStatus(receipt?.Success == true ? "已撤回排队消息" : "没有可撤回的排队消息");
+    }
+
+    /// <summary>Ctrl+Shift+Enter: queue a follow-up instead of steering into the running turn.</summary>
+    private async Task SendFollowUpFromComposerAsync()
+    {
+        var store = _store;
+        if (store == null || _composerIme.IsComposing) return;
+        var text = ComposerBox.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (!store.IsStreaming)
+        {
+            // Nothing is running: a follow-up is just a normal new turn.
+            await SendFromComposerAsync();
+            return;
+        }
+        var session = store.ActiveSessionId;
+        var (ok, _) = await store.FollowUpAsync(text);
+        if (!ReferenceEquals(_store, store) || store.ActiveSessionId != session) return;
+        if (!ok)
+        {
+            ShowTransientStatus("追问未送达，文字已保留，请重试");
+            return;
+        }
+        _suppressDraftSync = true;
+        ComposerBox.Text = "";
+        _suppressDraftSync = false;
+        store.SetDraftText("");
+        ShowTransientStatus("已加入追问队列（本轮结束后执行）");
+    }
+
+    // MARK: - Device tool confirmation bar
+
+    private void RenderDeviceTools()
+    {
+        if (_store == null) return;
+        var pending = _store.GetPendingDeviceToolsSnapshot().FirstOrDefault(t => t.RequiresApproval);
+        if (pending == null)
+        {
+            _pendingDeviceToolCallId = null;
+            if (DeviceToolBar.IsOpen) DeviceToolBar.IsOpen = false;
+            return;
+        }
+        if (_pendingDeviceToolCallId == pending.CallId && DeviceToolBar.IsOpen) return;
+        _pendingDeviceToolCallId = pending.CallId;
+        DeviceToolBar.Title = $"设备工具请求：{pending.ToolName}";
+        DeviceToolNameText.Text = pending.ToolName;
+        DeviceToolBar.IsOpen = true;
+        ScreenReaderService.Announce($"设备工具 {pending.ToolName} 正在等待确认");
+    }
+
+    private void DeviceToolAllowButton_Click(object sender, RoutedEventArgs e) => RespondPendingDeviceTool("ok");
+
+    private void DeviceToolDenyButton_Click(object sender, RoutedEventArgs e) => RespondPendingDeviceTool("denied");
+
+    private void RespondPendingDeviceTool(string status)
+    {
+        var store = _store;
+        var callId = _pendingDeviceToolCallId;
+        if (store == null || string.IsNullOrEmpty(callId)) return;
+        AppLogger.RunSafe(async () =>
+        {
+            var receipt = await store.RespondDeviceToolAsync(callId, status);
+            if (!ReferenceEquals(_store, store)) return;
+            if (receipt == null) ShowTransientStatus("设备工具回应未送达，请重试");
+        }, "device");
+    }
+
+    // MARK: - Row context-menu callbacks
+
+    /// <summary>Writes a payload that the Core helpers already stripped and sanitised.</summary>
+    private void CopyTextToClipboard(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            ScreenReaderService.AnnounceError("没有可复制的正文");
+            return;
+        }
+        if (MarkdownRenderer.CopyText(text))
+        {
+            ScreenReaderService.Announce("已复制");
+        }
+        else
+        {
+            ScreenReaderService.AnnounceError("复制失败，请重试");
+        }
+    }
+
+    /// <summary>
+    /// Retrieves a message back into the composer. A user bubble returns its own question, an
+    /// assistant row returns its plain-text body; hidden blocks and protocol markers are stripped
+    /// by Core. A non-empty composer (or pending attachments) is never overwritten.
+    /// </summary>
+    private void RetrieveDraftIntoComposer(CopilotMessage message)
+    {
+        var text = message.Role == MessageRole.User
+            ? MessageContentActions.CopyText(message, markdown: false)
+            : MessageContentActions.RetrieveDraft(message)?.InsertionText ?? "";
+        var plan = MessageContentActions.PlanInsertToDraft(
+            ComposerBox.Text, (_store?.GetAttachmentsSnapshot().Count ?? 0) > 0, text);
+        if (plan.IsBlocked)
+        {
+            ShowTransientStatus(plan.Reason ?? MessageContentActions.DraftOccupiedReason);
+            return;
+        }
+        _suppressDraftSync = true;
+        ComposerBox.Text = plan.Text;
+        _suppressDraftSync = false;
+        _store?.SetDraftText(plan.Text);
+        ComposerBox.Focus(FocusState.Programmatic);
+        ShowTransientStatus("已取回到输入框");
     }
 
     private void DismissError_Click(InfoBar sender, object args) => DismissError();
@@ -2342,6 +2630,43 @@ public sealed partial class BotChatView : UserControl
         ThinkingDropDown.IsEnabled = !streaming;
         AttachButton.IsEnabled = !streaming && !_store.IsUploadingAttachment;
         CompactButton.IsEnabled = !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
+        // Nothing loaded (new/empty session) means nothing to export; _turnCount mirrors that.
+        ExportButton.IsEnabled = _turnCount > 0;
+
+        // Global approval mode pill: the server enforces allow_all, so this only reflects state.
+        var allowAll = _store.GlobalApprovalMode == GlobalApprovalMode.AllowAll;
+        var pillText = allowAll ? "免审批" : "需审批";
+        if (ApprovalModeText.Text != pillText) ApprovalModeText.Text = pillText;
+        ToolTipService.SetToolTip(ApprovalModeButton, _store.CriticalProtected
+            ? $"全局审批模式：{pillText}（critical 风险仍二次确认）"
+            : $"全局审批模式：{pillText}");
+        AutomationProperties.SetName(ApprovalModeButton,
+            allowAll ? "免审批模式，点击切换为需审批" : "需审批模式，点击切换为免审批");
+        // A running turn may have steer / follow-up messages queued behind it.
+        ClearQueueButton.Visibility = streaming ? Visibility.Visible : Visibility.Collapsed;
+        RenderTurnStats();
+    }
+
+    /// <summary>
+    /// Turn usage line (turn usage buckets formatted with the Core formatters). Called from
+    /// RenderStatus and from the 30Hz stream patch: it only reads two store fields and assigns a
+    /// single TextBlock when the text changed.
+    /// </summary>
+    private void RenderTurnStats()
+    {
+        if (_store == null) return;
+        var usage = _store.TurnUsage;
+        var total = usage.Output + usage.Input;
+        var parts = new List<string>();
+        if (total > 0) parts.Add($"本轮 {TurnStatsFormatting.FormatTokenCount(total)} tok");
+        if (_store.IsStreaming && usage.Output > 0 && _streamStartedAtMs > 0)
+        {
+            var elapsed = Environment.TickCount64 - _streamStartedAtMs;
+            var rate = TurnStatsFormatting.LaneUsageSpeed((int)usage.Output, elapsed);
+            if (rate is > 0) parts.Add($"{TurnStatsFormatting.FormatSpeed(rate.Value)} tok/s");
+        }
+        var text = string.Join(" · ", parts);
+        if (TurnStatsLabel.Text != text) TurnStatsLabel.Text = text;
     }
 
     private void PendingEntryButton_Click(object sender, RoutedEventArgs e) => ReopenPendingDialogs();

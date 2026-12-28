@@ -8,11 +8,19 @@ using Microsoft.UI.Xaml.Controls;
 namespace Fachuan.Shell.Views;
 
 /// <summary>
-/// Modular Settings dialog: live appearance switching, desktop notification toggle,
-/// server endpoints summary, version info, and one-click diagnostics log folder open.
+/// Modular Settings dialog: live appearance switching, desktop notification toggle, privacy &
+/// security shields, server endpoints summary, version info, and one-click diagnostics log
+/// folder open.
 /// </summary>
 public static class SettingsDialog
 {
+    /// <param name="onCaptureProtectionChanged">Host applies the screen-sharing shield (null = no shield wiring).</param>
+    /// <param name="onGlobalHotKeyChanged">Host registers/releases the global Ctrl+Alt+Space hotkey; a failed
+    /// registration must set <see cref="AppSettings.GlobalHotKeyEnabled"/> back to false so the toggle shows the truth.</param>
+    /// <param name="onPrivacyShieldChanged">Host re-applies the lock privacy shield setting.</param>
+    /// <param name="onClipboardGuardChanged">Host re-applies the clipboard guard setting.</param>
+    /// <param name="openSkillsMcp">Entry button for the skills &amp; MCP dialog; hidden when null.</param>
+    /// <param name="openTaskCenter">Entry button for the task center dialog; hidden when null.</param>
     public static async Task ShowAsync(
         DialogService dialogs,
         ThemeService theme,
@@ -21,7 +29,13 @@ public static class SettingsDialog
         string webUrl,
         Action onThemeChanged,
         Func<Task<UpdateCheckResult>>? checkForUpdate = null,
-        Action? focusFallback = null)
+        Action? focusFallback = null,
+        Action<bool>? onCaptureProtectionChanged = null,
+        Action<bool>? onGlobalHotKeyChanged = null,
+        Action<bool>? onPrivacyShieldChanged = null,
+        Action<bool>? onClipboardGuardChanged = null,
+        Func<Task>? openSkillsMcp = null,
+        Func<Task>? openTaskCenter = null)
     {
         var appearance = new RadioButtons { MaxColumns = 3 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(appearance, "外观");
@@ -188,6 +202,92 @@ public static class SettingsDialog
             settings.Save();
             ScreenReaderService.Announce(trayToggle.IsOn ? "关闭到托盘已开启" : "关闭到托盘已关闭");
         };
+
+        // 隐私与安全：四个开关全部写入 settings.json（缺字段时用默认值），每次切换立即生效。
+        ToggleSwitch PrivacyToggle(bool isOn, string name, string help)
+        {
+            var toggle = new ToggleSwitch { IsOn = isOn, OnContent = "开启", OffContent = "关闭" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, name);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(toggle, help);
+            return toggle;
+        }
+
+        var captureToggle = PrivacyToggle(settings.CaptureProtectionEnabled, "屏幕共享隐身",
+            "开启后本窗口从屏幕共享与录屏画面中剔除（需 Windows 10 2004 及以上）");
+        captureToggle.Toggled += (_, _) =>
+        {
+            settings.CaptureProtectionEnabled = captureToggle.IsOn;
+            settings.Save();
+            onCaptureProtectionChanged?.Invoke(captureToggle.IsOn);
+            ScreenReaderService.Announce(captureToggle.IsOn ? "屏幕共享隐身已开启" : "屏幕共享隐身已关闭");
+        };
+
+        var privacyShieldToggle = PrivacyToggle(settings.PrivacyShieldOnLock, "锁屏隐私遮罩",
+            "Windows 锁屏时退出屏幕共享隐身，护盾状态不残留到锁屏与登录界面");
+        privacyShieldToggle.Toggled += (_, _) =>
+        {
+            settings.PrivacyShieldOnLock = privacyShieldToggle.IsOn;
+            settings.Save();
+            onPrivacyShieldChanged?.Invoke(privacyShieldToggle.IsOn);
+            ScreenReaderService.Announce(privacyShieldToggle.IsOn ? "锁屏隐私遮罩已开启" : "锁屏隐私遮罩已关闭");
+        };
+
+        var clipboardToggle = PrivacyToggle(settings.ClipboardGuardEnabled, "剪贴板保护",
+            "复制的文本不写入剪贴板历史；高敏内容 60 秒后自动清空");
+        clipboardToggle.Toggled += (_, _) =>
+        {
+            settings.ClipboardGuardEnabled = clipboardToggle.IsOn;
+            settings.Save();
+            onClipboardGuardChanged?.Invoke(clipboardToggle.IsOn);
+            ScreenReaderService.Announce(clipboardToggle.IsOn ? "剪贴板保护已开启" : "剪贴板保护已关闭");
+        };
+
+        var hotkeyToggle = PrivacyToggle(settings.GlobalHotKeyEnabled, "全局速问热键 Ctrl+Alt+Space",
+            "在任何程序里按下即可唤起速问窗口；热键被其它程序占用时会提示并保持关闭");
+        var syncingHotkeyToggle = false;
+        hotkeyToggle.Toggled += (_, _) =>
+        {
+            if (syncingHotkeyToggle) return;
+            settings.GlobalHotKeyEnabled = hotkeyToggle.IsOn;
+            settings.Save();
+            onGlobalHotKeyChanged?.Invoke(hotkeyToggle.IsOn);
+            // 注册失败时宿主把设置回滚为关闭：把开关也拨回去，不留一个未生效的“开启”。
+            if (settings.GlobalHotKeyEnabled != hotkeyToggle.IsOn)
+            {
+                syncingHotkeyToggle = true;
+                try { hotkeyToggle.IsOn = settings.GlobalHotKeyEnabled; }
+                finally { syncingHotkeyToggle = false; }
+                return; // 失败原因已由宿主播报
+            }
+            ScreenReaderService.Announce(hotkeyToggle.IsOn ? "全局速问热键已开启" : "全局速问热键已关闭");
+        };
+
+        // 技能与 MCP / 任务中心都是独立的 ContentDialog，而 DialogService 在整个对话框生命周期
+        // 持有信号量：先关掉本对话框，再由调用方在 ShowAsync 返回后打开目标对话框（与“恢复默认”
+        // 的确认框同一理由：嵌套 ShowAsync 只会排在后面等这里关）。
+        Func<Task>? pendingEntry = null;
+        Button EntryButton(string label, string help, Func<Task> action)
+        {
+            var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Left };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help);
+            button.Click += (_, _) =>
+            {
+                pendingEntry = action;
+                dialogRef?.Hide();
+            };
+            return button;
+        }
+
+        var entries = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (openSkillsMcp != null)
+        {
+            entries.Children.Add(EntryButton("技能与 MCP", "管理技能启停、MCP 服务与全局审批模式", openSkillsMcp));
+        }
+        if (openTaskCenter != null)
+        {
+            entries.Children.Add(EntryButton("任务中心", "查看后台任务、取消任务并回到原会话", openTaskCenter));
+        }
 
         var openLogsBtn = new Button
         {
@@ -390,6 +490,20 @@ public static class SettingsDialog
         }
         panel.Children.Add(Card("关闭主窗口时最小化到托盘",
             "关闭窗口后继续在后台接收回答与审批提醒；从托盘菜单可退出", trayToggle));
+        panel.Children.Add(SectionHeader("隐私与安全"));
+        panel.Children.Add(Card("屏幕共享隐身",
+            "开启后本窗口从屏幕共享与录屏画面中剔除（需 Windows 10 2004 及以上）", captureToggle));
+        panel.Children.Add(Card("锁屏隐私遮罩",
+            "Windows 锁屏时退出屏幕共享隐身，护盾状态不残留到锁屏与登录界面", privacyShieldToggle));
+        panel.Children.Add(Card("剪贴板保护",
+            "复制的文本不写入剪贴板历史；高敏内容 60 秒后自动清空", clipboardToggle));
+        panel.Children.Add(Card("全局速问热键 Ctrl+Alt+Space",
+            "在任何程序里按下即可唤起速问窗口；热键被其它程序占用时会提示并保持关闭", hotkeyToggle));
+        if (entries.Children.Count > 0)
+        {
+            panel.Children.Add(SectionHeader("功能入口"));
+            panel.Children.Add(Card(null, null, entries, stacked: true));
+        }
         panel.Children.Add(SectionHeader("连接与诊断"));
         panel.Children.Add(Card(null, null, endpoints, stacked: true));
         panel.Children.Add(Card("日志目录", "运行日志与崩溃信息保存在本机", openLogsBtn, glyph: "\uE8B7"));
@@ -423,6 +537,14 @@ public static class SettingsDialog
         {
             theme.SystemThemeChanged -= systemThemeHandler;
         }
+        // Entry buttons closed the dialog on purpose: only now may the host open the next dialog.
+        if (pendingEntry != null)
+        {
+            var entry = pendingEntry;
+            pendingEntry = null;
+            await entry();
+            return;
+        }
         if (result != ContentDialogResult.Secondary) return;
 
         // Confirm only after the settings dialog has closed: DialogService holds its semaphore for
@@ -431,6 +553,7 @@ public static class SettingsDialog
         {
             Title = "恢复默认设置？",
             Content = "外观将恢复为“跟随系统”，后台桌面通知与关闭到托盘将恢复为“开启”。"
+                    + "屏幕共享隐身与全局速问热键将恢复为“关闭”，锁屏隐私遮罩与剪贴板保护将恢复为“开启”。"
                     + "服务器地址、窗口位置、侧栏、当前标签页以及上次后端/模型/会话记忆不会被重置。",
             PrimaryButtonText = "恢复",
             CloseButtonText = "取消",
@@ -442,6 +565,11 @@ public static class SettingsDialog
         settings.Save();
         theme.ApplyAppearanceIndex(AppSettings.DefaultAppearance);
         onThemeChanged();
+        // 隐私开关也在恢复默认范围内：把回滚后的值交给宿主重新落地（释放热键 / 还原护盾）。
+        onCaptureProtectionChanged?.Invoke(settings.CaptureProtectionEnabled);
+        onGlobalHotKeyChanged?.Invoke(settings.GlobalHotKeyEnabled);
+        onPrivacyShieldChanged?.Invoke(settings.PrivacyShieldOnLock);
+        onClipboardGuardChanged?.Invoke(settings.ClipboardGuardEnabled);
         ScreenReaderService.Announce("已恢复默认设置");
     }
 }

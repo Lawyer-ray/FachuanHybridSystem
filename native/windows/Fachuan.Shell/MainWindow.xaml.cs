@@ -64,6 +64,19 @@ public sealed partial class MainWindow : Window
     // during the initial loads must not persist their default values over the user's saved ones.
     private bool _restoringBootPrefs = true;
     private readonly Dictionary<string, long> _lastRepeatSensitiveAccelMs = new();
+    private const int QuickAskWidth = 580;
+    private const int QuickAskHeight = 440;
+    private readonly CaptureProtectionService _capture;
+    private readonly SessionPrivacyService _sessionPrivacy;
+    private readonly GlobalHotKeyService _hotKey;
+    private readonly ClipboardGuard _clipboard;
+    private Window? _quickAskWindow;
+    private QuickAskPanel? _quickAskPanel;
+    // The "速问" session is a throw-away backend session that belongs to one api client.
+    private LiveCopilotApi? _quickAskSessionOwner;
+    private string? _quickAskSessionId;
+    // Deep link that arrived before login / before the session list finished loading.
+    private DeepLinkTarget? _pendingDeepLink;
 
     public MainWindow()
     {
@@ -126,6 +139,22 @@ public sealed partial class MainWindow : Window
         RegisterExtraAccelerators();
         _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
         _thumbBar = new TaskbarThumbBar(this, OnThumbBarClick);
+        // Native privacy/permission services: created late so shell startup stays cheap, and none
+        // of them touches Win32 until the matching setting is switched on.
+        _capture = new CaptureProtectionService();
+        // Nothing is loaded before login: the login gate is never protected content, so the
+        // sign-out input is set before the shield switch (no hidden login frame on startup).
+        _capture.SetSignedOut(true);
+        _capture.RegisterWindow(this);
+        _capture.SetEnabled(_settings.CaptureProtectionEnabled);
+        _sessionPrivacy = new SessionPrivacyService(this);
+        _sessionPrivacy.LockStateChanged += OnSessionLockChanged;
+        _hotKey = new GlobalHotKeyService(this);
+        _hotKey.HotKeyPressed += OnQuickAskHotKey;
+        // BotChatView owns its own copy path for now; the guard instance is created here so the
+        // high-sensitivity auto-clear timer exists for the lifetime of the window.
+        _clipboard = new ClipboardGuard();
+        ApplyGlobalHotKeySetting(announce: false);
         // When the toast platform is unavailable/disabled, fall back to a tray balloon so
         // background completions/approvals are not silently dropped.
         _notifications.SetBalloonFallback((title, body, activation) =>
@@ -220,6 +249,11 @@ public sealed partial class MainWindow : Window
             Cleanup("bot-timers", () => BotView.StopTimers());
             Cleanup("web-auth", () => _webViewHost?.DetachAuth());
             Cleanup("web-close", () => _webViewHost?.Close());
+            Cleanup("quick-ask", CloseQuickAskWindow);
+            Cleanup("capture", () => _capture.Dispose());
+            Cleanup("privacy", () => _sessionPrivacy.Dispose());
+            Cleanup("hotkey", () => _hotKey.Dispose());
+            Cleanup("clipboard", () => _clipboard.Dispose());
             Cleanup("backend", DisposeBackendClients);
             Cleanup("notifications", () => _notifications.Dispose());
             Cleanup("dialogs", () => _dialogs.Dispose());
@@ -275,6 +309,9 @@ public sealed partial class MainWindow : Window
     {
         if (_exiting || !_settings.CloseToTray || TrayIconService.IsSessionShuttingDown())
         {
+            // The HWND is still valid here: restore WDA_NONE for every shielded window before the
+            // window is destroyed (a destroyed HWND can no longer be restored).
+            _capture.RestoreAll();
             // Really exiting (explicit exit / CloseToTray off / OS shutdown): arm a last-resort
             // watchdog so a wedged WebView2/native cleanup cannot leave a zombie process.
             App.BeginExitWatchdog(TimeSpan.FromSeconds(15));
@@ -518,6 +555,7 @@ public sealed partial class MainWindow : Window
             _approvalToastSessionId = null;
             _pendingNotifications.Clear();
             _deferredSessionActivations.Clear();
+            _pendingDeepLink = null;
             _notifications.RemoveApprovalToast();
             _notifications.RemoveChatToasts();
             // The previous account's last-session pointer must never be restored into the new one.
@@ -556,6 +594,9 @@ public sealed partial class MainWindow : Window
         }
         var api = _api;
         _api = null;
+        // The quick-ask session belongs to the api client that created it (logout / account switch).
+        _quickAskSessionOwner = null;
+        _quickAskSessionId = null;
         try { api?.Dispose(); } catch (Exception ex) { AppLogger.Warn("bot", $"Api dispose failed: {ex.GetType().Name}"); }
         var auth = _auth;
         _auth = null;
@@ -859,6 +900,7 @@ public sealed partial class MainWindow : Window
             _approvalToastSessionId = null;
             _pendingNotifications.Clear();
             _deferredSessionActivations.Clear();
+            _pendingDeepLink = null;
             _notifications.RemoveApprovalToast();
             _notifications.RemoveChatToasts();
             // Clear the Web session and the local credentials in separate try blocks: a WebView2
@@ -946,6 +988,8 @@ public sealed partial class MainWindow : Window
         LoginView.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
         _webViewHost?.SetActive(false);
+        // Signed out: the shield must not survive a logout (Core restores every ledger window).
+        _capture.SetSignedOut(true);
         AppTitleBar.IsPaneToggleButtonVisible = false;
         BotTabButton.Visibility = Visibility.Collapsed;
         WebTabButton.Visibility = Visibility.Collapsed;
@@ -982,9 +1026,16 @@ public sealed partial class MainWindow : Window
             BotView.FocusComposer();
         }
         AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
+        _capture.SetSignedOut(false);
+        ApplyPrivacyShields();
         while (_pendingNotifications.Count > 0)
         {
             ApplyNotificationActivation(_pendingNotifications.Dequeue());
+        }
+        if (_pendingDeepLink is { } pendingDeepLink)
+        {
+            _pendingDeepLink = null;
+            ApplyDeepLink(pendingDeepLink);
         }
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
@@ -999,6 +1050,27 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             AppLogger.Warn("boot", $"Scope options load failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Preloads the data only the skills/MCP dialog, task center and usage surfaces read. Each
+    /// store load already swallows its own failures, so this only logs the timing.
+    /// </summary>
+    private static async Task PreloadSecondaryAsync(CopilotStore store)
+    {
+        try
+        {
+            await Task.WhenAll(
+                store.LoadApprovalModeAsync(),
+                store.LoadSkillsAsync(),
+                store.LoadMcpServersAsync(),
+                store.LoadUsageAsync());
+            AppLogger.Checkpoint("secondary_data_done", Program.ElapsedMs);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("boot", $"Secondary load failed: {ex.GetType().Name}");
         }
     }
 
@@ -1018,6 +1090,9 @@ public sealed partial class MainWindow : Window
             // Scope options are not needed to pick/load a session: fetch them off the critical path
             // (the existing ScopeOptions store event fills the menu when they arrive).
             _ = LoadScopeOptionsQuietAsync(store);
+            // Skills / MCP / approval mode / usage are only needed by dialogs and badges: preload
+            // them off the critical path as well (each load is best-effort and never throws).
+            _ = PreloadSecondaryAsync(store);
             // Two independent GETs run in parallel; SelectSessionAsync still runs afterwards
             // because it depends on Backends being loaded.
             await Task.WhenAll(
@@ -1059,6 +1134,13 @@ public sealed partial class MainWindow : Window
                 while (!_closed && _deferredSessionActivations.Count > 0)
                 {
                     ApplyNotificationActivation(_deferredSessionActivations.Dequeue());
+                }
+                // A cold-start deep link to a session could only be membership-checked once the
+                // account's session list is in: run it now.
+                if (!_closed && _pendingDeepLink is { } pendingDeepLink)
+                {
+                    _pendingDeepLink = null;
+                    ApplyDeepLink(pendingDeepLink);
                 }
             }
         }
@@ -1491,11 +1573,449 @@ public sealed partial class MainWindow : Window
         SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl ?? "（Web 地址配置无效，已停用）", ScheduleBotRefresh,
             // Unset env var: omit the section entirely (README documents "not shown when unset").
             checkForUpdate: _updateManifestUrl != null ? CheckForUpdatesAsync : null,
-            focusFallback: FocusPrimarySurface);
+            focusFallback: FocusPrimarySurface,
+            // Settings is the single writer of these flags; the callbacks only re-apply the
+            // already-persisted value to the live services.
+            onCaptureProtectionChanged: _ => ApplyPrivacyShields(),
+            onGlobalHotKeyChanged: _ => ApplyGlobalHotKeySetting(announce: true),
+            onPrivacyShieldChanged: _ => ApplyPrivacyShields(),
+            onClipboardGuardChanged: _ => ApplyClipboardGuard(),
+            openSkillsMcp: ShowSkillMcpAsync,
+            openTaskCenter: ShowTaskCenterAsync);
 
     private Task<UpdateCheckResult> CheckForUpdatesAsync() =>
         UpdateChecker.CheckAsync(_updateManifestUrl,
             AppVersion.Current(typeof(App).Assembly).ToString(), UpdateChecker.CurrentRid());
+
+    private Task ShowCommandPaletteAsync()
+    {
+        var api = _api;
+        var store = _store;
+        if (api == null || store == null) return Task.CompletedTask;
+        return CommandPaletteDialog.ShowAsync(_dialogs, _theme, api, store.GetSessionsSnapshot(),
+            // Picked from the palette's own key handler while its dialog is still closing: run the
+            // pick on the next dispatcher turn so a dialog it opens never queues behind it.
+            result =>
+            {
+                if (!DispatcherQueue.SafeEnqueue(() =>
+                    AppLogger.RunSafe(() => HandleCommandPalettePickAsync(result), "palette")))
+                {
+                    AppLogger.Warn("palette", "Palette pick dropped: dispatcher unavailable");
+                }
+            },
+            FocusPrimarySurface);
+    }
+
+    /// <summary>
+    /// Dispatches one palette pick by group + stable id (never by display text). Session rows
+    /// switch sessions, the built-in actions reuse the window's own handlers, a skill row opens the
+    /// skills dialog (enable/disable lives there) and a global-search hit lands on the Web tab.
+    /// </summary>
+    private async Task HandleCommandPalettePickAsync(CommandPaletteResult result)
+    {
+        if (_closed) return;
+        var store = _store;
+        switch (result.Group)
+        {
+            case CommandPaletteGroup.Session:
+                if (store != null && !string.IsNullOrEmpty(result.Id))
+                {
+                    if (BotPanel.Visibility != Visibility.Visible) ShowBotTab(persist: true);
+                    await store.SelectSessionAsync(result.Id);
+                }
+                return;
+            case CommandPaletteGroup.Action:
+                await RunCommandPaletteActionAsync(result.Id);
+                return;
+            case CommandPaletteGroup.Skill:
+                await ShowSkillMcpAsync();
+                return;
+            default:
+                OpenGlobalSearchHit(result.Id);
+                return;
+        }
+    }
+
+    private async Task RunCommandPaletteActionAsync(string id)
+    {
+        switch (id)
+        {
+            case CommandPaletteActionIds.NewChat:
+                if (_store != null && MainRoot.Visibility == Visibility.Visible)
+                {
+                    await _store.CreateSessionAsync("", null, SessionScope.Chat());
+                }
+                return;
+            case CommandPaletteActionIds.OpenSettings:
+                await ShowSettingsAsync();
+                return;
+            case CommandPaletteActionIds.SwitchBotTab:
+                if (MainRoot.Visibility == Visibility.Visible) ShowBotTab(persist: true);
+                return;
+            case CommandPaletteActionIds.SwitchWebTab:
+                if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+                return;
+            case CommandPaletteActionIds.TaskCenter:
+                await ShowTaskCenterAsync();
+                return;
+            case CommandPaletteActionIds.SkillMcp:
+                await ShowSkillMcpAsync();
+                return;
+            default:
+                AppLogger.Breadcrumb("palette", "unknown action id");
+                return;
+        }
+    }
+
+    /// <summary>
+    /// A global-search hit is a Web-workspace record (client / case / contract / inbox / court SMS /
+    /// contact). <see cref="WebTabView"/> exposes no Navigate API yet, so the pick only lands on the
+    /// Web tab; the bucket name goes to the log (never the hit's title) for the follow-up wiring.
+    /// </summary>
+    private void OpenGlobalSearchHit(string id)
+    {
+        AppLogger.Breadcrumb("palette", $"global search pick bucket={id.Split(':', 2)[0]}");
+        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+        ScreenReaderService.Announce("已切换到 Web 标签页");
+    }
+
+    /// <summary>
+    /// Task center: the dialog re-enumerates the collection it was handed after each refresh, so
+    /// this method keeps owning the list and refills it from the store's fresh snapshot.
+    /// </summary>
+    private async Task ShowTaskCenterAsync()
+    {
+        var api = _api;
+        var store = _store;
+        if (api == null || store == null) return;
+        var sessions = new List<AgentSession>(store.GetSessionsSnapshot());
+        await TaskCenterDialog.ShowAsync(_dialogs, _theme, api, sessions,
+            refresh: async () =>
+            {
+                await store.RefreshSessionsQuietAsync();
+                sessions.Clear();
+                sessions.AddRange(store.GetSessionsSnapshot());
+            },
+            onOpenSession: id =>
+            {
+                if (BotPanel.Visibility != Visibility.Visible) ShowBotTab(persist: true);
+                return store.SelectSessionAsync(id);
+            },
+            currentSessionId: store.ActiveSessionId,
+            focusFallback: FocusPrimarySurface);
+    }
+
+    private async Task ShowSkillMcpAsync()
+    {
+        var api = _api;
+        if (api == null) return;
+        await SkillMcpDialog.ShowAsync(_dialogs, _theme, api, FocusPrimarySurface, onChanged: async () =>
+        {
+            var store = _store;
+            if (store == null) return;
+            await store.LoadSkillsAsync();
+            await store.LoadMcpServersAsync();
+            await store.LoadApprovalModeAsync();
+        });
+    }
+
+    // MARK: - Privacy shields, global hotkey & quick ask
+
+    /// <summary>Windows session lock/unlock (WTS notification): the shield never survives a lock.</summary>
+    private void OnSessionLockChanged(bool locked)
+    {
+        if (_closed) return;
+        _capture.SetPrivacyShielded(locked && _settings.PrivacyShieldOnLock);
+    }
+
+    /// <summary>Re-applies both shield switches from settings + the current lock state.</summary>
+    private void ApplyPrivacyShields()
+    {
+        _capture.SetPrivacyShielded(_sessionPrivacy.IsLocked && _settings.PrivacyShieldOnLock);
+        _capture.SetEnabled(_settings.CaptureProtectionEnabled);
+    }
+
+    /// <summary>
+    /// Registers or releases the global quick-ask hotkey. Registration is fail-closed: when Windows
+    /// refuses the chord (another process owns it, or the window handle is unusable) the setting is
+    /// rolled back to off so the toggle can never claim an active hotkey.
+    /// </summary>
+    private void ApplyGlobalHotKeySetting(bool announce)
+    {
+        if (!_settings.GlobalHotKeyEnabled)
+        {
+            _hotKey.Unregister();
+            return;
+        }
+        if (_hotKey.TryRegister()) return;
+        var reason = _hotKey.LastFailureReason ?? "未知原因";
+        _settings.GlobalHotKeyEnabled = false;
+        _settings.Save();
+        if (announce) ScreenReaderService.AnnounceError($"全局速问热键不可用：{reason}");
+    }
+
+    /// <summary>
+    /// Clipboard guard switch. Nothing in the shell copies through <see cref="ClipboardGuard"/> yet
+    /// (BotChatView owns its copy path), so switching protection off only releases a pending
+    /// high-sensitivity auto-clear; the guard instance itself lives for the whole window.
+    /// </summary>
+    private void ApplyClipboardGuard()
+    {
+        if (!_settings.ClipboardGuardEnabled) _clipboard.CancelPendingAutoClear();
+    }
+
+    private void OnQuickAskHotKey()
+    {
+        if (_closed) return;
+        AppLogger.Breadcrumb("hotkey", "quick-ask");
+        ToggleQuickAsk();
+    }
+
+    /// <summary>
+    /// Shows the frameless Quick Ask window (created on first use) or hides it when it is already
+    /// up. The panel keeps its own throw-away transcript and never touches <see cref="CopilotStore"/>,
+    /// so a background answer cannot disturb the chat surface.
+    /// </summary>
+    private void ToggleQuickAsk()
+    {
+        if (_closed) return;
+        var window = _quickAskWindow;
+        if (window == null)
+        {
+            window = CreateQuickAskWindow();
+            if (window == null) return;
+        }
+        else if (window.AppWindow.IsVisible)
+        {
+            HideQuickAskWindow(window);
+            return;
+        }
+        // No api client (login gate / logout): a null sender makes the panel report "暂不可用".
+        if (_quickAskPanel != null) _quickAskPanel.Sender = _api != null ? SendQuickAskAsync : null;
+        try
+        {
+            window.AppWindow.Show();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("quick-ask", $"Show failed: {ex.GetType().Name}");
+        }
+        window.Activate();
+        _quickAskPanel?.FocusInput();
+    }
+
+    private Window? CreateQuickAskWindow()
+    {
+        try
+        {
+            var panel = new QuickAskPanel(_theme);
+            var window = new Window { Title = "速问", Content = panel };
+            if (window.AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.SetBorderAndTitleBar(false, false);
+                presenter.IsResizable = false;
+                presenter.IsMaximizable = false;
+                presenter.IsMinimizable = false;
+            }
+            window.AppWindow.Resize(new Windows.Graphics.SizeInt32(QuickAskWidth, QuickAskHeight));
+            // Esc cancels an in-flight answer and hides the window (the panel has no Esc of its own).
+            panel.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Windows.System.VirtualKey.Escape) return;
+                e.Handled = true;
+                panel.Cancel();
+                HideQuickAskWindow(window);
+            };
+            window.Closed += (_, _) =>
+            {
+                // Windows has no "window disappeared" notification: drop it from the shield ledger.
+                _capture.UnregisterWindow(window);
+                if (ReferenceEquals(_quickAskWindow, window))
+                {
+                    _quickAskWindow = null;
+                    _quickAskPanel = null;
+                }
+            };
+            _quickAskWindow = window;
+            _quickAskPanel = panel;
+            // Every window needs its own ledger entry or it stays capturable while the shield is on.
+            _capture.RegisterWindow(window);
+            return window;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("quick-ask", $"Window creation failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    private void HideQuickAskWindow(Window window)
+    {
+        try
+        {
+            window.AppWindow.Hide();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("quick-ask", $"Hide failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void CloseQuickAskWindow()
+    {
+        var window = _quickAskWindow;
+        _quickAskWindow = null;
+        _quickAskPanel = null;
+        if (window == null) return;
+        try
+        {
+            window.Close();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("quick-ask", $"Close failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Quick-ask streaming source: one throw-away backend session ("速问") created on first use and
+    /// reused until the account changes. Deliberately bypasses <see cref="CopilotStore"/> so the
+    /// sidebar, drafts and the active chat turn stay untouched.
+    /// </summary>
+    private async IAsyncEnumerable<SseFrame> SendQuickAskAsync(
+        string text, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var api = _api;
+        if (api == null) yield break;
+        var sessionId = await EnsureQuickAskSessionAsync(api, ct);
+        if (sessionId == null) yield break;
+        await foreach (var frame in api.SendMessageAsync(sessionId, text, null, Guid.NewGuid().ToString(), ct))
+        {
+            yield return frame;
+        }
+    }
+
+    private async Task<string?> EnsureQuickAskSessionAsync(LiveCopilotApi api, CancellationToken ct)
+    {
+        if (ReferenceEquals(_quickAskSessionOwner, api) && !string.IsNullOrEmpty(_quickAskSessionId))
+        {
+            return _quickAskSessionId;
+        }
+        var session = await api.CreateSessionAsync("速问", null, SessionScope.Chat(), ct);
+        if (string.IsNullOrEmpty(session.SessionId)) return null;
+        // Logout / account switch may have swapped the client while the POST was in flight.
+        if (!ReferenceEquals(_api, api)) return null;
+        _quickAskSessionOwner = api;
+        _quickAskSessionId = session.SessionId;
+        return _quickAskSessionId;
+    }
+
+    /// <summary>Ctrl+Shift+P: flips the main window between normal and always-on-top.</summary>
+    private void ToggleWindowPin()
+    {
+        var pinned = TopMostWindowHelper.ToggleAlwaysOnTop(this);
+        AppLogger.Info("window", $"Always-on-top {(pinned ? "on" : "off")}");
+        ScreenReaderService.Announce(new WindowPinState(pinned).StatusText);
+    }
+
+    // MARK: - Deep links (fachuan://)
+
+    /// <summary>
+    /// Entry point for a <c>fachuan://</c> launch (cold start), a redirected second instance or a
+    /// protocol activation. Parsing stays in Core (<see cref="DeepLinkParser"/>); a rejected link
+    /// only brings the window forward and never logs the raw url.
+    /// </summary>
+    public void HandleDeepLink(string raw)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            if (!DispatcherQueue.SafeEnqueue(() => HandleDeepLink(raw)))
+            {
+                AppLogger.Warn("deeplink", "Deep link dropped: dispatcher unavailable");
+            }
+            return;
+        }
+        if (_closed) return;
+        if (!DeepLinkParser.TryParse(raw, out var target, out var rejection) || target == null)
+        {
+            AppLogger.Breadcrumb("deeplink", $"rejected reason={rejection}");
+            App.ActivateExistingWindow();
+            return;
+        }
+        AppLogger.Breadcrumb("deeplink", $"kind={target.Kind}");
+        if (_store == null || MainRoot.Visibility != Visibility.Visible)
+        {
+            // Not signed in yet: consume after login, like the queued toast activations.
+            _pendingDeepLink = target;
+            App.ActivateExistingWindow();
+            return;
+        }
+        ApplyDeepLink(target);
+        App.ActivateExistingWindow();
+    }
+
+    /// <summary>
+    /// Routes a parsed target. A session target waits for the session list when a cold start has
+    /// not loaded it yet (membership is checked against the current account, like --session);
+    /// every other target is acted on immediately.
+    /// </summary>
+    private void ApplyDeepLink(DeepLinkTarget target)
+    {
+        var store = _store;
+        if (store == null || MainRoot.Visibility != Visibility.Visible)
+        {
+            _pendingDeepLink = target;
+            return;
+        }
+        switch (target.Kind)
+        {
+            case DeepLinkKind.Session:
+                if (_restoringBootPrefs
+                    && !AccountIdentity.IsSelectableSession(target.SessionId, store.GetSessionsSnapshot()))
+                {
+                    _pendingDeepLink = target; // BootBotAsync drains it once the sessions are in
+                    return;
+                }
+                if (BotPanel.Visibility != Visibility.Visible) ShowBotTab(persist: true);
+                if (!string.IsNullOrEmpty(target.SessionId)) TrySelectActivationSession(target.SessionId, "deeplink");
+                return;
+            case DeepLinkKind.NewChat:
+                AppLogger.RunSafe(() => StartNewChatFromDeepLinkAsync(null), "deeplink");
+                return;
+            case DeepLinkKind.NewChatPrefill:
+                AppLogger.RunSafe(() => StartNewChatFromDeepLinkAsync(target.Prefill), "deeplink");
+                return;
+            case DeepLinkKind.TaskCenter:
+                if (_dialogs.HasOpenDialog) return;
+                AppLogger.RunSafe(ShowTaskCenterAsync, "deeplink");
+                return;
+            default:
+                // Web / case / contract / wechat-intake: WebTabView has no Navigate API yet, so every
+                // web-side destination lands on the Web tab.
+                if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+                AppLogger.Breadcrumb("deeplink", $"web destination kind={target.Kind}");
+                ScreenReaderService.Announce("已切换到 Web 标签页");
+                return;
+        }
+    }
+
+    /// <summary>
+    /// <c>fachuan://new-chat[?q=...]</c>: opens a fresh chat in the current scope and writes the
+    /// prefill into the store draft (never auto-sends).
+    /// </summary>
+    private async Task StartNewChatFromDeepLinkAsync(string? prefill)
+    {
+        var store = _store;
+        if (store == null) return;
+        if (BotPanel.Visibility != Visibility.Visible) ShowBotTab(persist: true);
+        var session = await store.CreateSessionAsync("", null, SessionScope.Chat());
+        if (session == null || _closed || !ReferenceEquals(_store, store)) return;
+        if (!string.IsNullOrEmpty(prefill) && store.ActiveSessionId == session.SessionId)
+        {
+            store.SetDraftText(prefill);
+            ScreenReaderService.Announce("已新建会话并填入链接内容，请检查后发送");
+        }
+    }
 
     // MARK: - Keyboard accelerators
 
@@ -1643,6 +2163,21 @@ public sealed partial class MainWindow : Window
         if (TryHandleWindowAccelerator(WindowAccelerator.Settings)) args.Handled = true;
     }
 
+    private void AccelCommandPalette_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (TryHandleWindowAccelerator(WindowAccelerator.CommandPalette)) args.Handled = true;
+    }
+
+    private void AccelTaskCenter_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (TryHandleWindowAccelerator(WindowAccelerator.TaskCenter)) args.Handled = true;
+    }
+
+    private void AccelTogglePin_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (TryHandleWindowAccelerator(WindowAccelerator.TogglePin)) args.Handled = true;
+    }
+
     /// <summary>
     /// Runs one window shortcut and returns true when the caller should mark the key handled.
     /// Shared by the XAML <c>KeyboardAccelerator</c> handlers and the WebView2 bridge
@@ -1733,6 +2268,20 @@ public sealed partial class MainWindow : Window
                 // Settings is only meaningful after login and must not queue a second dialog behind one.
                 if (!CanHandleWindowAccelerator()) return false;
                 AppLogger.RunSafe(ShowSettingsAsync, "settings");
+                return true;
+            case WindowAccelerator.CommandPalette:
+                if (!CanHandleWindowAccelerator()) return false;
+                if (_api == null || _store == null) return true;
+                AppLogger.RunSafe(ShowCommandPaletteAsync, "palette");
+                return true;
+            case WindowAccelerator.TaskCenter:
+                if (!CanHandleWindowAccelerator()) return false;
+                if (_api == null || _store == null) return true;
+                AppLogger.RunSafe(ShowTaskCenterAsync, "task-center");
+                return true;
+            case WindowAccelerator.TogglePin:
+                if (!CanHandleWindowAccelerator()) return false;
+                ToggleWindowPin();
                 return true;
             default:
                 return false;
