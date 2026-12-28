@@ -1475,6 +1475,7 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
     val selectedAgentKinds by store.stateSlice { it.selectedAgentKinds }
     val bots by store.stateSlice { it.bots }
     val selectedBotId by store.stateSlice { it.selectedBotId }
+    val streaming by store.stateSlice { it.streaming }
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
     val models = selectedBackendOption?.models.orEmpty()
@@ -1520,11 +1521,19 @@ private fun BotConfigSheetContent(store: AppSessionStore, actions: BotChatAction
                     SelectablePill(
                         label = bot.name.ifBlank { bot.botId },
                         selected = (selectedBotId ?: "").trim() == bot.botId.trim(),
-                        enabled = true,
+                        enabled = !streaming,
                         onClick = { store.selectBot(bot) },
                         modifier = Modifier.testTag(UiTestTags.botConfigBotPill(bot.botId)),
                     )
                 }
+            }
+            if (streaming) {
+                Text(
+                    text = "本轮回答进行中，结束后可切换专业 Bot",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag(UiTestTags.BOT_CONFIG_BOTS_BUSY),
+                )
             }
             Text(
                 text = "带范围的 Bot 会切到对应归属的新对话；已建会话不能改绑",
