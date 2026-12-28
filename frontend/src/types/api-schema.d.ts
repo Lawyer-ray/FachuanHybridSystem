@@ -2793,6 +2793,9 @@ export interface paths {
          *
          *     - page 默认 1（旧「不传 page 返回全量裸数组」口径已下线，前端消费方
          *       均显式传 page）；page_size 上限 500，需要大结果集的消费方显式传。
+         *     - case_group=litigation|nonlitigation：按诉讼/非诉分组筛选（litigation =
+         *       civil/criminal/administrative/labor/intl；nonlitigation = special/advisor），
+         *       与 case_type 同时传入时取交集；facets 计数同样按该组口径统计。
          *     - slim=true 剔除归档材料清单等重负载字段
          *     - include_facets=false 跳过 facets 的四次全表聚合（只回 total/items，
          *       三个 *_counts 为空）。facets 是全库口径、与页码无关，翻页时应传 false
@@ -39846,6 +39849,7 @@ export interface operations {
         parameters: {
             query?: {
                 case_type?: string | null;
+                case_group?: ("litigation" | "nonlitigation") | null;
                 status?: string | null;
                 search?: string | null;
                 fee_mode?: string | null;
@@ -56294,4 +56298,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 38d295664b9931ef683080879093aa1a930aec8d86eb5613cd5c966a68b2bf99
+// openapi-json-sha256: 0638b47d2189c49811bb6191013b8fb29b3e4e02d26af393a9d0d24519f6636c
