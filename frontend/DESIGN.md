@@ -78,12 +78,18 @@
 WCAG AA 的 4.5:1；而这三个色原本是对应 `amber-700 / emerald-700 / red-700` 的用途。
 第一版规范直接写「`text-status-yellow` 当提醒文字」，把全站 136 处 10–12px 小字压到
 看不清——**这是规范自己的缺陷，不是执行走样**。现在 `-fg` 档分别取
-`#a16207 / #15803d / #b91c1c`（4.63 / 4.60 / 6.47:1），暗色下反向提亮。
+`#9c5d07 / #15803d / #b91c1c`，暗色下反向提亮（`status-yellow-fg` 2026-12-28 从 `#a16207`
+加深到 `#9c5d07`：原值在 `--muted` 上只有 4.48:1，新值 `--muted` 4.80 / 白卡 5.27 / `--status-yellow-bg` 5.10:1）。
+`muted-foreground` 2026-12-28 从 `#71717a` 加深到 `#6b6b73`：on `--muted` 4.40 → 4.81:1、
+on `--card` 4.83 → 5.28:1；`destructive` 从 `#ef4444` 加深到 `#dc2626`：on `--card` 3.76 → 4.83:1
+（`--status-red` 是独立令牌，仍为 `#ef4444` 未动）。
 blue / purple 主色本身 5.17 / 5.70:1 已达标，不设 `-fg`，避免多出一档没必要的分叉。
 
-发丝线令牌 `border-light`：浅色 `#f4f4f5`、暗色 `oklch(0.31 0.015 270)`（暗色与 `--card` 实算
-1.32:1 ≥1.3；此前暗色与 card 同为 0.22，所有 `border-t border-border-light` 节间线在深色下消失。
-浅色 `#f4f4f5` 对白卡是 1.10:1，现状不达标，已在下方对比度契约的白名单里记名，待设计侧拍板换值）。
+发丝线令牌 `border-light`：浅色 `#d4d4d8`（zinc-300，对白卡 1.48:1 ≥1.3；原 `#f4f4f5` 只有
+1.10:1，2026-12-28 按对比度契约调深）、暗色 `oklch(0.31 0.015 270)`（暗色与 `--card` 实算
+1.32:1 ≥1.3；此前暗色与 card 同为 0.22，所有 `border-t border-border-light` 节间线在深色下消失）。
+**取舍**：浅色下 `border-light`（1.48:1）因此比 `--border`（`#e4e4e7`，1.27:1）深一档——这是把发丝线
+抬到 ≥1.3 的代价；普通描边继续用 `--border`，`border-light` 只用于节间发丝分隔。
 
 ### 对比度契约
 
@@ -98,9 +104,12 @@ blue / purple 主色本身 5.17 / 5.70:1 已达标，不设 `-fg`，避免多出
 
 **白名单（`ALLOWLIST`，只减不增）**：现状已不达标、且本 PR 不动的对，必须逐条写进测试文件里的
 `ALLOWLIST` 数组并注明实测比例与原因。**修好后必须删掉对应行**——测试里有一条反向断言，白名单里
-如果留着已达标（或写错名字）的条目会挂红，所以它既挡新增漂移也逼人清账。当前记名 4 条：
-`muted-foreground on muted [light]` 4.40、`status-yellow-fg on muted [light]` 4.48、
-`destructive on card [light]` 3.76、`border-light on card [light]` 1.10。
+如果留着已达标（或写错名字）的条目会挂红，所以它既挡新增漂移也逼人清账。
+**2026-12-28 已清零（空数组）**：原先记名的 4 条浅色对全部通过调 `index.css` 浅色令牌修复——
+`muted-foreground on muted [light]` 4.40 → 4.81（`--muted-foreground` `#71717a` → `#6b6b73`）、
+`status-yellow-fg on muted [light]` 4.48 → 4.80（`--status-yellow-fg` `#a16207` → `#9c5d07`）、
+`destructive on card [light]` 3.76 → 4.83（`--destructive` `#ef4444` → `#dc2626`）、
+`border-light on card [light]` 1.10 → 1.48（`--border-light` `#f4f4f5` → `#d4d4d8`）。
 **不要靠加白名单过关**：调令牌（`index.css`）而不是在页面里换颜色（规则 1c）。
 
 **规则**
@@ -159,7 +168,8 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 ## 8. 剩余批次（2026-12-06 体检实测，按「处数 × 风险」排序）
 
 已经清零的（门禁覆盖，新增即红）：任意字号/圆角/阴影、Tailwind 默认档、方向圆角、
-任意 hex 颜色、调色板状态色、状态色文字档。
+任意 hex 颜色、调色板状态色、状态色文字档、**对比度契约白名单**（2026-12-28：4 条浅色
+不达标对全部调令牌修复，`contrast-contract.test.ts` 的 `ALLOWLIST` 清零，vitest 门禁在跑）。
 
 **还没进门禁的，按这个顺序消化，不要跳序**：
 
