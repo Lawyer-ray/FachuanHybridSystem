@@ -43,6 +43,7 @@ import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.data.settings.AppSettings
 import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.debug.appDebugBridge
+import top.xlaw.fachuan.push.PushDeviceSync
 import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.sms.CourtSmsScheduler
 import top.xlaw.fachuan.store.AppSessionStore
@@ -136,7 +137,23 @@ fun FachuanRoot(
                 }
             }
         }
+        // UnifiedPush 设备登记（PR #988 `POST /agent/devices/push`）：登录后（账号绑定）补登记一次；
+        // endpoint 可能早于登录由 FachuanPushService 存下，这里在 IO 线程补 POST（失败静默，不打断 UI）。
+        LaunchedEffect(user, accountId) {
+            if (user != null && accountId != null) {
+                withContext(Dispatchers.IO) { PushDeviceSync.registerIfPossible(context) }
+            }
+        }
         val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, user, accountId) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && user != null && accountId != null) {
+                    runCatching { PushDeviceSync.registerIfPossible(context) }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         DisposableEffect(lifecycleOwner, user, courtSmsSyncEnabled) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME && user != null && courtSmsSyncEnabled) {

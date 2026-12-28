@@ -36,7 +36,9 @@ import top.xlaw.fachuan.notify.PendingNotifier
 class FachuanPushService : PushService() {
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
         PushRegistry.saveEndpoint(this, instance, endpoint.url)
-        // 后端登记需登录态与网络：交由 App 层（PushSyncWorker 或前台恢复时）读取 endpoint 后 POST
+        // 后端登记需登录态与网络：IO 后台线程 POST /agent/devices/push；
+        // Koin 未初始化或未登录则跳过，等 App 层登录后 / ON_RESUME 补登记（不打断推送服务）。
+        runCatching { PushDeviceSync.registerIfPossible(this) }
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
@@ -139,6 +141,15 @@ object PushRegistry {
     private const val KEY_ERROR = "error"
     private const val KEY_ACCOUNT_ID = "account_id"
 
+    /** 后端登记状态（独立键，不覆盖 UnifiedPush 本地 `status` 语义；`ok` / `failed`）。 */
+    private const val KEY_BACKEND_STATUS = "backend_status"
+
+    /** 后端登记失败原因码（只存短码，绝不存 endpoint/token）。 */
+    private const val KEY_BACKEND_ERROR = "backend_error"
+
+    /** 后端登记成功后的本地 status 值（区分「UnifiedPush 本地已注册」与「后端已登记」）。 */
+    const val STATUS_REGISTERED_BACKEND = "registered_backend"
+
     fun saveAccountId(context: Context, accountId: String) {
         prefs(context).edit { putString(KEY_ACCOUNT_ID, accountId) }
     }
@@ -161,6 +172,27 @@ object PushRegistry {
     fun status(context: Context): String = prefs(context).getString(KEY_STATUS, null) ?: "idle"
 
     fun lastError(context: Context): String? = prefs(context).getString(KEY_ERROR, null)
+
+    fun backendStatus(context: Context): String? = prefs(context).getString(KEY_BACKEND_STATUS, null)
+
+    fun backendError(context: Context): String? = prefs(context).getString(KEY_BACKEND_ERROR, null)
+
+    /** 后端 `POST /agent/devices/push` 登记成功：status 置 `registered_backend`，清失败原因。 */
+    fun markBackendRegistered(context: Context) {
+        prefs(context).edit {
+            putString(KEY_STATUS, STATUS_REGISTERED_BACKEND)
+            putString(KEY_BACKEND_STATUS, "ok")
+            remove(KEY_BACKEND_ERROR)
+        }
+    }
+
+    /** 后端登记失败：只记录独立 backend 状态与短原因码，不覆盖 UnifiedPush 本地 status。 */
+    fun markBackendFailed(context: Context, reason: String) {
+        prefs(context).edit {
+            putString(KEY_BACKEND_STATUS, "failed")
+            putString(KEY_BACKEND_ERROR, reason.take(64))
+        }
+    }
 
     fun markRegistrationFailed(context: Context, reason: String) {
         prefs(context).edit {

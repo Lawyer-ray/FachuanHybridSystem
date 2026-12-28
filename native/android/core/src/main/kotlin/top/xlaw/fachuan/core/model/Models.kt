@@ -896,3 +896,7 @@ data class SkillSummary(
 /** `GET /agent/skills` 信封 `{skills: [...]}`。 */
 @Serializable
 data class SkillListDto(val skills: List<SkillSummary> = emptyList())
+
+/** `POST/DELETE /agent/devices/push` 回执（后端 `PushDeviceAck` 固定 `{"ok": true}`）。 */
+@Serializable
+data class PushDeviceAck(val ok: Boolean = true)
