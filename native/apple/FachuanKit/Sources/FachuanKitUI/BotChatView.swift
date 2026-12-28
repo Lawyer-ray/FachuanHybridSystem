@@ -132,9 +132,7 @@ public struct BotChatView: View {
         FachuanReadingTypography.readingColumnWidth(base: layoutDecision.readingWidth, textScale: textScale)
     }
 
-    /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽：
-    /// 持久化偏好可能到 368，窄窗下必须夹到 `layoutDecision.sidebarMaximumWidth`，
-    /// 否则分栏内禀最小宽大于可用宽度，AppKit 会把分栏居中导致侧栏左侧被裁。
+    /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽（夹到 `layoutDecision.sidebarMaximumWidth`）。
     var sidebarColumnIdealWidth: CGFloat {
         max(layoutPolicy.sidebarMinimumWidth,
             min(layoutDecision.sidebarWidth, layoutDecision.sidebarMaximumWidth))
@@ -178,7 +176,7 @@ public struct BotChatView: View {
 
     /// 侧栏列宽由系统分栏拖拽产生，只能用 GeometryReader 观测后回写；写入前 clamp 到 policy 区间。
     /// 窗口变窄时列宽会被决策夹到 `layoutDecision.sidebarWidth`，那不是用户拖拽的结果，不回写偏好。
-    private func persistSidebarWidth(_ width: CGFloat) {
+    func persistSidebarWidth(_ width: CGFloat) {
         guard layoutPreferencesLoaded, layoutOwnerIdentifier(workspaceAccount) != nil,
               width.isFinite, width >= 1 else { return }
         if abs(width - layoutDecision.sidebarWidth) < 1 { return }
@@ -329,12 +327,8 @@ public struct BotChatView: View {
                             ideal: sidebarColumnIdealWidth,
                             max: layoutDecision.sidebarMaximumWidth
                         )
-                        .background(GeometryReader { proxy in
-                            Color.clear
-                                .onChange(of: proxy.size.width) { _, width in
-                                    persistSidebarWidth(width)
-                                }
-                        })
+                        // R4-002：字号倍率变化时同步既有 NSSplitView divider，拖拽时回写偏好。
+                        .background(sidebarColumnWidthObserver)
                 } detail: {
                     macOSDetailPaneWithOptionalInspector
                 }
