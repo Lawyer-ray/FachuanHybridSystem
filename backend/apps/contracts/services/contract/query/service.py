@@ -16,6 +16,7 @@ from apps.cases.models import Case
 from apps.contracts.models import Contract, ContractPayment
 from apps.core.exceptions import NotFoundError
 from apps.core.infrastructure.cache import CACHE_ERRORS
+from apps.core.models.enums import case_types_for_group
 from apps.core.security.access_context import AccessContext
 
 from ..domain import ContractAccessPolicy
@@ -54,11 +55,18 @@ def _normalize_scope_value(value: Any) -> Any:
     return f"{type(value).__name__}:{value!r}"
 
 
-def _facets_scope_digest(*, user: Any, org_access: dict[str, Any] | None, perm_open_access: bool) -> str:
+def _facets_scope_digest(
+    *,
+    user: Any,
+    org_access: dict[str, Any] | None,
+    perm_open_access: bool,
+    case_group: str | None = None,
+) -> str:
     """权限 scope 摘要：覆盖 access_policy.filter_queryset 读到的全部维度。
 
     org_access 完整纳入（含 lawyers/team_ids/extra_cases 集合），未知类型由
-    _normalize_scope_value 兜成稳定字符串。
+    _normalize_scope_value 兜成稳定字符串。case_group 也必须纳入：facets 的
+    base 按组过滤，诉讼组与非诉组的缓存计数不能互相串。
     """
     scope = {
         "user_id": getattr(user, "id", None),
@@ -67,20 +75,35 @@ def _facets_scope_digest(*, user: Any, org_access: dict[str, Any] | None, perm_o
         "law_firm_id": getattr(user, "law_firm_id", None),
         "perm_open_access": bool(perm_open_access),
         "org_access": org_access,
+        "case_group": case_group or None,
     }
     canonical = json.dumps(_normalize_scope_value(scope), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha1(canonical.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
-def _facets_cache_key(*, user: Any, org_access: dict[str, Any] | None, perm_open_access: bool) -> str | None:
-    """拼 facets 缓存键；缓存后端不可用 / scope 序列化失败返回 None（调用方回退 DB 现算）。"""
+def _facets_cache_key(
+    *,
+    user: Any,
+    org_access: dict[str, Any] | None,
+    perm_open_access: bool,
+    case_group: str | None = None,
+) -> str | None:
+    """拼 facets 缓存键；缓存后端不可用 / scope 序列化失败返回 None（调用方回退 DB 现算）。
+
+    case_group 随 scope 摘要进入缓存键，保证不同分组的 facets 缓存互不串数。
+    """
     try:
         version = int(cache.get(_FACETS_CACHE_VERSION_KEY) or 0)
     except CACHE_ERRORS:
         logger.debug("读取合同 facets 缓存版本失败，回退 DB 现算", exc_info=True)
         return None
     try:
-        scope_digest = _facets_scope_digest(user=user, org_access=org_access, perm_open_access=perm_open_access)
+        scope_digest = _facets_scope_digest(
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            case_group=case_group,
+        )
     except (TypeError, ValueError):
         logger.debug("合同 facets 缓存 scope 序列化失败，跳过缓存", exc_info=True)
         return None
@@ -197,7 +220,12 @@ class ContractQueryService:
         fee_mode: str | None,
         is_filed: bool | None,
         party: str | None = None,
+        case_group: str | None = None,
     ) -> QuerySet[Contract, Contract]:
+        if case_group:
+            # 诉讼 / 非诉分组与 case_type 各挂一条 filter，Django 以 AND 组合：
+            # 同时传入时天然取交集（组 + 类目），例如 nonlitigation + advisor。
+            qs = qs.filter(case_type__in=case_types_for_group(case_group))
         if case_type:
             qs = qs.filter(case_type=case_type)
         if status:
@@ -245,6 +273,7 @@ class ContractQueryService:
         page: int,
         page_size: int,
         case_type: str | None = None,
+        case_group: str | None = None,
         status: str | None = None,
         search: str | None = None,
         fee_mode: str | None = None,
@@ -264,7 +293,8 @@ class ContractQueryService:
         76/104 条在办合同 end_date 为空、被 NULLS LAST 整体沉到有日期那批之后，
         前 28 行是可疑规则、其后退化成 id 倒序，用户侧观感即「排序不对」。
         到期紧迫度是前端按 daysLeft 自行呈现的东西，不该由列表顺序承载。
-        facets 计数固定全库口径（与旧客户端筛选行为一致）。
+        facets 计数默认全库口径（与旧客户端筛选行为一致）；传 case_group 时按该
+        组（诉讼 / 非诉）口径统计，并透传给 contract_facets 做缓存键隔离。
         slim=True 时 queryset 不预取归档材料/收款记录（序列化侧同步跳过）。
 
         include_facets=False 时跳过 facets 的四次全表聚合，只回 total/items：
@@ -277,6 +307,7 @@ class ContractQueryService:
         qs = self._apply_list_filters(
             qs,
             case_type=case_type,
+            case_group=case_group,
             status=status,
             search=search,
             fee_mode=fee_mode,
@@ -305,7 +336,12 @@ class ContractQueryService:
             # slim 路径不 enrich：查询预算与零日志门禁由 test_slim_list_query_budget 钉住。
             ContractListAssembler().enrich(items)
         facets = (
-            self.contract_facets(user=user, org_access=org_access, perm_open_access=perm_open_access)
+            self.contract_facets(
+                user=user,
+                org_access=org_access,
+                perm_open_access=perm_open_access,
+                case_group=case_group,
+            )
             if include_facets
             else {"status_counts": {}, "cat_counts": [], "fee_counts": []}
         )
@@ -317,14 +353,21 @@ class ContractQueryService:
         user: Any | None = None,
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
+        case_group: str | None = None,
     ) -> dict[str, Any]:
-        """筛选 chips 计数：状态（代码→数）/ 类目 / 收费（value+label+数，label 供展示、value 供过滤参数），全库口径。
+        """筛选 chips 计数：状态（代码→数）/ 类目 / 收费（value+label+数，label 供展示、value 供过滤参数）。
 
-        结果按权限 scope 缓存 300s；合同写入通过版本号整体失效。缓存不可用时回退 DB 现算。
+        全库口径；传 case_group 时只统计该分组（诉讼 / 非诉）内的合同。
+        结果按权限 scope + case_group 缓存 300s；合同写入通过版本号整体失效。缓存不可用时回退 DB 现算。
         """
         cache_key: str | None = None
         if not _in_pytest():
-            cache_key = _facets_cache_key(user=user, org_access=org_access, perm_open_access=perm_open_access)
+            cache_key = _facets_cache_key(
+                user=user,
+                org_access=org_access,
+                perm_open_access=perm_open_access,
+                case_group=case_group,
+            )
         if cache_key is not None:
             try:
                 cached = cache.get(cache_key)
@@ -334,7 +377,12 @@ class ContractQueryService:
             if isinstance(cached, dict):
                 return cached
 
-        facets = self._compute_contract_facets(user=user, org_access=org_access, perm_open_access=perm_open_access)
+        facets = self._compute_contract_facets(
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            case_group=case_group,
+        )
 
         if cache_key is not None:
             try:
@@ -349,9 +397,14 @@ class ContractQueryService:
         user: Any | None = None,
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
+        case_group: str | None = None,
     ) -> dict[str, Any]:
+        base_qs = Contract.objects.all()
+        if case_group:
+            # 先按组分面再聚合：status_counts / cat_counts / fee_counts 都只数本组。
+            base_qs = base_qs.filter(case_type__in=case_types_for_group(case_group))
         base = self.access_policy.filter_queryset(
-            qs=Contract.objects.all(),
+            qs=base_qs,
             user=user,
             org_access=org_access,
             perm_open_access=perm_open_access,
