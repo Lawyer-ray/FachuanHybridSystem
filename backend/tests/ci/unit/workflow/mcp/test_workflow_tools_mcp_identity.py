@@ -122,22 +122,27 @@ async def test_http_mode_without_bearer_fails_closed(monkeypatch: pytest.MonkeyP
         await _resolve_mcp_access(None, None, False)
 
 
-@pytest.mark.django_db
+# 本用例必须事务型（transaction=True）并显式清理：pytest-asyncio 下 async ORM /
+# sync_to_async 走 asgiref 固定执行器线程的独立 DB 连接，不在 pytest-django 的
+# 测试事务里，写入会直接提交并逃逸回滚。此前用普通 @pytest.mark.django_db 时
+# mcp-inactive-lawyer 残留进测试库，后续同 worker 的
+# organization/test_registration_approval.py::test_approve_activates_and_assigns_law_firm
+# 会把这条 is_active=False 的行算进 list_pending（R2-06 main CI 偶发红根因）。
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_inactive_user_bearer_rejected() -> None:
     """R2-06：验签通过但账号已停用 → 拒绝（不得回退匿名）。"""
-    from asgiref.sync import sync_to_async
-
     from apps.workflow.mcp.workflow_tools import _resolve_mcp_access
 
-    inactive = await sync_to_async(Lawyer.objects.create_user)(username="mcp-inactive-lawyer")
-    await sync_to_async(Lawyer.objects.filter(pk=inactive.pk).update)(is_active=False)
+    inactive = await Lawyer.objects.acreate(username="mcp-inactive-lawyer", is_active=False)
     _set_bearer(str(_mint_token(inactive.pk)))
     try:
         with pytest.raises(FachuanApiError, match="不存在或已停用"):
             await _resolve_mcp_access(None, None, False)
     finally:
         _clear_bearer()
+        # 双保险：即使 marker 将来被改回非事务型，清理也与写在同一执行器连接上提交。
+        await Lawyer.objects.filter(pk=inactive.pk).adelete()
 
 
 @pytest.mark.django_db

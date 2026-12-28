@@ -18,7 +18,7 @@ from apps.agent.services import question as question_service
 _ANSWERS = [{"id": "q1", "selections": ["选项一"]}]
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_dashed_question_id_hits_hex_waiter(monkeypatch: pytest.MonkeyPatch) -> None:
     """补拉回来的带横杠 id 提交后，hex 等待者与 Redis hex 键都要命中。"""

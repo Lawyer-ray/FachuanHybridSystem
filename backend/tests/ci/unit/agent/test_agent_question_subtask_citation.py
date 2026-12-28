@@ -79,7 +79,7 @@ class TestMergeAnswers:
         assert merged[1]["status"] == "unanswered"
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 class TestAskUserNoChannel:
     """没有可送达通道时不阻塞、不报错，直接返回 no_channel。
 
@@ -124,7 +124,7 @@ class TestReadonlyWhitelist:
         assert "tool_search" not in subtask_service.readonly_tool_selection()
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 class TestSubtaskDispatchGuard:
     """预算闸：不设的话 4 个并发请求各派 4 个子 agent = 16 路打真实数据库。"""
 
