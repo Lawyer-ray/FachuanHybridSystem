@@ -576,6 +576,12 @@ impl BotTab {
         self.sync_composer_from_store();
         self.composer.refresh_controls();
         self.refresh_ui();
+        // 登录/换账号后拉一次 MCP 概览与全局审批模式：输入框审批按钮与「技能与 MCP」抽屉要用。
+        let store = self.ctx.store.clone();
+        self.ctx.runtime.spawn(async move {
+            store.load_mcp_servers().await;
+            store.load_global_approval_mode().await;
+        });
     }
 
     pub fn reset_on_logout(&self) {
@@ -1499,7 +1505,14 @@ impl BotTab {
     }
 
     pub fn open_skill_drawer(&self) {
-        skill_drawer::open_skill_drawer(&self.window, self.ctx.clone());
+        let dialog = skill_drawer::open_skill_drawer(&self.window, self.ctx.clone());
+        // 抽屉里可能改过全局审批模式：关窗后重刷输入框控件，免得审批按钮停在旧文案。
+        let weak = Rc::downgrade(&self.inner);
+        dialog.connect_closed(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                BotTab { inner }.composer.refresh_controls();
+            }
+        });
     }
 
     pub fn open_usage(&self) {
