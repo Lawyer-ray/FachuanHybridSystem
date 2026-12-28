@@ -95,6 +95,19 @@ object UiTestTags {
     const val BOT_META_EXPORT_TXT = "bot.meta.exportTxt"
     const val BOT_META_EXPORT_JSON = "bot.meta.exportJson"
     const val BOT_EXPORT_NOTICE = "bot.export.notice"
+
+    // 会话内查找（Ctrl+F；对齐 Apple SessionFindSheet）
+    const val BOT_META_FIND = "bot.meta.find"
+    const val BOT_FIND_INPUT = "bot.find.input"
+    const val BOT_FIND_CLOSE = "bot.find.close"
+    const val BOT_FIND_SCOPE = "bot.find.scope"
+    const val BOT_FIND_COUNT = "bot.find.count"
+    const val BOT_FIND_INDEX = "bot.find.index"
+    const val BOT_FIND_PREV = "bot.find.prev"
+    const val BOT_FIND_NEXT = "bot.find.next"
+    const val BOT_FIND_EMPTY = "bot.find.empty"
+
+    fun botFindHit(messageId: String): String = "bot.find.hit.$messageId"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
     const val BOT_CONTEXT_COMPACT_CANCEL = "bot.context.compactCancel"
     const val BOT_ERROR_BANNER = "bot.error.banner"

@@ -5114,6 +5114,8 @@ class StateAppSessionStoreTest {
     fun botShortcutMappingCoversDexKeyboardConventions() {
         val key = androidx.compose.ui.input.key.Key
         assertEquals(BotShortcut.NewChat, botShortcutFor(key.N, true, false, false, false))
+        assertEquals(BotShortcut.Find, botShortcutFor(key.F, true, false, false, false))
+        assertNull("无修饰 F 不消费", botShortcutFor(key.F, false, false, false, false))
         assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.Enter, true, false, false, false))
         assertEquals(BotShortcut.SendOrSteer, botShortcutFor(key.NumPadEnter, false, true, true, true))
         assertEquals(BotShortcut.Stop, botShortcutFor(key.Escape, false, false, true, false))
