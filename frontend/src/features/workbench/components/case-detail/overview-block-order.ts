@@ -1,13 +1,16 @@
 /**
  * 案件独立页「概览」块顺序：纯函数 + localStorage 持久化。
  *
+ * `ledger` 是末尾追加的「案件清单」块（7 块）；旧存储只有 6 块时 `normalizeOrder`
+ * 会按 `OVERVIEW_BLOCK_IDS` 顺序自动补尾，不用升 schema 版本。
+ *
  * 约束：
  * - 首块钉死为 `PINNED_FIRST`（就绪与材料）：正常/脏数据都强制回首位，且不可上移。
  * - `normalizeOrder` 对任意脏值都返回合法序列（未知 id 丢弃、重复去重、缺块按默认序补尾、
  *   超长截断），保证渲染端永远不会因坏数据缺块或崩掉。
  * - localStorage 读写全部 try/catch 兜底：隐私模式 / 配额 / SSR（无 window）均回落默认序。
  */
-export const OVERVIEW_BLOCK_IDS = ["readiness-material", "conflict", "basic", "numbers", "parties", "lawyers"] as const
+export const OVERVIEW_BLOCK_IDS = ["readiness-material", "conflict", "basic", "numbers", "parties", "lawyers", "ledger"] as const
 export type OverviewBlockId = (typeof OVERVIEW_BLOCK_IDS)[number]
 export const PINNED_FIRST: OverviewBlockId = "readiness-material"
 export const MAX_OVERVIEW_BLOCKS = 64
