@@ -92,11 +92,13 @@ Web 页的 WebView2 用户数据目录为**每次启动新建的临时目录**�
 ## 核心能力
 
 - **Bot 原生页**：
-  - 虚拟化侧栏会话列表（`ObservableCollection` + XAML `DataTemplate` + `{x:Bind}`），支持搜索（`Ctrl+K`）、按案件/合同 Scope 新建会话、重命名/删除；
+  - 虚拟化侧栏会话列表（`ObservableCollection` + XAML `DataTemplate` + `{x:Bind}`），支持搜索（`Ctrl+K`）、按案件/合同 Scope 新建会话、重命名/删除；本地偏好四快筛（最近/置顶/待处理/运行中）+ 置顶/归档/已读（仅本机、按账号隔离，`session-local.json`）+ 归档分区；
   - 增量块缓存 Markdown 渲染（`MarkdownBlockCache`）、代码语法高亮与一键复制反馈、横向可滚富文本表格 + TSV 复制、删除线、嵌套列表与任务勾选框、正文 `[Kn]` 引用点击弹窗；
-  - 33ms 平滑流式放字（PIT-007）、实时工具调用卡片与折叠组、流式插话（Steer，流式期间 `Ctrl+Enter`）、真实历史时间戳；
-  - 附件上传（按钮选文件 / 窗口拖拽上传 / `Ctrl+V` 粘贴剪贴板图片）、草稿按会话持久化、Agent / 模型 / 思考强度选择、上下文水位与压缩；
-  - 串行队列弹窗（`DialogService`）：审批弹窗 + 完整单选/多选/自由文本/跳过提问弹窗。
-- **Web 混合页**：WebView2 全幅加载现有 React 前端，原生 `AuthManager` 单飞刷新、`TokenChanged` 自动同步 Cookie、退出登录彻底清理 Cookie 与 `localStorage`、`Ctrl+R` 刷新与失败重试；Web 桥 `tokenUpdate` 先 `GET /organization/me` 校验身份（同账号仅刷新 token；换账号清旧会话/草稿并重建原生客户端，C-11）。
-- **启动参数/通知**：`--session <uuid>` 与 toast 的 `session_id` 必须为严格 UUID（拒路径穿越/`?`/`#`/控制字符），且仅当该会话属于当前账号已加载会话列表时才选中（C-17）。
+  - 33ms 平滑流式放字（PIT-007）、实时工具调用卡片与折叠组、流式插话（Steer，流式期间 `Ctrl+Enter`）+ 追问/撤回排队、真实历史时间戳、多栏对照（最多 3 栏，多占位气泡按 agent 定向、逐栏收尾、多栏重生成）；
+  - 轮次大纲浮层（≥4 轮且上滚显示，`TurnOutline`）+ 轮次用量/速度（`TurnStatsFormatting`）、全局审批模式药丸（需审批 / 免审批）、设备工具审批条（`device_tool_call` 回执）；
+  - 附件上传（按钮选文件 / 窗口拖拽上传 / `Ctrl+V` 粘贴剪贴板图片）、草稿按会话持久化、Agent / 模型 / 思考强度选择、上下文水位与压缩、会话导出（MD / txt / JSON）、消息右键菜单（`ContextMenuPlanner`）；
+  - 串行队列弹窗（`DialogService`）：审批弹窗 + 完整单选/多选/自由文本/跳过提问弹窗；技能与 MCP 管理（`SkillMcpDialog`；技能列表/启停/新建/删除 + MCP 列表/新建/编辑/探针/启停/删除 + 全局审批模式）、任务中心（`TaskCenterDialog`：后台任务/运行中/已结束/取消）、命令面板（`Ctrl+Shift+K`）、全局热键速问窗（`Ctrl+Alt+Space`，`QuickAskPanel`）、文件预览（`FilePreviewDialog`）。
+- **Web 混合页**：WebView2 全幅加载现有 React 前端，原生 `AuthManager` 单飞刷新、`TokenChanged` 自动同步 Cookie、退出登录彻底清理 Cookie 与 `localStorage`、`Ctrl+R` 刷新与失败重试；Web 桥 `tokenUpdate` 先 `GET /organization/me` 校验身份（同账号仅刷新 token；换账号清旧会话/草稿并重建原生客户端，C-11）；WebBridge v2（`NativeBridgeProtocol`：`contextSync` / `onlyOfficeDirty` / 回执）与 `WebTabView.Navigate(path)` 站内路由。
+- **启动参数/通知/深链**：`--session <uuid>` 与 toast 的 `session_id` 必须为严格 UUID（拒路径穿越/`?`/`#`/控制字符），且仅当该会话属于当前账号已加载会话列表时才选中（C-17）；`fachuan://` 深链（`DeepLinkParser`：session / task-center / web / case / contract / new-chat?q= 预填不自动发送）；协议 HKCU 注册未做（仅运行时解析）。
+- **隐私与安全**：屏幕共享隐身（`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`）、锁屏隐私护盾（WTS 会话锁通告）、剪贴板保护（`ClipboardGuard`：高敏 60s 自动清空 + 历史/云剪贴板排除）、窗口置顶（`Ctrl+Shift+P`）、全局热键速问（`RegisterHotKey`）、端侧假名化引擎（`Pseudonymizer`）、WebBridge v2 `contextSync` 订阅、`WebTabView.Navigate`。
 - **Win11 系统集成**：Mica（降级 Acrylic）、原生 `TitleBar`、Light/Dark/HighContrast 三主题、单实例唤起、任务栏流式进度、后台原生 Toast 通知、多屏窗口位置记忆、PerMonitorV2 DPI 感知与轮转脱敏日志（`%LOCALAPPDATA%\top.xlaw.fachuan\logs\shell.log`）。
