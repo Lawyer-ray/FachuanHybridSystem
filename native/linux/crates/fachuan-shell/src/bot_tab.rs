@@ -298,6 +298,16 @@ impl BotTab {
             on_cancel_tool: weak_cb(&slot, |bot, tool_call_id: String| {
                 bot.cancel_tool(tool_call_id)
             }),
+            on_resolve_device_tool: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move |call_id: String, allow: bool| {
+                    let store = store.clone();
+                    runtime.spawn(async move {
+                        store.resolve_device_tool_call(&call_id, allow).await;
+                    });
+                })
+            },
             on_rate: {
                 let store = ctx.store.clone();
                 let runtime = ctx.runtime.handle().clone();
