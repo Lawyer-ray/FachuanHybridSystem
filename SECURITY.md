@@ -86,3 +86,11 @@
 ## 安全基线（现状一句话）
 
 仓库内置 `pre-commit` 钩子（`backend/devtools/security_guard.py` 敏感 / 隐私正则与大模型复审、detect-secrets 只读基线）、CodeQL 与告警门禁、`pip-audit` 依赖审计（豁免带复评日期）、bandit 静态扫描、Trivy 镜像扫描、GitHub secret scanning 与 push protection 等多层门禁；历史安全修复记录见 `changelog/` 中安全相关条目。
+
+## 威胁模型与安全架构
+
+系统的资产、信任边界、入口清单、OWASP LLM Top 10 (2025) / MCP 规范安全要点的缓解映射，以及剩余风险与后续计划，见仓库根目录 **[THREAT_MODEL.md](./THREAT_MODEL.md)**（含 OpenSSF Scorecard 首轮复盘与 DAST 首次运行验证附录）。
+
+- 想理解「某类攻击在本项目里被什么拦住、证据在哪」：先看 `THREAT_MODEL.md` §4。
+- 想找「已知未闭环的安全缺口」：见 `THREAT_MODEL.md` §5。
+- 报告漏洞前先确认是否属于本文「范围」内的可受理项。
