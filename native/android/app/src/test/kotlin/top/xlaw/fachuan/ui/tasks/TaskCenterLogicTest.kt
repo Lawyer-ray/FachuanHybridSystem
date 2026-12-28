@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.xlaw.fachuan.core.model.TaskItem
+import top.xlaw.fachuan.core.model.UsageDailyRow
 import top.xlaw.fachuan.core.model.UsageSummary
 
 /** 任务中心屏幕纯逻辑单测（X1 / X5：时间戳展示、token 可读化、用量首行）。 */
@@ -84,5 +85,107 @@ class TaskCenterLogicTest {
         assertEquals(4, taskDisplayRank(TaskItem.TaskState.Cancelled))
         assertEquals(5, taskDisplayRank(TaskItem.TaskState.Unknown))
         assertTrue(orderTasksForDisplay(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun usageTrendBarsEmptyAndSingleRow() {
+        assertTrue(usageTrendBars(emptyList()).isEmpty())
+        assertTrue(usageTrendBars(listOf(UsageDailyRow(day = "  ", inputTokens = 99))).isEmpty())
+
+        val single = usageTrendBars(
+            listOf(
+                UsageDailyRow(
+                    day = "2026-12-28",
+                    inputTokens = 10,
+                    outputTokens = 20,
+                    cacheReadTokens = 30,
+                    cacheWriteTokens = 40,
+                ),
+            ),
+        )
+        assertEquals(1, single.size)
+        assertEquals("2026-12-28", single[0].day)
+        assertEquals(100L, single[0].tokens)
+        assertEquals(1f, single[0].fraction)
+    }
+
+    @Test
+    fun usageTrendBarsSortsNormalizesAndKeepsZeroAtZero() {
+        val rows = listOf(
+            UsageDailyRow(day = "2026-12-28", inputTokens = 50),
+            UsageDailyRow(day = "2026-12-26", outputTokens = 25, cacheReadTokens = 25),
+            UsageDailyRow(day = "2026-12-27", runs = 2),
+            UsageDailyRow(day = "", inputTokens = 999),
+        )
+        val bars = usageTrendBars(rows)
+        assertEquals(listOf("2026-12-26", "2026-12-27", "2026-12-28"), bars.map { it.day })
+        assertEquals(listOf(50L, 0L, 50L), bars.map { it.tokens })
+        assertEquals(listOf(1f, 0f, 1f), bars.map { it.fraction })
+    }
+
+    @Test
+    fun usageTrendBarsTakesLastNByDayAndFallsBackForInvalidMaxBars() {
+        val rows = (1..10).map { day ->
+            UsageDailyRow(day = "2026-12-${day.toString().padStart(2, '0')}", inputTokens = day * 10L)
+        }
+        val seven = usageTrendBars(rows)
+        assertEquals(7, seven.size)
+        assertEquals("2026-12-04", seven.first().day)
+        assertEquals("2026-12-10", seven.last().day)
+        assertEquals(1f, seven.last().fraction)
+        assertEquals(0.4f, seven.first().fraction, 0.0001f)
+
+        val three = usageTrendBars(rows, maxBars = 3)
+        assertEquals(listOf("2026-12-08", "2026-12-09", "2026-12-10"), three.map { it.day })
+
+        val invalid = usageTrendBars(rows, maxBars = 0)
+        assertEquals(7, invalid.size)
+        assertEquals(7, usageTrendBars(rows, maxBars = -2).size)
+    }
+
+    @Test
+    fun usageTrendBarsMergesDuplicateDays() {
+        val rows = listOf(
+            UsageDailyRow(day = "2026-12-27", inputTokens = 10),
+            UsageDailyRow(day = "2026-12-27", outputTokens = 15, cacheWriteTokens = 5),
+            UsageDailyRow(day = "2026-12-28", inputTokens = 60),
+        )
+        val bars = usageTrendBars(rows)
+        assertEquals(2, bars.size)
+        assertEquals("2026-12-27", bars[0].day)
+        assertEquals(30L, bars[0].tokens)
+        assertEquals(0.5f, bars[0].fraction, 0.0001f)
+        assertEquals(60L, bars[1].tokens)
+        assertEquals(1f, bars[1].fraction)
+    }
+
+    @Test
+    fun usageTrendDayLabelOnlyShortensIsoDatePrefix() {
+        assertEquals("12-28", usageTrendDayLabel("2026-12-28"))
+        assertEquals("12-28", usageTrendDayLabel("2026-12-28T06:30:00+08:00"))
+        assertEquals("", usageTrendDayLabel("  "))
+        assertEquals("not-a-date", usageTrendDayLabel("not-a-date"))
+        assertEquals("2026-12", usageTrendDayLabel("2026-12"))
+        assertEquals("abcd-ef-gh", usageTrendDayLabel("abcd-ef-gh"))
+    }
+
+    @Test
+    fun usageTrendRangeLabelShowsFirstAndLastOnly() {
+        assertEquals("", usageTrendRangeLabel(emptyList()))
+        val one = listOf(UsageTrendBar(day = "2026-12-28", tokens = 10, fraction = 1f))
+        assertEquals("12-28", usageTrendRangeLabel(one))
+        val many = listOf(
+            UsageTrendBar(day = "2026-12-22", tokens = 1, fraction = 0.2f),
+            UsageTrendBar(day = "2026-12-25", tokens = 5, fraction = 1f),
+            UsageTrendBar(day = "2026-12-28", tokens = 3, fraction = 0.6f),
+        )
+        assertEquals("12-22 … 12-28", usageTrendRangeLabel(many))
+    }
+
+    @Test
+    fun usageTrendBarDescriptionCombinesDayAndTokenLabel() {
+        assertEquals("12-28 1.2万", usageTrendBarDescription("2026-12-28", 12_345))
+        assertEquals("12-28 0", usageTrendBarDescription("2026-12-28", 0))
+        assertEquals("bad 500", usageTrendBarDescription("bad", 500))
     }
 }
