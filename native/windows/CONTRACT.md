@@ -16,18 +16,20 @@ native/windows/
 ├── README.md                   # 构建 / 运行 / 环境变量说明
 ├── Fachuan.sln
 ├── Directory.Build.props       # Nullable enable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 54 个文件
+├── Fachuan.Core/               # 纯逻辑类库（net8.0，可在 Linux/Windows 上 dotnet test）— 60 个文件
 │   ├── AccountIdentity.cs      # 账号身份判定（换号 / tokenUpdate 决策）
 │   ├── ApiClient.cs            # Bearer 注入 + 401 单飞刷新后重放一次（含 PUT/DELETE 空体/GetRaw）
 │   ├── AppPaths.cs             # 数据目录（FACHUAN_DATA_DIR 覆盖）
 │   ├── AppVersion.cs           # 语义版本解析 / 比较（更新检查用）
 │   ├── Auth.cs                 # ICredentialStore / FileCredentialStore / AuthManager
+│   ├── CaptureProtectionPlan.cs# 屏幕共享隐身/隐私遮罩/剪贴板/置顶纯状态机
 │   ├── CodeHighlighter.cs      # 轻量语法高亮 tokenizer（python/csharp/json/sql…）
 │   ├── ConflictCheck.cs        # 利冲三色模型 + /cc 解析 + 线缆/留痕模型
 │   ├── ContextBudget.cs        # 上下文水位 / 压缩提示计算
 │   ├── ContextMenuPlanner.cs   # 右键菜单规划（9+ 类对象 + 隐私锁/高风险不变量 + 图标常量）
 │   ├── CopilotStore.cs         # 会话/消息/发送/停止/审批/提问/重试/重生成/steer 状态
 │   ├── DebugBuildGate.cs       # FACHUAN_DEBUG_LOCAL / FACHUAN_DEV_LOGIN 门控
+│   ├── DeepLinkParser.cs       # fachuan:// 深链解析与拒绝规则（session/task-center/web/new-chat）
 │   ├── DeploymentUrl.cs        # 服务器 / Web 地址校验（非回环强制 https）
 │   ├── DisplayHelpers.cs       # 会话/文案/标题栏副标题/附件限制/消息动作辅助
 │   ├── DomainModels.cs         # 域补充线缆模型（后台任务/用量/文件夹/搜索/微信/Bot/folder-refs）
@@ -44,15 +46,18 @@ native/windows/
 │   ├── MarkdownIncremental.cs  # 流式增量块稳定前缀
 │   ├── MarkdownInlineCache.cs  # 行内 span 缓存
 │   ├── McpServerModels.cs      # 外部 MCP 管理 + 全局审批模式 + slug 归一化线缆模型
+│   ├── MessageActions.cs       # 消息内容动作纯逻辑（隐藏块剥离/取回草稿/复制/纯文本提取）
 │   ├── MessageHelpers.cs       # CitationView / ToolView / ChatLayout / TimeText
 │   ├── MessageReplay.cs        # 重生成 / 续写可行性
 │   ├── MessageSearch.cs        # 会话内消息搜索（缓存）
 │   ├── Models.cs               # 全部 wire 模型 + 宽容反序列化（FachuanJson）
 │   ├── MultiLaneModel.cs       # 多栏回答纯模型（目录/校验/选择/发前计划/运行投影）
+│   ├── NudgeCircuitBreaker.cs  # 主动态势 Nudge 模型 + 三忽略静音/永久墓碑熔断
 │   ├── OriginPolicy.cs         # WebView 允许 origin 判定（loopback 别名）
 │   ├── Pseudonymizer.cs        # 端侧假名化 + 流式还原 + AES-GCM 会话映射
 │   ├── ScopeMenuModel.cs       # 侧栏范围菜单纯模型（按 kind 分组 + 每类限额 + 截断提示）
 │   ├── ScrollAnchorMath.cs     # 贴底/锚点滚动纯数学
+│   ├── SessionExport.cs        # 会话导出 Markdown/纯文本/JSON + 文件名净化
 │   ├── SessionListSync.cs      # 侧栏列表就地增量对账
 │   ├── SessionSidebarReset.cs  # 登出/换号时侧栏清态策略（SessionSidebarState / SidebarResetPolicy）
 │   ├── SessionSearch.cs        # 会话搜索排序 + 标题命中 span
@@ -61,6 +66,7 @@ native/windows/
 │   ├── SmoothStream.cs         # 流式平滑显示节流
 │   ├── Sse.cs                  # 字节级增量 SSE 解码器
 │   ├── StreamAccumulator.cs    # SSE 事件归并到气泡
+│   ├── TaskMonitor.cs          # 任务中心纯模型（状态归类/去重墓碑/取消回执/退避）
 │   ├── ToastIdentity.cs        # 通知去重标识
 │   ├── Transcript.cs           # 引用块解析 / 历史 → 气泡
 │   ├── TurnOutline.cs          # 轮次大纲 + 输出速度/用量纯函数与格式分档
@@ -116,6 +122,40 @@ native/windows/
 | 会话统计 | `GET /agent/sessions/{id}/stats` | → `SessionStats` |
 | 合同下拉（范围选择） | `GET /contracts/contracts?slim=true&page_size=200&include_facets=false` | → `{items: [{id, name, status}]}`；与案件端点并行，一端失败不阻塞另一端 |
 | 案件下拉（范围选择） | `GET /cases/cases?slim=true&limit=200` | → `[{id, name, status, contract_id?}]` |
+| 续跑（follow-up） | `POST /agent/sessions/{id}/follow-up` | `{message}` → `{success, disposition}` |
+| 撤回排队 | `DELETE /agent/sessions/{id}/queue` | → `{success, messages[]}` |
+| 单点取消工具 | `POST /agent/sessions/{id}/tools/{tool_call_id}/cancel` | → `{ok, reason, tool_call_id}` |
+| 事件回放 | `GET /agent/sessions/{id}/events/replay?last_event_id=` | → `[AgentStreamEvent]` |
+| 会话后台清单 | `GET /agent/sessions/{id}/background` | → `BackgroundOut` |
+| 提交后台任务 | `POST /agent/tasks` | `{message, title?, case_id?, contract_id?, bot_id?}` → `AgentTaskReceipt` |
+| 任务状态 | `GET /agent/tasks/{session_id}` | → `AgentTaskReceipt` |
+| 取消后台任务 | `DELETE /agent/tasks/{session_id}` | → `TaskCancelReceipt` |
+| 技能清单 | `GET /agent/skills?scope=` | → `SkillListOut` |
+| 新建技能 | `POST /agent/skills` | `{name?, title, description, body, scope, team_id?}` → `SkillDetailOut`（201） |
+| 技能详情 | `GET /agent/skills/{key}` | → `SkillDetailOut`（key 的 `:` 不二次编码） |
+| 技能启停 | `PATCH /agent/skills/{key}` | `{enabled}` → `SkillToggleReceipt` |
+| 删除技能 | `DELETE /agent/skills/{key}` | → 204 空体 |
+| MCP 服务清单 | `GET /agent/mcp-servers` | → `McpServerListOut` |
+| 新建 MCP 服务 | `POST /agent/mcp-servers` | `McpServerCreateIn` → `ExternalMcpServerOut`（200） |
+| 更新 MCP 服务 | `PATCH /agent/mcp-servers/{server_id}` | `McpServerUpdateIn` → `ExternalMcpServerOut` |
+| 启停 MCP 服务 | `POST /agent/mcp-servers/{server_id}/toggle` | `{enabled}` → `ExternalMcpServerOut` |
+| 探活 MCP 服务 | `POST /agent/mcp-servers/{server_id}/probe` | → `McpServerProbeOut`（失败也 200 ok=false） |
+| 删除 MCP 服务 | `DELETE /agent/mcp-servers/{server_id}` | → `{deleted: true}` |
+| 全局审批模式 | `GET /agent/approval/mode` | → `GlobalApprovalModeOut{mode, critical_protected}` |
+| 切换审批模式 | `PUT /agent/approval/mode` | `{mode: "ask"\|"allow_all"}` → `GlobalApprovalModeOut` |
+| 用量汇总 | `GET /agent/usage?days=` | → `UsageSummary` |
+| 文件夹列表 | `GET /contracts/{id}/folder-entries?subpath=` | → `FolderEntries`（cases/{id}/folder-entries 同构） |
+| 文件夹列表（案件） | `GET /cases/{id}/folder-entries?subpath=` | → `FolderEntries` |
+| 文件夹原件 | `GET /contracts/{id}/folder-file?subpath=` | → 二进制原件（cases/{id}/folder-file 同构；dangerous MIME 降级） |
+| 文件夹原件（案件） | `GET /cases/{id}/folder-file?subpath=` | → 二进制原件 |
+| 创建文件夹引用 | `POST /agent/sessions/{id}/folder-refs` | `{kind, owner_id, subpath}` → `AttachmentReceipt`（ref_* 三字段） |
+| 下载附件 | `GET /agent/sessions/{id}/attachments/{attachment_id}/download` | → 二进制附件 |
+| 全局搜索 | `GET /search?q=&limit=` | → `GlobalSearchResult`（limit 服务端夹 ≤10） |
+| 微信来件 | `GET /wechat-intake/records?limit=&status=` | → `WeChatIntakeRecordsPage` |
+| 专业 Bot 清单 | `GET /agent/bots` | → `[AgentBotSummary]` |
+| UI 动作回执 | `POST /agent/ui-action-results` | `{call_id, outcome, code, detail, observed_location}` |
+| UI 快照回执 | `POST /agent/ui-snapshots/{request_id}` | `{state, route, note, available_actions, blocked_actions, private_state}` |
+| 设备工具回执 | `POST /agent/device-tool-results/{call_id}` | `{call_id, tool_name, status, output?, duration_ms}` → 恒 200（归属失败 accepted=false） |
 
 - 401 语义：普通 JSON 请求收到 401 → `AuthManager` **单飞刷新** → 原样重放一次 → 再 401 抛 `Unauthorized`；
   两条 SSE 流（`messages` / `regenerate`）的 `OpenStreamAsync` 同样走「401 → 刷新 → 重放一次 → 再 401 `Unauthorized`」。
