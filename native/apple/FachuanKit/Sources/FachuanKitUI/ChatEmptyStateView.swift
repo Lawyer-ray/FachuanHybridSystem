@@ -1,8 +1,22 @@
-// 法穿 BOT 首页：less is more · 平静中带着高级。
-// 静谧建筑几何底纹 + 微光瓷釉松鼠徽章 + 宋体编辑风双字重问候 + 悬浮居中输入框 + 极简玻璃态快捷胶囊。
+// 法穿 BOT 新建会话页（首页空态）：平静克制、轴线严整的法律 AI 工作台。
+// 静谧双柔光画布 + 精致品牌工作台微标 + 清晰主问候与能力引导 + 悬浮输入卡 + 与输入卡严丝合缝对齐的 2×2 / 3 列快捷启动卡片网格。
 import Foundation
 import SwiftUI
 import FachuanKit
+
+/// 新建会话页快捷启动网格的纯布局决策（供视图与单测共享）。
+public enum ChatEmptyStateLayout {
+    /// 根据卡片数量与可用宽度决定列数：
+    /// - 宽屏居中态：3 张卡（本案/本委托）排 3 列一行，4 张卡（通用）排 2×2 平衡矩阵；
+    /// - 窄屏 / iOS：宽度 ≥ 520 排 2 列，否则单列堆叠。
+    public static func gridColumnCount(itemCount: Int, contentWidth: CGFloat, centered: Bool) -> Int {
+        guard itemCount > 1 else { return 1 }
+        if centered && contentWidth >= 600 {
+            return itemCount == 3 ? 3 : 2
+        }
+        return contentWidth >= 520 ? 2 : 1
+    }
+}
 
 public struct ChatEmptyStateView<ComposerSlot: View>: View {
     public let userName: String?
@@ -27,9 +41,8 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.fachuanTextScale) private var textScaleEnvironment
+    @Environment(\.fachuanTextScale) private var textScale
     @State private var hoveredPromptID: String?
-    @State private var isMedallionHovered = false
     @State private var isRevealed = false
 
     public init(
@@ -99,16 +112,11 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
         ChatLayoutPolicy.heroContentWidth(readingWidth: maxReadingWidth)
     }
 
-    /// 首页主问候（Gemini 风）：极简一句，「{称呼}，想聊点什么？」/「想聊点什么？」。
+    /// 首页主问候：极简一句，「{称呼}，想聊点什么？」/「想聊点什么？」。
     static func homeGreetingTitle(userName: String?) -> String {
         let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "想聊点什么？" }
         return "\(fachuanLawyerAddressee(from: trimmed))，想聊点什么？"
-    }
-
-    /// 快捷建议列宽：与输入卡左缘对齐，宽屏 360–420。
-    private var suggestionColumnWidth: CGFloat {
-        min(max(heroContentWidth, 360), 420)
     }
 
     private var scopedTitle: String {
@@ -119,17 +127,18 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
         }
     }
 
-    private var scopedSubtitle: String? {
+    private var heroSubtitle: String {
         switch currentScope?.kind {
-        case .caseGroup: return "已关联本案材料；直接提问或拖入文件开始。"
-        case .contract: return "已关联本委托材料；直接提问或拖入文件开始。"
-        default: return nil
+        case .caseGroup: return "已关联本案材料；直接提问、输入 @ 引用文件，或从下方快捷入口开始"
+        case .contract: return "已关联本委托材料；直接提问、输入 @ 引用文件，或从下方快捷入口开始"
+        default: return "拖入合同或卷宗即可解析 · 输入 @ 引用案卷材料 · / 调用技能"
         }
     }
 
     public var body: some View {
         let visible = reduceMotion || isRevealed
         GeometryReader { proxy in
+            let availableColumnWidth = min(heroContentWidth, max(280, proxy.size.width - FachuanSpacing.lg * 2))
             ZStack {
                 if showsCenteredComposer {
                     GeminiGlowBackdrop(
@@ -145,7 +154,7 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                             Spacer(minLength: FachuanSpacing.xl)
                         }
 
-                        VStack(spacing: showsCenteredComposer ? 22 : FachuanSpacing.lg) {
+                        VStack(spacing: showsCenteredComposer ? 20 : FachuanSpacing.lg) {
                             heroHeader
 
                             if let scope = currentScope, scope.kind != .chat {
@@ -155,22 +164,23 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                                     runningCount: scopeRunningCount,
                                     recentIntakeCount: scopeIntakeCount,
                                     onOpenInWeb: onOpenInWeb,
-                                    onOpenContext: onOpenCaseContext
+                                    onOpenContext: onOpenCaseContext,
+                                    expandsToContainer: true
                                 )
                                 .frame(maxWidth: heroContentWidth)
                             }
 
                             if showsCenteredComposer {
-                                VStack(spacing: 16) {
+                                VStack(spacing: 14) {
                                     composerSlot()
                                         .frame(maxWidth: heroContentWidth)
-                                        .frame(maxWidth: .infinity)
 
-                                    quickPromptPills
-                                        .frame(maxWidth: .infinity, alignment: .center)
+                                    quickPromptGrid(availableWidth: availableColumnWidth)
+                                        .frame(maxWidth: heroContentWidth)
                                 }
                             } else {
-                                quickPromptPills
+                                quickPromptGrid(availableWidth: availableColumnWidth)
+                                    .frame(maxWidth: heroContentWidth)
                             }
 
                             if let hint = quickPromptHint {
@@ -187,7 +197,9 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
                                     .multilineTextAlignment(.center)
                             }
                         }
-                        .padding(.bottom, showsCenteredComposer ? 48 : 0)
+                        .frame(maxWidth: .infinity)
+                        // 光学居中：底部比顶部多留 44pt，使视觉重心略高于几何中线。
+                        .padding(.bottom, showsCenteredComposer ? 44 : 0)
                         .opacity(visible ? 1 : 0)
                         .offset(y: visible ? 0 : 8)
 
@@ -215,58 +227,84 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
         }
         .onAppear {
             guard !isRevealed else { return }
-            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.34)) {
+            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.30)) {
                 isRevealed = true
             }
         }
     }
 
-    // MARK: - Hero Header (瓷釉微光徽章 + 极静日期眉标 + 宋体编辑风问候)
+    // MARK: - Hero 头部（精致工作台微标 + 主问候 + 一行能力引导）
 
     private var heroHeader: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if hasBusinessScope {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: currentScope?.kind == .caseGroup ? "briefcase" : "square.stack")
-                        .font(FachuanType.micro)
+                        .fachuanFont(.micro, weight: .medium)
                         .accessibilityHidden(true)
                     Text(scopeContextText)
                         .fachuanFont(.micro, weight: .medium)
                         .lineLimit(1)
                 }
                 .foregroundStyle(FachuanColor.accentPillFg)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 4)
                 .background(FachuanColor.accentPillBg, in: Capsule())
-
-                Text(scopedTitle)
-                    .fachuanFont(showsCenteredComposer ? .hero : .display, weight: .semibold)
-                    .tracking(-0.2)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                greetingHeading
+                workbenchBadge
             }
 
-            if let subtitle = scopedSubtitle {
-                Text(subtitle)
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            greetingHeading
+
+            Text(heroSubtitle)
+                .fachuanFont(.small)
+                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.88))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: heroContentWidth)
-        // 标题与输入卡间距 20–24（Gemini 节奏）。
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
+    }
+
+    /// 极轻盈的品牌工作台微标（真实技能就绪数，零虚构数据）。
+    private var workbenchBadge: some View {
+        HStack(spacing: 6) {
+            FachuanOrb(size: 16)
+            Text("法穿工作台")
+                .fachuanFont(.micro, weight: .medium)
+                .foregroundStyle(FachuanColor.foreground.opacity(0.82))
+            if enabledSkillsCount > 0 {
+                Text("·")
+                    .fachuanFont(.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.6))
+                    .accessibilityHidden(true)
+                Text("\(enabledSkillsCount) 项技能就绪")
+                    .fachuanFont(.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 4.5)
+        .background(
+            FachuanColor.card.opacity(colorScheme == .dark ? 0.72 : 0.85),
+            in: Capsule()
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    colorSchemeContrast == .increased
+                        ? FachuanColor.borderStrong
+                        : FachuanColor.border.opacity(0.8),
+                    lineWidth: colorSchemeContrast == .increased ? 1.25 : 0.75
+                )
+        )
     }
 
     @ViewBuilder
     private var greetingHeading: some View {
         Text(scopedTitle)
             .fachuanFont(showsCenteredComposer ? .hero : .display, weight: .semibold)
-            .tracking(-0.2)
+            .tracking(-0.35)
             .foregroundStyle(FachuanColor.foreground)
             .multilineTextAlignment(.center)
             .minimumScaleFactor(0.82)
@@ -274,54 +312,37 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    // Gemini 风快捷建议：竖排左对齐列表（icon + 文本，hover 整行淡填充，无外框胶囊）。
-    private var quickPromptPills: some View {
-        let rowHeight = FachuanGeometryScale.scaled(36, textScale: _emptyStateTextScale)
-        return VStack(alignment: .leading, spacing: 3) {
+    // MARK: - 与输入卡严格同宽的快捷启动卡片网格（2×2 通用 / 3 列业务）
+
+    private func quickPromptGrid(availableWidth: CGFloat) -> some View {
+        let columnCount = ChatEmptyStateLayout.gridColumnCount(
+            itemCount: quickPrompts.count,
+            contentWidth: availableWidth,
+            centered: showsCenteredComposer
+        )
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: columnCount)
+
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
             ForEach(quickPrompts) { item in
                 let isHovered = hoveredPromptID == item.id
-                Button {
-                    onQuickPrompt(item)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(isHovered ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                            .frame(width: 18, alignment: .center)
-                            .accessibilityHidden(true)
-                        Text(item.label)
-                            .fachuanFont(.body, weight: isHovered ? .medium : .regular)
-                            .foregroundStyle(FachuanColor.foreground)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: rowHeight)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        isHovered ? FachuanColor.secondary : Color.clear,
-                        in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(promptsDisabled)
+                EmptyQuickPromptCardView(
+                    item: item,
+                    isHovered: isHovered,
+                    isDisabled: promptsDisabled,
+                    textScale: textScale,
+                    quickPromptAction: quickPromptAction,
+                    tooltip: quickPromptHint ?? item.prompt,
+                    onTap: { onQuickPrompt(item) }
+                )
                 #if os(macOS)
                 .onHover { hovered in
                     hoveredPromptID = hovered ? item.id : (hoveredPromptID == item.id ? nil : hoveredPromptID)
                 }
                 .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isHovered)
                 #endif
-                .help(quickPromptHint ?? item.prompt)
-                .accessibilityLabel(item.label)
-                .accessibilityHint(quickPromptAction == .prefill ? "插入到输入框" : "直接发送")
             }
         }
-        .frame(maxWidth: suggestionColumnWidth)
-    }
-
-    private var _emptyStateTextScale: CGFloat {
-        textScaleEnvironment
+        .frame(maxWidth: .infinity)
     }
 
     private var compactInputHint: String {
@@ -333,7 +354,116 @@ public struct ChatEmptyStateView<ComposerSlot: View>: View {
     }
 }
 
-// MARK: - Gemini-style Soft Glow Backdrop (极淡两团 radial 渐变，无环无线)
+// MARK: - 单张法务快捷启动卡片
+
+private struct EmptyQuickPromptCardView: View {
+    let item: QuickPromptCard
+    let isHovered: Bool
+    let isDisabled: Bool
+    let textScale: CGFloat
+    let quickPromptAction: QuickPromptAction
+    let tooltip: String
+    let onTap: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var iconPalette: (bg: Color, fg: Color) {
+        switch item.id {
+        case "followups", "evidence-gaps":
+            return (FachuanColor.statusBlueBg, FachuanColor.statusBlueFg)
+        case "deadlines", "timeline":
+            return (FachuanColor.statusYellowBg, FachuanColor.statusYellowFg)
+        case "contract-review":
+            return (FachuanColor.statusPurpleBg, FachuanColor.statusPurpleFg)
+        case "contract-draft", "draft-terms":
+            return (FachuanColor.statusGreenBg, FachuanColor.statusGreenFg)
+        default:
+            return (FachuanColor.muted, FachuanColor.mutedForeground)
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+        let increaseContrast = colorSchemeContrast == .increased
+        let iconSize = FachuanGeometryScale.scaled(32, textScale: textScale)
+        let cardMinHeight = FachuanGeometryScale.scaled(60, textScale: textScale)
+        let palette = iconPalette
+
+        Button(action: onTap) {
+            HStack(alignment: .center, spacing: 12) {
+                RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+                    .fill(palette.bg)
+                    .frame(width: iconSize, height: iconSize)
+                    .overlay {
+                        Image(systemName: item.icon)
+                            .fachuanFont(.small, weight: .medium)
+                            .foregroundStyle(palette.fg)
+                            .accessibilityHidden(true)
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.label)
+                        .fachuanFont(.body, weight: .medium)
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .fachuanFont(.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "arrow.up.right")
+                    .fachuanFont(.micro, weight: .medium)
+                    .foregroundStyle(isHovered ? FachuanColor.foreground.opacity(0.75) : FachuanColor.mutedForeground.opacity(0.32))
+                    .offset(
+                        x: (!reduceMotion && isHovered) ? 1.5 : 0,
+                        y: (!reduceMotion && isHovered) ? -1.5 : 0
+                    )
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: cardMinHeight, alignment: .leading)
+            .background(
+                (isHovered || increaseContrast)
+                    ? FachuanColor.card
+                    : FachuanColor.card.opacity(colorScheme == .dark ? 0.70 : 0.86),
+                in: shape
+            )
+            .overlay(
+                shape.strokeBorder(
+                    increaseContrast
+                        ? FachuanColor.borderStrong
+                        : (isHovered ? FachuanColor.borderStrong.opacity(0.50) : FachuanColor.border.opacity(0.85)),
+                    lineWidth: increaseContrast ? 1.5 : (isHovered ? 1.0 : 0.75)
+                )
+            )
+            .shadow(
+                color: Color.black.opacity(
+                    isHovered
+                        ? (colorScheme == .dark ? 0.28 : 0.065)
+                        : (colorScheme == .dark ? 0.14 : 0.025)
+                ),
+                radius: isHovered ? 10 : 3,
+                x: 0,
+                y: isHovered ? 3 : 1
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.52 : 1)
+        .help(tooltip)
+        .accessibilityLabel(item.subtitle.isEmpty ? item.label : "\(item.label)，\(item.subtitle)")
+        .accessibilityHint(quickPromptAction == .prefill ? "插入到输入框" : "直接发送")
+    }
+}
+
+// MARK: - 静谧双柔光画布背景（极淡径向光晕，增加画布通透感与景深）
 
 private struct GeminiGlowBackdrop: View {
     let colorScheme: ColorScheme
@@ -349,19 +479,19 @@ private struct GeminiGlowBackdrop: View {
                 ZStack {
                     RadialGradient(
                         colors: isDark
-                            ? [Color(red: 0.37, green: 0.42, blue: 0.96).opacity(0.10), Color.clear]
-                            : [Color(red: 0.38, green: 0.50, blue: 0.98).opacity(0.075), Color.clear],
-                        center: UnitPoint(x: 0.36, y: 0.30),
-                        startRadius: 8,
-                        endRadius: span * 0.42
+                            ? [Color(red: 0.34, green: 0.45, blue: 0.92).opacity(0.095), Color.clear]
+                            : [Color(red: 0.36, green: 0.52, blue: 0.96).opacity(0.055), Color.clear],
+                        center: UnitPoint(x: 0.34, y: 0.24),
+                        startRadius: 12,
+                        endRadius: span * 0.44
                     )
                     RadialGradient(
                         colors: isDark
-                            ? [Color(red: 0.87, green: 0.48, blue: 0.72).opacity(0.055), Color.clear]
-                            : [Color(red: 0.94, green: 0.66, blue: 0.78).opacity(0.05), Color.clear],
-                        center: UnitPoint(x: 0.68, y: 0.52),
-                        startRadius: 8,
-                        endRadius: span * 0.38
+                            ? [Color(red: 0.88, green: 0.62, blue: 0.44).opacity(0.055), Color.clear]
+                            : [Color(red: 0.96, green: 0.74, blue: 0.54).opacity(0.055), Color.clear],
+                        center: UnitPoint(x: 0.70, y: 0.46),
+                        startRadius: 12,
+                        endRadius: span * 0.40
                     )
                 }
             }

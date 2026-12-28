@@ -30,7 +30,13 @@ extension BotChatView {
             hasSelectBotAction: onSelectBot != nil,
             onRenameSession: onRenameSession,
             onCancelTask: onCancelTask.map { handler in { runCancelTask(handler) } },
-            onOpenFind: { showFind = true },
+            onOpenFind: {
+                #if os(macOS)
+                openFindOverlay()
+                #else
+                showFind = true
+                #endif
+            },
             onOpenCaseContext: onOpenCaseContext,
             onOpenInWeb: onOpenInWeb,
             onSelectBot: onSelectBot,

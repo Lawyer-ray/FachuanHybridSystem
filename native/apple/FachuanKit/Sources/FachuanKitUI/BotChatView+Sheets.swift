@@ -64,6 +64,7 @@ extension BotChatView {
                 .frame(minWidth: 460, minHeight: 460)
             }
             #endif
+            #if os(iOS)
             .sheet(isPresented: $showFind) {
                 SessionFindSheet(
                     messages: messages,
@@ -74,6 +75,7 @@ extension BotChatView {
                     }
                 )
             }
+            #endif
             .onChange(of: selectedAgents) { _, specs in
                 let lanes = specs.map {
                     MultiLaneChoice(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel)
@@ -325,7 +327,7 @@ extension BotChatView {
                                                              windowToken: windowToken,
                                                              isActive: isActive,
                                                              allowUntargeted: true) else { return }
-                showFind = true
+                openFindOverlay()
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanStopStreaming)) { note in
                 guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
@@ -373,6 +375,8 @@ extension BotChatView {
             .overlay {
                 if showCommandPaletteOverlay {
                     macOSCommandPaletteOverlay
+                } else if showFind {
+                    macOSFindOverlay
                 }
             }
             #endif

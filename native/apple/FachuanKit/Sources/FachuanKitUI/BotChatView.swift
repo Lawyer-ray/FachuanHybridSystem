@@ -271,6 +271,7 @@ public struct BotChatView: View {
                 #if os(macOS)
                 return {
                     FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                        showFind = false
                         showCommandPaletteOverlay = true
                     }
                 }

@@ -233,6 +233,55 @@ extension BotChatView {
     }
 
     #if os(macOS)
+    func openFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+            showCommandPaletteOverlay = false
+            showFind = true
+        }
+    }
+
+    func dismissFindOverlay() {
+        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
+            showFind = false
+        }
+    }
+
+    var macOSFindOverlay: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(colorScheme == .dark ? 0.32 : 0.12)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissFindOverlay()
+                }
+                .accessibilityLabel("关闭查找")
+                .accessibilityAddTraits(.isButton)
+
+            SessionFindSheet(
+                messages: messages,
+                query: $findQuery,
+                index: $findIndex,
+                onJumpToMessage: { messageID in
+                    pendingJumpMessageID = messageID
+                },
+                onDismiss: {
+                    dismissFindOverlay()
+                }
+            )
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+            }
+            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
+            .padding(.top, 72)
+            .padding(.horizontal, 24)
+            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+        }
+        .transition(.opacity)
+        .zIndex(51)
+    }
+
     var macOSCommandPaletteOverlay: some View {
         let localKey = (accountKey ?? userName ?? "anonymous").trimmingCharacters(in: .whitespacesAndNewlines)
         let archived = SessionLocalStore(accountKey: localKey.isEmpty ? "anonymous" : localKey).load().archivedIDs
@@ -282,6 +331,11 @@ extension BotChatView {
                     }
                 }
             )
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+            }
             .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
             .padding(.top, 84)
             .padding(.horizontal, 24)
