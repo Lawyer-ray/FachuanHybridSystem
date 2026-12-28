@@ -45,6 +45,7 @@ object UiTestTags {
     // 会话置顶 / 归档（L4 本地元数据）
     const val SHELL_SESSION_PIN = "shell.session.pin"
     const val SHELL_SESSION_ARCHIVE = "shell.session.archive"
+    const val SHELL_SESSION_UNARCHIVE = "shell.session.unarchive"
     const val SHELL_SHOW_ARCHIVED = "shell.session.showArchived"
     const val SHELL_SESSION_ARCHIVED_BADGE = "shell.session.archivedBadge"
     const val SHELL_SESSION_PINNED_MARK = "shell.session.pinnedMark"

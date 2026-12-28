@@ -84,10 +84,14 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -1035,6 +1039,7 @@ private fun SegmentButton(
         modifier = modifier
             .width(SegmentWidth)
             .height(48.dp)
+            // 触控/点击仍由 selectable 处理（无 ripple）；语义全部交给后面的 clearAndSetSemantics。
             .selectable(
                 selected = selected,
                 role = Role.Tab,
@@ -1042,10 +1047,22 @@ private fun SegmentButton(
                 indication = null,
                 onClick = onClick,
             )
-            // TalkBack / uiautomator 合并语义：节点 content-desc 非空（Bot/Web），selected 仍由
-            // selectable 提供（「Bot，标签页，已选中」）；子 Icon 无描述、Text 不再单独成节点。
-            .semantics(mergeDescendants = true) {
+            // R14 P3 修复：`mergeDescendants=true` 时 Text 子节点被合并为独立语义节点，Android 侧
+            // 组装 AccessibilityNodeInfo 只为「无子节点可合并」的合并节点写 contentDescription，
+            // 于是真机上 a11y id 节点 desc/text 皆空、desc 落到子 View、Text 仍是独立 TextView。
+            // 改为 `clearAndSetSemantics`：清空后代语义，并在本节点（与 testTag 同一个）自身声明
+            // 完整 Tab 语义（desc/state/role/selected/click）→ uiautomator 读到
+            // content-desc="Bot"、selected=true、无文本子节点，TalkBack 读「Bot，标签页，已选中」。
+            // 指针点击仍由外层 selectable 处理。
+            .clearAndSetSemantics {
                 contentDescription = label
+                stateDescription = if (selected) "已选中" else "未选中"
+                role = Role.Tab
+                this.selected = selected
+                onClick {
+                    onClick()
+                    true
+                }
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -1249,6 +1266,10 @@ private fun ShellDrawerSheet(
         )
     }
 }
+
+/** 会话操作菜单「归档 / 取消归档」项的 testTag：按当前归档态区分，避免同一 tag 指代两种动作（R14）。 */
+internal fun sessionArchiveMenuTag(archived: Boolean): String =
+    if (archived) UiTestTags.SHELL_SESSION_UNARCHIVE else UiTestTags.SHELL_SESSION_ARCHIVE
 
 /**
  * 抽屉头部品牌行（B15 提取为 internal 便于单独测试）：左「法穿」品牌，右侧操作组。
@@ -1674,7 +1695,7 @@ private fun SessionRowItem(
                             menuExpanded = false
                             onToggleArchive()
                         },
-                        modifier = Modifier.testTag(UiTestTags.SHELL_SESSION_ARCHIVE),
+                        modifier = Modifier.testTag(sessionArchiveMenuTag(archived)),
                     )
                     DropdownMenuItem(
                         text = { Text("重命名") },
