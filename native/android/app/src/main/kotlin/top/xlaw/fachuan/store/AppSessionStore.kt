@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import top.xlaw.fachuan.core.auth.AuthManager
+import top.xlaw.fachuan.core.model.AgentBot
 import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
@@ -78,6 +79,7 @@ import top.xlaw.fachuan.core.security.AccountNamespace
 import top.xlaw.fachuan.core.state.AgentCouncilPolicy
 import top.xlaw.fachuan.core.state.AttachmentIntakePolicy
 import top.xlaw.fachuan.core.state.BootstrapSelection
+import top.xlaw.fachuan.core.state.BotSelectionPlan
 import top.xlaw.fachuan.core.state.DeltaBuffer
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
@@ -90,6 +92,7 @@ import top.xlaw.fachuan.core.state.SteerPolicy
 import top.xlaw.fachuan.core.state.StreamFlushPolicy
 import top.xlaw.fachuan.core.state.StreamFlushWindowTracker
 import top.xlaw.fachuan.core.state.UiActionPolicy
+import top.xlaw.fachuan.core.state.botSelectionPlan
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
@@ -118,6 +121,13 @@ internal interface SessionApi {
     ): List<AgentSession>
 
     fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession
+
+    /** 建会话并指定专业 Bot（`POST /agent/sessions` 的 `bot_id`）；旧假实现不覆写回落三参。 */
+    fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession =
+        createSession(title, agentKind, scope)
+
+    /** `GET /agent/bots` 专业 Bot 清单；旧假实现可不覆写（默认空清单）。 */
+    fun fetchBots(): List<AgentBot> = emptyList()
 
     fun renameSession(sessionId: String, title: String): AgentSession
 
@@ -253,6 +263,11 @@ internal class ApiClientGateway(private val api: ApiClient) : SessionApi {
 
     override fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession =
         api.createSession(title, agentKind, scope)
+
+    override fun createSession(title: String, agentKind: String?, scope: SessionScope, botId: String?): AgentSession =
+        api.createSession(title, agentKind, scope, botId)
+
+    override fun fetchBots(): List<AgentBot> = api.fetchBots()
 
     override fun renameSession(sessionId: String, title: String): AgentSession = api.renameSession(sessionId, title)
 
@@ -427,6 +442,10 @@ data class BotUiState(
     val statusNotice: String? = null,
     val contextUsage: ContextUsage? = null,
     val backends: List<BackendOption> = emptyList(),
+    /** `GET /agent/bots` 专业 Bot 清单（`loadBots` 拉取；失败保留旧值）。 */
+    val bots: List<AgentBot> = emptyList(),
+    /** 专业 Bot 收件人槽：下一条新会话建会话时作为 `bot_id`；切到已绑 Bot 的会话时由会话回填。 */
+    val selectedBotId: String? = null,
     val scopeOptions: List<ScopeOption> = emptyList(),
     val selectedBackend: String? = null,
     val selectedModel: String? = null,
@@ -1102,6 +1121,8 @@ class AppSessionStore internal constructor(
                 recoverableSends = book.recoverable,
                 pendingTab = "bot",
                 streaming = streaming,
+                // 专业 Bot：切到已绑 Bot 的会话回填收件人槽，裸会话（空串/null）清空（对齐 Apple syncSelectedBot）。
+                selectedBotId = session?.botId?.trim()?.takeIf { it.isNotEmpty() },
                 // L2：queuedSteers 是会话级运行态，切会话清空（对齐 Apple session.queuedSteers）。
                 queuedSteers = emptyList(),
                 isSteering = false,
@@ -1308,6 +1329,8 @@ class AppSessionStore internal constructor(
                 queuedSteers = emptyList(),
                 isSteering = false,
                 uiActionBanner = null,
+                // 新对话从「不指定专业 Bot」起步（对齐 Apple startDraft 清收件人槽；selectBot 会在此后重新写回）。
+                selectedBotId = null,
                 // N-R4-06：「新对话」保留当前合议选择（同 Apple selectedAgents 不因新会话被清）。
             )
             _state.update { next }
@@ -1404,6 +1427,8 @@ class AppSessionStore internal constructor(
                             streaming = false,
                             queuedSteers = emptyList(),
                             isSteering = false,
+                            // 删除当前会话后回到新的本地稿：收件人槽清回 nil（对齐 Apple）。
+                            selectedBotId = null,
                         )
                     } else {
                         _state.value.copy(
@@ -1519,6 +1544,8 @@ class AppSessionStore internal constructor(
             projectLocked(epoch)
         }
         val preboundSession = state.currentSessionId
+        // 专业 Bot：首轮建会话的 `bot_id` 在发送那一刻冻结（在途改槽/开新稿不能污染本轮）。
+        frozenCreationBotId = if (preboundSession == null) normalizeBotId(state.selectedBotId) else null
         val job = storeScope.launch(start = CoroutineStart.LAZY) {
             executeSend(book, snapshot, run, bubbleId, preboundSession, viewKey, prebuiltBody = null)
         }
@@ -2216,12 +2243,20 @@ class AppSessionStore internal constructor(
         viewKey: String,
         epoch: Long,
     ): Pair<String, SendSnapshot> {
+        // 仅本地草稿首轮建会话带 bot_id；已有 preboundSession 走的是既有会话（后端 bot_id 只在建会话生效）。
+        val creationBotId = if (snapshot.draft.key.sessionId == null) {
+            frozenCreationBotId ?: normalizeBotId(_state.value.selectedBotId)
+        } else {
+            null
+        }
+        frozenCreationBotId = null
         val session = try {
             withContext(ioDispatcher) {
                 api.createSession(
                     title = snapshot.text.take(30),
                     agentKind = snapshot.agents.firstOrNull()?.kind ?: "pi",
                     scope = snapshot.scope,
+                    botId = creationBotId,
                 )
             }
         } catch (e: ApiError) {
@@ -2282,6 +2317,12 @@ class AppSessionStore internal constructor(
                 approvals = if (isCurrent) view.approvals else _state.value.approvals,
                 questions = if (isCurrent) view.questions else _state.value.questions,
                 streaming = isStreamingViewLocked(currentViewKey),
+                // 服务端权威回填：会话回执带非空 bot_id 时以回执为准（服务端可能规范化）。
+                selectedBotId = if (isCurrent) {
+                    normalizeBotId(session.botId) ?: _state.value.selectedBotId
+                } else {
+                    _state.value.selectedBotId
+                },
             )
             _state.update { next }
         }
@@ -4184,6 +4225,51 @@ class AppSessionStore internal constructor(
     }
 
     // ── 后端/模型/思考档位 ──────────────────────────────────────────────
+
+    /** 建会话在途冻结的专业 Bot 收件人槽（发送那一刻写入，`createSessionForDraft` 消费）。 */
+    @Volatile
+    private var frozenCreationBotId: String? = null
+
+    private fun normalizeBotId(botId: String?): String? = botId?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** `GET /agent/bots`：拉专业 Bot 清单（失败静默保留旧值；epoch 变了丢弃迟到结果）。 */
+    fun loadBots() {
+        val epoch = accountEpoch
+        storeScope.launch {
+            try {
+                val bots = withContext(ioDispatcher) { api.fetchBots() }
+                if (epoch != accountEpoch) return@launch
+                _state.update { it.copy(bots = bots) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * 点选专业 Bot（对齐 Apple `CopilotScreen.onSelectBot` + `botSelectionPlan`）：
+     * - 流式/有在飞回答 → 报错拒绝（不改状态）；
+     * - 带范围 Bot → 切到该范围新草稿；全局 Bot 停在已建会话 → 按当前归属开新稿；新对话只写槽；
+     * - 先同步 Bot 指定的后端/模型（不改收件人槽），再写 selectedBotId（newLocalDraft 会清槽）。
+     */
+    fun selectBot(bot: AgentBot) {
+        val state = _state.value
+        if (state.streaming || synchronized(runLock) { activeRuns.isNotEmpty() || currentRun != null }) {
+            setViewError(currentViewKey, accountEpoch, "请等本轮结束再切换专业 Bot")
+            return
+        }
+        val plan: BotSelectionPlan = botSelectionPlan(bot, state.currentSessionId, state.scope)
+        val draftScope = plan.startDraftScope
+        if (draftScope != null) {
+            newLocalDraft(draftScope)
+        }
+        val kind = bot.agentKind.trim()
+        if (kind.isNotEmpty()) selectBackend(kind)
+        val model = bot.model.trim()
+        if (model.isNotEmpty()) selectModel(model)
+        _state.update { it.copy(selectedBotId = plan.botId) }
+    }
 
     fun loadBackends() {
         val epoch = accountEpoch

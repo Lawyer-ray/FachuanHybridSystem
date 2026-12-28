@@ -900,3 +900,22 @@ data class SkillListDto(val skills: List<SkillSummary> = emptyList())
 /** `POST/DELETE /agent/devices/push` 回执（后端 `PushDeviceAck` 固定 `{"ok": true}`）。 */
 @Serializable
 data class PushDeviceAck(val ok: Boolean = true)
+
+/** `GET /agent/bots` 清单项：专业 Bot（按业务范围 `global`/`contract`/`case` 可复用）。 */
+@Serializable
+data class AgentBot(
+    @SerialName("bot_id") val botId: String = "",
+    val name: String = "",
+    @SerialName("agent_kind") val agentKind: String = "pi",
+    val model: String = "",
+    @SerialName("scope_origin") val scopeOrigin: String = "global",
+    @SerialName("scope_ref_id") val scopeRefId: Int? = null,
+    @SerialName("scope_title") val scopeTitle: String = "",
+    @SerialName("approval_tier") val approvalTier: String = "",
+    val skills: List<String> = emptyList(),
+    val instructions: String = "",
+    @SerialName("is_builtin") val isBuiltin: Boolean = false,
+    @SerialName("owner_id") val ownerId: Int? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)

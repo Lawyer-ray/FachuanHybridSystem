@@ -340,6 +340,7 @@ fun ShellScreen(
             store.onAccessVerified()
             store.refreshSessions()
             store.loadBackends()
+            store.loadBots()
             store.loadScopeOptions()
             store.refreshPending()
             store.refreshGlobalPending()
@@ -368,6 +369,7 @@ fun ShellScreen(
     LaunchedEffect(Unit) {
         store.refreshSessions()
         store.loadBackends()
+        store.loadBots()
         store.loadScopeOptions()
         store.refreshPending()
         store.refreshGlobalPending()

@@ -79,6 +79,9 @@ object UiTestTags {
     const val BOT_ATTACHMENT_REMOVE = "bot.attachment.remove"
     const val BOT_ATTACHMENT_RESELECT = "bot.attachment.reselect"
     const val BOT_CONFIG_SHEET = "bot.config.sheet"
+
+    /** 会话头绑定的专业 Bot 只读胶囊（`BotMetaRow`；`bots` 清单匹配到名字才显示）。 */
+    const val BOT_BOUND_BOT = "bot.boundBot"
     const val BOT_CONFIG_SYNC_PENDING = "bot.config.syncPending"
     const val BOT_CONTEXT_BADGE = "bot.context.badge"
     const val BOT_CONTEXT_COMPACT_CONFIRM = "bot.context.compactConfirm"
@@ -174,6 +177,8 @@ object UiTestTags {
 
     // 模型 / 思考强度胶囊
     fun botBackendPill(kind: String): String = "bot.config.backend.$kind"
+
+    fun botConfigBotPill(botId: String): String = "bot.config.bot.$botId"
 
     fun botModelPill(model: String): String = "bot.config.model.$model"
 
