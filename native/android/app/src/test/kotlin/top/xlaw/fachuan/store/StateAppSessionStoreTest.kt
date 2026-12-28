@@ -1993,6 +1993,92 @@ class StateAppSessionStoreTest {
         assertNotEquals(10, store.state.value.contextUsage?.used)
     }
 
+    @Test
+    fun refreshStatsWritesSessionStatsTokenBucketsIntoContextUsage() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        api.statsImpl = {
+            SessionStats(
+                inputTokens = 1_200,
+                outputTokens = 340,
+                cacheReadTokens = 18_000,
+                cacheWriteTokens = 6_460,
+                contextUsedTokens = 26_000,
+                contextTotalTokens = 200_000,
+                contextPercent = 13.0,
+            )
+        }
+        store.refreshStats()
+        awaitUntil(message = "stats 四类 token") { store.state.value.contextUsage?.cacheReadTokens == 18_000 }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertNotNull(usage)
+        assertEquals(26_000, usage?.used)
+        assertEquals(200_000, usage?.total)
+        assertEquals(1_200, usage?.inputTokens)
+        assertEquals(340, usage?.outputTokens)
+        assertEquals(18_000, usage?.cacheReadTokens)
+        assertEquals(6_460, usage?.cacheWriteTokens)
+        // 18000 / (1200 + 18000 + 6460) = 70.1% → 70
+        assertEquals(70, top.xlaw.fachuan.ui.bot.contextCacheHitPercent(usage!!))
+    }
+
+    @Test
+    fun doneFrameOnlyUpdatesUsedTotalUntilStatsRefreshComesBack() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val statsGate = java.util.concurrent.CountDownLatch(1)
+        api.statsImpl = {
+            statsGate.await()
+            SessionStats(
+                inputTokens = 10,
+                outputTokens = 20,
+                cacheReadTokens = 30,
+                cacheWriteTokens = 40,
+                contextUsedTokens = 120,
+                contextTotalTokens = 1_000,
+            )
+        }
+        api.sendImpl = { sid, _, _, _, emit, _ ->
+            emit(
+                sseFrame(
+                    1,
+                    AgentStreamEvent(
+                        type = "done",
+                        sessionId = sid,
+                        messageId = 7,
+                        finishReason = "ok",
+                        contextUsedTokens = 120,
+                        contextTotalTokens = 1_000,
+                    ),
+                ),
+            )
+        }
+        assertTrue(sendText())
+        awaitUntil(message = "done 更新水位") { store.state.value.contextUsage?.used == 120 }
+        pump()
+        // done 帧只给 used/total，不把流式增量冒充成四类（stats 未回时为 null）
+        val afterDone = store.state.value.contextUsage
+        assertEquals(1_000, afterDone?.total)
+        assertNull(afterDone?.inputTokens)
+        assertNull(afterDone?.outputTokens)
+        assertNull(afterDone?.cacheReadTokens)
+        assertNull(afterDone?.cacheWriteTokens)
+        // stats 回包后由 refreshStatsFor 填上四类
+        statsGate.countDown()
+        awaitUntil(message = "stats 回包填四类") { store.state.value.contextUsage?.cacheWriteTokens == 40 }
+        pump()
+        val usage = store.state.value.contextUsage
+        assertEquals(10, usage?.inputTokens)
+        assertEquals(20, usage?.outputTokens)
+        assertEquals(30, usage?.cacheReadTokens)
+        assertEquals(40, usage?.cacheWriteTokens)
+    }
+
     private fun assertNotEquals(unexpected: Int?, actual: Int?) {
         assertFalse("不应等于 $unexpected", unexpected == actual)
     }
