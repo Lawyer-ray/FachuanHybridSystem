@@ -21,6 +21,10 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
     public var sidebarMinimumWidth: CGFloat
     public var chatMinimumWidth: CGFloat
     public var maxReadingWidth: CGFloat
+    /// 宽屏（chatWidth ≥ wideReadingThreshold）时允许正文列放宽到的可读上限（< Web max-w-6xl 1152）。
+    public var maxWideReadingWidth: CGFloat
+    /// 触发宽屏正文列放宽的聊天可用宽度阈值（默认 1440）。
+    public var wideReadingThreshold: CGFloat
     public var sidebarIdealWidth: CGFloat
     public var sidebarMaximumWidth: CGFloat
     public var inspectorIdealWidth: CGFloat
@@ -40,6 +44,7 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
     public init(wideMinimumWidth: CGFloat = 880, mediumMinimumWidth: CGFloat = 700,
                 inspectorMinimumWidth: CGFloat = 340, sidebarMinimumWidth: CGFloat = 272,
                 chatMinimumWidth: CGFloat = 520, maxReadingWidth: CGFloat = 780,
+                maxWideReadingWidth: CGFloat = 1060, wideReadingThreshold: CGFloat = 1440,
                 sidebarIdealWidth: CGFloat = 304, sidebarMaximumWidth: CGFloat = 368,
                 inspectorIdealWidth: CGFloat = 390, inspectorMaximumWidth: CGFloat = 460,
                 dividerWidth: CGFloat = 1, sidebarRestoreMargin: CGFloat = 24,
@@ -50,6 +55,8 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
         self.sidebarMinimumWidth = sidebarMinimumWidth
         self.chatMinimumWidth = chatMinimumWidth
         self.maxReadingWidth = maxReadingWidth
+        self.maxWideReadingWidth = maxWideReadingWidth
+        self.wideReadingThreshold = wideReadingThreshold
         self.sidebarIdealWidth = sidebarIdealWidth
         self.sidebarMaximumWidth = sidebarMaximumWidth
         self.inspectorIdealWidth = inspectorIdealWidth
@@ -60,6 +67,53 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
     }
 
     public static let `default` = ChatLayoutPolicy()
+
+    /// 侧栏理想宽随界面字号放宽（1.0 → 304；1.6 → 348；夹在 sidebarMaximumWidth 内），
+    /// 避免 160% 时侧栏标题被过早截断。
+    public static let sidebarTextScaleBonusPerUnit: CGFloat = 73.33
+
+    public func scaledSidebarIdealWidth(textScale: CGFloat) -> CGFloat {
+        let applied = textScale.isFinite ? min(max(textScale, FachuanTextScaleBounds.lower), FachuanTextScaleBounds.upper) : 1
+        let bonus = max(0, applied - 1) * Self.sidebarTextScaleBonusPerUnit
+        return min(max(sidebarIdealWidth + bonus, sidebarIdealWidth), sidebarMaximumWidth)
+    }
+
+    /// 纯函数：侧栏理想宽随字号放宽后的上限也同步放宽（但不超过 `sidebarMaxForTextScale`）。
+    public func scaledSidebarMaximumWidth(textScale: CGFloat) -> CGFloat {
+        let applied = textScale.isFinite ? min(max(textScale, FachuanTextScaleBounds.lower), FachuanTextScaleBounds.upper) : 1
+        let bonus = max(0, applied - 1) * 24
+        return min(max(sidebarMaximumWidth, sidebarMaximumWidth + bonus), 420)
+    }
+
+    /// 正文列可读上限：窗口可用宽达到 `wideReadingThreshold` 后从 maxReadingWidth 线性放宽到 maxWideReadingWidth。
+    /// `availableWidth` 缺省时用 `chatWidth` 替代（单测可直接调用）。
+    public func readingWidth(forChatWidth chatWidth: CGFloat, availableWidth: CGFloat? = nil) -> CGFloat {
+        let usable = max(0, chatWidth - 32)
+        let narrow = min(maxReadingWidth, usable)
+        let trigger = availableWidth ?? chatWidth
+        guard trigger >= wideReadingThreshold, maxWideReadingWidth > maxReadingWidth else {
+            return narrow
+        }
+        // 过阈值后 240pt 内平滑放宽到 maxWideReadingWidth（避免窗口跨阈值时正文列跳变）。
+        let ramp = min(1, max(0, trigger - wideReadingThreshold) / 240)
+        let wideCap = min(maxWideReadingWidth, maxReadingWidth + (maxWideReadingWidth - maxReadingWidth) * ramp)
+        return min(wideCap, usable)
+    }
+
+    /// 居中阅读列的左右留白（overlay 对齐正文列右缘/左缘的纯函数，宽屏不贴窗口边）。
+    public static func overlayInset(containerWidth: CGFloat, readingWidth: CGFloat, horizontalPadding: CGFloat = 16) -> CGFloat {
+        let safeContainer = containerWidth.isFinite ? max(0, containerWidth) : 0
+        guard readingWidth.isFinite, readingWidth > 0 else { return horizontalPadding }
+        return max(horizontalPadding, (safeContainer - readingWidth) / 2)
+    }
+
+    /// 首页 hero 内容宽度：常规屏 680–760（Gemini 大圆角输入卡），宽屏放宽到上限 860。
+    public static func heroContentWidth(readingWidth: CGFloat) -> CGFloat {
+        let safe = readingWidth.isFinite ? max(0, readingWidth) : 0
+        guard safe > 0 else { return 760 }
+        if safe >= 900 { return min(safe, 860) }
+        return min(safe, 760)
+    }
 
     /// 侧栏 + 分隔线 + 聊天 + 分隔线 + 检查器同时停靠的名义最小宽度（默认 272+1+520+1+340 = 1134）。
     /// 注意：这只是三列几何之和，实际可用阈值还必须叠加 `layoutChromeAllowance`，
@@ -88,6 +142,12 @@ public struct ChatLayoutPolicy: Equatable, Sendable {
     }
 }
 
+/// 避免 FachuanKit（纯逻辑层）依赖 FachuanKitUI 常量：与 FachuanTextScale.clampRange 同值。
+enum FachuanTextScaleBounds {
+    static let lower: CGFloat = 0.85
+    static let upper: CGFloat = 1.65
+}
+
 public struct ChatLayoutDecision: Equatable, Sendable {
     public var mode: ChatLayoutMode
     /// 侧栏默认展开（宽屏保持现有左导航；中屏默认收起，可手动覆盖）。
@@ -112,6 +172,24 @@ public struct ChatLayoutDecision: Equatable, Sendable {
 }
 
 public enum ChatLayout {
+    /// 居中阅读列的左右留白（overlay 对齐正文列右缘/左缘，宽屏不贴窗口边）。
+    public static func overlayInset(
+        containerWidth: CGFloat,
+        readingWidth: CGFloat,
+        horizontalPadding: CGFloat = 16
+    ) -> CGFloat {
+        ChatLayoutPolicy.overlayInset(
+            containerWidth: containerWidth,
+            readingWidth: readingWidth,
+            horizontalPadding: horizontalPadding
+        )
+    }
+
+    /// 首页 hero 宽度（委托 policy 纯函数，便于视图直接调用）。
+    public static func heroContentWidth(readingWidth: CGFloat) -> CGFloat {
+        ChatLayoutPolicy.heroContentWidth(readingWidth: readingWidth)
+    }
+
     private static func clamped(_ value: CGFloat, _ range: ClosedRange<CGFloat>, fallback: CGFloat) -> CGFloat {
         guard value.isFinite else { return fallback }
         return min(max(value, range.lowerBound), range.upperBound)
@@ -128,8 +206,13 @@ public enum ChatLayout {
                               inspectorOpen: Bool = false,
                               sidebarPreferredWidth: CGFloat = ChatLayoutPolicy.default.sidebarIdealWidth,
                               inspectorPreferredWidth: CGFloat = ChatLayoutPolicy.default.inspectorIdealWidth,
-                              policy: ChatLayoutPolicy = .default) -> ChatLayoutDecision {
+                              policy: ChatLayoutPolicy = .default,
+                              textScale: CGFloat = 1) -> ChatLayoutDecision {
         let available = max(0, width)
+        let policyMaxSidebar = policy.scaledSidebarMaximumWidth(textScale: textScale)
+        let scaledSidebarPreferred = textScale > 1
+            ? min(max(sidebarPreferredWidth, policy.scaledSidebarIdealWidth(textScale: textScale)), policyMaxSidebar)
+            : sidebarPreferredWidth
         let mode: ChatLayoutMode
         if available == 0 || available >= policy.wideMinimumWidth {
             mode = .wide
@@ -138,9 +221,9 @@ public enum ChatLayout {
         } else {
             mode = .compact
         }
-        let prefSidebar = clamped(sidebarPreferredWidth,
-                                  policy.sidebarMinimumWidth...policy.sidebarMaximumWidth,
-                                  fallback: policy.sidebarIdealWidth)
+        let prefSidebar = clamped(scaledSidebarPreferred,
+                                  policy.sidebarMinimumWidth...policyMaxSidebar,
+                                  fallback: policy.scaledSidebarIdealWidth(textScale: textScale))
         let prefInspector = clamped(inspectorPreferredWidth,
                                     policy.inspectorMinimumWidth...policy.inspectorMaximumWidth,
                                     fallback: policy.inspectorIdealWidth)
@@ -151,8 +234,8 @@ public enum ChatLayout {
             return ChatLayoutDecision(
                 mode: mode, sidebarVisible: false, canShowInspector: false,
                 inspectorAsOverlay: inspectorOpen, chatWidth: chatWidth,
-                readingWidth: min(policy.maxReadingWidth, max(0, chatWidth - 32)),
-                sidebarMaximumWidth: policy.sidebarMaximumWidth, sidebarWidth: prefSidebar,
+                readingWidth: policy.readingWidth(forChatWidth: chatWidth, availableWidth: available),
+                sidebarMaximumWidth: policyMaxSidebar, sidebarWidth: prefSidebar,
                 inspectorMaximumWidth: policy.inspectorMaximumWidth, inspectorWidth: prefInspector
             )
         }
@@ -166,7 +249,7 @@ public enum ChatLayout {
                 mode: .wide, sidebarVisible: sidebarVisible, canShowInspector: inspectorDock,
                 inspectorAsOverlay: inspectorOpen && !inspectorDock,
                 chatWidth: chatWidth, readingWidth: min(policy.maxReadingWidth, max(0, chatWidth - 32)),
-                sidebarMaximumWidth: policy.sidebarMaximumWidth,
+                sidebarMaximumWidth: policyMaxSidebar,
                 sidebarWidth: prefSidebar,
                 inspectorMaximumWidth: policy.inspectorMaximumWidth,
                 inspectorWidth: prefInspector
@@ -180,7 +263,7 @@ public enum ChatLayout {
         // 检查器关闭时也要把侧栏理想宽夹到「剩余空间能给聊天至少 chatMin」。
         let sidebarMaxWithoutInspector = max(
             policy.sidebarMinimumWidth,
-            min(policy.sidebarMaximumWidth,
+            min(policyMaxSidebar,
                 available - (policy.layoutChromeAllowance + policy.dividerWidth + policy.chatMinimumWidth))
         )
         let sidebarWidthWithoutInspector = sidebarVisible
@@ -202,7 +285,7 @@ public enum ChatLayout {
             let reservedForSidebar = policy.layoutChromeAllowance + policy.dividerWidth + policy.chatMinimumWidth
                 + (canShowInspector ? policy.dividerWidth + prefInspector : 0)
             sidebarMaximumWidth = max(policy.sidebarMinimumWidth,
-                                      min(policy.sidebarMaximumWidth, available - reservedForSidebar))
+                                      min(policyMaxSidebar, available - reservedForSidebar))
             sidebarWidth = min(prefSidebar, sidebarMaximumWidth)
         } else {
             sidebarMaximumWidth = sidebarMaxWithoutInspector
@@ -227,7 +310,7 @@ public enum ChatLayout {
             + (sidebarVisible ? sidebarWidth + policy.dividerWidth : 0)
             + (canShowInspector ? inspectorWidth + policy.dividerWidth : 0)
         let chatWidth = max(0, available - used)
-        let readingWidth = min(policy.maxReadingWidth, max(0, chatWidth - 32))
+        let readingWidth = policy.readingWidth(forChatWidth: chatWidth, availableWidth: available)
         return ChatLayoutDecision(
             mode: mode, sidebarVisible: sidebarVisible,
             canShowInspector: canShowInspector, inspectorAsOverlay: inspectorAsOverlay,

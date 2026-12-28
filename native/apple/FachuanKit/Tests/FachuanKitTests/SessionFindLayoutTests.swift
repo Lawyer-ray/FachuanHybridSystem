@@ -19,7 +19,7 @@ final class SessionFindLayoutTests: XCTestCase {
     func testResultsHeightGrowsWithHitCountAndCapsAtMaximum() {
         XCTAssertEqual(SessionFindLayout.resultsHeight(hitCount: 0), 0)
         XCTAssertEqual(SessionFindLayout.resultsHeight(hitCount: 1), SessionFindLayout.rowHeight)
-        XCTAssertEqual(SessionFindLayout.resultsHeight(hitCount: 3), SessionFindLayout.rowHeight * 3)
+        XCTAssertEqual(SessionFindLayout.resultsHeight(hitCount: 3), SessionFindLayout.rowHeight * 3 + SessionFindLayout.rowSpacing * 2)
         XCTAssertEqual(SessionFindLayout.resultsHeight(hitCount: 20), SessionFindLayout.resultsMaxHeight)
         XCTAssertLessThanOrEqual(SessionFindLayout.resultsMaxHeight, 360)
         XCTAssertGreaterThan(SessionFindLayout.resultsMaxHeight, 0)

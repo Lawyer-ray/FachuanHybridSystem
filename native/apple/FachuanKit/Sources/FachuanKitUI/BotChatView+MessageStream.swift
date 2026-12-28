@@ -106,7 +106,7 @@ extension BotChatView {
                             }
                             bottomAnchorSentinel(for: key)
                         }
-                        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+                        .frame(maxWidth: effectiveReadingWidth, alignment: .leading)
                         .padding(.horizontal, FachuanSpacing.lg)
                         .padding(.top, FachuanSpacing.lg)
                         .padding(.bottom, FachuanSpacing.lg)
@@ -184,6 +184,8 @@ extension BotChatView {
                     readingStore.setAtBottom(true, for: key)
                     scrollToLast(proxy)
                 }
+                // 宽屏下贴正文列右缘，不再悬浮在离正文几百 pt 的窗口角落。
+                .padding(.trailing, overlayTrailingInset)
             }
             // 轮次大纲（长会话导航）：对齐 Web `MessageList.tsx`——上翻超过 60pt 且 ≥4 轮才显示；
             // 当前轮由滚动位置算（最后一个越过视口顶部 +80pt 的提问锚点），不是固定最后一条 user。
@@ -197,21 +199,10 @@ extension BotChatView {
                     pendingJumpMessageID = promptId
                 }
                 .padding(.top, FachuanSpacing.sm)
-                .padding(.trailing, FachuanSpacing.sm)
+                .padding(.trailing, overlayTrailingInset)
             }
-            // 本轮输出速度小尾注（Web TurnStatsView 的原生等价物）：无数据时自隐藏。
-            .overlay(alignment: .bottomLeading) {
-                if !messages.isEmpty {
-                    TurnStatsFooterView(
-                        isStreaming: isStreaming,
-                        messages: messages,
-                        draftKey: key
-                    )
-                    .padding(.leading, FachuanSpacing.lg)
-                    .padding(.bottom, FachuanSpacing.sm)
-                    .allowsHitTesting(false)
-                }
-            }
+            // 注：本轮输出速度尾注已归位到输入区底部右侧，与「输出/输入 tokens」同一行，
+            // 不再悬在滚动区左下角。
         }
         .id(input.owner?.selection)
     }
@@ -238,6 +229,15 @@ extension BotChatView {
                     readingStore.setAtBottom(false, for: key)
                 }
         }
+    }
+
+    /// 宽屏 overlay（轮次大纲 / 回到底部）对齐正文列右缘的留白。
+    var overlayTrailingInset: CGFloat {
+        ChatLayout.overlayInset(
+            containerWidth: layoutDecision.chatWidth,
+            readingWidth: effectiveReadingWidth,
+            horizontalPadding: FachuanSpacing.sm
+        )
     }
 
     /// 显式上翻才加载：不做无限滚动（长会话里自动加载会让人丢掉正在读的位置）。
@@ -309,7 +309,7 @@ extension BotChatView {
             quickPromptAction: input.quickPromptAction,
             quickPromptHint: input.quickPromptHint,
             promptsDisabled: !input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true,
-            maxReadingWidth: layoutPolicy.maxReadingWidth,
+            maxReadingWidth: effectiveReadingWidth,
             showsCenteredComposer: showsCenteredComposer,
             isBackgroundMode: input.draft.sendMode == .background,
             enabledSkillsCount: skills.filter { $0.enabled && $0.effective }.count,

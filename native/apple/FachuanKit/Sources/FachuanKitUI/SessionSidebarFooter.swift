@@ -12,6 +12,12 @@ struct SessionSidebarFooter: View {
     @State private var hoveredAccount = false
     @State private var hoveredLogout = false
     @State private var showAccountPopover = false
+    @Environment(\.fachuanTextScale) private var textScale
+
+    /// 账户行 / 设置按钮高度：100% 34pt，随界面字号小步放大（不再 32 固定）。
+    private var footerControlHeight: CGFloat {
+        FachuanGeometryScale.scaled(34, textScale: textScale)
+    }
 
     private var hasAnyContent: Bool {
         userName != nil || usageSummary != nil || onOpenSettings != nil || onLogout != nil
@@ -45,7 +51,7 @@ struct SessionSidebarFooter: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(.vertical, FachuanGeometryScale.scaled(6, textScale: textScale))
             }
         }
     }
@@ -55,11 +61,17 @@ struct SessionSidebarFooter: View {
             showAccountPopover.toggle()
         } label: {
             HStack(spacing: 8) {
-                FachuanAvatar(name: userName, size: 22)
-                Text(displayName)
-                    .fachuanFont(.small, weight: .medium)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(1)
+                FachuanAvatar(name: userName, size: 24)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(displayName)
+                        .fachuanFont(.small, weight: .medium)
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                    Text("个人")
+                        .fachuanFont(.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 if let usageSummary, usageSummary.budgetWarn {
                     Circle()
@@ -68,7 +80,7 @@ struct SessionSidebarFooter: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(height: 32)
+            .frame(height: footerControlHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -89,7 +101,7 @@ struct SessionSidebarFooter: View {
             Image(systemName: "gearshape")
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(hoveredSettings ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                .frame(width: 32, height: 32)
+                .frame(width: footerControlHeight, height: footerControlHeight)
                 .contentShape(Rectangle())
                 .accessibilityHidden(true)
         }

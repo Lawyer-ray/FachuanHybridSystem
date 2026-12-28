@@ -35,6 +35,8 @@ public struct BotChatView: View {
     #endif
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var colorScheme
+    /// 界面字号倍率：驱动布局几何、侧栏理想宽与正文列宽决策。
+    @Environment(\.fachuanTextScale) var textScale
     @State var showSessions = false
     /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
     /// 放在非观察引用盒中：滚动过程写 `topID` 零视图失效，避免触发整窗（含侧栏）重绘。
@@ -121,7 +123,13 @@ public struct BotChatView: View {
                           inspectorOpen: workspace.isOpen,
                           sidebarPreferredWidth: layoutPreferences.sidebarWidth,
                           inspectorPreferredWidth: layoutPreferences.inspectorWidth,
-                          policy: layoutPolicy)
+                          policy: layoutPolicy,
+                          textScale: textScale)
+    }
+
+    /// 当前有效阅读宽度（正文列 / Composer / 横幅 / 空态统一同宽；宽屏自动放宽，上限 < Web max-w-6xl）。
+    var effectiveReadingWidth: CGFloat {
+        layoutDecision.readingWidth
     }
 
     /// 实际喂给 `.navigationSplitViewColumnWidth(ideal:)` 的侧栏理想宽：
@@ -129,7 +137,7 @@ public struct BotChatView: View {
     /// 否则分栏内禀最小宽大于可用宽度，AppKit 会把分栏居中导致侧栏左侧被裁。
     var sidebarColumnIdealWidth: CGFloat {
         max(layoutPolicy.sidebarMinimumWidth,
-            min(layoutPreferences.sidebarWidth, layoutDecision.sidebarMaximumWidth))
+            min(layoutDecision.sidebarWidth, layoutDecision.sidebarMaximumWidth))
     }
 
     /// 系统 `.inspector` 的开关绑定：读 `showsDockedInspector`，关闭时沿用「记住上次选中再 close」。
@@ -396,7 +404,7 @@ public struct BotChatView: View {
                     onRecheck: onCrossDeviceRecheck,
                     onDismiss: onCrossDeviceDismiss
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -412,7 +420,7 @@ public struct BotChatView: View {
                     onRetry: caseDeadlineSlice.onRetry,
                     onOpenWeb: deadlineWebAction
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -426,7 +434,7 @@ public struct BotChatView: View {
                     onRecheck: onNetworkRecheck,
                     onDismiss: onNetworkDismiss
                 )
-                .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                .frame(maxWidth: effectiveReadingWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.top, FachuanSpacing.xs)
@@ -475,7 +483,7 @@ public struct BotChatView: View {
                             onApprove(pendingApproval.approvalId, approved, reason)
                         }
                     )
-                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                    .frame(maxWidth: effectiveReadingWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
                     .padding(.bottom, FachuanSpacing.sm)

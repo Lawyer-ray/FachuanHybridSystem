@@ -29,6 +29,7 @@ public struct ChatHeaderBar: View {
     public let onCopySession: (_ markdown: Bool, _ includeThinking: Bool, _ includeTools: Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.fachuanTextScale) private var textScale
     @State private var isRenaming = false
     @State private var renameDraft = ""
     @State private var isTitleHovered = false
@@ -128,7 +129,7 @@ public struct ChatHeaderBar: View {
             rightCluster
         }
         .padding(.horizontal, FachuanSpacing.lg)
-        .frame(height: 44)
+        .frame(height: FachuanGeometryScale.scaled(46, textScale: textScale))
         .background(FachuanColor.background.opacity(0.95))
         .overlay(alignment: .bottom) {
             Rectangle()

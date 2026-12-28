@@ -96,7 +96,7 @@ extension SettingsView {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 210)
+                .frame(width: 210, alignment: SettingsLayout.trailingAlignment)
                 .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
             }
 
@@ -133,7 +133,7 @@ extension SettingsView {
                     Text("退出即关闭窗口").tag("never")
                 }
                 .labelsHidden()
-                .frame(width: 168)
+                .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
             }
 
             SettingsRow(

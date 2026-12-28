@@ -42,7 +42,7 @@ extension SettingsView {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 168)
+                .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
             }
 
             SettingsRow(
@@ -66,7 +66,7 @@ extension SettingsView {
                     Text("60 秒").tag(60)
                 }
                 .labelsHidden()
-                .frame(width: 120)
+                .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
                 .disabled(!settings.menuBarIdleTheatreEnabled)
             }
 
@@ -228,7 +228,7 @@ extension SettingsView {
                         Text("15 分钟").tag(15)
                     }
                     .labelsHidden()
-                    .frame(width: 168)
+                    .frame(width: SettingsLayout.trailingControlWidth, alignment: SettingsLayout.trailingAlignment)
                 }
             }
         }
@@ -308,6 +308,7 @@ extension SettingsView {
                 GlobalHotKeyManager.shared.recheck(enabled: settings.globalHotKeyEnabled)
             }
             .controlSize(.small)
+            .frame(minWidth: 0, alignment: SettingsLayout.trailingAlignment)
             .disabled(!settings.globalHotKeyEnabled)
             .accessibilityLabel("重新检测全局热键状态")
             .accessibilityHint("重新读取系统快捷键并验证 ⌥Space 是否成功注册")

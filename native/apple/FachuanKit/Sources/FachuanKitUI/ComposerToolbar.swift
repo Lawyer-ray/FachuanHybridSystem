@@ -69,6 +69,11 @@ struct ComposerToolbar: View {
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.fachuanTextScale) var textScale
+
+    /// 底栏 36–40 高随字号小步放大（Gemini 节奏）。
+    var toolbarHeight: CGFloat { FachuanGeometryScale.scaled(32, textScale: textScale) }
+    var actionSize: CGFloat { FachuanGeometryScale.scaled(28, textScale: textScale) }
     @State var showScopePicker = false
     @State var scopePickerAvailableHeight: CGFloat?
     @State var isPlusHovered = false
@@ -120,7 +125,7 @@ struct ComposerToolbar: View {
                 trailingActionCluster
             }
         }
-        .frame(minHeight: 30)
+        .frame(minHeight: toolbarHeight)
         .padding(.horizontal, 10)
         .padding(.top, 2)
         .padding(.bottom, 8)
@@ -214,7 +219,7 @@ struct ComposerToolbar: View {
             Text("+")
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(FachuanColor.mutedForeground)
-                .frame(width: 28, height: 28)
+                .frame(width: actionSize, height: actionSize)
                 .background(
                     isPlusHovered ? FachuanColor.muted.opacity(0.9) : Color.clear,
                     in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
@@ -255,7 +260,7 @@ struct ComposerToolbar: View {
             }
             .foregroundStyle(isScopeBound ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
             .padding(.horizontal, 9)
-            .frame(height: 28)
+            .frame(height: actionSize)
             .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(ComposerIconButtonStyle(
