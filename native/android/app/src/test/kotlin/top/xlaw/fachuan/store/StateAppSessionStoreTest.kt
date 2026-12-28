@@ -1447,6 +1447,170 @@ class StateAppSessionStoreTest {
         pump()
     }
 
+    // ── R12：停止（先 cancel SSE → abort 409）后不得残留未确认发送/失败气泡 ──
+
+    @Test
+    fun stopOnNewLocalDraftAfterBindLocalClearsRecoverableAndFailedOn409() {
+        assertNull(loginBlocking("alice"))
+        seedSessions()
+        store.newLocalDraft()
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            release.await()
+        }
+        // 真机路径：客户端先 cancel SSE → 后端按取消收尾释放 live handle → 紧接着 /abort 必然 409。
+        api.abortImpl = { throw ApiError.Http(409, "会话当前没有运行中的对话") }
+        store.editDraft { it.copy(text = "新对话长任务") }
+        assertTrue(store.send())
+        pump()
+        awaitUntil(message = "新对话已建会话并进入流式") {
+            started.count == 0L && store.state.value.streaming && store.state.value.currentSessionId != null
+        }
+        val sessionId = store.state.value.currentSessionId!!
+        store.stop()
+        pump()
+        awaitUntil(message = "409 停止确认收尾") {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.none { it.streaming } && s.errorMessage == null
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("新对话停止确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "停止后的助手气泡不得标失败/留重试死路: ${state.messages.map { "${it.role}:${it.failed}:${it.serverId}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("停止确认不弹错误横幅", state.errorMessage)
+        // 切走再切回不复活
+        store.newLocalDraft()
+        pump()
+        store.selectSession(sessionId)
+        pump()
+        awaitUntil(message = "切回新会话") { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(
+            "切回会话后 recoverable 不得复活: ${store.state.value.recoverableSends}",
+            store.state.value.recoverableSends.isEmpty(),
+        )
+        assertTrue(
+            "切回会话后失败气泡不得复活",
+            store.state.value.messages.filter {
+                it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant
+            }.none { it.failed },
+        )
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun stopOnPreboundSessionWithAbort409ClearsRecoverableAndFailed() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "长文")))
+            started.countDown()
+            release.await()
+        }
+        api.abortImpl = { throw ApiError.Http(409, "会话当前没有运行中的对话") }
+        assertTrue(sendText("已有会话长任务"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(
+            message = "409 停止确认收尾 st=${store.state.value.streaming} " +
+                "rec=${store.state.value.recoverableSends.size} err=${store.state.value.errorMessage}",
+        ) {
+            val s = store.state.value
+            !s.streaming && s.recoverableSends.isEmpty() && s.messages.none { it.streaming } && s.errorMessage == null
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("已有会话停止确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "停止后的助手气泡不得标失败: ${state.messages.map { "${it.role}:${it.failed}:${it.serverId}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("停止确认不弹错误横幅", state.errorMessage)
+        // 切会话再切回不复活
+        store.selectSession("sA")
+        pump()
+        awaitUntil { !store.state.value.loadingHistory }
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+        release.countDown()
+        Thread.sleep(30)
+        pump()
+        assertTrue(store.state.value.recoverableSends.isEmpty())
+    }
+
+    @Test
+    fun reconcileBeforeAbortAckDoesNotLockOutCancelledCleanup() {
+        assertNull(loginBlocking("alice"))
+        seedSessions(session("sA"))
+        store.selectSession("sA")
+        pump()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val failGate = java.util.concurrent.CountDownLatch(1)
+        api.sendImpl = { sid, _, _, _, onFrame, _ ->
+            onFrame(sseFrame(null, AgentStreamEvent(type = "delta", sessionId = sid, agent = "pi", content = "半截")))
+            started.countDown()
+            failGate.await()
+            // 用户已点停止，但 SSE 取消竞态下异常以 Transport 而非 Cancelled 冒出来
+            throw ApiError.Transport(IOException("lost"))
+        }
+        val abortGate = java.util.concurrent.CountDownLatch(1)
+        api.abortImpl = {
+            abortGate.await()
+            throw ApiError.Http(409, "会话当前没有运行中的对话")
+        }
+        val listCallsBefore = java.util.concurrent.atomic.AtomicInteger(0)
+        api.listSessionsImpl = {
+            listCallsBefore.incrementAndGet()
+            api.sessions
+        }
+        assertTrue(sendText("长任务"))
+        pump()
+        awaitUntil(message = "流式开始") { started.count == 0L && store.state.value.streaming }
+
+        store.stop()
+        pump()
+        awaitUntil(message = "abort 已发出但未确认") { api.abortCalls.isNotEmpty() }
+        // abort 仍挂在 IO 线程上（stopAcknowledged=false）时，另一条异常路径触发并跑完一轮 reconcile（含 finalize 尝试）：
+        // reconcile 末尾会 refreshSessions → listSessions 被调，作为「第一轮对账已落地」的确定性信号。
+        val listBefore = listCallsBefore.get()
+        failGate.countDown()
+        awaitUntil(message = "异常路径先跑完对账") { listCallsBefore.get() > listBefore }
+        pump()
+        // abort 晚到 409 确认：若前一次 finalize（stopAcknowledged=false）已锁死 finishRunOnce，
+        // 或落了 StopUnknown 错误横幅，Cancelled 清理将永远不执行。
+        abortGate.countDown()
+        pump()
+        awaitUntil(message = "abort 409 后最终清理") {
+            val s = store.state.value
+            s.recoverableSends.isEmpty() && s.errorMessage == null && s.messages.none { it.streaming }
+        }
+        pump()
+        val state = store.state.value
+        assertTrue("abort 409 确认后不得残留 recoverable: ${state.recoverableSends}", state.recoverableSends.isEmpty())
+        assertTrue(
+            "abort 409 确认后失败气泡必须清除: ${state.messages.map { "${it.role}:${it.failed}" }}",
+            state.messages.filter { it.role == top.xlaw.fachuan.core.model.ChatRole.Assistant }.none { it.failed },
+        )
+        assertNull("abort 409 确认后错误横幅必须清空", state.errorMessage)
+    }
+
     // ── R2 N-04：重试收到 duplicate_message 自动对账清残留 ──────────────
 
     @Test

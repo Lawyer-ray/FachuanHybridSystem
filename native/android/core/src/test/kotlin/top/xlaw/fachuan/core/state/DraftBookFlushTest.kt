@@ -213,6 +213,21 @@ class DraftBookFlushTest {
     }
 
     @Test
+    fun finishConfirmedBySnapshotIdPersistsOutboxRemovalAfterBindLocal() {
+        val storage = CountingStorage()
+        val book = DraftBook(account, storage)
+        book.select(DraftKey.local(account, scope, "l1"), scope)
+        book.edit(book.owner) { it.copy(text = "原文") }
+        val snap = book.snapshotOfSelection(scope, SendMode.Message, emptyList())
+        book.stage(snap)
+        book.bindLocal(snap.draft.key, "sid-y", scope, snap.id)
+        assertEquals(1, decode(storage.writes.last()).outbox.size)
+        // 用 bindLocal 之前的旧快照（本地 key）按 id 确认收尾：outbox 必须落盘清空。
+        book.finish(snap, confirmed = true)
+        assertEquals(0, decode(storage.writes.last()).outbox.size)
+    }
+
+    @Test
     fun recoveredFromStorageLeavesNoPendingWriteUntilChange() {
         val storage = CountingStorage()
         val first = DraftBook(account, storage)
