@@ -242,4 +242,289 @@ internal sealed class FakeCopilotApi : ICopilotApi
     }
 
     public List<string> SteerCalls { get; } = new();
+
+    // MARK: - Mac-parity surface
+    //
+    // Every new ICopilotApi member is overridden here so the interface default implementation is
+    // never what a store test exercises; each call is recorded and answers a benign receipt.
+
+    public List<(string? Origin, long? CaseId, long? ContractId)> ListSessionsFilterCalls { get; } = new();
+
+    public async Task<List<AgentSession>> ListSessionsAsync(string? origin, long? caseId, long? contractId, CancellationToken ct = default)
+    {
+        ListSessionsFilterCalls.Add((origin, caseId, contractId));
+        return await ListSessionsAsync(origin, ct);
+    }
+
+    public string? LastCreatedBotId { get; private set; }
+
+    public Task<AgentSession> CreateSessionAsync(string? title, string? agentKind, SessionScope scope, string? botId, CancellationToken ct = default)
+    {
+        LastCreatedBotId = botId;
+        return CreateSessionAsync(title, agentKind, scope, ct);
+    }
+
+    public List<(string SessionId, string Message)> FollowUpCalls { get; } = new();
+
+    public Task<SteerReceipt> FollowUpAsync(string sessionId, string message, CancellationToken ct = default)
+    {
+        FollowUpCalls.Add((sessionId, message));
+        return Task.FromResult(new SteerReceipt { Success = true, Disposition = "queued" });
+    }
+
+    public List<string> ClearQueueCalls { get; } = new();
+
+    public Task<ClearQueueReceipt> ClearQueueAsync(string sessionId, CancellationToken ct = default)
+    {
+        ClearQueueCalls.Add(sessionId);
+        return Task.FromResult(new ClearQueueReceipt { Success = true });
+    }
+
+    public List<(string SessionId, string ToolCallId)> CancelToolCalls { get; } = new();
+
+    public Task<ToolCancelReceipt> CancelToolAsync(string sessionId, string toolCallId, CancellationToken ct = default)
+    {
+        CancelToolCalls.Add((sessionId, toolCallId));
+        return Task.FromResult(new ToolCancelReceipt { Ok = true, ToolCallId = toolCallId });
+    }
+
+    public List<(string SessionId, long LastEventId)> ReplayCalls { get; } = new();
+    public List<AgentStreamEvent> ReplayResult { get; } = new();
+
+    public Task<List<AgentStreamEvent>> ReplayEventsAsync(string sessionId, long lastEventId, CancellationToken ct = default)
+    {
+        ReplayCalls.Add((sessionId, lastEventId));
+        return Task.FromResult(ReplayResult.ToList());
+    }
+
+    public List<string> BackgroundCalls { get; } = new();
+
+    public Task<BackgroundOut> FetchBackgroundAsync(string sessionId, CancellationToken ct = default)
+    {
+        BackgroundCalls.Add(sessionId);
+        return Task.FromResult(new BackgroundOut { SessionId = sessionId });
+    }
+
+    public List<(string Message, string Title, string Origin, string? BotId)> SubmitTaskCalls { get; } = new();
+
+    public Task<AgentTaskReceipt> SubmitTaskAsync(string message, string title, SessionScope scope, CancellationToken ct = default, string? botId = null)
+    {
+        SubmitTaskCalls.Add((message, title, scope.Origin, botId));
+        return Task.FromResult(new AgentTaskReceipt { SessionId = "s-task", TaskId = "t-1", TaskState = "queued", Title = title });
+    }
+
+    public List<string> CancelTaskCalls { get; } = new();
+
+    public Task<TaskCancelReceipt> CancelTaskAsync(string sessionId, CancellationToken ct = default)
+    {
+        CancelTaskCalls.Add(sessionId);
+        return Task.FromResult(new TaskCancelReceipt { Success = true, TaskState = "cancelled" });
+    }
+
+    public List<string> TaskStatusCalls { get; } = new();
+
+    public Task<AgentTaskReceipt> TaskStatusAsync(string sessionId, CancellationToken ct = default)
+    {
+        TaskStatusCalls.Add(sessionId);
+        return Task.FromResult(new AgentTaskReceipt { SessionId = sessionId, TaskState = "running" });
+    }
+
+    public List<string?> FetchSkillsCalls { get; } = new();
+    public SkillListOut SkillsResult { get; } = new();
+
+    public Task<SkillListOut> FetchSkillsAsync(string? scope = null, CancellationToken ct = default)
+    {
+        FetchSkillsCalls.Add(scope);
+        return Task.FromResult(SkillsResult);
+    }
+
+    public List<(string Key, bool Enabled)> ToggleSkillCalls { get; } = new();
+
+    public Task<SkillToggleReceipt> ToggleSkillAsync(string key, bool enabled, CancellationToken ct = default)
+    {
+        ToggleSkillCalls.Add((key, enabled));
+        return Task.FromResult(new SkillToggleReceipt { Key = key, Enabled = enabled });
+    }
+
+    public List<SkillCreateRequest> CreateSkillCalls { get; } = new();
+
+    public Task<SkillDetailOut> CreateSkillAsync(SkillCreateRequest request, CancellationToken ct = default)
+    {
+        CreateSkillCalls.Add(request);
+        return Task.FromResult(new SkillDetailOut { Key = "skill:new", Title = request.Title });
+    }
+
+    public List<string> DeleteSkillCalls { get; } = new();
+
+    public Task DeleteSkillAsync(string key, CancellationToken ct = default)
+    {
+        DeleteSkillCalls.Add(key);
+        return Task.CompletedTask;
+    }
+
+    public List<string> GetSkillCalls { get; } = new();
+
+    public Task<SkillDetailOut> GetSkillAsync(string key, CancellationToken ct = default)
+    {
+        GetSkillCalls.Add(key);
+        return Task.FromResult(new SkillDetailOut { Key = key });
+    }
+
+    public int FetchMcpServersCalls { get; private set; }
+
+    public Task<McpServerListOut> FetchMcpServersAsync(CancellationToken ct = default)
+    {
+        FetchMcpServersCalls++;
+        return Task.FromResult(new McpServerListOut());
+    }
+
+    public List<McpServerCreateIn> CreateMcpServerCalls { get; } = new();
+
+    public Task<ExternalMcpServerOut> CreateMcpServerAsync(McpServerCreateIn request, CancellationToken ct = default)
+    {
+        CreateMcpServerCalls.Add(request);
+        return Task.FromResult(new ExternalMcpServerOut { Id = "ext-new" });
+    }
+
+    public List<(string Id, McpServerUpdateIn Body)> UpdateMcpServerCalls { get; } = new();
+
+    public Task<ExternalMcpServerOut> UpdateMcpServerAsync(string id, McpServerUpdateIn request, CancellationToken ct = default)
+    {
+        UpdateMcpServerCalls.Add((id, request));
+        return Task.FromResult(new ExternalMcpServerOut { Id = id });
+    }
+
+    public List<(string Id, bool Enabled)> ToggleMcpServerCalls { get; } = new();
+
+    public Task<ExternalMcpServerOut> ToggleMcpServerAsync(string id, bool enabled, CancellationToken ct = default)
+    {
+        ToggleMcpServerCalls.Add((id, enabled));
+        return Task.FromResult(new ExternalMcpServerOut { Id = id, Enabled = enabled });
+    }
+
+    public List<string> ProbeMcpServerCalls { get; } = new();
+
+    public Task<McpServerProbeOut> ProbeMcpServerAsync(string id, CancellationToken ct = default)
+    {
+        ProbeMcpServerCalls.Add(id);
+        return Task.FromResult(new McpServerProbeOut { Ok = true });
+    }
+
+    public List<string> DeleteMcpServerCalls { get; } = new();
+
+    public Task DeleteMcpServerAsync(string id, CancellationToken ct = default)
+    {
+        DeleteMcpServerCalls.Add(id);
+        return Task.CompletedTask;
+    }
+
+    public int FetchGlobalApprovalModeCalls { get; private set; }
+
+    public Task<GlobalApprovalModeOut> FetchGlobalApprovalModeAsync(CancellationToken ct = default)
+    {
+        FetchGlobalApprovalModeCalls++;
+        return Task.FromResult(new GlobalApprovalModeOut { Mode = GlobalApprovalModeValues.Ask });
+    }
+
+    public List<GlobalApprovalMode> SetGlobalApprovalModeCalls { get; } = new();
+
+    public Task<GlobalApprovalModeOut> SetGlobalApprovalModeAsync(GlobalApprovalMode mode, CancellationToken ct = default)
+    {
+        SetGlobalApprovalModeCalls.Add(mode);
+        return Task.FromResult(new GlobalApprovalModeOut { Mode = GlobalApprovalModeValues.ToWire(mode) });
+    }
+
+    public List<int> UsageCalls { get; } = new();
+
+    public Task<UsageSummary> FetchUsageAsync(int days, CancellationToken ct = default)
+    {
+        UsageCalls.Add(days);
+        return Task.FromResult(new UsageSummary());
+    }
+
+    public List<(ScopeKind Kind, long? RefId, string Subpath)> FolderEntriesCalls { get; } = new();
+
+    public Task<FolderEntries> FetchFolderEntriesAsync(SessionScope scope, string subpath, CancellationToken ct = default)
+    {
+        FolderEntriesCalls.Add((scope.Kind, scope.RefId, subpath));
+        return Task.FromResult(new FolderEntries { Browsable = true });
+    }
+
+    public List<(string OwnerKind, long OwnerId, string Subpath)> FolderFileCalls { get; } = new();
+
+    public Task<DownloadedFolderFile> FetchFolderFileAsync(string ownerKind, long ownerId, string subpath, CancellationToken ct = default)
+    {
+        FolderFileCalls.Add((ownerKind, ownerId, subpath));
+        return Task.FromResult(new DownloadedFolderFile { Filename = subpath });
+    }
+
+    public List<(string SessionId, string Kind, long OwnerId, string Subpath)> FolderRefCalls { get; } = new();
+
+    public Task<AttachmentReceipt> CreateFolderRefAsync(string sessionId, string kind, long ownerId, string subpath, CancellationToken ct = default)
+    {
+        FolderRefCalls.Add((sessionId, kind, ownerId, subpath));
+        return Task.FromResult(new AttachmentReceipt
+        {
+            AttachmentId = "att-ref", Filename = subpath, RefOwnerKind = kind, RefContractId = ownerId, RefSubpath = subpath,
+        });
+    }
+
+    public List<(string SessionId, string AttachmentId)> DownloadAttachmentCalls { get; } = new();
+
+    public Task<DownloadedFolderFile> DownloadAttachmentAsync(string sessionId, string attachmentId, CancellationToken ct = default)
+    {
+        DownloadAttachmentCalls.Add((sessionId, attachmentId));
+        return Task.FromResult(new DownloadedFolderFile { Filename = "attachment-" + attachmentId });
+    }
+
+    public List<(string Query, int Limit)> GlobalSearchCalls { get; } = new();
+
+    public Task<GlobalSearchResult> GlobalSearchAsync(string query, int limit = 5, CancellationToken ct = default)
+    {
+        GlobalSearchCalls.Add((query, limit));
+        return Task.FromResult(new GlobalSearchResult());
+    }
+
+    public List<(int Limit, string? Status)> WeChatIntakeCalls { get; } = new();
+
+    public Task<WeChatIntakeRecordsPage> FetchWeChatIntakeRecordsAsync(int limit = 20, string? status = null, CancellationToken ct = default)
+    {
+        WeChatIntakeCalls.Add((limit, status));
+        return Task.FromResult(new WeChatIntakeRecordsPage());
+    }
+
+    public int FetchBotsCalls { get; private set; }
+
+    public Task<List<AgentBotSummary>> FetchBotsAsync(CancellationToken ct = default)
+    {
+        FetchBotsCalls++;
+        return Task.FromResult(new List<AgentBotSummary>());
+    }
+
+    public List<(string CallId, string Outcome, string Code, string Detail, string ObservedLocation)> UiActionResults { get; } = new();
+
+    public Task SubmitUiActionResultAsync(string callId, string outcome, string code, string detail, string observedLocation, CancellationToken ct = default)
+    {
+        UiActionResults.Add((callId, outcome, code, detail, observedLocation));
+        return Task.CompletedTask;
+    }
+
+    public List<(string RequestId, string Route, string? Note)> UiSnapshots { get; } = new();
+
+    public Task SubmitUiSnapshotAsync(string requestId, System.Text.Json.JsonElement state, string route, string? note,
+        IReadOnlyList<string> availableActions, IReadOnlyList<UiBlockedAction> blockedActions, System.Text.Json.JsonElement privateState,
+        CancellationToken ct = default)
+    {
+        UiSnapshots.Add((requestId, route, note));
+        return Task.CompletedTask;
+    }
+
+    public List<(string CallId, string ToolName, string Status)> DeviceToolResults { get; } = new();
+
+    public Task<DeviceToolResultReceipt> SubmitDeviceToolResultAsync(string callId, string toolName, string status,
+        System.Text.Json.JsonElement? output, long durationMs, CancellationToken ct = default)
+    {
+        DeviceToolResults.Add((callId, toolName, status));
+        return Task.FromResult(new DeviceToolResultReceipt { Accepted = true, Success = true });
+    }
 }

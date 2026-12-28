@@ -86,6 +86,27 @@ public sealed class AgentSpec
     [JsonPropertyName("thinking_level")] public string? ThinkingLevel { get; set; }
 }
 
+/// <summary>
+/// What one agent backend can actually do (<c>BackendOptionOut.capabilities</c>, flattened from
+/// backend <c>backends.base.BackendCapabilities</c>). The flags are a factual statement, not a
+/// wish: <c>steer=false</c> means the follow-up box must be disabled rather than silently
+/// dropping input, and <c>manual_compaction=false</c> means the "compress now" entry must be
+/// hidden instead of always failing. Every flag is nullable so a backend that omits the key stays
+/// distinguishable from an explicit <c>false</c>. <see cref="SkillDelivery"/> is a tier name
+/// (<c>tool_only</c> / <c>prompt</c> / <c>native</c>), not a flag.
+/// </summary>
+public sealed class BackendCapabilities
+{
+    [JsonPropertyName("streaming")] public bool? Streaming { get; set; }
+    [JsonPropertyName("tool_calls")] public bool? ToolCalls { get; set; }
+    [JsonPropertyName("approval")] public bool? Approval { get; set; }
+    [JsonPropertyName("compaction")] public bool? Compaction { get; set; }
+    [JsonPropertyName("manual_compaction")] public bool? ManualCompaction { get; set; }
+    [JsonPropertyName("steer")] public bool? Steer { get; set; }
+    [JsonPropertyName("concurrent_in_session")] public bool? ConcurrentInSession { get; set; }
+    [JsonPropertyName("skill_delivery")] public string? SkillDelivery { get; set; }
+}
+
 public sealed class BackendOption
 {
     [JsonPropertyName("kind")] public string Kind { get; set; } = "";
@@ -93,9 +114,12 @@ public sealed class BackendOption
     [JsonPropertyName("description")] public string Description { get; set; } = "";
     [JsonPropertyName("available")] public bool Available { get; set; }
     [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonPropertyName("capabilities")] public BackendCapabilities? Capabilities { get; set; }
     [JsonPropertyName("models")] public List<string> Models { get; set; } = new();
     [JsonPropertyName("default_model")] public string? DefaultModel { get; set; }
     [JsonPropertyName("thinking_levels")] public List<string> ThinkingLevels { get; set; } = new();
+    [JsonPropertyName("models_age_seconds")] public double? ModelsAgeSeconds { get; set; }
+    [JsonPropertyName("models_stale")] public bool? ModelsStale { get; set; }
     [JsonPropertyName("action")] public string? Action { get; set; }
     [JsonPropertyName("action_label")] public string? ActionLabel { get; set; }
 }
@@ -198,12 +222,53 @@ public sealed class CompactReceipt
     [JsonPropertyName("context_total_tokens")] public long? ContextTotalTokens { get; set; }
 }
 
+/// <summary>
+/// Backend <c>AttachmentOut</c>: receipt of an attachment upload
+/// (<c>POST /agent/sessions/{id}/attachments</c>) and of a bound-folder reference
+/// (<c>POST /agent/sessions/{id}/folder-refs</c>). The reference trio is non-null for a folder
+/// reference and <b>all null</b> for an upload — the server warns about the default-value trap in
+/// the schema, so "is this a reference" must be read from the trio, never from <c>size</c> or
+/// <c>mime</c>.
+/// </summary>
 public sealed class AttachmentReceipt
 {
     [JsonPropertyName("attachment_id")] public string AttachmentId { get; set; } = "";
     [JsonPropertyName("filename")] public string Filename { get; set; } = "";
     [JsonPropertyName("size")] public long Size { get; set; }
     [JsonPropertyName("mime")] public string Mime { get; set; } = "";
+    [JsonPropertyName("ref_owner_kind")] public string? RefOwnerKind { get; set; }
+    [JsonPropertyName("ref_contract_id")] public long? RefContractId { get; set; }
+    [JsonPropertyName("ref_subpath")] public string? RefSubpath { get; set; }
+
+    /// <summary>True when any member of the reference trio is present (folder reference, not upload).</summary>
+    [JsonIgnore] public bool IsFolderReference => RefOwnerKind != null || RefContractId != null || RefSubpath != null;
+}
+
+/// <summary>
+/// One page action that exists but cannot run right now, plus the reason the model must be told
+/// (<c>UiSnapshotIn.blocked_actions</c>, a list of <c>{name, reason}</c>). Both keys are required by
+/// the server: a blocked entry without a reason reads to the model as "never allowed", so it must
+/// carry one.
+/// </summary>
+public sealed class UiBlockedAction
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+}
+
+/// <summary>
+/// Receipt of <c>POST /agent/device-tool-results/{call_id}</c>. The endpoint always answers 200:
+/// <see cref="Accepted"/> = false means the call could not be attributed to this account (unknown
+/// or expired call id) and is not a transport error, while <see cref="Success"/> = false with
+/// <see cref="Accepted"/> = true only means the waiting run already timed out — the result was
+/// still recorded and must not be retried.
+/// </summary>
+public sealed class DeviceToolResultReceipt
+{
+    [JsonPropertyName("accepted")] public bool Accepted { get; set; }
+    [JsonPropertyName("success")] public bool Success { get; set; }
+    [JsonPropertyName("error")] public string? Error { get; set; }
+    [JsonPropertyName("note")] public string? Note { get; set; }
 }
 
 public sealed class DeleteSessionReceipt
@@ -258,6 +323,13 @@ public enum MessageRole
     User,
     Assistant,
     Tool,
+    /// <summary>
+    /// Appended last so the existing members keep their numeric values. The history endpoint does
+    /// return <c>system</c> rows; <see cref="Transcript"/> still maps them to <c>Assistant</c> for
+    /// rendering (a system row has no bubble of its own), so this member exists for callers that
+    /// need to recognise the role without re-parsing the raw string.
+    /// </summary>
+    System,
 }
 
 public enum ToolState
@@ -652,6 +724,28 @@ public sealed class AgentStreamEvent
     public string? RequestId { get; set; }
     public string? Action { get; set; }
     public string? Phase { get; set; }
+    /// <summary>
+    /// Expected page route of a <c>ui_action</c> (<c>null</c> = any page); the same key carries the
+    /// requested page on <c>ui_snapshot_request</c>.
+    /// </summary>
+    public string? Route { get; set; }
+    /// <summary>
+    /// <c>device_tool_call</c> confirmation flag (defaults to true on the server). A <c>false</c>
+    /// must never let a client skip the local confirmation bar.
+    /// </summary>
+    public bool? RequiresApproval { get; set; }
+    /// <summary>Human-readable cause: <c>activity.status=degraded</c> and <c>tool_cancelled</c>.</summary>
+    public string? Reason { get; set; }
+    /// <summary>Queue position of <c>activity.status=queued</c> (how many runs are ahead).</summary>
+    public int? Position { get; set; }
+    /// <summary>Raw passthrough payload of the <c>unknown</c> event (unrecognised upstream event).</summary>
+    public JsonElement? Raw { get; set; }
+    /// <summary>Monotonic per-session action counter of <c>ui_action</c>; gaps are visible on purpose.</summary>
+    public int? Sequence { get; set; }
+    /// <summary>Batch id of a <c>ui_action_batch</c> frame; <c>null</c> for a single-step action.</summary>
+    public string? BatchId { get; set; }
+    /// <summary>Zero-based index of this frame inside <see cref="BatchId"/>; 0 for a single-step action.</summary>
+    public int? BatchIndex { get; set; }
     public List<Citation> Citations { get; set; } = new();
     public string? Code { get; set; }
     public string? Scope { get; set; }
@@ -717,6 +811,14 @@ public sealed class AgentStreamEvent
                 RequestId = StrField(root, "request_id"),
                 Action = StrField(root, "action"),
                 Phase = StrField(root, "phase"),
+                Route = StrField(root, "route"),
+                RequiresApproval = BoolField(root, "requires_approval"),
+                Reason = StrField(root, "reason"),
+                Position = IntField(root, "position"),
+                Raw = ValueField(root, "raw"),
+                Sequence = IntField(root, "sequence"),
+                BatchId = StrField(root, "batch_id"),
+                BatchIndex = IntField(root, "batch_index"),
                 Citations = ParseArray<Citation>(root, "citations"),
                 Code = StrField(root, "code"),
                 Scope = StrField(root, "scope"),
@@ -739,6 +841,11 @@ public sealed class AgentStreamEvent
 
     private static long? LongField(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n)
+            ? n
+            : null;
+
+    private static int? IntField(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
             ? n
             : null;
 
