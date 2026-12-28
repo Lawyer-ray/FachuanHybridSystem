@@ -706,8 +706,8 @@ def _check_privacy(files: list[str], mode: str, base: str | None, head: str) -> 
 
     ``backend-ci.yml`` 的 ``privacy-review`` job 在 pull_request 上跑这一模式（无密钥、
     无需 LLM）：姓名/案名/证件号/电话/案号/公司/地址在新增行里出现即失败。
-    LLM 复审（需要 ``ANTHROPIC_API_KEY``）已移到受信事件 workflow ``privacy-review-llm``，
-    永不在 pull_request 上注入密钥。
+    LLM 复审（GitHub Models + 内置 ``GITHUB_TOKEN``、``models: read``，无需仓库 secret）
+    已移到受信事件 workflow ``privacy-review-llm``，永不在 pull_request 上注入密钥。
 
     豁免标记仅对 base 版本里已存在的存量行生效（R2-13）；新增行的标记直接失败，
     且凭证标记不再能放行隐私命中。

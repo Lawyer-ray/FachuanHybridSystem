@@ -3,23 +3,22 @@ name: privacy-review-llm
 # 受信事件 LLM 隐私审计（D-BENCHMARK §2.9）。
 #
 # 为什么单独一个 workflow：
-# - 旧 `backend-ci.yml` 的 `privacy-review` job 在 `pull_request` 上注入
-#   `ANTHROPIC_API_KEY` 并执行 PR checkout 里的 `backend/devtools/privacy_review.py`：
-#   同仓分支（协作者 / AI agent 推的分支）可改脚本外带 secret；且 runner 没有 claude CLI、
-#   仓库也没配 secret 时直接 `exit 0` → **从未真审过任何 PR 却永远绿**（永久假绿）。
-# - 现在 PR 上的 `privacy-review` 检查是 `privacy-review` job 的确定性正则门禁
-#   （`security_guard.py --check privacy`，无密钥）；LLM 复审搬到这里：
+# - 旧 `backend-ci.yml` 的 `privacy-review` job 曾在 `pull_request` 上注入 LLM 密钥
+#   并执行 PR checkout 里的 `backend/devtools/privacy_review.py`：同仓分支（协作者 /
+#   AI agent 推的分支）可改脚本外带 secret。
+# - 现在 PR 上的 `privacy-review` 检查是确定性正则门禁（`security_guard.py --check privacy`，
+#   无密钥）；LLM 复审搬到这里：
 #   **只在受信事件触发**（`workflow_dispatch` / 每周 `schedule`，均不在 PR 上），
 #   始终 checkout 默认分支代码（不执行 PR 里的脚本），只把 `base..head` 的 diff 文本送审。
-# - 缺 `ANTHROPIC_API_KEY` / claude CLI / 模型输出解析失败一律 fail-closed
+# - 模型调用走 GitHub Models 的 OpenAI 兼容端点（`https://models.github.ai/inference`），
+#   用 Actions 内置的 `GITHUB_TOKEN`（`permissions: models: read`）鉴权——**不需要任何
+#   仓库 secret 或外部 CLI**（owner 明确没有 ANTHROPIC_API_KEY，旧方案永远跑不起来）。
+#   因为不再有需要保护的自定义 secret，也不再用 `environment: privacy-llm`：该 environment
+#   配了 Required reviewers，会把 schedule 运行卡在等人工批准（等于又变成假绿/不跑）。
+#   信任边界仍成立：不在 pull_request / pull_request_target 上触发、不执行 PR 代码、
+#   令牌只有 contents: read + models: read 只读权限。
+# - 缺 key / 非 2xx / 超时 / 输出解析失败一律 fail-closed
 #   （`FACHUAN_PRIVACY_REVIEW_STRICT=1`），不再静默 `exit 0`。
-#
-# Owner 配置（仓库 Settings，代码改不到）：
-# 1. 新建 Environment `privacy-llm`，配置 Required reviewers 与 Deployment branches
-#    仅 `main`；把 `ANTHROPIC_API_KEY` 配成 **environment secret**（不是 repository
-#    secret），这样只有通过审批的受信运行才能拿到密钥。
-# 2. 未配置密钥前，本 workflow 的运行会以「缺 ANTHROPIC_API_KEY (strict mode: failing
-#    closed)」失败——这是刻意的：**没跑就不许显示绿**。
 on:
   workflow_dispatch:
     inputs:
@@ -36,6 +35,7 @@ on:
 
 permissions:
   contents: read
+  models: read
 
 concurrency:
   group: privacy-review-llm-${{ github.ref }}
@@ -45,7 +45,9 @@ jobs:
   llm-privacy-audit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: privacy-llm
+    permissions:
+      contents: read
+      models: read
     steps:
       - name: Checkout default branch (never PR code)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,30 +56,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: frontend/.nvmrc
-
-      - name: Install claude CLI (npm ci with lockfile integrity hashes)
-        # 固定版本 + 钉哈希（OpenSSF Scorecard Pinned-Dependencies）：
-        # 原写法 `npm install -g @anthropic-ai/claude-code@2.1.353` 只钉版本不钉完整性，
-        # Scorecard 报 `npmCommand not pinned by hash`。改为读仓内 `.github/claude-cli/`
-        # 的 package.json + package-lock.json，`npm ci` 按 lockfile 里的 sha512 integrity
-        # 校验每一个 tarball（含平台二进制包 @anthropic-ai/claude-code-linux-x64），
-        # 版本漂移会改变 --output-format json 字段形状，integrity 不符直接在安装步红。
-        # `--ignore-scripts`：跳过上游 postinstall（只需把平台包里的原生 claude 二进制
-        # 目录加入 PATH，不执行任何安装期脚本）。
-        working-directory: .github/claude-cli
-        run: |
-          set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
-          echo "$PWD/node_modules/@anthropic-ai/claude-code-linux-x64" >> "$GITHUB_PATH"
-          ./node_modules/@anthropic-ai/claude-code-linux-x64/claude --version
-
-      - name: LLM privacy audit (strict, fail-closed)
+      - name: LLM privacy audit (GitHub Models, strict fail-closed)
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FACHUAN_PRIVACY_REVIEW_API_KEY: ${{ github.token }}
+          FACHUAN_PRIVACY_REVIEW_API_BASE: https://models.github.ai/inference
+          FACHUAN_PRIVACY_REVIEW_MODEL: openai/gpt-4o-mini
+          FACHUAN_PRIVACY_REVIEW_TIMEOUT: "60"
           FACHUAN_PRIVACY_REVIEW_STRICT: "1"
           DISPATCH_BASE: ${{ inputs.base }}
           DISPATCH_HEAD: ${{ inputs.head }}

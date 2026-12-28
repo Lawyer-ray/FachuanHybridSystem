@@ -124,15 +124,16 @@ jobs:
 
   # 确定性隐私门禁（D-BENCHMARK §2.9）。
   #
-  # 为什么不再叫「LLM privacy review」：旧实现只在 pull_request 上注入
-  # `ANTHROPIC_API_KEY` 并执行 PR checkout 里的 `privacy_review.py`——同仓分支可改脚本
-  # 外带 secret；且 runner 没有 claude CLI、仓库也没配 secret 时直接 `exit 0`，导致该
-  # job **从未真审过任何 PR 却永远绿**（永久假绿）。
+  # 为什么不再叫「LLM privacy review」：旧实现只在 pull_request 上注入外部 LLM 密钥
+  # 并执行 PR checkout 里的 `privacy_review.py`——同仓分支可改脚本外带 secret；且 runner
+  # 没有对应依赖、仓库也没配 secret 时直接 `exit 0`，导致该 job **从未真审过任何 PR
+  # 却永远绿**（永久假绿）。
   #
   # 现在 PR 上跑的是 `security_guard.py --check privacy`（纯标准库、无密钥、确定性正则：
   # 真实姓名/案名/公司/证件号/电话/案号/门牌地址），失败就是真失败；LLM 复审已移到
   # 受信事件 workflow `privacy-review-llm.yml`（workflow_dispatch / schedule，checkout
-  # 默认分支代码、只把 diff 文本送审、不在 pull_request 上注入任何密钥）。
+  # 默认分支代码、只把 diff 文本送审、模型调用走 GitHub Models + 只读 GITHUB_TOKEN，
+  # 不在 pull_request 上注入任何密钥）。
   privacy-review:
     runs-on: ubuntu-latest
     timeout-minutes: 5

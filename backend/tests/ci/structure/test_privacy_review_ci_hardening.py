@@ -14,11 +14,16 @@
 - PR 上的 ``privacy-review`` 检查改为**确定性正则门禁**
   （``security_guard.py --check privacy``，无秘密、无 CLI、无 LLM），真跑、真会红；
 - LLM 复审移到受信事件 workflow ``privacy-review-llm.yml``（``workflow_dispatch`` /
-  ``schedule`` / ``push`` main），``environment: privacy-llm``，checkout 默认分支代码，
-  ``FACHUAN_PRIVACY_REVIEW_STRICT=1``（fail-closed）。
+  ``schedule``），checkout 默认分支代码，``FACHUAN_PRIVACY_REVIEW_STRICT=1``（fail-closed）；
+- 模型调用走 GitHub Models（``https://models.github.ai/inference``）的 OpenAI 兼容端点，
+  用 Actions 内置 ``GITHUB_TOKEN``（``permissions: models: read``）鉴权——**不再需要任何
+  仓库/环境 secret 或 claude CLI**（owner 没有 ``ANTHROPIC_API_KEY``）。因为不再有需要
+  environment 保护的自定义 secret，且 ``privacy-llm`` 环境的 Required reviewers 会把
+  schedule 运行卡在等人工批准，job 不再挂 ``environment: privacy-llm``；信任边界仍由
+  「只在受信事件触发 + 不 checkout PR 代码 + 令牌只读」保证。
 
 本模块把这几条钉成机器检查：任何人把密钥搬回 PR 事件、把 skip-exit-0 写回去、
-或在 LLM 审计里关掉 strict 模式，都会在这里变红。
+在 LLM 审计里关掉 strict 模式、或把 Anthropic / claude CLI 依赖带回来，都会在这里变红。
 """
 
 from __future__ import annotations
@@ -43,14 +48,6 @@ def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     return workflow.get("on") or workflow.get(True) or {}
 
 
-def _all_steps(workflow: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    out: list[tuple[str, dict[str, Any]]] = []
-    for job_name, job in workflow.get("jobs", {}).items():
-        for step in job.get("steps", []):
-            out.append((job_name, step))
-    return out
-
-
 def test_no_workflow_exposes_anthropic_key_on_pull_request() -> None:
     """任何 workflow 都不许在 pull_request 触发路径上注入 ANTHROPIC_API_KEY。"""
     offenders: list[str] = []
@@ -71,6 +68,20 @@ def test_no_workflow_exposes_anthropic_key_on_pull_request() -> None:
         "以下 workflow 在 pull_request 触发路径上持有/引用 secret（§2.9 同仓分支可改脚本外带 secret）：\n"
         + "\n".join(offenders)
     )
+
+
+def test_no_workflow_references_anthropic_or_claude_cli() -> None:
+    """全仓 workflow 不得再引用 ANTHROPIC_API_KEY / claude CLI（LLM 复审改走 GitHub Models）。"""
+    offenders: list[str] = []
+    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        data = _load(path)
+        dumped = yaml.safe_dump(data, allow_unicode=True)
+        if "ANTHROPIC_API_KEY" in dumped:
+            offenders.append(f"{path.name}: ANTHROPIC_API_KEY")
+        if ".github/claude-cli" in dumped or "@anthropic-ai/claude-code" in dumped:
+            offenders.append(f"{path.name}: claude CLI install")
+    assert not offenders, "workflow 仍残留 Anthropic / claude CLI 依赖：\n" + "\n".join(offenders)
+    assert not (REPO_ROOT / ".github" / "claude-cli").exists(), "`.github/claude-cli/` 已不再需要，应删除"
 
 
 def test_backend_ci_privacy_review_is_deterministic_no_secret_gate() -> None:
@@ -99,7 +110,7 @@ def _non_comment(script: str) -> str:
 
 
 def test_llm_workflow_is_trusted_events_only_and_strict() -> None:
-    """privacy-review-llm.yml 只允许受信事件 + environment 保护 + strict fail-closed。"""
+    """privacy-review-llm.yml 只允许受信事件 + GitHub Models 只读令牌 + strict fail-closed。"""
     assert LLM_WORKFLOW.is_file(), "缺少受信事件 LLM 隐私审计 workflow：.github/workflows/privacy-review-llm.yml"
     workflow = _load(LLM_WORKFLOW)
     triggers = _triggers(workflow)
@@ -108,12 +119,33 @@ def test_llm_workflow_is_trusted_events_only_and_strict() -> None:
     assert "workflow_dispatch" in triggers, "LLM 隐私审计必须可手动 workflow_dispatch"
     assert "schedule" in triggers, "LLM 隐私审计必须有 schedule 兜底"
 
+    top_perms = workflow.get("permissions") or {}
+    assert top_perms.get("contents") == "read", "顶层 permissions 必须保留 contents: read"
+    assert top_perms.get("models") == "read", (
+        "顶层 permissions 必须含 models: read（GitHub Models 用 GITHUB_TOKEN 鉴权的前提）"
+    )
+
     job = workflow["jobs"]["llm-privacy-audit"]
-    assert job.get("environment") == "privacy-llm", "LLM 隐私审计必须挂在受保护 environment: privacy-llm 下"
+    job_perms = job.get("permissions") or {}
+    assert job_perms.get("contents") == "read" and job_perms.get("models") == "read", (
+        "job 级 permissions 也必须是 contents: read + models: read（最小权限）"
+    )
+    assert "environment" not in job, (
+        "不再需要 environment: privacy-llm —— 没有自定义 secret 要保护，"
+        "而它的 Required reviewers 会把 schedule 运行卡在等人工批准"
+    )
 
     steps = job["steps"]
     text = yaml.safe_dump(job, allow_unicode=True)
-    assert "ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}" in text
+    assert "ANTHROPIC_API_KEY" not in text, "LLM 审计不得再引用 ANTHROPIC_API_KEY"
+    assert "secrets.ANTHROPIC_API_KEY" not in text, "LLM 审计不得引用 Anthropic secret"
+    assert "FACHUAN_PRIVACY_REVIEW_API_KEY: ${{ github.token }}" in text, (
+        "LLM 审计必须用内置 GITHUB_TOKEN（github.token）作 API key，无需任何仓库 secret"
+    )
+    assert "FACHUAN_PRIVACY_REVIEW_API_BASE: https://models.github.ai/inference" in text, (
+        "LLM 审计必须显式指向 GitHub Models 的 OpenAI 兼容端点"
+    )
+    assert "FACHUAN_PRIVACY_REVIEW_MODEL:" in text, "LLM 审计必须显式配置模型名"
     assert 'FACHUAN_PRIVACY_REVIEW_STRICT: "1"' in text or "FACHUAN_PRIVACY_REVIEW_STRICT: '1'" in text
 
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
@@ -126,7 +158,9 @@ def test_llm_workflow_is_trusted_events_only_and_strict() -> None:
 
     runs = "\n".join(str(s.get("run", "")) for s in steps if s.get("run"))
     assert "backend/devtools/privacy_review.py" in runs
-    assert "claude" in runs.lower(), "受信 workflow 必须显式安装 claude CLI（否则又变成没跑却绿的假门禁）"
+    assert "claude" not in runs.lower(), "受信 workflow 不得再安装/调用 claude CLI（改用 GitHub Models HTTP）"
+    assert "npm ci" not in runs, "受信 workflow 不再安装 npm 依赖（无外部 CLI）"
+    assert "github.token" in text or "secrets.GITHUB_TOKEN" in text
     # 不允许存在「缺 key / 缺 CLI → 跳过」的壳：strict 由脚本处理，workflow 本身不能有 skip 分支
     assert "skipping LLM" not in runs and "跳过 LLM 隐私" not in _non_comment(runs).replace("拒绝静默跳过", "")
 
@@ -139,38 +173,13 @@ def test_llm_workflow_base_and_head_are_sanitized_refs() -> None:
     assert '[[ "$1" != -* ]]' in text
 
 
-def test_llm_workflow_claude_cli_installed_from_lockfile_with_integrity() -> None:
-    """claude CLI 安装必须走 npm ci + 仓内锁文件（钉版本 + sha512 integrity），不得回到 npm install -g。
-
-    OpenSSF Scorecard Pinned-Dependencies 把 `npm install -g pkg@ver` 判为
-    `npmCommand not pinned by hash`：版本号是可变引用，上游（或接管方）重发同版本
-    tarball 即无感换代码。锁文件里的 `integrity` 是 npm 安装时逐包校验的 sha512。
-    """
+def test_llm_workflow_does_not_reintroduce_claude_cli_or_npm_install() -> None:
+    """不得回到 claude CLI / npm install 方案（owner 无 ANTHROPIC_API_KEY，且已改 GitHub Models HTTP）。"""
     data = _load(LLM_WORKFLOW)
     steps = data["jobs"]["llm-privacy-audit"]["steps"]
-    install = next(s for s in steps if "claude CLI" in str(s.get("name", "")))
-    run = str(install.get("run", ""))
-    assert "npm ci" in run, "必须用 npm ci（按 lockfile integrity 校验每个包）"
-    assert "npm install" not in run, "不得回到 npm install（Scorecard 判 unpinned）"
-    assert "--ignore-scripts" in run, "必须加 --ignore-scripts：不执行上游 postinstall"
-    assert install.get("working-directory") == ".github/claude-cli", "锁文件目录必须是 .github/claude-cli"
-
-    cli_dir = REPO_ROOT / ".github" / "claude-cli"
-    manifest = cli_dir / "package.json"
-    lock = cli_dir / "package-lock.json"
-    assert manifest.is_file() and lock.is_file(), "缺少 .github/claude-cli 的 package.json / package-lock.json"
-    import json
-
-    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
-    deps = manifest_data.get("dependencies") or {}
-    assert deps.get("@anthropic-ai/claude-code") == "2.1.353", "claude-code 版本必须精确钉死"
-    lock_data = json.loads(lock.read_text(encoding="utf-8"))
-    packages = lock_data.get("packages") or {}
-    root_pkg = packages.get("node_modules/@anthropic-ai/claude-code") or {}
-    assert str(root_pkg.get("integrity", "")).startswith("sha512-"), (
-        "锁文件缺 @anthropic-ai/claude-code 的 sha512 integrity"
-    )
-    assert root_pkg.get("version") == "2.1.353"
-    # 平台二进制包也必须带 integrity（否则 linux runner 上装到的是未校验的二进制）
-    linux_bin = packages.get("node_modules/@anthropic-ai/claude-code-linux-x64") or {}
-    assert str(linux_bin.get("integrity", "")).startswith("sha512-"), "锁文件缺 linux-x64 平台包的 sha512 integrity"
+    names = [str(s.get("name", "")) for s in steps]
+    assert not any("claude" in n.lower() for n in names), f"workflow 仍有 claude CLI 步骤：{names}"
+    runs = "\n".join(str(s.get("run", "")) for s in steps if s.get("run"))
+    assert "npm install" not in runs and "npm ci" not in runs
+    assert "GITHUB_PATH" not in runs, "不再把 claude 二进制目录写进 GITHUB_PATH"
+    assert "actions/setup-node" not in yaml.safe_dump(data)

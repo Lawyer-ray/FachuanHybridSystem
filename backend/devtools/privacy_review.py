@@ -1,21 +1,26 @@
 """LLM-based privacy review for changed files.
 
-Uses Claude Code CLI to detect PII that regex cannot catch:
-real person names, company names, court case numbers, addresses, etc.
+Sends added diff lines to an OpenAI-compatible Chat Completions endpoint to detect PII
+that regex cannot catch: real person names, company names, court case numbers, addresses,
+etc. CI uses GitHub Models (``https://models.github.ai/inference``) with the built-in
+``GITHUB_TOKEN`` and ``models: read`` — no repository secret or external CLI is required.
 
-Requires: `claude` CLI installed locally (npm i -g @anthropic-ai/claude-code)
-and ``ANTHROPIC_API_KEY`` (or Claude CLI auth).
+Configuration (env):
+- ``FACHUAN_PRIVACY_REVIEW_API_BASE`` (default ``https://models.github.ai/inference``)
+- ``FACHUAN_PRIVACY_REVIEW_API_KEY`` (required; CI passes ``${{ github.token }}``)
+- ``FACHUAN_PRIVACY_REVIEW_MODEL`` (default ``openai/gpt-4o-mini``)
+- ``FACHUAN_PRIVACY_REVIEW_TIMEOUT`` (optional, seconds; default 60)
 
 Security notes (D-BENCHMARK §2.9):
 - This script is **not** executed on ``pull_request`` events with secrets. CI runs the
   deterministic regex privacy gate (``security_guard.py --check privacy``) on PRs and
   runs this LLM audit only from the trusted-events workflow ``privacy-review-llm.yml``
   (``workflow_dispatch`` / ``schedule``), checking out ``main``; PR-controlled code is
-  never executed with the secret.
-- Set ``FACHUAN_PRIVACY_REVIEW_STRICT=1`` to fail closed: missing CLI / key, CLI
-  timeouts/non-zero exits and malformed or unparsable output exit non-zero instead of
-  silently passing. Without the env var (local default), failures print a warning and
-  are treated as advisory for backwards compatibility.
+  never executed with the token.
+- Set ``FACHUAN_PRIVACY_REVIEW_STRICT=1`` to fail closed: missing key, HTTP errors,
+  timeouts, and malformed or unparsable output exit non-zero instead of silently passing.
+  Without the env var (local default), failures print a warning and are treated as
+  advisory for backwards compatibility.
 """
 
 from __future__ import annotations
@@ -24,18 +29,31 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from typing import Any
 
-#: Maximum characters sent to Claude in one request. Added lines beyond this budget
+#: Maximum characters sent to the model in one request. Added lines beyond this budget
 #: are split into additional chunks (never silently dropped like the old 8000-char cut).
 MAX_CHARS_PER_REQUEST = 8000
 
 #: Strict-mode env switch: any of these values turns advisory skips into hard failures.
 _STRICT_ENV = "FACHUAN_PRIVACY_REVIEW_STRICT"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+#: OpenAI-compatible Chat Completions endpoint (GitHub Models by default).
+API_BASE_ENV = "FACHUAN_PRIVACY_REVIEW_API_BASE"
+API_KEY_ENV = "FACHUAN_PRIVACY_REVIEW_API_KEY"
+MODEL_ENV = "FACHUAN_PRIVACY_REVIEW_MODEL"
+TIMEOUT_ENV = "FACHUAN_PRIVACY_REVIEW_TIMEOUT"
+DEFAULT_API_BASE = "https://models.github.ai/inference"
+DEFAULT_MODEL = "openai/gpt-4o-mini"
+DEFAULT_TIMEOUT_SECONDS = 60.0
+MAX_COMPLETION_TOKENS = 2048
+#: Cap response bytes we are willing to buffer (protects runner memory).
+MAX_RESPONSE_BYTES = 1024 * 1024
 
 SYSTEM_PROMPT = """\
 你是一个隐私信息审查专家。你的任务是检查代码/文档变更中是否包含真实的个人隐私信息。
@@ -75,7 +93,7 @@ USER_PROMPT_TEMPLATE = """\
 
 
 class PrivacyReviewError(RuntimeError):
-    """LLM 复审无法得出可信结论（缺依赖 / CLI 失败 / 输出解析失败）。
+    """LLM 复审无法得出可信结论（缺 key / HTTP 失败 / 超时 / 输出解析失败）。
 
     Strict 模式下必须转为非零退出（fail-closed）；非 strict 模式下调用方可以降级为
     警告并放行（仅用于本地兼容，CI 审计工作流始终开 strict）。
@@ -172,78 +190,141 @@ def _strip_markdown_fence(text: str) -> str:
 
 
 def _parse_issues_payload(text: str, filepath: str) -> list[dict[str, Any]]:
-    """解析模型输出的 ``{"issues": [...]}``；任何偏差都抛 PrivacyReviewError。"""
+    """解析模型输出：支持 ``{"issues": [...]}`` 与裸数组 ``[...]``；任何偏差都抛 PrivacyReviewError。"""
     cleaned = _strip_markdown_fence(text)
     if not cleaned:
-        raise PrivacyReviewError(f"Claude CLI returned empty result for {filepath}")
+        raise PrivacyReviewError(f"LLM returned empty result for {filepath}")
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
-        raise PrivacyReviewError(f"Failed to parse Claude output for {filepath}: {exc.msg}") from exc
-    if not isinstance(parsed, dict):
-        raise PrivacyReviewError(f"Claude output for {filepath} is not a JSON object")
-    issues = parsed.get("issues")
-    if not isinstance(issues, list):
-        raise PrivacyReviewError(f"Claude output for {filepath} is missing an issues array")
+        raise PrivacyReviewError(f"Failed to parse LLM output for {filepath}: {exc.msg}") from exc
+    if isinstance(parsed, dict):
+        issues = parsed.get("issues")
+        if not isinstance(issues, list):
+            raise PrivacyReviewError(f"LLM output for {filepath} is missing an issues array")
+    elif isinstance(parsed, list):
+        issues = parsed
+    else:
+        raise PrivacyReviewError(f"LLM output for {filepath} is not a JSON object or array")
     return [item for item in issues if isinstance(item, dict)]
 
 
-def _review_chunk(filepath: str, added_lines: list[tuple[int, str]]) -> list[dict[str, Any]]:
-    """Send one chunk of added lines to Claude Code CLI for privacy review.
+def _api_base() -> str:
+    base = os.environ.get(API_BASE_ENV, "").strip() or DEFAULT_API_BASE
+    return base.rstrip("/")
 
-    Raises ``PrivacyReviewError`` for transport / CLI / parse failures so strict mode
-    can fail closed instead of silently returning ``[]``.
+
+def _timeout_seconds() -> float:
+    raw = os.environ.get(TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_SECONDS
+    return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
+
+
+def _extract_message_content(envelope: Any, filepath: str) -> str:
+    """从 OpenAI 兼容响应中取 ``choices[0].message.content``；缺失/报错一律抛错。"""
+    if not isinstance(envelope, dict):
+        raise PrivacyReviewError(f"LLM API returned an unexpected envelope for {filepath}")
+    if envelope.get("error"):
+        raise PrivacyReviewError(f"LLM API returned an error for {filepath}; details omitted to avoid leaking content")
+    choices = envelope.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise PrivacyReviewError(f"LLM API response for {filepath} is missing choices")
+    first = choices[0]
+    message = first.get("message") if isinstance(first, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise PrivacyReviewError(f"LLM API response for {filepath} has no message content")
+    return content
+
+
+def _review_chunk(filepath: str, added_lines: list[tuple[int, str]]) -> list[dict[str, Any]]:
+    """Send one chunk of added lines to the OpenAI-compatible Chat Completions endpoint.
+
+    Raises ``PrivacyReviewError`` for missing key / transport / HTTP / parse failures so
+    strict mode can fail closed instead of silently returning ``[]``.
     """
     if not added_lines:
         return []
 
+    api_key = os.environ.get(API_KEY_ENV, "").strip()
+    if not api_key:
+        raise PrivacyReviewError(f"{API_KEY_ENV} not set; cannot call LLM privacy review API")
+
     lines_text = "\n".join(f"+ {content}" for _, content in added_lines)
     user_msg = USER_PROMPT_TEMPLATE.format(filepath=filepath, added_lines=lines_text)
-    prompt = f"{SYSTEM_PROMPT}\n\n{user_msg}"
-
-    claude_bin = shutil.which("claude")
-    if not claude_bin:
-        raise PrivacyReviewError("`claude` CLI not found. Install with: npm i -g @anthropic-ai/claude-code")
-    try:
-        result = subprocess.run(
-            [
-                claude_bin,
-                "--bare",
-                "-p",
-                "--output-format",
-                "json",
-                "--tools",
-                "",
-                "--no-session-persistence",
-                prompt,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise PrivacyReviewError(f"Claude CLI timed out for {filepath}") from exc
-    except FileNotFoundError as exc:
-        raise PrivacyReviewError("`claude` CLI not found. Install with: npm i -g @anthropic-ai/claude-code") from exc
-
-    if result.returncode != 0:
+    payload = {
+        "model": os.environ.get(MODEL_ENV, "").strip() or DEFAULT_MODEL,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_msg},
+        ],
+        "temperature": 0,
+        "max_tokens": MAX_COMPLETION_TOKENS,
+    }
+    url = f"{_api_base()}/chat/completions"
+    if not url.startswith(("https://", "http://")):
         raise PrivacyReviewError(
-            f"Claude CLI failed for {filepath} (exit {result.returncode}); stderr omitted to avoid leaking content"
+            f"{API_BASE_ENV} must be an http(s) URL; refusing to build LLM API request for {filepath}"
         )
+    try:
+        request = urllib.request.Request(  # noqa: S310 - scheme checked above; URL comes from trusted env config
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "fachuan-privacy-review",
+            },
+            method="POST",
+        )
+    except ValueError as exc:
+        # 不把异常文本往外带：header 校验失败时可能回显 key。
+        raise PrivacyReviewError(f"Failed to build LLM API request for {filepath}") from exc
 
     try:
-        envelope = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise PrivacyReviewError(f"Claude CLI returned a non-JSON envelope for {filepath}") from exc
-    if not isinstance(envelope, dict):
-        raise PrivacyReviewError(f"Claude CLI returned an unexpected envelope for {filepath}")
-    if envelope.get("is_error"):
-        raise PrivacyReviewError(f"Claude CLI reported an error for {filepath}")
+        with urllib.request.urlopen(request, timeout=_timeout_seconds()) as response:  # noqa: S310
+            status = getattr(response, "status", None)
+            if status is None:
+                status = response.getcode()
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        # 响应体可能回显请求内容，直接丢弃；只保留状态码。
+        raise PrivacyReviewError(
+            f"LLM API returned HTTP {exc.code} for {filepath}; response body omitted to avoid leaking content"
+        ) from exc
+    except TimeoutError as exc:
+        raise PrivacyReviewError(f"LLM API request timed out for {filepath}") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise PrivacyReviewError(f"LLM API request timed out for {filepath}") from exc
+        raise PrivacyReviewError(
+            f"LLM API request failed for {filepath} ({type(exc.reason).__name__}); "
+            "details omitted to avoid leaking content"
+        ) from exc
+    except OSError as exc:
+        raise PrivacyReviewError(
+            f"LLM API request failed for {filepath} ({type(exc).__name__}); details omitted to avoid leaking content"
+        ) from exc
 
-    text = envelope.get("result")
-    if not isinstance(text, str) or not text.strip():
-        raise PrivacyReviewError(f"Claude CLI returned an empty result for {filepath}")
+    if not isinstance(status, int) or not 200 <= status < 300:
+        raise PrivacyReviewError(
+            f"LLM API returned HTTP {status} for {filepath}; response body omitted to avoid leaking content"
+        )
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise PrivacyReviewError(f"LLM API response for {filepath} exceeded {MAX_RESPONSE_BYTES} bytes")
+
+    try:
+        envelope = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PrivacyReviewError(f"LLM API returned a non-JSON response for {filepath}") from exc
+
+    text = _extract_message_content(envelope, filepath)
     return _parse_issues_payload(text, filepath)
 
 
@@ -267,18 +348,9 @@ def main() -> None:
 
     strict = strict_mode()
 
-    # Check claude CLI is available
-    if not shutil.which("claude"):
-        message = "`claude` CLI not found; cannot run LLM privacy review."
-        if strict:
-            sys.stderr.write(f"❌ {message} (strict mode: failing closed)\n")
-            sys.exit(2)
-        sys.stdout.write(f"⚠ {message} Skipping LLM privacy review (advisory; set {_STRICT_ENV}=1 to fail closed).\n")
-        sys.exit(0)
-
-    # Check API key is available (avoids noisy failures when CLI exists but auth is missing)
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        message = "ANTHROPIC_API_KEY not set; cannot run LLM privacy review."
+    # Check API key is available (avoids noisy failures when auth is missing)
+    if not os.environ.get(API_KEY_ENV, "").strip():
+        message = f"{API_KEY_ENV} not set; cannot run LLM privacy review."
         if strict:
             sys.stderr.write(f"❌ {message} (strict mode: failing closed)\n")
             sys.exit(2)
