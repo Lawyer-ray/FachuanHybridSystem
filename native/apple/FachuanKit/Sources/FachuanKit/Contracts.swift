@@ -123,6 +123,12 @@ public protocol CopilotAPI: Sendable {
     func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt
     func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut
     func deleteSkill(key: String) async throws
+    func fetchMcpServers() async throws -> McpServerListOut
+    func createMcpServer(_ payload: McpServerCreateRequest) async throws -> ExternalMcpServerOut
+    func updateMcpServer(id: String, _ payload: McpServerUpdateRequest) async throws -> ExternalMcpServerOut
+    func toggleMcpServer(id: String, enabled: Bool) async throws -> ExternalMcpServerOut
+    func probeMcpServer(id: String) async throws -> McpServerProbeOut
+    func deleteMcpServer(id: String) async throws
     func fetchUsage(days: Int) async throws -> UsageSummary
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries
     func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile
@@ -180,6 +186,30 @@ public extension CopilotAPI {
     }
 
     func deleteSkill(key: String) async throws {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchMcpServers() async throws -> McpServerListOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func createMcpServer(_ payload: McpServerCreateRequest) async throws -> ExternalMcpServerOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func updateMcpServer(id: String, _ payload: McpServerUpdateRequest) async throws -> ExternalMcpServerOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func toggleMcpServer(id: String, enabled: Bool) async throws -> ExternalMcpServerOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func probeMcpServer(id: String) async throws -> McpServerProbeOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func deleteMcpServer(id: String) async throws {
         throw FachuanAPIError.network("未实现")
     }
 

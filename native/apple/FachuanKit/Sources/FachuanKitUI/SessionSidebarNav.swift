@@ -254,7 +254,7 @@ struct SessionSidebarNav: View {
                     .foregroundStyle(isSelected ? FachuanColor.foreground : FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
-                Text("技能")
+                Text("技能与 MCP")
                     .fachuanFont(.small, weight: isSelected ? .medium : .regular)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)

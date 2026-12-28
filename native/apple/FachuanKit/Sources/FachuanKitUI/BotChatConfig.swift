@@ -4,6 +4,35 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+/// 统一「技能与 MCP」页面的 MCP 领域切片（数据与增删改/测活回调聚合，避免膨胀 BotConversationSlice 参数）。
+public struct BotMcpSlice {
+    public var overview: McpServerListOut
+    public var onRefresh: (() async -> Void)?
+    public var onCreate: ((McpServerCreateRequest) async throws -> ExternalMcpServerOut)?
+    public var onUpdate: ((String, McpServerUpdateRequest) async throws -> ExternalMcpServerOut)?
+    public var onToggle: ((String, Bool) async throws -> ExternalMcpServerOut)?
+    public var onProbe: ((String) async throws -> McpServerProbeOut)?
+    public var onDelete: ((String) async throws -> Void)?
+
+    public init(
+        overview: McpServerListOut = McpServerListOut(),
+        onRefresh: (() async -> Void)? = nil,
+        onCreate: ((McpServerCreateRequest) async throws -> ExternalMcpServerOut)? = nil,
+        onUpdate: ((String, McpServerUpdateRequest) async throws -> ExternalMcpServerOut)? = nil,
+        onToggle: ((String, Bool) async throws -> ExternalMcpServerOut)? = nil,
+        onProbe: ((String) async throws -> McpServerProbeOut)? = nil,
+        onDelete: ((String) async throws -> Void)? = nil
+    ) {
+        self.overview = overview
+        self.onRefresh = onRefresh
+        self.onCreate = onCreate
+        self.onUpdate = onUpdate
+        self.onToggle = onToggle
+        self.onProbe = onProbe
+        self.onDelete = onDelete
+    }
+}
+
 /// 左侧会话树、归属范围、专业 Bot 与账号操作切片。
 public struct BotSessionSlice {
     public var sessions: [AgentSession]
@@ -133,6 +162,7 @@ public struct BotConversationSlice {
     public var onToggleSkill: ((String, Bool) -> Void)?
     public var onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)?
     public var onDeleteSkill: ((String) async throws -> Void)?
+    public var mcp: BotMcpSlice
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
@@ -212,6 +242,7 @@ public struct BotConversationSlice {
         onToggleSkill: ((String, Bool) -> Void)? = nil,
         onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? = nil,
         onDeleteSkill: ((String) async throws -> Void)? = nil,
+        mcp: BotMcpSlice = BotMcpSlice(),
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
@@ -285,6 +316,7 @@ public struct BotConversationSlice {
         self.onToggleSkill = onToggleSkill
         self.onCreateSkill = onCreateSkill
         self.onDeleteSkill = onDeleteSkill
+        self.mcp = mcp
         self.onDismissError = onDismissError
         self.onRetry = onRetry
         self.onLoadOlder = onLoadOlder

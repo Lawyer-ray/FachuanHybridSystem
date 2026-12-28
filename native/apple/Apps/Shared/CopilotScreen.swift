@@ -286,6 +286,15 @@ struct CopilotScreen: View {
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
             onCreateSkill: { payload in try await store.createSkill(payload) },
             onDeleteSkill: { key in try await store.deleteSkill(key: key) },
+            mcp: BotMcpSlice(
+                overview: store.mcpOverview,
+                onRefresh: { await store.loadMcpServers() },
+                onCreate: { payload in try await store.createMcpServer(payload) },
+                onUpdate: { id, payload in try await store.updateMcpServer(id: id, payload) },
+                onToggle: { id, enabled in try await store.toggleMcpServer(id: id, enabled: enabled) },
+                onProbe: { id in try await store.probeMcpServer(id: id) },
+                onDelete: { id in try await store.deleteMcpServer(id: id) }
+            ),
             onDismissError: {
                 model.taskMonitor?.clearActionMessage()
                 store.dismissError()

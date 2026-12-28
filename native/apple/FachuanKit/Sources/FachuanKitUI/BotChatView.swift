@@ -225,8 +225,9 @@ public struct BotChatView: View {
             windowToken: windowToken,
             usageSummary: usageSummary,
             networkStatus: networkStatus,
-            // 侧栏「技能」角标仅统计用户/团队/律所自建技能，不把系统内置 MCP 调用指引混成莫名数字
-            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count,
+            // 侧栏「技能与 MCP」角标统计用户/团队/律所自建技能 + 已启用的外部 MCP 服务
+            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count
+                + mcpSlice.overview.externalServers.filter(\.enabled).count,
             intakeCount: wechatIntakeRecords.count,
             activeSection: activeDetailSection,
             draftSelectionGeneration: input.owner?.selection.generation,

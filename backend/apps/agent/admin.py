@@ -18,6 +18,7 @@ from .models import (
     AgentApproval,
     AgentApprovalPolicy,
     AgentBot,
+    AgentMcpServer,
     AgentMemory,
     AgentRun,
     AgentSession,
@@ -314,3 +315,59 @@ class AgentSkillRevisionAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[AgentSkillRevision]:
         return super().get_queryset(request).select_related("skill", "edited_by")
+
+
+@admin.register(AgentMcpServer)
+class AgentMcpServerAdmin(admin.ModelAdmin):
+    """外部 MCP 服务审计只读视图（不回显加密密钥，增改一律走服务层校验 SSRF）。"""
+
+    list_display = (
+        "title",
+        "name",
+        "scope",
+        "transport",
+        "enabled",
+        "lazy_load",
+        "approval_mode",
+        "last_probe_status",
+        "updated_at",
+    )
+    list_filter = ("scope", "transport", "enabled", "lazy_load", "approval_mode", "last_probe_status")
+    search_fields = ("title", "name", "url")
+    ordering = ("-updated_at",)
+    exclude = ("encrypted_secret", "extra_headers_encrypted")
+    readonly_fields = (
+        "id",
+        "scope",
+        "lawyer",
+        "law_firm",
+        "name",
+        "title",
+        "description",
+        "transport",
+        "url",
+        "auth_type",
+        "auth_header_name",
+        "enabled",
+        "lazy_load",
+        "approval_mode",
+        "cached_tools",
+        "last_probe_status",
+        "last_probe_error",
+        "last_probed_at",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        return False
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet[AgentMcpServer]:
+        return super().get_queryset(request).select_related("lawyer", "law_firm", "created_by")

@@ -364,7 +364,8 @@ extension BotChatView {
                     skills: skills,
                     onToggle: { key, enabled in onToggleSkill?(key, enabled) },
                     onCreateSkill: onCreateSkill,
-                    onDeleteSkill: onDeleteSkill
+                    onDeleteSkill: onDeleteSkill,
+                    mcp: mcpSlice
                 )
             }
             #endif

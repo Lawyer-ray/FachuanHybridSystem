@@ -11,6 +11,17 @@ from .approval_schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
 from .attachment_schemas import AttachmentOut, AttachmentPageOut, AttachmentPagesOut, FolderRefIn
 from .bot_schemas import BotDeleteOut, BotIn, BotOut, BotPatchIn
 from .chat_schemas import ClearQueueOut, SteerIn, SteerOut
+from .mcp_schemas import (
+    BuiltinMcpServerOut,
+    ExternalMcpServerOut,
+    McpServerCreateIn,
+    McpServerDeleteOut,
+    McpServerListOut,
+    McpServerProbeOut,
+    McpServerToggleIn,
+    McpServerUpdateIn,
+    McpToolPreviewOut,
+)
 from .memory_schemas import (
     MemoryConfirmIn,
     MemoryCreateIn,
@@ -74,9 +85,18 @@ __all__ = [
     "BotIn",
     "BotOut",
     "BotPatchIn",
+    "BuiltinMcpServerOut",
     "ClearQueueOut",
     "CompactOut",
+    "ExternalMcpServerOut",
     "FolderRefIn",
+    "McpServerCreateIn",
+    "McpServerDeleteOut",
+    "McpServerListOut",
+    "McpServerProbeOut",
+    "McpServerToggleIn",
+    "McpServerUpdateIn",
+    "McpToolPreviewOut",
     "MemoryConfirmIn",
     "MemoryCreateIn",
     "MemoryHitOut",

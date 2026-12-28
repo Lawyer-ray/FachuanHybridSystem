@@ -302,7 +302,8 @@ extension BotChatView {
                 onClose: { activeDetailSection = .chat },
                 onToggle: { key, enabled in onToggleSkill?(key, enabled) },
                 onCreateSkill: onCreateSkill,
-                onDeleteSkill: onDeleteSkill
+                onDeleteSkill: onDeleteSkill,
+                mcp: mcpSlice
             )
             .onExitCommand { activeDetailSection = .chat }
         case .taskCenter:

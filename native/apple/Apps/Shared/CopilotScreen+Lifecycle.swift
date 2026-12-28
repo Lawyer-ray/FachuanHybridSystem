@@ -323,10 +323,11 @@ extension CopilotScreen {
                 setupReviewModelsIfNeeded(store: store)
                 async let o: Void = loadReviewOptionsIfNeeded()
                 async let s: Void = store.loadSkills()
+                async let m: Void = store.loadMcpServers()
                 async let u: Void = store.loadUsage(days: 30)
                 async let b: Void = store.loadBots()
                 async let w: Void = store.loadWeChatIntake(limit: 20)
-                _ = await (o, s, u, b, w)
+                _ = await (o, s, m, u, b, w)
                 syncReviewScope(store: store)
             }
             .task(id: deadlineLoadKey(store: store, accountKey: accountKey)) {

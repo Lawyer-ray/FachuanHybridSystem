@@ -120,6 +120,8 @@ public final class CopilotStore {
     public var lastErrorDetail: [String: JSONValue]? { runtime.lastErrorDetail }
     /// 技能列表（loadSkills 回填）。
     public var skills: [SkillOut] = []
+    /// MCP 服务概览（内置 + 个人/所内外部 MCP，loadMcpServers 回填）。
+    public var mcpOverview: McpServerListOut = McpServerListOut()
     /// 专业 Bot 清单（loadBots 回填）。
     public var bots: [AgentBotSummary] = []
     /// 微信来件最近记录（loadWeChatIntake 回填）。
