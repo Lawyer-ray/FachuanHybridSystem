@@ -89,7 +89,7 @@
 
 ## 威胁模型与安全架构
 
-系统的资产、信任边界、入口清单、OWASP LLM Top 10 (2025) / MCP 规范安全要点的缓解映射，以及剩余风险与后续计划，见仓库根目录 **[THREAT_MODEL.md](./THREAT_MODEL.md)**（含 OpenSSF Scorecard 首轮复盘与 DAST 首次运行验证附录）。
+系统的资产、信任边界、入口清单、OWASP LLM Top 10 (2025) / MCP 规范安全要点的缓解映射，以及剩余风险与后续计划，见仓库根目录 **[THREAT_MODEL.md](./THREAT_MODEL.md)**（历史快照见 changelog `v27.101.0`）。
 
 - 想理解「某类攻击在本项目里被什么拦住、证据在哪」：先看 `THREAT_MODEL.md` §4。
 - 想找「已知未闭环的安全缺口」：见 `THREAT_MODEL.md` §5。
