@@ -8,9 +8,12 @@ use std::ops::Deref;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use fachuan_core::multi_lane::{
+    MultiLaneCatalog, MultiLaneChoice, MultiLaneEditResult, MultiLaneSelection,
+};
 use fachuan_core::{
-    AgentSession, AgentSpec, CopilotMessage, PendingApproval, PendingQuestion, QuestionAnswerItem,
-    ScopeKind, ScopeOption, SessionScope,
+    AgentSession, AgentSpec, BackendOption, CopilotMessage, PendingApproval, PendingQuestion,
+    QuestionAnswerItem, ScopeKind, ScopeOption, SessionScope,
 };
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
@@ -32,12 +35,18 @@ use crate::task_center;
 /// rnote 侧用 ~5s；聊天输入用 1.5s 更稳，同时因为计时器随输入重置，不会每键写盘。
 const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 1500;
 
+/// 按需多答的一栏：`(后端 kind, 模型, 思考档位)`。与 `MultiLaneChoice` 一一对应，
+/// 但不把 core 类型存进 UI 状态（状态只存三值，还原时再转）。
+pub type LaneChoice = (String, Option<String>, Option<String>);
+
 /// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via callbacks).
 #[derive(Clone)]
 pub struct BotState {
     pub selected_scope: SessionScope,
     pub draft_mode: bool,
     pub draft: DraftState,
+    /// 按需多答的栏位选择：空 = 会话默认单答（走既有单栏逻辑），1–3 栏 = 显式选择。
+    pub lanes: Vec<LaneChoice>,
     pub quick_filter: QuickFilter,
     pub search_query: String,
     pub local: SessionLocalState,
@@ -76,6 +85,7 @@ impl BotState {
             selected_scope: SessionScope::chat(),
             draft_mode: true,
             draft: DraftState::default(),
+            lanes: Vec::new(),
             quick_filter: QuickFilter::Recent,
             search_query: String::new(),
             local: SessionLocalState::default(),
@@ -93,15 +103,36 @@ enum BotOutcome {
     Notice(String),
 }
 
+/// 「多栏」选择器的控件句柄（与 `BotState::lanes` 同步）。
+struct LanePicker {
+    /// 会话栏里的「多栏」按钮（popover 就是它展开的后端清单）。
+    button: gtk4::MenuButton,
+    /// popover 里的清单容器（后端清单变了才重建）。
+    list: gtk4::Box,
+    /// 后端 kind → 勾选框（同步勾选态用）。
+    checks: RefCell<Vec<(String, gtk4::CheckButton)>>,
+    /// 上次重建清单时的摘要。
+    digest: RefCell<String>,
+}
+
 pub struct BotTabInner {
     pub root: libadwaita::OverlaySplitView,
     ctx: Arc<AppContext>,
     window: libadwaita::ApplicationWindow,
     state: Rc<RefCell<BotState>>,
+    /// 子回调拿 BotTab 用的弱引用槽（多栏勾选框在后续重建时要重新挂回调）。
+    slot: Rc<RefCell<Weak<BotTabInner>>>,
     sidebar: Rc<SessionSidebar>,
     messages: Rc<MessageList>,
     composer: Composer,
     title_label: gtk4::Label,
+    /// 「多栏」选择器（对齐 Apple `MultiLanePickerView`：勾选 1–3 栏）。
+    lane_picker: Rc<LanePicker>,
+    /// 会话栏的多栏徐标（当前栏位名 + 清除）。
+    lane_chip: gtk4::Box,
+    lane_chip_label: gtk4::Label,
+    /// 同步勾选态时屏蔽 `toggled` 回调，防递归改状态。
+    lane_suppress: Rc<Cell<bool>>,
     streaming_box: gtk4::Box,
     streaming_spinner: gtk4::Spinner,
     /// 待触发的「生成中」spinner 延迟显示定时器（短回答不闪，UX-217）。
@@ -207,6 +238,51 @@ impl BotTab {
         title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         title_label.set_hexpand(true);
         session_bar.append(&title_label);
+
+        // 「多栏」入口（按需多答）：popover 里列出可用后端，勾选 1–3 栏。
+        let lane_button = gtk4::MenuButton::new();
+        lane_button.set_label("多栏");
+        lane_button.add_css_class("flat");
+        lane_button.set_tooltip_text(Some("按需多答：勾选 1–3 个后端并排回答"));
+        lane_button.update_property(&[gtk4::accessible::Property::Label("按需多答")]);
+        let lane_list = gtk4::Box::new(Orientation::Vertical, 2);
+        lane_list.set_margin_top(6);
+        lane_list.set_margin_bottom(6);
+        lane_list.set_margin_start(6);
+        lane_list.set_margin_end(6);
+        let lane_popover = gtk4::Popover::new();
+        lane_popover.set_child(Some(&lane_list));
+        lane_button.set_popover(Some(&lane_popover));
+        session_bar.append(&lane_button);
+        let lane_picker = Rc::new(LanePicker {
+            button: lane_button,
+            list: lane_list,
+            checks: RefCell::new(Vec::new()),
+            digest: RefCell::new(String::new()),
+        });
+
+        // 多栏徐标：有栏位选择时在会话栏里展示当前栏名，并给一个清除按钮。
+        let lane_chip = gtk4::Box::new(Orientation::Horizontal, 4);
+        lane_chip.add_css_class("chip");
+        lane_chip.add_css_class("chip-meta");
+        lane_chip.set_visible(false);
+        let lane_chip_label = gtk4::Label::new(None);
+        lane_chip.append(&lane_chip_label);
+        let lane_clear = gtk4::Button::with_label("清除");
+        lane_clear.add_css_class("flat");
+        lane_clear.add_css_class("chip");
+        lane_clear.set_tooltip_text(Some("清除多栏选择，回到会话默认单答"));
+        lane_chip.append(&lane_clear);
+        session_bar.append(&lane_chip);
+        let lane_suppress = Rc::new(Cell::new(false));
+        {
+            let slot_clear = slot.clone();
+            lane_clear.connect_clicked(move |_| {
+                if let Some(inner) = slot_clear.borrow().upgrade() {
+                    BotTab { inner }.clear_lanes();
+                }
+            });
+        }
 
         let streaming_box = gtk4::Box::new(Orientation::Horizontal, 4);
         streaming_box.set_visible(false);
@@ -385,10 +461,15 @@ impl BotTab {
             ctx: ctx.clone(),
             window: window.clone(),
             state,
+            slot: slot.clone(),
             sidebar,
             messages,
             composer,
             title_label,
+            lane_picker,
+            lane_chip,
+            lane_chip_label,
+            lane_suppress,
             streaming_box,
             streaming_spinner,
             streaming_timer: Cell::new(None),
@@ -681,6 +762,131 @@ impl BotTab {
 
     pub fn refresh_backends(&self) {
         self.composer.refresh_controls();
+        self.refresh_lane_picker();
+    }
+
+    // MARK: - 按需多答（多栏）
+
+    /// 刷新「多栏」选择器与会话栏徐标：后端清单变了才重建勾选框，
+    /// 勾选态与徐标永远按当前状态同步。
+    fn refresh_lane_picker(&self) {
+        let backends = self.ctx.store.backends();
+        let digest: String = backends
+            .iter()
+            .map(|backend| {
+                format!(
+                    "{}:{}:{}:{};",
+                    backend.kind, backend.label, backend.available, backend.reason
+                )
+            })
+            .collect();
+        let changed = *self.lane_picker.digest.borrow() != digest;
+        if changed {
+            self.lane_picker.digest.replace(digest);
+            self.rebuild_lane_picker(&backends);
+        }
+        let catalog = lane_catalog(backends);
+        // 勾选态同步：`set_active` 会触发 `toggled`，用 suppress 屏蔽回去改状态。
+        self.lane_suppress.set(true);
+        {
+            let state = self.state.borrow();
+            for (kind, check) in self.lane_picker.checks.borrow().iter() {
+                let selected = state.lanes.iter().any(|(chosen, _, _)| chosen == kind);
+                if check.is_active() != selected {
+                    check.set_active(selected);
+                }
+            }
+        }
+        self.lane_suppress.set(false);
+        let lanes = self.state.borrow().lanes.clone();
+        // 按钮文案带上已选栏数，popover 收起后也能看出本轮是多答。
+        let button_label = if lanes.is_empty() {
+            "多栏".to_string()
+        } else {
+            format!("多栏 · {}", lanes.len())
+        };
+        if self.lane_picker.button.label().as_deref() != Some(button_label.as_str()) {
+            self.lane_picker.button.set_label(&button_label);
+        }
+        match lane_chip_text(&lanes, &catalog) {
+            Some(text) => {
+                self.lane_chip_label.set_text(&text);
+                self.lane_chip.set_visible(true);
+            }
+            None => self.lane_chip.set_visible(false),
+        }
+    }
+
+    /// 重建 popover 里的后端清单（每个后端一个勾选框；不可用的置灰并给出原因）。
+    fn rebuild_lane_picker(&self, backends: &[BackendOption]) {
+        while let Some(child) = self.lane_picker.list.first_child() {
+            self.lane_picker.list.remove(&child);
+        }
+        self.lane_picker.checks.borrow_mut().clear();
+        let hint = gtk4::Label::new(Some(&format!(
+            "按需多答（最多 {} 栏；不选则用会话默认后端）",
+            MultiLaneSelection::PICKER_LANE_RANGE.1
+        )));
+        hint.add_css_class("dim-label");
+        hint.set_xalign(0.0);
+        self.lane_picker.list.append(&hint);
+        if backends.is_empty() {
+            let empty = gtk4::Label::new(Some("后端清单为空"));
+            empty.add_css_class("dim-label");
+            empty.set_xalign(0.0);
+            self.lane_picker.list.append(&empty);
+            return;
+        }
+        for backend in backends {
+            let label = if backend.label.is_empty() {
+                backend.kind.clone()
+            } else {
+                backend.label.clone()
+            };
+            let check = gtk4::CheckButton::with_label(&label);
+            check.set_sensitive(backend.available);
+            if !backend.available {
+                let reason = if backend.reason.is_empty() {
+                    "当前不可用".to_string()
+                } else {
+                    format!("当前不可用：{}", backend.reason)
+                };
+                check.set_tooltip_text(Some(&reason));
+            }
+            let on_toggle = weak_cb(&self.slot, |bot, kind: String| bot.toggle_lane(&kind));
+            let kind = backend.kind.clone();
+            let suppress = self.lane_suppress.clone();
+            check.connect_toggled(move |_| {
+                if suppress.get() {
+                    return;
+                }
+                on_toggle(kind.clone());
+            });
+            self.lane_picker.list.append(&check);
+            self.lane_picker
+                .checks
+                .borrow_mut()
+                .push((backend.kind.clone(), check));
+        }
+    }
+
+    /// 勾选 / 取消一栏：超过 3 栏或非法 kind 时只提示、不改状态（不静默截断）。
+    fn toggle_lane(&self, kind: &str) {
+        let outcome = {
+            let mut state = self.state.borrow_mut();
+            toggle_lane_choice(&mut state.lanes, kind)
+        };
+        self.refresh_lane_picker();
+        if let Some(notice) = outcome {
+            self.show_notice(notice);
+        }
+    }
+
+    /// 清除多栏选择，回到会话默认单答。
+    fn clear_lanes(&self) {
+        self.state.borrow_mut().lanes.clear();
+        self.refresh_lane_picker();
+        self.show_notice("已清除多栏选择");
     }
 
     pub fn select_session_by_id(&self, session_id: &str) {
@@ -745,12 +951,14 @@ impl BotTab {
         self.refresh_sidebar();
         self.refresh_streaming_indicator();
         self.refresh_recovery_banner();
+        self.refresh_lane_picker();
     }
 
     fn refresh_ui(&self) {
         self.refresh_sidebar();
         self.refresh_title();
         self.composer.update_state();
+        self.refresh_lane_picker();
         let (draft_mode, scope_label) = {
             let state = self.state.borrow();
             (state.draft_mode, parity::scope_label(&state.selected_scope))
@@ -1228,19 +1436,32 @@ impl BotTab {
             self.show_notice("正在生成中，请等待完成或停止");
             return None;
         }
-        let draft_state = self.state.borrow().draft.clone();
+        let state = self.state.borrow().clone();
+        let draft_state = state.draft.clone();
         let owner = self.ctx.store.draft_owner();
         if self.ctx.store.draft().text != text {
             self.ctx.store.set_draft_text(&text, &owner);
         }
-        if draft_state.backend.is_empty() {
-            self.ctx.store.set_selected_agents(Vec::new());
-        } else {
-            self.ctx.store.set_selected_agents(vec![AgentSpec {
-                kind: draft_state.backend.clone(),
-                model: draft_state.model.clone(),
-                thinking_level: draft_state.thinking.clone(),
-            }]);
+        // 显式多栏（1–3 栏）优先：用 core 的 `MultiLaneSelection::resolve` 校验并产出实际
+        // 参与方，有阻塞问题就发前拦截；空选择回落到既有单栏逻辑（后端 / 模型 / 思考档位）。
+        let catalog = lane_catalog(self.ctx.store.backends());
+        match resolve_lane_specs(&state.lanes, &catalog, self.ctx.store.draft().has_materials()) {
+            Ok(Some(specs)) => self.ctx.store.set_selected_agents(specs),
+            Ok(None) => {
+                if draft_state.backend.is_empty() {
+                    self.ctx.store.set_selected_agents(Vec::new());
+                } else {
+                    self.ctx.store.set_selected_agents(vec![AgentSpec {
+                        kind: draft_state.backend.clone(),
+                        model: draft_state.model.clone(),
+                        thinking_level: draft_state.thinking.clone(),
+                    }]);
+                }
+            }
+            Err(message) => {
+                self.show_notice(message);
+                return None;
+            }
         }
         self.ctx.store.set_selected_thinking_level(
             draft_state.thinking.as_deref().unwrap_or_default(),
@@ -1893,6 +2114,103 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
+// MARK: - 按需多答（纯值）
+
+/// 后端清单 → 多栏目录。权限不在这里另设（`BackendOption::available` 已表达可用性）；
+/// 单答默认后端仍走既有单栏逻辑，所以目录不声明默认 kind。
+fn lane_catalog(backends: Vec<BackendOption>) -> MultiLaneCatalog {
+    MultiLaneCatalog::new(backends, None, None)
+}
+
+/// 状态里的栏位选择 → core 的选择模型（默认后端不在这里填：单栏走既有路径）。
+fn lane_selection(lanes: &[LaneChoice]) -> MultiLaneSelection {
+    MultiLaneSelection::new(
+        lanes
+            .iter()
+            .map(|(kind, model, thinking)| {
+                MultiLaneChoice::new(kind, model.as_deref(), thinking.as_deref())
+            })
+            .collect(),
+        None,
+    )
+}
+
+/// core 的选择模型 → 状态里的栏位（只留 kind / 模型 / 思考档位三个值）。
+fn lane_choices(selection: &MultiLaneSelection) -> Vec<LaneChoice> {
+    selection
+        .lanes
+        .iter()
+        .map(|lane| {
+            (
+                lane.kind.clone(),
+                lane.model.clone(),
+                lane.thinking_level.clone(),
+            )
+        })
+        .collect()
+}
+
+/// 选择器勾选/取消一栏：上限是选择器开放的 1–3 栏（`MultiLaneSelection::PICKER_LANE_RANGE`），
+/// 达到上限或 kind 非法时返回展示给用户的原因，不静默截断。
+fn toggle_lane_choice(lanes: &mut Vec<LaneChoice>, kind: &str) -> Option<String> {
+    let limit = MultiLaneSelection::PICKER_LANE_RANGE.1;
+    let key = kind.trim();
+    let already = lanes.iter().any(|(selected, _, _)| selected == key);
+    if !already && lanes.len() >= limit {
+        return Some(format!("最多同时选择 {limit} 栏回答"));
+    }
+    let mut selection = lane_selection(lanes);
+    match selection.toggle(key) {
+        MultiLaneEditResult::Rejected(issues) => Some(
+            issues
+                .first()
+                .map(|issue| issue.message())
+                .unwrap_or_else(|| "这一栏无法选择".to_string()),
+        ),
+        _ => {
+            *lanes = lane_choices(&selection);
+            None
+        }
+    }
+}
+
+/// 发送前把显式栏位解析成实际参与方：空选择返回 `Ok(None)`（调用方回落既有单栏逻辑）；
+/// 有阻塞问题返回 `Err(原因)`（发前拦截，不发送）。
+fn resolve_lane_specs(
+    lanes: &[LaneChoice],
+    catalog: &MultiLaneCatalog,
+    has_materials: bool,
+) -> Result<Option<Vec<AgentSpec>>, String> {
+    if lanes.is_empty() {
+        return Ok(None);
+    }
+    let resolution = lane_selection(lanes).resolve(catalog, has_materials);
+    match resolution.plan {
+        Some(plan) => Ok(Some(plan.specs())),
+        None => Err(resolution
+            .blocking_message()
+            .unwrap_or_else(|| "当前无法发送，请稍后重试".to_string())),
+    }
+}
+
+/// 会话栏徐标文案：`多栏：Claude、GPT`（后端 label 优先，缺 label 用 kind）；没选栏返回 `None`。
+fn lane_chip_text(lanes: &[LaneChoice], catalog: &MultiLaneCatalog) -> Option<String> {
+    if lanes.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = lanes
+        .iter()
+        .map(|(kind, _, _)| {
+            catalog
+                .backend(kind)
+                .map(|backend| backend.label.clone())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| kind.clone())
+        })
+        .collect();
+    Some(format!("多栏：{}", names.join("、")))
+}
+
 /// 快捷卡的下一步（对齐 Apple `QuickPromptAction` + `CopilotStore.quickPrompt`，UX-251/251b）：
 /// 返回 `(填入后的正文, 是否只预填不发送)`。`current_text` 必须是**输入框真值**（不是 1.5s
 /// 去抖后才落进 store 的草稿文本），否则会吞掉用户刚打的字（review/UX-251 中-1）。
@@ -1913,7 +2231,142 @@ fn quick_prompt_plan(
 
 #[cfg(test)]
 mod tests {
-    use super::quick_prompt_plan;
+    use super::{
+        lane_catalog, lane_choices, lane_chip_text, lane_selection, quick_prompt_plan,
+        resolve_lane_specs, toggle_lane_choice, LaneChoice,
+    };
+    use fachuan_core::BackendOption;
+
+    fn backend(kind: &str, label: &str) -> BackendOption {
+        BackendOption {
+            kind: kind.to_string(),
+            label: label.to_string(),
+            available: true,
+            ..BackendOption::default()
+        }
+    }
+
+    fn catalog() -> fachuan_core::multi_lane::MultiLaneCatalog {
+        let mut down = backend("down", "下线后端");
+        down.available = false;
+        down.reason = "维护中".to_string();
+        lane_catalog(vec![
+            backend("claude", "Claude"),
+            backend("gpt", "GPT"),
+            backend("gemini", "Gemini"),
+            backend("qoder", "Qoder"),
+            down,
+        ])
+    }
+
+    fn kinds(lanes: &[LaneChoice]) -> Vec<&str> {
+        lanes.iter().map(|(kind, _, _)| kind.as_str()).collect()
+    }
+
+    /// 选择器勾选/取消：上限 3 栏（超限只提示不改状态）、取消是移除而不是新增、空白拒绝。
+    #[test]
+    fn lane_toggle_enforces_picker_limit_and_unselects() {
+        let mut lanes: Vec<LaneChoice> = Vec::new();
+        assert!(toggle_lane_choice(&mut lanes, "claude").is_none());
+        assert!(toggle_lane_choice(&mut lanes, "gpt").is_none());
+        assert!(toggle_lane_choice(&mut lanes, "gemini").is_none());
+        assert_eq!(kinds(&lanes), vec!["claude", "gpt", "gemini"]);
+
+        let notice = toggle_lane_choice(&mut lanes, "qoder").expect("第四栏被拦截");
+        assert_eq!(notice, "最多同时选择 3 栏回答");
+        assert_eq!(lanes.len(), 3, "拦截后不静默截断、也不新增");
+
+        // 已选中的栏可以正常取消（不受上限影响）。
+        assert!(toggle_lane_choice(&mut lanes, "gpt").is_none());
+        assert_eq!(kinds(&lanes), vec!["claude", "gemini"]);
+        // kind 去空白后判重：重复勾选是取消。
+        assert!(toggle_lane_choice(&mut lanes, " claude ").is_none());
+        assert_eq!(kinds(&lanes), vec!["gemini"]);
+        // 空白 kind 拒绝并给出原因。
+        assert_eq!(
+            toggle_lane_choice(&mut lanes, "   "),
+            Some("未选择后端".to_string())
+        );
+        assert_eq!(kinds(&lanes), vec!["gemini"]);
+    }
+
+    /// 状态 ↔ core 选择模型往返不丢模型与思考档位（切后端时它们必须原样保留）。
+    #[test]
+    fn lane_selection_roundtrip_preserves_model_and_thinking() {
+        let lanes: Vec<LaneChoice> = vec![
+            (
+                "claude".to_string(),
+                Some("m1".to_string()),
+                Some("high".to_string()),
+            ),
+            ("gpt".to_string(), None, None),
+        ];
+        let selection = lane_selection(&lanes);
+        assert_eq!(selection.lanes.len(), 2);
+        assert!(selection.is_multi());
+        assert_eq!(lane_choices(&selection), lanes);
+        assert!(lane_selection(&[]).lanes.is_empty());
+    }
+
+    /// 发前解析：空选择回落单栏（`Ok(None)`）；选栏则产出实际参与方；不可用后端发前拦截。
+    #[test]
+    fn resolve_lane_specs_maps_selection_and_blocks_bad_lane() {
+        let catalog = catalog();
+        assert_eq!(resolve_lane_specs(&[], &catalog, false), Ok(None), "空选择回落单栏");
+
+        let lanes: Vec<LaneChoice> = vec![
+            (
+                "claude".to_string(),
+                Some("m1".to_string()),
+                Some("high".to_string()),
+            ),
+            ("gpt".to_string(), None, None),
+        ];
+        let specs = resolve_lane_specs(&lanes, &catalog, true)
+            .expect("能发")
+            .expect("有计划");
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].kind, "claude");
+        assert_eq!(specs[0].model.as_deref(), Some("m1"));
+        assert_eq!(specs[0].thinking_level.as_deref(), Some("high"));
+        assert_eq!(specs[1].kind, "gpt");
+        assert_eq!(specs[1].model, None);
+
+        // 一栏也可以：1 栏 = 单答该后端（不叫多答，但同样走显式选择）。
+        let single: Vec<LaneChoice> = vec![("gemini".to_string(), None, None)];
+        let specs = resolve_lane_specs(&single, &catalog, false)
+            .expect("能发")
+            .expect("有计划");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].kind, "gemini");
+
+        // 不可用 / 不在清单里的后端：发前拦截并给出原因（不静默换成别的后端）。
+        let down: Vec<LaneChoice> = vec![("down".to_string(), None, None)];
+        assert_eq!(
+            resolve_lane_specs(&down, &catalog, false),
+            Err("down 当前不可用：维护中".to_string())
+        );
+        let ghost: Vec<LaneChoice> = vec![("ghost".to_string(), None, None)];
+        assert_eq!(
+            resolve_lane_specs(&ghost, &catalog, false),
+            Err("后端清单中没有 ghost".to_string())
+        );
+    }
+
+    /// 会话栏徐标：列出已选后端的 label（缺 label 用 kind），没选栏就整段隐藏。
+    #[test]
+    fn lane_chip_text_lists_selected_backend_labels() {
+        let catalog = catalog();
+        assert_eq!(lane_chip_text(&[], &catalog), None);
+        let lanes: Vec<LaneChoice> = vec![
+            ("claude".to_string(), None, None),
+            ("gpt".to_string(), None, None),
+        ];
+        assert_eq!(lane_chip_text(&lanes, &catalog).as_deref(), Some("多栏：Claude、GPT"));
+        // 清单里没有的 kind（如后端已下线）：原样用 kind，不丢栏。
+        let orphan: Vec<LaneChoice> = vec![("gone".to_string(), None, None)];
+        assert_eq!(lane_chip_text(&orphan, &catalog).as_deref(), Some("多栏：gone"));
+    }
 
     /// 空稿 + 无材料 + 非后台 → 直接发送；其余一律只预填（对齐 Apple quickPrompt）。
     #[test]

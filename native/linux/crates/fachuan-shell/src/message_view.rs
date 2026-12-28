@@ -7,12 +7,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use fachuan_core::device_tool::{LocalDeviceToolScope, PendingDeviceToolCall};
 use fachuan_core::markdown::{
     first_changed_block, inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv,
     MarkdownBlock,
+};
+use fachuan_core::turn_outline::{
+    LaneUsageChipPresentation, TurnLaneStats, TurnOutline, TurnOutlineActiveSelection,
+    TurnOutlineItem, TurnOutlineVisibility, TurnRunStats, TurnStatsFormatting, TurnStatsLedger,
 };
 use fachuan_core::{
     smooth_stream, Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion,
@@ -60,12 +64,16 @@ struct QuestionWidgets {
 /// Live widget handles for a streaming assistant bubble so incoming SSE deltas
 /// update only this single bubble in-place without touching earlier messages.
 struct AssistantLiveHandles {
+    /// 气泡消息 id：统计账按它反查所属轮次（`TurnStatsLedger::stats_for_bubble`）。
+    message_id: String,
     thinking_box: gtk4::Box,
     thinking_label: gtk4::Label,
     thinking_expander: gtk4::Expander,
     content_box: gtk4::Box,
     citations_box: gtk4::Box,
     marks_label: gtk4::Label,
+    /// 本轮输出统计尾注（流式 `≈ N tok/s`；结束 `[≈] N tokens · 平均 M tok/s · Ss`）。
+    stats_label: gtk4::Label,
     actions_box: gtk4::Box,
     rendered_text: RefCell<String>,
     /// 上一次渲染出的块序列，供块级增量渲染计算可复用前缀（UX-113）。
@@ -80,6 +88,8 @@ struct RenderedRow {
     id: String,
     digest: String,
     widget: gtk4::Widget,
+    /// 该行直接挂的容器：多答轮次里是所属栏列，其余就是消息列表（增删改都只动这个容器）。
+    container: gtk4::Box,
     live: Option<Rc<AssistantLiveHandles>>,
 }
 
@@ -88,14 +98,63 @@ struct RenderedPending {
     digest: String,
 }
 
+/// 轮次大纲栏（长会话导航）的共享状态：滚动回调与消息刷新都要改它，故用 `Rc` 共享。
+struct OutlineRail {
+    /// 右侧窄列容器（自带上限高度，超过即内部滚动）。
+    root: gtk4::ScrolledWindow,
+    /// 轮次按钮列表。
+    list: gtk4::Box,
+    /// 按钮顺序 = 大纲顺序（`TurnOutline::build` 的 promptId 顺序）。
+    turns: RefCell<Vec<OutlineTurnButton>>,
+    /// 当前高亮轮的 promptId。
+    active: RefCell<Option<String>>,
+    /// 上次建按钮时的大纲摘要：没变就不重建按钮。
+    digest: RefCell<String>,
+}
+
+struct OutlineTurnButton {
+    prompt_id: String,
+    button: gtk4::Button,
+}
+
+/// 多答的一栏（`(轮号, agent 栏)`）：栏头（agent + 用量徽标）+ 该栏消息。
+struct LaneColumn {
+    container: gtk4::Box,
+    chip_label: gtk4::Label,
+}
+
+/// 一轮统计的游标：记「已经记进账本的正文长度」与流式/收尾状态，
+/// 下次刷新只把新增的后缀补进账本（不重复计数）。
+#[derive(Clone)]
+struct StatsCursor {
+    turn_id: String,
+    lane: String,
+    recorded_len: usize,
+    streaming: bool,
+    done: bool,
+}
+
 pub struct MessageList {
     pub root: gtk4::Overlay,
     scroll: gtk4::ScrolledWindow,
+    /// 滚动内容的根（`clamp`）：相对它的 y 就是滚动内容坐标，与 vadj 的 value 同口径。
+    content_root: libadwaita::Clamp,
     load_more_holder: gtk4::Box,
     messages_box: gtk4::Box,
     pending_box: gtk4::Box,
     empty_holder: gtk4::Box,
     jump_button: gtk4::Button,
+    /// 轮次大纲栏（可见性 / 当前轮由 `TurnOutlineVisibility` / `TurnOutlineActiveSelection` 决定）。
+    outline: Rc<OutlineRail>,
+    /// 消息 id → 行控件：点大纲某一轮时按它算落点。
+    row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>>,
+    /// 多答栏列：`(轮号, 栏)` → 栏容器。
+    lane_columns: RefCell<HashMap<(usize, String), Rc<LaneColumn>>>,
+    /// 消息树分栏布局摘要：新增第二栏会让它变化，从而触发整树重建。
+    layout_digest: RefCell<String>,
+    /// 本轮输出统计的内存账（不存正文）与每个气泡的记账游标。
+    stats_ledger: Rc<RefCell<TurnStatsLedger>>,
+    stats_cursors: Rc<RefCell<HashMap<String, StatsCursor>>>,
     ctx: Arc<AppContext>,
     callbacks: MessageCallbacks,
     context_key: RefCell<String>,
@@ -154,14 +213,39 @@ impl MessageList {
         jump_button.set_margin_bottom(14);
         jump_button.set_visible(false);
 
+        // 轮次大纲栏：右侧窄列，每轮一个按钮（agent 点 + 轮号 + 提问预览）。
+        // 初始隐藏：可见性只由 `TurnOutlineVisibility::should_show`（≥4 轮且上翻超过阈值）决定。
+        let outline_list = gtk4::Box::new(Orientation::Vertical, 2);
+        outline_list.set_margin_end(4);
+        let outline_root = gtk4::ScrolledWindow::new();
+        outline_root.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        outline_root.set_propagate_natural_height(true);
+        outline_root.set_max_content_height(320);
+        outline_root.set_halign(Align::End);
+        outline_root.set_valign(Align::Start);
+        outline_root.set_margin_top(56);
+        outline_root.set_margin_end(8);
+        outline_root.set_child(Some(&outline_list));
+        outline_root.set_visible(false);
+        let outline = Rc::new(OutlineRail {
+            root: outline_root,
+            list: outline_list,
+            turns: RefCell::new(Vec::new()),
+            active: RefCell::new(None),
+            digest: RefCell::new(String::new()),
+        });
+
         let root = gtk4::Overlay::new();
         root.set_vexpand(true);
         root.set_hexpand(true);
         root.set_child(Some(&scroll));
         root.add_overlay(&jump_button);
+        root.add_overlay(&outline.root);
 
         let stick_to_bottom = Rc::new(Cell::new(true));
         let programmatic_scroll = Rc::new(Cell::new(false));
+        let row_widgets: Rc<RefCell<HashMap<String, gtk4::Widget>>> =
+            Rc::new(RefCell::new(HashMap::new()));
 
         // Track user scroll position so we never force-scroll while the user
         // is reading earlier messages.
@@ -170,7 +254,18 @@ impl MessageList {
             let stick = stick_to_bottom.clone();
             let prog = programmatic_scroll.clone();
             let jump = jump_button.clone();
+            let outline = outline.clone();
+            let row_widgets = row_widgets.clone();
+            let content_root = clamp.clone();
             vadj.connect_value_changed(move |adj| {
+                // 大纲栏跟随：可见性与当前轮完全由 `TurnOutlineVisibility` /
+                // `TurnOutlineActiveSelection` 算（放在 prog 守卫之前，程序化跳转也能跟上）。
+                sync_outline_rail(
+                    &outline,
+                    &row_widgets.borrow(),
+                    &content_root,
+                    adj.value(),
+                );
                 if prog.get() {
                     return;
                 }
@@ -216,11 +311,18 @@ impl MessageList {
         Self {
             root,
             scroll,
+            content_root: clamp,
             load_more_holder,
             messages_box,
             pending_box,
             empty_holder,
             jump_button,
+            outline,
+            row_widgets,
+            lane_columns: RefCell::new(HashMap::new()),
+            layout_digest: RefCell::new(String::new()),
+            stats_ledger: Rc::new(RefCell::new(TurnStatsLedger::new())),
+            stats_cursors: Rc::new(RefCell::new(HashMap::new())),
             ctx,
             callbacks,
             context_key: RefCell::new(String::new()),
@@ -350,6 +452,68 @@ impl MessageList {
         self.pending_rows.borrow_mut().clear();
         self.countdowns.borrow_mut().clear();
         self.active_live.replace(None);
+        self.row_widgets.borrow_mut().clear();
+        self.lane_columns.borrow_mut().clear();
+        self.layout_digest.replace(String::new());
+        // 切会话 / 清空后旧统计账不再属于当前转录，一并清掉（容量有界，不存正文）。
+        self.stats_ledger.borrow_mut().reset();
+        self.stats_cursors.borrow_mut().clear();
+        self.outline.digest.replace(String::new());
+        clear_box(&self.outline.list);
+        self.outline.turns.borrow_mut().clear();
+        self.outline.active.replace(None);
+        self.outline.root.set_visible(false);
+    }
+
+    /// 行树更新完之后的三件收尾：实时统计账、栏头用量徽标、轮次大纲。
+    fn after_reconcile(&self, messages: &[CopilotMessage]) {
+        self.sync_turn_stats(messages);
+        self.sync_lane_columns(messages);
+        self.update_stats_labels(messages, SystemTime::now());
+        self.refresh_outline(messages);
+    }
+
+    /// 多答的一栏容器：栏头（agent + 用量徽标）+ 该栏消息。栏头徽标只展示完成态静态账，
+    /// 流式期间由气泡尾注承担，所以不需要跟高频增量重绘。
+    fn build_lane_column(&self, lane: &str) -> LaneColumn {
+        let container = gtk4::Box::new(Orientation::Vertical, 6);
+        container.set_hexpand(true);
+        container.set_halign(Align::Fill);
+        let header = gtk4::Box::new(Orientation::Horizontal, 6);
+        let agent = gtk4::Label::new(Some(lane));
+        agent.add_css_class("chip");
+        agent.add_css_class("chip-meta");
+        header.append(&agent);
+        let chip_label = gtk4::Label::new(None);
+        chip_label.add_css_class("dim-label");
+        chip_label.set_xalign(0.0);
+        chip_label.set_visible(false);
+        header.append(&chip_label);
+        container.append(&header);
+        LaneColumn {
+            container,
+            chip_label,
+        }
+    }
+
+    /// 消息该挂哪个容器：多答轮次的回答（与带 agent 标记的工具行）挂各自栏列，其余直接挂消息列表。
+    fn lane_container(
+        &self,
+        turn: usize,
+        message: &CopilotMessage,
+        lanes: &HashMap<usize, Vec<String>>,
+    ) -> gtk4::Box {
+        let Some(key) = lane_column_key(turn, message, lanes) else {
+            return self.messages_box.clone();
+        };
+        if let Some(existing) = self.lane_columns.borrow().get(&key) {
+            return existing.container.clone();
+        }
+        let column = Rc::new(self.build_lane_column(&key.1));
+        let container = column.container.clone();
+        self.messages_box.append(&column.container);
+        self.lane_columns.borrow_mut().insert(key, column);
+        container
     }
 
     fn refresh_load_more(&self, draft_mode: bool) {
@@ -378,9 +542,12 @@ impl MessageList {
 
     fn reconcile_messages(&self, messages: &[CopilotMessage]) {
         let mut rows = self.rows.borrow_mut();
+        let layout = lane_layout_digest(messages);
 
-        // Fast path: check if existing rows form a prefix with matching IDs.
+        // Fast path: check if existing rows form a prefix with matching IDs and the
+        // 多答分栏布局没变（新增第二栏会改变布局，此时必须整树重建才能换成栏列）。
         let prefix_matches = rows.len() <= messages.len()
+            && *self.layout_digest.borrow() == layout
             && rows
                 .iter()
                 .zip(messages.iter())
@@ -395,12 +562,21 @@ impl MessageList {
 
             // Rebuild message list cleanly while reusing nothing stale.
             clear_box(&self.messages_box);
+            self.lane_columns.borrow_mut().clear();
+            self.row_widgets.borrow_mut().clear();
+            self.layout_digest.replace(layout);
             rows.clear();
             self.active_live.replace(None);
 
-            for message in messages {
-                let row = self.build_message_row(message);
-                self.messages_box.append(&row.widget);
+            let turns = turn_indices(messages);
+            let lanes = multi_lane_turns(messages);
+            for (index, message) in messages.iter().enumerate() {
+                let container = self.lane_container(turns[index], message, &lanes);
+                let row = self.build_message_row(message, container);
+                row.container.append(&row.widget);
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(row.id.clone(), row.widget.clone());
                 if let Some(live) = &row.live {
                     if message.streaming {
                         self.active_live.replace(Some(live.clone()));
@@ -421,11 +597,14 @@ impl MessageList {
             }
             drop(rows);
             self.ensure_smooth_timer();
+            self.after_reconcile(messages);
             return;
         }
 
         // Prefix matches: update only rows whose digest changed (in-place for
         // live assistant bubbles!), then append any brand-new tail messages.
+        let turns = turn_indices(messages);
+        let lanes = multi_lane_turns(messages);
         let mut live_found: Option<Rc<AssistantLiveHandles>> = None;
         for (idx, message) in messages.iter().enumerate() {
             let digest = message_digest(message);
@@ -449,12 +628,15 @@ impl MessageList {
                     }
                 }
                 // Non-streaming role changed (e.g. tool finished or rating toggled):
-                // replace just this one row in-place.
-                let replacement = self.build_message_row(message);
+                // replace just this one row in-place（布局未变，容器与之前同一个）。
+                let container = rows[idx].container.clone();
+                let replacement = self.build_message_row(message, container.clone());
                 let prev_sibling = rows[idx].widget.prev_sibling();
-                self.messages_box.remove(&rows[idx].widget);
-                self.messages_box
-                    .insert_child_after(&replacement.widget, prev_sibling.as_ref());
+                container.remove(&rows[idx].widget);
+                container.insert_child_after(&replacement.widget, prev_sibling.as_ref());
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(replacement.id.clone(), replacement.widget.clone());
                 if message.streaming {
                     if let Some(live) = &replacement.live {
                         live_found = Some(live.clone());
@@ -462,8 +644,12 @@ impl MessageList {
                 }
                 rows[idx] = replacement;
             } else {
-                let new_row = self.build_message_row(message);
-                self.messages_box.append(&new_row.widget);
+                let container = self.lane_container(turns[idx], message, &lanes);
+                let new_row = self.build_message_row(message, container);
+                new_row.container.append(&new_row.widget);
+                self.row_widgets
+                    .borrow_mut()
+                    .insert(new_row.id.clone(), new_row.widget.clone());
                 if message.streaming {
                     if let Some(live) = &new_row.live {
                         live_found = Some(live.clone());
@@ -477,6 +663,7 @@ impl MessageList {
         drop(rows);
         self.ensure_smooth_timer();
         self.scroll_to_bottom_if_stuck();
+        self.after_reconcile(messages);
     }
 
     fn reconcile_pending(
@@ -530,6 +717,7 @@ impl MessageList {
         let active_live = self.active_live.clone();
         let flag = self.smooth_timer_active.clone();
         let on_notice = self.callbacks.on_notice.clone();
+        let stats_ledger = self.stats_ledger.clone();
         // 定时器只重建流式块，代码块/表格卡菜单的启停判据只看内容与隐私遮罩，不随登录态变。
         let block_capabilities = menu_capabilities(&self.ctx, false);
         glib::timeout_add_local(Duration::from_millis(33), move || {
@@ -538,6 +726,14 @@ impl MessageList {
                 flag.set(false);
                 return glib::ControlFlow::Break;
             };
+            // 流式速度尾注只在流式期间跟着这个 33ms 定时器刷新（流式结束即 Break，零空闲定时器）。
+            {
+                let stats = stats_ledger.borrow().stats_for_bubble(&live.message_id).cloned();
+                apply_stats_label(
+                    &live.stats_label,
+                    bubble_stats_text(stats.as_ref(), live.streaming.get(), SystemTime::now()),
+                );
+            }
             let target = live.target_text.borrow().clone();
             let current = live.rendered_text.borrow().clone();
             if current == target {
@@ -619,13 +815,14 @@ impl MessageList {
         });
     }
 
-    fn build_message_row(&self, message: &CopilotMessage) -> RenderedRow {
+    fn build_message_row(&self, message: &CopilotMessage, container: gtk4::Box) -> RenderedRow {
         let digest = message_digest(message);
         match message.role {
             MessageRole::User => RenderedRow {
                 id: message.id.clone(),
                 digest,
                 widget: self.user_bubble(message),
+                container,
                 live: None,
             },
             MessageRole::Assistant => {
@@ -634,6 +831,7 @@ impl MessageList {
                     id: message.id.clone(),
                     digest,
                     widget,
+                    container,
                     live: Some(live),
                 }
             }
@@ -641,8 +839,182 @@ impl MessageList {
                 id: message.id.clone(),
                 digest,
                 widget: self.tool_row(message),
+                container,
                 live: None,
             },
+        }
+    }
+
+    // MARK: - 本轮输出统计 / 多答栏头 / 轮次大纲
+
+    /// 把本轮实时统计同步进 `TurnStatsLedger`：气泡首次以流式出现时登记该轮（同一轮的多栏
+    /// 气泡共享一份整轮账），正文增长时只补记新增后缀（字符估算），流式结束时落 done。
+    ///
+    /// 精确 usage（`record_usage`）在这里没有数据源：`CopilotMessage` 不带 output / input /
+    /// cache token 字段（精确计数只在 store 的 `SessionRun` 里，未透出到壳层），所以完成态
+    /// 文案按字符估算显示并带 `≈` 前缀，不虚构数字。
+    fn sync_turn_stats(&self, messages: &[CopilotMessage]) {
+        let now = SystemTime::now();
+        let turns = turn_indices(messages);
+        let mut ledger = self.stats_ledger.borrow_mut();
+        let mut cursors = self.stats_cursors.borrow_mut();
+        for (index, message) in messages.iter().enumerate() {
+            if message.role != MessageRole::Assistant {
+                continue;
+            }
+            match cursors.get(&message.id).cloned() {
+                None => {
+                    // 只给「首次见到时还在流式」的气泡建账：历史消息没有实时账，不编造耗时。
+                    if !message.streaming {
+                        continue;
+                    }
+                    let lane = message_lane(message);
+                    let (turn_id, user_id) = turn_identity(messages, index, turns[index]);
+                    ledger.register(&turn_id, user_id.as_deref(), &[message.id.clone()], None);
+                    let mut cursor = StatsCursor {
+                        turn_id,
+                        lane,
+                        recorded_len: 0,
+                        streaming: true,
+                        done: false,
+                    };
+                    record_stats_growth(&mut ledger, &mut cursor, &message.content, now);
+                    cursors.insert(message.id.clone(), cursor);
+                }
+                Some(mut cursor) => {
+                    record_stats_growth(&mut ledger, &mut cursor, &message.content, now);
+                    if cursor.streaming && !message.streaming {
+                        cursor.streaming = false;
+                        ledger.record_done(&cursor.turn_id, Some(&cursor.lane), now);
+                    }
+                    cursors.insert(message.id.clone(), cursor);
+                }
+            }
+        }
+        // 整轮收尾：该轮所有气泡都不再流式时落一次整轮 done（尾注的完成态文案要用）。
+        let streaming_turns: HashSet<String> = cursors
+            .values()
+            .filter(|cursor| cursor.streaming)
+            .map(|cursor| cursor.turn_id.clone())
+            .collect();
+        for cursor in cursors.values_mut() {
+            if !cursor.streaming && !cursor.done && !streaming_turns.contains(&cursor.turn_id) {
+                cursor.done = true;
+                ledger.record_done(&cursor.turn_id, None, now);
+            }
+        }
+    }
+
+    /// 刷新每个气泡的统计尾注（流式 `≈ N tok/s`，结束 `[≈] N tokens · 平均 M tok/s · Ss`）；
+    /// 没有可展示数字时整段隐藏。
+    fn update_stats_labels(&self, messages: &[CopilotMessage], now: SystemTime) {
+        let ledger = self.stats_ledger.borrow();
+        let rows = self.rows.borrow();
+        for (index, row) in rows.iter().enumerate() {
+            let Some(live) = &row.live else { continue };
+            let Some(message) = messages.get(index).filter(|message| message.id == row.id) else {
+                continue;
+            };
+            let stats = ledger.stats_for_bubble(&message.id).cloned();
+            apply_stats_label(
+                &live.stats_label,
+                bubble_stats_text(stats.as_ref(), message.streaming, now),
+            );
+        }
+    }
+
+    /// 刷新多答栏头的用量徽标：该栏最后一条回答气泡的分栏账 → `lane_usage_chip`
+    /// （`require_done = true`，只看完成态静态数字）；未 done 或没数字时整段隐藏。
+    fn sync_lane_columns(&self, messages: &[CopilotMessage]) {
+        if self.lane_columns.borrow().is_empty() {
+            return;
+        }
+        let turns = turn_indices(messages);
+        let mut last_bubble: HashMap<(usize, String), (String, Option<String>)> = HashMap::new();
+        for (index, message) in messages.iter().enumerate() {
+            if message.role != MessageRole::Assistant {
+                continue;
+            }
+            let model = message.model.clone().filter(|model| !model.is_empty());
+            last_bubble.insert((turns[index], message_lane(message)), (message.id.clone(), model));
+        }
+        let ledger = self.stats_ledger.borrow();
+        for (key, column) in self.lane_columns.borrow().iter() {
+            let (bubble_id, model) = match last_bubble.get(key) {
+                Some((bubble_id, model)) => (bubble_id.as_str(), model.as_deref()),
+                None => ("", None),
+            };
+            let stats = ledger.lane_stats_for_bubble(bubble_id, &key.1).cloned();
+            match lane_chip_presentation(stats.as_ref(), model) {
+                Some(chip) => {
+                    column.chip_label.set_text(&chip.badge);
+                    column.chip_label.set_tooltip_text(Some(&chip.detail));
+                    column.chip_label.set_visible(true);
+                }
+                None => column.chip_label.set_visible(false),
+            }
+        }
+    }
+
+    /// 重建/显示轮次大纲栏：大纲变了才重建按钮，可见性与当前轮永远按最新滚动位置重算。
+    fn refresh_outline(&self, messages: &[CopilotMessage]) {
+        let items = TurnOutline::build(messages);
+        let digest = outline_digest(&items);
+        let changed = *self.outline.digest.borrow() != digest;
+        if changed {
+            self.outline.digest.replace(digest);
+            self.rebuild_outline_buttons(&items);
+        }
+        sync_outline_rail(
+            &self.outline,
+            &self.row_widgets.borrow(),
+            &self.content_root,
+            self.scroll.vadjustment().value(),
+        );
+    }
+
+    fn rebuild_outline_buttons(&self, items: &[TurnOutlineItem]) {
+        clear_box(&self.outline.list);
+        self.outline.active.replace(None);
+        let mut turns = self.outline.turns.borrow_mut();
+        turns.clear();
+        for item in items {
+            let label = gtk4::Label::new(Some(&outline_button_label(item)));
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            label.set_max_width_chars(18);
+            let button = gtk4::Button::new();
+            button.set_child(Some(&label));
+            button.add_css_class("flat");
+            button.set_halign(Align::Fill);
+            button.set_tooltip_text(Some(&outline_tooltip(item)));
+            button.update_property(&[gtk4::accessible::Property::Label(&outline_a11y_label(item))]);
+            {
+                let adj = self.scroll.vadjustment();
+                let prog = self.programmatic_scroll.clone();
+                let stick = self.stick_to_bottom.clone();
+                let row_widgets = self.row_widgets.clone();
+                let content_root = self.content_root.clone();
+                let prompt_id = item.prompt_id.clone();
+                button.connect_clicked(move |_| {
+                    // 点击一轮 → 滚到该轮提问行（与「回到底部」同一套 prog 守卫；不贴底）。
+                    let Some(row) = row_widgets.borrow().get(&prompt_id).cloned() else {
+                        return;
+                    };
+                    let Some(top) = content_top_y(&row, &content_root) else {
+                        return;
+                    };
+                    stick.set(false);
+                    prog.set(true);
+                    adj.set_value(top.max(0.0));
+                    prog.set(false);
+                });
+            }
+            self.outline.list.append(&button);
+            turns.push(OutlineTurnButton {
+                prompt_id: item.prompt_id.clone(),
+                button,
+            });
         }
     }
 
@@ -856,6 +1228,13 @@ impl MessageList {
         update_marks_label(&marks_label, message);
         bubble.append(&marks_label);
 
+        // 本轮输出统计尾注：有账才有字（无数字整段隐藏），由 `update_stats_labels` 填。
+        let stats_label = gtk4::Label::new(None);
+        stats_label.add_css_class("dim-label");
+        stats_label.set_xalign(0.0);
+        stats_label.set_visible(false);
+        bubble.append(&stats_label);
+
         let actions_box = gtk4::Box::new(Orientation::Horizontal, 0);
         if !message.streaming {
             actions_box.append(&self.assistant_actions(message));
@@ -864,12 +1243,14 @@ impl MessageList {
         bubble.append(&actions_box);
 
         let handles = Rc::new(AssistantLiveHandles {
+            message_id: message.id.clone(),
             thinking_box,
             thinking_label,
             thinking_expander,
             content_box,
             citations_box,
             marks_label,
+            stats_label,
             actions_box,
             rendered_text: RefCell::new(initial_visible),
             rendered_blocks: RefCell::new(initial_blocks),
@@ -2174,6 +2555,300 @@ fn clear_box(container: &gtk4::Box) {
     }
 }
 
+// MARK: - 轮次 / 多答分栏（纯值）
+
+/// 每条消息所属的轮号（1 起的 user 消息序号）；窗口起点落在轮次中间的前导消息记 0。
+/// 口径同 `TurnOutline::build`：只有 user 消息开新轮，assistant / tool 归属其前最近的 user。
+fn turn_indices(messages: &[CopilotMessage]) -> Vec<usize> {
+    let mut turn = 0usize;
+    messages
+        .iter()
+        .map(|message| {
+            if message.role == MessageRole::User {
+                turn += 1;
+            }
+            turn
+        })
+        .collect()
+}
+
+/// 消息的 agent 栏：非空 `agent_kind` 原样，缺省按 `pi`（对齐 Apple `MultiAnswerView.kind(of:)`，
+/// 也是 `TurnOutline::build` 把缺 agent 的旧消息归 `pi` 的口径）。
+fn message_lane(message: &CopilotMessage) -> String {
+    message
+        .agent_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or(TurnOutline::DEFAULT_AGENT_KIND)
+        .to_string()
+}
+
+/// 多答轮次：一轮里出现 >1 个不同的 agent 栏（对齐 Apple `assistantKindCount > 1`）。
+/// 值是该轮栏位的首次出现顺序；单栏轮次不进表（仍按原来的顺序堆叠）。
+fn multi_lane_turns(messages: &[CopilotMessage]) -> HashMap<usize, Vec<String>> {
+    let turns = turn_indices(messages);
+    let mut lanes: HashMap<usize, Vec<String>> = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.role != MessageRole::Assistant {
+            continue;
+        }
+        let entry = lanes.entry(turns[index]).or_default();
+        let lane = message_lane(message);
+        if !entry.contains(&lane) {
+            entry.push(lane);
+        }
+    }
+    lanes.retain(|_, list| list.len() > 1);
+    lanes
+}
+
+/// 消息在渲染树里的容器键：多答轮次的回答（与带 agent 标记的工具行）按 `(轮号, 栏)` 分列；
+/// 提问行、单栏轮次与窗口前导消息直接挂消息列表。
+fn lane_column_key(
+    turn: usize,
+    message: &CopilotMessage,
+    lanes: &HashMap<usize, Vec<String>>,
+) -> Option<(usize, String)> {
+    let lane_list = lanes.get(&turn)?;
+    match message.role {
+        MessageRole::Assistant => {
+            let lane = message_lane(message);
+            lane_list.contains(&lane).then_some((turn, lane))
+        }
+        MessageRole::Tool => message
+            .agent_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty() && lane_list.iter().any(|lane| lane == kind))
+            .map(|kind| (turn, kind.to_string())),
+        MessageRole::User => None,
+    }
+}
+
+/// 消息树的分栏布局摘要：新增/消失一栏会让它变化，从而触发整树重建（换栏容器）。
+fn lane_layout_digest(messages: &[CopilotMessage]) -> String {
+    let turns = turn_indices(messages);
+    let lanes = multi_lane_turns(messages);
+    let mut digest = String::new();
+    for (index, message) in messages.iter().enumerate() {
+        if let Some((turn, lane)) = lane_column_key(turns[index], message, &lanes) {
+            digest.push_str(&format!("{index}={turn}:{lane};"));
+        }
+    }
+    digest
+}
+
+/// 多答栏头的用量徽标：只看完成态静态账（`require_done = true`，对齐 Apple
+/// `LaneUsageChipView`）；该栏未 done 或一个数字都没有时返回 `None`（整段隐藏）。
+fn lane_chip_presentation(
+    stats: Option<&TurnLaneStats>,
+    model: Option<&str>,
+) -> Option<LaneUsageChipPresentation> {
+    let stats = stats?;
+    TurnStatsFormatting::lane_usage_chip(stats, model, true)
+}
+
+/// 统计账里一轮的稳定键：开这一轮的 user 消息 id（也是 user 侧查询入口）；
+/// 窗口起点落在轮次中间、没有提问的前导消息按气泡自身 id 建独立账。
+fn turn_identity(messages: &[CopilotMessage], index: usize, turn: usize) -> (String, Option<String>) {
+    if turn == 0 {
+        return (format!("lead:{}", messages[index].id), None);
+    }
+    match messages[..index]
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::User)
+    {
+        Some(user) => (user.id.clone(), Some(user.id.clone())),
+        None => (messages[index].id.clone(), None),
+    }
+}
+
+/// 正文增量：流式只追加，所以取 `recorded_len` 之后的新后缀；正文回缩（重新生成 / 内容被
+/// 替换）时只把游标回退到新长度、不记增量，避免重复计数。`None` = 没变化。
+fn stats_growth(content: &str, recorded_len: usize) -> Option<(&str, usize)> {
+    if content.len() == recorded_len {
+        return None;
+    }
+    if content.len() < recorded_len || !content.is_char_boundary(recorded_len) {
+        return Some(("", content.len()));
+    }
+    Some((&content[recorded_len..], content.len()))
+}
+
+/// 把正文的新后缀记进账本（累计估算 token 与采样窗口由账本负责）。
+fn record_stats_growth(
+    ledger: &mut TurnStatsLedger,
+    cursor: &mut StatsCursor,
+    content: &str,
+    now: SystemTime,
+) {
+    let Some((suffix, recorded)) = stats_growth(content, cursor.recorded_len) else {
+        return;
+    };
+    cursor.recorded_len = recorded;
+    if !suffix.is_empty() {
+        ledger.record_delta(&cursor.turn_id, Some(&cursor.lane), &[suffix.to_string()], now);
+    }
+}
+
+/// 气泡尾注文案：流式走 `streaming_text_for`（`≈ N tok/s`），结束走 `completed_text_for`
+/// （`[≈] N tokens · 平均 M tok/s · 用时 Ss`）；没有可展示数字时返回 `None`（整段隐藏）。
+fn bubble_stats_text(stats: Option<&TurnRunStats>, streaming: bool, now: SystemTime) -> Option<String> {
+    let stats = stats?;
+    if streaming {
+        TurnStatsFormatting::streaming_text_for(stats, now)
+    } else {
+        TurnStatsFormatting::completed_text_for(stats)
+    }
+}
+
+/// 把尾注文案写进标签：`None` = 整段隐藏（不虚构数字）；文案未变不重设，避免无谓重绘。
+fn apply_stats_label(label: &gtk4::Label, text: Option<String>) {
+    match text {
+        Some(text) => {
+            if label.text().as_str() != text.as_str() {
+                label.set_text(&text);
+            }
+            label.set_visible(true);
+        }
+        None => label.set_visible(false),
+    }
+}
+
+// MARK: - 轮次大纲栏
+
+/// 大纲按钮的文字：agent 点 + 轮号 + 提问预览（空预览对齐 Apple 显示「（无内容）」）。
+fn outline_button_label(item: &TurnOutlineItem) -> String {
+    let dots: String = item.agents.iter().map(|_| "●").collect();
+    let dots = if dots.is_empty() {
+        "○".to_string()
+    } else {
+        dots
+    };
+    let preview = if item.preview.is_empty() {
+        "（无内容）"
+    } else {
+        item.preview.as_str()
+    };
+    format!("{dots} {}. {preview}", item.turn)
+}
+
+/// 悬停提示：轮号 + 本轮 agent + 完整预览（对齐 Apple `tooltipText`）。
+fn outline_tooltip(item: &TurnOutlineItem) -> String {
+    let agents = item.agents.join(" / ");
+    let head = if agents.is_empty() {
+        format!("第 {} 轮", item.turn)
+    } else {
+        format!("第 {} 轮 · {agents}", item.turn)
+    };
+    format!("{head}\n{}", item.preview)
+}
+
+/// 读屏名称（对齐 Apple `accessibilityText`）。
+fn outline_a11y_label(item: &TurnOutlineItem) -> String {
+    let preview = if item.preview.is_empty() {
+        "（无内容）"
+    } else {
+        item.preview.as_str()
+    };
+    format!("第 {} 轮，{preview}", item.turn)
+}
+
+/// 大纲摘要：轮号 / 提问 id / 预览 / agent 任一变化就要重建按钮。
+fn outline_digest(items: &[TurnOutlineItem]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            format!(
+                "{}:{}:{}:{};",
+                item.turn,
+                item.prompt_id,
+                item.preview,
+                item.agents.join(",")
+            )
+        })
+        .collect()
+}
+
+/// 控件在滚动内容坐标里的顶边 y（`None` = 还没被分配 / 尚未测量）。
+fn content_top_y(row: &gtk4::Widget, content_root: &libadwaita::Clamp) -> Option<f64> {
+    row.compute_bounds(content_root)
+        .map(|rect| f64::from(rect.y()))
+}
+
+/// 大纲栏在该滚动位置下应高亮的提问 id（纯值）：只把已到达阅读线（内容坐标 ≤ 顶部 +
+/// `ACTIVE_TOP_OFFSET`）的提问算「已到达」，按 `TurnOutlineActiveSelection` 取文档顺序里最后
+/// 一个；没有任何锚点到达阅读线时回退到最后一轮提问。
+fn resolve_outline_active(
+    ordered: &[String],
+    tops: &[(String, f64)],
+    scroll_top: f64,
+) -> Option<String> {
+    let reading_line = scroll_top + TurnOutlineVisibility::ACTIVE_TOP_OFFSET;
+    let passed: Vec<String> = ordered
+        .iter()
+        .filter(|prompt_id| {
+            tops.iter()
+                .any(|(id, top)| id == *prompt_id && *top <= reading_line)
+        })
+        .cloned()
+        .collect();
+    TurnOutlineActiveSelection::resolve(&passed, ordered, ordered.last().map(String::as_str))
+}
+
+/// 按当前滚动位置刷新大纲栏：可见性由 `TurnOutlineVisibility::should_show`（≥4 轮且上翻超过
+/// 阈值）决定，当前轮由 [`resolve_outline_active`] 决定。`scroll_top` 取 vadj 的 value（0 =
+/// 贴顶），提问行的内容坐标与它同口径。
+fn sync_outline_rail(
+    outline: &OutlineRail,
+    row_widgets: &HashMap<String, gtk4::Widget>,
+    content_root: &libadwaita::Clamp,
+    scroll_top: f64,
+) {
+    // 先算完再改控件：展示性变更（set_visible / CSS）不得在持有 RefCell 借用时发生。
+    let (visible, ordered) = {
+        let turns = outline.turns.borrow();
+        let ordered: Vec<String> = turns.iter().map(|turn| turn.prompt_id.clone()).collect();
+        let visible = TurnOutlineVisibility::should_show(
+            ordered.len(),
+            TurnOutlineVisibility::is_scrolled_up(scroll_top),
+        );
+        (visible, ordered)
+    };
+    outline.root.set_visible(visible);
+    if !visible {
+        set_outline_active(outline, None);
+        return;
+    }
+    let tops: Vec<(String, f64)> = ordered
+        .iter()
+        .filter_map(|prompt_id| {
+            let row = row_widgets.get(prompt_id)?;
+            Some((prompt_id.clone(), content_top_y(row, content_root)?))
+        })
+        .collect();
+    let active = resolve_outline_active(&ordered, &tops, scroll_top);
+    set_outline_active(outline, active);
+}
+
+/// 高亮当前轮：只在该变了才动 CSS，避免每个滚动事件都触发样式重算。
+fn set_outline_active(outline: &OutlineRail, active: Option<String>) {
+    let mut current = outline.active.borrow_mut();
+    if *current == active {
+        return;
+    }
+    for turn in outline.turns.borrow().iter() {
+        if active.as_deref() == Some(turn.prompt_id.as_str()) {
+            turn.button.add_css_class("badge-running");
+        } else {
+            turn.button.remove_css_class("badge-running");
+        }
+    }
+    *current = active;
+}
+
 fn update_marks_label(label: &gtk4::Label, message: &CopilotMessage) {
     let mut marks: Vec<String> = Vec::new();
     if message.streaming {
@@ -2980,11 +3655,16 @@ pub mod context_menu {
 #[cfg(test)]
 mod tests {
     use super::{
-        context_menu, context_menu_gesture_phase, content_fingerprint, device_tool_bar_text,
-        message_digest, pending_entries, should_pace_stream, shows_loading_history,
+        bubble_stats_text, content_fingerprint, context_menu, context_menu_gesture_phase,
+        device_tool_bar_text, lane_chip_presentation, lane_column_key, lane_layout_digest,
+        message_digest, multi_lane_turns, outline_a11y_label, outline_button_label,
+        outline_digest, pending_entries, resolve_outline_active, should_pace_stream,
+        shows_loading_history, stats_growth, turn_indices,
     };
     use fachuan_core::device_tool::{LocalDeviceToolRequest, PendingDeviceToolCall};
-    use fachuan_core::{Citation, CopilotMessage, PendingApproval};
+    use fachuan_core::turn_outline::{TurnLaneStats, TurnOutlineItem, TurnStatsLedger};
+    use fachuan_core::{Citation, CopilotMessage, MessageRole, PendingApproval};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     /// 白名单内的本机工具请求（参数同后端 `device_tool_call` 帧）。
     fn device_call(call_id: &str, tool: &str, args: serde_json::Value) -> PendingDeviceToolCall {
@@ -3097,6 +3777,188 @@ mod tests {
         assert_ne!(single_entries[0].digest, other_entries[0].digest);
         assert_eq!(deeper_entries[0].digest, single_entries[0].digest);
         assert_eq!(deeper_entries[1].key, "dt:call-2");
+    }
+
+    fn message(id: &str, role: MessageRole, agent: Option<&str>) -> CopilotMessage {
+        CopilotMessage {
+            id: id.to_string(),
+            role,
+            agent_kind: agent.map(str::to_string),
+            ..CopilotMessage::default()
+        }
+    }
+
+    fn at(ms: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(ms)
+    }
+
+    /// 轮号：user 消息开新轮，窗口起点落在轮次中间的前导消息记 0；多答只看同一轮里
+    /// 出现几个不同的 agent 栏（缺 agent_kind 归 `pi`）。
+    #[test]
+    fn turn_indices_and_multi_lane_turns_group_by_user_message() {
+        let messages = vec![
+            message("lead", MessageRole::Assistant, Some("case")),
+            message("u1", MessageRole::User, None),
+            message("a1", MessageRole::Assistant, Some("case")),
+            message("t1", MessageRole::Tool, Some("case")),
+            message("a2", MessageRole::Assistant, Some("contract")),
+            message("u2", MessageRole::User, None),
+            message("a3", MessageRole::Assistant, None),
+        ];
+        assert_eq!(turn_indices(&messages), vec![0, 1, 1, 1, 1, 2, 2]);
+        let lanes = multi_lane_turns(&messages);
+        assert_eq!(lanes.len(), 1, "只有第一轮是多答");
+        assert_eq!(lanes[&1], vec!["case".to_string(), "contract".to_string()]);
+        assert!(!lanes.contains_key(&2), "单栏轮次不分列");
+    }
+
+    /// 分列规则：多答轮次的回答与带 agent 标记的工具行进各自栏；提问行、单栏轮次一律直接挂列表。
+    #[test]
+    fn lane_column_key_routes_answers_and_tool_rows_per_lane() {
+        let messages = vec![
+            message("u1", MessageRole::User, None),
+            message("a1", MessageRole::Assistant, Some("case")),
+            message("a2", MessageRole::Assistant, Some("contract")),
+            message("t1", MessageRole::Tool, Some("contract")),
+            message("t2", MessageRole::Tool, None),
+            message("u2", MessageRole::User, None),
+            message("a3", MessageRole::Assistant, None),
+        ];
+        let turns = turn_indices(&messages);
+        let lanes = multi_lane_turns(&messages);
+        let key = |index: usize| lane_column_key(turns[index], &messages[index], &lanes);
+        assert_eq!(key(0), None, "提问行不进栏列");
+        assert_eq!(key(1), Some((1, "case".to_string())));
+        assert_eq!(key(2), Some((1, "contract".to_string())));
+        assert_eq!(key(3), Some((1, "contract".to_string())), "工具行按 agent 归栏");
+        assert_eq!(key(4), None, "没 agent 标记的工具行不另开一栏");
+        assert_eq!(key(6), None, "单栏轮次不套栏容器");
+    }
+
+    /// 第二轮回答出现时布局摘要必须变化，否则增量路径会把新行接到列表而不是栏列里。
+    #[test]
+    fn lane_layout_digest_changes_when_second_lane_appears() {
+        let single = vec![
+            message("u1", MessageRole::User, None),
+            message("a1", MessageRole::Assistant, Some("case")),
+        ];
+        assert_eq!(lane_layout_digest(&single), "");
+        let mut multi = single.clone();
+        multi.push(message("a2", MessageRole::Assistant, Some("contract")));
+        let digest = lane_layout_digest(&multi);
+        assert_ne!(digest, "");
+        assert!(digest.contains("1:case") && digest.contains("1:contract"), "{digest}");
+    }
+
+    /// 统计增量只取新增的后缀；正文回缩（重新生成 / 被替换）只回退游标、不重复计数。
+    #[test]
+    fn stats_growth_tracks_only_appended_suffix() {
+        assert_eq!(stats_growth("", 0), None, "没变化不记账");
+        assert_eq!(stats_growth("样例", 0), Some(("样例", "样例".len())));
+        assert_eq!(stats_growth("样例回答", "样例".len()), Some(("回答", "样例回答".len())));
+        assert_eq!(stats_growth("样例回答", "样例回答".len()), None);
+        let shrunk = stats_growth("样", "样例回答".len());
+        assert_eq!(shrunk, Some(("", "样".len())), "回缩不记增量");
+        // 不在字符边界上的游标（旧数据 / 异常）也按回退处理，不 panic。
+        assert_eq!(stats_growth("样例", 1), Some(("", "样例".len())));
+    }
+
+    /// 气泡尾注：流式给 `≈ N tok/s`，收尾给 `N tokens · 平均 M tok/s · Ss`，未收尾或没数字时隐藏。
+    #[test]
+    fn bubble_stats_text_switches_streaming_and_completed() {
+        let mut ledger = TurnStatsLedger::new();
+        ledger.register("u1", Some("u1"), &["a1".to_string()], None);
+        ledger.record_delta("u1", Some("case"), &["样例回答样例回答".to_string()], at(1000));
+        ledger.record_delta("u1", Some("case"), &["样例回答样例回答".to_string()], at(3000));
+        let stats = ledger.stats_for_bubble("a1").cloned().expect("已登记");
+        let streaming = bubble_stats_text(Some(&stats), true, at(3000)).expect("流式文案");
+        assert!(streaming.starts_with("≈ ") && streaming.ends_with(" tok/s"), "{streaming}");
+        assert!(
+            bubble_stats_text(Some(&stats), false, at(3000)).is_none(),
+            "未收尾不给完成态文案"
+        );
+        ledger.record_done("u1", Some("case"), at(5000));
+        ledger.record_done("u1", None, at(5000));
+        let done = ledger.stats_for_bubble("a1").cloned().expect("已登记");
+        let completed = bubble_stats_text(Some(&done), false, at(5000)).expect("完成态文案");
+        assert!(completed.starts_with("≈ ") && completed.contains("tokens · 平均 "), "{completed}");
+        assert!(completed.ends_with('s'), "末段是耗时：{completed}");
+        assert!(bubble_stats_text(None, true, at(5000)).is_none(), "没账就没有字");
+    }
+
+    /// 栏头徽标只展示完成态静态账；未 done 或一个数字都没有时整段隐藏。
+    #[test]
+    fn lane_chip_presentation_hides_until_done_and_needs_numbers() {
+        assert!(lane_chip_presentation(None, None).is_none());
+        let running = TurnLaneStats {
+            first_delta_at: Some(at(1000)),
+            last_delta_at: Some(at(2000)),
+            exact_output_tokens: Some(240),
+            input_tokens: Some(100),
+            ..TurnLaneStats::default()
+        };
+        assert!(
+            lane_chip_presentation(Some(&running), None).is_none(),
+            "该栏未 done 时栏头不显示徽标"
+        );
+        let done = TurnLaneStats {
+            done_at: Some(at(2000)),
+            ..running
+        };
+        let chip = lane_chip_presentation(Some(&done), Some("样例模型")).expect("徽标");
+        assert_eq!(chip.badge, "240 tok/s · 340 tok · 缓存 0%");
+        assert!(chip.detail.starts_with("模型 样例模型 · "), "{}", chip.detail);
+        let empty = TurnLaneStats {
+            done_at: Some(at(2000)),
+            ..TurnLaneStats::default()
+        };
+        assert!(lane_chip_presentation(Some(&empty), None).is_none());
+    }
+
+    /// 大纲按钮文字：agent 点 + 轮号 + 预览（空预览显示「（无内容）」）；摘要跟内容变。
+    #[test]
+    fn outline_button_label_and_digest_track_turn_content() {
+        let item = TurnOutlineItem {
+            turn: 2,
+            prompt_id: "u2".to_string(),
+            answer_id: Some("a2".to_string()),
+            preview: "第二个问题".to_string(),
+            agents: vec!["case".to_string(), "contract".to_string()],
+            at: None,
+        };
+        assert_eq!(outline_button_label(&item), "●● 2. 第二个问题");
+        let blank = TurnOutlineItem {
+            preview: String::new(),
+            agents: Vec::new(),
+            ..item.clone()
+        };
+        assert_eq!(outline_button_label(&blank), "○ 2. （无内容）");
+        assert_eq!(outline_a11y_label(&blank), "第 2 轮，（无内容）");
+        assert_ne!(outline_digest(&[item]), outline_digest(&[blank]));
+        assert_eq!(outline_digest(&[]), "");
+    }
+
+    /// 当前轮：取文档顺序里最后一个越过阅读线（顶部 + 80pt）的提问；没锚点越过时回退最后一轮。
+    #[test]
+    fn resolve_outline_active_reads_anchors_past_reading_line() {
+        let ordered: Vec<String> = ["u1", "u2", "u3", "u4"]
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        let tops: Vec<(String, f64)> = vec![
+            ("u1".to_string(), 0.0),
+            ("u2".to_string(), 30.0),
+            ("u3".to_string(), 90.0),
+            ("u4".to_string(), 200.0),
+        ];
+        assert_eq!(resolve_outline_active(&ordered, &tops, 0.0).as_deref(), Some("u2"));
+        assert_eq!(resolve_outline_active(&ordered, &tops, 20.0).as_deref(), Some("u3"));
+        assert_eq!(
+            resolve_outline_active(&ordered, &[], 0.0).as_deref(),
+            Some("u4"),
+            "锚点尚未测量时回退到最后一轮"
+        );
+        assert_eq!(resolve_outline_active(&[], &[], 0.0), None);
     }
 
     /// 已登录、空闲、可编辑重发的能力基准；各用例只改自己关心的位。
