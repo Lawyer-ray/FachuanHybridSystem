@@ -1514,10 +1514,23 @@ impl CopilotStore {
             let pending = state.device_tool_pending.remove(index);
             (pending, scope)
         };
+        // 白名单工具会做同步文件 I/O（列目录 / grep，受总字节预算约束）：放到
+        // spawn_blocking 里跑，避免在 tokio worker 线程上阻塞整个运行时。
         let result = if !allow {
             LocalDeviceToolExecutor::denied_result(&pending.request, "律师已拒绝本次本地工具执行")
         } else if let Some(scope) = scope {
-            LocalDeviceToolExecutor::execute(&pending.request, &scope)
+            let request = pending.request.clone();
+            match tokio::task::spawn_blocking(move || {
+                LocalDeviceToolExecutor::execute(&request, &scope)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => LocalDeviceToolExecutor::denied_result(
+                    &pending.request,
+                    "本地工具执行线程异常退出",
+                ),
+            }
         } else {
             LocalDeviceToolExecutor::denied_result(
                 &pending.request,
@@ -3653,6 +3666,7 @@ impl CopilotStore {
                     .as_ref()
                     .map(|scope| scope.display_name.clone())
                     .unwrap_or_default();
+                const MAX_DEVICE_TOOL_PENDING: usize = 32;
                 for mut pending in device_calls {
                     if !state.device_tool_seen.insert(pending.call_id.clone()) {
                         continue;
@@ -3660,6 +3674,11 @@ impl CopilotStore {
                     pending.scope_name = scope_name.clone();
                     state.device_tool_pending.push(pending);
                     queued = true;
+                }
+                // 队列上限：只保留最新的待确认请求，避免长时间登录被帧流撑爆内存。
+                if state.device_tool_pending.len() > MAX_DEVICE_TOOL_PENDING {
+                    let overflow = state.device_tool_pending.len() - MAX_DEVICE_TOOL_PENDING;
+                    state.device_tool_pending.drain(..overflow);
                 }
             }
             if queued {

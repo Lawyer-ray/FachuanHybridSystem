@@ -288,6 +288,9 @@ impl LocalDeviceToolExecutor {
     pub const TRUNCATION_MARKER: &'static str = "…[已截断]";
     const MAX_GREP_FILE_BYTES: u64 = 2 * 1024 * 1024;
     const MAX_VISITED_ENTRIES: usize = 20_000;
+    /// 关键字检索的总读盘预算（字节）：无命中时也不能把整棵 20k 目录 × 2MB 全读一遍
+    /// （单次已批准调用最坏 ~40GB I/O 会卡住异步任务）。到预算即截断并标注。
+    const MAX_GREP_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
     const MAX_HITS_PER_FILE: usize = 10;
     const SNIPPET_CHARS: usize = 160;
     const TEXT_EXTENSIONS: [&'static str; 13] = [
@@ -480,6 +483,7 @@ impl LocalDeviceToolExecutor {
         })?;
         let mut lines: Vec<String> = Vec::new();
         let mut visited = 0usize;
+        let mut bytes_scanned: u64 = 0;
         let mut truncated = false;
         let mut stack = vec![target];
         while let Some(dir) = stack.pop() {
@@ -519,6 +523,12 @@ impl LocalDeviceToolExecutor {
                 if keyword.is_empty() {
                     lines.push(format!("{relative}\t{} 字节", link_metadata.len()));
                 } else if Self::is_text_file(&path) {
+                    let size = link_metadata.len().min(Self::MAX_GREP_FILE_BYTES);
+                    if bytes_scanned.saturating_add(size) > Self::MAX_GREP_TOTAL_BYTES {
+                        truncated = true;
+                        break;
+                    }
+                    bytes_scanned = bytes_scanned.saturating_add(size);
                     lines.extend(Self::grep_lines(&path, &keyword, &relative));
                 }
                 if lines.len() >= max_results {
@@ -1036,4 +1046,39 @@ mod tests {
         assert_eq!(denied.output, "律师已拒绝本次本地工具执行");
         assert_eq!(serde_json::to_value(&denied).unwrap()["status"], json!("denied"));
     }
+    /// 关键字检索的总读盘预算：超过 `MAX_GREP_TOTAL_BYTES` 即截断，不再把整棵目录读一遍。
+    #[test]
+    fn grep_respects_total_byte_budget() {
+        let root = std::env::temp_dir().join(format!("fc-grep-budget-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        // 9 个 2MB 文本文件 = 18MB > 16MB 预算；每个文件都含关键字。
+        let mut block = String::from("needle line\n");
+        while block.len() < 64 * 1024 {
+            block.push_str("filler filler filler filler filler\n");
+        }
+        for index in 0..9 {
+            let mut body = String::new();
+            for _ in 0..32 {
+                body.push_str(&block);
+            }
+            std::fs::write(root.join(format!("doc{index}.txt")), body).unwrap();
+        }
+        let scope = LocalDeviceToolScope::new(&root, Some("预算目录"));
+        let request = LocalDeviceToolRequest::new(
+            "call-budget",
+            "local_folder_list_and_grep",
+            args(serde_json::json!({ "keyword": "needle", "max_results": 200 })),
+            true,
+        )
+        .unwrap();
+        let result = LocalDeviceToolExecutor::execute(&request, &scope);
+        assert_eq!(result.status, LocalDeviceToolResultStatus::Ok);
+        assert!(
+            result.output.contains("结果已截断"),
+            "超过总读盘预算必须标注截断：{}",
+            result.output.lines().last().unwrap_or("")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }

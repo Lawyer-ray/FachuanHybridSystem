@@ -1007,12 +1007,30 @@ impl LiveCopilotAPI {
         self.client.post("agent/mcp-servers", payload).await
     }
 
+    /// 外部 MCP 服务 id 的路径段校验：后端 id 是 UUID 形状（字母数字 / `-` / `_`），
+    /// 任何含 `/`、`?`、`#`、`..` 或空白的输入都拒绝，避免拼路径注入。
+    fn mcp_server_path_id(id: &str) -> Result<&str, FachuanError> {
+        let trimmed = id.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && !trimmed.contains("..")
+            && trimmed
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+        if valid {
+            Ok(trimmed)
+        } else {
+            Err(FachuanError::Network("外部 MCP 服务 id 不合法".into()))
+        }
+    }
+
     /// `PATCH /api/v1/agent/mcp-servers/{id}`（只发已设置的字段）。
     pub async fn update_mcp_server(
         &self,
         id: &str,
         payload: &McpServerUpdateRequest,
     ) -> Result<ExternalMcpServerOut, FachuanError> {
+        let id = Self::mcp_server_path_id(id)?;
         self.client
             .patch(&format!("agent/mcp-servers/{id}"), payload)
             .await
@@ -1024,6 +1042,7 @@ impl LiveCopilotAPI {
         id: &str,
         enabled: bool,
     ) -> Result<ExternalMcpServerOut, FachuanError> {
+        let id = Self::mcp_server_path_id(id)?;
         self.client
             .post(
                 &format!("agent/mcp-servers/{id}/toggle"),
@@ -1034,6 +1053,7 @@ impl LiveCopilotAPI {
 
     /// `POST /api/v1/agent/mcp-servers/{id}/probe`：无请求体。
     pub async fn probe_mcp_server(&self, id: &str) -> Result<McpServerProbeOut, FachuanError> {
+        let id = Self::mcp_server_path_id(id)?;
         self.client
             .post_empty(&format!("agent/mcp-servers/{id}/probe"))
             .await
@@ -1041,6 +1061,7 @@ impl LiveCopilotAPI {
 
     /// `DELETE /api/v1/agent/mcp-servers/{id}`：回执只有 `{"deleted": true}`，这里只看成功与否。
     pub async fn delete_mcp_server(&self, id: &str) -> Result<(), FachuanError> {
+        let id = Self::mcp_server_path_id(id)?;
         let _: Value = self
             .client
             .delete(&format!("agent/mcp-servers/{id}"))
@@ -2417,4 +2438,19 @@ mod tests {
         );
         assert!(api.submit_device_tool_result(&bad).await.is_err());
     }
+    #[test]
+    fn mcp_server_path_id_rejects_traversal_and_accepts_uuid_shapes() {
+        assert_eq!(
+            LiveCopilotAPI::mcp_server_path_id("3f2b8c1e-9a4d-4c7e-8b2a-1c2d3e4f5a6b").unwrap(),
+            "3f2b8c1e-9a4d-4c7e-8b2a-1c2d3e4f5a6b"
+        );
+        assert_eq!(LiveCopilotAPI::mcp_server_path_id(" ext_demo_1 ").unwrap(), "ext_demo_1");
+        for bad in ["", "   ", "../x", "a/b", "a?b=1", "a#b", "..", &"x".repeat(65)] {
+            assert!(
+                LiveCopilotAPI::mcp_server_path_id(bad).is_err(),
+                "非法 id 应被拒绝：{bad}"
+            );
+        }
+    }
+
 }
