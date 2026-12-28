@@ -137,3 +137,40 @@ def test_llm_workflow_base_and_head_are_sanitized_refs() -> None:
     assert "is_sha_or_ref" in text, "必须校验 base/head 只含 git ref 字符"
     assert '[[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]]' in text
     assert '[[ "$1" != -* ]]' in text
+
+
+def test_llm_workflow_claude_cli_installed_from_lockfile_with_integrity() -> None:
+    """claude CLI 安装必须走 npm ci + 仓内锁文件（钉版本 + sha512 integrity），不得回到 npm install -g。
+
+    OpenSSF Scorecard Pinned-Dependencies 把 `npm install -g pkg@ver` 判为
+    `npmCommand not pinned by hash`：版本号是可变引用，上游（或接管方）重发同版本
+    tarball 即无感换代码。锁文件里的 `integrity` 是 npm 安装时逐包校验的 sha512。
+    """
+    data = _load(LLM_WORKFLOW)
+    steps = data["jobs"]["llm-privacy-audit"]["steps"]
+    install = next(s for s in steps if "claude CLI" in str(s.get("name", "")))
+    run = str(install.get("run", ""))
+    assert "npm ci" in run, "必须用 npm ci（按 lockfile integrity 校验每个包）"
+    assert "npm install" not in run, "不得回到 npm install（Scorecard 判 unpinned）"
+    assert "--ignore-scripts" in run, "必须加 --ignore-scripts：不执行上游 postinstall"
+    assert install.get("working-directory") == ".github/claude-cli", "锁文件目录必须是 .github/claude-cli"
+
+    cli_dir = REPO_ROOT / ".github" / "claude-cli"
+    manifest = cli_dir / "package.json"
+    lock = cli_dir / "package-lock.json"
+    assert manifest.is_file() and lock.is_file(), "缺少 .github/claude-cli 的 package.json / package-lock.json"
+    import json
+
+    manifest_data = json.loads(manifest.read_text(encoding="utf-8"))
+    deps = manifest_data.get("dependencies") or {}
+    assert deps.get("@anthropic-ai/claude-code") == "2.1.353", "claude-code 版本必须精确钉死"
+    lock_data = json.loads(lock.read_text(encoding="utf-8"))
+    packages = lock_data.get("packages") or {}
+    root_pkg = packages.get("node_modules/@anthropic-ai/claude-code") or {}
+    assert str(root_pkg.get("integrity", "")).startswith("sha512-"), (
+        "锁文件缺 @anthropic-ai/claude-code 的 sha512 integrity"
+    )
+    assert root_pkg.get("version") == "2.1.353"
+    # 平台二进制包也必须带 integrity（否则 linux runner 上装到的是未校验的二进制）
+    linux_bin = packages.get("node_modules/@anthropic-ai/claude-code-linux-x64") or {}
+    assert str(linux_bin.get("integrity", "")).startswith("sha512-"), "锁文件缺 linux-x64 平台包的 sha512 integrity"
