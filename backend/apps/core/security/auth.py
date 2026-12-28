@@ -184,7 +184,7 @@ class JWTOrSessionAuth(HttpBearer):
         # 3. 再尝试 Session 认证(Django Admin 登录)
         if hasattr(request, "user") and request.user and request.user.is_authenticated:
             if request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
-                reason = CsrfViewMiddleware(lambda _req: None).process_view(request, lambda _req: None, (), {})  # type: ignore[return-value, arg-type, arg-type]
+                reason = CsrfViewMiddleware(lambda _req: None).process_view(request, lambda _req: None, (), {})  # type: ignore[return-value, arg-type]
                 if reason is not None:
                     raise PermissionDenied(message="CSRF 校验失败", code="CSRF_FAILED")
             return request.user

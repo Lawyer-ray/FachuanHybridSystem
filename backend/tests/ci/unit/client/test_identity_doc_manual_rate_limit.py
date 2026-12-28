@@ -33,7 +33,7 @@ def _manual_payload(owner_id: str = "u1") -> MergeIdCardManualIn:
     )
 
 
-def test_merge_id_card_manual_rate_limited_after_bucket_exhausted() -> None:
+def test_merge_id_card_manual_rate_limited_after_bucket_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
     """桶打满后第 limit+1 次调用应抛 RateLimitError（未挂装饰器时永不触发）。"""
     # 与实现同口径：装饰器 rate_limit_from_settings("TASK", by_user=True) 在导入时
     # 用 fallback_requests=100 / fallback_window=60 求值。
@@ -44,6 +44,11 @@ def test_merge_id_card_manual_rate_limited_after_bucket_exhausted() -> None:
     owner_id = uuid4().hex
     request.user = SimpleNamespace(id=owner_id, is_authenticated=True)
     payload = _manual_payload(owner_id)
+    # 固定窗口计数（bucket = int(time.time()) // window）：若 600 次调用恰好跨过
+    # 60s 边界，计数会归新桶，第 601 次不抛 RateLimitError → 用例闪红
+    # （2026-12-28 #903 / test_court_sms_collect_api 同型实测命中）。把 time.time
+    # 钉在窗口正中，让计数窗口与墙钟解耦；不改被测限流逻辑。
+    monkeypatch.setattr("apps.core.infrastructure.throttling.time.time", lambda: 3_600_030.0)
 
     with patch("apps.client.api.clientidentitydoc_api._get_id_card_merge_service") as mock_factory:
         mock_service = mock_factory.return_value
