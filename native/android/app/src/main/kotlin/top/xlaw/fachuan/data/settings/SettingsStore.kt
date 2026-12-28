@@ -53,6 +53,11 @@ data class AppSettings(
     val courtSmsLastScanAtMs: Long = 0L,
     /** 可选：4 位手机号尾号，供无私有插件后端过一张网送达核验。 */
     val courtSmsPhoneTail4: String = "",
+    /**
+     * 平板双栏 Bot 侧边栏是否收起（默认展开 = false）。
+     * 仅在宽度 ≥ Expanded 且高度 ≥ Medium 的双栏形态生效；单栏 Modal 抽屉不使用此开关。
+     */
+    val sidebarCollapsed: Boolean = false,
 )
 
 /**
@@ -173,6 +178,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         courtSmsLastSystemId = this[Keys.courtSmsLastSystemId] ?: 0L,
         courtSmsLastScanAtMs = this[Keys.courtSmsLastScanAtMs] ?: 0L,
         courtSmsPhoneTail4 = this[Keys.courtSmsPhoneTail4] ?: "",
+        sidebarCollapsed = this[Keys.sidebarCollapsed] ?: false,
     )
 
     private fun MutablePreferences.write(settings: AppSettings) {
@@ -188,6 +194,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         this[Keys.courtSmsLastSystemId] = settings.courtSmsLastSystemId
         this[Keys.courtSmsLastScanAtMs] = settings.courtSmsLastScanAtMs
         this[Keys.courtSmsPhoneTail4] = settings.courtSmsPhoneTail4
+        this[Keys.sidebarCollapsed] = settings.sidebarCollapsed
         // L4 置顶/归档按账号命名空间存（[updateSessionOrganization]），全局键永不再写入；
         // 顺手清掉旧版本遗留的全局键，避免旧账号元数据长期留在磁盘上（R2-14）。
         remove(LegacyKeys.pinnedSessionIds)
@@ -215,6 +222,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val courtSmsLastSystemId = longPreferencesKey("court_sms_last_system_id")
         val courtSmsLastScanAtMs = longPreferencesKey("court_sms_last_scan_at_ms")
         val courtSmsPhoneTail4 = stringPreferencesKey("court_sms_phone_tail4")
+        val sidebarCollapsed = booleanPreferencesKey("sidebar_collapsed")
     }
 
     /**
