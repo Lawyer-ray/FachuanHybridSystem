@@ -203,13 +203,18 @@ final class MacTypeWideLayoutTests: XCTestCase {
     func testOutlinePanelMetricsShrinksToContentWithoutBlankTail() {
         let metrics = TurnOutlinePanelMetrics.self
         // 4 行：无 +82 固定留白，按 4*44 + 3*3 + header 34 + padding 20 + gap 3 精确计算。
-        let four = metrics.panelHeight(turnCount: 4)
-        let expectedFour: CGFloat = 20 + 34 + 3 + 4 * 44 + 3 * 3
+        let four: CGFloat = metrics.panelHeight(turnCount: 4)
+        let padPart: CGFloat = CGFloat(metrics.padding) * 2
+        let headerPart: CGFloat = CGFloat(metrics.headerHeight)
+        let gapPart: CGFloat = CGFloat(metrics.rowSpacing)
+        let rowPart: CGFloat = CGFloat(4) * CGFloat(metrics.rowBaseHeight)
+        let rowGapPart: CGFloat = CGFloat(3) * CGFloat(metrics.rowSpacing)
+        let expectedFour: CGFloat = padPart + headerPart + gapPart + rowPart + rowGapPart
         XCTAssertEqual(four, expectedFour, accuracy: 0.001)
         XCTAssertLessThan(four, 260, "4 行 popover 紧贴内容（242 = 自身精确高度），无 +82 固定留白")
         // 12 行：恰好 360 视口封顶（含行距），总高不再爆炸。
-        let twelve = metrics.panelHeight(turnCount: 12)
-        let expectedTwelve: CGFloat = 20 + 34 + 3 + metrics.scrollMaxHeight
+        let twelve: CGFloat = metrics.panelHeight(turnCount: 12)
+        let expectedTwelve: CGFloat = padPart + headerPart + gapPart + CGFloat(metrics.scrollMaxHeight)
         XCTAssertEqual(metrics.viewportHeight(turnCount: 12), metrics.scrollMaxHeight)
         XCTAssertEqual(twelve, expectedTwelve, accuracy: 0.001)
         // 13 行：封顶不再增长（内部滚动）。
@@ -219,7 +224,8 @@ final class MacTypeWideLayoutTests: XCTestCase {
         XCTAssertEqual(metrics.viewportHeight(turnCount: 0), 0)
         // 字号联动：160% 下行高/间隙小步放大但受几何曲线封顶。
         XCTAssertGreaterThan(metrics.rowHeight(textScale: 1.6), metrics.rowHeight(textScale: 1.0))
-        XCTAssertLessThanOrEqual(metrics.rowHeight(textScale: 1.6), metrics.rowBaseHeight * FachuanGeometryScale.maximum + 0.001)
+        let maxRowHeight: CGFloat = CGFloat(metrics.rowBaseHeight) * CGFloat(FachuanGeometryScale.maximum) + 0.001
+        XCTAssertLessThanOrEqual(metrics.rowHeight(textScale: 1.6), maxRowHeight)
     }
 
     func testOutlineListSourceUsesAdaptiveHeightAndRedesignedRow() throws {
@@ -287,21 +293,24 @@ final class MacTypeWideLayoutTests: XCTestCase {
     // MARK: - 6. SessionFindSheet 紧凑重设计
 
     func testSessionFindSheetLayoutHeightsShrinkToContent() {
-        let empty = SessionFindLayout.sheetHeight(hitCount: 0)
-        let pad = SessionFindLayout.panelPadding
-        let spacing = SessionFindLayout.sectionSpacing
-        XCTAssertEqual(
-            empty,
-            pad * 2 + SessionFindLayout.searchBarHeight + spacing + SessionFindLayout.infoRowHeight
-                + spacing + SessionFindLayout.emptyStateHeight + spacing + SessionFindLayout.footerHeight,
-            accuracy: 0.001
-        )
+        let empty: CGFloat = SessionFindLayout.sheetHeight(hitCount: 0)
+        let pad: CGFloat = CGFloat(SessionFindLayout.panelPadding) * 2
+        let spacing: CGFloat = CGFloat(SessionFindLayout.sectionSpacing) * 3
+        let chrome: CGFloat = pad
+            + CGFloat(SessionFindLayout.searchBarHeight)
+            + CGFloat(SessionFindLayout.infoRowHeight)
+            + CGFloat(SessionFindLayout.footerHeight)
+            + spacing
+        let expectedEmpty: CGFloat = chrome + CGFloat(SessionFindLayout.emptyStateHeight)
+        XCTAssertEqual(empty, expectedEmpty, accuracy: 0.001)
         XCTAssertLessThanOrEqual(empty, 190, "未输入时整张 sheet 约 176，不再被系统撑成 480×300")
-        let three = SessionFindLayout.sheetHeight(hitCount: 3)
-        XCTAssertEqual(three, empty - SessionFindLayout.emptyStateHeight + SessionFindLayout.resultsHeight(hitCount: 3), accuracy: 0.001)
+        let three: CGFloat = SessionFindLayout.sheetHeight(hitCount: 3)
+        let expectedThree: CGFloat = chrome + SessionFindLayout.resultsHeight(hitCount: 3)
+        XCTAssertEqual(three, expectedThree, accuracy: 0.001)
         XCTAssertLessThanOrEqual(three, 320, "3 条结果约 300 左右，无大块留白")
-        let many = SessionFindLayout.sheetHeight(hitCount: 30)
-        XCTAssertEqual(many, empty - SessionFindLayout.emptyStateHeight + SessionFindLayout.resultsMaxHeight, accuracy: 0.001)
+        let many: CGFloat = SessionFindLayout.sheetHeight(hitCount: 30)
+        let expectedMany: CGFloat = chrome + CGFloat(SessionFindLayout.resultsMaxHeight)
+        XCTAssertEqual(many, expectedMany, accuracy: 0.001)
         XCTAssertGreaterThan(SessionFindLayout.sheetHeight(hitCount: 1, textScale: 1.6), SessionFindLayout.sheetHeight(hitCount: 1, textScale: 1.0))
     }
 
