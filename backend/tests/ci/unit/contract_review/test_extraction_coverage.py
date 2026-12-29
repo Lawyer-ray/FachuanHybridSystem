@@ -58,6 +58,36 @@ class TestTitleExtractor:
         result = extractor.extract_title(mock_doc)
         assert result == "房屋买卖合同"
 
+    def test_extract_title_does_not_log_title_text(self, caplog: pytest.LogCaptureFixture):
+        """V3-08-1：合同标题含当事人名，日志只记长度不记原文。"""
+        from apps.contract_review.services.extraction.title_extractor import TitleExtractor
+
+        title = "甲方某某与乙方某某房屋买卖合同"
+        extractor = TitleExtractor()
+        mock_doc = MagicMock()
+        para = MagicMock()
+        para.text = title
+        mock_doc.paragraphs = [para]
+        with caplog.at_level("INFO"):
+            assert extractor.extract_title(mock_doc) == title
+        assert title not in caplog.text
+        assert f"len={len(title)}" in caplog.text
+
+    def test_fallback_paragraph_does_not_log_text(self, caplog: pytest.LogCaptureFixture):
+        """首段回退分支同样只记长度。"""
+        from apps.contract_review.services.extraction.title_extractor import TitleExtractor
+
+        first = "当事人：甲某 乙某"
+        extractor = TitleExtractor()
+        mock_doc = MagicMock()
+        para = MagicMock()
+        para.text = first
+        mock_doc.paragraphs = [para]
+        with caplog.at_level("INFO"):
+            assert extractor.extract_title(mock_doc) == first
+        assert first not in caplog.text
+        assert f"len={len(first)}" in caplog.text
+
 
 class TestPartyIdentifier:
     def test_identify_parties_abbrev_format(self):

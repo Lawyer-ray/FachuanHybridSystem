@@ -27,7 +27,7 @@ class ResponseParserMixin:
             content = response["message"]["content"]
             parsed = self._extract_json_from_response(content)
             if parsed is None:
-                logger.warning("无法从响应中提取 JSON: %s", content[:200])
+                logger.warning("无法从响应中提取 JSON: len=%d", len(content))
                 return result
             case_number = parsed.get("case_number")
             if case_number and case_number.lower() != "null":
@@ -50,7 +50,7 @@ class ResponseParserMixin:
             content = response["message"]["content"]
             parsed = self._extract_json_from_response(content)
             if parsed is None:
-                logger.warning("无法从响应中提取 JSON: %s", content[:200])
+                logger.warning("无法从响应中提取 JSON: len=%d", len(content))
                 return result
             case_number = parsed.get("case_number")
             if case_number and case_number.lower() != "null":

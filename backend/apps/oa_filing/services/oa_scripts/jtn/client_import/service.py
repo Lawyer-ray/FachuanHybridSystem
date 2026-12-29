@@ -141,7 +141,7 @@ class JtnClientImportScript:  # pragma: no cover
             if data is None:
                 data = OACustomerData(name=item.name, client_type=item.client_type)
 
-            logger.info("处理详情 [%d/%d]: %s", index, len(all_items), item.name)
+            logger.info("处理详情 [%d/%d]: name_len=%d", index, len(all_items), len(item.name))
             self._emit_progress(
                 "import_progress",
                 index=index,
@@ -219,7 +219,7 @@ class JtnClientImportScript:  # pragma: no cover
 
             self._emit_progress("import_started", total_count=len(all_items), message="开始导入当事人")
             for i, item in enumerate(all_items):
-                logger.info("处理详情 [%d/%d]: %s", i + 1, len(all_items), item.name)
+                logger.info("处理详情 [%d/%d]: name_len=%d", i + 1, len(all_items), len(item.name))
                 self._emit_progress(
                     "import_progress",
                     index=i + 1,
@@ -483,7 +483,7 @@ class JtnClientImportScript:  # pragma: no cover
                     data = await self._fetch_customer_detail_via_http(client=client, item=item)
                     results.append((idx, data))
                 except Exception as exc:
-                    logger.warning("HTTP 提取客户详情异常 %s(%s): %s", item.name, item.key_id, exc)
+                    logger.warning("HTTP 提取客户详情异常 (%s): %s", item.key_id, exc)
                     results.append((idx, None))
         return results
 
@@ -522,7 +522,7 @@ class JtnClientImportScript:  # pragma: no cover
                 try:
                     fallback_map[item.key_id] = await self._fetch_customer_detail(item)
                 except Exception as exc:
-                    logger.warning("Playwright 兜底客户详情异常 %s(%s): %s", item.name, item.key_id, exc)
+                    logger.warning("Playwright 兜底客户详情异常 (%s): %s", item.key_id, exc)
                     fallback_map[item.key_id] = None
         return fallback_map
 
@@ -578,11 +578,11 @@ class JtnClientImportScript:  # pragma: no cover
             elif "企业" in normalized:
                 data.client_type = "legal"
         except Exception as exc:
-            logger.warning("解析客户详情异常 %s: %s", customer_name, exc)
+            logger.warning("解析客户详情异常 name_len=%d: %s", len(customer_name or ""), exc)
 
         logger.info(
-            "解析客户详情完成: %s, type=%s, 已提取字段: phone=%s, address=%s, id=%s",
-            data.name,
+            "解析客户详情完成: name_len=%d, type=%s, 已提取字段: phone=%s, address=%s, id=%s",
+            len(data.name or ""),
             data.client_type,
             bool(data.phone),
             bool(data.address),
@@ -724,7 +724,7 @@ class JtnClientImportScript:  # pragma: no cover
                         continue
                     client_type = "legal" if "企业" in type_text else "natural"
                     customers.append(CustomerListItem(name=name_text, client_type=client_type, key_id=key_id))
-                    logger.info("发现客户: %s (%s), KeyID: %s", name_text, client_type, key_id)
+                    logger.info("发现客户: type=%s name_len=%d KeyID: %s", client_type, len(name_text), key_id)
             except Exception as exc:
                 logger.warning("提取客户行异常: %s", exc)
                 continue
@@ -736,7 +736,7 @@ class JtnClientImportScript:  # pragma: no cover
         page = self._page
         assert page is not None
 
-        logger.info("进入客户详情: %s (KeyID: %s)", item.name, item.key_id)
+        logger.info("进入客户详情: name_len=%d (KeyID: %s)", len(item.name), item.key_id)
 
         try:
             detail_url = f"{_BASE_URL}/CustomerInfor.aspx?KeyID={item.key_id}&Category=A&FirstModel=PROJECT&SecondModel=PROJECT001"
@@ -747,7 +747,7 @@ class JtnClientImportScript:  # pragma: no cover
             return data
 
         except Exception as exc:
-            logger.warning("提取客户详情异常 %s: %s", item.name, exc)
+            logger.warning("提取客户详情异常 %s: %s", item.key_id, exc)
             return None
 
     async def _parse_customer_detail(self, customer_name: str, client_type: str) -> OACustomerData:  # pragma: no cover

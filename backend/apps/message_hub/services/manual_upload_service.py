@@ -308,9 +308,7 @@ def save_draft(message_id: int, draft: dict[str, Any]) -> InboxMessage:
     return message
 
 
-def set_draft_status(
-    message_id: int, status: str, assign: dict[str, Any] | None = None
-) -> InboxMessage:
+def set_draft_status(message_id: int, status: str, assign: dict[str, Any] | None = None) -> InboxMessage:
     """只改草稿的 status / assign，draft_state 的其余字段原样保留。
 
     与 save_draft 的整份覆盖不同，合并必须落在服务端并锁行：前端「GET 详情取整份
@@ -337,7 +335,7 @@ def rename_manual_message(message: InboxMessage, subject: str) -> InboxMessage:
         name = name[:512]
     message.subject = name
     message.save(update_fields=["subject"])
-    logger.info("材料包 %s 重命名为 %s", message.pk, name)
+    logger.info("材料包 %s 重命名 len=%d", message.pk, len(name))
     return message
 
 
@@ -422,7 +420,7 @@ def delete_manual_message(message: InboxMessage) -> int:
         if delete_media_file(local_path):
             deleted += 1
         else:
-            logger.warning("收件箱消息 id=%s 删除后残留附件未清理: %s", pk, local_path)
+            logger.warning("收件箱消息 id=%s 删除后残留附件未清理: name=%s", pk, Path(local_path).name)
 
     _purge_derived_split_data(pk, split_targets)
     _purge_message_thumbnails(pk)
@@ -473,8 +471,8 @@ def _purge_derived_split_data(
             )
         except Exception:
             logger.warning(
-                "回收材料派生数据失败（可留待孤儿回收）: message=%s file=%s",
+                "回收材料派生数据失败（可留待孤儿回收）: message=%s file_len=%d",
                 message_id,
-                name,
+                len(name),
                 exc_info=True,
             )

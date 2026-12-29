@@ -100,7 +100,7 @@ def extract_json(text: str) -> dict[str, object] | None:
         if isinstance(data, dict):
             return data
     except json.JSONDecodeError:
-        logger.warning("相似度JSON解析失败", extra={"preview": text[:200]})
+        logger.warning("相似度JSON解析失败", extra={"chars": len(text)})
 
     return None
 

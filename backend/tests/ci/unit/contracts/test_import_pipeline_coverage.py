@@ -606,6 +606,40 @@ class TestImportWorkLogSuggestions:
             )
         assert count == 1
 
+    def test_work_log_body_not_logged(self, caplog: pytest.LogCaptureFixture):
+        """V3-08-1：重复跳过与失败分支的日志只记正文长度，不得把工作日志正文写进 extra。"""
+        pipeline = _make_pipeline()
+        case_service = MagicMock()
+        case_service.get_cases_by_contract.return_value = [MagicMock(id=77)]
+        secret_body = "与委托人沟通：对方承认欠款五十万元"
+
+        def _create(**kwargs: Any) -> Any:
+            if kwargs["content"] == "失败正文甲":
+                raise RuntimeError("db down")
+            return MagicMock()
+
+        case_service.create_case_log_internal.side_effect = _create
+        with (
+            patch("apps.core.interfaces.ServiceLocator.get_case_service", return_value=case_service),
+            patch("apps.cases.models.CaseLog") as case_log_model,
+            caplog.at_level("DEBUG", logger="apps.contracts"),
+        ):
+            case_log_model.objects.filter.return_value.values_list.return_value = [secret_body]
+            pipeline._import_work_log_suggestions(
+                contract_id=1,
+                confirmed_logs=[
+                    {"content": secret_body, "date": ""},
+                    {"content": "失败正文甲", "date": ""},
+                ],
+            )
+
+        logged = "\n".join(record.getMessage() for record in caplog.records)
+        extras = [str(vars(record)) for record in caplog.records]
+        assert secret_body not in logged
+        assert "失败正文甲" not in logged
+        assert secret_body not in "".join(extras)
+        assert "失败正文甲" not in "".join(extras)
+
     @pytest.mark.django_db
     def test_confirmed_logs_persisted_in_payload(self, tmp_path: Path):
         src = tmp_path / "带日志.pdf"

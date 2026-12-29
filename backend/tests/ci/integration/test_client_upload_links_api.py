@@ -534,7 +534,12 @@ def test_project_folder_link_upload_lands_in_client_materials_with_date_dir(
     # 台账只留最近 200 条：超出上限丢最早的（磁盘文件不动）
     ClientUploadLink.objects.filter(pk=body["id"]).update(
         uploaded_files=[
-            {"filename": f"历史{i}.pdf", "size": 1, "subpath": "客户资料/2020.01.01-历史", "at": "2020-01-01T00:00:00+00:00"}
+            {
+                "filename": f"历史{i}.pdf",
+                "size": 1,
+                "subpath": "客户资料/2020.01.01-历史",
+                "at": "2020-01-01T00:00:00+00:00",
+            }
             for i in range(200)
         ]
     )
@@ -568,3 +573,19 @@ def test_project_folder_link_requires_bound_folder(authenticated_client, law_fir
     payload = resp.json()
     assert payload.get("code") == "LINK_FOLDER_REQUIRED"
     assert "绑定" in payload.get("message", "")
+
+
+def test_upload_link_logs_omit_title_and_subpath(authenticated_client, law_firm, tmp_path, settings, caplog):
+    """V3-08-1：上传链接的标题与批次目录（含客户备注）只记长度，不写原文。"""
+    import logging
+
+    settings.MEDIA_ROOT = str(tmp_path)
+    with caplog.at_level(logging.INFO, logger="apps.message_hub"):
+        body, _token = _create_link(
+            authenticated_client,
+            title="张三·买卖合同纠纷·证据材料",
+            note="",
+        )
+    assert body["title"] == "张三·买卖合同纠纷·证据材料"
+    assert "张三" not in caplog.text
+    assert "title_len=" in caplog.text

@@ -248,7 +248,7 @@ def ensure_batch_dir(*, contract_id: int, materials_subpath: str, remark: str, u
             perm_open_access=False,
         )
         if any(str(folder.get("name") or "") == name for folder in _folders_of(entries)):
-            logger.info("客户上传日期目录已存在 contract=%s subpath=%s", contract_id, subpath)
+            logger.info("客户上传日期目录已存在 contract=%s subpath_len=%d", contract_id, len(subpath))
             return subpath
         raise ValidationException(
             f"无法创建日期目录「{name}」，请检查绑定文件夹的写权限",
@@ -349,7 +349,7 @@ def create_upload_link(
         expires_at=timezone.now() + timedelta(days=days),
         status=UploadLinkStatus.ACTIVE,
     )
-    logger.info("创建客户上传链接 id=%s title=%s contract=%s", link.pk, name, contract_id)
+    logger.info("创建客户上传链接 id=%s title_len=%d contract=%s", link.pk, len(name), contract_id)
     return link, token
 
 
@@ -545,10 +545,10 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
             locked.last_uploaded_at = now
             locked.save(update_fields=["used_bytes", "pack_count", "last_uploaded_at", "uploaded_files", "updated_at"])
             logger.info(
-                "链接上传落项目文件夹: link=%s contract=%s subpath=%s files=%d",
+                "链接上传落项目文件夹: link=%s contract=%s subpath_len=%d files=%d",
                 locked.pk,
                 locked.contract_id,
-                batch_subpath,
+                len(batch_subpath),
                 len(saved_list),
             )
             return LinkUploadResult(
