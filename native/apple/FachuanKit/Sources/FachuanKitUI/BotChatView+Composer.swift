@@ -64,6 +64,7 @@ extension BotChatView {
 
     var composerWithPanels: some View {
         composer
+            .onAppear { MainThreadLoadMeter.shared.installIfNeeded() }
             .background {
                 // 面板跟随单稿失效；同一会话提交后保留 TextEditor 焦点，下一句可直接输入。
                 Color.clear
