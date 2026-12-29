@@ -10,6 +10,7 @@ from django.db.models import Q, QuerySet
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.urls import path, reverse
 from django.utils.html import format_html
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from apps.core.admin.filters import date_filter
 from apps.core.http.download import content_disposition
@@ -206,7 +207,11 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             Q(created_by__law_firm_id=law_firm_id) | Q(credential__lawyer__law_firm_id=law_firm_id)
         ).distinct()
 
+    @xframe_options_sameorigin
     def preview_view(self, request: HttpRequest, task_id: int) -> HttpResponse:  # pragma: no cover
+        # 变更页 preview_html_field 用同源 <iframe> 嵌入本视图：非 DEBUG 下全局
+        # X_FRAME_OPTIONS=DENY 会拦掉它，这里只对本预览放宽到同源（admin CSP 已带
+        # frame-ancestors 'self'）。
         if not self.has_view_permission(request):
             raise PermissionDenied
         task = self._get_accessible_task(request, task_id)
