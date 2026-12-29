@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -18,6 +19,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "check-swift-ratchets.py"
 SPEC = importlib.util.spec_from_file_location("check_swift_ratchets", SCRIPT)
 assert SPEC and SPEC.loader
 ratchets = importlib.util.module_from_spec(SPEC)
+# dataclass 解析延迟注解时会按模块名查询 sys.modules，与常规 import 保持一致。
+sys.modules[SPEC.name] = ratchets
 SPEC.loader.exec_module(ratchets)
 SHIPPED_BASELINE = SCRIPT.parent / "swift-line-ratchet.json"
 REPO_ROOT = SCRIPT.parents[3]

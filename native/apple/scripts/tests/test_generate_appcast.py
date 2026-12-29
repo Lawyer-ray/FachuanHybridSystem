@@ -70,6 +70,34 @@ class GenerateAppcastTests(unittest.TestCase):
     def load_xml(self) -> ET.Element:
         return ET.fromstring((self.out / "appcast.xml").read_text(encoding="utf-8"))
 
+    def test_signed_feed_requires_https_before_writing_files(self) -> None:
+        for url in ("http://download.example.org/a.dmg", "https:///a.dmg",
+                    "https://user@download.example.org/a.dmg", "https://download.example.org:bad/a.dmg"):
+            with self.subTest(url=url):
+                rc, output = run_cli(*self.base_args(
+                    "--ed-signature", ED_SIG, "--require-ed-signature", "--download-url", url,
+                ))
+                self.assertNotEqual(rc, 0)
+                self.assertIn("HTTPS", output)
+                self.assertNotIn(url, output)
+                self.assertFalse(self.out.exists())
+
+    def test_signed_feed_checks_retained_delta_links(self) -> None:
+        existing = self.tmp / "history.xml"
+        existing.write_text(
+            f'<rss xmlns:sparkle="{SPARKLE_NS}"><channel><item>'
+            '<enclosure url="https://download.example.org/app.dmg"/>'
+            '<sparkle:deltas><enclosure url="http://download.example.org/app.delta"/></sparkle:deltas>'
+            '</item></channel></rss>',
+            encoding="utf-8",
+        )
+        rc, output = run_cli(*self.base_args(
+            "--ed-signature", ED_SIG, "--require-ed-signature", "--existing-appcast", existing,
+        ))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("HTTPS", output)
+        self.assertFalse(self.out.exists())
+
     def test_legacy_defaults_keep_old_behavior(self) -> None:
         rc, output = run_cli(*self.base_args())
         self.assertEqual(rc, 0, output)
