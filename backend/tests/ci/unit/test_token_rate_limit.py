@@ -76,14 +76,30 @@ class TestTokenRateLimitMiddleware:
             assert result == "ok"
             mock_cache.incr.assert_called()
 
-    def test_cache_exception_passes_through(self):
+    def test_cache_exception_blocks_by_default(self):
+        """令牌端点默认 fail-closed：计数故障时 429，不把登录/刷新暴露给无上限猜测。"""
         get_response = MagicMock(return_value="ok")
         middleware = TokenRateLimitMiddleware(get_response)
         request = self._make_request()
         with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
             mock_cache.add.side_effect = Exception("cache down")
             result = middleware(request)
-            assert result == "ok"
+        assert result.status_code == 429
+        assert result.content
+        get_response.assert_not_called()
+
+    def test_cache_exception_passes_through_when_explicitly_disabled(self, monkeypatch):
+        """显式 FACHUAN_TOKEN_RL_FAIL_CLOSED=0 时回退全局 fail-open（可用性 opt-out）。"""
+        monkeypatch.setenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", "0")
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        get_response = MagicMock(return_value="ok")
+        middleware = TokenRateLimitMiddleware(get_response)
+        request = self._make_request()
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.add.side_effect = Exception("cache down")
+            result = middleware(request)
+        assert result == "ok"
+        get_response.assert_called_once()
 
     def test_xff_ip(self):
         get_response = MagicMock(return_value="ok")
@@ -142,12 +158,23 @@ class TestAsyncCheckRate:
             mock_cache.aset.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_cache_exception_fails_open(self, monkeypatch):
-        monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
+    async def test_cache_exception_fails_closed_by_default(self, monkeypatch):
+        """令牌端点默认 fail-closed（V2 F1）：全局 fail-open 不影响 token 端点。"""
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        monkeypatch.delenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", raising=False)
         with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
             mock_cache.aadd = AsyncMock(side_effect=Exception("cache down"))
             count = await TokenRateLimitMiddleware._async_check_rate("bucket")
-            assert count == 0  # 缓存故障时默认放行（FACHUAN_RL_FAIL_OPEN 默认 1）
+            assert count > 10
+
+    @pytest.mark.asyncio
+    async def test_cache_exception_fails_open_when_explicitly_disabled(self, monkeypatch):
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        monkeypatch.setenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", "0")
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.aadd = AsyncMock(side_effect=Exception("cache down"))
+            count = await TokenRateLimitMiddleware._async_check_rate("bucket")
+            assert count == 0
 
     @pytest.mark.asyncio
     async def test_cache_exception_fail_closed_when_env_zero(self, monkeypatch):
@@ -173,6 +200,18 @@ async def test_token_counter_failure_policy(monkeypatch, global_open, strict, bl
     assert (sync_count > 10) is blocked
 
 
+@pytest.mark.asyncio
+async def test_token_counter_failure_defaults_to_fail_closed(monkeypatch):
+    """两个开关都不设：token 端点默认 fail-closed（F1）。"""
+    monkeypatch.delenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", raising=False)
+    monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
+    with patch("apps.core.middleware.token_rate_limit.cache") as counter:
+        counter.add.side_effect = RuntimeError("cache unavailable")
+        counter.aadd = AsyncMock(side_effect=RuntimeError("cache unavailable"))
+        assert TokenRateLimitMiddleware._sync_check_rate("bucket") > 10
+        assert await TokenRateLimitMiddleware._async_check_rate("bucket") > 10
+
+
 class TestSyncCountRecoveryAndFailMode:
     """同步计数路径：incr 过期恢复 + FACHUAN_RL_FAIL_OPEN 开关。"""
 
@@ -184,6 +223,21 @@ class TestSyncCountRecoveryAndFailMode:
             assert count == 1
             assert mock_cache.add.call_count == 2
             mock_cache.set.assert_not_called()
+
+    def test_fail_closed_blocks_request_by_default(self, monkeypatch):
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        monkeypatch.delenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", raising=False)
+        get_response = MagicMock(return_value="ok")
+        middleware = TokenRateLimitMiddleware(get_response)
+        request = MagicMock()
+        request.path = "/api/v1/token/"
+        request.method = "POST"
+        request.META = {"REMOTE_ADDR": "127.0.0.1", "HTTP_X_FORWARDED_FOR": ""}
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.add.side_effect = RuntimeError("cache down")
+            result = middleware(request)
+        assert result.status_code == 429
+        get_response.assert_not_called()
 
     def test_fail_closed_blocks_request_when_env_zero(self, monkeypatch):
         monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
