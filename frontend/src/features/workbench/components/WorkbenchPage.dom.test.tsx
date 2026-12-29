@@ -214,15 +214,15 @@ describe('WorkbenchPage FilterBar 交互下推', () => {
   })
 })
 
-describe('WorkbenchPage 诉讼案件 / 非诉项目两个一级入口', () => {
-  it('诉讼页：标题「诉讼案件」、摘要用诉讼量词、列表请求带 caseGroup=litigation，类目只留诉讼类', async () => {
+describe('WorkbenchPage 诉讼 / 非诉两个一级入口', () => {
+  it('诉讼页：标题「诉讼」、摘要用诉讼量词、列表请求带 caseGroup=litigation，类目只留诉讼类', async () => {
     listPageMock.mockResolvedValue(makePage({ status_counts: { active: 2 } }))
     setupUi('/projects/litigation')
-    expect(await screen.findByRole('heading', { name: '诉讼案件' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '诉讼' })).toBeTruthy()
     expect(await screen.findByText('王五委托')).toBeTruthy()
     expect(listPageMock).toHaveBeenCalledWith(expect.objectContaining({ caseGroup: 'litigation' }))
     expect(
-      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '2 个诉讼案件 · 2 在办'),
+      screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '2 个诉讼 · 2 在办'),
     ).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /筛选/ }))
@@ -236,9 +236,9 @@ describe('WorkbenchPage 诉讼案件 / 非诉项目两个一级入口', () => {
     )
   })
 
-  it('非诉页：标题「非诉项目」、请求带 caseGroup=nonlitigation，类目固定为 常法顾问/专项服务', async () => {
+  it('非诉页：标题「非诉」、请求带 caseGroup=nonlitigation，类目固定为 常法顾问/专项服务', async () => {
     setupUi('/projects/nonlitigation')
-    expect(await screen.findByRole('heading', { name: '非诉项目' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '非诉' })).toBeTruthy()
     expect(listPageMock).toHaveBeenCalledWith(expect.objectContaining({ caseGroup: 'nonlitigation' }))
 
     fireEvent.click(screen.getByRole('button', { name: /筛选/ }))
@@ -264,13 +264,13 @@ describe('WorkbenchPage 诉讼案件 / 非诉项目两个一级入口', () => {
   it('诉讼/非诉页空态文案随组变化', async () => {
     listPageMock.mockResolvedValue(makePage({ items: [], total: 0, status_counts: {} }))
     setupUi('/projects/litigation')
-    expect(await screen.findByText('还没有诉讼案件')).toBeTruthy()
+    expect(await screen.findByText('还没有诉讼')).toBeTruthy()
     expect(screen.queryByText('还没有项目数据')).toBeNull()
 
     cleanup()
     listPageMock.mockResolvedValue(makePage({ items: [], total: 0, status_counts: {} }))
     setupUi('/projects/nonlitigation')
-    expect(await screen.findByText('还没有非诉项目')).toBeTruthy()
+    expect(await screen.findByText('还没有非诉')).toBeTruthy()
   })
 
   it('/projects 兼容页保持现状：不传 caseGroup，显示全部类目', async () => {

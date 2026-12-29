@@ -184,9 +184,9 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     await screen.findByText('home-page')
     const headerBefore = header()
 
-    fireEvent.click(screen.getByRole('link', { name: '诉讼案件' }))
-    await waitFor(() => expect(current('诉讼案件')).toBe('page'))
-    expect(current('非诉项目')).toBeNull()
+    fireEvent.click(screen.getByRole('link', { name: '诉讼' }))
+    await waitFor(() => expect(current('诉讼')).toBe('page'))
+    expect(current('非诉')).toBeNull()
     // 修复前：此刻整页（含 header）已被「正在加载…」替换
     expect(header()).toBe(headerBefore)
     expect(screen.getByText('home-page')).toBeTruthy()
@@ -196,7 +196,7 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     expect(await screen.findByText('cases-page')).toBeTruthy()
     expect(screen.queryByText('home-page')).toBeNull()
     expect(header()).toBe(headerBefore)
-    expect(current('诉讼案件')).toBe('page')
+    expect(current('诉讼')).toBe('page')
   })
 
   it('登录后空闲预载主入口 chunk；悬停导航入口再预取一次', async () => {
@@ -206,9 +206,9 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     expect(stubs.preloadHomePage).toHaveBeenCalledTimes(1)
     expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(3)
 
-    fireEvent.mouseEnter(screen.getByRole('link', { name: '诉讼案件' }))
+    fireEvent.mouseEnter(screen.getByRole('link', { name: '诉讼' }))
     expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(4)
-    fireEvent.mouseEnter(screen.getByRole('link', { name: '非诉项目' }))
+    fireEvent.mouseEnter(screen.getByRole('link', { name: '非诉' }))
     expect(stubs.preloadWorkbenchPage).toHaveBeenCalledTimes(5)
   })
 

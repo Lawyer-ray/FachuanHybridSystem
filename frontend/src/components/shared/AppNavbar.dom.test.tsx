@@ -113,7 +113,7 @@ afterEach(() => {
 })
 
 describe('AppNavbar 渲染与全局检索', () => {
-  it('渲染品牌（点击回首页）、三个直出导航入口（预处理/诉讼案件/非诉项目）与检索按钮，不再渲染汉堡按钮与首页按钮', () => {
+  it('渲染品牌（点击回首页）、三个直出导航入口（预处理/诉讼/非诉）与检索按钮，不再渲染汉堡按钮与首页按钮', () => {
     setupUi()
     expect(screen.getByText('法穿')).toBeTruthy()
     expect(screen.getByText('SI Copilot')).toBeTruthy()
@@ -124,8 +124,8 @@ describe('AppNavbar 渲染与全局检索', () => {
     expect(screen.queryByRole('link', { name: '首页' })).toBeNull()
     expect(screen.queryByRole('button', { name: '菜单' })).toBeNull()
     expect(screen.getByRole('link', { name: '预处理' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: '诉讼案件' }).getAttribute('href')).toBe('/projects/litigation')
-    expect(screen.getByRole('link', { name: '非诉项目' }).getAttribute('href')).toBe('/projects/nonlitigation')
+    expect(screen.getByRole('link', { name: '诉讼' }).getAttribute('href')).toBe('/projects/litigation')
+    expect(screen.getByRole('link', { name: '非诉' }).getAttribute('href')).toBe('/projects/nonlitigation')
     // 「项目」拆为诉讼/非诉两个一级入口，不再有笼统的「项目」入口
     expect(screen.queryByRole('link', { name: '项目' })).toBeNull()
     // 收件箱已并入预处理：不应再出现独立的一级入口
@@ -343,9 +343,9 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     const { onPrefetch } = setupNav()
     fireEvent.mouseEnter(screen.getByRole('link', { name: '预处理' }))
     expect(onPrefetch).toHaveBeenCalledWith('/material-prep')
-    fireEvent.focus(screen.getByRole('link', { name: '诉讼案件' }))
+    fireEvent.focus(screen.getByRole('link', { name: '诉讼' }))
     expect(onPrefetch).toHaveBeenCalledWith('/projects/litigation')
-    fireEvent.mouseEnter(screen.getByRole('link', { name: '非诉项目' }))
+    fireEvent.mouseEnter(screen.getByRole('link', { name: '非诉' }))
     expect(onPrefetch).toHaveBeenCalledWith('/projects/nonlitigation')
   })
 
@@ -364,36 +364,36 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     expect(current('预处理')).toBeNull()
   })
 
-  it('点击「诉讼案件」与「非诉项目」：各自跳转并只高亮当前入口，另一入口取消高亮', async () => {
+  it('点击「诉讼」与「非诉」：各自跳转并只高亮当前入口，另一入口取消高亮', async () => {
     setupNav()
-    fireEvent.click(screen.getByRole('link', { name: '诉讼案件' }))
+    fireEvent.click(screen.getByRole('link', { name: '诉讼' }))
     expect(await screen.findByText('litigation-page')).toBeTruthy()
     expect(screen.getByText('path:/projects/litigation')).toBeTruthy()
-    expect(current('诉讼案件')).toBe('page')
-    expect(current('非诉项目')).toBeNull()
+    expect(current('诉讼')).toBe('page')
+    expect(current('非诉')).toBeNull()
     expect(current('法穿SI Copilot')).toBeNull()
 
-    fireEvent.click(screen.getByRole('link', { name: '非诉项目' }))
+    fireEvent.click(screen.getByRole('link', { name: '非诉' }))
     expect(await screen.findByText('nonlitigation-page')).toBeTruthy()
-    expect(current('非诉项目')).toBe('page')
-    expect(current('诉讼案件')).toBeNull()
+    expect(current('非诉')).toBe('page')
+    expect(current('诉讼')).toBeNull()
   })
 
   it('目标页 chunk 未到：被点标签先行高亮，旧页面保持、不退回 fallback、pathname 未变', async () => {
     setupNav()
-    fireEvent.click(screen.getByRole('link', { name: '诉讼案件' }))
+    fireEvent.click(screen.getByRole('link', { name: '诉讼' }))
     // 乐观高亮是同步提交的高优先级更新，transition 挂起期间就应生效
-    await waitFor(() => expect(current('诉讼案件')).toBe('page'))
+    await waitFor(() => expect(current('诉讼')).toBe('page'))
     expect(current('法穿SI Copilot')).toBeNull()
     // transition 被 React 保住（本用例中诉讼页已立即可达，改用挂起的 /projects 兼容页验证）
-    fireEvent.click(screen.getByRole('link', { name: '非诉项目' }))
+    fireEvent.click(screen.getByRole('link', { name: '非诉' }))
     expect(await screen.findByText('nonlitigation-page')).toBeTruthy()
   })
 
   it('兼容页 /projects 与详情页 /projects/:id 不猜归属：诉讼/非诉都不高亮', () => {
     setupNav()
-    expect(current('诉讼案件')).toBeNull()
-    expect(current('非诉项目')).toBeNull()
+    expect(current('诉讼')).toBeNull()
+    expect(current('非诉')).toBeNull()
   })
 
   it('带修饰键点击（开新标签等）不接管：不跳转、不抢先高亮', () => {
@@ -401,12 +401,12 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     setupNav()
     fireEvent.click(screen.getByRole('link', { name: '预处理' }), { metaKey: true })
-    fireEvent.click(screen.getByRole('link', { name: '诉讼案件' }), { ctrlKey: true })
+    fireEvent.click(screen.getByRole('link', { name: '诉讼' }), { ctrlKey: true })
     expect(screen.getByText('home-page')).toBeTruthy()
     expect(screen.getByText('path:/')).toBeTruthy()
     expect(current('法穿SI Copilot')).toBe('page')
     expect(current('预处理')).toBeNull()
-    expect(current('诉讼案件')).toBeNull()
+    expect(current('诉讼')).toBeNull()
     errorSpy.mockRestore()
   })
 })

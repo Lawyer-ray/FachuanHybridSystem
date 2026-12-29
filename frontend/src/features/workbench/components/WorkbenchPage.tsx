@@ -24,7 +24,7 @@ import { OaBackfillBotPanel } from './OaBackfillBotPanel'
  * 诉讼/非诉由详情页按 lit 选左栏）；右键行 / 👁 = 抽屉预览。
  */
 
-/** 非诉组固定类目：顺序与非诉项目页筛选面板展示一致 */
+/** 非诉组固定类目：顺序与非诉页筛选面板展示一致 */
 const NON_LIT_CATEGORIES: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'advisor', label: '常法顾问' },
   { value: 'special', label: '专项服务' },
@@ -47,16 +47,16 @@ function groupOfPath(pathname: string): ProjectGroup | null {
 const PAGE_COPY: Record<ProjectGroup | 'all', { title: string; unit: string; emptyData: string; emptyFiltered: string }> = {
   all: { title: '项目', unit: '个项目', emptyData: '还没有项目数据', emptyFiltered: '没有匹配的项目' },
   litigation: {
-    title: '诉讼案件',
-    unit: '个诉讼案件',
-    emptyData: '还没有诉讼案件',
-    emptyFiltered: '没有匹配的诉讼案件',
+    title: '诉讼',
+    unit: '个诉讼',
+    emptyData: '还没有诉讼',
+    emptyFiltered: '没有匹配的诉讼',
   },
   nonlitigation: {
-    title: '非诉项目',
-    unit: '个非诉项目',
-    emptyData: '还没有非诉项目',
-    emptyFiltered: '没有匹配的非诉项目',
+    title: '非诉',
+    unit: '个非诉',
+    emptyData: '还没有非诉',
+    emptyFiltered: '没有匹配的非诉',
   },
 }
 
