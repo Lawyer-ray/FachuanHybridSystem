@@ -42,14 +42,14 @@ class TestResolveProviderName:
 
         assert provider_lookup.resolve_provider_name("m2") == "平台乙"
 
-    def test_falls_back_to_highest_priority(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_unknown_model_returns_empty_after_fail_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         providers = [_provider("平台甲", ["m1"], priority=5)]
         monkeypatch.setattr(
             "apps.core.services.llm_provider_service.LLMProviderService.get_providers", lambda: providers
         )
 
-        # 未知模型 → 与真实路由同口径：回落优先级最高的启用平台
-        assert provider_lookup.resolve_provider_name("不存在的模型") == "平台甲"
+        # V2-new-7 fail-closed：与真实路由同口径，未声明模型解析为空串（不按默认平台硬塞）
+        assert provider_lookup.resolve_provider_name("不存在的模型") == ""
 
     def test_empty_when_no_provider(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("apps.core.services.llm_provider_service.LLMProviderService.get_providers", list)

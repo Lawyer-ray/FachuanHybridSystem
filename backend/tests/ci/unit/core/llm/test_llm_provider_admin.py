@@ -293,3 +293,47 @@ class TestChangeFormKeyEditor:
         script_at = html.index('document.addEventListener("DOMContentLoaded", boot)')
         host_at = html.index('id="llm-key-editor"')
         assert script_at < host_at, "脚本应出现在宿主节点之前（这正是必须延迟执行的原因）"
+
+
+class TestBaseUrlHttpsValidation:
+    """V2-new-8：Admin 保存 AI 平台时非本机/内网必须 https。"""
+
+    def _form_class(self) -> Any:
+        from django.contrib.admin.sites import AdminSite
+        from django.test import RequestFactory
+
+        from apps.core.admin.llm_provider_admin import LLMProviderAdmin
+        from apps.core.models import LLMProvider
+
+        request = RequestFactory().get("/admin/")
+        return LLMProviderAdmin(LLMProvider, AdminSite()).get_form(request)
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://192.0.2.10:8000/v1",
+            "http://api.example.test/v1",
+        ],
+    )
+    def test_public_http_rejected(self, base_url: str) -> None:
+        from django.core.exceptions import ValidationError
+
+        form_class = self._form_class()
+        form = form_class(data={"name": "平台", "base_url": base_url, "default_model": "m"})
+        form.cleaned_data = {"base_url": base_url}
+        with pytest.raises(ValidationError, match="必须使用 https"):
+            form.clean_base_url()
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "https://api.example.test/v1/",
+            "http://127.0.0.1:11434/v1",
+            "http://192.168.1.10:8000/v1",
+        ],
+    )
+    def test_https_or_local_http_accepted(self, base_url: str) -> None:
+        form_class = self._form_class()
+        form = form_class(data={"name": "平台", "base_url": base_url, "default_model": "m"})
+        form.cleaned_data = {"base_url": base_url}
+        assert form.clean_base_url() == base_url.rstrip("/")

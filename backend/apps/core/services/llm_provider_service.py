@@ -394,21 +394,22 @@ class LLMProviderService:
 
         幂等：仅当表为空时写入一条基础平台；已存在任何平台则跳过。
         返回 (created, skipped)。
+
+        V2-new-8：不再写入任何公网默认网关；base_url 为空且 ``enabled=False``，
+        由管理员在「AI 平台」中填入地址后再启用。若部署显式设置了
+        ``LLM_DEFAULT_BASE_URL``（且非公网明文 http），才写入该地址但仍不自动启用
+        公网平台——避免空库初始化就把案件内容发往未确认的网关。
         """
         from apps.core.llm.config import LLMConfig
+        from apps.core.llm.provider_endpoint import is_local_or_private_url
         from apps.core.models import LLMProvider
 
         if LLMProvider.objects.exists():
             return (0, 1)
-        # 安全审计 E-16：默认网关回退值为明文 http 公网 IP，LLM 流量（含案件事实）
-        # 会明文外发。网关 https 化前先告警提醒，可用 LLM_DEFAULT_BASE_URL 覆盖。
-        default_base_url = LLMConfig.DEFAULT_OPENAI_COMPATIBLE_BASE_URL
-        if default_base_url.startswith("http://"):
-            logger.warning(
-                "LLM 默认网关为明文 http（%s），LLM 流量将不加密传输；"
-                "请为网关配置 TLS 或通过环境变量 LLM_DEFAULT_BASE_URL 指定 https 地址",
-                default_base_url,
-            )
+        default_base_url = (LLMConfig.DEFAULT_OPENAI_COMPATIBLE_BASE_URL or "").strip()
+        if default_base_url.startswith("http://") and not is_local_or_private_url(default_base_url):
+            logger.warning("忽略公网明文 HTTP 的 LLM_DEFAULT_BASE_URL，默认平台 base_url 置空")
+            default_base_url = ""
         LLMProvider.objects.create(
             name="律所 kimi",
             base_url=default_base_url,
@@ -417,7 +418,7 @@ class LLMProviderService:
             embedding_model="",
             priority=10,
             concurrency_per_key=3,
-            enabled=True,
+            enabled=False,
         )
         cls.invalidate_cache()
         return (1, 0)

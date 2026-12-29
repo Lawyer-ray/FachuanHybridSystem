@@ -363,7 +363,9 @@ class TestInitializeDefault:
         assert row.name == "律所 kimi"
         assert row.default_model == "kimi26"
         assert row.concurrency_per_key == 3
-        assert row.enabled is True
+        # V2-new-8：空库初始化不再写入公网明文 HTTP 默认网关，也不自动启用
+        assert row.base_url == ""
+        assert row.enabled is False
         assert row.parsed_api_keys() == []
 
     @pytest.mark.django_db
@@ -381,6 +383,17 @@ class TestInitializeDefault:
         assert result == (0, 1)
         assert LLMProvider.objects.count() == 1
         assert LLMProvider.objects.get().name == "律所"  # 不覆盖已有数据
+
+    @pytest.mark.django_db
+    def test_ignores_public_http_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """V2-new-8：即使显式配了公网明文 HTTP 的默认地址，初始化也不写入。"""
+        from apps.core.llm.config import LLMConfig
+
+        monkeypatch.setattr(LLMConfig, "DEFAULT_OPENAI_COMPATIBLE_BASE_URL", "http://8.8.8.8:8000/v1")
+        assert LLMProviderService.initialize_default() == (1, 0)
+        row = LLMProvider.objects.get()
+        assert row.base_url == ""
+        assert row.enabled is False
 
     @pytest.mark.django_db
     def test_initialize_invalidates_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:

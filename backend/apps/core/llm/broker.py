@@ -265,16 +265,25 @@ def _pick_provider(
     *,
     preferred_name: str = "",
 ) -> OpenAIProviderConfig | None:
-    """从启用的平台列表中挑出匹配目标模型/平台名的配置（与 ``openai_compatible`` 同口径）。"""
+    """从启用的平台列表中挑出匹配目标模型/平台名的配置（与 ``openai_compatible`` 同口径）。
+
+    V2-new-7 fail-closed：显式模型未在任何启用平台的 ``all_models`` 中声明时返回
+    ``None``（调用方回 503 ``model_not_declared``）；仅当模型为空时才取最高
+    优先级的启用平台作为默认平台选择。``preferred_name`` 指定平台时，若同时给了
+    非空模型，要求该平台显式声明该模型，否则也不放行。
+    """
     enabled = [p for p in providers if p.enabled and p.base_url]
     if not enabled:
         return None
+    used = (model or "").strip()
     if preferred_name:
         target = preferred_name.strip().lower()
         for provider in enabled:
             if provider.name.strip().lower() == target:
+                if used and used not in provider.all_models and (provider.embedding_model or "").strip() != used:
+                    return None
                 return provider
-    used = (model or "").strip()
+        return None
     if used:
         for provider in enabled:
             if used in provider.all_models:
@@ -282,6 +291,7 @@ def _pick_provider(
         for provider in enabled:
             if (provider.embedding_model or "").strip() == used:
                 return provider
+        return None
     return min(enabled, key=lambda p: (p.priority, p.name))
 
 
@@ -302,8 +312,12 @@ def _normalize_proxy_path(raw_path: str) -> str | None:
 
 def _build_upstream_url(base_url: str, proxy_path: str, query: str) -> str | None:
     """拼装上游目标 URL（严格 SSRF 闸门：scheme 与 netloc 只取自 DB 配置）。"""
+    from apps.core.llm.provider_endpoint import is_local_or_private_url
+
     parts = urlsplit((base_url or "").strip())
     if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return None
+    if parts.scheme == "http" and not is_local_or_private_url(base_url):
         return None
     base_path = parts.path.rstrip("/")
     if base_path.endswith("/v1") and proxy_path.startswith("/v1"):
@@ -730,6 +744,13 @@ class KeyBrokerApp:
         providers = await self._provider_loader()
         provider = _pick_provider(providers, model, preferred_name=preferred_provider)
         if provider is None:
+            has_enabled = any(p.enabled and p.base_url for p in providers)
+            if model and has_enabled:
+                return _json_error(
+                    503,
+                    f"model {model!r} is not declared by any enabled LLMProvider",
+                    code="model_not_declared",
+                )
             return _json_error(503, "no enabled LLMProvider configured", code="provider_unavailable")
 
         upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)

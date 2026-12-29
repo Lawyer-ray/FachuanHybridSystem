@@ -40,6 +40,18 @@ class _LLMProviderAdminForm(forms.ModelForm):
         if self.instance.pk is not None:
             self.initial["api_keys"] = ""
 
+    def clean_base_url(self) -> str:
+        """V2-new-8：非本机/内网平台必须使用 https，禁止明文 HTTP 发送密钥与案件内容。"""
+        from apps.core.llm.provider_endpoint import is_local_or_private_url
+
+        raw = str(self.cleaned_data.get("base_url") or "").strip()
+        normalized = raw.rstrip("/")
+        if normalized.startswith("http://") and not is_local_or_private_url(normalized):
+            raise forms.ValidationError("公网 AI 平台必须使用 https://；明文 http 仅允许本机/内网地址")
+        if normalized and not normalized.startswith(("http://", "https://")):
+            raise forms.ValidationError("API 地址必须以 http:// 或 https:// 开头")
+        return normalized
+
 
 @admin.register(LLMProvider)
 class LLMProviderAdmin(admin.ModelAdmin):
@@ -185,7 +197,7 @@ class LLMProviderAdmin(admin.ModelAdmin):
             messages.error(request, f"初始化失败：{exc}")
         else:
             if created:
-                messages.success(request, "AI 平台初始化成功，已写入基础平台配置")
+                messages.success(request, "AI 平台初始化成功，已写入基础平台模板（未启用，请填写 API 地址并勾选启用）")
             else:
                 messages.info(request, "已存在平台配置，跳过初始化（不覆盖已有数据）")
         return HttpResponseRedirect(reverse("admin:core_llmprovider_changelist"))

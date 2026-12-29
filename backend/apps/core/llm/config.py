@@ -43,8 +43,9 @@ class LLMConfig:
 
     # OpenAI-compatible 默认值
     DEFAULT_OPENAI_COMPATIBLE_MODEL = "kimi26"
-    # 默认网关 URL 可经 LLM_DEFAULT_BASE_URL 环境变量替换（回退值保持原网关，行为零变化）
-    DEFAULT_OPENAI_COMPATIBLE_BASE_URL = os.environ.get("LLM_DEFAULT_BASE_URL", "http://116.196.92.175:8001/v1")
+    # 安全（V2-new-8）：不再内置任何公网明文 HTTP 默认网关。未显式配置时为空串，
+    # 由管理员在「AI 平台」中填写（非本机/内网地址必须 https）。
+    DEFAULT_OPENAI_COMPATIBLE_BASE_URL = os.environ.get("LLM_DEFAULT_BASE_URL", "").strip()
     DEFAULT_OPENAI_COMPATIBLE_TIMEOUT = 120
 
     # 跨调用缓存（async 预热后 sync 调用可复用，避免 SynchronousOnlyOperation）
@@ -279,13 +280,15 @@ class LLMConfig:
 
         复用后端层的 ``_pick_provider``，使 Agent 路径与服务路径选中同一平台
         （否则按模型声明了不同 ``base_url`` 的平台时，两条路径会打到不同网关）。
-        未匹配到任何平台声明的模型时回落到优先级最高的启用平台。
+        显式传入非空模型但无平台声明时返回 ``None``（fail-closed，不再静默回退到
+        优先级最高的平台）；模型为空时才取优先级最高的启用平台。
 
         Args:
             model: 模型名称；为空时直接取优先级最高的启用平台。
 
         Returns:
-            平台配置（含 ``api_keys`` / ``key_model_scopes`` / ``concurrency_per_key``）。
+            平台配置（含 ``api_keys`` / ``key_model_scopes`` / ``concurrency_per_key``）；
+            未声明该模型时返回 ``None``。
         """
         # 局部导入：config 被 backends 反向依赖，模块级导入会形成循环。
         from apps.core.llm.backends.openai_compatible import _pick_provider

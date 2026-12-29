@@ -58,12 +58,15 @@ class TestPickProvider:
         assert _pick_provider(providers, "mimo-v1").name == "xiaomi"
         assert _pick_provider(providers, "kimi26").name == "law"
 
-    def test_unmatched_model_uses_highest_priority(self) -> None:
+    def test_unmatched_model_fails_closed(self) -> None:
+        """V2-new-7 fail-closed：显式模型无平台声明时不再静默回退最高优先级平台。"""
         providers = [
             _provider(name="xiaomi", base_url="http://xm/v1", default_model="mimo-v1", priority=5),
             _provider(name="law", base_url="http://law/v1", default_model="kimi26", priority=1),
         ]
-        assert _pick_provider(providers, "unknown-model").name == "law"
+        assert _pick_provider(providers, "unknown-model") is None
+        # 未指定模型（空串）仍保留「取最高优先级平台」的默认选择
+        assert _pick_provider(providers, "").name == "law"
 
     def test_disabled_platform_excluded(self) -> None:
         providers = [_provider(name="off", base_url="http://x/v1", default_model="m", enabled=False)]
@@ -75,6 +78,94 @@ class TestPickProvider:
         assert provider is not None
         assert provider.name == "law"
         assert provider.base_url == "http://law/v1"
+
+
+class TestFailClosedRouting:
+    """V2-new-7 / V2-new-8：未声明模型 fail-closed + 公网明文 HTTP 拒绝。"""
+
+    def test_chat_rejects_undeclared_model(self) -> None:
+        providers = [_provider(name="law", default_model="kimi26")]
+        backend = OpenAICompatibleBackend(config=_cfg(providers))
+
+        with patch.object(backend, "_build_sync_client") as mock_build:
+            with pytest.raises(LLMAPIError, match="未被任何启用的 AI 平台声明"):
+                backend.chat([{"role": "user", "content": "Hi"}], model="unknown-model")
+            mock_build.assert_not_called()
+
+    def test_chat_empty_model_still_uses_highest_priority_platform(self) -> None:
+        providers = [
+            _provider(name="low", default_model="low-model", priority=5),
+            _provider(name="top", default_model="top-model", priority=1),
+        ]
+        backend = OpenAICompatibleBackend(config=_cfg(providers, default_model="top-model"))
+
+        with patch.object(backend, "_build_sync_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.chat.completions.create.return_value = _mock_response("OK")
+            mock_build.return_value = mock_client
+            result = backend.chat([{"role": "user", "content": "Hi"}])
+
+        assert result.content == "OK"
+        assert mock_build.call_args.kwargs["base_url"] == "http://law/v1"
+        assert (mock_client.chat.completions.create.call_args.kwargs["model"]) == "top-model"
+
+    def test_public_http_base_url_rejected(self) -> None:
+        from apps.core.llm.backends.openai_compatible import _validate_model_base_url
+
+        with pytest.raises(LLMAPIError, match="明文 HTTP"):
+            _validate_model_base_url("http://192.0.2.10:8000/v1")
+        _validate_model_base_url("http://127.0.0.1:11434/v1")
+        _validate_model_base_url("https://api.example.test/v1")
+
+    def test_private_http_base_url_allowed(self) -> None:
+        provider = _provider(name="local", base_url="http://127.0.0.1:11434/v1", default_model="kimi26")
+        backend = OpenAICompatibleBackend(config=_cfg([provider]))
+
+        with patch.object(backend, "_build_sync_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.chat.completions.create.return_value = _mock_response("OK")
+            mock_build.return_value = mock_client
+            result = backend.chat([{"role": "user", "content": "Hi"}], model="kimi26")
+
+        assert result.content == "OK"
+
+    def test_fallback_same_provider_allowed_and_cross_provider_requires_declaration(self) -> None:
+        primary = _provider(
+            name="law",
+            default_model="kimi26",
+            fallback_models=["glm53", "external-model"],
+            extra_models=["glm53"],
+        )
+        external = _provider(
+            name="external",
+            base_url="https://api.example.test/v1",
+            default_model="external-model",
+            priority=5,
+        )
+        backend = OpenAICompatibleBackend(config=_cfg([primary, external]))
+
+        attempts = backend._fallback_attempts_for("kimi26")
+
+        assert [(name, prov.name if prov else None) for name, prov in attempts] == [
+            ("glm53", "law"),
+            ("external-model", "external"),
+        ]
+
+    def test_fallback_undeclared_candidate_stays_on_primary_provider(self) -> None:
+        primary = _provider(
+            name="law",
+            default_model="kimi26",
+            extra_models=["glm53"],
+            fallback_models=["glm53", "mystery-model"],
+        )
+        other = _provider(name="other", base_url="https://other.example.test/v1", default_model="other-model")
+        backend = OpenAICompatibleBackend(config=_cfg([primary, other]))
+
+        attempts = backend._fallback_attempts_for("kimi26")
+        assert [(name, prov.name if prov else None) for name, prov in attempts] == [
+            ("glm53", "law"),
+            ("mystery-model", "law"),
+        ]
 
 
 # ── Key 槽位管理 ─────────────────────────────────────────────────
@@ -148,6 +239,7 @@ class TestChatWithModelScopes:
     def test_only_authorized_key_is_used(self) -> None:
         provider = _provider(
             api_keys=["k1", "k2"],  # pragma: allowlist secret
+            extra_models=["glm53"],
             key_model_scopes={"k1": ["kimi26"], "k2": ["glm53"]},
         )
         backend = OpenAICompatibleBackend(config=_cfg([provider]))
@@ -168,6 +260,7 @@ class TestChatWithModelScopes:
     def test_chat_without_authorized_key_fails_fast(self) -> None:
         provider = _provider(
             api_keys=["k1"],  # pragma: allowlist secret
+            extra_models=["glm53"],
             key_model_scopes={"k1": ["kimi26"]},
         )
         backend = OpenAICompatibleBackend(config=_cfg([provider]))
