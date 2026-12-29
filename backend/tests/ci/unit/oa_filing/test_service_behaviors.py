@@ -176,10 +176,12 @@ class TestJtnAdapterProtocolConformance:
     def test_satisfies_all_protocols(self) -> None:
         from apps.oa_filing.services.base_firm_adapter import (
             ArchiveAdapter,
+            CaseGuidLookupAdapter,
             CaseImportAdapter,
             ClientImportAdapter,
             ConflictCheckAdapter,
             FilingAdapter,
+            SessionRefreshAdapter,
             StampAdapter,
         )
         from apps.oa_filing.services.oa_firm_registry import create_adapter
@@ -191,6 +193,8 @@ class TestJtnAdapterProtocolConformance:
             ArchiveAdapter,
             ConflictCheckAdapter,
             CaseImportAdapter,
+            CaseGuidLookupAdapter,
+            SessionRefreshAdapter,
             ClientImportAdapter,
         ):
             assert isinstance(adapter, protocol), f"JTNAdapter 未实现 {protocol.__name__}"
