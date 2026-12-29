@@ -158,7 +158,7 @@ final class MarkdownTableTextTests: XCTestCase {
             widths: [120], // 第二列缺宽度 → 使用默认 96pt 估算
             metrics: metrics
         )
-        XCTAssertEqual(tall, [3 * 20 + 8], "长行按 maxLines=3 封顶：3 * lineHeight + verticalPadding")
+        XCTAssertEqual(tall, [CGFloat(3 * 20 + 8)], "长行按 maxLines=3 封顶：3 * lineHeight + verticalPadding")
     }
 
     func testRowHeightsEmptyRowsAndZeroColumns() {
