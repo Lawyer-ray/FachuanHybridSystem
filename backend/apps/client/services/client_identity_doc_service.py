@@ -47,6 +47,12 @@ class ClientIdentityDocService:
         self, client_id: int, doc_type: str, file_path: str, user: Any = None
     ) -> ClientIdentityDoc:  # pragma: no cover
         """添加当事人证件"""
+        # 安全修复（V2-new-10）：权限校验移出 file_path 分支，空路径同样要求
+        # client.change_client（内部 user=None 调用保持跳过）。
+        if user is not None:
+            from apps.client.services.client_access_policy import ClientAccessPolicy
+
+            ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限添加客户证件")
         # 安全审计 B-14：file_path 强制收敛到 MEDIA_ROOT 内，防任意文件移动/挂载；
         # 相对路径含 ".." 一律拒绝（normalize 的相对分支不清洗 ".."，复审补堵）。
         if file_path:
@@ -59,10 +65,6 @@ class ClientIdentityDocService:
                     errors={"file_path": "非法路径"},
                 )
             file_path = normalize_to_media_rel(file_path)
-            if user is not None:
-                from apps.client.services.client_access_policy import ClientAccessPolicy
-
-                ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限添加客户证件")
 
         client = Client.objects.filter(id=client_id).first()
         if not client:
