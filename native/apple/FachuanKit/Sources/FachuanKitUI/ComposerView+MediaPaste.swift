@@ -12,11 +12,16 @@ extension ComposerView {
         guard let onPasteAttachment else { return }
         Task { @MainActor in
             for (idx, item) in items.enumerated() {
-                guard let data = try? await item.loadTransferable(type: Data.self),
-                      !data.isEmpty,
-                      data.count <= DraftAttachment.maxBytes else { continue }
+                guard let rawData = try? await item.loadTransferable(type: Data.self),
+                      !rawData.isEmpty else { continue }
+                // 相册原图可能是 HEIC / 超尺寸大图：后台转码成长边 ≤1600px 的 JPEG（含 EXIF 方向纠正）。
+                let jpegData = await Task.detached(priority: .userInitiated) {
+                    AttachmentImagePipeline.transcodeJPEG(data: rawData)
+                }.value
+                guard let jpegData, !jpegData.isEmpty,
+                      jpegData.count <= DraftAttachment.maxBytes else { continue }
                 let filename = "photo-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg"
-                onPasteAttachment(OutgoingAttachment(filename: filename, mime: "image/jpeg", data: data))
+                onPasteAttachment(OutgoingAttachment(filename: filename, mime: "image/jpeg", data: jpegData))
             }
         }
     }
