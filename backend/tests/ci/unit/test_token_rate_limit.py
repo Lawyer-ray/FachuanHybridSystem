@@ -10,6 +10,12 @@ import pytest
 from apps.core.middleware.token_rate_limit import TokenRateLimitMiddleware
 
 
+@pytest.fixture(autouse=True)
+def _isolate_rate_limit_settings(monkeypatch):
+    monkeypatch.delenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", raising=False)
+    monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
+
+
 class TestTokenRateLimitMiddleware:
     def _make_request(self, path="/api/v1/token/", method="POST", ip="127.0.0.1"):
         request = MagicMock()
@@ -151,6 +157,20 @@ class TestAsyncCheckRate:
             mock_cache.aadd = AsyncMock(side_effect=Exception("cache down"))
             count = await TokenRateLimitMiddleware._async_check_rate("bucket")
             assert count > 10  # _TOKEN_RATE_LIMIT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("global_open", "strict", "blocked"), [("1", "1", True), ("0", "0", True), ("1", "0", False)])
+async def test_token_counter_failure_policy(monkeypatch, global_open, strict, blocked):
+    monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", global_open)
+    monkeypatch.setenv("FACHUAN_TOKEN_RL_FAIL_CLOSED", strict)
+    with patch("apps.core.middleware.token_rate_limit.cache") as counter:
+        counter.add.side_effect = RuntimeError("cache unavailable")
+        counter.aadd = AsyncMock(side_effect=RuntimeError("cache unavailable"))
+        sync_count = TokenRateLimitMiddleware._sync_check_rate("bucket")
+        async_count = await TokenRateLimitMiddleware._async_check_rate("bucket")
+    assert sync_count == async_count
+    assert (sync_count > 10) is blocked
 
 
 class TestSyncCountRecoveryAndFailMode:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import time
 from typing import Any
 
@@ -22,6 +23,16 @@ logger = logging.getLogger(__name__)
 _TOKEN_RATE_LIMIT = 10
 _TOKEN_RATE_WINDOW = 60  # seconds
 _CACHE_PREFIX = "jwt_token_rl"
+
+
+def _on_counter_error() -> int:
+    """令牌端点可单独收紧，不能覆盖全局拒绝策略。"""
+    strict = os.environ.get("FACHUAN_TOKEN_RL_FAIL_CLOSED", "").strip().lower() in ("1", "true", "yes", "on")
+    if strict or not rate_limit_fail_open():
+        logger.warning("令牌限流计数失败（本次拒绝）", exc_info=True)
+        return _TOKEN_RATE_LIMIT + 1
+    logger.warning("令牌限流计数失败（已忽略，本次放行）", exc_info=True)
+    return 0
 
 
 class TokenRateLimitMiddleware:
@@ -91,11 +102,7 @@ class TokenRateLimitMiddleware:
                     return 1
                 return int(cache.incr(bucket_key))
         except Exception:
-            if rate_limit_fail_open():
-                logger.warning("令牌限流计数失败（已忽略，本次放行）", exc_info=True)
-                return 0  # 缓存故障时放行（FACHUAN_RL_FAIL_OPEN 默认 1）
-            logger.warning("令牌限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
-            return _TOKEN_RATE_LIMIT + 1  # 缓存故障时 fail-closed：按已超限处理
+            return _on_counter_error()
 
     @staticmethod
     async def _async_check_rate(bucket_key: str) -> int:
@@ -112,11 +119,7 @@ class TokenRateLimitMiddleware:
                     return 1
                 return int(await cache.aincr(bucket_key))
         except Exception:
-            if rate_limit_fail_open():
-                logger.warning("令牌限流计数失败（已忽略，本次放行）", exc_info=True)
-                return 0  # 缓存故障时放行（FACHUAN_RL_FAIL_OPEN 默认 1）
-            logger.warning("令牌限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
-            return _TOKEN_RATE_LIMIT + 1  # 缓存故障时 fail-closed：按已超限处理
+            return _on_counter_error()
 
     @staticmethod
     def _bucket_key(ip: str) -> str:
