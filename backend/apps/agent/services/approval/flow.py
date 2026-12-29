@@ -17,6 +17,8 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import DatabaseError
 from django.utils import timezone
 
+from apps.core.security.scrub import redact_tool_args
+
 from ...models import AgentApproval, AgentSession
 from ..event_bus import redis_cache_enabled
 from ..session_service import get_session
@@ -316,11 +318,16 @@ async def request_approval(
             "同一调用已在等待审批，不要重复发起：等律师确认后原样重试一次即可",
         )
 
+    # 脱敏落库（V2-new-1）：凭据类参数（password/passwd/secret/token/api_key/authorization）
+    # 整段遮为 ``[REDACTED]``，字符串值过 ``scrub_text``。``dedupe_key`` 已在上方用
+    # **原始**参数算好——脱敏只影响展示/审计，不改变去重语义（否则不同密码的两次
+    # 调用会被合并成同一张卡）。
+    safe_tool_args = redact_tool_args(tool_args)
     record = await AgentApproval.objects.acreate(
         approval_id=uuid.UUID(approval_id),
         session=session,
         tool_name=tool_name,
-        tool_args=tool_args or {},
+        tool_args=safe_tool_args,
         reason=reason,
         risk_level=level.value,
         run_id=(run_id or "")[:64],
@@ -364,7 +371,7 @@ async def request_approval(
                     "type": "approval_request",
                     "approval_id": approval_id,
                     "tool_name": tool_name,
-                    "tool_args": tool_args or {},
+                    "tool_args": safe_tool_args,
                     "risk_level": level.value,
                     "needs_second_confirmation": needs_second_confirmation(level),
                     "message": reason or _approval_message(tool_name, level),

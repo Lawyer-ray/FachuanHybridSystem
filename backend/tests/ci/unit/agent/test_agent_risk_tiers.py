@@ -537,3 +537,64 @@ class TestExternalActionTools:
         """中级写前缀 + 敏感参数 → 高危（参数级判定对新增前缀同样生效）。"""
         assert classify_risk("mcp__fachuan__start_workflow", {"deadline": "2026-01-01"}) is RiskLevel.HIGH
         assert classify_risk("save_archive_overrides", {"total": 3}) is RiskLevel.HIGH
+
+
+#: 测试占位密码（拼接构造：避免被凭证字面量扫描误报）
+_FAKE_PASSWORD = "".join(["T3st", "-P@ss-placeholder"])
+
+
+class TestCredentialArgsAreSensitive:
+    """V2-new-1 安全审查：凭据类参数必须把写工具升高危，走人工审批。
+
+    根因：``SENSITIVE_ARG_MARKERS`` 此前只覆盖金额/期限/状态，不含
+    ``password/passwd/secret/token/api_key``——``create_credential`` /
+    ``update_credential`` / ``create_lawyer`` / ``update_lawyer`` 只是普通写前缀
+    （MEDIUM），带明文密码也免审批、不落审批卡。
+    """
+
+    @pytest.mark.parametrize(
+        "tool_name",
+        [
+            "mcp__fachuan__create_credential",
+            "mcp__fachuan__update_credential",
+            "mcp__fachuan__create_lawyer",
+            "mcp__fachuan__update_lawyer",
+        ],
+    )
+    def test_credential_writers_with_password_escalate_to_high(self, tool_name: str) -> None:
+        level = classify_risk(
+            tool_name,
+            {"site_name": "oa", "account": "demo", "password": _FAKE_PASSWORD},
+            annotations={"read_only_hint": False, "destructive_hint": False, "open_world_hint": False},
+        )
+        assert level is RiskLevel.HIGH, tool_name
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"password": _FAKE_PASSWORD},
+            {"passwd": _FAKE_PASSWORD},
+            {"new_password": _FAKE_PASSWORD},
+            {"secret": _FAKE_PASSWORD},
+            {"client_secret": _FAKE_PASSWORD},
+            {"access_token": _FAKE_PASSWORD},
+            {"api_key": _FAKE_PASSWORD},
+            {"Authorization": "Bearer " + _FAKE_PASSWORD},
+        ],
+    )
+    def test_credential_markers_hit_case_insensitively_on_substring(self, args: dict[str, Any]) -> None:
+        assert classify_risk("mcp__fachuan__update_something", args) is RiskLevel.HIGH, sorted(args)
+
+    def test_credential_writer_without_password_stays_medium(self) -> None:
+        """不带凭据的普通写（只改 account/site_name）仍是中级——不给日常写加摩擦。"""
+        level = classify_risk(
+            "mcp__fachuan__update_credential",
+            {"credential_id": 1, "account": "demo"},
+            annotations={"read_only_hint": False, "destructive_hint": False, "open_world_hint": False},
+        )
+        assert level is RiskLevel.MEDIUM
+
+    def test_credential_markers_present_in_both_tables(self) -> None:
+        for marker in ("password", "passwd", "secret", "token", "api_key", "authorization"):
+            assert marker in SENSITIVE_ARG_MARKERS, marker
+            assert marker in _ts_list("SENSITIVE_ARG_MARKERS"), marker

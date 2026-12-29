@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from apps.core.security.scrub import (
+    REDACTED_VALUE,
     fingerprint_sha256,
     is_sensitive_key_name,
     looks_like_token,
     mask_account,
     mask_secret,
     mask_value_for_key,
+    redact_for_storage,
+    redact_tool_args,
     scrub_for_storage,
     scrub_obj,
     scrub_text,
@@ -354,3 +358,71 @@ class TestSecretCodec:
         codec = SecretCodec()
         with pytest.raises(RuntimeError, match="missing encryption key"):
             codec.encrypt("test")
+
+
+#: 测试占位密码（拼接构造：避免被凭证字面量扫描误报）
+_FAKE_PASSWORD = "".join(["T3st", "-P@ss-placeholder"])
+_FAKE_BEARER = "Bearer " + "abcdefghijklmnop"
+
+
+class TestRedactForStorage:
+    """审批台账 / 对外出参的整段遮盖口径（V2-new-1）。"""
+
+    def test_credential_keys_become_redacted_verbatim(self) -> None:
+        result = redact_for_storage(
+            {
+                "password": _FAKE_PASSWORD,
+                "passwd": _FAKE_PASSWORD,
+                "new_password": _FAKE_PASSWORD,
+                "secret": _FAKE_PASSWORD,
+                "client_secret": _FAKE_PASSWORD,
+                "access_token": _FAKE_PASSWORD,
+                "api_key": _FAKE_PASSWORD,
+                "apiKey": _FAKE_PASSWORD,
+                "Authorization": _FAKE_BEARER,
+            }
+        )
+        for key in (
+            "password",
+            "passwd",
+            "new_password",
+            "secret",
+            "client_secret",
+            "access_token",
+            "api_key",
+            "apiKey",
+            "Authorization",
+        ):
+            assert result[key] == REDACTED_VALUE, key
+        assert _FAKE_PASSWORD not in str(result)
+
+    def test_nested_structures_are_scrubbed_depth_first(self) -> None:
+        result = redact_for_storage(
+            {
+                "credential_id": 7,
+                "account": "demo@example.com",
+                "nested": {"password": _FAKE_PASSWORD, "labels": [{"token": _FAKE_PASSWORD}, "plain"]},
+            }
+        )
+        assert result["credential_id"] == 7
+        assert result["account"] != "demo@example.com" and "***" in result["account"]
+        assert result["nested"]["password"] == REDACTED_VALUE
+        assert result["nested"]["labels"][0]["token"] == REDACTED_VALUE
+        assert result["nested"]["labels"][1] == "plain"
+        assert _FAKE_PASSWORD not in str(result)
+
+    def test_plain_strings_run_through_scrub_text(self) -> None:
+        result = redact_for_storage({"note": "password = " + _FAKE_PASSWORD})
+        assert _FAKE_PASSWORD not in result["note"]
+        assert "***" in result["note"]
+
+    def test_non_dict_tool_args_are_wrapped(self) -> None:
+        assert redact_tool_args(None) == {}
+        assert redact_tool_args({"password": _FAKE_PASSWORD}) == {"password": REDACTED_VALUE}
+        assert redact_tool_args(["password=x"]) == {"_redacted": ["password=***"]}
+
+    def test_depth_limit_fails_closed(self) -> None:
+        deep: dict[str, Any] = {"leaf": _FAKE_PASSWORD}
+        for _ in range(80):
+            deep = {"next": deep}
+        assert _FAKE_PASSWORD not in str(redact_for_storage(deep))

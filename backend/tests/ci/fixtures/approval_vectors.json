@@ -507,5 +507,62 @@
     "expected_level": "high",
     "expected_hard_deny": false,
     "note": "cleanup_ + 破坏性 -> 高"
+  },
+  {
+    "name": "mcp__fachuan__create_credential",
+    "args": {
+      "lawyer_id": 7,
+      "site_name": "oa",
+      "account": "demo",
+      "password": "x"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "凭据参数 password -> 写工具升高危（V2-new-1）"
+  },
+  {
+    "name": "mcp__fachuan__update_credential",
+    "args": {
+      "credential_id": 1,
+      "account": "demo"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "expected_level": "medium",
+    "expected_hard_deny": false,
+    "note": "不带凭据参数的普通写 -> 中级（V2-new-1 不误伤）"
+  },
+  {
+    "name": "mcp__fachuan__update_credential",
+    "args": {
+      "credential_id": 1,
+      "api_key": "x"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false
+    },
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "api_key 参数 -> 写工具升高危（V2-new-1）"
+  },
+  {
+    "name": "mcp__fachuan__update_something",
+    "args": {
+      "Authorization": "Bearer placeholder"
+    },
+    "annotations": null,
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "authorization 参数 -> 写工具升高危（V2-new-1）"
   }
 ]

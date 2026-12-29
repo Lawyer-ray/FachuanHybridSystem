@@ -140,6 +140,14 @@ export const SENSITIVE_ARG_MARKERS: readonly string[] = [
   "status",
   "stage",
   "state",
+  // 凭据类字段（V2-new-1 安全审查，与 Python SENSITIVE_ARG_MARKERS 同步）：
+  // 带密码/密钥参数的写工具必须升高危走人工审批。
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "api_key",
+  "authorization",
 ];
 
 /**

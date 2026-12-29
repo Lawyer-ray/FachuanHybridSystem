@@ -18,6 +18,7 @@ from ninja.errors import HttpError
 
 from apps.core.http.download import build_download_response
 from apps.core.security.auth import JWTOrSessionAuth
+from apps.core.security.scrub import redact_tool_args
 
 from ..models import AgentApproval
 from ..pi.approval_token import verify_approval_token
@@ -187,7 +188,8 @@ async def list_pending_approvals_endpoint(request: Any) -> list[PendingApprovalO
             approval_id=str(a.approval_id),
             session_id=str(a.session.session_id) if a.session is not None else "",
             tool_name=a.tool_name,
-            tool_args=a.tool_args or {},
+            # 读时再脱敏一次（防御已落库的旧数据 / 历史明文记录）；正常新记录在写入口已脱敏。
+            tool_args=redact_tool_args(a.tool_args or {}),
             risk_level=a.risk_level,
             needs_second_confirmation=_needs_second_confirmation(a.risk_level),
             created_at=a.created_at.isoformat(),
