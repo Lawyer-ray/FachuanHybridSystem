@@ -53,47 +53,26 @@ public struct FachuanAvatar: View {
     }
 }
 
-/// 流式生成中的三点脉冲（纯时间驱动，无状态、无 timer）。
+/// 流式生成中的三点脉冲：Core Animation 渲染服务器驱动（无限循环 opacity 动画，
+/// 不再用 TimelineView 每帧唤醒主线程）；Reduce Motion 时冻结为静态三个 0.55 圆点。
 public struct StreamingDots: View {
     public let tint: Color
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.botWindowMotion) private var windowMotion
 
     public init(tint: Color = FachuanColor.mutedForeground) {
         self.tint = tint
     }
 
-    /// Reduce Motion 时冻结在统一亮度（不创建 TimelineView）；正常态按时间脉冲。
+    /// Reduce Motion 时冻结在统一亮度；正常态按时间脉冲。
+    /// 数学与 `AmbientDotMotion.opacity` 共用同一真源（CA 动画相位也引用它）。
     static func opacity(index: Int, time: TimeInterval, reduceMotion: Bool) -> Double {
-        if reduceMotion { return 0.55 }
-        let phase = (time * 1.6 - Double(index) * 0.28).truncatingRemainder(dividingBy: 1)
-        return 0.25 + 0.75 * max(0, sin(phase * .pi))
+        AmbientDotMotion.opacity(index: index, time: time, reduceMotion: reduceMotion)
     }
 
     public var body: some View {
-        Group {
-            if reduceMotion {
-                dots(time: 0)
-            } else {
-                TimelineView(.animation(minimumInterval: 0.12, paused: scenePhase != .active || windowMotion == .paused)) { context in
-                    dots(time: context.date.timeIntervalSinceReferenceDate)
-                }
-            }
-        }
-        .accessibilityLabel("正在生成")
-    }
-
-    private func dots(time: TimeInterval) -> some View {
-        HStack(spacing: 3) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(tint)
-                    .frame(width: 4, height: 4)
-                    .opacity(Self.opacity(index: index, time: time, reduceMotion: reduceMotion))
-            }
-        }
+        AmbientStreamingDots(tint: tint, reduceMotion: reduceMotion)
+            .accessibilityLabel("正在生成")
     }
 }
 

@@ -104,9 +104,10 @@ extension MenuBarWorkbenchStore {
     }
 
     public func loadInboxCounts() async {
-        let gen = generation
+        let request = UUID()
+        badgeRequests[.inbox] = request
         guard let counts = try? await api.fetchInboxCounts(sourceType: MenuBarInboxSourceFilter.all.sourceTypeParam),
-              gen == generation else { return }
+              badgeRequests[.inbox] == request, !Task.isCancelled else { return }
         inboxCounts = counts
     }
 
@@ -230,6 +231,7 @@ extension MenuBarWorkbenchStore {
     }
 
     private func adjustUnreadCount(delta: Int) {
+        badgeRequests[.inbox] = nil
         let total = max(inboxCounts.total, 0)
         let unread = min(total, max(0, inboxCounts.unread + delta))
         inboxCounts = InboxCounts(total: total, unread: unread)

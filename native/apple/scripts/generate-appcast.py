@@ -19,6 +19,7 @@ import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 SUPPORTED_CHANNELS = ("stable", "beta")
@@ -170,6 +171,28 @@ def build_item(
     return item
 
 
+def validate_release_downloads(items: list[ET.Element]) -> None:
+    """正式发布前统一核对主包、增量包和合并后保留的历史下载地址。"""
+    for item in items:
+        for enclosure in item.iter("enclosure"):
+            raw = enclosure.get("url", "")
+            try:
+                url = urlsplit(raw)
+                valid = (
+                    url.scheme == "https"
+                    and bool(url.hostname)
+                    and url.username is None
+                    and url.port != 0
+                    and not any(char.isspace() for char in raw)
+                    and "\\" not in raw
+                )
+            except ValueError:
+                valid = False
+            if not valid:
+                # 只指出配置项，下载地址可能带临时授权参数。
+                raise ValueError("正式发布的 enclosure 必须使用不含用户凭据的有效 HTTPS 下载地址")
+
+
 def render_feed(items: list[ET.Element], bundle_id: str = "") -> str:
     root = ET.Element("rss", {"version": "2.0"})
     channel_el = ET.SubElement(root, "channel")
@@ -286,6 +309,12 @@ def main() -> None:
         if existing_build == args.build:
             continue
         merged_items.append(existing_item)
+
+    if args.require_ed_signature:
+        try:
+            validate_release_downloads(merged_items)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
 
     full_xml = render_feed(merged_items, bundle_id=args.bundle_id)
     channel_xml = render_feed(filter_items_for_channel(merged_items, channel), bundle_id=args.bundle_id)

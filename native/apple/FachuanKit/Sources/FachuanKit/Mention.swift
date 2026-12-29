@@ -159,30 +159,37 @@ public enum Mention {
         return .empty(query: query)
     }
 
+    /// 长段中文常没有空格。按块逆向读取 UTF-16，避免逐字跨 NSString 桥接。
+    /// 只匹配 ASCII 分隔符，跨块的代理对留到原文截取查询词时一起处理。
+    private static func triggerIndex(in text: NSString, before caret: Int) -> Int? {
+        var buffer = [unichar](repeating: 0, count: min(caret, 1024))
+        var end = caret
+        while end > 0 {
+            let start = max(0, end - buffer.count)
+            text.getCharacters(&buffer, range: NSRange(location: start, length: end - start))
+            for offset in (0..<(end - start)).reversed() {
+                switch buffer[offset] {
+                case 0x20, 0x09, 0x0A: return nil
+                case atSign, slashSign: return start + offset
+                default: continue
+                }
+            }
+            end = start
+        }
+        return nil
+    }
+
     /// 识别光标前的触发 token；遇空白放弃，`//` 与 `:/` 不算触发。
     public static func detectToken(text: String, caretUTF16: Int) -> MentionToken? {
         let ns = text as NSString
-        guard caretUTF16 >= 0, caretUTF16 <= ns.length else { return nil }
-        var index = caretUTF16 - 1
-        while index >= 0 {
-            let ch = ns.character(at: index)
-            if ch == 0x20 || ch == 0x09 || ch == 0x0A { return nil }
-            if ch != atSign && ch != slashSign {
-                index -= 1
-                continue
-            }
-            let before: unichar? = index == 0 ? nil : ns.character(at: index - 1)
-            if let before, !boundaryBefore.contains(before) { return nil }
-            if ch == slashSign && (before == slashSign || before == colonSign) { return nil }
-            let query = ns.substring(with: NSRange(location: index + 1, length: caretUTF16 - index - 1))
-            return MentionToken(
-                trigger: ch == atSign ? "@" : "/",
-                query: query,
-                start: index,
-                end: caretUTF16
-            )
-        }
-        return nil
+        guard caretUTF16 > 0, caretUTF16 <= ns.length,
+              let index = triggerIndex(in: ns, before: caretUTF16) else { return nil }
+        let ch = ns.character(at: index)
+        let before: unichar? = index == 0 ? nil : ns.character(at: index - 1)
+        if let before, !boundaryBefore.contains(before) { return nil }
+        if ch == slashSign && (before == slashSign || before == colonSign) { return nil }
+        let query = ns.substring(with: NSRange(location: index + 1, length: caretUTF16 - index - 1))
+        return MentionToken(trigger: ch == atSign ? "@" : "/", query: query, start: index, end: caretUTF16)
     }
 
     /// 把 token 替换成插入文本，并给出新光标位置。

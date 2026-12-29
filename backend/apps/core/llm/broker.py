@@ -55,6 +55,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from apps.core.http.model_egress import model_origin_allowed
 from apps.core.llm.backends.base import OpenAIProviderConfig
 from apps.core.llm.key_pool import KeyPool, SlotLease, cooldown_hint, is_key_fault, key_lease_ttl_seconds, shared_pool
 from apps.core.llm.redis_lease import redis_leases_available
@@ -74,6 +75,7 @@ BROKER_PORT_ENV = "FACHUAN_KEY_BROKER_PORT"
 BROKER_WORKERS_ENV = "FACHUAN_KEY_BROKER_WORKERS"
 #: 进程内入口并发上限（保护事件循环；不是上游 Key 配额）。
 BROKER_MAX_INFLIGHT_ENV = "FACHUAN_KEY_BROKER_MAX_INFLIGHT"
+BROKER_CLIENT_RPM_ENV = "FACHUAN_KEY_BROKER_CLIENT_RPM"
 #: 拿不到入口配额时最多等多久（秒），超时立刻 429 ``broker_overloaded``。
 BROKER_OVERLOAD_WAIT_ENV = "FACHUAN_KEY_BROKER_OVERLOAD_WAIT_SECONDS"
 #: 单请求在「等一把可用 Key」上能花的总预算（秒），换 Key 重试共用。
@@ -610,6 +612,25 @@ class KeyBrokerApp:
         # 默认 False（缺令牌时所有需要鉴权的入口一律 401，C-08）。
         self._allow_unauth = allow_unauth if allow_unauth is not None else broker_allow_unauth()
         self._inflight = _InflightLimiter(broker_max_inflight(), broker_overload_wait_seconds())
+        self._client_rpm = _env_int(BROKER_CLIENT_RPM_ENV, 0, 0, 1_000_000)
+        self._client_window = -1
+        self._client_counts: dict[str, int] = {}
+
+    def _client_retry_after(self, headers: Any) -> int:
+        """鉴权成功后按凭据计数。仅在当前事件循环使用，不记录令牌或请求内容。"""
+        if not self._client_rpm:
+            return 0
+        window, elapsed = divmod(int(time.monotonic()), 60)
+        if window != self._client_window:
+            self._client_counts.clear()
+            self._client_window = window
+        # 显式匿名模式共享一个桶。正常模式下键的数量受已配置凭据数限制。
+        client = _extract_client_token(headers) if self._auth_tokens else ""
+        count = self._client_counts.get(client, 0)
+        if count >= self._client_rpm:
+            return 60 - elapsed
+        self._client_counts[client] = count + 1
+        return 0
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -692,6 +713,10 @@ class KeyBrokerApp:
         if proxy_path is None:
             return _json_error(403, f"path not allowed: {request.url.path}", code="forbidden_path")
 
+        retry_after = self._client_retry_after(request.headers)
+        if retry_after:
+            return _json_error(429, "client request limit reached", code="client_rate_limited", retry_after=retry_after)
+
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
             return _json_error(413, "request body too large", code="payload_too_large")
@@ -710,6 +735,8 @@ class KeyBrokerApp:
         upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)
         if upstream_url is None:
             return _json_error(503, "invalid upstream provider base_url", code="provider_misconfigured")
+        if not model_origin_allowed(upstream_url):
+            return _json_error(403, "model destination not permitted", code="model_origin_denied")
 
         # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
         if not provider.api_keys:

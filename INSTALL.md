@@ -135,12 +135,13 @@ docker compose up -d --build    # 更新后重建
 
 安全部署要点（v27.2.7 起）：
 
-- Postgres(5432) 与 Valkey(6379) 端口仅绑定 `127.0.0.1`——局域网无法直连开发机的数据库/缓存；如需外部访问请自行配置端口转发与防火墙
+- Compose 默认将 Web（8002）、PostgreSQL（5432）和 Valkey（6379）发布至宿主机 `127.0.0.1`。本机使用可访问 `127.0.0.1:8002`。
+- **升级提示**：重建 Web 容器后，其他设备无法再通过宿主机局域网地址直接访问该映射。请先将团队流量切换至受控 HTTPS 网关。同机代理转发到 `127.0.0.1:8002`，同一 Compose 网络内的代理转发到 `web:8002`。使用覆盖文件时请核对最终生效的端口列表。
 - Valkey 密码可选：默认不启用（本地开发零配置）；生产建议在 `.env` 设置 `REDIS_PASSWORD`（此时 compose 自动启用 `requirepass`），并同时设置带密码段的 `APP_REDIS_URL`（如 `redis://:密码@redis:6379/0`）供容器互联
 - `DJANGO_DEBUG` 缺省为关闭（fail-closed）：开发环境需在 `.env` 显式 `DJANGO_DEBUG=True`；全新 clone 不带 `.env` 会按生产口径启动
 - 部署在反向代理（nginx 等）后时，必须设置 `DJANGO_TRUST_X_FORWARDED_FOR=true` 与 `DJANGO_TRUSTED_PROXY_IPS=代理IP`，否则登录限流会全站共享同一 IP 桶
 - 文件夹绑定的浏览根默认为 `/Users`、`/Volumes`（macOS）与 `~/Downloads`；生产绑定目录若不在其中，需设置 `CONTRACT_FOLDER_BROWSE_ROOTS`，否则重绑会被拒绝
-- 非 DEBUG 默认强制下发的 `Content-Security-Policy` 含每请求 nonce（旧落地页 `/index/` 内联脚本靠它放行）；若在 Django 前面加了会缓存 HTML 的网关，请按请求维度关闭 HTML 缓存，否则 nonce 会被复用/失配。需要退回 Report-Only 观察设 `CONTENT_SECURITY_POLICY_ENFORCE=0`（`/admin/` 默认不套默认策略，Django admin 自带内联脚本不受影响）
+- 非 DEBUG 默认强制下发的 `Content-Security-Policy` 含每请求 nonce（旧落地页 `/index/` 内联脚本靠它放行）；若在 Django 前面加了会缓存 HTML 的网关，请按请求维度关闭 HTML 缓存，否则 nonce 会被复用/失配。需要退回 Report-Only 观察设 `CONTENT_SECURITY_POLICY_ENFORCE=0`（`/admin/` 使用独立的同源基址和嵌入策略，不限制内联脚本。跨域嵌入后台的部署需先评估并配置 `CONTENT_SECURITY_POLICY_ADMIN`）
 
 ## 2. 本地开发（macOS）
 

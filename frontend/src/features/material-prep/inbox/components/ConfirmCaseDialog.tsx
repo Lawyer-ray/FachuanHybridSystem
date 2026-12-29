@@ -73,7 +73,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-[420px]">
+      <DialogContent className="flex w-[min(560px,92vw)] max-w-none flex-col gap-3 overflow-hidden overflow-x-hidden p-5 sm:max-w-none">
         <DialogTitle className="text-lead">选择案件或项目并存入卷宗</DialogTitle>
         <DialogDescription className="text-small leading-relaxed text-muted-foreground">
           选中后，系统按已拆好的分段把这份回传件写进对应的案件卷宗。
@@ -83,7 +83,10 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
         {filing.candidates.length > 0 && (
           <section className="space-y-1">
             <h3 className="text-meta font-semibold text-muted-foreground">系统认为可能的案件 / 项目</h3>
-            <ul className="max-h-[160px] space-y-1 overflow-y-auto" aria-label="系统候选">
+            <ul
+              className="max-h-[min(calc(var(--app-vh)*24),160px)] min-w-0 space-y-1 overflow-x-hidden overflow-y-auto pr-1"
+              aria-label="系统候选"
+            >
               {filing.candidates.map((candidate, index) => {
                 const target = targetOf(candidate)
                 const active = target != null && picked?.kind === target.kind && picked.id === target.id
@@ -100,13 +103,13 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
                   </>
                 )
                 return (
-                  <li key={`${candidate.target_kind ?? 'case'}-${candidate.case_id}-${index}`}>
+                  <li key={`${candidate.target_kind ?? 'case'}-${candidate.case_id}-${index}`} className="min-w-0">
                     {target ? (
                       <button
                         type="button"
                         onClick={() => setPicked(target)}
                         className={cn(
-                          'w-full rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
+                          'w-full min-w-0 rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
                           active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',
                         )}
                       >
@@ -114,7 +117,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
                       </button>
                     ) : (
                       // 候选自己没带目标 id：仍然列出来（律师要知道系统猜的是这个），但不能点
-                      <div className="w-full rounded-ctl border border-border px-2.5 py-1.5 text-left opacity-60">
+                      <div className="w-full min-w-0 rounded-ctl border border-border px-2.5 py-1.5 text-left opacity-60">
                         {body}
                       </div>
                     )}
@@ -125,7 +128,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
           </section>
         )}
 
-        <label className="flex items-center gap-2 rounded-ctl border border-input bg-background px-2.5">
+        <label className="flex min-w-0 items-center gap-2 rounded-ctl border border-input bg-background px-2.5">
           <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
           <input
             value={search.keyword}
@@ -141,24 +144,27 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
           {searching && <Loader2 className="h-3.5 w-3.5 flex-none animate-spin text-muted-foreground" aria-hidden />}
         </label>
 
-        <ul className="max-h-[240px] min-h-[64px] space-y-1 overflow-y-auto" aria-label="案件检索结果">
+        <ul
+          className="max-h-[min(calc(var(--app-vh)*48),360px)] min-w-0 space-y-1 overflow-x-hidden overflow-y-auto pr-1"
+          aria-label="案件检索结果"
+        >
           {cases.map((item) => {
             const caseNo = item.filing_number || item.case_numbers[0]?.number || ''
             const active = picked?.kind === 'case' && picked.id === item.id
             return (
-              <li key={item.id}>
+              <li key={item.id} className="min-w-0">
                 <button
                   type="button"
                   onClick={() => setPicked({ kind: 'case', id: item.id, name: item.name })}
                   className={cn(
-                    'w-full rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
+                    'w-full min-w-0 rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
                     active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',
                   )}
                 >
                   <span className="block truncate text-small text-foreground" title={item.name}>
                     {item.name}
                   </span>
-                  {caseNo && <span className="block text-micro text-muted-foreground">{caseNo}</span>}
+                  {caseNo && <span className="block truncate text-micro text-muted-foreground">{caseNo}</span>}
                 </button>
               </li>
             )
@@ -169,7 +175,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
           <p className="text-meta text-muted-foreground">没有匹配的案件，换个案号或当事人试试。</p>
         )}
 
-        <div className="flex justify-end gap-2 border-t border-border pt-3">
+        <div className="mt-auto flex flex-none justify-end gap-2 border-t border-border pt-3">
           <button
             type="button"
             onClick={onClose}

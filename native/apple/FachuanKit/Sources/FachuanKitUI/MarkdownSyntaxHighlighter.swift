@@ -2,7 +2,8 @@ import Foundation
 import SwiftUI
 
 /// 轻量零依赖代码语法高亮器 + 嵌套/任务列表解析辅助。
-/// 支持 Swift / Python / JS / TS / JSON / SQL / Bash / Shell，离线与 CI 零外部依赖。
+/// 支持 Swift / Python / JS / TS / JSON / SQL / Bash / Shell / YAML / TOML / HTML / CSS /
+/// Go / Rust / Java / Kotlin / C / C++ / C# / Ruby / PHP / Diff，离线与 CI 零外部依赖。
 public enum MarkdownSyntaxHighlighter {
     public struct TokenSpan: Equatable, Sendable {
         public enum Kind: Equatable, Sendable {
@@ -13,6 +14,8 @@ public enum MarkdownSyntaxHighlighter {
             case number
             case typeName
             case key
+            case addition
+            case removal
         }
         public let range: Range<String.Index>
         public let kind: Kind
@@ -46,7 +49,79 @@ public enum MarkdownSyntaxHighlighter {
         "bash": [
             "if", "then", "else", "elif", "fi", "for", "do", "done", "while", "case", "esac",
             "function", "export", "local", "return", "exit", "set", "echo", "cd", "rm", "mkdir"
-        ]
+        ],
+        "yaml": ["true", "false", "null", "yes", "no", "on", "off"],
+        "toml": ["true", "false"],
+        "xml": [
+            "html", "head", "body", "div", "span", "script", "style", "link", "meta", "title",
+            "p", "a", "img", "ul", "li", "table", "tr", "td", "th", "input", "form", "button"
+        ],
+        "css": [
+            "color", "background", "margin", "padding", "border", "display", "flex", "grid",
+            "font", "width", "height", "position", "media", "import", "important"
+        ],
+        "go": [
+            "package", "import", "func", "var", "const", "type", "struct", "interface", "if", "else",
+            "switch", "case", "default", "for", "range", "go", "defer", "return", "select", "chan",
+            "map", "make", "new", "nil", "true", "false", "break", "continue", "fallthrough", "goto"
+        ],
+        "rust": [
+            "fn", "let", "mut", "const", "static", "struct", "enum", "trait", "impl", "for", "in",
+            "while", "loop", "match", "if", "else", "return", "pub", "use", "mod", "crate",
+            "super", "self", "Self", "as", "where", "async", "await", "move", "ref", "type",
+            "unsafe", "extern", "dyn", "true", "false", "Some", "None", "Ok", "Err"
+        ],
+        "java": [
+            "public", "private", "protected", "class", "interface", "enum", "extends", "implements",
+            "static", "final", "abstract", "void", "int", "long", "double", "float", "boolean",
+            "char", "byte", "short", "new", "return", "if", "else", "for", "while", "switch",
+            "case", "default", "break", "continue", "try", "catch", "finally", "throw", "throws",
+            "import", "package", "this", "super", "null", "true", "false", "synchronized", "record"
+        ],
+        "kotlin": [
+            "fun", "val", "var", "class", "object", "interface", "data", "sealed", "enum", "companion",
+            "init", "constructor", "if", "else", "when", "for", "while", "do", "return", "break",
+            "continue", "try", "catch", "finally", "throw", "import", "package", "private", "public",
+            "protected", "internal", "override", "open", "abstract", "suspend", "lateinit", "by", "is",
+            "as", "in", "out", "null", "true", "false"
+        ],
+        "c": [
+            "int", "char", "float", "double", "void", "long", "short", "unsigned", "signed", "struct",
+            "union", "enum", "typedef", "static", "const", "extern", "register", "volatile", "if",
+            "else", "switch", "case", "default", "for", "while", "do", "return", "break", "continue",
+            "goto", "sizeof", "NULL"
+        ],
+        "cpp": [
+            "int", "char", "float", "double", "void", "long", "short", "unsigned", "struct", "enum",
+            "typedef", "static", "const", "constexpr", "extern", "if", "else", "switch", "case",
+            "default", "for", "while", "do", "return", "break", "continue", "namespace", "class",
+            "public", "private", "protected", "template", "typename", "virtual", "override", "final",
+            "new", "delete", "this", "nullptr", "true", "false", "using", "auto", "try", "catch",
+            "throw", "std"
+        ],
+        "csharp": [
+            "public", "private", "protected", "internal", "class", "struct", "interface", "enum", "record",
+            "namespace", "using", "static", "readonly", "const", "var", "void", "int", "long", "double",
+            "float", "decimal", "bool", "string", "char", "object", "byte", "new", "return", "if",
+            "else", "for", "foreach", "while", "do", "switch", "case", "default", "break", "continue",
+            "try", "catch", "finally", "throw", "async", "await", "yield", "get", "set", "null",
+            "true", "false", "this", "base", "override", "virtual", "abstract", "sealed", "partial"
+        ],
+        "ruby": [
+            "def", "end", "class", "module", "if", "elsif", "else", "unless", "case", "when", "while",
+            "until", "for", "in", "do", "begin", "rescue", "ensure", "raise", "return", "yield",
+            "break", "next", "redo", "retry", "self", "nil", "true", "false", "require",
+            "require_relative", "attr_accessor", "attr_reader", "attr_writer"
+        ],
+        "php": [
+            "function", "class", "interface", "trait", "extends", "implements", "public", "private",
+            "protected", "static", "final", "abstract", "namespace", "use", "const", "var", "if",
+            "else", "elseif", "endif", "for", "foreach", "as", "endforeach", "while", "endwhile",
+            "do", "switch", "case", "default", "endswitch", "break", "continue", "return", "try",
+            "catch", "finally", "throw", "new", "clone", "echo", "print", "require", "require_once",
+            "include", "include_once", "array", "null", "true", "false", "this", "match", "fn", "yield"
+        ],
+        "diff": ["diff", "index"]
     ]
 
     static func normalizedLanguage(_ raw: String) -> String {
@@ -57,8 +132,48 @@ public enum MarkdownSyntaxHighlighter {
         case "json", "jsonc": return "json"
         case "sql", "sqlite", "postgres", "postgresql": return "sql"
         case "sh", "bash", "zsh", "shell": return "bash"
+        case "yaml", "yml": return "yaml"
+        case "toml": return "toml"
+        case "xml", "html", "xhtml", "svg": return "xml"
+        case "css", "scss", "less": return "css"
+        case "go", "golang": return "go"
+        case "rust", "rs": return "rust"
+        case "java": return "java"
+        case "kotlin", "kt", "kts": return "kotlin"
+        case "c", "h": return "c"
+        case "cpp", "c++", "cc", "cxx", "hpp", "hh": return "cpp"
+        case "csharp", "cs", "c#": return "csharp"
+        case "ruby", "rb": return "ruby"
+        case "php": return "php"
+        case "diff", "patch": return "diff"
         default: return ""
         }
+    }
+
+    /// diff 逐行着色：每个非空行一 span；以 `+`（非 `+++`）开头标 .addition，以 `-`（非 `---`）开头标 .removal。
+    private static func diffSpans(_ code: String) -> [TokenSpan] {
+        var spans: [TokenSpan] = []
+        var lineStart = code.startIndex
+        while lineStart < code.endIndex {
+            let lineEnd = code[lineStart...].firstIndex(of: "\n") ?? code.endIndex
+            if lineStart < lineEnd {
+                let line = code[lineStart..<lineEnd]
+                let kind: TokenSpan.Kind
+                if line.hasPrefix("+++") || line.hasPrefix("---") {
+                    kind = .plain
+                } else if line.hasPrefix("+") {
+                    kind = .addition
+                } else if line.hasPrefix("-") {
+                    kind = .removal
+                } else {
+                    kind = .plain
+                }
+                spans.append(TokenSpan(range: lineStart..<lineEnd, kind: kind))
+            }
+            guard lineEnd < code.endIndex else { break }
+            lineStart = code.index(after: lineEnd)
+        }
+        return spans
     }
 
     public static func tokenize(_ code: String, language rawLang: String) -> [TokenSpan] {
@@ -68,9 +183,13 @@ public enum MarkdownSyntaxHighlighter {
         }
 
         let keywords = languageKeywords[lang] ?? []
+        // diff：`+` 行标新增（绿色）、`-` 行标删除（红色）；`+++`/`---` 文件头仍按普通行。
+        if lang == "diff" {
+            return diffSpans(code)
+        }
         let lineCommentPrefix: String? = switch lang {
-        case "swift", "js": "//"
-        case "python", "bash": "#"
+        case "swift", "js", "go", "rust", "java", "kotlin", "c", "cpp", "csharp": "//"
+        case "python", "bash", "ruby", "yaml", "toml", "php": "#"
         case "sql": "--"
         default: nil
         }
@@ -144,6 +263,10 @@ public enum MarkdownSyntaxHighlighter {
                     kind = keywords.contains(word.uppercased()) ? .keyword : .plain
                 } else if lang == "json" {
                     kind = (word == "true" || word == "false" || word == "null") ? .keyword : .plain
+                } else if lang == "xml" {
+                    kind = keywords.contains(word.lowercased()) ? .keyword : .plain
+                } else if lang == "css" {
+                    kind = keywords.contains(word.lowercased()) ? .keyword : .plain
                 } else if keywords.contains(word) || word.hasPrefix("@") {
                     kind = .keyword
                 } else if let first = word.first, first.isUppercase, word.count >= 2 {
@@ -190,6 +313,10 @@ public enum MarkdownSyntaxHighlighter {
                 result[sub].foregroundColor = FachuanColor.statusYellowFg
             case .key:
                 result[sub].foregroundColor = FachuanColor.statusBlueFg
+            case .addition:
+                result[sub].foregroundColor = FachuanColor.statusGreenFg
+            case .removal:
+                result[sub].foregroundColor = FachuanColor.statusRedFg
             case .plain:
                 break
             }

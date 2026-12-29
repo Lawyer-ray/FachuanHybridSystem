@@ -45,34 +45,34 @@ public enum PDFVisionPreviewEntry {
 
 // MARK: - NativeFilePreviewView 接线
 extension NativeFilePreviewView {
-    /// 扫描件打开：算摘要/页数，隐私锁拦截，按可视页+锚点+查询种子启动端侧识别（优先加密缓存）。
-    func startVisionTextLayerIfNeeded() {
-        let data = file.data
-        let digest = VisionOCRPageCache.documentDigest(of: data)
-        let total = PDFDocument(data: data)?.pageCount ?? 0
+    /// 复用后台探测的摘要和页数，回到主线程再次检查隐私锁。
+    func startVisionTextLayerIfNeeded(digest: String, total: Int) async {
         guard let plan = PDFVisionPreviewEntry.plan(
             pageCount: total, visiblePage: currentPageIndex, anchor: activeAnchor,
             searchSeed: cleanedSearchSeed,
-            isPrivacyShielded: visionModel.isPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
+            isPrivacyShielded: environmentPrivacyShielded || visionModel.isPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
         ) else {
             visionModel.reset()
             return
         }
-        visionModel.reset(docSHA256: digest, pageCount: total)
-        visionModel.setQuery(plan.searchSeed)
-        if plan.scansAllPages { visionModel.beginBackgroundScan() }
-        let model = visionModel
-        let account = visionModel.account
-        Task { [visionCoordinator] in
-            await visionCoordinator.begin(
-                docSHA256: digest, pdfData: data, pageCount: total, account: account,
-                onPage: { page in model.ingest(page) },
-                onIdle: { model.markScanFinished() }
-            )
-            if let anchorPage = plan.anchorPage { await visionCoordinator.setAnchorPage(anchorPage) }
-            await visionCoordinator.setVisiblePage(plan.visiblePage)
-            if plan.scansAllPages { await visionCoordinator.scanRemainingPages() }
-        }
+        // 即使重开相同内容，旧识别任务排到主线程的回调也只能触达旧模型。
+        let model = PDFVisionOverlayModel(account: visionAccount)
+        model.onQuoteText = onQuoteVisionText
+        model.reset(docSHA256: digest, pageCount: total)
+        model.setQuery(plan.searchSeed)
+        if plan.scansAllPages { model.beginBackgroundScan() }
+        visionModel = model
+        visionLoadID = file.loadID
+        let coordinator = visionCoordinator
+        await coordinator.begin(
+            docSHA256: digest, pdfData: file.data, pageCount: total, account: visionAccount,
+            onPage: { [weak model] page in model?.ingest(page) },
+            onIdle: { [weak model] in model?.markScanFinished() }
+        )
+        guard !Task.isCancelled else { return }
+        if let anchorPage = plan.anchorPage { await coordinator.setAnchorPage(anchorPage) }
+        await coordinator.setVisiblePage(plan.visiblePage)
+        if plan.scansAllPages { await coordinator.scanRemainingPages() }
     }
 }
 
@@ -137,9 +137,10 @@ public enum PDFVisionSearchEngine {
         return boxes
     }
 
-    private static func highlights(
+    fileprivate static func highlights(
         in page: RecognizedPageIndex, needle: String, geometry: VisionCoordinateTransform.PageGeometry?
     ) -> [VisionHighlightBox] {
+        guard !needle.isEmpty else { return [] }
         var haystack = ""
         var owners: [Int] = []
         for (spanIndex, span) in page.spans.enumerated() {
@@ -241,10 +242,11 @@ public final class PDFVisionOverlayModel {
     /// 账号命名空间：非空时端侧识别优先回放加密缓存并落库 `VisionOCRPageCache`。
     public var account: AccountNamespace?
     /// 隐私锁同源状态：开启时禁止启动识别、叠画高亮与右键引用。
-    @ObservationIgnored public var isPrivacyShielded = false
+    public var isPrivacyShielded = false
     /// 右键「引用此段证据到输入框」回调，由宿主接回草稿。
     @ObservationIgnored public var onQuoteText: ((String) -> Void)?
-    @ObservationIgnored fileprivate var lastAnnotationSignature = ""
+    private(set) var highlightRevision = 0
+    @ObservationIgnored private(set) var changedPage: Int?
     public init(account: AccountNamespace? = nil) { self.account = account }
     public var scannedPageCount: Int { pages.count }
     public var matchCount: Int { highlights.count }
@@ -272,6 +274,8 @@ public final class PDFVisionOverlayModel {
         pages = [:]
         geometries = [:]
         highlights = []
+        changedPage = nil
+        highlightRevision += 1
         activeMatchIndex = 0
         query = ""
         isScanningRemainingPages = false
@@ -279,21 +283,24 @@ public final class PDFVisionOverlayModel {
     }
     /// 增量收页：命中列表立即刷新；当前高亮 id 尽量保持不变，避免搜索结果跳动。
     public func ingest(_ page: RecognizedPageIndex, geometry: VisionCoordinateTransform.PageGeometry? = nil) {
+        guard docSHA256.isEmpty || page.docSHA256 == docSHA256 else { return }
         pages[page.pageIndex] = page
         if let geometry { geometries[page.pageIndex] = geometry }
-        rebuildHighlights()
+        refreshHighlights(on: page)
     }
     /// 页面识别完成后补挂几何（用于把 `normalizedRect` 换成可跳转的 PDF 坐标）。
     public func attachGeometry(_ geometry: VisionCoordinateTransform.PageGeometry, forPage pageIndex: Int) {
         geometries[pageIndex] = geometry
-        rebuildHighlights()
+        if let page = pages[pageIndex] { refreshHighlights(on: page) }
     }
     public func setQuery(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != query else { return }
         query = trimmed
         activeMatchIndex = 0
-        rebuildHighlights()
+        highlights = PDFVisionSearchEngine.highlights(in: pages, query: query, geometries: geometries)
+        changedPage = nil
+        highlightRevision += 1
     }
     /// 进入后台补扫态；若已全部识别则无需显示扫描中（命中已由 `setQuery` 同步更新）。
     public func beginBackgroundScan() {
@@ -305,24 +312,34 @@ public final class PDFVisionOverlayModel {
     }
     public func nextMatch() { activeMatchIndex = PDFFindMatchNavigator.nextIndex(from: activeMatchIndex, count: highlights.count) }
     public func previousMatch() { activeMatchIndex = PDFFindMatchNavigator.previousIndex(from: activeMatchIndex, count: highlights.count) }
-    public func highlights(onPage pageIndex: Int) -> [VisionHighlightBox] { highlights.filter { $0.pageIndex == pageIndex } }
+    public func highlights(onPage pageIndex: Int) -> [VisionHighlightBox] {
+        Array(highlights[highlights.pageRange(pageIndex)])
+    }
     public func activeHighlightID(onPage pageIndex: Int) -> String? {
         guard let activeHighlight, activeHighlight.pageIndex == pageIndex else { return nil }
         return activeHighlight.id
     }
-    private func rebuildHighlights() {
-        guard !query.isEmpty else {
-            highlights = []
-            activeMatchIndex = 0
-            return
+    private func refreshHighlights(on page: RecognizedPageIndex) {
+        guard !query.isEmpty else { return }
+        let range = highlights.pageRange(page.pageIndex)
+        let replacement = PDFVisionSearchEngine.highlights(
+            in: page, needle: PDFVisionSearchEngine.normalize(query), geometry: geometries[page.pageIndex]
+        )
+        guard !highlights[range].elementsEqual(replacement) else { return }
+        // 识别可能乱序返回。当前页之前的插入只平移索引，当前页重识别优先保留原片段。
+        var index = activeMatchIndex
+        if let active = activeHighlight {
+            if active.pageIndex > page.pageIndex {
+                index += replacement.count - range.count
+            } else if active.pageIndex == page.pageIndex,
+                      let offset = replacement.firstIndex(where: { $0.id == active.id }) {
+                index = range.lowerBound + offset
+            }
         }
-        let previousActiveID = activeHighlight?.id
-        highlights = PDFVisionSearchEngine.highlights(in: pages, query: query, geometries: geometries)
-        if let previousActiveID, let index = highlights.firstIndex(where: { $0.id == previousActiveID }) {
-            activeMatchIndex = index
-        } else {
-            activeMatchIndex = PDFFindMatchNavigator.clampedIndex(activeMatchIndex, count: highlights.count)
-        }
+        highlights.replaceSubrange(range, with: replacement)
+        activeMatchIndex = PDFFindMatchNavigator.clampedIndex(index, count: highlights.count)
+        changedPage = page.pageIndex
+        highlightRevision += 1
     }
 }
 
@@ -333,14 +350,8 @@ extension NativePDFRepresentable.Coordinator {
         #if os(macOS)
         (pdfView as? FachuanPDFView)?.visionOverlay = overlay
         #endif
-        guard let overlay, let document = pdfView.document else { return }
-        let shielded = overlay.isPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
-        let boxes = shielded ? [] : overlay.highlights
-        let activeID = shielded ? nil : overlay.activeHighlight?.id
-        let signature = "\(ObjectIdentifier(document))|\(overlay.docSHA256)|\(boxes.map(\.id).joined(separator: ","))|\(activeID ?? "")"
-        guard signature != overlay.lastAnnotationSignature else { return }
-        overlay.lastAnnotationSignature = signature
-        PDFVisionAnnotationBuilder.apply(boxes, to: document, activeID: activeID)
+        guard let document = pdfView.document,
+              visionAnnotations.update(model: overlay, document: document) else { return }
         #if os(macOS)
         pdfView.needsDisplay = true
         #else

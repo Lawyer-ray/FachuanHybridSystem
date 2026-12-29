@@ -65,6 +65,29 @@ _SAFE_INLINE_EXTENSIONS = frozenset(
     }
 )
 
+#: 安全内联类型（PDF / 位图等）的同源 iframe 预览策略：只允许同源父页面嵌入。
+#: 只写 ``frame-ancestors``，刻意不带 ``default-src`` / ``object-src 'none'``——
+#: 这两个指令会把浏览器内置 PDF 查看器（plugin / embed）一并挡掉。
+_INLINE_FRAME_CSP = "frame-ancestors 'self'"
+
+#: 危险类型 / 强制附件下发的响应策略：保持不可被任何源嵌入，与全局安全默认一致。
+_BLOCK_FRAME_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+
+
+def apply_frame_headers(response: HttpResponseBase, *, allow_same_origin: bool) -> None:
+    """按响应是否可安全内联预览设置 ``X-Frame-Options`` 与响应级 CSP ``frame-ancestors``。
+
+    ``XFrameOptionsMiddleware`` 对已有 ``X-Frame-Options`` 的响应不改写，
+    ``SecurityHeadersMiddleware`` 对已有 ``Content-Security-Policy`` 的响应不改写，
+    因此这里显式设置的值会原样下发给浏览器与 nginx（X-Accel 模式）。
+    """
+    if allow_same_origin:
+        response["X-Frame-Options"] = "SAMEORIGIN"
+        response["Content-Security-Policy"] = _INLINE_FRAME_CSP
+    else:
+        response["X-Frame-Options"] = "DENY"
+        response["Content-Security-Policy"] = _BLOCK_FRAME_CSP
+
 
 def _is_dangerous_content_type(content_type: str) -> bool:
     """Content-Type 是否属于可执行/可渲染脚本类型（忽略 charset 等参数与大小写）。"""
@@ -123,6 +146,8 @@ def build_range_file_response(
 
     def _set_security_headers(resp: HttpResponseBase) -> HttpResponseBase:
         resp["X-Content-Type-Options"] = "nosniff"
+        # 同源 iframe 预览：安全内联类型允许同源嵌入；危险类型 / 附件保持 DENY。
+        apply_frame_headers(resp, allow_same_origin=not as_attachment)
         # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现，中文/特殊字符文件名不再乱码或破坏头。
         # filename 缺省时沿用磁盘文件名的旧行为；调用方传了原始文件名（如发票原名）就用它，
         # inline 预览同样带上，浏览器标签页/另存为挂的是业务上的名字而不是落盘 UUID。

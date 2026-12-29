@@ -96,7 +96,7 @@ def authorize_media_access(
         is_admin=is_admin_user(user),
     )
     try:
-        return _dispatch(ctx)
+        return _apply_client_media_scope(ctx, _dispatch(ctx))
     except (ObjectDoesNotExist, DatabaseError, ValueError, TypeError, IndexError, KeyError):
         # 解析失败一律 fail-closed；日志只记固定文案（不记用户可控路径，防 py/log-injection）
         logger.warning("media_acl_resolution_error", exc_info=True)
@@ -164,16 +164,58 @@ def _contract_access(ctx: _AclContext, contract_id: Any) -> bool:
 
 
 def _has_client_perm(ctx: _AclContext) -> bool:
-    """客户域现有口径是功能级权限 ``client.view_client``（非行级 ACL）。
-
-    安全专项 R2-10 遗留（明确记录、不改行为）：``client_docs`` / ``client_id_cards``
-    / ``property_clue_attachments`` / ``gsxt_reports`` 目前只校验功能权限
-    ``client.view_client``，没有按客户/任务归属的行级 ACL——拥有该权限的律师可读
-    全部客户证件与工商报告。客户域「全所共享 vs 按负责人隔离」的产品口径尚未确认，
-    此处先保留现状并在 PR 说明中登记为遗留；行级策略落地前不得再放宽该权限点。"""
+    """客户功能权限；可选的案件范围校验在分派后统一收紧。"""
     from apps.client.services.client_access_policy import ClientAccessPolicy
 
     return bool(ClientAccessPolicy().has_perm(ctx.user, "client.view_client"))
+
+
+_CLIENT_MEDIA_ROOTS = {"client_docs", "client_id_cards", "property_clue_attachments", "gsxt_reports"}
+
+
+def _client_media_owners(ctx: _AclContext) -> set[int | None]:
+    """只认数据库归属，不凭目录名推断。最多取两个不同值即可识别歧义。"""
+    paths = _path_candidates(ctx)
+    if ctx.parts[0] == "property_clue_attachments":
+        from apps.client.models import PropertyClueAttachment
+
+        clues = PropertyClueAttachment.objects.filter(file_path__in=paths)
+        return set(clues.order_by().values_list("property_clue__client_id", flat=True).distinct()[:2])
+    if ctx.parts[0] == "gsxt_reports":
+        from apps.automation.models import GsxtReportTask
+
+        tasks = GsxtReportTask.objects.filter(report_file__in=paths)
+        return set(tasks.order_by().values_list("client_id", flat=True).distinct()[:2])
+
+    from apps.client.models import ClientIdentityDoc
+
+    docs = ClientIdentityDoc.objects.filter(file_path__in=paths)
+    return set(docs.order_by().values_list("client_id", flat=True).distinct()[:2])
+
+
+def _client_has_visible_case(ctx: _AclContext, client_id: int) -> bool:
+    from apps.cases.models import Case
+    from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+    cases = Case.objects.filter(parties__client_id=client_id)
+    return CaseAccessPolicy().filter_queryset(cases, ctx.user, ctx.org_access).exists()
+
+
+def _apply_client_media_scope(ctx: _AclContext, decision: MediaAccessDecision) -> MediaAccessDecision:
+    if not decision.allowed or ctx.parts[0] not in _CLIENT_MEDIA_ROOTS:
+        return decision
+    if not getattr(settings, "CLIENT_MEDIA_REQUIRE_CASE_ACCESS", False):
+        return decision
+
+    owners = _client_media_owners(ctx)
+    if len(owners) != 1:
+        return _deny("client_media_unmapped")
+    client_id = next(iter(owners))
+    if client_id is None:
+        return _deny("client_media_unmapped")
+    if not _client_has_visible_case(ctx, client_id):
+        return _deny("client_media_case_denied")
+    return decision
 
 
 def _is_superuser(ctx: _AclContext) -> bool:

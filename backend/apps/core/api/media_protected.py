@@ -66,8 +66,13 @@ from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpRespons
 from django.views.decorators.http import require_http_methods
 
 from apps.core.exceptions import PermissionDenied, ValidationException
-from apps.core.http.download import content_disposition
-from apps.core.http.streaming import _DANGEROUS_EXTENSIONS, _is_dangerous_content_type, build_range_file_response
+from apps.core.http.download import apply_private_file_headers, content_disposition
+from apps.core.http.streaming import (
+    _DANGEROUS_EXTENSIONS,
+    _is_dangerous_content_type,
+    apply_frame_headers,
+    build_range_file_response,
+)
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.core.services.storage_service import _get_media_root, to_media_abs
 
@@ -79,10 +84,6 @@ _auth = JWTOrSessionAuth()
 # 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）。与 folder-file / streaming
 # 共用同一张表（B-INJ-04 补齐 .xht/.svgz/.shtml/.mht/.mhtml/.hta）。
 _DANGEROUS_MEDIA_EXTENSIONS = _DANGEROUS_EXTENSIONS
-
-#: 受保护媒体一律私有禁缓存：敏感文件不允许落在浏览器磁盘缓存或中间代理上。
-#: X-Accel 模式下 nginx 沿用后端响应头，这个头同样会下发给客户端。
-_PRIVATE_CACHE_CONTROL = "private, no-store"
 
 
 def _is_dangerous_media(abs_path: Path, content_type: str) -> bool:
@@ -171,11 +172,13 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
         response = HttpResponse()
         response["X-Accel-Redirect"] = accel_prefix.rstrip("/") + "/" + quote(rel_path)
         response["Content-Type"] = content_type
-        response["X-Content-Type-Options"] = "nosniff"
         if force_download:
             # nginx 沿用后端返回的 Content-Type / Content-Disposition 头
             response["Content-Disposition"] = _attachment_disposition(abs_path.name)
-        response["Cache-Control"] = _PRIVATE_CACHE_CONTROL
+        apply_private_file_headers(response)
+        # 前端 DocumentPreview 用同源 iframe 加载 /media/<pdf>：安全内联类型
+        # 放宽到 SAMEORIGIN / frame-ancestors 'self'，危险类型保持 DENY / none。
+        apply_frame_headers(response, allow_same_origin=not force_download)
         return response
 
     # 流式回读复用 core/http/streaming 的 Range 实现（视频/PDF 拖动进度条要 206）。
@@ -193,5 +196,8 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
     except OSError:
         # 存在性检查与 open() 之间的竞态（文件刚被删/权限变化）：按 404 处理
         return HttpResponseNotFound()
-    response["Cache-Control"] = _PRIVATE_CACHE_CONTROL
+    apply_private_file_headers(response)
+    # 200/206 与 X-Accel 分支一致：仅安全内联类型允许同源 iframe，416/404 沿用默认拒绝。
+    if response.status_code in (200, 206):
+        apply_frame_headers(response, allow_same_origin=not force_download)
     return response

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 应用内附件预览弹窗（jsdom）。
+ * 应用内附件预览内联视图（jsdom）。
  *
  * 它是「分诊」的主界面：一条条看过去判断哪条要进材料预处理。锁五件事：
  *
@@ -82,6 +82,8 @@ describe('AttachmentPreview：PDF', () => {
   it('打开即取字节并渲染第 1 页，页脚给出总页数', async () => {
     renderPreview([att(0, '起诉状.pdf')])
 
+    // 内联视图用 section[aria-label] 而不是 Dialog：可访问名与区域语义仍在
+    expect(screen.getByRole('region', { name: '附件预览' })).toBeTruthy()
     await waitFor(() => expect(bytesMock.fetchAttachmentBytes).toHaveBeenCalledWith(12, 0))
     await waitFor(() => expect(pdfMock.renderPdfPage).toHaveBeenCalled())
     expect(pdfMock.renderPdfPage.mock.calls[0]?.[1]).toBe(1)

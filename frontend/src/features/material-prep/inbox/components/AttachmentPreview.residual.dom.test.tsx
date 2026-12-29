@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 预览弹窗**页数未知**的那一格（`AttachmentPreview.dom.test.tsx` /
+ * 附件预览内联视图**页数未知**的那一格（`AttachmentPreview.dom.test.tsx` /
  * `.keyboard.dom.test.tsx` 未铺到的状态）。
  *
  * 换附件 = 换文档：页码与总页数一起归零（见组件里那段 `useEffect`），而新文档的
@@ -80,7 +80,7 @@ describe('AttachmentPreview：换到一份「页数还没回来」的 PDF', () =
     await screen.findByText('1 / 3')
 
     // 先在第 2 页上（证明「下一页」原本是可点的）
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    fireEvent.keyDown(screen.getByRole('region', { name: '附件预览' }), { key: 'ArrowRight' })
     await waitFor(() => expect(screen.getByText('2 / 3')).toBeTruthy())
     expect(nextButton().disabled).toBe(false)
 

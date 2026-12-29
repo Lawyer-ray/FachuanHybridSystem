@@ -51,6 +51,11 @@ class Command(BaseCommand):
             help="备份加密口令（默认读取环境变量 FACHUAN_BACKUP_PASSPHRASE；为空则不加密直接上传）",
         )
         parser.add_argument(
+            "--require-encryption",
+            action="store_true",
+            help="要求由本次任务加密全部上传文件，缺少口令时在上传前终止",
+        )
+        parser.add_argument(
             "--no-encrypt",
             action="store_true",
             help="即使设置了 FACHUAN_BACKUP_PASSPHRASE 也跳过加密",
@@ -114,6 +119,16 @@ class Command(BaseCommand):
         )
         if not files:
             raise CommandError("未找到可上传的本地备份文件（可先运行 scripts/backup-db.sh 或通过 --file 指定）")
+
+        policy = os.environ.get("FACHUAN_BACKUP_REQUIRE_ENCRYPTION", "").strip().lower()
+        if policy not in {"", "0", "1", "no", "yes", "false", "true", "on", "off"}:
+            raise CommandError("FACHUAN_BACKUP_REQUIRE_ENCRYPTION 配置无效")
+        if options["require_encryption"] or policy in {"1", "yes", "true", "on"}:
+            # 在第一个目标开始上传前检查整批。不能仅依据扩展名认定文件已经加密。
+            if not passphrase.strip():
+                raise CommandError("严格备份要求设置非空加密口令，不能使用 --no-encrypt")
+            if any(path.name.lower().endswith(".enc") for path in files):
+                raise CommandError("严格备份要求输入原始备份，不能仅凭 .enc 后缀确认加密状态")
 
         if not passphrase:
             self.stderr.write(

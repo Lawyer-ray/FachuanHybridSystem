@@ -42,6 +42,7 @@ from typing import Any
 from django.db import DatabaseError
 
 from .consistency_summary import attach_quality_flags_to_markdown, detect_inconsistencies, pick_top_inconsistencies
+from .doc_title_split import split_segments_by_document_titles
 from .llm_segment_detector import LLMSegmentationError, LLMSegmentDetector
 from .markdown_builder import build_segments_markdown
 from .ocr_handler import OCRStageBudget
@@ -489,6 +490,12 @@ def _detect_segments_batched(
             stats=batch_stats,
             checkpoint_path=checkpoint_path,
         )
+        # 标题边界先于合并规则跑：LLM 把多份独立文书按「同一类别」并成一段
+        # （营业执照 + 身份证 + 法定代表人身份证明书）时按每页标题切开；
+        # 同一份文书的续页（标题相同/后续页无标题）保持一段。放在续页合并与
+        # 随附件合并之前，是为了让那两条**显式业务例外**（同一份合同的续页、
+        # 合同后紧跟的风险告知书）仍可按各自判据重新合回。
+        drafts = split_segments_by_document_titles(drafts, pages, template_key=template_key)
         # 续页合并 + 随附件合并：LLM 会把跨页的同一份材料从中间切开（实测 164 页
         # 卷宗里一份《个人房产抵押贷款合同》被切成 p116-125 / p126-140 两段），
         # 也会把随附件（风险告知书）当成另一份材料（实测 36 页律师资料扫描件）。
@@ -496,7 +503,7 @@ def _detect_segments_batched(
         # 下一页新标题）会把这两种错分重新钉回去。详见 segment_merge.py。
         from .segment_merge import merge_attachment_segments, merge_continuation_segments
 
-        drafts = merge_continuation_segments(drafts, {page.page_no: page.text for page in pages})
+        drafts = merge_continuation_segments(drafts, {page.page_no: page.text for page in pages}, pages=pages)
         drafts = merge_attachment_segments(drafts)
         return drafts, {
             "segment_backend": _segment_backend_of(batch_stats),
@@ -512,7 +519,12 @@ def _detect_segments_batched(
         # 规则引擎按关键词逐页贴类型，同样会把随附件（风险告知书）切成独立一段；
         # 降级路径不接续页合并（它靠 LLM 给的页文本证据），但随附件合并只看名字与
         # 相邻关系，两条路径保持一致才不会「这次降级就多出一份附件」。
-        drafts = merge_attachment_segments(SegmentDetector().detect_segments(pages, template_key=template_key))
+        drafts = split_segments_by_document_titles(
+            SegmentDetector().detect_segments(pages, template_key=template_key),
+            pages,
+            template_key=template_key,
+        )
+        drafts = merge_attachment_segments(drafts)
         return drafts, {"segment_backend": "rule", "segment_llm_fallback_reason": reason}
 
 
@@ -538,7 +550,8 @@ def _detect_segments_wholebook(
     fallback_reason = ""
     try:
         whole = detector.detect(pages, template_key=template_key)
-        whole = merge_continuation_segments(whole, {page.page_no: page.text for page in pages})
+        whole = split_segments_by_document_titles(whole, pages, template_key=template_key)
+        whole = merge_continuation_segments(whole, {page.page_no: page.text for page in pages}, pages=pages)
         whole = merge_attachment_segments(whole)
     except (LLMSegmentationError, ValueError, RuntimeError, TimeoutError) as exc:
         # 只接「LLM 这条路失败」的可预期类型：供给不可用 / 输出非法 / 覆盖不全 / 超时。

@@ -358,7 +358,11 @@ describe('MessageContent：附件清单', () => {
     const list = await screen.findByRole('list')
     fireEvent.click(within(list).getByRole('button', { name: /回证\.pdf/ }))
 
-    expect(screen.getByText('附件预览：回证.pdf')).toBeTruthy()
+    // 预览改在侧栏内容区原位渲染（section 而不是居中 Dialog）
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    // 同层不再同时显示正文/附件清单
+    expect(screen.queryByText('正文')).toBeNull()
   })
 
   it('没有附件也没有材料包：直说「无可拆分材料」，不留一排空按钮', async () => {

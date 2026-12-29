@@ -64,6 +64,14 @@ final class ComposerNSTextView: NSTextView {
     var onPasteFileURLs: (([URL]) -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var onMarkedTextChange: ((Bool) -> Void)?
+    var onWidthChange: (() -> Void)?
+
+    /// 分栏拖动及窗口缩放都会改变折行位置；高度回写本身不应再次触发测量。
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = frame.width
+        super.setFrameSize(newSize)
+        if frame.width > 0, abs(frame.width - oldWidth) > 0.5 { onWidthChange?() }
+    }
 
     /// 文本色是动态 NSColor；系统外观 / 高对比度切换后重设并重绘。
     override func viewDidChangeEffectiveAppearance() {
@@ -190,13 +198,8 @@ final class ComposerNSScrollView: NSScrollView {
     }
 }
 
-/// R2-001 焦点重试策略（纯逻辑，Coordinator 与单测共用）：
-///
-/// 旧实现只在 `applyFocusWhenReady` 的 25×60ms≈1.44s 预算内轮询 `window.isKeyWindow && attachedSheet == nil`；
-/// 窗口非 key（后台驱动 / 新窗尚未变 key）时预算耗尽，`ComposerFocusGate.finishRetryBudget(windowWasReady: false)`
-/// 不消费令牌，但之后没有任何触发（不监听 `NSWindow.didBecomeKeyNotification`）→ 令牌永久悬空、焦点丢失。
-/// 这里把「窗口此刻是否可安全聚焦」「预算耗尽后令牌去留」「窗口变 key 是否重试」收敛成纯函数，
-/// Coordinator 只做 AppKit 采样与接线。
+/// R2-001 焦点重试策略（Coordinator 与单测共用）。轮询耗尽时若窗口尚未就绪，
+/// 保留令牌，待 `NSWindow.didBecomeKeyNotification` 再检查，避免后台窗口丢焦点。
 struct ComposerFocusRetryPolicy {
     /// 是否可以对 `tv` 调 `makeFirstResponder`：只在窗口已 key 且无模态 sheet 时（不抢其它窗口焦点）。
     static func windowReady(isKeyWindow: Bool, hasAttachedSheet: Bool) -> Bool {
@@ -283,29 +286,18 @@ struct ComposerNativeEditor: NSViewRepresentable {
         tv.allowsUndo = true
         scroll.documentView = tv
 
-        context.coordinator.textView = tv
+        let coordinator = context.coordinator
+        coordinator.textView = tv
         bridge.textView = tv
-        tv.onKey = { [weak coordinator = context.coordinator] key in
-            coordinator?.handleKey(key) ?? false
-        }
-        tv.onPasteAttachments = { [weak coordinator = context.coordinator] items in
-            coordinator?.parent.onPasteAttachments?(items)
-        }
-        tv.onPasteFileURLs = { [weak coordinator = context.coordinator] urls in
-            coordinator?.parent.onPasteFileURLs?(urls)
-        }
-        tv.onFocusChange = { [weak coordinator = context.coordinator] focused in
-            coordinator?.reportFocusSoon(focused)
-        }
-        tv.onMarkedTextChange = { [weak coordinator = context.coordinator] marked in
-            coordinator?.reportMarkedText(marked)
-        }
-        scroll.onWindowChanged = { [weak coordinator = context.coordinator] in
-            coordinator?.handleWindowAttachmentChanged()
-        }
-        context.coordinator.reportSelectionSoon()
-        context.coordinator.reportHeightSoon()
-        context.coordinator.handleWindowAttachmentChanged()
+        tv.onKey = { [weak coordinator] in coordinator?.handleKey($0) ?? false }
+        tv.onPasteAttachments = { [weak coordinator] in coordinator?.parent.onPasteAttachments?($0) }
+        tv.onPasteFileURLs = { [weak coordinator] in coordinator?.parent.onPasteFileURLs?($0) }
+        tv.onFocusChange = { [weak coordinator] in coordinator?.reportFocusSoon($0) }
+        tv.onMarkedTextChange = { [weak coordinator] in coordinator?.reportMarkedText($0) }
+        tv.onWidthChange = { [weak coordinator] in coordinator?.scheduleReport(height: true) }
+        scroll.onWindowChanged = { [weak coordinator] in coordinator?.handleWindowAttachmentChanged() }
+        coordinator.scheduleReport(selection: true, height: true)
+        coordinator.handleWindowAttachmentChanged()
         return scroll
     }
 
@@ -329,28 +321,9 @@ struct ComposerNativeEditor: NSViewRepresentable {
                 storage.addAttribute(.font, value: font, range: NSRange(location: 0, length: storage.length))
             }
             tv.needsLayout = true
-            context.coordinator.reportHeightSoon()
+            context.coordinator.scheduleReport(height: true)
         }
-        let length = (text as NSString).length
-        if tv.string != text {
-            // PIT-006：中文/日文输入法组词态不得从外部覆盖 tv.string，防止打断未上屏候选。
-            guard !tv.hasMarkedText() else { return }
-            context.coordinator.isApplyingExternal = true
-            tv.string = text
-            if let pending = bridge.consumePendingSelection() {
-                tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
-            } else {
-                tv.setSelectedRange(NSRange(location: length, length: 0))
-            }
-            context.coordinator.isApplyingExternal = false
-            context.coordinator.reportSelectionSoon()
-            context.coordinator.reportHeightSoon()
-        } else if let pending = bridge.consumePendingSelection() {
-            context.coordinator.isApplyingExternal = true
-            tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
-            context.coordinator.isApplyingExternal = false
-            context.coordinator.reportSelectionSoon()
-        }
+        context.coordinator.applyExternalChanges()
         context.coordinator.handleWindowAttachmentChanged()
     }
 
@@ -358,7 +331,8 @@ struct ComposerNativeEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerNativeEditor
         weak var textView: ComposerNSTextView?
-        var isApplyingExternal = false
+        private var isApplyingExternal = false
+        private var pendingReports: (selection: Bool, height: Bool)?
         /// 最近一次同步到 NSTextView 的界面字号倍率（避免每轮 updateNSView 重复重设字体/重排）。
         var appliedTextScale: CGFloat = FachuanTextScale.defaultValue
         private var lastHeight: CGFloat = 0
@@ -429,6 +403,8 @@ struct ComposerNativeEditor: NSViewRepresentable {
 
         /// SwiftUI 拆掉本编辑器（新 draft `.id(generation)` 重建 / 切页）：取消在途任务并移除窗口观察者。
         func dismantle() {
+            pendingReports = nil
+            textView = nil
             detachWindowObserver()
             focusTask?.cancel()
             focusTask = nil
@@ -497,44 +473,66 @@ struct ComposerNativeEditor: NSViewRepresentable {
             )
         }
 
+        /// PIT-006：组词期间即使正文相同也不能改写选区，待候选上屏后再消费请求。
+        func applyExternalChanges() {
+            guard let tv = textView, !tv.hasMarkedText() else { return }
+            let text = parent.text
+            let changed = tv.string != text
+            let pending = parent.bridge.consumePendingSelection()
+            guard changed || pending != nil else { return }
+            isApplyingExternal = true
+            defer { isApplyingExternal = false }
+            if changed { tv.string = text }
+            let length = (text as NSString).length
+            let range = pending?.range ?? NSRange(location: length, length: 0)
+            tv.setSelectedRange(ComposerCursor.clampedRange(range, utf16Length: length))
+            scheduleReport(selection: true, height: changed)
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternal, let textView else { return }
-            if parent.text != textView.string { parent.text = textView.string }
+            let text = textView.string
+            if parent.text != text { parent.text = text }
             reportSelection()
-            reportHeightSoon()
+            scheduleReport(height: true)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isApplyingExternal else { return }
-            reportSelectionSoon()
+            scheduleReport(selection: true)
         }
 
         func reportFocusSoon(_ focused: Bool) {
             Task { @MainActor [weak self] in
-                self?.parent.onFocusChange?(focused)
+                guard let self, self.textView != nil else { return }
+                self.parent.onFocusChange?(focused)
             }
         }
 
         func reportMarkedText(_ marked: Bool) {
             parent.onMarkedTextChange?(marked)
-            reportSelectionSoon()
+            scheduleReport(selection: true)
         }
 
         func reportSelection() {
             guard let textView else { return }
-            let selection = ComposerSelection(
-                range: textView.selectedRange(),
-                isMarked: textView.hasMarkedText()
-            )
+            let selection = ComposerSelection(range: textView.selectedRange(), isMarked: textView.hasMarkedText())
             parent.onSelectionChange(selection)
         }
 
-        func reportSelectionSoon() {
-            Task { @MainActor [weak self] in self?.reportSelection() }
-        }
-
-        func reportHeightSoon() {
-            Task { @MainActor [weak self] in self?.reportHeight() }
+        /// 同一次编辑引发的选区、组词和排版通知只排一次队，执行时读最新状态。
+        func scheduleReport(selection: Bool = false, height: Bool = false) {
+            if let pending = pendingReports {
+                pendingReports = (selection || pending.selection, height || pending.height)
+                return
+            }
+            pendingReports = (selection, height)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let reports = self.pendingReports else { return }
+                self.pendingReports = nil
+                if reports.selection { self.reportSelection() }
+                if reports.height { self.reportHeight() }
+            }
         }
 
         private func reportHeight() {
@@ -556,7 +554,7 @@ struct ComposerNativeEditor: NSViewRepresentable {
         func handleKey(_ key: ComposerKey) -> Bool {
             guard let textView else { return false }
             let handled = parent.onKey(key, textView.hasMarkedText())
-            if handled { reportSelectionSoon(); reportHeightSoon() }
+            if handled { scheduleReport(selection: true, height: true) }
             return handled
         }
     }

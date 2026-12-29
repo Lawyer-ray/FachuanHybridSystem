@@ -233,6 +233,8 @@ def should_merge(prev_text: str, next_text: str, *, prev_pages: int, next_pages:
 def merge_continuation_segments(
     segments: list[Any],
     pages_text: dict[int, str],
+    *,
+    pages: list[Any] | None = None,
 ) -> list[Any]:
     """把误切的续页段合回前一段。
 
@@ -246,6 +248,8 @@ def merge_continuation_segments(
     if len(segments) <= 1:
         return list(segments)
 
+    from .doc_title_split import titles_conflict
+
     merged: list[Any] = [segments[0]]
     merges: list[tuple[int, int]] = []
 
@@ -256,6 +260,9 @@ def merge_continuation_segments(
 
         same_type = str(getattr(prev, "segment_type", "")) == str(getattr(current, "segment_type", ""))
         adjacent = int(current.page_start) == int(prev.page_end) + 1
+        if pages is not None and titles_conflict(prev, current, pages=pages):
+            # 页面标题明确是两份不同文书时，条款序号再像也不能合并。
+            adjacent = False
 
         if same_type and adjacent:
             prev_text = pages_text.get(int(prev.page_end), "")

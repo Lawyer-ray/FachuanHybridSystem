@@ -1,17 +1,22 @@
 # pip-audit 豁免清单（带标注）
 # ---------------------------------------------------------------------------
-# 格式（7 列，竖线分隔）:
-#   <漏洞ID> | <包名@锁定版本> | <严重度> | <添加日期> | <复评日期> | <状态> | <豁免理由>
-# 约定:
-#   - CI（backend-ci.yml）用 `awk -F' *[|] *' '{printf "--ignore-vuln %s ", $1}'`
-#     从本文件生成 pip-audit 参数；修改豁免只改本文件，不改 workflow。
-#   - 复评日期过了当天，CI 的 hygiene 步骤直接 fail（棘轮：只许降不许拖）。
+# 格式（8 列，竖线分隔）:
+#   <漏洞ID> | <包名@锁定版本> | <严重度> | <添加日期> | <复评日期> | <状态> | <豁免理由> | <责任人>
+# 约定（安全审查 V4-新-3a 加固；校验实现唯一来源 backend/tests/ci/structure/supply_chain_exemptions.py，
+# CI backend-ci.yml、本地 scripts/ci-local.sh 与结构测试共用；纯标准库）:
+#   - 任何数据行都会被 `--ignore-vuln` 使用，所以**每一行都必须格式完整**（恰好 8 列、
+#     日期 YYYY-MM-DD、状态 active/stale、理由与责任人非空），少列/空列/坏日期直接 fail，
+#     不再有「少列就被过期检查跳过却照样生效」的绕过路径。
+#   - 复评日期必须晚于添加日期、不超过添加日 +6 个月、且不早于当天；过期即 fail
+#     （棘轮：只许降不许拖）。责任人只填通用角色名（如 security），不写真实人名。
 #   - 复评动作二选一：锁定版本已升级/上游已撤 advisory → 删除该行；
 #     仍命中且确需豁免 → 更新复评日期（+3~6 个月）并补理由。
 #   - 严重度来源：OSV API 的 CVSS 向量估算（非官方评分）。
-#   - 状态取值: active=仍命中且豁免中 / stale=已不命中待清退。
+#   - 状态取值: active=仍命中且豁免中 / stale=已不命中待清退（仍须格式完整，过期同样 fail）。
 # 生成参数本地预演:
 #   awk -F' *[|] *' '{printf "--ignore-vuln %s ", $1}' devtools/pip-audit-ignores.txt
+# 校验清单（在 backend/ 下运行）:
+#   python3 tests/ci/structure/supply_chain_exemptions.py check-pip-audit devtools/pip-audit-ignores.txt
 # ---------------------------------------------------------------------------
 # ===== 2026-10 批次（v27.2.6 #511 引入；2026-10-03 复核：本地 venv 与 CI 实测均
 # 0 命中（上游修订了 advisory 版本范围），全部标 stale，2026-11-01 前清退）=====
@@ -30,13 +35,13 @@
 #   不接受用户或模型传入的 selector —— 无可触发的入口。仅在模型「读取」网页时
 #   被动解析 DOM，不对外提供 CSS 查询能力。
 # 复评：beautifulsoup4 上游发布 >=4.15.x 且升级 soupsieve>=3.0 时删除本组豁免。
-CVE-2026-126190 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 选择器全为硬编码常量，不接受外部 selector；修复 4.0.0
-CVE-2026-126191 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；ReDoS 需攻击者可控的选择器串；修复 3.0.2
-CVE-2026-126193 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；无界递归需深层恶意选择器；修复 3.0.2
+CVE-2026-126190 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 选择器全为硬编码常量，不接受外部 selector；修复 4.0.0 | security
+CVE-2026-126191 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；ReDoS 需攻击者可控的选择器串；修复 3.0.2 | security
+CVE-2026-126193 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；无界递归需深层恶意选择器；修复 3.0.2 | security
 
 # ===== 2026-12-22 批次（上游当日新发 pillow advisory，打挂全仓 CI）=====
 # 命中面核验：全仓 `ImageMath` 0 处调用；Pillow 用法仅 Image.open/rotate/save/convert
 #   （image_rotation / OCR 预处理 / chat_records 导出 / captcha），
 #   ImageMath 的整数除法/取模不在任何调用链上，无 INT32_MIN / -1 硬件异常入口。
 # 复评：上游发布修复版后随依赖升级清退；当前 PyPI 最新仍为 13.0.0（advisory 覆盖 <=13.0.0）。
-CVE-2026-137940 | pillow@13.0.0 | Medium | 2026-12-22 | 2027-03-31 | active | ImageMath 整数除法/取模硬件异常；全仓无 ImageMath 调用，无触发入口；修复版未发布
+CVE-2026-137940 | pillow@13.0.0 | Medium | 2026-12-22 | 2027-03-31 | active | ImageMath 整数除法/取模硬件异常；全仓无 ImageMath 调用，无触发入口；修复版未发布 | security

@@ -5,6 +5,7 @@
 // - PDFKit 封装与跳页弹窗：`NativePDFPreviewView.swift`
 // - Quick Look 宿主视图：`NativeQuickLookPreviewView.swift`
 import Foundation
+import PDFKit
 import SwiftUI
 import FachuanKit
 
@@ -55,6 +56,7 @@ public struct NativeFilePreviewView: View {
     /// MAC-16：扫描件端侧 Vision 透明文本层状态与后台协调器（仅 `pdfLayer == .none` 启用）。
     @State var visionModel = PDFVisionOverlayModel()
     @State var visionCoordinator = PDFVisionCoordinator()
+    @State var visionLoadID: UUID?
 
     public init(
         file: DownloadedFolderFile,
@@ -72,9 +74,6 @@ public struct NativeFilePreviewView: View {
         self.showsFileActionBar = showsFileActionBar
         self.visionAccount = visionAccount
         self.onQuoteVisionText = onQuoteVisionText
-        let model = PDFVisionOverlayModel(account: visionAccount)
-        model.onQuoteText = onQuoteVisionText
-        _visionModel = State(initialValue: model)
     }
 
     var isPDF: Bool {
@@ -150,7 +149,7 @@ public struct NativeFilePreviewView: View {
                         onNext: { visionModel.nextMatch() },
                         onScanRemaining: {
                             visionModel.beginBackgroundScan()
-                            Task { await visionCoordinator.scanRemainingPages() }
+                            Task { [visionCoordinator] in await visionCoordinator.scanRemainingPages() }
                         }
                     )
                 }
@@ -173,14 +172,14 @@ public struct NativeFilePreviewView: View {
                         onPageChange: { index, total in
                             if pageCount != total { pageCount = total }
                             if currentPageIndex != index { currentPageIndex = index }
-                            if pdfLayer?.usesVisionTextLayer == true {
-                                Task { await visionCoordinator.setVisiblePage(index) }
+                            if visionLoadID == file.loadID {
+                                Task { [visionCoordinator] in await visionCoordinator.setVisiblePage(index) }
                             }
                         },
                         onScaleChange: { scale in
                             if abs(zoomScale - scale) > 0.0005 { zoomScale = scale }
                         },
-                        visionOverlay: visionModel
+                        visionOverlay: !environmentPrivacyShielded && visionLoadID == file.loadID ? visionModel : nil
                     )
                     .frame(minHeight: 320, maxHeight: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
@@ -238,7 +237,13 @@ public struct NativeFilePreviewView: View {
             refreshPlainText()
             prepareTempFileIfNeeded()
         }
-        .task(id: file.loadID) { await loadPreviewMetadata() }
+        .task(id: isPDF && environmentPrivacyShielded ? nil : file.loadID) {
+            guard !isPDF || !environmentPrivacyShielded else {
+                stopVisionPreview()
+                return
+            }
+            await loadPreviewMetadata()
+        }
         .onChange(of: file.loadID) { _, _ in
             #if os(macOS)
             // 旧临时目录由旧宿主 dismantle → onRetire 先 close 预览再删目录，这里只清状态
@@ -275,21 +280,20 @@ public struct NativeFilePreviewView: View {
             activeMatchIndex = 0
         }
         .onChange(of: cleanedSearchSeed) { _, seed in
-            guard pdfLayer?.usesVisionTextLayer == true else { return }
+            guard visionLoadID == file.loadID else { return }
             visionModel.setQuery(seed)
             guard !seed.isEmpty else { return }
             visionModel.beginBackgroundScan()
-            Task { await visionCoordinator.scanRemainingPages() }
+            Task { [visionCoordinator] in await visionCoordinator.scanRemainingPages() }
         }
         .onChange(of: visionModel.activeHighlight?.id) { _, _ in
-            guard let hit = visionModel.activeHighlight else { return }
+            guard visionLoadID == file.loadID, let hit = visionModel.activeHighlight else { return }
             send(.goToVisionRect(pageIndex: hit.pageIndex, normalizedRect: hit.normalizedRect))
-            Task { await visionCoordinator.setVisiblePage(hit.pageIndex) }
+            Task { [visionCoordinator] in await visionCoordinator.setVisiblePage(hit.pageIndex) }
         }
         .onDisappear {
             ocrTask?.cancel()
-            let coordinator = visionCoordinator
-            Task { await coordinator.cancelAll() }
+            stopVisionPreview()
             cleanupTempFile()
         }
         .sheet(isPresented: $showingGoToPage) {
@@ -306,6 +310,7 @@ public struct NativeFilePreviewView: View {
     }
 
     func resetExtractionState() {
+        stopVisionPreview()
         extractedText = nil
         extractFailure = nil
         pdfLayer = nil
@@ -317,13 +322,34 @@ public struct NativeFilePreviewView: View {
         showTextMode = true
     }
 
+    private func stopVisionPreview() {
+        guard visionLoadID != nil else { return }
+        visionLoadID = nil
+        visionModel.reset()
+        let previous = visionCoordinator
+        visionCoordinator = PDFVisionCoordinator()
+        Task { await previous.cancelAll() }
+    }
+
+    /// 一次后台探测同时取得页数。扫描件的摘要也在后台计算，PDFKit 对象不跨线程。
+    nonisolated static func pdfMetadata(_ data: Data, allowVision: Bool) async -> (PDFTextLayerStatus, Int, String?) {
+        await Task.detached(priority: .userInitiated) { () -> (PDFTextLayerStatus, Int, String?) in
+            guard let document = PDFDocument(data: data) else { return (.unreadable, 0, nil) }
+            let layer = DocumentTextExtractor.pdfTextLayerStatus(of: document)
+            let digest = allowVision && layer == .none && document.pageCount > 0
+                ? VisionOCRPageCache.documentDigest(of: data) : nil
+            return (layer, document.pageCount, digest)
+        }.value
+    }
+
     @MainActor
     func loadPreviewMetadata() async {
         if isPDF {
-            let layer = await DocumentTextExtractor.pdfTextLayerStatus(pdfData: file.data)
-            guard !Task.isCancelled, layer != pdfLayer else { return }
+            let allowed = !environmentPrivacyShielded && !FachuanFilePreviewAccess.isPrivacyShielded()
+            let (layer, total, digest) = await Self.pdfMetadata(file.data, allowVision: allowed)
+            guard !Task.isCancelled else { return }
             pdfLayer = layer
-            if layer == .none { startVisionTextLayerIfNeeded() }
+            if let digest { await startVisionTextLayerIfNeeded(digest: digest, total: total) }
         } else if isExtractable {
             let result = await DocumentTextExtractor.extractInBackground(data: file.data, filename: file.filename)
             guard !Task.isCancelled else { return }

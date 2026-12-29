@@ -127,6 +127,8 @@ BLOCKING_LEVELS: frozenset[RiskLevel] = frozenset({RiskLevel.HIGH, RiskLevel.CRI
 
 #: 开关：读过外部内容后把 MEDIUM 工具升级为人工审批（B-INJ-11 遗留）。``off``/``0`` 关闭。
 UNTRUSTED_TAINT_ENV = "FACHUAN_MCP_UNTRUSTED_TAINT"
+REQUIRE_MEDIUM_ENV = "FACHUAN_MCP_REQUIRE_MEDIUM_APPROVAL"
+MEDIUM_APPROVAL_REASON = "当前部署要求中风险工具经人工确认后执行"
 
 #: 升级审批时给审批卡的说明（传给 ``request_approval(reason=...)``，
 #: 前端审批卡与 AgentApproval.reason 都看得到）。
@@ -502,13 +504,10 @@ class ToolApprovalGateMiddleware:
             return None
         # 注解显式传入：不能用 classify_risk 内部懒加载（事件循环里要起线程 join 10s）。
         level = classify_risk(tool_name, tool_args, annotations=annotations_for(tool_name))
-        taint_escalation = False
-        if level not in BLOCKING_LEVELS:
-            # B-INJ-11 遗留：本会话读过外部内容后，MEDIUM 写工具也要人工审批；
-            # LOW（只读）与 MEDIUM 在未染毒时仍直接放行（与改造前一致）。
-            if level != RiskLevel.MEDIUM or not untrusted_taint_enabled():
-                return None
-            taint_escalation = True
+        medium = level == RiskLevel.MEDIUM
+        require_medium = medium and os.environ.get(REQUIRE_MEDIUM_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+        if level not in BLOCKING_LEVELS and not (medium and (require_medium or untrusted_taint_enabled())):
+            return None
         short_name = short_tool_name(tool_name)
         if mode == MODE_DRY:
             logger.warning("[dry] 审批闸门只记录不拦截: tool=%s level=%s", short_name, level.value)
@@ -517,15 +516,17 @@ class ToolApprovalGateMiddleware:
         # 否则按无会话 fail-closed（不向他人 SSE 通道投审批卡 / 不挂他人会话）。
         user_id = current_user_id()
         session_id = await verified_session_id() or None
-        if taint_escalation and not is_untrusted_tainted(
-            scope=taint_scope(session_id=session_id or "", user_id=user_id, run_id=current_run_id())
-        ):
-            return None
-        if taint_escalation:
-            logger.info(
-                "外部内容后置审批：本会话已读过外部内容，MEDIUM 写工具升级为人工确认 tool=%s",
-                short_name,
-            )
+        # 多进程严格模式不依赖单个进程的读取标记；仍复用已有身份校验及审批台账。
+        escalation_reason = ""
+        if medium:
+            if require_medium:
+                escalation_reason = MEDIUM_APPROVAL_REASON
+            else:
+                scope = taint_scope(session_id=session_id or "", user_id=user_id, run_id=current_run_id())
+                if not is_untrusted_tainted(scope=scope):
+                    return None
+                escalation_reason = TAINTED_APPROVAL_REASON
+            logger.info("中风险工具升级为人工确认 tool=%s", short_name)
         # 第一优先：数据库台账（入口 A 批准的卡在这里兑付，两个入口共用一张）。
         # dedupe 含 user_id（D-BENCHMARK §2.8）：不含操作者时，拿到他人 session_id 可
         # 凭同会话同工具同参数兑付别人已批准未消费的台账。
@@ -550,8 +551,8 @@ class ToolApprovalGateMiddleware:
             tool_args,
             session_id=session_id,
             user_id=user_id,
-            force_ask=taint_escalation,
-            reason=TAINTED_APPROVAL_REASON if taint_escalation else "",
+            force_ask=medium,
+            reason=escalation_reason,
         )
         if not approved:
             logger.info(
