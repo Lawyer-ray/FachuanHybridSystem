@@ -225,21 +225,12 @@ extension BotChatView {
     }
 
     func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: FachuanSpacing.xs) {
+        let banner = ErrorDisclosure.banner(message: message, lastErrorDetail: lastErrorDetail)
+        return HStack(alignment: .top, spacing: FachuanSpacing.xs) {
             Image(systemName: "exclamationmark.triangle")
                 .font(FachuanType.micro)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(message)
-                    .font(FachuanType.small)
-                    .lineLimit(2)
-                if let lastErrorDetail, !lastErrorDetail.isEmpty {
-                    Text(lastErrorDetail)
-                        .font(FachuanType.micro)
-                        .lineLimit(2)
-                        .opacity(0.85)
-                }
-            }
+            ErrorBannerMessageView(banner: banner).id(banner.copyText)
             Spacer(minLength: 0)
             if let status = input.status, status.canRetry, let onRetry {
                 retryButton(status, onRetry)
@@ -306,6 +297,52 @@ extension BotChatView {
         .foregroundStyle(FachuanColor.statusYellowFg)
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, 4)
+    }
+}
+
+/// 错误横幅正文：主标题常驻，详情默认折叠；点「详情」才展开，并出现「复制」（headline + detail）。
+private struct ErrorBannerMessageView: View {
+    let banner: ErrorDisclosure.Banner
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(banner.headline)
+                .font(FachuanType.small)
+                .lineLimit(2)
+                .accessibilityIdentifier("bot.error.headline")
+            if let detail = banner.detail {
+                HStack(spacing: FachuanSpacing.sm) {
+                    Button {
+                        showDetails.toggle()
+                    } label: {
+                        Text(showDetails ? "收起详情" : "详情")
+                    }
+                    .buttonStyle(.plain)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityIdentifier("bot.error.details")
+                    Button {
+                        fachuanCopy(banner.copyText)
+                    } label: {
+                        Text("复制")
+                    }
+                    .buttonStyle(.plain)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityIdentifier("bot.error.copy")
+                }
+                if showDetails {
+                    Text(detail)
+                        .font(FachuanType.micro)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("bot.error.detail")
+                }
+            }
+        }
     }
 }
 
