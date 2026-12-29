@@ -5,7 +5,8 @@
 （PII）。本服务把两端点收拢为「业务记录 id 对外、Q id 内部关联」模式
 （参照 legal_solution.SolutionTask.q_task_id 与 document_parsing 同款修复）：
 
-- submit：建 ClientIdentityDocParseTask 记录 → 提交队列 → 回写 q_task_id →
+- submit：先校验调用者 client.view_client 权限（fail-closed，user=None 也拒绝）→
+  建 ClientIdentityDocParseTask 记录 → 提交队列 → 回写 q_task_id →
   返回 ``{"task_id": str(记录id), "status": "pending"}``（响应形状不变，值换令牌）；
 - 轮询：记录 id 优先解析 + q_task_id 兼容反查，均做归属校验
   （本人 / is_admin / is_superuser，与仓库 2026Q4 审计口径一致），
@@ -47,9 +48,14 @@ class IdentityDocTaskService:
     ) -> dict[str, Any]:
         """保存上传文件、建记录并提交识别任务，返回记录 id 令牌。
 
+        安全修复（V2-new-9）：提交前校验 client.view_client 权限，未识别调用者
+        （user=None）同样拒绝，且校验先于落盘（被拒不写出任何上传文件）。
         doc_type 缺省回退 id_card（execute_identity_doc_recognition 的
         doc_type 为必填参数，缺省会令任务 100% TypeError）。
         """
+        from apps.client.services.client_access_policy import ClientAccessPolicy
+
+        ClientAccessPolicy().ensure_has_perm(user, "client.view_client", "无权限提交证件识别任务")
         normalized_doc_type = (doc_type or "").strip() or "id_card"
         rel_path, _saved_name = save_uploaded_file(uploaded_file, rel_dir=_RECOGNIZE_UPLOAD_REL_DIR)
 
