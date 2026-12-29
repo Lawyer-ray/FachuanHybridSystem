@@ -673,6 +673,14 @@ MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT") or (BASE_DIR / "media"))
 # DEBUG 开发环境仍走 static 直出不受影响；确需网关直出时显式设
 # MEDIA_REQUIRE_AUTH=false 回到旧行为（不注册媒体路由）。
 MEDIA_REQUIRE_AUTH = os.environ.get("MEDIA_REQUIRE_AUTH", "true").lower() in ("1", "true", "yes")
+CLIENT_MEDIA_REQUIRE_CASE_ACCESS = os.environ.get("CLIENT_MEDIA_REQUIRE_CASE_ACCESS", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+if CLIENT_MEDIA_REQUIRE_CASE_ACCESS and (DEBUG or not MEDIA_REQUIRE_AUTH):
+    raise RuntimeError("客户媒体案件校验要求关闭 DEBUG 并启用 MEDIA_REQUIRE_AUTH")
 # 可选：nginx internal location 前缀（如 /protected_media/）。非空时视图只做鉴权，
 # 返回 X-Accel-Redirect 头由 nginx 发文件（Django 不读文件）；为空时 Django FileResponse 流式返回。
 MEDIA_X_ACCEL_PREFIX = (os.environ.get("MEDIA_X_ACCEL_PREFIX", "") or "").strip()
