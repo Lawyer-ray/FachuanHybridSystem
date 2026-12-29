@@ -127,7 +127,9 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
 
     func testValidHTTPSAndLoopbackHTTPWebURLsCommitTrimmedAndPersist() {
         let defaults = suite()
-        let settings = SettingsStore(defaults: defaults, environment: [:])
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://web.example.test/api/v1",
+        ])
 
         settings.webURL = "  https://web.example.test  "
         XCTAssertNil(settings.webURLIssue)
@@ -137,27 +139,34 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "fachuan.webURL"), "https://web.example.test")
         XCTAssertEqual(settings.webURL, "  https://web.example.test  ", "草稿保留用户输入，不中途改写输入框")
 
-        // 本机回环 http 放行（本地联调）：127.0.0.1 / localhost / ::1
+        // 本机回环 http 放行（本地联调，前后端端口可不同）：127.0.0.1 / localhost / ::1
+        let loopbackDefaults = suite()
+        let loopbackSettings = SettingsStore(defaults: loopbackDefaults, environment: [
+            "FACHUAN_API_BASE_URL": "http://127.0.0.1:8002/api/v1",
+        ])
         for loopback in ["http://127.0.0.1:5173", "http://localhost:5090", "http://[::1]:5090"] {
-            settings.webURL = loopback
-            XCTAssertNil(settings.webURLIssue, "回环 http 应放行：\(loopback)")
-            XCTAssertEqual(settings.effectiveWebURL?.absoluteString, loopback)
-            XCTAssertEqual(defaults.string(forKey: "fachuan.webURL"), loopback)
+            loopbackSettings.webURL = loopback
+            XCTAssertNil(loopbackSettings.webURLIssue, "回环 http 应放行：\(loopback)")
+            XCTAssertEqual(loopbackSettings.effectiveWebURL?.absoluteString, loopback)
+            XCTAssertEqual(loopbackDefaults.string(forKey: "fachuan.webURL"), loopback)
         }
 
-        // 上一次非法输入后重新输入合法地址：错误清除、生效地址更新
+        // 上一次非法输入后重新输入同源合法地址：错误清除、生效地址更新
         settings.webURL = "http://attacker.example"
         XCTAssertNotNil(settings.webURLIssue)
-        settings.webURL = "https://fixed.example.test"
+        settings.webURL = "https://web.example.test/portal"
         XCTAssertNil(settings.webURLIssue)
-        XCTAssertEqual(settings.effectiveWebURL?.absoluteString, "https://fixed.example.test")
-        XCTAssertEqual(defaults.string(forKey: "fachuan.webURL"), "https://fixed.example.test")
+        XCTAssertEqual(settings.effectiveWebURL?.absoluteString, "https://web.example.test/portal")
+        XCTAssertEqual(defaults.string(forKey: "fachuan.webURL"), "https://web.example.test/portal")
     }
 
     func testPlaintextHTTPToArbitraryOriginIsRejectedAndDoesNotOverwritePersistedValue() {
         let defaults = suite()
         let first = "https://first.example.test"
-        let settings = SettingsStore(defaults: defaults, environment: ["FACHUAN_WEB_URL": first])
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://first.example.test/api/v1",
+            "FACHUAN_WEB_URL": first,
+        ])
         XCTAssertNil(settings.webURLIssue)
         XCTAssertEqual(settings.effectiveWebURL?.absoluteString, first)
         XCTAssertNil(defaults.string(forKey: "fachuan.webURL"), "环境变量值不写回 UserDefaults")
@@ -172,7 +181,10 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
     }
 
     func testWebURLRejectsQueryFragmentCredentialsAndNonHTTPSchemes() {
-        let settings = SettingsStore(defaults: suite(), environment: ["FACHUAN_WEB_URL": "https://first.example.test"])
+        let settings = SettingsStore(defaults: suite(), environment: [
+            "FACHUAN_API_BASE_URL": "https://first.example.test/api/v1",
+            "FACHUAN_WEB_URL": "https://first.example.test",
+        ])
         let cases: [(String, DeploymentURLIssue)] = [
             ("https://attacker.example/path?x=1", .queryOrFragmentNotAllowed),
             ("https://attacker.example/#frag", .queryOrFragmentNotAllowed),
@@ -215,7 +227,10 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
     func testRevertAndUseDefaultWebURLDraftRecoverFromInvalidInput() {
         let defaults = suite()
         let first = "https://first.example.test"
-        let settings = SettingsStore(defaults: defaults, environment: ["FACHUAN_WEB_URL": first])
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://first.example.test/api/v1",
+            "FACHUAN_WEB_URL": first,
+        ])
 
         settings.webURL = "http://attacker.example"
         XCTAssertEqual(settings.webURLIssue, .plaintextHTTPNotAllowed)
@@ -224,11 +239,14 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
         XCTAssertEqual(settings.webURL, first, "改用当前生效地址恢复上一次有效值")
         XCTAssertEqual(settings.effectiveWebURL?.absoluteString, first)
 
-        settings.webURL = "http://attacker.example"
-        settings.useDefaultWebURLDraft()
-        XCTAssertNil(settings.webURLIssue)
-        XCTAssertEqual(settings.webURL, SettingsStore.defaultWebURL)
-        XCTAssertEqual(settings.effectiveWebURL?.absoluteString, SettingsStore.defaultWebURL)
+        // 「恢复默认地址」只在 API 也是默认（回环开发栈）时合法：默认 web/api 同 scheme 回环可不同端口
+        let defaultSettings = SettingsStore(defaults: suite(), environment: [:])
+        defaultSettings.webURL = "http://attacker.example"
+        XCTAssertEqual(defaultSettings.webURLIssue, .plaintextHTTPNotAllowed)
+        defaultSettings.useDefaultWebURLDraft()
+        XCTAssertNil(defaultSettings.webURLIssue)
+        XCTAssertEqual(defaultSettings.webURL, SettingsStore.defaultWebURL)
+        XCTAssertEqual(defaultSettings.effectiveWebURL?.absoluteString, SettingsStore.defaultWebURL)
 
         // 启动即非法（无生效地址）：revert 回到默认（显式用户动作），useDefault 同样恢复默认
         let bootInvalid = SettingsStore(defaults: suite(), environment: ["FACHUAN_WEB_URL": "http://attacker.example"])
@@ -245,6 +263,123 @@ final class MacR1WebURLPrivacyTests: XCTestCase {
         XCTAssertNil(resetSettings.webURLIssue)
         XCTAssertEqual(resetSettings.webURL, SettingsStore.defaultWebURL)
         XCTAssertEqual(resetSettings.effectiveWebURL?.absoluteString, SettingsStore.defaultWebURL)
+    }
+
+    // MARK: - V4-新-1：webURL 与 apiBaseURL 同源绑定（防 token 注入第三方域）
+
+    func testWebURLDifferentOriginFromAPIIsRejectedAndBlocksWebTab() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1",
+            "FACHUAN_WEB_URL": "https://evil.test",
+        ])
+        XCTAssertEqual(settings.webURLIssue, .originMismatch, "不同源 webURL 必须显式报 originMismatch")
+        XCTAssertNil(settings.effectiveWebURL, "fail-closed：不同源不产生生效 Web 地址")
+        XCTAssertNil(settings.webURLValue)
+        XCTAssertNil(defaults.string(forKey: "fachuan.webURL"), "不同源配置不得写入 UserDefaults")
+        XCTAssertNil(settings.apiBaseURLIssue, "API 地址本身合法，仅阻断 Web")
+
+        // 草稿编辑：不同源不覆盖上一次有效值，也不持久化
+        let live = SettingsStore(defaults: suite(), environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1",
+            "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        XCTAssertNil(live.webURLIssue)
+        XCTAssertEqual(live.effectiveWebURL?.absoluteString, "https://h1.test")
+        live.webURL = "https://evil.test"
+        XCTAssertEqual(live.webURLIssue, .originMismatch)
+        XCTAssertEqual(live.webURL, "https://evil.test", "输入原样保留在输入框")
+
+        // AppModel 双闸：blocked(.originMismatch)，不渲染 WebTabView / 不注入 token
+        let app = makeModel(webURL: "https://evil.test", apiBaseURL: "https://h1.test/api/v1")
+        XCTAssertEqual(app.webURLIssue, .originMismatch)
+        XCTAssertEqual(app.webTabConfiguration, .blocked(.originMismatch))
+        XCTAssertNil(app.startupConfigurationIssue, "Web 不同源不阻断 Bot：API 地址仍可用")
+        XCTAssertNotNil(app.apiURL)
+    }
+
+    func testSameOriginWebURLWithCaseDefaultPortAndPathIsAccepted() {
+        let api = "https://h1.test/api/v1"
+        for web in [
+            "https://h1.test",
+            "https://H1.TEST",
+            "https://h1.test:443",
+            "https://h1.test:443/",
+            "https://h1.test/portal",
+            "  https://h1.test  ",
+        ] {
+            let settings = SettingsStore(defaults: suite(), environment: [
+                "FACHUAN_API_BASE_URL": api,
+                "FACHUAN_WEB_URL": web,
+            ])
+            XCTAssertNil(settings.webURLIssue, "同源（含大小写/默认端口/路径）应放行：\(web)")
+            XCTAssertNotNil(settings.effectiveWebURL)
+        }
+        // 默认端口的 http 变体与显式 80 等价
+        let httpSettings = SettingsStore(defaults: suite(), environment: [
+            "FACHUAN_API_BASE_URL": "http://127.0.0.1:8002/api/v1",
+            "FACHUAN_WEB_URL": "http://127.0.0.1:5090",
+        ])
+        XCTAssertNil(httpSettings.webURLIssue)
+    }
+
+    func testLoopbackDevelopmentPairingIsAcceptedWhileCrossSchemeAndDowngradeAreRejected() {
+        // 本地开发默认：前端 :5090 + 后端 :8002，同回环同 scheme 允许
+        let loopbackPairs = [
+            ("http://127.0.0.1:8002/api/v1", "http://127.0.0.1:5090"),
+            ("http://127.0.0.1:8002/api/v1", "http://localhost:5090"),
+            ("http://localhost:8002/api/v1", "http://[::1]:5090"),
+            ("http://[::1]:8002/api/v1", "http://127.0.0.1:5090"),
+        ]
+        for (api, web) in loopbackPairs {
+            let settings = SettingsStore(defaults: suite(), environment: [
+                "FACHUAN_API_BASE_URL": api,
+                "FACHUAN_WEB_URL": web,
+            ])
+            XCTAssertNil(settings.webURLIssue, "回环开发组合应放行：\(web) vs \(api)")
+        }
+
+        // 回环也不允许 https→http 降级（scheme 不同）
+        let downgrade = SettingsStore(defaults: suite(), environment: [
+            "FACHUAN_API_BASE_URL": "https://127.0.0.1:8002/api/v1",
+            "FACHUAN_WEB_URL": "http://127.0.0.1:5090",
+        ])
+        XCTAssertEqual(downgrade.webURLIssue, .originMismatch)
+        XCTAssertNil(downgrade.effectiveWebURL)
+
+        // 非回环 https→http 降级：明文直接被拒
+        let publicDowngrade = SettingsStore(defaults: suite(), environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1",
+            "FACHUAN_WEB_URL": "http://h1.test",
+        ])
+        XCTAssertEqual(publicDowngrade.webURLIssue, .plaintextHTTPNotAllowed)
+        XCTAssertNil(publicDowngrade.effectiveWebURL)
+
+        // 非回环：同 host 不同端口/子域都不算同源
+        for web in ["https://h1.test:8443", "https://app.h1.test", "https://h2.test"] {
+            let settings = SettingsStore(defaults: suite(), environment: [
+                "FACHUAN_API_BASE_URL": "https://h1.test/api/v1",
+                "FACHUAN_WEB_URL": web,
+            ])
+            XCTAssertEqual(settings.webURLIssue, .originMismatch, "非回环不同源必须拒：\(web)")
+        }
+    }
+
+    func testCoordinatorTokenInjectionGuardRequiresSameOriginWithAPI() throws {
+        // WebViewCoordinator 属主 App target，FachuanBotTests 不含该源；用源码守卫钉住纵深防御调用点。
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let coordinator = try String(
+            contentsOf: root.appendingPathComponent("native/apple/Apps/Shared/WebViewCoordinator.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(coordinator.contains("static func isTokenInjectionAllowed(_ url: URL, apiBaseURL: URL) -> Bool"))
+        XCTAssertTrue(coordinator.contains("validateWebURL(url.absoluteString, apiBaseURL: apiBaseURL)"))
+        XCTAssertTrue(coordinator.contains("Self.isTokenInjectionAllowed(webURL, apiBaseURL: apiBaseURL)"))
+        XCTAssertTrue(coordinator.contains("Self.isTokenInjectionAllowed(self.webURL, apiBaseURL: apiBaseURL)"))
+        XCTAssertFalse(coordinator.contains("Self.isTokenInjectionAllowed(webURL)\n"), "不得只校验 webURL 本身而跳过同源绑定")
     }
 
     // MARK: - P1-7：AppModel fail-closed 双闸

@@ -73,10 +73,12 @@ final class WebViewCoordinator: NSObject {
         }
     }
 
-    /// C-04 纵深防御：只有通过 `DeploymentURLValidator`（https 或回环 http、无 userinfo/query/fragment）
-    /// 的 Web 入口才允许写入 Keychain token cookie / localStorage；非法 origin 一律不注入。
-    static func isTokenInjectionAllowed(_ url: URL) -> Bool {
-        if case .success = DeploymentURLValidator.validate(url.absoluteString) { return true }
+    /// C-04 纵深防御：Web 入口必须通过 `DeploymentURLValidator`（https 或回环 http、无 userinfo/query/fragment）
+    /// 且与当前 API 入口同源绑定，才允许写入 Keychain token cookie / localStorage；非法/不同源 origin 一律不注入。
+    static func isTokenInjectionAllowed(_ url: URL, apiBaseURL: URL) -> Bool {
+        if case .success = DeploymentURLValidator.validateWebURL(url.absoluteString, apiBaseURL: apiBaseURL) {
+            return true
+        }
         return false
     }
 
@@ -96,7 +98,9 @@ final class WebViewCoordinator: NSObject {
     ) {
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
-        self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+        // 同源绑定：未与 API 入口绑定的 Web 入口不获得任何原生桥白名单（fail-closed）。
+        self.allowedOrigins = Self.isTokenInjectionAllowed(webURL, apiBaseURL: apiBaseURL)
+            ? OriginPolicy.allowedOrigins(for: webURL) : []
         self.recovery = recovery
         self.firstLoad = firstLoad
         self.onAccessRequired = onAccessRequired
@@ -195,15 +199,15 @@ final class WebViewCoordinator: NSObject {
         if let textScale { applyPageZoom(textScale, to: webView) }
         if let splitLayout { setSplitLayout(splitLayout, webView: webView) }
         retryAfterRecovery(generation: retryGeneration, webView: webView)
-        if self.webURL != webURL {
-            // C-04：非法 Web 入口（非回环明文 http / 带 userinfo/query/fragment 等）不切换目标、
-            // 不更新 origin 白名单、不注入 token；保留上一次有效入口。
-            if Self.isTokenInjectionAllowed(webURL) {
-                self.webURL = webURL
-                self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
-                lastLoadedURL = nil
-                applyTokens(to: webView, tokens: currentTokens)
-            }
+        // C-04：非法 Web 入口（非回环明文 http / 带 userinfo/query/fragment / 与 API 不同源）不切换目标、
+        // 不更新 origin 白名单、不注入 token；保留上一次有效入口。API 与 Web 不再同源时撤销白名单。
+        if self.webURL != webURL, Self.isTokenInjectionAllowed(webURL, apiBaseURL: apiBaseURL) {
+            self.webURL = webURL
+            self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+            lastLoadedURL = nil
+            applyTokens(to: webView, tokens: currentTokens)
+        } else if !Self.isTokenInjectionAllowed(self.webURL, apiBaseURL: apiBaseURL) {
+            self.allowedOrigins = []
         }
         let changed = (tokens?.access ?? "") != (currentTokens?.access ?? "")
             || (tokens?.refresh ?? "") != (currentTokens?.refresh ?? "")
@@ -326,10 +330,10 @@ final class WebViewCoordinator: NSObject {
         completion: (() -> Void)? = nil
     ) {
         currentTokens = tokens
-        // C-04 纵深防御：`webURL` 未通过部署地址校验（非 https 且非回环 http / 含凭据/查询串）时
-        // 绝不写同源 cookie 或 localStorage token（AppModel.webTabConfiguration 已前置拦截，
-        // 这里再兜底，防止其它调用方绕过 gate 直接把任意 origin 交给 Coordinator）。
-        guard let host = webURL.host, Self.isTokenInjectionAllowed(webURL) else {
+        // C-04 纵深防御：`webURL` 未通过部署地址校验（非 https 且非回环 http / 含凭据/查询串）
+        // 或与当前 `apiBaseURL` 不同源时，绝不写同源 cookie 或 localStorage token
+        // （AppModel.webTabConfiguration 已前置拦截，这里再兜底，防止其它调用方绕过 gate 把任意 origin 交给 Coordinator）。
+        guard let host = webURL.host, Self.isTokenInjectionAllowed(webURL, apiBaseURL: apiBaseURL) else {
             completion?()
             return
         }

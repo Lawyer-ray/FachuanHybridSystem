@@ -321,16 +321,17 @@ final class SettingsStore {
         let rawAPIBaseURL = SettingsStore.nonEmpty(environment[EnvironmentKey.apiBaseURL])
             ?? SettingsStore.nonEmpty(storedAPIBaseURL)
             ?? SettingsStore.defaultAPIBaseURL
+        var validatedAPIURL: URL?
         switch DeploymentURLValidator.validate(rawAPIBaseURL) {
         case let .success(url):
+            validatedAPIURL = url
             let normalized = rawAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             self.apiBaseURL = normalized
             self.apiBaseURLDraft = normalized
             self.effectiveAPIBaseURL = url
             self.apiBaseURLIssue = nil
         case let .failure(issue):
-            // fail-closed：历史 / 环境变量里的非法配置不再静默回退默认地址（Release 即生产）。
-            // 原样保留输入并显式报错；生效地址留空，AppModel 不会构造 AuthManager / APIClient。
+            // fail-closed：非法配置不回退默认地址；生效地址留空，AppModel 不构造网络/钥匙串依赖。
             self.apiBaseURL = rawAPIBaseURL
             self.apiBaseURLDraft = rawAPIBaseURL
             self.effectiveAPIBaseURL = nil
@@ -339,7 +340,7 @@ final class SettingsStore {
         let rawWebURL = SettingsStore.nonEmpty(environment[EnvironmentKey.webURL])
             ?? SettingsStore.nonEmpty(storedWebURL)
             ?? SettingsStore.defaultWebURL
-        switch DeploymentURLValidator.validate(rawWebURL) {
+        switch DeploymentURLValidator.validateWebURL(rawWebURL, apiBaseURL: validatedAPIURL) {
         case let .success(url):
             let normalized = rawWebURL.trimmingCharacters(in: .whitespacesAndNewlines)
             self.webURL = normalized
@@ -347,8 +348,7 @@ final class SettingsStore {
             self.effectiveWebURL = url
             self.webURLIssue = nil
         case let .failure(issue):
-            // fail-closed：非法 Web 地址同样不静默回退默认（Release 即生产）：
-            // 原样保留输入并显式报错；生效地址留空，AppModel 不渲染 WebTabView / 不向任意 origin 注入 JWT。
+            // fail-closed：非法 Web 地址（含与 API 不同源）不渲染 WebTabView / 不向任意 origin 注入 JWT。
             self.webURL = rawWebURL
             self.committedWebURL = rawWebURL
             self.effectiveWebURL = nil
@@ -421,6 +421,7 @@ final class SettingsStore {
             if normalized != apiBaseURL {
                 apiBaseURL = normalized
             }
+            applyWebURLDraft()
         case let .failure(issue):
             apiBaseURLIssue = issue
         }
@@ -447,10 +448,9 @@ final class SettingsStore {
         webURL = SettingsStore.defaultWebURL
     }
 
-    /// 草稿校验 + 提交：合法才更新生效地址并持久化归一化值；非法只记录 `webURLIssue`，
-    /// 保留输入与上一次有效地址（不覆盖已持久化的有效值）。
+    /// 草稿校验+提交（含与 API 同源绑定）：合法才更新生效地址并持久化；非法只记录 `webURLIssue`。
     private func applyWebURLDraft() {
-        switch DeploymentURLValidator.validate(webURL) {
+        switch DeploymentURLValidator.validateWebURL(webURL, apiBaseURL: effectiveAPIBaseURL) {
         case let .success(url):
             webURLIssue = nil
             effectiveWebURL = url

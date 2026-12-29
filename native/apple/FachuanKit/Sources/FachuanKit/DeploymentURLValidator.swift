@@ -12,6 +12,7 @@ public enum DeploymentURLIssue: Error, Equatable, Sendable {
     case queryOrFragmentNotAllowed
     case invalidPort
     case plaintextHTTPNotAllowed
+    case originMismatch
 
     public var message: String {
         switch self {
@@ -31,6 +32,8 @@ public enum DeploymentURLIssue: Error, Equatable, Sendable {
             return "端口无效（需在 1–65535 之间）"
         case .plaintextHTTPNotAllowed:
             return "非本机地址必须使用 https；本机联调仅允许 127.0.0.1 / localhost / ::1"
+        case .originMismatch:
+            return "Web 地址必须与 API 地址同源（协议、主机、端口一致；本机回环地址之间可不同端口）"
         }
     }
 }
@@ -76,6 +79,32 @@ public enum DeploymentURLValidator {
         switch validate(raw) {
         case let .success(url): return url
         case .failure: return nil
+        }
+    }
+
+    /// 同源绑定判定：Web 入口必须与 API 入口绑定同一站点（防 token 注入任意第三方域）。
+    /// - 非回环：严格比较 `OriginPolicy.key`（scheme + 小写 host + 归一化端口），忽略路径与尾斜杠；
+    /// - 双方均为本机回环（127.0.0.1 / localhost / ::1）：允许回环别名与不同端口（本地开发前端 :5090、
+    ///   后端 :8002），但必须同 scheme，仍拒绝 https→http 降级。
+    public static func originsAreBound(webURL: URL, apiBaseURL: URL) -> Bool {
+        guard let webKey = OriginPolicy.key(of: webURL),
+              let apiKey = OriginPolicy.key(of: apiBaseURL) else { return false }
+        if OriginPolicy.isLoopback(webURL), OriginPolicy.isLoopback(apiBaseURL) {
+            return webURL.scheme?.lowercased() == apiBaseURL.scheme?.lowercased()
+        }
+        return webKey == apiKey
+    }
+
+    /// Web 地址校验 + 同源绑定联合判定（fail-closed：任一失败都返回 issue，调用方不渲染 Web / 不注入 token）。
+    public static func validateWebURL(_ raw: String, apiBaseURL: URL?) -> Result<URL, DeploymentURLIssue> {
+        switch validate(raw) {
+        case let .failure(issue):
+            return .failure(issue)
+        case let .success(webURL):
+            guard let apiBaseURL, originsAreBound(webURL: webURL, apiBaseURL: apiBaseURL) else {
+                return .failure(.originMismatch)
+            }
+            return .success(webURL)
         }
     }
 }
