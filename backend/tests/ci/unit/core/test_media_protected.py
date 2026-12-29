@@ -467,3 +467,164 @@ class TestMediaObjectAcl:
         assert denied.status_code == 403
         assert allowed.status_code == 200
         assert b"".join(allowed.streaming_content) == b"%PDF-1.4"
+
+
+class TestFrameHeaders:
+    """D-2：受保护媒体的同源 iframe 预览策略。
+
+    - 安全内联类型（PDF/图片）：``X-Frame-Options: SAMEORIGIN`` + 响应级
+      ``Content-Security-Policy: frame-ancestors 'self'``（只写最小策略，不加
+      ``default-src 'none'``/``object-src 'none'``，以免挡住浏览器内置 PDF 查看器）；
+    - 危险类型（强制附件）：保持 ``DENY`` + ``frame-ancestors 'none'``，不放宽。
+    """
+
+    def _save(self, rel: str, data: bytes = b"%PDF-1.4") -> None:
+        default_storage.save(rel, ContentFile(data))
+
+    def test_pdf_inline_sameorigin_frame_ancestors_self(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/doc.pdf"
+        self._save(rel)
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+        assert response.status_code == 200
+        assert response["Content-Type"] == "application/pdf"
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        csp = response["Content-Security-Policy"]
+        assert "frame-ancestors 'self'" in csp
+        assert "frame-ancestors 'none'" not in csp
+
+    def test_image_inline_sameorigin_frame_ancestors_self(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/doc.png"
+        self._save(rel, b"\x89PNG\r\n\x1a\n")
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+        assert response.status_code == 200
+        assert response["Content-Type"] == "image/png"
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in response["Content-Security-Policy"]
+
+    def test_html_stays_deny_and_frame_ancestors_none(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/evil.html"
+        self._save(rel, b"<html><script>alert(1)</script></html>")
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+        assert response.status_code == 200
+        assert response["Content-Type"] == "application/octet-stream"
+        assert response["Content-Disposition"].startswith("attachment")
+        assert response["X-Frame-Options"] == "DENY"
+        csp = response["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in csp
+        assert "frame-ancestors 'self'" not in csp
+
+    def test_svg_stays_deny_and_frame_ancestors_none(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/evil.svg"
+        self._save(rel, b"<svg onload=alert(1)></svg>")
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+        assert response["X-Frame-Options"] == "DENY"
+        assert "frame-ancestors 'none'" in response["Content-Security-Policy"]
+
+    def test_range_206_keeps_sameorigin(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/doc.pdf"
+        self._save(rel)
+        request = RequestFactory().get("/media/", HTTP_RANGE="bytes=0-3")
+        request.user = media_user
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = serve_protected_media(request, rel)
+        assert response.status_code == 206
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in response["Content-Security-Policy"]
+
+    def test_xaccel_pdf_sameorigin_frame_ancestors_self(self, media_root: Any, media_user: Any) -> None:
+        ghost = f"temp/{media_user.id}/ghost.pdf"
+        with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
+            response = _get(ghost, user=media_user)
+        assert response.status_code == 200
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        assert "frame-ancestors 'self'" in response["Content-Security-Policy"]
+
+    def test_xaccel_html_stays_deny_frame_ancestors_none(self, media_root: Any, media_user: Any) -> None:
+        ghost = f"temp/{media_user.id}/evil.html"
+        with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
+            response = _get(ghost, user=media_user)
+        assert response.status_code == 200
+        assert response["X-Frame-Options"] == "DENY"
+        assert "frame-ancestors 'none'" in response["Content-Security-Policy"]
+
+    def test_403_not_relaxed(self, media_root: Any) -> None:
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(SAMPLE_REL)
+        assert response.status_code == 403
+        assert "X-Frame-Options" not in response
+        assert "Content-Security-Policy" not in response
+
+
+class TestFrameHeadersThroughMiddleware:
+    """D-2 端到端：视图自设的 X-Frame-Options / CSP 经过完整安全头中间件栈不被覆盖。
+
+    中间件顺序取自 settings.MIDDLEWARE：``XFrameOptionsMiddleware`` 在外，
+    ``SecurityHeadersMiddleware`` 在内，响应阶段先 SecurityHeaders 再 XFrameOptions。
+    """
+
+    @staticmethod
+    def _chain(view: Any) -> Any:
+        from django.middleware.clickjacking import XFrameOptionsMiddleware
+
+        from apps.core.middleware.security import SecurityHeadersMiddleware
+
+        return XFrameOptionsMiddleware(SecurityHeadersMiddleware(view))
+
+    @staticmethod
+    def _prod_csp() -> dict[str, str]:
+        from apps.core.config.django_runtime import DEFAULT_CSP_API_POLICY, DEFAULT_CSP_POLICY
+
+        return {
+            "X_FRAME_OPTIONS": "DENY",
+            "CONTENT_SECURITY_POLICY": DEFAULT_CSP_POLICY,
+            "CONTENT_SECURITY_POLICY_REPORT_ONLY": "",
+            "CONTENT_SECURITY_POLICY_API": DEFAULT_CSP_API_POLICY,
+            "CONTENT_SECURITY_POLICY_API_REPORT_ONLY": "",
+            "CONTENT_SECURITY_POLICY_ADMIN": "",
+            "CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY": "",
+        }
+
+    def test_media_pdf_final_headers_allow_same_origin(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/doc.pdf"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+        request = RequestFactory().get(f"/media/{rel}")
+        request.user = media_user
+        chain = self._chain(lambda req: serve_protected_media(req, rel))
+        with override_settings(MEDIA_REQUIRE_AUTH=True, **self._prod_csp()):
+            response = chain(request)
+        assert response.status_code == 200
+        assert response["X-Frame-Options"] == "SAMEORIGIN"
+        csp = response["Content-Security-Policy"]
+        assert "frame-ancestors 'self'" in csp
+        assert "frame-ancestors 'none'" not in csp
+
+    def test_media_html_final_headers_stay_deny(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/evil.html"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"<html></html>"))
+        request = RequestFactory().get(f"/media/{rel}")
+        request.user = media_user
+        chain = self._chain(lambda req: serve_protected_media(req, rel))
+        with override_settings(MEDIA_REQUIRE_AUTH=True, **self._prod_csp()):
+            response = chain(request)
+        assert response.status_code == 200
+        assert response["Content-Disposition"].startswith("attachment")
+        assert response["X-Frame-Options"] == "DENY"
+        assert "frame-ancestors 'none'" in response["Content-Security-Policy"]
+
+    def test_other_api_path_still_frame_ancestors_none(self) -> None:
+        from django.http import HttpResponse
+
+        chain = self._chain(lambda req: HttpResponse("ok", content_type="application/json"))
+        request = RequestFactory().get("/api/v1/cases")
+        with override_settings(**self._prod_csp()):
+            response = chain(request)
+        assert response["X-Frame-Options"] == "DENY"
+        csp = response["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in csp
+        assert "frame-ancestors 'self'" not in csp
