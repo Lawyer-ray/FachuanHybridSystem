@@ -14,7 +14,7 @@ from django.db.models.query import QuerySet
 
 from apps.client.models import ClientIdentityDocParseTask
 from apps.client.services.identity_doc_task_service import IdentityDocTaskService
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import ForbiddenError, NotFoundError
 from apps.testing.factories import LawyerFactory
 
 _STATUS_INFO: dict[str, Any] = {
@@ -38,6 +38,15 @@ def _stop_patchers():
     patch.stopall()
 
 
+def _view_client_user(**kwargs: Any) -> Any:
+    """带 client.view_client 权限的已认证用户（V2-new-9：提交侧要求该权限）。"""
+    from django.contrib.auth.models import Permission
+
+    user = LawyerFactory(**kwargs)
+    user.user_permissions.add(Permission.objects.get(content_type__app_label="client", codename="view_client"))
+    return user
+
+
 def _mock_query_service(q_status: str = "success") -> MagicMock:
     patcher = patch("apps.client.services.identity_doc_task_service.TaskQueryService")
     mock_cls = patcher.start()
@@ -50,7 +59,7 @@ def _mock_query_service(q_status: str = "success") -> MagicMock:
 @pytest.mark.django_db
 class TestSubmitRecognizeTask:
     def test_returns_record_id_and_persists_q_task_id(self):
-        user = LawyerFactory()
+        user = _view_client_user()
         upload = MagicMock()
         upload.name = "id_card.jpg"
         task_port = MagicMock()
@@ -86,6 +95,7 @@ class TestSubmitRecognizeTask:
 
     def test_blank_doc_type_falls_back_to_id_card(self):
         """doc_type 缺省回退 id_card（任务函数必填参数，缺省会 100% TypeError）。"""
+        user = _view_client_user()
         upload = MagicMock()
         upload.name = "a.jpg"
         task_port = MagicMock()
@@ -101,15 +111,16 @@ class TestSubmitRecognizeTask:
                 return_value=task_port,
             ),
         ):
-            result = IdentityDocTaskService().submit_recognize_task(uploaded_file=upload, doc_type="  ", user=None)
+            result = IdentityDocTaskService().submit_recognize_task(uploaded_file=upload, doc_type="  ", user=user)
 
         record = ClientIdentityDocParseTask.objects.get(pk=int(result["task_id"]))
         assert record.doc_type == "id_card"
+        assert record.created_by == user
         assert task_port.submit_task.call_args.args[2] == "id_card"
 
     def test_writeback_failure_after_enqueue_keeps_uploaded_file(self):
         """入队成功后回写 q_task_id 失败不得删上传文件（否则队列任务必 FileNotFoundError）。"""
-        user = LawyerFactory()
+        user = _view_client_user()
         task_port = MagicMock()
         task_port.submit_task.return_value = "q-uuid-9"
 
@@ -132,6 +143,45 @@ class TestSubmitRecognizeTask:
         mock_delete.assert_not_called()
         # 记录先提交后入队：回写失败不连累已入队任务的记录
         assert ClientIdentityDocParseTask.objects.filter(created_by=user).count() == 1
+
+    def test_user_without_view_client_perm_denied_before_saving_file(self):
+        """V2-new-9：无 client.view_client 权限的用户提交即拒，且不落盘、不建记录。"""
+        user = LawyerFactory()
+        with (
+            patch("apps.client.services.identity_doc_task_service.save_uploaded_file") as mock_save,
+            patch("apps.client.services.identity_doc_task_service.get_task_service_port") as mock_port_factory,
+        ):
+            with pytest.raises(ForbiddenError, match="无权限提交证件识别任务"):
+                IdentityDocTaskService().submit_recognize_task(uploaded_file=MagicMock(), doc_type="id_card", user=user)
+        mock_save.assert_not_called()
+        mock_port_factory.assert_not_called()
+        assert ClientIdentityDocParseTask.objects.filter(created_by=user).count() == 0
+
+    def test_anonymous_or_none_user_denied(self):
+        """未识别调用者（user=None）同样 fail-closed。"""
+        with patch("apps.client.services.identity_doc_task_service.save_uploaded_file") as mock_save:
+            with pytest.raises(ForbiddenError, match="用户未认证"):
+                IdentityDocTaskService().submit_recognize_task(uploaded_file=MagicMock(), doc_type="id_card", user=None)
+        mock_save.assert_not_called()
+
+    def test_superuser_allowed(self):
+        """超管走 has_perm 的 is_superuser 兜底，可正常提交。"""
+        user = LawyerFactory(is_superuser=True)
+        task_port = MagicMock()
+        task_port.submit_task.return_value = "q-uuid-su"
+        with (
+            patch(
+                "apps.client.services.identity_doc_task_service.save_uploaded_file",
+                return_value=("client_docs/recognize/su.jpg", "su.jpg"),
+            ),
+            patch(
+                "apps.client.services.identity_doc_task_service.get_task_service_port",
+                return_value=task_port,
+            ),
+        ):
+            result = IdentityDocTaskService().submit_recognize_task(uploaded_file=MagicMock(), doc_type="id_card", user=user)
+        assert result["status"] == "pending"
+        assert ClientIdentityDocParseTask.objects.get(pk=int(result["task_id"])).created_by == user
 
 
 @pytest.mark.django_db

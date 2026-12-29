@@ -267,6 +267,29 @@ class TestAddIdentityDocValidation:
                 client_id=client.pk, doc_type="id_card", file_path="a.jpg", user=user
             )
 
+    def test_empty_file_path_still_requires_change_perm(self) -> None:
+        """V2-new-10：空路径不得跳过 client.change_client 校验，也不能建空证件行。"""
+        client = ClientFactory(client_type="natural")
+        user = _lawyer()
+        with pytest.raises(ForbiddenError, match="无权限添加客户证件"):
+            ClientIdentityDocService().add_identity_doc(
+                client_id=client.pk, doc_type="id_card", file_path="", user=user
+            )
+        assert not ClientIdentityDoc.objects.filter(client=client, doc_type="id_card").exists()
+
+    def test_empty_file_path_allowed_with_change_perm(self) -> None:
+        """有 client.change_client 权限时，空路径占位行仍可创建（保持既有行为）。"""
+        from django.contrib.auth.models import Permission
+
+        client = ClientFactory(client_type="natural")
+        user = _lawyer()
+        user.user_permissions.add(Permission.objects.get(content_type__app_label="client", codename="change_client"))
+        doc = ClientIdentityDocService().add_identity_doc(
+            client_id=client.pk, doc_type="id_card", file_path="", user=user
+        )
+        assert doc.pk is not None
+        assert doc.client_id == client.pk
+
 
 @pytest.mark.django_db
 class TestRenameUploadedFile:

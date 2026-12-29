@@ -215,6 +215,20 @@ class SessionRefreshAdapter(Protocol):
 
 
 @runtime_checkable
+class SsoLoginAdapter(Protocol):
+    """无头扫码登录协议（二维码截帧推送 + cookie 落盘）。"""
+
+    async def sso_login_publish_qr(
+        self,
+        on_qr: Any,
+        refresh_event: Any = None,
+        abort_event: Any = None,
+    ) -> list[dict[str, Any]]:
+        """无头扫码登录并把二维码截帧通过 on_qr(png_bytes, note) 推给界面；成功返回 cookies。"""
+        ...
+
+
+@runtime_checkable
 class ClientImportAdapter(Protocol):
     """客户导入适配器协议。"""
 

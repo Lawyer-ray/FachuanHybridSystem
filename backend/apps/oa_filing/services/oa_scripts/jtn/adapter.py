@@ -147,6 +147,7 @@ from apps.oa_filing.services.base_firm_adapter import (
     ConflictQueryAdapter,
     FilingAdapter,
     SessionRefreshAdapter,
+    SsoLoginAdapter,
     StampAdapter,
 )
 from apps.oa_filing.services.exceptions import ScriptExecutionError
@@ -932,6 +933,7 @@ class JTNAdapter(
     CaseGuidLookupAdapter,
     ClientImportAdapter,
     SessionRefreshAdapter,
+    SsoLoginAdapter,
 ):
     """金诚同达 OA 适配器。"""
 
@@ -1371,6 +1373,19 @@ class JTNAdapter(
 
         manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
         return await manager.refresh_cookies_headless()
+
+    # ==================================================================
+    # SsoLoginAdapter（OA 扫码登录）
+    # ==================================================================
+
+    async def sso_login_publish_qr(
+        self,
+        on_qr: Any,
+        refresh_event: Any = None,
+        abort_event: Any = None,
+    ) -> list[dict[str, Any]]:
+        """无头扫码登录并把二维码截帧通过 on_qr(png_bytes, note) 推给界面。"""
+        return await self._auth.sso_login_publish_qr(on_qr, refresh_event=refresh_event, abort_event=abort_event)
 
     # ==================================================================
     # CaseImportAdapter
