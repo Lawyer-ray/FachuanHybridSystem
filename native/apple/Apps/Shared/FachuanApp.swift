@@ -116,9 +116,8 @@ private struct AppRootView: View {
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
     @State private var webLifecycleGlue = FachuanWebLifecycleGlue()
+    @State private var webWindow = WebWindowState()
     #if os(macOS)
-    // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
-    @State private var hasOpenedWeb = false
     @State private var windowWidth: CGFloat = 0
     // 窗口内独立设置路由（对齐 Codex：左分类导航 + 右纯净画布，取代独立设置小弹窗）。
     @State private var showingSettings = false
@@ -153,7 +152,6 @@ private struct AppRootView: View {
                     .focusedSceneValue(\.fachuanSwitchTab) { isBot in
                         showingSettings = false
                         selectedTab = isBot ? .bot : .web
-                        if !isBot { hasOpenedWeb = true }
                     }
                     .focusedSceneValue(\.fachuanOpenSettings) {
                         settingsCategory = .general
@@ -165,7 +163,6 @@ private struct AppRootView: View {
                         showingSettings = false
                         if raw == "split" && !fachuanSplitAvailable(width: windowWidth) { return }
                         selectedTab = raw == "bot" ? .bot : (raw == "split" ? .split : .web)
-                        if raw != "bot" { hasOpenedWeb = true }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenSettings)) { _ in
                         guard !isSecondaryWindow else { return }
@@ -219,7 +216,7 @@ private struct AppRootView: View {
         .fachuanMacShellGlue(settings: settings, model: model, glue: webLifecycleGlue, isSecondaryWindow: isSecondaryWindow,
             onHibernate: {
                 #if os(macOS)
-                model.requestedWebPath = nil; hasOpenedWeb = false
+                webWindow.hibernate(path: webLifecycleGlue.consumeHibernatedPath(), requestID: model.requestedWebPath?.id)
                 #endif
             }
         )
@@ -227,7 +224,6 @@ private struct AppRootView: View {
             guard let req = model.requestedTab else { return }
             #if os(macOS)
             showingSettings = false
-            if !req.isBot { hasOpenedWeb = true }
             #endif
             selectedTab = req.isBot ? .bot : .web
         }
@@ -416,7 +412,7 @@ private struct AppRootView: View {
             onTokenReceived: { access, refresh in Task { @MainActor in model.saveWebTokens(access: access, refresh: refresh) } },
             onLogout: { Task { @MainActor in model.webLogout() } },
             refreshHandler: { await model.refreshTokensForWeb() },
-            navigationRequest: model.requestedWebPath,
+            navigationRequest: webWindow.navigationRequest(model.requestedWebPath, generation: model.webDataStoreGeneration),
             isActive: {
                 #if os(macOS)
                 return (selectedTab == .web || selectedTab == .split) && !showingSettings
@@ -437,7 +433,10 @@ private struct AppRootView: View {
 
     private var macOSTabs: some View {
         ZStack {
-            FachuanWorkbenchHost(mode: splitTabMode, webMounted: hasOpenedWeb, isInteractive: !showingSettings, bot: { botTab }, web: { webTab })
+            FachuanWorkbenchHost(
+                mode: splitTabMode, webMounted: webWindow.mountedGeneration == model.webDataStoreGeneration,
+                isInteractive: !showingSettings, bot: { botTab }, web: { webTab }
+            )
             if showingSettings {
                 SettingsView(settings: settings, model: model, initialCategory: settingsCategory, onClose: { showingSettings = false })
                     .transition(.opacity)
@@ -463,12 +462,16 @@ private struct AppRootView: View {
                 ToolbarItem(placement: .primaryAction) { tabSwitcher }
             }
         }
-        .onChange(of: selectedTab) { _, tab in
+        // 设置覆盖 Web / 并排时也可能休眠。先恢复导航，再挂载，避免根页面抢先加载。
+        .onChange(of: model.webDataStoreGeneration) { _, generation in
+            webWindow = WebWindowState()
+            if splitTabMode.showsWeb && !showingSettings { webWindow.mountedGeneration = generation }
+        }
+        .onChange(of: showingSettings ? AppTab.bot : selectedTab, initial: true) { _, tab in
             if tab == .web || tab == .split {
-                if let path = webLifecycleGlue.consumeHibernatedPath(), model.requestedWebPath == nil {
-                    model.requestedWebPath = (UUID(), path)
+                withAnimation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion)) {
+                    webWindow.mountedGeneration = model.webDataStoreGeneration
                 }
-                hasOpenedWeb = true
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }

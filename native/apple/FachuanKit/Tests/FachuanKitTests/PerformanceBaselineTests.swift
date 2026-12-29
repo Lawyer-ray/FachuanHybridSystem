@@ -5,7 +5,7 @@ import Foundation
 
 /// PR-10 轻量性能基准：只测无宿主纯函数，全部使用合成虚构数据，不读取任何真实案件数据。
 ///
-/// 默认只记录 XCTest metrics、不因耗时失败（正常 `swift test` 会跑这 4 条，约 6–10s）；
+/// 默认只记录 XCTest metrics、不因耗时失败；
 /// 回归门禁只在手动/后续 opt-in 流程中由 `native/apple/scripts/perf-report.py` 对比基线完成：
 /// median 与 p90 涨幅均超过 `--max-regression` 且 median 绝对差超过 `--min-abs-delta` 才失败；
 /// `--strict` 下基线缺失直接 exit 3，不会静默通过。
@@ -101,6 +101,49 @@ final class PerformanceBaselineTests: XCTestCase {
             let filtered = SessionFilter.filter(sessions, quickFilter: .recent)
             let tree = SessionTreeBuilder.build(sessions: filtered, scopeOptions: scopeOptions)
             _ = SessionTreeBuilder.filter(tree, query: "示例合同")
+        }
+    }
+
+    // 冷快照包含搜索、归档和计数路径，不复用派生缓存。
+    func testSidebarProjectSnapshot() { measureSidebar(.byProject) }
+    func testSidebarTimeSnapshot() { measureSidebar(.byTime) }
+
+    private func measureSidebar(_ mode: SessionGroupingMode) {
+        let key = SessionListDerivedKey(
+            sessions: syntheticSessions(), scopeOptions: syntheticScopeOptions(),
+            quickFilter: .recent, pinnedIDs: [], archivedIDs: [], pendingSessionIds: [],
+            runningSessionIds: [], query: "", groupingMode: mode
+        )
+        measure(metrics: [XCTClockMetric(), XCTCPUMetric()], options: measureOptions) {
+            _ = SessionListDerivedSnapshot.compute(key)
+        }
+    }
+
+    func testManyContractsAndCases() {
+        let rows = (0..<2000).map { i in
+            AgentSession(sessionId: "perf-\(i)", origin: "case", caseId: i,
+                         contractId: i % 250, updatedAt: "2026-12-21T09:00:00+08:00")
+        }
+        measure(metrics: [XCTClockMetric(), XCTCPUMetric()], options: measureOptions) {
+            _ = SessionTreeBuilder.build(sessions: rows)
+        }
+    }
+
+    /// 首次打开会话时真实执行的 ID 回填与历史合并，包含带时区日期、长正文和 20 条引用。
+    func testHistoryFirstPage() {
+        let dates = ["2026-12-21T12:01:34.123456+08:00", "2026-12-21T12:01:34+08:00", "2026-12-21T04:01:34.000000Z"]
+        let text = String(repeating: "一二三四五六七八九十，案例分析。\n", count: 12)
+        let ref = #"[已引用文件：示例合同.docx (contract_id=8, subpath="1-一审/示例合同.docx")]"#
+        let rows = syntheticHistory().map { row in
+            var item = row
+            item.createdAt = dates[row.messageId % dates.count]
+            let hasRef = row.role == "user" && row.messageId.isMultiple(of: 5)
+            item.content = (hasRef ? ref + "\n" : "") + text + row.content
+            return item
+        }
+        measure(metrics: [XCTClockMetric(), XCTCPUMetric()], options: measureOptions) {
+            let shown = TranscriptReconciler.adoptUserServerIDs([], rows: rows)
+            _ = TranscriptReconciler.merge(shown, rows: rows)
         }
     }
 

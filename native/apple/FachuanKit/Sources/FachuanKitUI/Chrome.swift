@@ -59,6 +59,7 @@ public struct StreamingDots: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.botWindowMotion) private var windowMotion
 
     public init(tint: Color = FachuanColor.mutedForeground) {
         self.tint = tint
@@ -76,7 +77,7 @@ public struct StreamingDots: View {
             if reduceMotion {
                 dots(time: 0)
             } else {
-                TimelineView(.animation(minimumInterval: 0.12, paused: scenePhase != .active)) { context in
+                TimelineView(.animation(minimumInterval: 0.12, paused: scenePhase != .active || windowMotion == .paused)) { context in
                     dots(time: context.date.timeIntervalSinceReferenceDate)
                 }
             }

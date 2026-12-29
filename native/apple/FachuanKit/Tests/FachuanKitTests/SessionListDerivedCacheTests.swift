@@ -105,7 +105,14 @@ final class SessionListDerivedCacheTests: XCTestCase {
                 XCTAssertEqual(snapshot.key, input)
                 XCTAssertEqual(snapshot.filtered, expectedFiltered, "quickFilter=\(quickFilter) query=\(query)")
                 XCTAssertEqual(snapshot.tree, expectedTree, "quickFilter=\(quickFilter) query=\(query)")
-                XCTAssertEqual(snapshot.timeGroups, expectedTimeGroups, "quickFilter=\(quickFilter) query=\(query)")
+                XCTAssertTrue(snapshot.timeGroups.isEmpty, "按项目时不计算时间分组")
+                var byTime = input
+                byTime.groupingMode = .byTime
+                let timed = SessionListDerivedSnapshot.compute(byTime)
+                XCTAssertTrue(timed.tree.isEmpty, "按时间时不创建项目树")
+                XCTAssertEqual(timed.timeGroups, expectedTimeGroups, "quickFilter=\(quickFilter) query=\(query)")
+                XCTAssertEqual(timed.archivedSessions, expectedArchived)
+                XCTAssertEqual(timed.activeNonArchivedCount, expectedActiveCount)
                 XCTAssertEqual(snapshot.archivedSessions, expectedArchived)
                 XCTAssertEqual(snapshot.activeNonArchivedCount, expectedActiveCount)
             }
@@ -127,7 +134,7 @@ final class SessionListDerivedCacheTests: XCTestCase {
             archivedIDs: ["archived"]
         )
 
-        var cache = SessionListDerivedCache()
+        let cache = SessionListDerivedCache()
         XCTAssertNil(cache.cached(for: baseKey))
         XCTAssertEqual(cache.buildCount, 0)
 
@@ -176,6 +183,10 @@ final class SessionListDerivedCacheTests: XCTestCase {
         changed.query = "项目A"
         mutations.append(("query", changed))
 
+        changed = baseKey
+        changed.groupingMode = .byTime
+        mutations.append(("groupingMode", changed))
+
         for (name, nextKey) in mutations {
             XCTAssertNotEqual(nextKey, baseKey, "\(name) 必须纳入缓存键")
             XCTAssertNil(cache.cached(for: nextKey), "\(name) 变化后旧快照不得命中")
@@ -193,7 +204,7 @@ final class SessionListDerivedCacheTests: XCTestCase {
                     scopeName: "某采购合同", updatedAt: "2026-12-20T12:00:00+08:00"),
             session("drop", title: "无关会话", origin: "chat", updatedAt: "2026-12-20T11:00:00+08:00"),
         ]
-        var cache = SessionListDerivedCache()
+        let cache = SessionListDerivedCache()
         var input = key(sessions: sessions)
         XCTAssertEqual(cache.refresh(for: input).filtered.map(\.sessionId), ["keep", "drop"])
 
@@ -212,6 +223,57 @@ final class SessionListDerivedCacheTests: XCTestCase {
         archived = cache.refresh(for: input)
         XCTAssertEqual(archived.tree.first { $0.kind == .contract }?.sessions.map(\.sessionId), ["keep"])
         XCTAssertEqual(archived.archivedSessions.map(\.sessionId), ["drop"])
+    }
+
+    func testTimeGroupingKeepsLocalDayBoundariesAndLegacyFormats() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12)))
+        let rows = [
+            session("midnight", updatedAt: "2026-12-23T16:00:00Z"),
+            session("fraction", updatedAt: "2026-12-23T23:59:59.999999+08:00"),
+            session("legacy", updatedAt: "Wed, 23 Dec 2026 14:00:00 GMT"),
+            session("epoch", updatedAt: String(now.timeIntervalSince1970)),
+            session("broken", updatedAt: "invalid"),
+        ]
+        let groups = SessionTimeGrouper.group(rows, now: now, calendar: calendar)
+        XCTAssertEqual(groups.map(\.bucket), [.today, .yesterday, .earlier])
+        XCTAssertEqual(Set(groups[0].sessions.map(\.sessionId)), ["midnight", "epoch"])
+        XCTAssertEqual(Set(groups[1].sessions.map(\.sessionId)), ["fraction", "legacy"])
+        XCTAssertEqual(groups[2].sessions.map(\.sessionId), ["broken"])
+    }
+
+    func testTimeGroupingSortsInstantsAcrossZonesAndKeepsSubmicrosecondBoundaries() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 12)))
+        let rows = [
+            session("local", updatedAt: "2026-12-24T08:00:00+08:00"),
+            session("utc", updatedAt: "2026-12-24T01:00:00Z"),
+            session("epoch", updatedAt: String(now.timeIntervalSince1970)),
+            session("nano", updatedAt: "2026-12-23T23:59:59.999999999+08:00"),
+            session("badSecond", updatedAt: "2026-12-23T23:59:60+08:00"),
+        ]
+        let groups = SessionTimeGrouper.group(rows, now: now, calendar: calendar)
+        XCTAssertEqual(groups.map(\.bucket), [.today, .yesterday, .earlier])
+        XCTAssertEqual(groups.map { $0.sessions.map(\.sessionId) }, [["epoch", "utc", "local"], ["nano"], ["badSecond"]])
+    }
+
+    func testTimeGroupingCacheExpiresAtLocalMidnight() throws {
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_798_000_000))
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: day))
+        let cache = SessionListDerivedCache()
+        var input = key(sessions: [session("recent", updatedAt: String(day.timeIntervalSince1970 + 3600))])
+        input.groupingMode = .byTime
+        input.groupingDay = day
+        XCTAssertEqual(cache.refresh(for: input).timeGroups.map(\.bucket), [.today])
+        XCTAssertEqual(cache.refresh(for: input).timeGroups.map(\.bucket), [.today])
+        XCTAssertEqual(cache.buildCount, 1)
+        input.groupingDay = tomorrow
+        XCTAssertNil(cache.cached(for: input))
+        XCTAssertEqual(cache.refresh(for: input).timeGroups.map(\.bucket), [.yesterday])
+        XCTAssertEqual(cache.buildCount, 2)
     }
 
     // MARK: 3. AUDIT P3-2：当前会话自动已读策略

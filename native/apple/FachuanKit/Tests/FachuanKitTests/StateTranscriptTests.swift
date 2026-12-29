@@ -140,6 +140,49 @@ final class StateTranscriptTests: XCTestCase {
         XCTAssertTrue(message.citations.isEmpty)
     }
 
+    func testHistoryMixedDateFormatsRemainIndependentWithinPage() {
+        let timestamps = [
+            "2026-01-02T11:04:05.125000+08:00", "2026-01-02T03:04:05Z",
+            "2026-01-02 03:04:05", "2026-01-02T03:04:05.125000", "2026-01-02T03:04:05",
+            "invalid", "", "2026-01-01T22:04:05.125-05:00",
+        ]
+        let rows = timestamps.enumerated().map {
+            AgentHistoryMessage(messageId: $0.offset + 1, role: "assistant", content: "", createdAt: $0.element)
+        }
+        let anchor = Date(timeIntervalSince1970: 1_767_323_045)
+        let fractional = anchor.addingTimeInterval(0.125)
+        XCTAssertEqual(Transcript.historyToMessages(rows).map(\.createdAt),
+                       [fractional, anchor, anchor, fractional, anchor, nil, nil, fractional])
+    }
+
+    func testUserBubbleKeepsWhitespaceAndSeparatesMixedAttachments() {
+        let timestamp = Date(timeIntervalSince1970: 123)
+        for body in ["", "  问题\r\n第二行\n", "【示例】\n", "[正文]  \n"] {
+            let message = Transcript.userBubble(id: "local", content: body, createdAt: timestamp)
+            XCTAssertEqual(message, CopilotMessage(id: "local", role: .user, content: body, createdAt: timestamp))
+        }
+        let message = Transcript.userBubble(
+            id: "mixed", content: "\(quoteBlock)\n\(fileRef)\n[正文]\n[已上传附件：中文.pdf (attachment_id=aa-1)]"
+        )
+        XCTAssertEqual(message.content, "[正文]")
+        XCTAssertEqual(message.quote?.text, "示例条款文本")
+        XCTAssertEqual(message.refs.map(\.name), ["示例合同.docx"])
+        XCTAssertEqual(message.attachmentRefs, [SentAttachmentRef(attachmentId: "aa-1", name: "中文.pdf")])
+    }
+
+    func testUserIDAdoptionPreservesOrderAndExcludesLocalCopies() {
+        var copy = CopilotMessage(id: "copy", role: .user, content: "问题")
+        copy.isLocalCopy = true
+        let shown = [CopilotMessage(id: "existing", serverId: 1, role: .user, content: "问题"), copy,
+                     CopilotMessage(id: "first", role: .user, content: "  问题"),
+                     CopilotMessage(id: "second", role: .user, content: "问题\n")]
+        let rows = [3, 1, 2].map { AgentHistoryMessage(messageId: $0, role: "user", content: "\(fileRef)\n问题") }
+        let adopted = TranscriptReconciler.adoptUserServerIDs(shown, rows: rows)
+        XCTAssertEqual(adopted.map(\.serverId), [1, nil, 2, 3])
+        XCTAssertEqual(adopted.map(\.id), shown.map(\.id))
+        XCTAssertEqual(TranscriptReconciler.adoptUserServerIDs(adopted, rows: rows), adopted)
+    }
+
     func testHistoryToMessagesMapsAssistantMetadataAndToolRows() {
         let citationObject = JSONValue.object([
             "cite_no": .int(1),

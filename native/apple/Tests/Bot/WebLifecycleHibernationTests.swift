@@ -97,7 +97,7 @@ final class WebLifecycleHibernationTests: XCTestCase {
             clock: clock.makeClock(),
             currentPageURL: { spy.pageURL },
             onHibernate: { spy.hibernateCount += 1 },
-            onDirtyProbeRequest: { spy.probeRequestCount += 1 }
+            onDirtyProbeRequest: { _ in spy.probeRequestCount += 1 }
         )
     }
 
@@ -204,6 +204,47 @@ final class WebLifecycleHibernationTests: XCTestCase {
 
     // MARK: - JS 探针条件
 
+    func testDelayedCleanReplyCannotHibernateANewHiddenPage() {
+        let clock = ManualWebLifecycleClock()
+        let controller = makeController(clock: clock, spy: WebLifecycleSpy())
+        var replies: [WebLifecycleController.ProbeReply] = []
+        controller.onDirtyProbeRequest = { replies.append($0) }
+        controller.noteWebVisibilityChanged(isVisible: true)
+        controller.noteWebVisibilityChanged(isVisible: false)
+        clock.advance(by: 300)
+        guard replies.count == 1 else { return XCTFail("旧页面应请求一次探针") }
+        controller.noteWebVisibilityChanged(isVisible: true)
+        controller.noteWebVisibilityChanged(isVisible: false)
+        replies[0](true)
+        clock.advance(by: 300)
+        XCTAssertFalse(controller.isHibernated)
+        guard replies.count == 2 else { return XCTFail("新页面必须独立确认") }
+        replies[1](true)
+        XCTAssertTrue(controller.isHibernated)
+    }
+
+    func testRetryAndDownloadInvalidateOutstandingProbes() {
+        let clock = ManualWebLifecycleClock()
+        let controller = makeController(clock: clock, spy: WebLifecycleSpy())
+        var replies: [WebLifecycleController.ProbeReply] = []
+        controller.onDirtyProbeRequest = { replies.append($0) }
+        controller.noteWebVisibilityChanged(isVisible: true)
+        controller.noteWebVisibilityChanged(isVisible: false)
+        clock.advance(by: 300)
+        clock.advance(by: 30)
+        controller.noteDownloadsChanged(1)
+        controller.noteDownloadsChanged(0)
+        guard replies.count == 3 else { return XCTFail("超时和下载完成都应重新探测") }
+        replies[0](true)
+        replies[1](true)
+        XCTAssertFalse(controller.isHibernated)
+        replies[2](false)
+        XCTAssertFalse(controller.isHibernated)
+        controller.reset()
+        clock.advance(by: 600)
+        XCTAssertEqual(replies.count, 3)
+    }
+
     func testDirtyProbeBlocksHibernationAndRetriesProbe() {
         let clock = ManualWebLifecycleClock()
         let spy = WebLifecycleSpy()
@@ -274,6 +315,26 @@ final class WebLifecycleHibernationTests: XCTestCase {
     }
 
     // MARK: - 可见性取消与恢复
+
+    func testWindowLocalRecoveryDoesNotNavigateOtherWindowsOrOverrideNewRequests() {
+        let original = (id: UUID(), path: "/projects/7")
+        let next = (id: UUID(), path: "/cases/9")
+        var primary = WebWindowState()
+        primary.mountedGeneration = 1
+        var secondary = primary
+        secondary.hibernate(path: "/cases/515?tab=doc", requestID: original.id)
+        XCTAssertNil(secondary.mountedGeneration)
+        XCTAssertEqual(primary.mountedGeneration, 1)
+        XCTAssertEqual(primary.navigationRequest(original, generation: 1)?.id, original.id)
+        secondary.mountedGeneration = 1
+        let restored = secondary.navigationRequest(original, generation: 1)
+        XCTAssertEqual(restored?.path, "/cases/515?tab=doc")
+        XCTAssertEqual(secondary.navigationRequest(original, generation: 1)?.id, restored?.id)
+        XCTAssertEqual(secondary.navigationRequest(next, generation: 1)?.id, next.id)
+        XCTAssertNil(secondary.navigationRequest(nil, generation: 2))
+        secondary.hibernate(path: nil, requestID: next.id)
+        XCTAssertNil(secondary.navigationRequest(next, generation: 1), "不能回放上一次已消费的深链")
+    }
 
     func testReturningToVisibleCancelsPendingHibernation() {
         let clock = ManualWebLifecycleClock()

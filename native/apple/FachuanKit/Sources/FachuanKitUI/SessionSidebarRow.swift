@@ -96,8 +96,7 @@ public struct SessionTimeGroup: Identifiable, Equatable, Sendable {
 }
 
 public enum SessionTimeGrouper {
-    /// 按 `DocWriteTimestampParser.parseEpochSeconds(session.updatedAt)` 归入
-    /// 「今天 / 昨天 / 近 7 天 / 更早」四个可折叠桶，桶内按 `updatedAt` 倒序。
+    /// 按本地日界分组。带时区的 ISO 时间用值类型解析，旧格式沿用原解析器的本地时区语义。
     public static func group(
         _ sessions: [AgentSession],
         now: Date = Date(),
@@ -107,31 +106,32 @@ public enum SessionTimeGrouper {
         let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
         let startOfLast7Days = calendar.date(byAdding: .day, value: -6, to: startOfToday) ?? startOfYesterday
 
-        var buckets: [SessionTimeBucket: [AgentSession]] = [:]
+        var buckets: [SessionTimeBucket: [(session: AgentSession, date: Date)]] = [:]
         for session in sessions {
+            let date = timestamp(session.updatedAt) ?? .distantPast
             let bucket: SessionTimeBucket
-            if let epoch = DocWriteTimestampParser.parseEpochSeconds(session.updatedAt) {
-                let date = Date(timeIntervalSince1970: epoch)
-                if date >= startOfToday {
-                    bucket = .today
-                } else if date >= startOfYesterday {
-                    bucket = .yesterday
-                } else if date >= startOfLast7Days {
-                    bucket = .last7Days
-                } else {
-                    bucket = .earlier
-                }
-            } else {
-                bucket = .earlier
+            switch date {
+            case startOfToday...: bucket = .today
+            case startOfYesterday...: bucket = .yesterday
+            case startOfLast7Days...: bucket = .last7Days
+            default: bucket = .earlier
             }
-            buckets[bucket, default: []].append(session)
+            buckets[bucket, default: []].append((session, date))
         }
 
         return SessionTimeBucket.allCases.compactMap { bucket in
             guard let list = buckets[bucket], !list.isEmpty else { return nil }
-            let sorted = list.sorted { $0.updatedAt > $1.updatedAt }
-            return SessionTimeGroup(bucket: bucket, sessions: sorted)
+            let sorted = list.sorted { $0.date > $1.date }
+            return SessionTimeGroup(bucket: bucket, sessions: sorted.map(\.session))
         }
+    }
+
+    private static func timestamp(_ raw: String) -> Date? {
+        // 服务端 ISO 最多六位小数。更高精度在午夜可能被舍入到次日，与闰秒一起回退旧解析器。
+        let fraction = raw.utf8.drop { $0 != UInt8(ascii: ".") }.dropFirst().prefix { (48...57).contains($0) }
+        if fraction.count <= 6, !raw.contains(":60"),
+           let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: !fraction.isEmpty).parse(raw) { return date }
+        return DocWriteTimestampParser.parseEpochSeconds(raw).map(Date.init(timeIntervalSince1970:))
     }
 
     /// 时间分组态下的搜索过滤：同时匹配会话标题与归属项目/子项目名。

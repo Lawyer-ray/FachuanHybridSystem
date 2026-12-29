@@ -59,17 +59,19 @@ final class WebViewCoordinator: NSObject {
 
     /// MAC-30：休眠探针（fail-closed：无 WebView / 异常 / 非布尔一律 false，宁可不睡也不丢脏表单）。
     func probeCanHibernate(completion: @escaping @MainActor (Bool) -> Void) {
-        guard let webView, webView.url != nil else { completion(false); return }
+        guard let webView, let page = webView.url, !webView.isLoading else { completion(false); return }
         let js = """
         (function() {
           try {
-            if (typeof window.__fachuanCanHibernate === 'function') return !!window.__fachuanCanHibernate();
-            return !document.querySelector('input:focus, textarea:focus, [data-dirty="true"]');
+            if (document.querySelector('dialog[open], [role="dialog"], [contenteditable="true"]')) return false;
+            return typeof window.__fachuanCanHibernate === 'function' && window.__fachuanCanHibernate() === true;
           } catch (e) { return false; }
         })();
         """
-        webView.evaluateJavaScript(js) { result, _ in
-            completion((result as? NSNumber)?.boolValue ?? false)
+        webView.evaluateJavaScript(js) { [weak self, weak webView] result, error in
+            guard let webView, self?.webView === webView, webView.url == page, !webView.isLoading,
+                  error == nil else { completion(false); return }
+            completion((result as? Bool) == true)
         }
     }
 

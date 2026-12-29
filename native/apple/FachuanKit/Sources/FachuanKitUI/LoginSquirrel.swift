@@ -7,11 +7,17 @@ struct SquirrelPet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.botWindowMotion) private var windowMotion
     @State private var cursor: CGPoint?
     @State private var bounce: Date?
     @State private var asleep = false
 
-    private var live: Bool { enabled && phase == .active && !reduceMotion && !coverEyes }
+    private struct RestKey: Equatable {
+        let bounce: Date?
+        let motion: BotWindowMotion
+    }
+
+    private var live: Bool { windowMotion != .paused && enabled && phase == .active && !reduceMotion && !coverEyes }
 
     /// 展尾会触发整只等比缩小（见 `LoginSquirrel` 的 fit），在 18pt 角标上
     /// 鼠标一悬停就看见松鼠变小。角标只睁眼、歪头和摆尾，不展尾不缩放。
@@ -21,7 +27,8 @@ struct SquirrelPet: View {
 
     var body: some View {
         let small = size < 40
-        let active = live && !asleep
+        // 低电量时只响应悬停和点击，不持续刷新闲置角标。
+        let active = live && !asleep && windowMotion.animatesPet(interacting: cursor != nil || bounce != nil)
         TimelineView(.animation(minimumInterval: small && cursor == nil ? 1 / 14 : 1 / 30, paused: !active)) { clock in
             let t = active ? clock.date.timeIntervalSinceReferenceDate : 0
             let elapsed = bounce.map { max(0, clock.date.timeIntervalSince($0)) } ?? 1
@@ -58,10 +65,17 @@ struct SquirrelPet: View {
         .onChange(of: live) { _, live in
             if !live { cursor = nil; bounce = nil; asleep = false }
         }
-        .task(id: cursor == nil && live ? bounce ?? .distantPast : nil) {
-            guard small, cursor == nil, live else { return }
-            try? await Task.sleep(for: .seconds(28))
-            if !Task.isCancelled { asleep = true }
+        .task(id: cursor == nil && live ? RestKey(bounce: bounce, motion: windowMotion) : nil) {
+            guard cursor == nil, live else { return }
+            if windowMotion == .lowPower {
+                // 跳跃动画长 0.52 秒。结束即停表，没触发跳跃则连唤醒任务也省掉。
+                guard bounce != nil else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { bounce = nil }
+            } else if small {
+                try? await Task.sleep(for: .seconds(28))
+                if !Task.isCancelled { asleep = true }
+            }
         }
         .accessibilityHidden(true)
     }
