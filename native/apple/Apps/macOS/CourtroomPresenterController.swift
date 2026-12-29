@@ -1,9 +1,40 @@
 #if os(macOS)
 import AppKit
+import Observation
 import PDFKit
 import SwiftUI
 import FachuanKit
 import FachuanKitUI
+
+/// PDF 单页位图缓存：避免聚光灯拖拽每一帧都在 SwiftUI `body` 里重复解析 `PDFDocument(data:)`。
+@MainActor
+private enum PresenterPageImageCache {
+    private static var lastDataHash: Int = 0
+    private static var lastDataCount: Int = 0
+    private static var lastPage: Int = -1
+    private static var cachedImage: NSImage?
+
+    static func image(for data: Data, page: Int, render: (Data, Int) -> NSImage?) -> NSImage? {
+        let count = data.count
+        let hash = data.prefix(4096).hashValue ^ data.suffix(4096).hashValue
+        if count == lastDataCount && hash == lastDataHash && page == lastPage, let cachedImage {
+            return cachedImage
+        }
+        let rendered = render(data, page)
+        lastDataCount = count
+        lastDataHash = hash
+        lastPage = page
+        cachedImage = rendered
+        return rendered
+    }
+
+    static func clear() {
+        cachedImage = nil
+        lastPage = -1
+        lastDataCount = 0
+        lastDataHash = 0
+    }
+}
 
 // MARK: - 外屏公开舞台窗（物理上只持有 PresenterStageState）
 
@@ -66,7 +97,8 @@ struct PresenterStageView: View {
 
     @ViewBuilder
     private func evidenceStage(page: Int, spotlight: CGRect?) -> some View {
-        if let data = state.evidenceDocumentData, let image = Self.pageImage(data: data, page: page) {
+        if let data = state.evidenceDocumentData,
+           let image = PresenterPageImageCache.image(for: data, page: page, render: Self.pageImage(data:page:)) {
             GeometryReader { geometry in
                 let fitted = Self.fitRect(for: image.size, in: geometry.size)
                 ZStack(alignment: .topLeading) {
@@ -299,6 +331,7 @@ struct PresenterDirectorBar: View {
 // MARK: - 双屏导演控制器（拔线同帧熔断）
 
 @MainActor
+@Observable
 final class CourtroomPresenterController: NSObject {
     static let shared = CourtroomPresenterController()
 
@@ -308,8 +341,8 @@ final class CourtroomPresenterController: NSObject {
     private(set) var activeTargetDisplayID: CGDirectDisplayID?
     private(set) var screenMode: PresenterScreenMode = .unavailable
 
-    private var stageWindow: PresenterStageWindow?
-    private var observesScreens = false
+    @ObservationIgnored private var stageWindow: PresenterStageWindow?
+    @ObservationIgnored private var observesScreens = false
 
     private override init() {
         super.init()
@@ -412,6 +445,7 @@ final class CourtroomPresenterController: NSObject {
         isPresenting = false
         activeTargetDisplayID = nil
         stageState = .blackout
+        PresenterPageImageCache.clear()
     }
 
     func update(_ transform: (inout PresenterStageState) -> Void) {

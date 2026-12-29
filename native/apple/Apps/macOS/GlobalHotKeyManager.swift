@@ -122,10 +122,14 @@ final class GlobalHotKeyManager {
         lastCheckedAt = Date()
         refreshSymbolicProbe()
 
-        if HotKeyConflictProbe.isBlockedBySandboxOptionBug() {
+        let binding = ShortcutCustomizationStore.shared.binding(for: .quickAsk)
+        let activeKeyCode = UInt32(binding.keyCode)
+        let activeModifiers = UInt32(binding.carbonModifiers)
+
+        if HotKeyConflictProbe.isBlockedBySandboxOptionBug(carbonModifiers: Int(activeModifiers)) {
             setRegistration(.blockedBySystem)
             FachuanLog.record(.global_hotkey_blocked_by_system, level: .warning, metadata: [
-                "shortcut": "option+space"
+                "shortcut": binding.displayString
             ])
             return
         }
@@ -172,8 +176,8 @@ final class GlobalHotKeyManager {
 
         let hkID = EventHotKeyID(signature: signature, id: hotKeyIDValue)
         let regStatus = RegisterEventHotKey(
-            UInt32(kVK_Space),
-            UInt32(optionKey),
+            activeKeyCode,
+            activeModifiers,
             hkID,
             GetApplicationEventTarget(),
             0,
@@ -183,7 +187,7 @@ final class GlobalHotKeyManager {
         case .active:
             setRegistration(.active)
             FachuanLog.record(.global_hotkey_registered, level: .info, metadata: [
-                "shortcut": "option+space",
+                "shortcut": binding.displayString,
                 "symbolic_conflict": "\(status.symbolicConflict)",
                 "symbolic_probe_available": "\(status.symbolicProbeAvailable)"
             ])
@@ -191,7 +195,7 @@ final class GlobalHotKeyManager {
             setRegistration(.registrationConflict)
             unregister()
             FachuanLog.record(.global_hotkey_conflict, level: .warning, metadata: [
-                "shortcut": "option+space",
+                "shortcut": binding.displayString,
                 "status": "\(regStatus)",
                 "symbolic_conflict": "\(status.symbolicConflict)"
             ])
@@ -199,7 +203,7 @@ final class GlobalHotKeyManager {
             setRegistration(.failed(code))
             unregister()
             FachuanLog.record(.global_hotkey_register_failed, level: .warning, metadata: [
-                "shortcut": "option+space",
+                "shortcut": binding.displayString,
                 "status": "\(regStatus)"
             ])
         }

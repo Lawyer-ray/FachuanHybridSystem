@@ -94,6 +94,7 @@ class GenerateAppcastTests(unittest.TestCase):
         self.assertEqual(item.findtext("title"), "版本 1.0.0")
         self.assertEqual(item.findtext(f"{{{SPARKLE_NS}}}shortVersionString"), "1.0.0")
         self.assertEqual(item.findtext(f"{{{SPARKLE_NS}}}version"), "202612270200")
+        self.assertIsNone(root.find(f"./channel/{{{SPARKLE_NS}}}bundleIdentifier"))
         self.assertIsNone(item.find(f"{{{SPARKLE_NS}}}bundleIdentifier"))
         enclosure = item.find("enclosure")
         self.assertIsNotNone(enclosure)
@@ -143,12 +144,16 @@ class GenerateAppcastTests(unittest.TestCase):
             *self.base_args("--ed-signature", ED_SIG, "--bundle-id", "top.xlaw.fachuan.mac", "--require-ed-signature")
         )
         self.assertEqual(rc, 0, output)
-        item = self.load_xml().find("./channel/item")
+        root = self.load_xml()
+        channel = root.find("./channel")
+        item = root.find("./channel/item")
         enclosure = item.find("enclosure")
         self.assertEqual(enclosure.attrib[f"{{{SPARKLE_NS}}}edSignature"], ED_SIG)
+        # Sparkle 2.11 SURequireFeedBundleIdentifier 要求 bundleIdentifier 位于 <channel> 下。
         self.assertEqual(
-            item.findtext(f"{{{SPARKLE_NS}}}bundleIdentifier"), "top.xlaw.fachuan.mac"
+            channel.findtext(f"{{{SPARKLE_NS}}}bundleIdentifier"), "top.xlaw.fachuan.mac"
         )
+        self.assertIsNone(item.find(f"{{{SPARKLE_NS}}}bundleIdentifier"))
 
     def test_missing_notes_file_fails_clearly(self) -> None:
         rc, output = run_cli(*self.base_args("--notes-file", self.tmp / "missing.md"))
@@ -400,17 +405,18 @@ class ReleaseScriptMac36Tests(unittest.TestCase):
         fn = extract_shell_function(self.SCRIPT.read_text(encoding="utf-8"), "generate_release_deltas")
         history = self.tmp / "history"
         history.mkdir()
-        old_dmg = history / "Fachuan-macOS-1.0.0.dmg"
-        old_dmg.write_bytes(b"old-dmg")
+        old_app = history / "Fachuan-macOS-1.0.0.app"
+        old_app.mkdir()
         (history / "index.json").write_text(
-            json.dumps({"releases": [{"version": "1.0.0", "build": "100", "dmg": old_dmg.name}]}),
+            json.dumps({"releases": [{"version": "1.0.0", "build": "100", "dmg": old_app.name}]}),
             encoding="utf-8",
         )
-        new_dmg = self.tmp / "Fachuan-macOS-2.0.0.dmg"
-        new_dmg.write_bytes(b"new-dmg")
+        new_app = self.tmp / "Fachuan-macOS-2.0.0.app"
+        new_app.mkdir()
         fake_binary_delta = self.tmp / "BinaryDelta"
         fake_binary_delta.write_text(
-            "#!/bin/sh\nprintf 'delta-bytes' > \"$4\"\n", encoding="utf-8"
+            "#!/bin/sh\n[ -d \"$2\" ] && [ -d \"$3\" ] && printf 'delta-bytes' > \"$4\"\n",
+            encoding="utf-8",
         )
         fake_binary_delta.chmod(0o755)
         fake_sign = self.tmp / "sign_update"
@@ -424,7 +430,7 @@ class ReleaseScriptMac36Tests(unittest.TestCase):
         proc = self.run_bash(
             fn
             + "\n"
-            + f'generate_release_deltas "{history}" "{out_dir}" "{new_dmg}" "2.0.0" "200" '
+            + f'generate_release_deltas "{history}" "{out_dir}" "{new_app}" "2.0.0" "200" '
             + f'"https://app.xlaw.top/releases" "{fake_sign}" "{fake_binary_delta}" "{manifest}"'
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)

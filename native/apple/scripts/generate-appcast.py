@@ -152,8 +152,6 @@ def build_item(
     if channel == "beta":
         ET.SubElement(item, f"{{{SPARKLE_NS}}}channel").text = channel
     ET.SubElement(item, f"{{{SPARKLE_NS}}}minimumSystemVersion").text = "14.0"
-    if bundle_id:
-        ET.SubElement(item, f"{{{SPARKLE_NS}}}bundleIdentifier").text = bundle_id
     if release_notes_link:
         ET.SubElement(item, f"{{{SPARKLE_NS}}}fullReleaseNotesLink").text = release_notes_link
     ET.SubElement(item, "description").text = notes
@@ -172,10 +170,13 @@ def build_item(
     return item
 
 
-def render_feed(items: list[ET.Element]) -> str:
+def render_feed(items: list[ET.Element], bundle_id: str = "") -> str:
     root = ET.Element("rss", {"version": "2.0"})
     channel_el = ET.SubElement(root, "channel")
     ET.SubElement(channel_el, "title").text = "法穿SI Copilot macOS 更新"
+    # Sparkle 2.11 SURequireFeedBundleIdentifier 要求 <sparkle:bundleIdentifier> 挂在 <channel> 下。
+    if bundle_id:
+        ET.SubElement(channel_el, f"{{{SPARKLE_NS}}}bundleIdentifier").text = bundle_id
     for item in items:
         channel_el.append(item)
     ET.indent(root, space="  ")
@@ -286,8 +287,8 @@ def main() -> None:
             continue
         merged_items.append(existing_item)
 
-    full_xml = render_feed(merged_items)
-    channel_xml = render_feed(filter_items_for_channel(merged_items, channel))
+    full_xml = render_feed(merged_items, bundle_id=args.bundle_id)
+    channel_xml = render_feed(filter_items_for_channel(merged_items, channel), bundle_id=args.bundle_id)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # appcast.xml 是 Sparkle 单源双轨 feed（带 sparkle:channel 标记）；

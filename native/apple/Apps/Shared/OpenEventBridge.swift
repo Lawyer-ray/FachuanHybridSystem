@@ -1,5 +1,6 @@
 import Foundation
 import FachuanKit
+import FachuanKitUI
 #if os(macOS)
 import AppKit
 #endif
@@ -119,6 +120,11 @@ final class OpenEventBridge {
             cleanup: {
                 MenuBarTemporaryFiles.cleanup()
                 _ = SessionExportTerminationCleanup.runNow()
+                #if os(macOS)
+                LocalWordEditCoordinator.endAllActiveSessions()
+                QuickLookLocalPreview.shared.dismiss()
+                CourtroomPresenterController.shared.stopPresentation()
+                #endif
             }
         )
     }

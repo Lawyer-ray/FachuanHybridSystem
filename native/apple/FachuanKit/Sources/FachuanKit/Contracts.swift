@@ -122,6 +122,9 @@ public protocol CopilotAPI: Sendable {
     func fetchSkills() async throws -> [SkillOut]
     func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt
     func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut
+    func fetchSkillDetail(key: String) async throws -> SkillDetailOut
+    func updateSkill(key: String, _ payload: SkillUpdateRequest) async throws -> SkillDetailOut
+    func duplicateSkill(key: String) async throws -> SkillDetailOut
     func deleteSkill(key: String) async throws
     func fetchMcpServers() async throws -> McpServerListOut
     func createMcpServer(_ payload: McpServerCreateRequest) async throws -> ExternalMcpServerOut
@@ -138,6 +141,9 @@ public protocol CopilotAPI: Sendable {
     func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult
     func fetchWeChatIntakeRecords(limit: Int, status: String?) async throws -> WeChatIntakeRecordsPage
     func fetchBots() async throws -> [AgentBotSummary]
+    func createBot(_ payload: BotCreateRequest) async throws -> AgentBotSummary
+    func updateBot(id: String, _ payload: BotPatchRequest) async throws -> AgentBotSummary
+    func deleteBot(id: String) async throws
     func submitUiActionResult(callId: String, outcome: String, code: String, detail: String, observedLocation: String) async throws
     func submitUiSnapshot(
         requestId: String,
@@ -184,6 +190,18 @@ public extension CopilotAPI {
     }
 
     func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchSkillDetail(key: String) async throws -> SkillDetailOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func updateSkill(key: String, _ payload: SkillUpdateRequest) async throws -> SkillDetailOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func duplicateSkill(key: String) async throws -> SkillDetailOut {
         throw FachuanAPIError.network("未实现")
     }
 
@@ -248,6 +266,18 @@ public extension CopilotAPI {
     }
 
     func fetchBots() async throws -> [AgentBotSummary] {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func createBot(_ payload: BotCreateRequest) async throws -> AgentBotSummary {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func updateBot(id: String, _ payload: BotPatchRequest) async throws -> AgentBotSummary {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func deleteBot(id: String) async throws {
         throw FachuanAPIError.network("未实现")
     }
 

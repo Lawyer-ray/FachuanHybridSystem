@@ -22,6 +22,11 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>FachuanAppGroupIdentifier</key>
 	<string>$(TeamIdentifierPrefix)top.xlaw.fachuan</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSFileProviderDomainUsageDescription</key>
 	<string>在访达中按需同步与编辑您的法穿项目与案件案卷</string>
 	<key>NSExtension</key>

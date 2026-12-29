@@ -128,8 +128,8 @@ extension CopilotScreen {
             // 切走案件后丢弃迟到响应，避免上一案期限串到本案。
             guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }
             caseDeadlines = CaseDeadlineBuilder.makeDeadlines(from: wires, now: Date())
-            caseDeadlinesLoaded = true
-            caseDeadlinesLoading = false
+            caseDeadlinesLoaded = true; caseDeadlinesLoading = false
+            model.syncWidgetSnapshot(deadlines: caseDeadlines)
         } catch {
             guard !Task.isCancelled else { return }
             guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }

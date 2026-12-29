@@ -302,7 +302,10 @@ export function OfficeView({
   }, [fileUrl, fileName, mode, version, demoActor, attempt, placeId])
 
   return (
-    <div className="relative h-full w-full">
+    <div
+      className="relative h-full w-full"
+      data-fachuan-onlyoffice-active={state === 'ready' ? 'true' : undefined}
+    >
       <div ref={hostRef} className="h-full w-full" />
 
       {state === 'loading' && (

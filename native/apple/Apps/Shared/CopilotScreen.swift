@@ -477,20 +477,19 @@ struct CopilotScreen: View {
             }
         )
 
-        let deadlineCaseId: Int? = {
-            guard let scope = store.currentScope, scope.kind == .caseGroup, let id = scope.refId, id > 0 else { return nil }
-            return id
+        let deadlineCaseId: Int? = (store.currentScope?.kind == .caseGroup && (store.currentScope?.refId ?? 0) > 0) ? store.currentScope?.refId : nil
+        let retryDeadlines: (() -> Void)? = deadlineCaseId.map { cid in { Task { @MainActor in await loadCaseDeadlines(store: store, caseId: cid) } } }
+        let syncCalendar: (() -> Void)? = {
+            #if os(macOS)
+            guard let cid = caseDeadlinesCaseId, !caseDeadlines.isEmpty else { return nil }
+            return { Task { @MainActor in _ = await model.syncDeadlinesToSystemCalendar(deadlines: caseDeadlines, caseId: cid) } }
+            #else
+            return nil
+            #endif
         }()
-        let retryDeadlines: (() -> Void)? = deadlineCaseId.map { caseId in
-            { Task { @MainActor in await loadCaseDeadlines(store: store, caseId: caseId) } }
-        }
         let deadlineSlice = CaseDeadlineSlice(
-            caseId: caseDeadlinesCaseId,
-            deadlines: caseDeadlines,
-            isLoading: caseDeadlinesLoading,
-            hasLoaded: caseDeadlinesLoaded,
-            errorMessage: caseDeadlinesError,
-            onRetry: retryDeadlines
+            caseId: caseDeadlinesCaseId, deadlines: caseDeadlines, isLoading: caseDeadlinesLoading,
+            hasLoaded: caseDeadlinesLoaded, errorMessage: caseDeadlinesError, onRetry: retryDeadlines, onSyncToCalendar: syncCalendar
         )
 
         let chatView = attachRuntimeBridges(to: BotChatView(config: BotChatConfiguration(

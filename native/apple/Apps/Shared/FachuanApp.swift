@@ -44,7 +44,7 @@ struct FachuanApp: App {
 
         WindowGroup("独立办案窗口", id: "secondary-bot") {
             AppRootView(settings: settings, model: model, isSecondaryWindow: true)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 680, minHeight: 560)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
 
@@ -73,7 +73,7 @@ struct FachuanApp: App {
         // `openWindow(id: "main")` 只会带回/重显同一个窗口，不会新建。
         let windows = Window("法穿", id: "main") {
             AppRootView(settings: settings, model: model)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 680, minHeight: 560)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
 
@@ -110,6 +110,9 @@ private struct AppRootView: View {
     var isSecondaryWindow: Bool = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
     @State private var webLifecycleGlue = FachuanWebLifecycleGlue()
@@ -160,6 +163,7 @@ private struct AppRootView: View {
                         guard !isSecondaryWindow,
                               let raw = note.userInfo?["tab"] as? String else { return }
                         showingSettings = false
+                        if raw == "split" && !fachuanSplitAvailable(width: windowWidth) { return }
                         selectedTab = raw == "bot" ? .bot : (raw == "split" ? .split : .web)
                         if raw != "bot" { hasOpenedWeb = true }
                     }
@@ -198,6 +202,11 @@ private struct AppRootView: View {
             model.ingestEcosystemAttachments(attachments)
         }
         #if os(macOS)
+        .task {
+            // 不依赖 MenuBarExtra 是否隐藏：主/副窗生命周期内始终注册窗口打开回调。
+            OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
+            OpenEventBridge.shared.registerOpenSecondaryWindow { openWindow(id: "secondary-bot") }
+        }
         .onAppear { consumePendingOpenSettings() }
         .onChange(of: model.pendingOpenSettings) { _, _ in consumePendingOpenSettings() }
         .onChange(of: settings.globalHotKeyEnabled) { _, enabled in
@@ -422,54 +431,44 @@ private struct AppRootView: View {
     }
 
     #if os(macOS)
+    private var splitTabMode: FachuanSplitTab {
+        selectedTab == .split ? .split : (selectedTab == .web ? .web : .bot)
+    }
+
     private var macOSTabs: some View {
         ZStack {
-            if selectedTab == .split {
-                FachuanSplitWorkbench(bot: { botTab }, web: { webTab })
-            } else {
-                tabContent(.bot) { botTab }
-            }
-            if selectedTab != .split, hasOpenedWeb || selectedTab == .web {
-                // 首次打开 Web 是「插入」：不带 transition 会直接盖在 Bot 上，淡出变硬切。
-                tabContent(.web) { webTab }
-                    .transition(.opacity)
-            }
+            FachuanWorkbenchHost(mode: splitTabMode, webMounted: hasOpenedWeb, isInteractive: !showingSettings, bot: { botTab }, web: { webTab })
             if showingSettings {
-                SettingsView(
-                    settings: settings,
-                    model: model,
-                    initialCategory: settingsCategory,
-                    onClose: { showingSettings = false }
-                )
-                .transition(.opacity)
+                SettingsView(settings: settings, model: model, initialCategory: settingsCategory, onClose: { showingSettings = false })
+                    .transition(.opacity)
             }
         }
         .fachuanWindowWidth($windowWidth)
-        // Bot / Web / 设置互切统一 0.16s 纯透明度过渡（高频切换不加位移；Reduce Motion 直接切）。
+        .onChange(of: windowWidth) { _, w in
+            if selectedTab == .split && w > 0 && !fachuanSplitAvailable(width: w) { selectedTab = .bot }
+        }
         .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: selectedTab)
         .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: showingSettings)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             if !showingSettings {
-                // MAC-19：屏幕共享隐身护盾开启时顶栏常驻琥珀色胶囊徽标。
                 if settings.screenShareStealthEnabled {
                     ToolbarItem(placement: .primaryAction) {
-                        ScreenShareStealthBadge()
+                        Button { settings.screenShareStealthEnabled.toggle() } label: { ScreenShareStealthBadge() }
+                            .buttonStyle(.plain)
+                            .help("屏幕共享隐身护盾已开启（点击关闭，⌃⌥⌘H）")
                     }
                 }
-                // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
                 ToolbarItem(placement: .primaryAction) { Spacer() }
-                ToolbarItem(placement: .primaryAction) {
-                    tabSwitcher
-                }
+                ToolbarItem(placement: .primaryAction) { tabSwitcher }
             }
         }
         .onChange(of: selectedTab) { _, tab in
             if tab == .web || tab == .split {
-                if let path = webLifecycleGlue.consumeHibernatedPath() { model.requestedWebPath = (UUID(), path) }
+                if let path = webLifecycleGlue.consumeHibernatedPath(), model.requestedWebPath == nil {
+                    model.requestedWebPath = (UUID(), path)
+                }
                 hasOpenedWeb = true
-                // 只在离开 Bot 时让出焦点：隐藏的 WebView 不应继续握着第一响应者。
-                // 切回 Bot 由 BotTabView.isActive → focusComposerTrigger 显式令牌异步拉回 Composer。
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
@@ -500,19 +499,6 @@ private struct AppRootView: View {
         .labelsHidden()
         .frame(width: fachuanSplitAvailable(width: windowWidth) ? 152 : 104)
         .help("切换 Bot / 并排 / Web")
-    }
-
-    /// Bot 始终留在底层不透明（保证侧栏毛玻璃不吃到整窗实底、切换过程中不露窗口背板）；
-    /// Web 与设置页覆在其上做 0↔1 透明度淡入淡出：切到 Web = Web 淡入盖过 Bot，
-    /// 切回 Bot = Web 淡出露出 Bot；设置页本身不透明，淡入/淡出同理。
-    private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
-        let selected = selectedTab == tab
-        let interactive = selected && !showingSettings
-        return content()
-            .opacity(tab == .bot || selected ? 1 : 0)
-            .allowsHitTesting(interactive)
-            .accessibilityHidden(!interactive)
-            .disabled(!interactive)
     }
     #else
     private var iOSTabs: some View {

@@ -57,6 +57,7 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
         completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void
     ) -> Progress {
         let progress = Progress(totalUnitCount: 1); let session = self.urlSession
+        let tempBaseDir = try? NSFileProviderManager(for: self.domain)?.temporaryDirectoryURL()
         let finish = SendableCompletion<(URL?, NSFileProviderItem?, Error?)> { completionHandler($0, $1, $2) }
         Task {
             do {
@@ -65,12 +66,10 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
                     throw FileProviderAPIError.noSuchItem
                 }
                 let api = try FileProviderAPI.current(session: session)
-                let downloaded = try await api.downloadFile(
-                    ownerKind: ownerKind,
-                    ownerID: ownerID,
-                    subpath: subpath
+                let downloaded = try await api.downloadFile(ownerKind: ownerKind, ownerID: ownerID, subpath: subpath)
+                let fileURL = try FachuanFileProviderExtension.writeTemporaryFile(
+                    data: downloaded.data, filename: downloaded.filename, baseDir: tempBaseDir
                 )
-                let fileURL = try FachuanFileProviderExtension.writeTemporaryFile(data: downloaded.data, filename: downloaded.filename)
                 let item = FileProviderItem.downloadedFile(
                     kind: ownerKind,
                     ownerID: ownerID,
@@ -483,12 +482,14 @@ final class FachuanFileProviderExtension: NSObject, NSFileProviderReplicatedExte
         return modified.timeIntervalSince1970
     }
 
-    private static func writeTemporaryFile(data: Data, filename: String) throws -> URL {
+    private static func writeTemporaryFile(data: Data, filename: String, baseDir: URL?) throws -> URL {
         let ext = (filename as NSString).pathExtension
         let safeExt = ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } ? ext : ""
         let leaf = "fachuan-fp-\(UUID().uuidString)" + (safeExt.isEmpty ? "" : ".\(safeExt)")
-        let url = FileManager.default.temporaryDirectory.appending(path: leaf)
+        let dir = baseDir ?? FileManager.default.temporaryDirectory
+        let url = dir.appending(path: leaf)
         try data.write(to: url, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         return url
     }
 }

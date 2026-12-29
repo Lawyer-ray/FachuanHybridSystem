@@ -142,6 +142,15 @@ extension SkillDrawerSheet {
                 Spacer(minLength: 16)
 
                 HStack(spacing: 10) {
+                    SkillRowManageButtons(skill: skill, isHovered: isHovered) { message, isError in
+                        if isError {
+                            importErrorMessage = message
+                        } else {
+                            importErrorMessage = nil
+                            installBannerMessage = message
+                        }
+                    }
+
                     if allowsDelete {
                         Button {
                             deletingSkill = skill

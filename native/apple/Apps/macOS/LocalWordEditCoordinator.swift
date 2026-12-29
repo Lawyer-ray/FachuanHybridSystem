@@ -9,17 +9,38 @@ import SwiftUI
 import FachuanKit
 import FachuanKitUI
 
-private struct FolderSyncReceipt: Decodable {
-    let ok: Bool?
-    let saved: Bool?
+private struct FolderSaveReceipt: Decodable {
     let subpath: String?
-    let mtime: Double?
-    let uploaded: [String]?
+    let name: String?
+    let size: Int?
+    let modifiedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case subpath, name, size
+        case modifiedAt = "modified_at"
+    }
+}
+
+private struct FolderUploadReceipt: Decodable {
+    struct Entry: Decodable {
+        let name: String?
+        let subpath: String?
+    }
+    let saved: [Entry]?
 }
 
 @MainActor
 @Observable
 public final class LocalWordEditCoordinator {
+    /// 供退登 / 应用退出清理全部活动沙箱会话的弱引用表。
+    private static var liveInstances = NSHashTable<LocalWordEditCoordinator>.weakObjects()
+
+    public static func endAllActiveSessions() {
+        for instance in liveInstances.allObjects {
+            instance.endActiveSession()
+        }
+    }
+
     public private(set) var activeState: LocalDocumentEditState?
     public private(set) var activeFileURL: URL?
     public private(set) var isLoading = false
@@ -27,11 +48,16 @@ public final class LocalWordEditCoordinator {
     public private(set) var statusMessage: String?
     public private(set) var errorMessage: String?
 
+    /// 回写成功回调（用于通知 OnlyOffice 画布刷新，MAC-06 协同）。
+    @ObservationIgnored public var onSyncedToServer: ((_ ownerKind: String, _ ownerID: Int, _ subpath: String) -> Void)?
+
     @ObservationIgnored private var session: LocalDocumentEditSession?
     @ObservationIgnored private var latestData: Data?
     @ObservationIgnored private var currentBaseMTime: Double?
 
-    public init() {}
+    public init() {
+        Self.liveInstances.add(self)
+    }
 
     public var isActive: Bool { session != nil || isLoading }
     public var hasUnsyncedChange: Bool { activeState?.hasExternalChange == true && latestData != nil }
@@ -116,8 +142,8 @@ public final class LocalWordEditCoordinator {
     }
 
     /// 把本地最新修改稿同步回项目/案件文件夹：
-    /// - 合同且开启原位覆盖（`overwriteExisting == true`）：走 `contracts/{id}/folder-save` 带 `expect_mtime` 乐观锁；
-    /// - 案件或非覆盖模式：走 `{cases|contracts}/{id}/folder-upload`（不覆盖原文件，同名自动加序号）。
+    /// - 开启原位覆盖（`overwriteExisting == true`）：走 `{cases|contracts}/{id}/folder-save` 带 `expect_mtime` 乐观锁；
+    /// - 非覆盖模式：走 `{cases|contracts}/{id}/folder-upload`（不覆盖原文件，同名自动加序号）。
     public func syncBackToFolder(using client: APIClient, overwriteExisting: Bool) async {
         guard let session, let state = activeState, let data = latestData, !isSyncing else { return }
         isSyncing = true
@@ -126,41 +152,58 @@ public final class LocalWordEditCoordinator {
 
         let mime = Self.mimeType(for: state.filename)
         do {
-            let receipt: FolderSyncReceipt
-            if overwriteExisting && state.ownerKind == "contract" {
+            let syncedSubpath: String
+            if overwriteExisting {
                 var query: [String: String] = ["subpath": state.subpath]
                 if let mtime = currentBaseMTime {
                     query["expect_mtime"] = String(mtime)
                 }
-                receipt = try await client.upload(
-                    "contracts/\(state.ownerID)/folder-save",
+                let savePath: String
+                switch state.ownerKind {
+                case "case":
+                    savePath = "cases/\(state.ownerID)/folder-save"
+                default:
+                    savePath = "contracts/\(state.ownerID)/folder-save"
+                }
+                let receipt: FolderSaveReceipt = try await client.upload(
+                    savePath,
                     query: query,
                     fieldName: "file",
                     filename: state.filename,
                     mime: mime,
                     data: data
                 )
+                if let modifiedAt = receipt.modifiedAt,
+                   let newMTime = DocWriteTimestampParser.parseEpochSeconds(modifiedAt) {
+                    currentBaseMTime = newMTime
+                }
+                syncedSubpath = receipt.subpath ?? state.subpath
             } else {
-                let prefix = state.ownerKind == "case" ? "cases" : "contracts"
                 let parentDir = Self.parentDirectory(of: state.subpath)
                 let query = parentDir.isEmpty ? [:] : ["subpath": parentDir]
-                receipt = try await client.upload(
-                    "\(prefix)/\(state.ownerID)/folder-upload",
+                let uploadPath: String
+                switch state.ownerKind {
+                case "case":
+                    uploadPath = "cases/\(state.ownerID)/folder-upload"
+                default:
+                    uploadPath = "contracts/\(state.ownerID)/folder-upload"
+                }
+                let receipt: FolderUploadReceipt = try await client.upload(
+                    uploadPath,
                     query: query,
                     fieldName: "files",
                     filename: state.filename,
                     mime: mime,
                     data: data
                 )
-            }
-            if let newMTime = receipt.mtime {
-                currentBaseMTime = newMTime
+                syncedSubpath = receipt.saved?.first?.subpath ?? state.subpath
             }
             session.acknowledgeSynced()
             activeState = session.state
-            statusMessage = overwriteExisting && state.ownerKind == "contract"
+            statusMessage = overwriteExisting
                 ? "已原位同步回案卷库"
                 : "已作为新副本上传到案卷目录"
+            onSyncedToServer?(state.ownerKind, state.ownerID, syncedSubpath)
         } catch let error as FachuanAPIError {
             if case .http(let status, _) = error, status == 409 {
                 errorMessage = "服务端文件已被他人更新（409 冲突），请另存为新副本或重新打开原件核对"
@@ -240,7 +283,7 @@ struct LocalWordEditStatusBar: View {
 
             if coordinator.isLoading || coordinator.isSyncing {
                 ProgressView().controlSize(.small)
-            } else if let state = coordinator.activeState {
+            } else if coordinator.activeState != nil {
                 Button("重新打开") { coordinator.reopenInEditor() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -248,7 +291,7 @@ struct LocalWordEditStatusBar: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 if coordinator.hasUnsyncedChange {
-                    Button(allowOverwrite && state.ownerKind == "contract" ? "同步回原件" : "上传新副本") {
+                    Button(allowOverwrite ? "同步回原件" : "上传新副本") {
                         guard let client = apiClientProvider() else { return }
                         Task { await coordinator.syncBackToFolder(using: client, overwriteExisting: allowOverwrite) }
                     }

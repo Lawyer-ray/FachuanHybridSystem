@@ -153,6 +153,15 @@ extension View {
                 CourtroomPresenterController.shared.privacyShieldChanged(isShielded: shielded)
                 WindowProxyCoordinator.shared.privacyShieldChanged(isShielded: shielded)
                 fachuanSyncWindowProxyIcon(model: model, isSecondaryWindow: isSecondaryWindow)
+                if shielded { model.handlePrivacyShieldActivated() } else { model.syncWidgetSnapshot() }
+            }
+            .onChange(of: model.menuBarStore?.counts) { _, _ in
+                guard !isSecondaryWindow else { return }
+                model.syncWidgetSnapshot()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                guard !isSecondaryWindow else { return }
+                Task { @MainActor in await model.drainStagedWebCaptures() }
             }
             .onChange(of: model.store?.currentSessionId) { _, _ in
                 guard !isSecondaryWindow else { return }

@@ -266,7 +266,7 @@ public struct WorkspaceView: View {
                     }
                 }
                 LocalWordEditActionHost(anchor: anchor, accountIdentifier: state.account.identifier, loadedFile: loadedFileKey == currentKey ? loadedFile : nil, baseVersion: draftPreview?.baseVersion)
-                EvidenceBinderActionHost()
+                WorkspacePowerActionStrip(loadedFile: loadedFileKey == currentKey ? loadedFile : nil)
 
                 if let fileLoadError {
                     Text(fileLoadError)

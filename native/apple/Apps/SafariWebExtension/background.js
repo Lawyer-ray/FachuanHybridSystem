@@ -37,11 +37,19 @@ async function requestPageExtract(tabId, includeScreenshot) {
   }
 }
 
+const MAX_NATIVE_PAYLOAD_BYTES = 900 * 1024;
+
 async function captureVisibleScreenshot(tab) {
   try {
     if (!ext.tabs || !ext.tabs.captureVisibleTab) return "";
-    const dataUrl = await ext.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") ? dataUrl : "";
+    let dataUrl = await ext.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 78 });
+    if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/") && dataUrl.length <= MAX_NATIVE_PAYLOAD_BYTES) {
+      return dataUrl;
+    }
+    dataUrl = await ext.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 45 });
+    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") && dataUrl.length <= MAX_NATIVE_PAYLOAD_BYTES
+      ? dataUrl
+      : "";
   } catch (_err) {
     return "";
   }
@@ -88,10 +96,17 @@ async function handleCollect(message) {
     return { ok: false, error: (extracted && extracted.error) || "页面提取失败" };
   }
   const payload = { ...extracted.payload };
-  // Chrome Native Messaging 单条消息上限 1MB：截图仅在需要时携带，载荷过大时降级为无图
+  // Chrome/Safari Native Messaging 单条消息上限 1MB：先做 JPEG 降采样，仍超限时自动降级为无图正文固证
   if (includeScreenshot) {
     const screenshot = await captureVisibleScreenshot(tab);
-    if (screenshot) payload.screenshot_data_url = screenshot;
+    if (screenshot) {
+      payload.screenshot_data_url = screenshot;
+      const estimatedBytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+      if (estimatedBytes > MAX_NATIVE_PAYLOAD_BYTES) {
+        delete payload.screenshot_data_url;
+        payload.screenshot_omitted_reason = "payload_exceeded_1mb_limit";
+      }
+    }
   }
   payload.tab_url = tab.url || payload.canonical_url;
 
@@ -135,7 +150,18 @@ function onMessage(message, _sender, sendResponse) {
   if (message.type === "fachuan.capture.pending") {
     ext.storage.local
       .get(PENDING_KEY)
-      .then((data) => sendResponse({ ok: true, pending: data[PENDING_KEY] || null }))
+      .then(async (data) => {
+        const pending = data[PENDING_KEY] || null;
+        if (pending && pending.payload) {
+          const retry = await deliverToNativeHost(pending.payload);
+          if (retry.delivered) {
+            await ext.storage.local.remove(PENDING_KEY);
+            sendResponse({ ok: true, pending: null, flushed: true });
+            return;
+          }
+        }
+        sendResponse({ ok: true, pending });
+      })
       .catch((err) => sendResponse({ ok: false, error: String(err && err.message ? err.message : err) }));
     return true;
   }

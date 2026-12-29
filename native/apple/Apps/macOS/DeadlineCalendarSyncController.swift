@@ -164,13 +164,21 @@ final class DeadlineCalendarSyncController {
                 }
             }
 
+            // 按案件作用域隔离清理：同步案件 B 时绝不误删案件 A 已同步的审限；退登清理才走 removeSyncedItems 全清。
+            let belongsToCurrentSyncScope: (URL?) -> Bool = { url in
+                guard let caseId else { return true }
+                return DeadlineCalendarPlan.caseId(fromItemURL: url) == caseId
+            }
+
             for (event, state) in existingEventStates
             where DeadlineCalendarPlan.isIdentifier(state.identifier, ownedBy: prefix)
+                && belongsToCurrentSyncScope(event.url)
                 && !desiredIdentifiers.contains(state.identifier) {
                 try? store.remove(event, span: .thisEvent, commit: true)
             }
             for (reminder, state) in existingReminderStates
             where DeadlineCalendarPlan.isIdentifier(state.identifier, ownedBy: prefix)
+                && belongsToCurrentSyncScope(reminder.url)
                 && !desiredIdentifiers.contains(state.identifier) {
                 try? store.remove(reminder, commit: true)
             }

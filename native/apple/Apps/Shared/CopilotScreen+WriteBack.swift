@@ -28,16 +28,47 @@ extension CopilotScreen {
             diffSummary: request.diffSummary,
             canRestore: preflight.hasFileAnchor && request.baseMtime != nil
         )
-        if request.baseMtime == nil, preflight.hasFileAnchor {
+        if preflight.hasFileAnchor {
             Task { @MainActor in
-                await resolveFolderBaseMtimeIfNeeded(
+                if request.baseMtime == nil {
+                    await resolveFolderBaseMtimeIfNeeded(
+                        token: token,
+                        ownerKind: request.ownerKind,
+                        ownerID: request.ownerID,
+                        subpath: request.subpath,
+                        store: store
+                    )
+                }
+                await resolveCanvasPresenceIfNeeded(
                     token: token,
                     ownerKind: request.ownerKind,
                     ownerID: request.ownerID,
-                    subpath: request.subpath,
-                    store: store
+                    subpath: request.subpath
                 )
             }
+        }
+    }
+
+    @MainActor
+    private func resolveCanvasPresenceIfNeeded(
+        token: UUID,
+        ownerKind: String,
+        ownerID: Int,
+        subpath: String
+    ) async {
+        let localDirty = WebBridgeHostAdapter.shared.relay.isOnlyOfficeDirty(
+            ownerKind: ownerKind, ownerId: ownerID, subpath: subpath
+        )
+        var hasHolder = localDirty
+        if let api = model.docWorkspaceAPI,
+           let presence = try? await api.fetchPresence(kind: ownerKind, ownerId: ownerID, subpath: subpath) {
+            hasHolder = hasHolder || presence.hasCanvasHolder
+        }
+        guard writePreflightToken == token, var current = writeConfirmModel else { return }
+        if hasHolder {
+            current.preflight.hasCanvasHolder = true
+            current.preflight.mirrorToCanvas = true
+            writeConfirmModel = current
         }
     }
 
@@ -104,6 +135,12 @@ extension CopilotScreen {
             if outcome == .written {
                 writeConfirmModel = nil
                 pendingWritePatches = []
+                _ = WebBridgeHostAdapter.shared.notifyOnlyOfficeDirty(
+                    ownerKind: wm.preflight.ownerKind,
+                    ownerId: wm.preflight.ownerID,
+                    subpath: wm.preflight.subpath,
+                    dirty: true
+                )
                 await snapshotController?.reload()
             } else {
                 // 落盘成功但要求重放画布（awaitingEditor）也不得再次提交同一批修订；
@@ -112,6 +149,12 @@ extension CopilotScreen {
                 writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message, receipt: receipt)
                 if outcome.isDiskWriteConfirmed {
                     pendingWritePatches = []
+                    _ = WebBridgeHostAdapter.shared.notifyOnlyOfficeDirty(
+                        ownerKind: wm.preflight.ownerKind,
+                        ownerId: wm.preflight.ownerID,
+                        subpath: wm.preflight.subpath,
+                        dirty: true
+                    )
                     await snapshotController?.reload()
                 }
             }
