@@ -122,9 +122,7 @@ class TestSaveNewFile:
         _write(tmp_path, "a.docx", b"old")
         _write(tmp_path, "a[修订版]V1_20261025.docx", b"existing")
 
-        out = svc.save_new_file(
-            owner_id=1, subpath="a.docx", name="a[修订版]V1_20261025.docx", data=b"new"
-        )
+        out = svc.save_new_file(owner_id=1, subpath="a.docx", name="a[修订版]V1_20261025.docx", data=b"new")
         assert out["name"] == "a[修订版]V1_20261025_1.docx"
         assert (tmp_path / "a[修订版]V1_20261025.docx").read_bytes() == b"existing"
 
@@ -139,3 +137,56 @@ class TestSaveNewFile:
         (tmp_path / "d").mkdir()
         with pytest.raises(ValidationException):
             svc.save_new_file(owner_id=1, subpath="d", name="x.docx", data=b"x")
+
+
+class TestSaveUploadsValidation:
+    """V3-07-5 / V3-07-4：拖拽上传入口的扩展名白名单、魔数校验与整批预检。
+
+    这些断言都在「写盘之前」：被拒时目录里一个字节都不能新出现，也不能先把
+    前 N 个文件写进去再报错（事务回滚但磁盘残留、配额不记账）。
+    """
+
+    def test_upload_rejects_disallowed_extension(self, svc: _Service, tmp_path: Path) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        evil = SimpleUploadedFile("脚本.exe", b"MZfake", content_type="application/octet-stream")
+        with pytest.raises(ValidationException) as exc_info:
+            svc.save_uploads(owner_id=1, subpath="", files=[evil])
+        assert exc_info.value.code == "INVALID_ATTACHMENT_TYPE"
+        assert list(tmp_path.rglob("*.exe")) == []
+
+    def test_upload_rejects_content_extension_mismatch(self, svc: _Service, tmp_path: Path) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        fake_pdf = SimpleUploadedFile("伪造.pdf", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, content_type="application/pdf")
+        with pytest.raises(ValidationException) as exc_info:
+            svc.save_uploads(owner_id=1, subpath="", files=[fake_pdf])
+        assert exc_info.value.code == "CONTENT_EXTENSION_MISMATCH"
+        assert list(tmp_path.rglob("*.pdf")) == []
+
+    def test_upload_batch_preflight_leaves_nothing_when_later_file_invalid(self, svc: _Service, tmp_path: Path) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        ok = SimpleUploadedFile("正常.pdf", b"%PDF-1.4 ok", content_type="application/pdf")
+        bad = SimpleUploadedFile("恶意.exe", b"MZfake", content_type="application/octet-stream")
+        with pytest.raises(ValidationException):
+            svc.save_uploads(owner_id=1, subpath="", files=[ok, bad])
+        assert list(tmp_path.iterdir()) == [], "整批预检失败时不能留下前面已写进去的文件"
+
+    def test_upload_batch_size_cap_preflight(self, svc: _Service, tmp_path: Path) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        ok = SimpleUploadedFile("小.pdf", b"%PDF-1.4 tiny", content_type="application/pdf")
+        over = SimpleUploadedFile("超大.pdf", b"%PDF-1.4 over", content_type="application/pdf")
+        over.size = svc.MAX_UPLOAD_BYTES + 1  # type: ignore[assignment]
+        with pytest.raises(ValidationException, match="上限"):
+            svc.save_uploads(owner_id=1, subpath="", files=[ok, over])
+        assert list(tmp_path.iterdir()) == []
+
+    def test_upload_accepts_whitelisted_extension_with_matching_magic(self, svc: _Service, tmp_path: Path) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        ok = SimpleUploadedFile("合同.pdf", b"%PDF-1.4 ok", content_type="application/pdf")
+        out = svc.save_uploads(owner_id=1, subpath="", files=[ok])
+        assert out["saved"][0]["name"] == "合同.pdf"
+        assert (tmp_path / "合同.pdf").read_bytes() == b"%PDF-1.4 ok"

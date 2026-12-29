@@ -315,3 +315,30 @@ class TestManageOperations:
         (tmp_path / "_已删除").mkdir()
         with pytest.raises(ValidationException, match="回收目录"):
             svc.delete_entry(owner_id=case.id, subpath="_已删除", perm_open_access=True)
+
+
+@pytest.mark.django_db
+class TestUploadValidation:
+    """V3-07-5：案件绑定文件夹上传同样走扩展名白名单 + 魔数校验（与收件箱同口径）。"""
+
+    def _bind(self, tmp_path):
+        case = CaseFactory()
+        CaseFolderBinding.objects.create(case=case, folder_path=str(tmp_path))
+        return case
+
+    def test_upload_rejects_disallowed_extension(self, svc, tmp_path):
+        case = self._bind(tmp_path)
+        evil = SimpleUploadedFile("脚本.html", b"<html/>", content_type="text/html")
+        with pytest.raises(ValidationException) as exc_info:
+            svc.save_uploads(owner_id=case.id, subpath="", files=[evil], perm_open_access=True)
+        assert exc_info.value.code == "INVALID_ATTACHMENT_TYPE"
+        assert list(tmp_path.rglob("*.html")) == []
+
+    def test_upload_rejects_content_mismatch_and_writes_nothing(self, svc, tmp_path):
+        case = self._bind(tmp_path)
+        fake = SimpleUploadedFile("伪造.pdf", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, content_type="application/pdf")
+        ok = SimpleUploadedFile("正常.pdf", b"%PDF-1.4 ok", content_type="application/pdf")
+        with pytest.raises(ValidationException) as exc_info:
+            svc.save_uploads(owner_id=case.id, subpath="", files=[ok, fake], perm_open_access=True)
+        assert exc_info.value.code == "CONTENT_EXTENSION_MISMATCH"
+        assert sorted(p.name for p in tmp_path.iterdir()) == []

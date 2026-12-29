@@ -12,8 +12,10 @@
 零 import（含函数内延迟导入——``py/cyclic-import`` 按模块级依赖图判定，延迟
 导入不消除告警）。
 
-本模块刻意只依赖 ``pathlib`` / ``re`` 与异常基类：任何一处引入 Django 或业务
-模块都会把环重新引回来。
+本模块刻意只依赖 ``pathlib`` / ``re``、异常基类与 core 的纯常量模块
+（``content_signature`` 无 Django 依赖）：任何一处引入 Django 或业务模块都会把环
+重新引回来。扩展名白名单的唯一真源在 ``apps.core.filesystem.content_signature``，
+因为 ``bound_folder_browse``（core）与收件箱上传两条路径必须同一口径。
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from apps.core.exceptions import ValidationException
+from apps.core.filesystem.content_signature import ATTACHMENT_ALLOWED_EXTENSIONS
 
 #: 可展开的压缩包扩展名（zip 走 stdlib，rar/7z 走 bsdtar）
 ARCHIVE_EXTENSIONS = frozenset({".zip", ".rar", ".7z"})
@@ -30,32 +33,10 @@ ARCHIVE_EXTENSIONS = frozenset({".zip", ".rar", ".7z"})
 #: 分卷压缩包命名（.part1.rar / .z01 / .zip.001 / .7z.002 / .rar.00x）
 _MULTIPART_RE = re.compile(r"\.part\d+\.rar$|\.zip\.\d+$|\.7z\.\d+$|\.z\d+$|\.r\d+$|\.0\d+$", re.IGNORECASE)
 
-# 收件箱手动上传白名单：文档 / 图片 / 压缩包（对齐 document_parsing 等上传口的先例）
-MANUAL_UPLOAD_ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
-    {
-        ".pdf",
-        ".doc",
-        ".docx",
-        ".xls",
-        ".xlsx",
-        ".ppt",
-        ".pptx",
-        ".txt",
-        ".md",
-        ".csv",
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".gif",
-        ".webp",
-        ".bmp",
-        ".tiff",
-        ".heic",
-        ".zip",
-        ".rar",
-        ".7z",
-    }
-)
+# 收件箱手动上传白名单：文档 / 图片 / 压缩包（对齐 document_parsing 等上传口的先例）。
+# 与合同/案件绑定文件夹上传共用同一份常量（定义在 core.content_signature），
+# 此处保留原导出名供历史导入路径使用。
+MANUAL_UPLOAD_ALLOWED_EXTENSIONS: frozenset[str] = ATTACHMENT_ALLOWED_EXTENSIONS
 # 单文件上限 1GB。
 #
 # 为什么比 document_parsing / 合同归档的 50MB 宽得多：那些是「工具型上传」

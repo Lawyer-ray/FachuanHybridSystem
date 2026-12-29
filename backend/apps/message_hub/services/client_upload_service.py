@@ -23,6 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core.exceptions import BusinessException, NotFoundError, PermissionDenied, ValidationException
+from apps.core.filesystem.bound_folder_browse import BoundFolderBrowseService, ensure_bound_folder_uploads_valid
 from apps.message_hub.models import ClientUploadLink, InboxMessage, MessageSource, SourceType, UploadLinkStatus
 from apps.message_hub.services.archive_extract_service import expand_upload_files
 from apps.message_hub.services.attachment_page_service import fill_page_counts
@@ -493,6 +494,10 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
         if locked.folder_mode:
             if not locked.contract_id:
                 raise ValidationException("链接未绑定项目", code="LINK_CONTRACT_MISSING")
+            # V3-07-4：写盘前先整批预检（扩展名白名单 + 单文件上限 + 内容/扩展名魔数），
+            # 必须在 ensure_batch_dir 之前——否则一批含超限文件时日期目录已经建出来、
+            # 前面 ≤上限 的文件也已经写进卷宗目录（事务回滚但磁盘残留、配额不记账）。
+            ensure_bound_folder_uploads_valid(files, max_bytes=BoundFolderBrowseService.MAX_UPLOAD_BYTES)
             # 落点：`<绑定根>/客户资料/<当天日期>-<备注>`。
             #
             # 父目录**每次上传重新解析**，而不信 `locked.target_subpath`：存量链接里存的
