@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import pytest
-from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 
+from apps.core.exceptions import ValidationException
 from apps.message_hub.models import InboxMessage
 from apps.message_hub.services.base import resolve_media_attachment_path
 from apps.message_hub.services.manual_upload_service import (
@@ -90,10 +90,12 @@ class TestRenameManualMessage:
             _cleanup(msg)
 
     def test_rename_empty_rejected(self) -> None:
+        """V3-新-2：空名必须抛项目自有 ValidationException（400），不能是 django ValidationError（500）。"""
         msg = create_manual_message([SimpleUploadedFile("a.pdf", b"%PDF-1.4", content_type="application/pdf")])
         try:
-            with pytest.raises(ValidationError, match="不能为空"):
+            with pytest.raises(ValidationException, match="不能为空") as exc_info:
                 rename_manual_message(msg, "   ")
+            assert exc_info.value.code == "INBOX_SUBJECT_REQUIRED"
         finally:
             _cleanup(msg)
 

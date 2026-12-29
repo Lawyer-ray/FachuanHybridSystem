@@ -589,3 +589,154 @@ def test_upload_link_logs_omit_title_and_subpath(authenticated_client, law_firm,
     assert body["title"] == "张三·买卖合同纠纷·证据材料"
     assert "张三" not in caplog.text
     assert "title_len=" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# V3-07 / V3-新 安全加固：空文件 400、魔数校验、folder_mode 整批预检
+# ---------------------------------------------------------------------------
+
+
+def test_public_upload_without_files_returns_400_not_500(authenticated_client, law_firm, tmp_path, settings):
+    """V3-07-2：公开上传接口不带 files 必须回 400 + UPLOAD_NO_FILES，而不是 500 兜底。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    _body, token = _create_link(authenticated_client)
+
+    resp = authenticated_client.post(
+        PUBLIC_FILES,
+        data={"remark": "没有带文件"},
+        headers={"X-Upload-Token": token},
+    )
+
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "UPLOAD_NO_FILES"
+    assert not InboxMessage.objects.filter(source__source_type=SourceType.CLIENT_UPLOAD).exists()
+
+
+def test_public_upload_rejects_content_extension_mismatch(authenticated_client, law_firm, tmp_path, settings):
+    """V3-07-1：PNG 内容改名 .pdf 不能通过扩展名白名单落盘。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    _body, token = _create_link(authenticated_client)
+    faked_pdf = SimpleUploadedFile(
+        "伪造.pdf",
+        b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+        content_type="application/pdf",
+    )
+
+    resp = _upload(token, authenticated_client, [faked_pdf])
+
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "CONTENT_EXTENSION_MISMATCH"
+    # 拒绝必须真的没落盘 + 没建材料包（校验先于写盘）
+    assert list(Path(settings.MEDIA_ROOT).rglob("*.pdf")) == []
+    assert not InboxMessage.objects.filter(source__source_type=SourceType.CLIENT_UPLOAD).exists()
+
+
+def test_public_upload_archive_inner_file_content_mismatch_rejected(authenticated_client, law_firm, tmp_path, settings):
+    """V3-07-1：压缩包内层伪装文件（PNG 改 .pdf）展开后同样被魔数校验拦住。"""
+    import io
+    import zipfile
+
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    _body, token = _create_link(authenticated_client)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("伪造.pdf", b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    archive = SimpleUploadedFile("材料.zip", buf.getvalue(), content_type="application/zip")
+
+    resp = _upload(token, authenticated_client, [archive])
+
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "CONTENT_EXTENSION_MISMATCH"
+    assert not InboxMessage.objects.filter(source__source_type=SourceType.CLIENT_UPLOAD).exists()
+
+
+def test_project_folder_upload_rejects_batch_with_oversized_file_before_writing_anything(
+    authenticated_client, law_firm, tmp_path, settings, monkeypatch
+):
+    """V3-07-4：一批含超限文件 → 400，且目录无新增文件、日期目录不建、配额不变。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    from apps.contracts.models import Contract, ContractAssignment, ContractFolderBinding
+    from apps.core.filesystem.bound_folder_browse import BoundFolderBrowseService
+    from apps.organization.models import Lawyer
+
+    # 把上限压到 1MB，避免真的构造 200MB 字节（上传后服务端拿到的是真实字节长度，
+    # 客户端侧改 size 属性过不了 multipart，所以直接做一份 1MB+ 的真文件）
+    monkeypatch.setattr(BoundFolderBrowseService, "MAX_UPLOAD_BYTES", 1024 * 1024)
+
+    creator = Lawyer.objects.get(username="testuser")
+    contract = Contract.objects.create(name="2026 常法 HT-2026-014 上限预检", case_type="advisor")
+    ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
+    root = tmp_path / "contract-folder"
+    (root / "客户资料").mkdir(parents=True)
+    ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
+
+    body, token = _create_link(authenticated_client, contract_id=contract.pk, folder_mode=True)
+    before_dirs = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+
+    ok_file = SimpleUploadedFile("小.pdf", b"%PDF-1.4 tiny", content_type="application/pdf")
+    over_file = SimpleUploadedFile("过大.pdf", b"%PDF-1.4 " + b"x" * (1024 * 1024 + 1), content_type="application/pdf")
+
+    resp = _upload(token, authenticated_client, [ok_file, over_file], remark="含超限")
+
+    assert resp.status_code == 400, resp.content
+    assert "上限" in resp.json()["message"]
+    # 关键：一个文件、一个日期目录都没留下，配额也未动
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == before_dirs
+    link = ClientUploadLink.objects.get(pk=body["id"])
+    assert link.used_bytes == 0
+    assert link.pack_count == 0
+    assert link.uploaded_files == []
+
+
+def test_project_folder_upload_rejects_disallowed_extension_without_writing(
+    authenticated_client, law_firm, tmp_path, settings
+):
+    """V3-07-5：项目文件夹（folder_mode）上传同样要走白名单，.html/.exe 不能落入卷宗目录。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    from apps.contracts.models import Contract, ContractAssignment, ContractFolderBinding
+    from apps.organization.models import Lawyer
+
+    creator = Lawyer.objects.get(username="testuser")
+    contract = Contract.objects.create(name="2026 常法 HT-2026-015 白名单", case_type="advisor")
+    ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
+    root = tmp_path / "contract-folder"
+    (root / "客户资料").mkdir(parents=True)
+    ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
+
+    _body, token = _create_link(authenticated_client, contract_id=contract.pk, folder_mode=True)
+    before = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+    evil = SimpleUploadedFile("脚本.exe", b"MZfake", content_type="application/octet-stream")
+
+    resp = _upload(token, authenticated_client, [evil], remark="可执行")
+
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "INVALID_ATTACHMENT_TYPE"
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == before
+
+
+def test_project_folder_upload_rejects_content_extension_mismatch(authenticated_client, law_firm, tmp_path, settings):
+    """V3-07-1 / V3-07-5：folder_mode 下魔数不符（PNG 改 .pdf）同样拒绝且不落盘。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    from apps.contracts.models import Contract, ContractAssignment, ContractFolderBinding
+    from apps.organization.models import Lawyer
+
+    creator = Lawyer.objects.get(username="testuser")
+    contract = Contract.objects.create(name="2026 常法 HT-2026-016 魔数", case_type="advisor")
+    ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
+    root = tmp_path / "contract-folder"
+    (root / "客户资料").mkdir(parents=True)
+    ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
+
+    _body, token = _create_link(authenticated_client, contract_id=contract.pk, folder_mode=True)
+    before = sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+    faked_pdf = SimpleUploadedFile(
+        "伪造.pdf",
+        b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+        content_type="application/pdf",
+    )
+
+    resp = _upload(token, authenticated_client, [faked_pdf], remark="伪装")
+
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "CONTENT_EXTENSION_MISMATCH"
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == before

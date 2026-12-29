@@ -75,6 +75,16 @@ _EMPTY_EXTRACTION_MESSAGE = _(
 _DOC_TYPES_WITH_EXPIRY_RANGE = frozenset({"id_card", "legal_rep_id_card"})
 
 
+def _looks_like_redacted_placeholder(value: Any) -> bool:
+    """LLM 返回值是否仍是脱敏占位符（``110***********1234`` / ``[地址]`` / ``138****5678``）。"""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    return "***" in text or text.startswith("[地址")
+
+
 def _has_any_extracted_field(extracted_data: dict[str, Any]) -> bool:
     """`extracted_data` 里是否**真的**有可回填的值。
 
@@ -212,9 +222,16 @@ class IdentityExtractionService:
                         regex_expiry,
                         llm_expiry,
                     )
-                # 其余字段（姓名/地址等）保留正则的高置信结果，只改用 LLM 的到期日
+                # 其余字段（姓名/地址等）保留正则的高置信结果，只改用 LLM 的到期日。
+                # LLM 收到的是脱敏文本（证件号/住址是占位符，见 text_cleaning），
+                # 若它抄回未还原的占位符，不得覆盖正则已读到的完整原值。
                 merged = dict(extracted_data or {})
-                merged.update({k: v for k, v in llm_data.items() if v not in (None, "")})
+                for key, value in llm_data.items():
+                    if value in (None, ""):
+                        continue
+                    if key != "expiry_date" and _looks_like_redacted_placeholder(value):
+                        continue
+                    merged[key] = value
                 # LLM 未返回到期日时保留正则已读到的值，不能把已有到期日覆盖成 None
                 if llm_expiry not in (None, ""):
                     merged["expiry_date"] = llm_expiry
