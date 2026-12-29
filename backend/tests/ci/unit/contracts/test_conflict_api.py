@@ -42,13 +42,23 @@ class _StubResult:
 
 
 class _CapturingService:
-    """替掉服务层：只记录 API 层交来的 ``names``。"""
+    """替掉服务层：只记录 API 层交来的 ``names`` 与 ``site_name``。"""
 
-    def __init__(self, captured: list[list[str]]) -> None:
+    def __init__(self, captured: list[list[str]], site_names: list[str | None] | None = None) -> None:
         self._captured = captured
+        self._site_names = site_names if site_names is not None else []
 
-    def check(self, *, lawyer_id: int, names: list[str], side: str, viewer_name: str | None = None) -> _StubResult:
+    def check(
+        self,
+        *,
+        lawyer_id: int,
+        names: list[str],
+        side: str,
+        viewer_name: str | None = None,
+        site_name: str | None = None,
+    ) -> _StubResult:
         self._captured.append(list(names))
+        self._site_names.append(site_name)
         return _StubResult()
 
 
@@ -58,6 +68,21 @@ def _post_names(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> tuple[list
     monkeypatch.setattr(conflict_api, "ContractConflictCheckService", lambda: _CapturingService(captured))
     result = asyncio.run(check_contract_conflicts(_FakeRequest(), ConflictCheckIn(names=names)))
     return captured, result
+
+
+def test_site_name_is_forwarded_to_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[list[str]] = []
+    site_names: list[str | None] = []
+    monkeypatch.setattr(
+        conflict_api,
+        "ContractConflictCheckService",
+        lambda: _CapturingService(captured, site_names),
+    )
+
+    asyncio.run(check_contract_conflicts(_FakeRequest(), ConflictCheckIn(names=[RAW], site_name="某律所OA")))
+
+    assert captured == [[RAW]]
+    assert site_names == ["某律所OA"]
 
 
 def test_keeps_raw_name_while_dropping_only_blank_entries(monkeypatch: pytest.MonkeyPatch) -> None:

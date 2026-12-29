@@ -29,6 +29,8 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME, SUPPORTED_SITES, create_adapter
+
 logger = logging.getLogger(__name__)
 
 OaLoginState = Literal["idle", "running", "success", "failed"]
@@ -63,28 +65,47 @@ class OaLoginStatus:
     qr_png: str | None = None
 
 
-def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False, restart: bool = False) -> dict[str, Any]:
+def start_oa_login_for_lawyer(
+    lawyer_id: int,
+    refresh: bool = False,
+    restart: bool = False,
+    site_name: str | None = None,
+) -> dict[str, Any]:
     """取该律师登记的 OA 账号，拉起一次扫码登录（服务层持有 ORM，API 层不碰 Model）。
+
+    ``site_name`` 可选：显式传入时只查该站点；缺省时在 ``SUPPORTED_SITES`` 内按最近登录
+    选凭证（默认站点存在凭证时与旧行为等价）。
 
     Raises:
         ValidationException: 该律师没有登记律所 OA 账号（无法扫码登录）。
     """
     from apps.core.exceptions import ValidationException
-    from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
     from apps.organization.models.credential import AccountCredential
 
-    credential = (
-        AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=DEFAULT_SITE_NAME)
-        .order_by("-last_login_success_at", "-id")
-        .first()
-    )
+    if site_name:
+        credential = (
+            AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=site_name)
+            .order_by("-last_login_success_at", "-id")
+            .first()
+        )
+    else:
+        credential = (
+            AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name__in=SUPPORTED_SITES)
+            .order_by("-last_login_success_at", "-id")
+            .first()
+        )
     if credential is None:
         raise ValidationException(
             message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
             code="OA_CREDENTIAL_MISSING",
         )
+    resolved_site = site_name or str(getattr(credential, "site_name", "") or DEFAULT_SITE_NAME)
     return OaLoginManager.for_lawyer(lawyer_id).start(
-        account=credential.account, password=credential.password, refresh=refresh, restart=restart
+        account=credential.account,
+        password=credential.password,
+        site_name=resolved_site,
+        refresh=refresh,
+        restart=restart,
     )
 
 
@@ -101,6 +122,8 @@ class OaLoginManager:
         self._lock = threading.Lock()
         self._status = OaLoginStatus(state="idle", message="", updated_at=0.0)
         self._thread: threading.Thread | None = None
+        #: 当前会话使用的 OA 站点（由 start 写入，登录线程按它经注册表取 adapter）
+        self._site_name: str = DEFAULT_SITE_NAME
         #: 界面点「刷新二维码」时置位：登录线程在等扫码的循环里看到就重截一张
         self._refresh = threading.Event()
         #: 界面点「重新登录」时置位：等扫码的循环看到就放弃本次会话（可能已卡死）
@@ -123,6 +146,7 @@ class OaLoginManager:
         *,
         account: str,
         password: str,
+        site_name: str = DEFAULT_SITE_NAME,
         refresh: bool = False,
         restart: bool = False,
     ) -> dict[str, Any]:
@@ -142,6 +166,7 @@ class OaLoginManager:
                 return asdict(self._status)
             self._refresh.clear()
             self._abort.clear()
+            self._site_name = site_name or DEFAULT_SITE_NAME
             self._status = OaLoginStatus(
                 state="running",
                 message=f"已弹出 OA 登录窗口，请用企业微信扫码（最多 {_WAIT_HINT_SECONDS} 秒）",
@@ -183,13 +208,13 @@ class OaLoginManager:
 
     def _run(self, account: str, password: str) -> None:
         try:
-            # 延迟导入：browser / playwright 依赖较重，只在真正要登录时才加载
-            from apps.oa_filing.services.oa_scripts.jtn.auth.service import JtnAuthService
+            # 经注册表按站点取 adapter（所目录外不直接 import 具体所脚本）。
+            adapter = create_adapter(self._site_name, account, password)
 
             # 无头 + 二维码推流：律师在网页里扫码，不再依赖后端弹窗。
             # refresh/abort 事件必须传进去，否则「刷新二维码」不换码、restart 也收不到中止信号。
             cookies = asyncio.run(
-                JtnAuthService(account, password).sso_login_publish_qr(
+                adapter.sso_login_publish_qr(
                     self._publish_qr,
                     refresh_event=self._refresh,
                     abort_event=self._abort,

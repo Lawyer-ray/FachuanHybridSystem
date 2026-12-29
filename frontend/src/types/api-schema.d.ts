@@ -22257,6 +22257,8 @@ export interface components {
             side: string;
             /** Contract Id */
             contract_id?: number | null;
+            /** Site Name */
+            site_name?: string | null;
         };
         /**
          * OaLoginStatusOut
@@ -42981,6 +42983,7 @@ export interface operations {
             query?: {
                 refresh?: boolean;
                 restart?: boolean;
+                site_name?: string | null;
             };
             header?: never;
             path?: never;
@@ -44888,7 +44891,7 @@ export interface operations {
                     dual_engines?: string;
                     /**
                      * Ocr Judge Enabled
-                     * @default 1
+                     * @default 0
                      */
                     ocr_judge_enabled?: string;
                     /**
@@ -56739,4 +56742,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 2a7bbc1cd5b388b64ecf08824004275de80f6da325a77cba580d0c5ce300a300
+// openapi-json-sha256: 1fea7d01d15fc77f79821f5fc1572d9424530dec0dcf8c8215170359be52d9c5
