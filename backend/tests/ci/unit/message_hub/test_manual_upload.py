@@ -221,3 +221,62 @@ def test_append_manual_attachments_rejects_bad_type() -> None:
         assert len(msg.attachments_meta or []) == before  # 追加被整体拒绝
     finally:
         _cleanup(msg)
+
+
+# ── 内容/扩展名魔数校验（V3-07-1） ─────────────────────────────────────────
+
+
+@pytest.mark.django_db
+def test_create_manual_message_rejects_content_extension_mismatch(tmp_path: Path) -> None:
+    """PNG 内容改名为 .pdf：扩展名白名单放行，魔数校验必须拦住且不落盘。"""
+    from django.test import override_settings
+
+    with override_settings(MEDIA_ROOT=str(tmp_path)):
+        fake_pdf = SimpleUploadedFile(
+            "伪造.pdf",
+            b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+            content_type="application/pdf",
+        )
+        with pytest.raises(ValidationException) as exc_info:
+            create_manual_message([fake_pdf])
+        assert exc_info.value.code == "CONTENT_EXTENSION_MISMATCH"
+        assert InboxMessage.objects.filter(source__source_type=SourceType.MANUAL_UPLOAD).count() == 0
+        assert list(tmp_path.rglob("*.pdf")) == []
+
+
+@pytest.mark.django_db
+def test_create_manual_message_batch_magic_check_leaves_no_partial_files(tmp_path: Path) -> None:
+    """整批魔数校验：混入一个伪装文件时，前面的合法文件也不得落盘。"""
+    from django.test import override_settings
+
+    with override_settings(MEDIA_ROOT=str(tmp_path)):
+        ok = SimpleUploadedFile("正常.pdf", b"%PDF-1.4 ok", content_type="application/pdf")
+        fake = SimpleUploadedFile(
+            "伪造.pdf",
+            b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+            content_type="application/pdf",
+        )
+        with pytest.raises(ValidationException) as exc_info:
+            create_manual_message([ok, fake])
+        assert exc_info.value.code == "CONTENT_EXTENSION_MISMATCH"
+        assert list(tmp_path.rglob("*")) == []
+
+
+@pytest.mark.django_db
+def test_append_manual_attachments_rejects_content_extension_mismatch(tmp_path: Path) -> None:
+    from django.test import override_settings
+
+    with override_settings(MEDIA_ROOT=str(tmp_path)):
+        base = SimpleUploadedFile("base.pdf", b"%PDF-1.4 base", content_type="application/pdf")
+        msg = create_manual_message([base])
+        try:
+            fake_png = SimpleUploadedFile("伪装.png", b"%PDF-1.4 nope", content_type="image/png")
+            from apps.message_hub.services.manual_upload_service import append_manual_attachments
+
+            with pytest.raises(ValidationException) as exc_info:
+                append_manual_attachments(msg, [fake_png])
+            assert exc_info.value.code == "CONTENT_EXTENSION_MISMATCH"
+            msg.refresh_from_db()
+            assert len(msg.attachments_meta or []) == 1
+        finally:
+            _cleanup(msg)

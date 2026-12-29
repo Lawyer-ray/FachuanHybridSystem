@@ -57,6 +57,15 @@ class TestExtractJsonFromResponse:
         result = self.parser._extract_json_from_response("{broken")
         assert result is None
 
+    def test_response_parser_does_not_log_content(self, caplog: pytest.LogCaptureFixture):
+        """V3-08-1：传票/执行裁定书解析失败不把 content 写进日志。"""
+        body = "传票：被告人某某于某日到庭"
+        with caplog.at_level("WARNING", logger="apps.document_recognition"):
+            assert self.parser._parse_summons_response({"message": {"content": body}})["case_number"] is None
+            assert self.parser._parse_execution_response({"message": {"content": body}})["case_number"] is None
+        assert body not in caplog.text
+        assert caplog.text.count(f"len={len(body)}") >= 2
+
     def test_nested_json(self):
         data = {"outer": {"inner": 42}}
         result = self.parser._extract_json_from_response(json.dumps(data))

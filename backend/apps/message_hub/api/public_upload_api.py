@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import logging
 
-from django.core.exceptions import ValidationError
 from django.http import FileResponse, HttpRequest
 from ninja import Form, Router
 
 from apps.core.api.schemas import SchemaMixin
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.http.download import apply_private_file_headers
 from apps.core.infrastructure.throttling import rate_limit, rate_limit_from_settings
 from apps.message_hub.models import ClientUploadLink
@@ -80,8 +79,10 @@ def upload_files(request: HttpRequest, remark: str = Form("")) -> PublicUploadOu
     """
     link = _link_from_header(request)
     files = request.FILES.getlist("files")
+    # S42-02 / V3-07-2：原实现抛 django ValidationError，全局 handler 只注册了
+    # 项目自有 ValidationException → 落到兜底 handler 变成 500「系统错误」。
     if not files:
-        raise ValidationError("没有收到文件")
+        raise ValidationException("没有收到文件", code="UPLOAD_NO_FILES")
     state = link_state(link)
     if state != LINK_STATE_OPEN:
         raise LinkClosedError(state)

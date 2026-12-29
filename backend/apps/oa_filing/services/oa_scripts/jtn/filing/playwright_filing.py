@@ -144,7 +144,7 @@ class PlaywrightFilingMixin:  # pragma: no cover
         page = self._page
         assert page is not None
 
-        logger.info("添加委托方: %s (%s)", client.name, client.client_type)
+        logger.info("添加委托方: client_type=%s", client.client_type)
 
         add_btn = page.locator(f"xpath={_XPATH_ADD_CLIENT_BTN}")
         if await add_btn.count() == 0:
@@ -189,7 +189,7 @@ class PlaywrightFilingMixin:  # pragma: no cover
         found = await self._try_select_client(page, iframe, client)
 
         if not found:
-            logger.info("未找到客户 %s，进入创建流程", client.name)
+            logger.info("未找到客户，进入创建流程")
             await self._create_new_client(iframe, client)
 
     # ------------------------------------------------------------------
@@ -263,7 +263,13 @@ class PlaywrightFilingMixin:  # pragma: no cover
         }""",
             {"name": info.contact_name or "/", "phone": info.contact_phone or "/"},
         )
-        logger.info("客户本案联系人填写结果: %s", result)
+        logger.info(
+            "客户本案联系人填写结果: names=%s phones=%s name_filled=%s phone_filled=%s",
+            result.get("names") if isinstance(result, dict) else None,
+            result.get("phones") if isinstance(result, dict) else None,
+            bool(result.get("nameValue")) if isinstance(result, dict) else False,
+            bool(result.get("phoneValue")) if isinstance(result, dict) else False,
+        )
 
     async def _fill_case_info(self: Any, info: CaseInfo) -> None:  # pragma: no cover
         """填写案件信息标签。
@@ -275,7 +281,7 @@ class PlaywrightFilingMixin:  # pragma: no cover
         assert page is not None
         _p = "ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_project_"
 
-        logger.info("填写案件信息: %s", info.case_name)
+        logger.info("填写案件信息: len=%d", len(info.case_name or ""))
 
         # 案件负责人（触发 category 加载；若已是目标负责人则跳过重复触发，直接等 category 就绪）
         # 优先按 empid 匹配，匹配不到按名字匹配

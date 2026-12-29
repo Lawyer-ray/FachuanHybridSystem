@@ -245,6 +245,21 @@ class TestJtnClientImportScriptExtractKeyId:
         assert svc._extract_key_id_from_href("") is None
 
 
+class TestJtnClientImportScriptLogPrivacy:
+    def test_customer_detail_log_omits_name(self, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-1：客户名称不入日志，只记 name_len / 类型 / 布尔字段。"""
+        import logging
+
+        svc = _make_script()
+        customer_name = "某某贸易有限公司"
+        fake_phone = "138" + "0013" + "8000"
+        with caplog.at_level(logging.INFO, logger="apps.oa_filing.jtn_client_import"):
+            data = svc._parse_customer_detail_text(customer_name, "legal", f"联系电话：{fake_phone}\n地址：某市某区")
+        assert data.name == customer_name
+        assert customer_name not in caplog.text
+        assert f"name_len={len(customer_name)}" in caplog.text
+
+
 class TestJtnClientImportScriptEmitProgress:
     def test_no_callback(self):
         svc = _make_script()

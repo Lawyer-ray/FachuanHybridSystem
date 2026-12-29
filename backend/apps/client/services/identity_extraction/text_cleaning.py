@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from typing import Any
 
 # 喂给 LLM 的 OCR 文本上限，避免噪声与超长上下文拖慢推理
 _MAX_LLM_OCR_CHARS = 1800
@@ -103,6 +105,191 @@ def _sanitize_pii_for_log(text: str) -> str:
     masked = _MOBILE_LOG_RE.sub(r"\1****\2", masked)
     masked = _CJK_TEXT_LOG_RE.sub(_mask_cjk_log_text, masked)
     return masked[:_PII_LOG_MAX_CHARS]
+
+
+# ── 外发 LLM 前脱敏 ──
+#
+# 与 `_sanitize_pii_for_log` 不同：日志脱敏可以丢值、统一掩码；外发文本需要在本地保留
+# 一份「占位 → 原值」映射，等模型返回 JSON 后把模型抄回来的占位还原成原值（证件号、
+# 信用代码、住址等由规则或原文提供，模型只负责识别有效期/字段结构）。
+# 复用同一套形态规则：18 位身份证号（前 3 后 4）、手机号（前 3 后 4）、座机号、统一社会
+# 信用代码（前 3 后 4）、带字段标签的住址（整体替换为 `[地址]`）。
+_LLM_ID_MASK_RE = re.compile(r"(?<!\d)(\d{17}[\dXx])(?!\d)")
+_LLM_MOBILE_MASK_RE = re.compile(r"(?<!\d)((?:\+?86)?1[3-9]\d)\d{4}(\d{4})(?!\d)")
+_LLM_LANDLINE_MASK_RE = re.compile(r"(?<!\d)(0\d{2,3})[- ]?(\d{7,8})(?!\d)")
+_LLM_CREDIT_CODE_MASK_RE = re.compile(r"(?<![0-9A-Za-z])([159Y][1239][0-9A-Z]{16})(?![0-9A-Za-z])", re.IGNORECASE)
+
+_LLM_ADDRESS_PLACEHOLDER = "[地址]"
+_LLM_ADDRESS_LABELS = (
+    "户籍地址",
+    "送达地址",
+    "居住地址",
+    "经营场所",
+    "住所地",
+    "联系地址",
+    "住址",
+    "地址",
+    "住所",
+)
+_LLM_FIELD_STOP_TOKENS = (
+    "姓名",
+    "性别",
+    "民族",
+    "出生",
+    "公民身份号码",
+    "有效期限",
+    "签发机关",
+    "联系电话",
+    "电话",
+    "手机",
+    "法定代表人",
+    "企业名称",
+    "公司名称",
+    "名称",
+    "统一社会信用代码",
+    "经营范围",
+    "营业期限",
+    "成立日期",
+    "注册资本",
+    "类型",
+    "邮政编码",
+    "住址",
+    "地址",
+    "住所",
+)
+_LLM_ADDRESS_LABEL_RE = re.compile(
+    r"(?P<label>"
+    + "|".join(sorted(_LLM_ADDRESS_LABELS, key=len, reverse=True))
+    + r")(?P<sep>[:：]?)(?P<value>[^\n]*?)(?=(?:"
+    + "|".join(sorted(_LLM_FIELD_STOP_TOKENS, key=len, reverse=True))
+    + r")|\n|$)"
+)
+# 无标签但形态完整的省市区街道门牌地址（防止叙述式文本漏网）
+_LLM_ADDRESS_LIKE_RE = re.compile(
+    r"(?:(?:[\u4e00-\u9fa5]{1,8}(?:省|自治区)[\u4e00-\u9fa5]{1,8}市)|(?:北京|上海|天津|重庆)市)"
+    r"[\u4e00-\u9fa5]{1,14}(?:区|县|旗|镇|街道)"
+    r"[\u4e00-\u9fa5\s]{0,20}?(?:路|街|巷|道|村|里)"
+    r"[\u4e00-\u9fa5\d\s]{0,10}?(?:(?:\d+|某某)\s*号|\d+\s*栋|\d+\s*楼|\d+\s*室|\d+\s*单元)"
+)
+
+
+def _mask_keep_edges(value: str) -> str:
+    """保留前 3 后 4、中间星号的结构占位（与证件号/信用代码打码口径一致）。"""
+    if len(value) < 8:
+        return "****"
+    return f"{value[:3]}{'*' * (len(value) - 7)}{value[-4:]}"
+
+
+def _redact_pii_for_llm(text: str) -> tuple[str, dict[str, str]]:
+    """外发 LLM 前脱敏，返回 ``(脱敏文本, 占位->原值映射)``。
+
+    保留字段标签与结构占位（``110***********1234`` / ``138****5678`` / ``[地址]``），
+    使模型仍能识别字段边界与有效期区间，但拿不到完整证件号/手机号/住址。
+    """
+    if not text:
+        return "", {}
+    # 全角数字先归一成半角，否则全角身份证号/手机号会绕过下面的掩码
+    text = text.translate(_FULLWIDTH_TRANSLATION)
+    mapping: dict[str, str] = {}
+
+    def _apply(pattern: re.Pattern[str], repl: Callable[[re.Match[str]], str]) -> None:
+        nonlocal text
+
+        def _sub(match: re.Match[str]) -> str:
+            original = match.group(0)
+            masked = repl(match)
+            if masked == original:
+                return original
+            mapping.setdefault(masked, original)
+            return masked
+
+        text = pattern.sub(_sub, text)
+
+    def _address_placeholder(value: str) -> str:
+        for placeholder, existing in mapping.items():
+            if existing == value:
+                return placeholder
+        index = 1
+        while True:
+            placeholder = _LLM_ADDRESS_PLACEHOLDER if index == 1 else f"[地址{index}]"
+            if placeholder not in mapping:
+                mapping[placeholder] = value
+                return placeholder
+            index += 1
+
+    # 先掩码住址（标签值可能含门牌号/手机号），再掩码各类号码
+    def _mask_labeled_address(match: re.Match[str]) -> str:
+        label = match.group("label")
+        sep = match.group("sep")
+        value = match.group("value").strip()
+        if not value or value == _LLM_ADDRESS_PLACEHOLDER:
+            return match.group(0)
+        placeholder = _address_placeholder(value)
+        return f"{label}{sep}{placeholder}"
+
+    text = _LLM_ADDRESS_LABEL_RE.sub(_mask_labeled_address, text)
+
+    # OCR 断行：「住址」单独一行、地址在下一行（无标签形态兜底）
+    lines = text.split("\n")
+    out_lines: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        label_only = stripped.rstrip(":：")
+        if label_only in _LLM_ADDRESS_LABELS:
+            block_parts: list[str] = []
+            j = i + 1
+            while j < len(lines):
+                nxt = lines[j].strip()
+                if not nxt:
+                    j += 1
+                    continue
+                if any(nxt.startswith(token) for token in _LLM_FIELD_STOP_TOKENS):
+                    break
+                block_parts.append(nxt)
+                j += 1
+            if block_parts:
+                original = "".join(block_parts)
+                placeholder = _address_placeholder(original)
+                out_lines.append(f"{line}{placeholder}")
+                i = j
+                continue
+        out_lines.append(line)
+        i += 1
+    text = "\n".join(out_lines)
+
+    def _mask_unlabeled_address(match: re.Match[str]) -> str:
+        original = match.group(0)
+        if original.startswith("[地址"):
+            return original
+        return _address_placeholder(original)
+
+    text = _LLM_ADDRESS_LIKE_RE.sub(_mask_unlabeled_address, text)
+
+    # 先掩码 18 位身份证号，避免纯数字证件号被统一社会信用代码规则二次误判
+    _apply(_LLM_ID_MASK_RE, lambda m: _mask_keep_edges(m.group(0)))
+    _apply(_LLM_CREDIT_CODE_MASK_RE, lambda m: _mask_keep_edges(m.group(0)))
+    _apply(_LLM_MOBILE_MASK_RE, lambda m: f"{m.group(1)}****{m.group(2)}")
+    _apply(_LLM_LANDLINE_MASK_RE, lambda m: f"{m.group(1)}****")
+    return text, mapping
+
+
+def _restore_pii_from_llm(value: Any, mapping: dict[str, str]) -> Any:
+    """把 LLM 输出里抄回来的脱敏占位还原为本地原值（递归处理 dict/list/str）。"""
+    if not mapping or value is None:
+        return value
+    if isinstance(value, str):
+        restored = value
+        for masked, original in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+            if masked in restored:
+                restored = restored.replace(masked, original)
+        return restored
+    if isinstance(value, list):
+        return [_restore_pii_from_llm(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {key: _restore_pii_from_llm(item, mapping) for key, item in value.items()}
+    return value
 
 
 def _normalize_ocr_text(text: str) -> str:

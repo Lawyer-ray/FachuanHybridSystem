@@ -8,14 +8,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.utils import timezone
 
 from apps.core.exceptions import ConflictError, ValidationException
-from apps.core.services.storage_service import delete_media_file
+from apps.core.services.storage_service import delete_media_file, ensure_uploaded_content_matches_extension
 from apps.message_hub.models import InboxMessage, MessageSource, SourceType
 from apps.message_hub.services.archive_extract_service import expand_upload_files
 from apps.message_hub.services.attachment_page_service import fill_page_counts
@@ -126,7 +125,16 @@ def save_upload_files_as_metas(
 
     每条 meta 带 ``sha256``：拆分任务的复用判据要从“同名同页数”换成按内容比。
     不存 hash 的话，客户重发一份同名同页数的新版 PDF 会被当成旧版直接复用。
+
+    落盘前逐文件做**内容/扩展名魔数校验**（V3-07-1）：扩展名白名单只看声明值，
+    把任意内容改名成 .pdf 也能过。先在循环外整批校验，任何一份不符就整个批次
+    拒绝，不会留下前面已写进去的孤儿文件。白名单纯函数 ``validate_manual_upload_file``
+    保持不读文件头，以免影响只测声明的调用方（如 archive 限额测试用 b"x" 桩）。
     """
+    for offset, uploaded in enumerate(files):
+        display_name = str(getattr(uploaded, "name", "") or "") or f"attachment_{start_index + offset}"
+        ensure_uploaded_content_matches_extension(uploaded, display_name)
+
     metas: list[dict[str, Any]] = []
     for offset, uploaded in enumerate(files):
         part_index = start_index + offset
@@ -308,9 +316,7 @@ def save_draft(message_id: int, draft: dict[str, Any]) -> InboxMessage:
     return message
 
 
-def set_draft_status(
-    message_id: int, status: str, assign: dict[str, Any] | None = None
-) -> InboxMessage:
+def set_draft_status(message_id: int, status: str, assign: dict[str, Any] | None = None) -> InboxMessage:
     """只改草稿的 status / assign，draft_state 的其余字段原样保留。
 
     与 save_draft 的整份覆盖不同，合并必须落在服务端并锁行：前端「GET 详情取整份
@@ -329,15 +335,20 @@ def set_draft_status(
 
 
 def rename_manual_message(message: InboxMessage, subject: str) -> InboxMessage:
-    """重命名材料包（收件箱消息标题）。subject 去首尾空白后必须非空。"""
+    """重命名材料包（收件箱消息标题）。subject 去首尾空白后必须非空。
+
+    空名抛项目自有 ``ValidationException``（V3-新-2）：原来抛 Django
+    ``ValidationError``，全局 handler 没有注册它，会落到兜底 Exception 变成 500
+    「系统错误」。改用 4xx 业务异常后接口回 400 + ``INBOX_SUBJECT_REQUIRED``。
+    """
     name = subject.strip()
     if not name:
-        raise ValidationError("材料包名称不能为空")
+        raise ValidationException("材料包名称不能为空", code="INBOX_SUBJECT_REQUIRED")
     if len(name) > 512:
         name = name[:512]
     message.subject = name
     message.save(update_fields=["subject"])
-    logger.info("材料包 %s 重命名为 %s", message.pk, name)
+    logger.info("材料包 %s 重命名 len=%d", message.pk, len(name))
     return message
 
 
@@ -422,7 +433,7 @@ def delete_manual_message(message: InboxMessage) -> int:
         if delete_media_file(local_path):
             deleted += 1
         else:
-            logger.warning("收件箱消息 id=%s 删除后残留附件未清理: %s", pk, local_path)
+            logger.warning("收件箱消息 id=%s 删除后残留附件未清理: name=%s", pk, Path(local_path).name)
 
     _purge_derived_split_data(pk, split_targets)
     _purge_message_thumbnails(pk)
@@ -473,8 +484,8 @@ def _purge_derived_split_data(
             )
         except Exception:
             logger.warning(
-                "回收材料派生数据失败（可留待孤儿回收）: message=%s file=%s",
+                "回收材料派生数据失败（可留待孤儿回收）: message=%s file_len=%d",
                 message_id,
-                name,
+                len(name),
                 exc_info=True,
             )

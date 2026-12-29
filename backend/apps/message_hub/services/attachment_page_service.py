@@ -34,7 +34,8 @@ def count_pdf_pages(path: Path) -> int | None:
         with fitz.open(path) as doc:
             return int(doc.page_count)
     except Exception as e:
-        logger.warning("计算 PDF 页数失败 path=%s: %s", path, e)
+        # 异常原文常嵌完整本地路径（PyMuPDF: "Failed to open file '/…'"），只记类型。
+        logger.warning("计算 PDF 页数失败 name=%s: %s", Path(path).name, type(e).__name__)
         return None
 
 

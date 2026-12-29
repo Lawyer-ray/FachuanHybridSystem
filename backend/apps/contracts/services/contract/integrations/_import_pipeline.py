@@ -316,7 +316,7 @@ class ImportPipeline:
             if not content:
                 continue
             if content in existing_contents:
-                logger.info("work_log_duplicate_skipped", extra={"case_id": case_id, "content": content})
+                logger.info("work_log_duplicate_skipped", extra={"case_id": case_id, "content_len": len(content)})
                 continue
             try:
                 case_service.create_case_log_internal(
@@ -332,7 +332,7 @@ class ImportPipeline:
                     failures.append({"index": index, "error": exc.__class__.__name__})
                 logger.exception(
                     "work_log_import_item_failed",
-                    extra={"case_id": case_id, "content": content},
+                    extra={"case_id": case_id, "content_len": len(content)},
                 )
 
         failed = len(failures) if failures is not None else 0

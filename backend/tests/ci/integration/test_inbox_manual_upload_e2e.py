@@ -307,3 +307,44 @@ def test_other_users_message_endpoints_are_404_for_non_admin(authenticated_clien
         boss.is_admin = True
         boss.save(update_fields=["is_superuser", "is_admin"])
         _cleanup_manual_files()
+
+
+@pytest.mark.django_db
+def test_rename_message_with_blank_subject_returns_400_not_500(authenticated_client, tmp_path, settings):
+    """V3-新-2：重命名为空必须 400 + INBOX_SUBJECT_REQUIRED，不能落到兜底 handler 变 500。"""
+    settings.MEDIA_ROOT = str(tmp_path)
+    first = _upload(
+        authenticated_client,
+        [SimpleUploadedFile("a.pdf", b"%PDF-a", content_type="application/pdf")],
+        "重命名空名",
+    )
+    assert first.status_code == 201
+    message_id = first.json()["id"]
+    try:
+        resp = authenticated_client.put(
+            f"/api/v1/inbox/messages/{message_id}",
+            data=__import__("json").dumps({"subject": "   "}),
+            content_type="application/json",
+        )
+        assert resp.status_code == 400, resp.content
+        assert resp.json()["code"] == "INBOX_SUBJECT_REQUIRED"
+        # 标题未被改掉
+        assert InboxMessage.objects.get(pk=message_id).subject == "重命名空名"
+    finally:
+        _cleanup_manual_files()
+
+
+@pytest.mark.django_db
+def test_upload_rejects_content_extension_mismatch(authenticated_client, tmp_path, settings):
+    """V3-07-1：PNG 内容改名 .pdf 在落盘前被魔数校验拦住，不生成材料包也不写盘。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    faked_pdf = SimpleUploadedFile(
+        "伪造.pdf",
+        b"\x89PNG\r\n\x1a\n" + b"\x00" * 16,
+        content_type="application/pdf",
+    )
+    resp = _upload(authenticated_client, [faked_pdf], "伪装扩展名")
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "CONTENT_EXTENSION_MISMATCH"
+    assert not InboxMessage.objects.filter(subject="伪装扩展名").exists()
+    assert list(Path(settings.MEDIA_ROOT).rglob("*.pdf")) == []

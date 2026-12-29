@@ -76,6 +76,36 @@ _EXT_FAMILY: dict[str, str] = {
 #: 避免把真实工作流误杀成「文件损坏」。（真要严格到这一档，先有真实误杀数据再说。）
 _COMPATIBLE = (frozenset({"zip", "ole2"}),)
 
+#: 上传附件扩展名白名单：收件箱两类上传（律师手动 / 客户链接）与合同/案件绑定文件夹
+#: 上传共用同一口径（文档 / 图片 / 压缩包）。定义放在 core 而不是业务 app，是因为
+#: `bound_folder_browse`（core）与 `upload_policy`（message_hub）都要用它，而 core
+#: 不允许反向依赖业务 app（见 tests/ci/structure/test_core_no_business_deps.py）。
+ATTACHMENT_ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".pdf",
+        ".doc",
+        ".docx",
+        ".xls",
+        ".xlsx",
+        ".ppt",
+        ".pptx",
+        ".txt",
+        ".md",
+        ".csv",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".webp",
+        ".bmp",
+        ".tiff",
+        ".heic",
+        ".zip",
+        ".rar",
+        ".7z",
+    }
+)
+
 #: 读多少字节足够判定。webp 需要看到第 12 字节（RIFF....WEBP）。
 HEAD_BYTES = 16
 
@@ -141,6 +171,7 @@ def check_content_matches_extension(head: bytes, filename: str) -> tuple[bool, s
 
 
 __all__ = [
+    "ATTACHMENT_ALLOWED_EXTENSIONS",
     "FAMILY_LABELS",
     "HEAD_BYTES",
     "check_content_matches_extension",

@@ -42,7 +42,7 @@ def _resolve_expiry_model() -> str:
 
     不硬编码任何厂商/模型：取 LLMProvider 里优先级最高且启用的平台的 ``default_model``。
     运维在 /admin/core/llmprovider/ 换模型或换平台后，本任务自动跟随；
-    平台自身配置的 fallback_models 由 llm_service.chat(fallback=True) 处理降级。
+    证件识别路径已关闭跨平台降级（``llm_extraction`` 中 ``fallback=False``）。
     无可用平台时返回空串，调用方退化为纯规则识别（不抛错，避免上传流程被打断）。
     """
     try:
@@ -52,6 +52,54 @@ def _resolve_expiry_model() -> str:
     except Exception:
         logger.warning("解析证件识别模型失败，退化为纯规则识别", exc_info=True)
         return ""
+
+
+def _is_local_provider_for_model(model: str) -> bool:
+    """所选模型对应的 AI 平台是否为本机/私网（允许自动外发证件文本）。
+
+    解析失败/无平台一律按「非本地」fail-closed：自动任务宁可退化为纯规则识别，
+    也不把证件 OCR 文本发往未知/公网平台（安全审计 V2-new-4 / 报告 03）。
+    """
+    if not model:
+        return False
+    try:
+        from apps.core.llm.config import LLMConfig
+        from apps.core.llm.provider_endpoint import is_local_or_private_url
+
+        provider = LLMConfig.get_openai_compatible_provider(model)
+        if provider is None:
+            return False
+        if not is_local_or_private_url(provider.base_url or ""):
+            return False
+        # 平台配置的降级模型链也必须全部解析到本地/私网平台：否则主模型失败时
+        # 后端会换模型重试（可能跨平台落到外部网关），破坏「自动外发仅限本地」。
+        for fallback_model in provider.fallback_models:
+            fallback_provider = LLMConfig.get_openai_compatible_provider(fallback_model)
+            if fallback_provider is None or not is_local_or_private_url(fallback_provider.base_url or ""):
+                return False
+        return True
+    except (ImportError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+        logger.warning("解析证件识别平台失败，按非本地处理（跳过自动 LLM 外发）", exc_info=True)
+        return False
+
+
+def _resolve_auto_expiry_model(requested_model: str | None, *, doc_id: int) -> str:
+    """自动到期日识别模型闸门：仅本地/私网平台才允许调用 LLM。
+
+    非本地平台返回空串（调用方退化为纯规则识别），并记一条 ``skipped_external``
+    日志说明跳过原因；显式传入的模型同样受此约束。
+    """
+    candidate = requested_model if requested_model is not None else _resolve_expiry_model()
+    candidate = (candidate or "").strip()
+    if not candidate:
+        return ""
+    if _is_local_provider_for_model(candidate):
+        return candidate
+    logger.warning(
+        "证件识别自动外发已跳过，仅使用本地规则识别",
+        extra={"doc_id": doc_id, "model": candidate, "reason": "skipped_external"},
+    )
+    return ""
 
 
 def recognize_expiry_date_task(doc_id: int, model: str | None = None) -> dict[str, Any]:  # pragma: no cover
@@ -73,7 +121,7 @@ def recognize_expiry_date_task(doc_id: int, model: str | None = None) -> dict[st
         return {"status": "skipped", "doc_id": doc_id, "expiry_date": None, "reason": "file_missing"}
     content = abs_path.read_bytes()
     service = IdentityExtractionService()
-    resolved_model = model if model is not None else _resolve_expiry_model()
+    resolved_model = _resolve_auto_expiry_model(model, doc_id=doc_id)
     result = service.extract(content, doc.doc_type, model=resolved_model or None)
     expiry_str: str | None = (result.extracted_data or {}).get("expiry_date")
     if expiry_str:

@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import pytest
-from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 
+from apps.core.exceptions import ValidationException
 from apps.message_hub.models import InboxMessage
 from apps.message_hub.services.base import resolve_media_attachment_path
 from apps.message_hub.services.manual_upload_service import (
@@ -90,10 +90,12 @@ class TestRenameManualMessage:
             _cleanup(msg)
 
     def test_rename_empty_rejected(self) -> None:
+        """V3-新-2：空名必须抛项目自有 ValidationException（400），不能是 django ValidationError（500）。"""
         msg = create_manual_message([SimpleUploadedFile("a.pdf", b"%PDF-1.4", content_type="application/pdf")])
         try:
-            with pytest.raises(ValidationError, match="不能为空"):
+            with pytest.raises(ValidationException, match="不能为空") as exc_info:
                 rename_manual_message(msg, "   ")
+            assert exc_info.value.code == "INBOX_SUBJECT_REQUIRED"
         finally:
             _cleanup(msg)
 
@@ -231,6 +233,36 @@ class TestSaveDraft:
             assert msg.draft_state == {}
         finally:
             _cleanup(msg)
+
+
+class TestRenameAndDeleteLogPrivacy:
+    def test_rename_logs_length_not_subject(self, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-1：材料包标题（常含客户名）只记长度。"""
+        import logging
+
+        msg = create_manual_message([SimpleUploadedFile("a.pdf", b"%PDF-1.4", content_type="application/pdf")])
+        try:
+            with caplog.at_level(logging.INFO, logger="apps.message_hub"):
+                rename_manual_message(msg, "\u67d0\u7532 \u6c11\u95f4\u501f\u8d37")
+            assert "\u67d0\u7532" not in caplog.text
+            assert f"len={len('\u67d0\u7532 \u6c11\u95f4\u501f\u8d37')}" in caplog.text
+        finally:
+            _cleanup(msg)
+
+    def test_delete_residual_logs_basename_not_path(self, monkeypatch, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-4：附件删不掉时只记 basename，不把本地目录路径写进日志。"""
+        import logging
+
+        from apps.message_hub.services import manual_upload_service as svc
+
+        msg = create_manual_message([SimpleUploadedFile("w.pdf", b"%PDF-1.4 w", content_type="application/pdf")])
+        monkeypatch.setattr(svc, "delete_media_file", lambda _p: False)
+        with caplog.at_level(logging.WARNING, logger="apps.message_hub"):
+            delete_manual_message(msg)
+        assert "残留附件未清理: name=" in caplog.text
+        assert "w.pdf" in caplog.text
+        assert "message_hub/manual" not in caplog.text
+        assert "/private/" not in caplog.text and "/Users/" not in caplog.text
 
 
 class TestManualUploadFetcher:
