@@ -9,8 +9,9 @@
 
 这一改动有三处最容易错，也正是本文件的断言对象：
 
-1. **默认值**：判定默认**开**（关掉会让绝大多数用户永远用不到这个能力），
-   分段策略默认 ``batch``（整本一次在大卷宗上会撞 LLM 超时）。
+1. **默认值**：判定默认**关**（2026-12-29 安全默认：裁定会把卷宗图块与文本发往
+   第三方端点，必须逐案显式勾选），分段策略默认 ``batch``（整本一次在大卷宗上会撞
+   LLM 超时）。
 2. **非法值必须报错**：静默回落会让用户以为「整本一次」真的跑了 / 判定坏了。
 3. **``enabled`` 与 ``requested`` 是两个值**：前者是**有效值**（任务要求 ∧ 部署可用），
    后者是用户要求值。只回显全局开关时，前端分不清「用户没要」和「用户要了但缺 key」。
@@ -90,9 +91,15 @@ def _create(pdf: Path, **options: Any) -> PdfSplitJob:
 
 
 class TestOcrJudgeEnabledOption:
-    def test_不传时默认开启(self, tmp_path: Path) -> None:
-        """用户明确要求「判定默认开启」：默认关等于让这个能力默认不存在。"""
+    def test_不传时默认关闭(self, tmp_path: Path) -> None:
+        """安全默认：裁定会外发卷宗图块与文本，未显式开启时一律不判（模型 + API 表单）。"""
         job = _create(_make_pdf(tmp_path / "默认.pdf"))
+        job.refresh_from_db()
+
+        assert job.ocr_judge_enabled is False
+
+    def test_显式开启才落库为真(self, tmp_path: Path) -> None:
+        job = _create(_make_pdf(tmp_path / "开启.pdf"), ocr_judge_enabled=True)
         job.refresh_from_db()
 
         assert job.ocr_judge_enabled is True
@@ -118,8 +125,8 @@ class TestOcrJudgeEnabledOption:
         assert PdfSplitJobService()._normalize_ocr_judge_enabled(raw) is False
 
     @pytest.mark.parametrize("raw", [None, "", "   "])
-    def test_空值按默认开处理(self, raw: str | None) -> None:
-        assert PdfSplitJobService()._normalize_ocr_judge_enabled(raw) is True
+    def test_空值按默认关处理(self, raw: str | None) -> None:
+        assert PdfSplitJobService()._normalize_ocr_judge_enabled(raw) is False
 
     def test_非法值报校验错误而不是静默当假(self) -> None:
         """静默当 False 等于把一条分歧静默交给人工（或者没交）——必须让调用方知道。"""
