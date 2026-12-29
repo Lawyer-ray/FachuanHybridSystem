@@ -18,7 +18,7 @@ extension CopilotStore {
         case .creating: title = "正在创建会话…"
         case .uploading: title = "正在上传材料"
         case .submitting: title = "正在连接…"
-        case .stopping: title = "正在停止…"
+        case .stopping: title = RunStatus.stoppingTitle
         case .reconciling: title = run.missingBodies.isEmpty ? "正在核对状态…" : "结果同步中…"
         case .creationUnknown: title = "请先核对是否已创建会话"
         case .stopUnknown: title = "停止结果未确认，暂不能在本会话再次发送"
@@ -282,4 +282,12 @@ extension CopilotStore {
         failBeforeSubmission(session, run, error: nil)
         if run.phase == .creationUnknown { Task { [weak self] in await self?.refreshSessions() } }
     }
+}
+
+extension RunStatus {
+    /// 「正在停止…」状态条标题：与 `runStatus` 的 `.stopping` 分支同源。
+    public static let stoppingTitle = "正在停止…"
+    /// 本轮是否处于 store 的 `.stopping`（已请求 abort、尚未收到回执）。
+    /// 底栏据此在 `isStreaming` 已变 false 后仍保持「停止中」态与误触守卫。
+    public var isStopping: Bool { blocksSend && title == Self.stoppingTitle }
 }

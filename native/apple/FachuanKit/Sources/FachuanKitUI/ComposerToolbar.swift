@@ -16,6 +16,10 @@ import PhotosUI
 struct ComposerToolbar: View {
     let isEnabled: Bool
     let isStreaming: Bool
+    /// 停止中（耐心窗内）：Stop 圆内显示进度并禁点（见 `ComposerStopSendGlue.swift`）。
+    let isStopping: Bool
+    /// 刚变形的发送位在误触窗内：发送球禁用并吞点击。
+    let isTapGuarded: Bool
     let isSteering: Bool
     let canSteer: Bool
     let canSend: Bool
