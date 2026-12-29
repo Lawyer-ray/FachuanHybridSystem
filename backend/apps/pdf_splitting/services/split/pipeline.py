@@ -306,6 +306,8 @@ def table_geometry_skip_summary(enabled: bool) -> dict[str, Any] | None:
     收益开关；而几何默认开（``PDF_SPLIT_TABLE_GEOMETRY_ENABLED`` 默认 ``1``），
     所以它必须能被压掉，而不是指望运维记得去关。
     """
+    # 保留 `_local_layout_only` 这个名字（旧测试/调用方打桩它）：它是 `local_layout_only_enabled`
+    # 的兼容别名，判据仍只有一处。
     if _local_layout_only():
         return _geometry_skipped_summary(GEOMETRY_SKIP_LOCAL_ONLY)
     if not enabled:

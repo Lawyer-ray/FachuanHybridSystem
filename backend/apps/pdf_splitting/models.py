@@ -280,16 +280,18 @@ class PdfSplitJob(models.Model):
         default="",
         verbose_name="交叉比对引擎",
     )
-    # ↓↓ 分歧自动裁定：**任务级**开关（用户在每个任务上选），默认开。
+    # ↓↓ 分歧自动裁定：**任务级**开关（用户在每个任务上选），默认**关**。
     #
-    # 为什么默认 True 而不是 False：判定只写在「两引擎分歧」这一层，两引擎一致时
-    # 一条都不判，成本自然为零；而分歧交人工处理一次要律师逐页核对。默认关等于让
-    # 绝大多数用户永远用不到这个能力。
+    # 为什么默认 False（2026-12-29 安全默认）：裁定会把齐块图 + 双引擎文本发往第三方
+    # 外部端点。旧默认 True 意味着运维某天打开部署总闸后，所有默认提交的任务都会把
+    # 卷宗内容外发——这是律师没有逐案同意的数据外发，按隐私默认原则改为默认关，
+    # 要用的任务必须显式勾选（前端/API 传 1/true 才开）。
     #
     # 它与 SystemConfig 的 ``OCR_JUDGE_ENABLED`` 是**两级**语义：这里说「这次任务
     # 要不要判」，``OCR_JUDGE_ENABLED``/``OCR_JUDGE_API_KEY`` 是部署级能力总闸。
-    # 有效值 = 本字段非 False **且** 部署侧可用（见 `dual_engine_runner.run_dual_engine`）。
-    ocr_judge_enabled = models.BooleanField(default=True, verbose_name="分歧自动裁定")
+    # 有效值 = 本字段为 True **且** 部署侧可用 **且** 不在保密模式（见
+    # ``dual_engine_runner.run_dual_engine``）。
+    ocr_judge_enabled = models.BooleanField(default=False, verbose_name="分歧自动裁定")
     layout_mode = models.CharField(
         max_length=16,
         choices=PdfSplitLayoutMode.choices,

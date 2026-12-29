@@ -698,19 +698,18 @@ def _run_inner(
     candidates: list[MagicMock],
     bot: ContractOaBackfillBot | None,
 ) -> dict:
-    """跑一次 `_run_sync_inner`：脚本与搜索全部打桩，只验证分支与计数。"""
-    script_cls = MagicMock()
-    script_cls.return_value.close = AsyncMock()
-    # `_run_sync_inner` 会 `await ensure_name_search_ready()`（可调用才 await）；
-    # MagicMock 属性天然 callable，不给 AsyncMock 就会 TypeError: can't be used in 'await'
-    script_cls.return_value.ensure_name_search_ready = AsyncMock()
+    """跑一次 `_run_sync_inner`：适配器与搜索全部打桩，只验证分支与计数。"""
+    script = MagicMock(close=AsyncMock(), ensure_name_search_ready=AsyncMock())
     with (
         patch.object(
             service,
             "_search_candidates_with_fallback_keywords",
             new=AsyncMock(return_value=candidates),
         ),
-        patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", script_cls),
+        patch(
+            "apps.contracts.services.contract.integrations.contract_oa_sync_service.create_adapter",
+            return_value=script,
+        ),
         # `_run_sync_inner` 在事件循环里做 sync ORM 更新进度（遗留路径）。生产走
         # `run_sync_isolated(allow_async_unsafe=True)`，这里同样作用域化放行。
         allow_async_unsafe(),
@@ -718,7 +717,7 @@ def _run_inner(
         return asyncio.run(
             service._run_sync_inner(
                 session=session,
-                credential=MagicMock(),
+                credential=MagicMock(site_name="金诚同达OA", account="acc", password="p"),
                 contracts=[contract],
                 total_count=1,
                 bot=bot,

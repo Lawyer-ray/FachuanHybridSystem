@@ -16157,7 +16157,7 @@
                     "type": "string"
                   },
                   "ocr_judge_enabled": {
-                    "default": "1",
+                    "default": "0",
                     "title": "Ocr Judge Enabled",
                     "type": "string"
                   },

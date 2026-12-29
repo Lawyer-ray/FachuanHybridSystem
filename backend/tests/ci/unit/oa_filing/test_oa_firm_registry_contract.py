@@ -39,11 +39,11 @@ EXPECTED_PROTOCOLS: tuple[str, ...] = (
 )
 
 #: JTNAdapter 公开方法中尚未纳入任何 Protocol 的冻结清单（只减不增）。
-#: P4 应把这两个方法纳入协议（或让调度器不再直接依赖具体 adapter），届时同步删条目。
+#: P4 已把 search_case_candidates_by_name 纳入 CaseGuidLookupAdapter；只剩
+#: fetch_refreshed_oa_cookies 待后续（或让调度器不再直接依赖具体 adapter）。
 UNPROTOCOLED_ALLOWLIST: frozenset[str] = frozenset(
     {
         "fetch_refreshed_oa_cookies",
-        "search_case_candidates_by_name",
     }
 )
 
@@ -154,8 +154,8 @@ class TestProtocolConformance:
         )
 
 
-def test_allowlist_documents_expected_two_methods() -> None:
-    """冻结清单只包含当前实测的 2 个未覆盖方法（防止名字拼错导致 allowlist 失效）。"""
-    expected = frozenset({"fetch_refreshed_oa_cookies", "search_case_candidates_by_name"})
+def test_allowlist_documents_expected_one_method() -> None:
+    """冻结清单只包含当前实测的 1 个未覆盖方法（防止名字拼错导致 allowlist 失效）。"""
+    expected = frozenset({"fetch_refreshed_oa_cookies"})
     assert expected == UNPROTOCOLED_ALLOWLIST
-    assert len(UNPROTOCOLED_ALLOWLIST) == 2
+    assert len(UNPROTOCOLED_ALLOWLIST) == 1

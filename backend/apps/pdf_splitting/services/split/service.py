@@ -31,7 +31,7 @@ from apps.pdf_splitting.services.storage import PdfSplitStorage
 
 from .bbox import resolve_bbox_unit
 from .consistency_summary import attach_quality_flags_to_markdown, detect_inconsistencies, pick_top_inconsistencies
-from .disagreement_judge import GATE_NOT_REQUESTED
+from .disagreement_judge import GATE_LOCAL_ONLY, GATE_NOT_REQUESTED
 from .dual_engine_runner import plan_dual_engine_factories, run_dual_engine
 from .export_utils import ExportUtils, deduplicate_filename, export_segment_pdf
 
@@ -57,6 +57,7 @@ from .markdown_builder import build_segments_markdown
 from .ocr_handler import OCRHandler, cloud_backend_of_method
 from .page_quality_summary import attach_page_quality_flags, qualities_by_page
 from .page_rotation_suggestions import summary_block as page_rotation_block
+from .page_text_extractor import local_layout_only_enabled
 from .pipeline import (
     GEOMETRY_SKIP_LOCAL_ONLY,
     PdfAnalysisOutcome,
@@ -355,6 +356,37 @@ class PdfSplitService:
         engines = parse_dual_engines(getattr(job, "dual_engines", ""))
         if len(engines) < 2:
             return {}
+        if local_layout_only_enabled():
+            # 保密开关：双引擎（MinerU + PaddleOCR-VL）会把整本 PDF 上传两个云端平台。
+            # 本地模式下不启动、不构造工厂、不调任何外部服务，但 summary 仍按固定形状
+            # 给出并显式标 skipped_reason=local_only——静默少一整个区块会让排障误判成
+            # 「双引擎没跑」而不是「保密模式主动禁止」。
+            judge_requested = getattr(job, "ocr_judge_enabled", None) is not False
+            logger.warning(
+                "pdf_split_dual_engine_skipped_local_only",
+                extra={"job_id": str(job.id), "engines": engines, "reason": "local_only"},
+            )
+            return {
+                "engine_disagreements": [],
+                "engine_disagree_summary": {"high": 0, "medium": 0, "low": 0},
+                "dual_engine": {
+                    "selected": engines,
+                    "unavailable": [],
+                    "engines": {},
+                    "pages": [],
+                    "skipped_reason": "local_only",
+                },
+                "engine_disagreements_judge": {
+                    "enabled": False,
+                    "requested": judge_requested,
+                    # 保密模式优先于任务级开关：无论勾没勾，这次都是「local_only 挡掉的」。
+                    "reason": GATE_LOCAL_ONLY,
+                    "annotated": 0,
+                    "accepted": 0,
+                    "human": 0,
+                    "reasons": {},
+                },
+            }
 
         storage = PdfSplitStorage(job.id)
         # pdf_path 只在测试里显式传入；生产路径总是走任务目录下那份源文件副本
