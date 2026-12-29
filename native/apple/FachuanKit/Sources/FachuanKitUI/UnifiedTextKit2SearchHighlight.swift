@@ -26,10 +26,11 @@ enum UnifiedTextKit2SearchHighlight {
     @discardableResult
     static func apply(query: String?, to textView: NSTextView, state: inout State, force: Bool = false) -> Bool {
         let needle = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // 从未高亮或已经清空时，流式追加也不必让整篇文档的渲染属性失效。
+        if needle.isEmpty && state.query.isEmpty { return false }
         guard let layoutManager = textView.textLayoutManager else { return false }
         let length = textView.textStorage?.length ?? 0
         if needle.isEmpty {
-            guard state.query.isEmpty == false || state.highlightedLength != length else { return false }
             clear(layoutManager: layoutManager, length: length)
             state = State()
             return true

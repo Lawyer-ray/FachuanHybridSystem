@@ -1,6 +1,7 @@
 import XCTest
 #if os(macOS)
 import AppKit
+import SwiftUI
 #endif
 @testable import FachuanKit
 @testable import FachuanKitUI
@@ -83,6 +84,26 @@ final class InputComposerTests: XCTestCase {
         XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: false, menuOpen: true), .menuPick)
         XCTAssertEqual(ComposerCursor.routeKey(.escape, isMarkedText: false, menuOpen: true), .menuDismiss)
         XCTAssertEqual(ComposerCursor.routeKey(.escape, isMarkedText: false, menuOpen: false), .pass, "Esc 无菜单时不触发停止")
+    }
+
+    func testMentionAcrossUTF16BlocksPreservesCaretAndWordBoundaries() {
+        let prefix = "案件😀，"
+        for length in [1022, 1023, 1024, 2047] {
+            // length == 1023 时第一个逆向读取块从 emoji 的低代理开始。
+            let query = "证据e\u{301}😀" + String(repeating: "甲", count: length)
+            let head = prefix + "@" + query
+            let caret = head.utf16.count
+            let expected = MentionToken(trigger: "@", query: query, start: prefix.utf16.count, end: caret)
+            XCTAssertEqual(Mention.detectToken(text: head + " /不参与", caretUTF16: caret), expected)
+            for invalid in ["@前文 ", "@前文\t", "@前文\n", "邮件@", "https://", "非法/"] {
+                let text = invalid + query
+                XCTAssertNil(Mention.detectToken(text: text, caretUTF16: text.utf16.count))
+            }
+        }
+        let slash = "/" + String(repeating: "案", count: 1023)
+        XCTAssertEqual(Mention.detectToken(text: slash, caretUTF16: 1024)?.trigger, "/")
+        XCTAssertNil(Mention.detectToken(text: slash, caretUTF16: 0))
+        XCTAssertNil(Mention.detectToken(text: slash, caretUTF16: 1025))
     }
 
     func testMentionQueryGateDropsStaleQueriesByGenerationCaretAndDraft() {
@@ -207,6 +228,79 @@ final class InputComposerTests: XCTestCase {
     }
 
     #if os(macOS)
+    @MainActor
+    func testMacEditorDefersPendingSelectionDuringCompositionEvenWithIdenticalText() {
+        let view = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 36))
+        view.string = "案件"
+        view.setMarkedText("han", selectedRange: NSRange(location: 3, length: 0),
+                           replacementRange: NSRange(location: 2, length: 0))
+        let markedSelection = view.selectedRange()
+        let bridge = ComposerEditorBridge()
+        let editor = ComposerNativeEditor(
+            text: .constant(view.string), isEnabled: true, bridge: bridge,
+            onSelectionChange: { _ in }, onKey: { _, _ in false }, onHeightChange: { _ in }
+        )
+        let coordinator = editor.makeCoordinator()
+        coordinator.textView = view
+        bridge.requestSelection(.zero)
+        coordinator.applyExternalChanges()
+        XCTAssertTrue(view.hasMarkedText())
+        XCTAssertEqual(view.selectedRange(), markedSelection)
+        view.unmarkText()
+        coordinator.applyExternalChanges()
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0))
+        XCTAssertNil(bridge.consumePendingSelection())
+    }
+
+    @MainActor
+    func testMacEditorCoalescesReportsAndRemeasuresOnlyOnWidthChanges() async {
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        var selections: [ComposerSelection] = []
+        var heights: [CGFloat] = []
+        let view = ComposerNSTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 36))
+        view.font = .systemFont(ofSize: 13)
+        view.textContainer?.widthTracksTextView = true
+        view.string = String(repeating: "合同", count: 20)
+        let editor = ComposerNativeEditor(
+            text: .constant(view.string), isEnabled: true, bridge: ComposerEditorBridge(),
+            onSelectionChange: { selections.append($0) }, onKey: { _, _ in false },
+            onHeightChange: { heights.append($0) }
+        )
+        let coordinator = editor.makeCoordinator()
+        coordinator.textView = view
+        var widthChanges = 0
+        view.onWidthChange = {
+            widthChanges += 1
+            coordinator.scheduleReport(height: true)
+        }
+        for offset in 1...20 {
+            view.setSelectedRange(NSRange(location: offset, length: 0))
+            coordinator.scheduleReport(selection: true)
+            coordinator.scheduleReport(height: true)
+        }
+        await drainMainQueue()
+        XCTAssertEqual(selections, [ComposerSelection(location: 20)])
+        XCTAssertEqual(heights, [ComposerNativeEditor.minHeight])
+        view.setFrameSize(NSSize(width: 800, height: 60))
+        XCTAssertEqual(widthChanges, 0)
+        view.setFrameSize(NSSize(width: 90, height: 60))
+        await drainMainQueue()
+        XCTAssertEqual(widthChanges, 1)
+        XCTAssertEqual(heights.count, 2)
+        XCTAssertGreaterThan(heights.last ?? 0, ComposerNativeEditor.minHeight)
+        XCTAssertEqual(selections.count, 1)
+        coordinator.scheduleReport(selection: true)
+        view.setFrameSize(NSSize(width: 800, height: 60))
+        coordinator.dismantle()
+        await drainMainQueue()
+        XCTAssertEqual(selections.count, 1)
+        XCTAssertEqual(heights.count, 2)
+    }
+
     @MainActor
     func testEditorBridgeIsComposingTracksMarkedText() {
         let bridge = ComposerEditorBridge()

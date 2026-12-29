@@ -5,16 +5,6 @@ import Foundation
 extension MenuBarWorkbenchStore {
     // MARK: 收款 / 发票 · 列表 / 计数
 
-    func refreshFinanceCounts() async {
-        let gen = generation
-        async let paymentRequest = try? api.fetchPaymentIntakeCount()
-        async let invoiceRequest = try? api.fetchInvoiceIntakeCount()
-        let (payment, invoice) = await (paymentRequest, invoiceRequest)
-        guard gen == generation else { return }
-        if let payment { paymentPendingCount = max(0, payment) }
-        if let invoice { invoicePendingCount = max(0, invoice) }
-    }
-
     public func setFinanceFilter(_ filter: MenuBarFinanceFilter) {
         financeFilter = filter
     }
@@ -27,6 +17,7 @@ extension MenuBarWorkbenchStore {
         let gen = generation
         let request = UUID()
         financeRequest = request
+        badgeRequests[.finance] = request
         if !silent {
             isLoadingFinance = true
         }
@@ -39,17 +30,20 @@ extension MenuBarWorkbenchStore {
         let (payment, invoice, paymentCount, invoiceCount) = await (
             paymentRequest, invoiceRequest, paymentCountRequest, invoiceCountRequest
         )
-        guard gen == generation, financeRequest == request, !Task.isCancelled else { return }
-
+        guard gen == generation, !Task.isCancelled else { return }
+        // 切页后仍可更新未被新请求替代的角标；列表和错误只交给当前请求。
+        if badgeRequests[.finance] == request {
+            if let value = paymentCount.value { paymentPendingCount = max(0, value) }
+            if let value = invoiceCount.value { invoicePendingCount = max(0, value) }
+        }
+        guard financeRequest == request else { return }
         var failureMessages: [String] = []
         if let value = payment.value { paymentIntakes = value }
         else if let error = payment.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
         if let value = invoice.value { invoiceIntakes = value }
         else if let error = invoice.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
-        if let value = paymentCount.value { paymentPendingCount = max(0, value) }
-        else if let error = paymentCount.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
-        if let value = invoiceCount.value { invoicePendingCount = max(0, value) }
-        else if let error = invoiceCount.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
+        if let error = paymentCount.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
+        if let error = invoiceCount.error, !(error is CancellationError) { failureMessages.append(MenuBarErrorMessage.message(for: error)) }
         validateFinanceSelection()
         if let first = failureMessages.first {
             recordLoadFailure(first, silent: silent)

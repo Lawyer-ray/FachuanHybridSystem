@@ -277,6 +277,8 @@ final class StreamingLayoutStabilityTests: XCTestCase {
         }
         storage.append(NSAttributedString(string: "第一条 违约条款无效；第二条 违约责任成立。"))
         var state = UnifiedTextKit2SearchHighlight.State()
+        XCTAssertFalse(UnifiedTextKit2SearchHighlight.apply(query: nil, to: textView, state: &state))
+        XCTAssertFalse(UnifiedTextKit2SearchHighlight.apply(query: " ", to: textView, state: &state, force: true))
         let changed = UnifiedTextKit2SearchHighlight.apply(query: "违约", to: textView, state: &state)
         XCTAssertTrue(changed)
         XCTAssertEqual(textView.string, "第一条 违约条款无效；第二条 违约责任成立。")
@@ -284,9 +286,12 @@ final class StreamingLayoutStabilityTests: XCTestCase {
         XCTAssertEqual(state.highlightedLength, storage.length)
         // 同一查询词、正文长度不变时二次调用短路（不重复扫描/重绘）
         XCTAssertFalse(UnifiedTextKit2SearchHighlight.apply(query: "违约", to: textView, state: &state))
+        XCTAssertTrue(UnifiedTextKit2SearchHighlight.apply(query: "违约", to: textView, state: &state, force: true))
         // 清空查询词：清除高亮并复位状态
         XCTAssertTrue(UnifiedTextKit2SearchHighlight.apply(query: "  ", to: textView, state: &state))
         XCTAssertEqual(state.query, "")
+        storage.append(NSAttributedString(string: "流式追加"))
+        XCTAssertFalse(UnifiedTextKit2SearchHighlight.apply(query: "", to: textView, state: &state, force: true))
     }
     #endif
 }

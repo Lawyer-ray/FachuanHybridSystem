@@ -88,6 +88,10 @@ public final class MenuBarWorkbenchStore {
     /// 最近一次失败与可在「重试」按钮上重放的动（不参与 SwiftUI 观察）。
     @ObservationIgnored public internal(set) var lastFailureRetry: MenuBarRetryAction?
     @ObservationIgnored var inboxListRequest = UUID()
+    @ObservationIgnored var courtSmsListRequest = UUID()
+    @ObservationIgnored var tabRequest = UUID()
+    @ObservationIgnored var badgeRequests: [MenuBarTab: UUID] = [:]
+    @ObservationIgnored var allCountsRequest = UUID()
     @ObservationIgnored var inboxDetailRequest = UUID()
     @ObservationIgnored var inboxSyncRequest = UUID()
     @ObservationIgnored var financeRequest = UUID()
@@ -195,8 +199,7 @@ public final class MenuBarWorkbenchStore {
         switch action {
         case .reloadCurrentTab:
             lastFailureRetry = nil
-            await refreshCounts()
-            await loadCurrentTab()
+            await loadInitial()
             return lastError == nil
         case .syncCurrentTab:
             lastFailureRetry = nil
@@ -347,10 +350,10 @@ public final class MenuBarWorkbenchStore {
     }
 
     func cancelPendingRequests() {
-        inboxListRequest = UUID()
+        cancelTabLoads()
+        badgeRequests.removeAll()
         inboxDetailRequest = UUID()
         inboxSyncRequest = UUID()
-        financeRequest = UUID()
         financeSyncRequest = UUID()
         paymentContractRequest = UUID()
         invoiceContractRequest = UUID()
@@ -358,13 +361,14 @@ public final class MenuBarWorkbenchStore {
 
     // MARK: Tabs / initial load
 
-    /// 菜单栏展开时的首次装配：先拉三页签角标（驱动顶栏/菜单栏计数），再拉当前页签明细。
+    /// 展开时并行拉三页签角标和当前页明细，每个计数只拉一次。
     public func loadInitial() async {
-        await refreshCounts()
-        await loadCurrentTab()
+        guard isPanelVisible else { return }
+        await refresh(tab: selectedTab, allCounts: true)
     }
 
     public func selectTab(_ tab: MenuBarTab) async {
+        if tab != selectedTab { cancelTabLoads() }
         selectedTab = tab
         await loadCurrentTab()
     }
@@ -372,12 +376,13 @@ public final class MenuBarWorkbenchStore {
     /// 是否有进行中的代收 / 详情轮询 / 列表加载 / 动作请求（有则周期静默刷新跳过，避免互相覆盖）。
     var hasInFlightWork: Bool {
         isCourtSmsCollecting || courtSmsFlow.phase == .processing
+            || isRefreshingCounts || isLoadingCourtSmsCapability || isLoadingCourtSmsCaseOptions
             || isLoadingCourtSms || isLoadingInbox || isLoadingInboxDetail || isLoadingFinance
             || isSyncingInbox || isSyncingFinance
             || !inboxActionKeys.isEmpty || !financeBusyKeys.isEmpty
     }
 
-    /// 周期静默刷新（AUDIT P2-7）：先拉三页签计数，再静默重拉当前页签（不动 isLoading 转圈、不清已有列表）。
+    /// 周期静默刷新（AUDIT P2-7）：并行拉三页签计数与当前页明细，查看详情时只拉计数。
     /// 失败只更新 `lastError`，保留上次成功数据与动作级重试槽；隐藏/隐私遮罩/正在轮询时跳过。
     @discardableResult
     public func silentRefresh() async -> Bool {
@@ -388,23 +393,10 @@ public final class MenuBarWorkbenchStore {
             isLoggedIn: true,
             isBusy: hasInFlightWork
         ) else { return false }
-        await refreshCounts()
-        guard isPanelVisible, !Task.isCancelled else { return false }
-        switch selectedTab {
-        case .courtSms:
-            if !isCourtSmsCollecting && courtSmsFlow.phase != .processing && !isLoadingCourtSms {
-                await loadCourtSms(silent: true)
-            }
-        case .inbox:
-            if !isLoadingInbox && !isLoadingInboxDetail && !isSyncingInbox && inboxActionKeys.isEmpty && inboxDetail == nil {
-                await loadInbox(silent: true)
-            }
-        case .finance:
-            if !isLoadingFinance && !isSyncingFinance && financeBusyKeys.isEmpty && financeSelection == nil {
-                await loadFinance(silent: true)
-            }
-        }
-        return lastError == nil
+        let hasDetail = (selectedTab == .inbox && inboxDetail != nil)
+            || (selectedTab == .finance && financeSelection != nil)
+        await refresh(tab: hasDetail ? nil : selectedTab, allCounts: true, silent: true)
+        return isPanelVisible && !Task.isCancelled && lastError == nil
     }
 
     /// 启动周期刷新循环：只在面板可见时跑；由 `startSession` 调，`pauseForHidden` 取消，`resumeAfterVisible` 续跑。
@@ -441,27 +433,14 @@ public final class MenuBarWorkbenchStore {
     }
 
     public func loadCurrentTab() async {
-        switch selectedTab {
-        case .courtSms:
-            async let capability: Void = loadCourtSmsCapability()
-            async let list: Void = loadCourtSms()
-            _ = await (capability, list)
-            await refreshCourtSmsCount()
-        case .inbox:
-            await loadInbox()
-            await loadInboxCounts()
-        case .finance:
-            await loadFinance()
-        }
+        await refresh(tab: selectedTab, allCounts: false)
     }
 
     /// 顶栏 ↻：按当前页签触发对应同步动作。
     public func syncCurrentTab() async {
         switch selectedTab {
         case .courtSms:
-            await loadCourtSmsCapability()
-            await loadCourtSms()
-            await refreshCourtSmsCount()
+            await loadCurrentTab()
         case .inbox:
             await syncInboxSources()
         case .finance:
@@ -472,23 +451,7 @@ public final class MenuBarWorkbenchStore {
     // MARK: Counts
 
     public func refreshCounts() async {
-        let gen = generation
-        isRefreshingCounts = true
-        defer { if gen == generation { isRefreshingCounts = false } }
-
-        async let courtRequest = try? api.fetchCourtSmsPendingManualCount()
-        async let inboxRequest = try? api.fetchInboxCounts(sourceType: MenuBarInboxSourceFilter.all.sourceTypeParam)
-        async let paymentRequest = try? api.fetchPaymentIntakeCount()
-        async let invoiceRequest = try? api.fetchInvoiceIntakeCount()
-        let (court, inbox, payment, invoice) = await (courtRequest, inboxRequest, paymentRequest, invoiceRequest)
-        guard gen == generation, !Task.isCancelled else { return }
-        if let court {
-            courtSmsManualCount = max(0, court)
-            courtSmsCountEstablished = true
-        }
-        if let inbox { inboxCounts = inbox }
-        if let payment { paymentPendingCount = max(0, payment) }
-        if let invoice { invoicePendingCount = max(0, invoice) }
+        await refresh(tab: nil, allCounts: true)
     }
 
     // MARK: 面板可见性（关窗暂停后台轮询）
@@ -496,6 +459,9 @@ public final class MenuBarWorkbenchStore {
     /// 菜单栏面板隐藏/关闭：只停后台轮询任务，保留已加载数据与阶段；重新展开走 `resumeAfterVisible()`。
     public func pauseForHidden() {
         isPanelVisible = false
+        cancelTabLoads()
+        badgeRequests.removeAll()
+        isRefreshingCounts = false
         // 只推进确实在跑的轮询代次：提交/启动请求仍在飞行途中时保留其代次，
         // 让回包能落到 `.running`/`.processing` 且不被取消分支误判为「用户主动取消/已失效」。
         if collectTask != nil {
