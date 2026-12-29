@@ -407,8 +407,7 @@ CSP_NONCE_PLACEHOLDER = "{csp_nonce}"
 #:   留在白名单里避免把静态库打进仓库；
 #: - ``style-src`` 仍保留 ``'unsafe-inline'``：React / 第三方组件大量使用 inline style 属性，
 #:   去掉会大面积破坏样式；之后可随 nonce/hash 方案再收紧；
-#: - Django admin（``/admin/``）走独立的 ``CONTENT_SECURITY_POLICY_ADMIN*``，默认仍为空
-#:   （不套默认策略）：Django admin 自带大量内联脚本与内联事件处理器，强制会拦坏后台。
+#: - 后台使用独立策略，只约束基址与嵌入来源，保留 Django admin 的内联脚本行为。
 DEFAULT_CSP_POLICY = (
     "default-src 'self' data: blob:; "
     "img-src 'self' data: blob:; "
@@ -424,6 +423,8 @@ DEFAULT_CSP_POLICY = (
 DEFAULT_CSP_API_POLICY = (
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
 )
+
+DEFAULT_CSP_ADMIN_POLICY = "base-uri 'self'; frame-ancestors 'self'"
 
 _CSP_ENV_KEYS = (
     "CONTENT_SECURITY_POLICY",
@@ -448,7 +449,7 @@ def resolve_content_security_policy(*, debug: bool) -> dict[str, str]:
     5. 显式环境变量始终优先：已配强制键就保留；只配 Report-Only 时保持旧优先级语义
        （强制模式下把 Report-Only 搬去强制键，观察模式下原样保留）；
     6. 默认策略的 ``script-src`` 不含 ``'unsafe-inline'``，内联脚本用每请求 nonce
-       （``CSP_NONCE_PLACEHOLDER``，由中间件替换）；admin 两键只透传、不套默认值。
+       （``CSP_NONCE_PLACEHOLDER``，由中间件替换）；后台显式配置原样保留，两键皆空时使用独立默认值。
     """
     values = {key: (os.environ.get(key, "") or "").strip() for key in _CSP_ENV_KEYS}
     if debug:
@@ -456,6 +457,9 @@ def resolve_content_security_policy(*, debug: bool) -> dict[str, str]:
 
     raw_enforce = (os.environ.get("CONTENT_SECURITY_POLICY_ENFORCE", "") or "").lower().strip()
     enforce = raw_enforce not in ("0", "false", "no", "off")
+    if not values["CONTENT_SECURITY_POLICY_ADMIN"] and not values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"]:
+        admin_key = "CONTENT_SECURITY_POLICY_ADMIN" if enforce else "CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"
+        values[admin_key] = DEFAULT_CSP_ADMIN_POLICY
     if enforce:
         if not values["CONTENT_SECURITY_POLICY"]:
             if values["CONTENT_SECURITY_POLICY_REPORT_ONLY"]:

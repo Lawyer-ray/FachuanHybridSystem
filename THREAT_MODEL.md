@@ -95,7 +95,7 @@
 | MCP taint 进程内存储 | 多 worker / 蓝绿切换后外部读取标记丢失（TTL 30 分钟） | 设计取舍（零 IO、不落内容）；攻击者无法触发重启/切换 |
 | DAST 覆盖面 | 首轮仅 5 个只读无认证端点 + 前端静态预览；ZAP 告警是静态预览基线（无生产反代安全头） | 后续可扩需认证端点（需夹具账号）与生产反代模板 |
 
-> 已闭环（原 backlog 项已收敛）：CSP 强制灰度——#1003（`b31f84af9`，v27.100.1）非 DEBUG 默认强制 `CONTENT_SECURITY_POLICY` / `CONTENT_SECURITY_POLICY_API`（`CONTENT_SECURITY_POLICY_ENFORCE=0` 可退回 Report-Only），旧落地页 `/index/` 内联脚本已改 nonce、`onclick=` 已改 `addEventListener`；残留现状：`/admin/` 独立策略仍默认留空、`style-src` 仍含 `'unsafe-inline'`。
+> 已闭环（原 backlog 项已收敛）：CSP 强制灰度——#1003（`b31f84af9`，v27.100.1）非 DEBUG 默认强制 `CONTENT_SECURITY_POLICY` / `CONTENT_SECURITY_POLICY_API`（`CONTENT_SECURITY_POLICY_ENFORCE=0` 可退回 Report-Only），旧落地页 `/index/` 内联脚本已改 nonce、`onclick=` 已改 `addEventListener`；残留现状：`/admin/` 独立默认策略仅约束 `base-uri` 和 `frame-ancestors`，`style-src` 仍含 `'unsafe-inline'`。
 
 ## 6. 验证与运维实践
 
