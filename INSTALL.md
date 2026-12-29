@@ -550,6 +550,17 @@ sudo systemctl start fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-
 - `MEDIA_ROOT` 以 `.env` 的 `MEDIA_ROOT` 为准（未设时依次探测 `backend/apiSystem/media`、`backend/media`）；
 - `.env` 本身另有 `scripts/backup-env.sh` 单独备份，不包含在 DB/media 包内。
 
+### 3.9 信创（国产操作系统）部署要点
+
+麒麟桌面 V11 2603、openEuler 24.03 等国产系统的实测差异（glibc/ostree 不可变/包版本/无 valkey 无 chromium）见 [`scripts/ops/xinchuang/README.md`](scripts/ops/xinchuang/README.md)，部署前先跑只读预检（退出码 0 才继续）：
+
+```bash
+bash scripts/ops/xinchuang/preflight.sh
+```
+
+- 麒麟 ostree 不可变系统需 `OpenMaintainMode` 并重启进维护模式后才能 `apt install`；
+- 无 `valkey` 用 `redis-server` 替代；无 `chromium` 用 `firefox`；RPM 系无 `pg_lsclusters` 时 `scripts/ensure_postgres.sh` 用 systemd 单元名提示。
+
 ## 4. 本地开发（Windows）
 
 ### 4.1 安装 PostgreSQL
