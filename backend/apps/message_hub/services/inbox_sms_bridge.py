@@ -291,6 +291,10 @@ class InboxSmsBridgeService:
                 rel_path, _saved_name = save_uploaded_file(
                     uploaded_file=uploaded,
                     rel_dir=MediaEntity.AUTOMATION_UPLOADS,
+                    # 保留来源给出的原始文书名：下游 DocumentRenamer 抽不出标题时
+                    # 用文件名兜底，默认 uuid 名会把「上诉状-张某」这类信息永久丢掉
+                    preferred_filename=display_name or served_name,
+                    use_uuid_name=False,
                     allowed_extensions=ATTACHMENT_ALLOWED_EXTENSIONS,
                     max_size_bytes=ATTACHMENT_MAX_SIZE_BYTES,
                 )

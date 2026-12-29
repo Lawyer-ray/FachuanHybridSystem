@@ -91,6 +91,10 @@ class CourtSMSDocumentIntakeService:
                 rel_path, safe_name = save_uploaded_file(
                     uploaded_file=upload,
                     rel_dir=MediaEntity.AUTOMATION_UPLOADS,
+                    # 保留原始文件名：下游 DocumentRenamer 抽不出标题时用文件名兜底，
+                    # 落到 uuid 名会让「起诉状/上诉状」这类信息在重命名后彻底消失
+                    preferred_filename=display_name or None,
+                    use_uuid_name=False,
                     allowed_extensions=self.allowed_extensions,
                     max_size_bytes=self.max_size_bytes,
                 )
