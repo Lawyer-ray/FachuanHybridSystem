@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 _REPO = Path(__file__).resolve().parents[4]
 
 
@@ -29,7 +31,7 @@ def test_dev_stack_defaults_to_loopback_and_opts_into_lan() -> None:
     assert "FACHUAN_DEV_LAN" in source
     assert 'BACKEND_HOST="127.0.0.1"' in source
     assert 'BACKEND_HOST="0.0.0.0"' in source
-    assert "warn \"FACHUAN_DEV_LAN=1" in source
+    assert 'warn "FACHUAN_DEV_LAN=1' in source
     # 前端子进程拿到开关（vite 侧同名变量）。
     assert 'FACHUAN_DEV_LAN="${DEV_LAN_ENABLED}"' in source
 
@@ -39,6 +41,17 @@ def test_backend_makefile_dev_targets_default_to_loopback() -> None:
     assert re.search(r"^DEV_HOST\s*\?=\s*127\.0\.0\.1\s*$", source, re.MULTILINE)
     assert "--host 0.0.0.0" not in source
     assert source.count("--host $(DEV_HOST)") >= 3
+
+
+def test_compose_only_publishes_to_loopback() -> None:
+    for path in ("backend/docker-compose.yml", "deploy/onlyoffice/compose.yaml"):
+        services = yaml.safe_load(_read(path))["services"]
+        for name, service in services.items():
+            assert service.get("network_mode") != "host", (path, name)
+            for port in service.get("ports", []):
+                # Compose 长格式使用 host_ip，短格式以宿主地址开头。
+                host = port.get("host_ip") if isinstance(port, dict) else str(port).partition(":")[0]
+                assert host == "127.0.0.1", (path, name, port)
 
 
 def test_vite_dev_server_defaults_to_loopback() -> None:

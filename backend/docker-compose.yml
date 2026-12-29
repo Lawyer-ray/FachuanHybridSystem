@@ -46,7 +46,8 @@ services:
   web:
     build: .
     ports:
-      - "8002:8002"
+      # 仅发布给宿主机；同一 Compose 网络内的反向代理使用 web:8002。
+      - "127.0.0.1:8002:8002"
     volumes:
       - media-data:/app/apiSystem/media
     env_file:
