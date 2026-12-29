@@ -102,6 +102,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Any:
     reset_for_tests()
     monkeypatch.delenv(gate_module.GATE_ENV, raising=False)
     monkeypatch.delenv(gate_module.UNTRUSTED_TAINT_ENV, raising=False)
+    monkeypatch.delenv(gate_module.REQUIRE_MEDIUM_ENV, raising=False)
     monkeypatch.delenv(gate_module.WAIT_ENV, raising=False)
 
     async def _empty() -> str:
@@ -194,6 +195,23 @@ class TestTaintScopeAndStore:
 
 
 class TestTaintEscalation:
+    @pytest.mark.parametrize("taint_mode", ["on", "off"])
+    def test_require_medium_without_read_state(self, monkeypatch: pytest.MonkeyPatch, taint_mode: str) -> None:
+        _install_session(monkeypatch)
+        monkeypatch.setenv(gate_module.REQUIRE_MEDIUM_ENV, "1")
+        monkeypatch.setenv(gate_module.UNTRUSTED_TAINT_ENV, taint_mode)
+        recorder = _Recorder(approved=False)
+        monkeypatch.setattr(gate_module, "request_approval", recorder)
+        called: list[str] = []
+
+        result = _run_chain(MEDIUM_TOOL, {"case_id": 1}, called=called)
+
+        assert called == []
+        assert result.get("isError") is True
+        assert len(recorder.calls) == 1
+        assert recorder.calls[0]["force_ask"] is True
+        assert recorder.calls[0]["reason"] == gate_module.MEDIUM_APPROVAL_REASON
+
     def test_medium_tool_runs_without_approval_when_not_tainted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_session(monkeypatch)
         recorder = _Recorder(approved=False)
