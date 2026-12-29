@@ -17,6 +17,7 @@ from ninja import Form, Router
 
 from apps.core.api.schemas import SchemaMixin
 from apps.core.exceptions import NotFoundError
+from apps.core.http.download import apply_private_file_headers
 from apps.core.infrastructure.throttling import rate_limit, rate_limit_from_settings
 from apps.message_hub.models import ClientUploadLink
 from apps.message_hub.schemas import PublicLinkInfoOut, PublicUploadFileOut, PublicUploadOut
@@ -111,4 +112,6 @@ def download_result_file(request: HttpRequest, name: str) -> FileResponse:
     """下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。"""
     link = _link_from_header(request)
     path = resolve_link_result_file(link, name)
-    return FileResponse(open(path, "rb"), as_attachment=True, filename=path.name)
+    response = FileResponse(open(path, "rb"), as_attachment=True, filename=path.name)
+    apply_private_file_headers(response)
+    return response
