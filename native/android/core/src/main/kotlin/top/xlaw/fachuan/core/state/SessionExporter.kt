@@ -315,10 +315,11 @@ object SessionExporter {
     private val toolUrlPattern = Regex("""(?i)https?://[^\s，。；)）\]"']+""")
     private val whitespaceRun = Regex("""\s+""")
 
-    /** 凭据赋值 → `[已脱敏]`；本地绝对路径、file://、Windows 盘符 → `[文件地址已省略]`；内部定位符清掉。 */
+    /** 号码/凭据脱敏（对齐 Apple `ToolRedaction`）→ 凭据赋值补漏；本地绝对路径、file://、Windows 盘符 →
+     * `[文件地址已省略]`；内部定位符清掉。 */
     fun sanitizeText(text: String, toolOutput: Boolean = false): String {
         if (text.isEmpty()) return text
-        var out = text
+        var out = ToolRedaction.redactText(text)
         out = credentialPattern.replace(out) { "${it.groupValues[1]}[已脱敏]" }
         out = attachmentIdPattern.replace(out, "attachment_id=[已省略]")
         out = subpathPattern.replace(out, "subpath=[已省略]")

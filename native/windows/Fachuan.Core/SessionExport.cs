@@ -393,13 +393,15 @@ public static partial class SessionExporter
     // MARK: - 文本清洗
 
     /// <summary>
-    /// 导出文本统一清洗：去隐藏协议块 → 凭据赋值脱敏 → 内部定位符与文件地址脱敏。
+    /// 导出文本统一清洗：去隐藏协议块 → 号码/凭据脱敏（<see cref="ToolRedaction.RedactText"/>）→
+    /// 凭据赋值补漏 → 内部定位符与文件地址脱敏。
     /// <paramref name="toolOutput"/> 为 true 时额外抹掉工具输出里的 URL（可能指向内网文件下载地址）。
     /// </summary>
     public static string SanitizeText(string? text, bool toolOutput = false)
     {
         if (string.IsNullOrEmpty(text)) return "";
         var output = MessageContentActions.StripHiddenBlocks(text);
+        output = ToolRedaction.RedactText(output);
         output = CredentialRx().Replace(output, "$1" + RedactedPlaceholder);
         output = AttachmentIdRx().Replace(output, "attachment_id=[已省略]");
         output = SubpathRx().Replace(output, "subpath=[已省略]");

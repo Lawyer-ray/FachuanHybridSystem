@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import top.xlaw.fachuan.core.state.ToolRedaction
 
 /**
  * 工具卡片可读摘要（纯函数；对齐真机深测 F-03「工具卡直接把原始 JSON / 技能全文铺在聊天流里」）：
@@ -110,7 +111,7 @@ private val WHITESPACE_REGEX = Regex("""\s+""")
 fun formatToolCard(toolName: String?, toolArgs: JsonElement?, content: String): ToolCardSummary {
     val rawName = toolName?.trim().orEmpty()
     val action = actionLabel(rawName)
-    val argHint = argHint(toolArgs)
+    val argHint = argHint(toolArgs?.let { ToolRedaction.redactArgs(it) })
     val trimmedContent = content.trim()
     val parsed = parseJsonOrNull(trimmedContent)
     val isSkill = rawName in SKILL_TOOL_NAMES || looksLikeSkillPayload(parsed)
@@ -129,23 +130,25 @@ fun formatToolCard(toolName: String?, toolArgs: JsonElement?, content: String): 
         }
 
         rawName in TIME_TOOL_NAMES && parsed is JsonObject -> {
-            resultSummary = timeSummary(parsed) ?: compactWhitespace(trimmedContent)
-            detail = limit(parsed.toString(), DETAIL_MAX_CHARS)
+            resultSummary = timeSummary(parsed) ?: compactWhitespace(ToolRedaction.redactText(trimmedContent))
+            detail = limit(ToolRedaction.redactArgs(parsed).toString(), DETAIL_MAX_CHARS)
         }
 
         parsed is JsonObject -> {
-            resultSummary = objectSummary(parsed)
-            detail = limit(parsed.toString(), DETAIL_MAX_CHARS)
+            val redacted = ToolRedaction.redactArgs(parsed)
+            resultSummary = objectSummary(redacted as JsonObject)
+            detail = limit(redacted.toString(), DETAIL_MAX_CHARS)
         }
 
         parsed is JsonArray -> {
-            resultSummary = arraySummary(parsed)
-            detail = limit(parsed.toString(), DETAIL_MAX_CHARS)
+            val redacted = ToolRedaction.redactArgs(parsed)
+            resultSummary = arraySummary(redacted as JsonArray)
+            detail = limit(redacted.toString(), DETAIL_MAX_CHARS)
         }
 
         else -> {
-            resultSummary = compactWhitespace(trimmedContent)
-            detail = limit(trimmedContent, DETAIL_MAX_CHARS)
+            resultSummary = compactWhitespace(ToolRedaction.redactText(trimmedContent))
+            detail = limit(ToolRedaction.redactText(trimmedContent), DETAIL_MAX_CHARS)
         }
     }
 
@@ -155,7 +158,11 @@ fun formatToolCard(toolName: String?, toolArgs: JsonElement?, content: String): 
         else -> limit("$argHint — $resultSummary", SUMMARY_MAX_CHARS)
     }
     val cleanDetail = if (detail.isBlank() || detail == summary) "" else detail
-    return ToolCardSummary(action = action, summary = summary, detail = cleanDetail)
+    return ToolCardSummary(
+        action = action,
+        summary = ToolRedaction.redactText(summary),
+        detail = ToolRedaction.redactText(cleanDetail),
+    )
 }
 
 /** 工具动作中文名；未知工具把 `snake_case` 转成空格分隔原名，空名回退「工具调用」。 */
@@ -195,7 +202,7 @@ private fun primitiveText(element: JsonElement?): String? {
     val primitive = element as? JsonPrimitive ?: return null
     if (primitive is JsonNull) return null
     val text = primitive.contentOrNull ?: return null
-    return compactWhitespace(text)
+    return compactWhitespace(ToolRedaction.redactText(text))
 }
 
 /** 原始字段值（不做 120 字截断），用于 skill 正文长度判断/标题等结构化读取。 */
@@ -257,6 +264,10 @@ private fun objectSummary(obj: JsonObject): String {
         if (parts.size >= JSON_PRIMITIVE_FIELD_LIMIT) break
         when (value) {
             is JsonPrimitive -> {
+                if (ToolRedaction.isSensitiveKey(key)) {
+                    parts += "$key=${ToolRedaction.PLACEHOLDER}"
+                    continue
+                }
                 val text = primitiveText(value) ?: continue
                 if (text.isBlank()) continue
                 parts += "$key=${limit(text, FIELD_VALUE_MAX_CHARS)}"
@@ -281,7 +292,11 @@ private fun arraySummary(array: JsonArray): String {
 
             is JsonObject -> {
                 val firstScalar = item.entries.firstNotNullOfOrNull { (k, v) ->
-                    primitiveText(v)?.takeIf { it.isNotBlank() }?.let { t -> "$k=$t" }
+                    if (ToolRedaction.isSensitiveKey(k)) {
+                        "$k=${ToolRedaction.PLACEHOLDER}"
+                    } else {
+                        primitiveText(v)?.takeIf { it.isNotBlank() }?.let { t -> "$k=$t" }
+                    }
                 }
                 firstParts += firstScalar ?: "{${item.size} 字段}"
             }
@@ -295,7 +310,7 @@ private fun arraySummary(array: JsonArray): String {
 
 private fun compactWhitespace(text: String): String {
     val collapsed = text.replace(WHITESPACE_REGEX, " ").trim()
-    return limit(collapsed, SUMMARY_MAX_CHARS)
+    return limit(ToolRedaction.redactText(collapsed), SUMMARY_MAX_CHARS)
 }
 
 private fun limit(text: String, maxChars: Int): String = if (maxChars <= 0) {
