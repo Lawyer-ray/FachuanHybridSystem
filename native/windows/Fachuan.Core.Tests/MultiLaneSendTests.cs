@@ -142,6 +142,9 @@ public class MultiLaneSendTests
         Assert.Null(messages[2].Model);
         Assert.All(messages.Skip(1), m => Assert.True(m.Streaming));
         Assert.Equal(new[] { "pi", "gpt" }, store.ActiveLaneAgents);
+        // SendAsync returns as soon as the pump task starts; the wire call (and LastAgents) is
+        // recorded on the pump thread, so wait for it instead of racing the thread pool.
+        await WaitUntil(() => api.LastAgents != null);
         Assert.Equal(new[] { "pi", "gpt" }, api.LastAgents!.Select(a => a.Kind));
 
         api.StreamGate.TrySetResult();
