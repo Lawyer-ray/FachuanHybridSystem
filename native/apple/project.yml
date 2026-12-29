@@ -27,10 +27,11 @@ settings:
 packages:
   FachuanKit:
     path: FachuanKit
-  # Sparkle 2.11.0 固定版本：沙盒 App 只启用 Installer Launcher XPC（见 Info.plist / entitlements）。
+  # Sparkle 2.11.0 钉死到 commit revision（2.11.0 tag 实测指向 bef2743c...；防上游移动 tag）：
+  # 沙盒 App 只启用 Installer Launcher XPC（见 Info.plist / entitlements）。
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.11.0
+    revision: bef2743ccad93e1c04e70c44cd80252d90d2637f
 
 targets:
   FachuanShare:
