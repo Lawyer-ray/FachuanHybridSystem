@@ -531,16 +531,31 @@ if [ "$RUN_BACKEND" = true ]; then
   # 导致本地 push 被已豁免的 advisory 拦下（v27.8.5 的 Pillow 批次即踩到此坑）。
   # 末尾 LOCAL_ONLY_AUDIT_IGNORES 是本地 TRAE 污染 python 底盘的构建工具漏洞，
   # CI 干净环境扫不到，故只在本脚本追加、不进 devtools 清单。
+  #
+  # 安全审查 V4-新-3a：本地补上过期/格式棘轮（此前 ci-local 只调 pip-audit、不做过期检查，
+  # 本地可能被过期条目放过）；校验器与 backend-ci.yml 共用
+  # backend/tests/ci/structure/supply_chain_exemptions.py（纯标准库，严格 8 列完整格式）。
   header "14/22" "依赖安全审计 (pip-audit)"
   LOCAL_ONLY_AUDIT_IGNORES="PYSEC-2026-3721 PYSEC-2026-3447"
+  _hygiene_python="$BACKEND_PYTHON"
+  [ -x "$_hygiene_python" ] || _hygiene_python="python3"
+  if "$_hygiene_python" "$ROOT_DIR/backend/tests/ci/structure/supply_chain_exemptions.py" check-pip-audit \
+    "$ROOT_DIR/backend/devtools/pip-audit-ignores.txt" 2>&1; then
+    pass "pip-audit-ignores-hygiene"
+  else
+    fail "pip-audit-ignores-hygiene"
+  fi
   # 仅当本次有依赖文件变更时才扫描，避免每次 push 白跑网络请求；网络抖动自动重试一次
   _pip_audit_invoke() {
     local ignore_file="$ROOT_DIR/backend/devtools/pip-audit-ignores.txt"
     local ignore_args=""
     if [ -f "$ignore_file" ]; then
-      # 与 backend-ci.yml 完全一致的解析方式：跳过注释/空行，取第 1 列
-      ignore_args="$(grep -Ev '^[[:space:]]*(#|$)' "$ignore_file" \
-        | awk -F' *[|] *' '{printf "--ignore-vuln %s ", $1}')"
+      # 与 backend-ci.yml 同源：经同一校验器校验通过后再生成 --ignore-vuln 参数
+      # （不合规的豁免行不会被喂给 pip-audit）。
+      if ! ignore_args="$("$_hygiene_python" \
+        "$ROOT_DIR/backend/tests/ci/structure/supply_chain_exemptions.py" print-pip-audit-args "$ignore_file")"; then
+        return 1
+      fi
     else
       echo "  ⚠ 未找到 ${ignore_file}，仅使用本地专属豁免"
     fi
@@ -654,6 +669,19 @@ if [ "$RUN_FRONTEND" = true ]; then
   echo -e "${CYAN}╚══════════════════════════════════════════════╝${NC}"
 
   cd "$FRONTEND_DIR"
+
+  # 安全审查 V4-新-3b：pnpm 发布冷却豁免（minimumReleaseAgeExclude / allowBuilds）
+  # 每条都必须有未过期的 owner/added/review/reason 元数据注释；校验器与 frontend-ci.yml
+  # guardrails-wired job 及 backend 结构测试共用（纯标准库）。
+  header "18b/22" "pnpm 发布冷却豁免元数据"
+  _hygiene_python="$ROOT_DIR/backend/.venv/bin/python"
+  [ -x "$_hygiene_python" ] || _hygiene_python="python3"
+  if "$_hygiene_python" "$ROOT_DIR/backend/tests/ci/structure/supply_chain_exemptions.py" \
+    check-pnpm-cooldown "$FRONTEND_DIR/pnpm-workspace.yaml" 2>&1; then
+    pass "pnpm-cooldown-exemptions"
+  else
+    fail "pnpm-cooldown-exemptions"
+  fi
 
   # 确保依赖已安装
   if [ ! -d "node_modules" ]; then

@@ -1,18 +1,42 @@
 # 依赖冷却期：新版本发布后 24h（1440 分钟）才允许装，给供应链投毒（偷 npm 账号后
 # 立刻发一版恶意包）留一个被发现 + 下架的窗口。紧急需要某个新版本时，在下面的
 # `minimumReleaseAgeExclude` 里列 `包名@版本` 豁免（已在用的 eslint 工具链就是）。
+#
+# 豁免治理（安全审查 V4-新-3b）：`minimumReleaseAgeExclude` 的每一条与 `allowBuilds`
+# 的每一项，上一行都必须紧跟 `# exempt: owner=<通用角色> ; added=YYYY-MM-DD ;
+# review=YYYY-MM-DD ; reason=<原因>` 元数据注释；没有元数据、日期非法/过期（> added+6 月
+# 或早于当天）都会被 backend/tests/ci/structure/supply_chain_exemptions.py 判红
+# （frontend-ci guardrails-wired job 与 backend 结构测试都会跑同一校验）。
+# 不要往 yaml 里加非 pnpm 认的顶层键（会破坏 pnpm install 的配置 schema）。
 minimumReleaseAge: 1440
 allowBuilds:
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-03-29 ; reason=pnpm 12 将未批准构建脚本从 warning 升为 error，@swc/core postinstall 是 @vitejs/plugin-react-swc 构建期必需（v27.2.1 #505）
   '@swc/core': true
 minimumReleaseAgeExclude:
+  # 2026-09-29 批次（v27.2.1 #505，commit bd8226d51）：pnpm 12 冷却期 24h 策略下
+  # typescript-eslint 8.71.0 全家发布未满冷却窗口，前一交易日已人工验证 eslint /
+  # vitest / tsc / vite build 全过，经 minimumReleaseAgeExclude 显式豁免。
+  # 当前 pnpm-lock.yaml 已升到 8.77.0（dependabot #1064 批次），本组条目已不命中，
+  # 复核日期前应整组清退（只删行，不改其他配置）。
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/eslint-plugin@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/parser@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/type-utils@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/utils@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - typescript-eslint@8.71.0
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/project-service@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/scope-manager@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/tsconfig-utils@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/types@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/typescript-estree@8.71.0'
+  # exempt: owner=security ; added=2026-09-29 ; review=2027-01-31 ; reason=typescript-eslint 8.71.0 全家当日人工验证全过但未满冷却期（v27.2.1 #505）；lockfile 已到 8.77.0 待清退
   - '@typescript-eslint/visitor-keys@8.71.0'
