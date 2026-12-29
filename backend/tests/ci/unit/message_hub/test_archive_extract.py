@@ -137,15 +137,17 @@ class TestBsdtarPath:
         assert [f.name for f in result] == ["a.txt", "d/b.txt"]
 
     def test_bsdtar_failure_surface(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 不依赖本机是否装了 bsdtar：用解释器本身（各平台必存在）模拟不认识 -tvf/-xf 的命令，
+        # 让解压前预检子进程以非零退出 + stderr 结束（Linux 无 /bin/tar 的 macOS 也稳定）
+        import sys as _sys
         import tempfile as _tf
         from pathlib import Path as _Path
 
         from apps.message_hub.services.archive_extract_service import _expand_with_bsdtar
 
-        # 不依赖本机是否装了 bsdtar：用一个真实存在但不认该载荷的命令模拟解压失败
         monkeypatch.setattr(
             "apps.message_hub.services.archive_extract_service.shutil.which",
-            lambda name: "/bin/tar" if name == "bsdtar" else None,
+            lambda name: _sys.executable if name == "bsdtar" else None,
         )
         with _tf.TemporaryDirectory() as td:
             tpath = _Path(td) / "arch.bin"
