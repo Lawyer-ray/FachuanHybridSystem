@@ -625,7 +625,7 @@ class TestTryRepairBindingPath:
 
 
 # ---------------------------------------------------------------------------
-# 证据材料目录过滤（仅保留「证据明细」）
+# 证据材料目录过滤（仅保留「证据清单 / 证据明细」）
 # ---------------------------------------------------------------------------
 
 
@@ -638,32 +638,34 @@ def _candidate(source_path: str, filename: str = "") -> dict[str, Any]:
 
 
 class TestEvidenceFolderFilter:
-    def test_keeps_only_evidence_detail_in_evidence_folder(self):
+    def test_keeps_evidence_list_and_detail_in_evidence_folder(self):
         svc = _make_service()
         result = {
             "candidates": [
                 _candidate("/root/1-立案材料/5-证据材料/证据明细（示例案件）V2.pdf"),
+                _candidate("/root/1-立案材料/4-证据目录/原告证据清单一（测试案件）.pdf"),
                 _candidate("/root/1-立案材料/5-证据材料/证据材料/1-产品购销合同.pdf"),
                 _candidate("/root/1-立案材料/5-证据材料/证据材料/5-微信聊天记录.pdf"),
             ],
-            "summary": {"total_files": 3, "deduped_files": 3, "classified_files": 3},
+            "summary": {"total_files": 4, "deduped_files": 4, "classified_files": 4},
         }
         out = svc._filter_evidence_folder_candidates(result)
         names = [c["filename"] for c in out["candidates"]]
-        assert names == ["证据明细（示例案件）V2.pdf"]
-        assert out["summary"]["classified_files"] == 1
+        assert names == ["证据明细（示例案件）V2.pdf", "原告证据清单一（测试案件）.pdf"]
+        assert out["summary"]["classified_files"] == 2
 
-    def test_evidence_directory_keeps_only_detail(self):
+    def test_evidence_directory_keeps_list_and_detail(self):
         svc = _make_service()
         result = {
             "candidates": [
                 _candidate("/root/1-立案材料/4-证据目录/起诉证据清单.pdf"),
                 _candidate("/root/1-立案材料/4-证据目录/证据明细.pdf"),
+                _candidate("/root/1-立案材料/4-证据目录/散件合同.pdf"),
             ],
             "summary": {},
         }
         out = svc._filter_evidence_folder_candidates(result)
-        assert [c["filename"] for c in out["candidates"]] == ["证据明细.pdf"]
+        assert [c["filename"] for c in out["candidates"]] == ["起诉证据清单.pdf", "证据明细.pdf"]
 
     def test_non_evidence_folder_untouched(self):
         svc = _make_service()
@@ -685,6 +687,10 @@ class TestEvidenceFolderFilter:
         svc = _make_service()
         assert (
             svc._should_skip_evidence_candidate({"source_path": "/root/证据材料/x.pdf", "filename": "证据明细.pdf"})
+            is False
+        )
+        assert (
+            svc._should_skip_evidence_candidate({"source_path": "/root/证据材料/x.pdf", "filename": "证据清单.pdf"})
             is False
         )
         assert (
