@@ -52,6 +52,7 @@ def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
         broker.BROKER_TOKEN_ENV,
         broker.BROKER_TOKENS_ENV,
         broker.BROKER_ALLOW_UNAUTH_ENV,
+        broker.BROKER_ALLOW_PROVIDER_OVERRIDE_ENV,
         "FACHUAN_PI_GATEWAY_KEY",
         WAIT_SECONDS_ENV,
         STRICT_LIMIT_ENV,
@@ -704,6 +705,40 @@ def test_broker_auth_tokens_accepts_legacy_gateway_key(monkeypatch: pytest.Monke
     assert broker.broker_auth_tokens() == ("legacy-gateway",)
 
 
+def test_broker_auth_identities_preserves_caller_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``broker_auth_identities`` 保留调用方名（不再丢弃 ``_name``），裸令牌与单令牌各有稳定名。"""
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "pi:tok-pi, dsh:tok-dsh, bare-token")
+    monkeypatch.setenv(broker.BROKER_TOKEN_ENV, "tok-single")
+    assert broker.broker_auth_identities() == {
+        "pi": "tok-pi",
+        "dsh": "tok-dsh",
+        "unnamed": "bare-token",
+        "default": "tok-single",
+    }
+    # 同名/重复令牌不静默丢弃：同名候补后缀，重复令牌只保留首次出现
+    monkeypatch.setenv(broker.BROKER_TOKENS_ENV, "pi:tok-1,pi:tok-2,other:tok-1")
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+    monkeypatch.delenv("FACHUAN_PI_GATEWAY_KEY", raising=False)
+    assert broker.broker_auth_identities() == {"pi": "tok-1", "pi-2": "tok-2"}
+    assert broker.broker_auth_tokens() == ("tok-1", "tok-2")
+
+
+def test_check_auth_returns_caller_name_and_none_when_unauthenticated() -> None:
+    """``_check_auth`` 命中返回调用方名；错/缺令牌返回 ``None``；``allow_unauth`` 返回匿名标记。"""
+    identities = {"pi": "tok-placeholder-pi", "dsh": "tok-placeholder-dsh"}
+    assert broker._check_auth({"authorization": "Bearer tok-placeholder-pi"}, identities) == "pi"
+    assert broker._check_auth({"x-api-key": "tok-placeholder-dsh"}, identities) == "dsh"
+    assert broker._check_auth({"authorization": "Bearer wrong"}, identities) is None
+    assert broker._check_auth({}, identities) is None
+    assert broker._check_auth({}, identities, allow_unauth=True) is None
+    assert broker._check_auth({}, {}, allow_unauth=True) == "anonymous"
+    # 原语义：候选为空时只看 allow_unauth，不看请求头
+    assert broker._check_auth({"authorization": "Bearer anything"}, {}, allow_unauth=True) == "anonymous"
+    # 单个字符串 / 裸令牌集合仍兼容（名字按 default / unnamed 归一）
+    assert broker._check_auth({"authorization": "Bearer tok-single"}, "tok-single") == "default"
+    assert broker._check_auth({"authorization": "Bearer tok-a"}, ["tok-a", "tok-b"]) == "unnamed"
+
+
 def test_multi_token_app_accepts_any_expected_token_and_rejects_others(
     fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -823,3 +858,134 @@ def test_public_http_upstream_rejected_by_broker(fake_redis: _FakeRedisEval) -> 
         await upstream.aclose()
 
     asyncio.run(_run())
+
+
+# ─── 10. 调用方身份审计 + provider 覆盖开关 ───────────────────────────────────
+
+
+def test_broker_request_audit_records_caller_provider_status_without_secrets(
+    fake_redis: _FakeRedisEval, caplog: pytest.LogCaptureFixture
+) -> None:
+    """逐请求 ``broker_request`` 审计含 caller/provider/model/status/duration_ms，且不含令牌/请求体。"""
+    provider = _provider(["dummy-upstream-audit-key"], concurrency=1)
+    caller_token = "tok-audit-placeholder"
+    body_sentinel = "BODY-SENTINEL-DO-NOT-LOG"
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={"data": [], "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}},
+            )
+        )
+        app = broker.create_broker_app(
+            provider_loader=_load,
+            http_client=upstream,
+            auth_identities={"pi-agent": caller_token},
+        )
+        async with _asgi_client(app) as client:
+            with caplog.at_level("INFO", logger=broker.logger.name):
+                ok = await client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {caller_token}"},
+                    json={"model": "kimi-2.6", "messages": [{"role": "user", "content": body_sentinel}]},
+                )
+                assert ok.status_code == 200
+                denied = await client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": "Bearer wrong-token"},
+                    json={"model": "kimi-2.6", "messages": [{"role": "user", "content": body_sentinel}]},
+                )
+                assert denied.status_code == 401
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+    audits = [r for r in caplog.records if r.getMessage() == "broker_request"]
+    ok_rows = [r for r in audits if getattr(r, "status", None) == 200]
+    assert ok_rows, "成功请求必须落一条 broker_request 审计"
+    row = ok_rows[-1]
+    assert getattr(row, "caller", "") == "pi-agent"
+    assert getattr(row, "provider", "") == _PROVIDER_NAME
+    assert getattr(row, "model", "") == "kimi-2.6"
+    assert isinstance(getattr(row, "duration_ms", None), (int, float))
+    assert getattr(row, "tokens", None) == 5
+    denied_rows = [r for r in audits if getattr(r, "status", None) == 401]
+    assert denied_rows, "401 错误路径也要落审计"
+    assert getattr(denied_rows[-1], "caller", "") == "unauthenticated"
+    for record in audits:
+        dumped = f"{record.getMessage()} {vars(record)!r}"
+        assert caller_token not in dumped
+        assert "dummy-upstream-audit-key" not in dumped
+        assert body_sentinel not in dumped
+
+
+def test_provider_override_env_switch(fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``x-fachuan-provider`` 默认保持允许（不破坏多平台）；显式关闭后回 403 并落审计。"""
+    provider = _provider(["dummy-upstream-key"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+        )
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
+        async with _asgi_client(app) as client:
+            allowed = await client.post(
+                "/v1/models",
+                headers={"x-fachuan-provider": _PROVIDER_NAME},
+                json={"model": "kimi-2.6"},
+            )
+            assert allowed.status_code == 200
+            monkeypatch.setenv(broker.BROKER_ALLOW_PROVIDER_OVERRIDE_ENV, "0")
+            blocked = await client.post(
+                "/v1/models",
+                headers={"x-fachuan-provider": _PROVIDER_NAME},
+                json={"model": "kimi-2.6"},
+            )
+            assert blocked.status_code == 403
+            assert blocked.json()["error"]["code"] == "provider_override_forbidden"
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_broker_request_audit_survives_sensitive_data_filter() -> None:
+    """``SensitiveDataFilter`` 不得把审计字段误打码（caller/provider/model/status/duration_ms/tokens 保留）。"""
+    import logging
+
+    from apps.core.infrastructure.logging import SensitiveDataFilter
+
+    record = logging.LogRecord(
+        name=broker.logger.name,
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="broker_request",
+        args=(),
+        exc_info=None,
+    )
+    record.caller = "pi-agent"
+    record.provider = "law-gw"
+    record.model = "kimi-2.6"
+    record.status = 200
+    record.duration_ms = 12.5
+    record.tokens = 42
+    record.method = "POST"
+    record.path = "/v1/chat/completions"
+    record.provider_override = True
+    SensitiveDataFilter().filter(record)
+    assert record.caller == "pi-agent"
+    assert record.provider == "law-gw"
+    assert record.model == "kimi-2.6"
+    assert record.status == 200
+    assert record.duration_ms == 12.5
+    assert record.tokens == 42
+    assert record.path == "/v1/chat/completions"
+    assert record.provider_override is True

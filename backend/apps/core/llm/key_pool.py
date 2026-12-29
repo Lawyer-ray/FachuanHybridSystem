@@ -953,8 +953,19 @@ class KeyPool:
                 self._active[idx] = max(0, self._active[idx] - 1)
             api_key = self.keys[idx] if 0 <= idx < len(self.keys) else ""
             if tokens > 0 and 0 <= idx < len(self.keys):
+                # 把本次请求的 tokens 记回它的占槽样本（而不是另 append 一条），否则一次请求
+                # 在窗口里会占两个名额，rpm 计数翻倍、把限流阈值打对折。找不到未记账的占槽
+                # 样本（如请求跨过 60s 被修剪或手工调用 release）时再追加独立样本。
+                now = time.monotonic()
+                self._prune_window(idx, now)
                 window = self._window.setdefault(idx, deque())
-                window.append((time.monotonic(), int(tokens)))
+                for pos in range(len(window) - 1, -1, -1):
+                    recorded_at, recorded_tokens = window[pos]
+                    if recorded_tokens == 0:
+                        window[pos] = (recorded_at, int(tokens))
+                        break
+                else:
+                    window.append((now, int(tokens)))
             if success:
                 self._failed_until.pop(key, None)
                 self._fails.pop(key, None)

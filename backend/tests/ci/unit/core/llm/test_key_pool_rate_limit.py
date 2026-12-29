@@ -130,3 +130,29 @@ class TestRateLimitedPool:
         assert pool.rate_limited("m") is True
         shared["a"] = KeyHealth(remaining=30.0, reason="HTTP 401 · LLMAuthenticationError（冷却 600s）")
         assert pool.rate_limited("m") is False
+
+
+class TestWindowTokensCountedOnce:
+    """``release(..., tokens=N)`` 应把 tokens 记回同一次占槽样本，而不是再 append 一条。
+
+    否则一次请求在窗口里占两个 ``requests_60s`` 名额，rpm 计数翻倍、阈值打对折。
+    """
+
+    def test_tokens_are_attached_to_the_acquire_sample(self) -> None:
+        pool = KeyPool(["k1"], concurrency_per_key=3)
+        pool.configure_limits(rpm=0, tpm=0)
+        idx = pool.acquire("m")
+        assert idx is not None
+        pool.release(idx, success=True, model="m", tokens=42)
+
+        rows = {row["index"]: row for row in pool.rate_snapshot()}
+        assert rows[1]["requests_60s"] == 1
+        assert rows[1]["tokens_60s"] == 42
+
+    def test_release_without_matching_acquire_sample_still_records_tokens(self) -> None:
+        pool = KeyPool(["k1"], concurrency_per_key=3)
+        # 直接调用 release（没有对应占槽样本，如样本被 60s 修剪掉）：追加独立样本，tokens 不丢。
+        pool.release(0, success=True, model="m", tokens=15)
+        rows = {row["index"]: row for row in pool.rate_snapshot()}
+        assert rows[1]["requests_60s"] == 1
+        assert rows[1]["tokens_60s"] == 15

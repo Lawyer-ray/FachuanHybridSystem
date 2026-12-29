@@ -48,7 +48,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -76,6 +76,10 @@ BROKER_WORKERS_ENV = "FACHUAN_KEY_BROKER_WORKERS"
 #: 进程内入口并发上限（保护事件循环；不是上游 Key 配额）。
 BROKER_MAX_INFLIGHT_ENV = "FACHUAN_KEY_BROKER_MAX_INFLIGHT"
 BROKER_CLIENT_RPM_ENV = "FACHUAN_KEY_BROKER_CLIENT_RPM"
+#: 是否允许请求头 ``x-fachuan-provider`` 覆盖平台选择（默认允许，设为 0/false/no/off 关闭）。
+#: 关闭后带该请求头的请求回 403 ``provider_override_forbidden``，防止持任一令牌的调用方
+#: 把请求导向另一家（可能是外部）平台。
+BROKER_ALLOW_PROVIDER_OVERRIDE_ENV = "FACHUAN_KEY_BROKER_ALLOW_PROVIDER_OVERRIDE"
 #: 拿不到入口配额时最多等多久（秒），超时立刻 429 ``broker_overloaded``。
 BROKER_OVERLOAD_WAIT_ENV = "FACHUAN_KEY_BROKER_OVERLOAD_WAIT_SECONDS"
 #: 单请求在「等一把可用 Key」上能花的总预算（秒），换 Key 重试共用。
@@ -147,37 +151,62 @@ def broker_token() -> str:
     return (os.environ.get("FACHUAN_PI_GATEWAY_KEY") or "").strip()
 
 
-def broker_auth_tokens() -> tuple[str, ...]:
-    """Broker 接受的全部客户端令牌（每客户端独立凭据，C-08 增强）。
+def broker_auth_identities() -> dict[str, str]:
+    """Broker 接受的调用方身份表 ``{调用方名: 令牌}``（每客户端独立凭据，C-08 增强）。
 
-    两种配置合并后按出现顺序去重，任一命中即鉴权通过：
+    两种配置按出现顺序合并去重，任一令牌命中即鉴权通过：
 
     - 单令牌 ``FACHUAN_KEY_BROKER_TOKEN``（或旧名 ``FACHUAN_PI_GATEWAY_KEY``）——
-      老部署一行不动照常工作；
+      老部署一行不动照常工作，调用方名记为 ``default``；
     - 多令牌 ``FACHUAN_KEY_BROKER_TOKENS``：逗号分隔的 ``<调用方名>:<令牌>``
-      （也接受不带名字的裸令牌）。名字只作运维对账/日志用途，**不参与鉴权判定**；
-      空项与空令牌跳过，首尾空白去掉。裸令牌请勿含 ``:``（会被当成 ``名:令牌``）。
+      （也接受不带名字的裸令牌，调用方名记为 ``unnamed`` / ``unnamed-2`` …）。
+      名字只作运维对账/审计日志用途，**不参与鉴权判定**；空项与空令牌跳过，首尾空白
+      去掉。重名时按出现顺序补 ``-2``/``-3`` 后缀，保证每个令牌都保留、不会被静默丢弃。
+      裸令牌请勿含 ``:``（会被当成 ``名:令牌``）。
 
-    两者都为空时返回空元组（是否接受无鉴权请求只由
+    两者都为空时返回空字典（是否接受无鉴权请求只由
     :func:`broker_allow_unauth` 决定，默认 fail-closed）。
     """
-    tokens: list[str] = []
+    identities: dict[str, str] = {}
+    used_names: set[str] = set()
+    seen_tokens: set[str] = set()
+
+    def _add(name: str, token: str) -> None:
+        candidate = (token or "").strip()
+        if not candidate or candidate in seen_tokens:
+            return
+        base = (name or "").strip() or "unnamed"
+        unique = base
+        suffix = 2
+        while unique in used_names:
+            unique = f"{base}-{suffix}"
+            suffix += 1
+        identities[unique] = candidate
+        used_names.add(unique)
+        seen_tokens.add(candidate)
+
     raw_many = os.environ.get(BROKER_TOKENS_ENV) or ""
     for entry in raw_many.split(","):
         item = entry.strip()
         if not item:
             continue
         if ":" in item:
-            _name, _, candidate = item.partition(":")
-            candidate = candidate.strip()
+            name, _, raw_candidate = item.partition(":")
         else:
-            candidate = item
-        if candidate and candidate not in tokens:
-            tokens.append(candidate)
+            name, raw_candidate = "unnamed", item
+        _add(name, raw_candidate)
     single = broker_token()
-    if single and single not in tokens:
-        tokens.append(single)
-    return tuple(tokens)
+    if single:
+        _add("default", single)
+    return identities
+
+
+def broker_auth_tokens() -> tuple[str, ...]:
+    """Broker 接受的全部客户端令牌（:func:`broker_auth_identities` 的兼容元组视图）。
+
+    两种配置合并后按出现顺序去重，任一命中即鉴权通过；两者都为空时返回空元组。
+    """
+    return tuple(broker_auth_identities().values())
 
 
 def broker_allow_unauth() -> bool:
@@ -189,6 +218,17 @@ def broker_allow_unauth() -> bool:
     """
     raw = (os.environ.get(BROKER_ALLOW_UNAUTH_ENV) or "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def broker_provider_override_allowed() -> bool:
+    """是否允许 ``x-fachuan-provider`` 请求头覆盖平台选择（默认允许，保持既有行为）。
+
+    任一持 token 的调用方都可以用该请求头把请求导向另一家平台（例如从本地 vLLM 切到
+    外部网关）。默认保持开启以兼容现有多平台调用方；设为 ``0/false/no/off`` 可关闭，
+    关闭后带该头的请求一律 403 ``provider_override_forbidden``。
+    """
+    raw = (os.environ.get(BROKER_ALLOW_PROVIDER_OVERRIDE_ENV) or "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 
 
 def broker_enabled() -> bool:
@@ -335,28 +375,58 @@ def _extract_client_token(headers: Any) -> str:
     return ""
 
 
-def _check_auth(headers: Any, expected_tokens: str | Iterable[str], *, allow_unauth: bool = False) -> bool:
-    """校验客户端令牌（fail-closed，C-08）。
-
-    ``expected_tokens`` 可以是单个令牌或令牌集合（每客户端独立凭据，**任一**命中即
-    通过）。没有任何已配置令牌时**默认拒绝**（返回 ``False``）：只有显式开启
-    ``allow_unauth``（``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1``）才放行。回环地址并不
-    构成信任边界——同机任意进程都能访问 ``127.0.0.1:8012``。
-    """
+def _normalize_auth_identities(
+    expected_tokens: str | Iterable[str] | Mapping[str, str],
+) -> tuple[tuple[str, str], ...]:
+    """把单个令牌 / 令牌集合 / ``{名: 令牌}`` 归一成 ``((调用方名, 令牌), ...)``。"""
     if isinstance(expected_tokens, str):
-        candidates: tuple[str, ...] = (expected_tokens,) if expected_tokens else ()
-    else:
-        candidates = tuple(token for token in expected_tokens if token)
+        return (("default", expected_tokens),) if expected_tokens else ()
+    if isinstance(expected_tokens, Mapping):
+        out: list[tuple[str, str]] = []
+        for name, token in expected_tokens.items():
+            value = str(token or "")
+            if value:
+                out.append((str(name or "").strip() or "unnamed", value))
+        return tuple(out)
+    out = []
+    unnamed = 0
+    for token in expected_tokens:
+        value = str(token or "")
+        if not value:
+            continue
+        unnamed += 1
+        name = "unnamed" if unnamed == 1 else f"unnamed-{unnamed}"
+        out.append((name, value))
+    return tuple(out)
+
+
+def _check_auth(
+    headers: Any,
+    expected_tokens: str | Iterable[str] | Mapping[str, str],
+    *,
+    allow_unauth: bool = False,
+) -> str | None:
+    """校验客户端令牌（fail-closed，C-08）；命中返回调用方名，否则返回 ``None``。
+
+    ``expected_tokens`` 可以是单个令牌、令牌集合或 ``{调用方名: 令牌}``（每客户端独立
+    凭据，**任一**命中即通过）。没有任何已配置令牌时**默认拒绝**（返回 ``None``）：只有
+    显式开启 ``allow_unauth``（``FACHUAN_KEY_BROKER_ALLOW_UNAUTH=1``）才放行并返回
+    ``"anonymous"``（保持原 ``bool(allow_unauth)`` 放行语义）。回环地址并不构成信任边界
+    ——同机任意进程都能访问 ``127.0.0.1:8012``。
+
+    防时序：先对**全部**候选各做一次常数时间比较，再按首个命中确定调用方名，绝不提前
+    return；未命中的请求也走完同样次数的比较。
+    """
+    candidates = _normalize_auth_identities(expected_tokens)
     if not candidates:
-        return bool(allow_unauth)
+        return "anonymous" if allow_unauth else None
     provided = _extract_client_token(headers)
     if not provided:
-        return False
-    # 不提前 return：每个候选都做一次常数时间比较，结果用按位或汇总。
-    matched = False
-    for candidate in candidates:
-        matched = hmac.compare_digest(provided, candidate) or matched
-    return matched
+        return None
+    matches = [hmac.compare_digest(provided, candidate) for _name, candidate in candidates]
+    if not any(matches):
+        return None
+    return candidates[matches.index(True)][0]
 
 
 def _passthrough_headers(upstream_headers: httpx.Headers) -> dict[str, str]:
@@ -383,10 +453,10 @@ def _build_upstream_headers(request_headers: Any, *, api_key: str, proxy_path: s
     return headers
 
 
-def _read_pool_status(pool: KeyPool) -> tuple[list[int], list[dict[str, Any]]]:
-    """读一次池子的在飞数 + 冷却快照（同步 Redis 读，供 ``asyncio.to_thread`` 调用）。"""
+def _read_pool_status(pool: KeyPool) -> tuple[list[int], list[dict[str, Any]], list[dict[str, Any]]]:
+    """读一次池子的在飞数 + 冷却快照 + 60 秒 rpm/tpm 快照（同步 Redis 读，供 ``asyncio.to_thread`` 调用）。"""
     active = pool.active_counts
-    return active, pool.snapshot()
+    return active, pool.snapshot(), pool.rate_snapshot()
 
 
 def _json_error(status_code: int, message: str, *, code: str, retry_after: int | None = None) -> Any:
@@ -398,6 +468,190 @@ def _json_error(status_code: int, message: str, *, code: str, retry_after: int |
         status_code=status_code,
         headers=headers,
     )
+
+
+#: 非流式响应体最多缓存多少字节用于解析 usage（超出则放弃统计，按 0 处理）。
+_USAGE_BODY_MAX_BYTES = 1024 * 1024
+#: 流式 SSE 单行缓冲上限（超出则丢弃该行缓冲，避免无界占用内存）。
+_USAGE_SSE_LINE_MAX_BYTES = 1024 * 1024
+
+
+def _nonneg_int(value: Any) -> int:
+    """把 usage 字段转成非负 int（bool / 非数字 / 负数按 0）。"""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _first_usage_int(usage: Mapping[str, Any], *keys: str) -> int:
+    """按顺序取 usage 里第一个存在的整数字段。"""
+    for key in keys:
+        if key in usage:
+            return _nonneg_int(usage.get(key))
+    return 0
+
+
+class _UsageAccumulator:
+    """跨 SSE 事件/整段 JSON 累计 usage（兼容 OpenAI chat/responses 与 Anthropic messages）。
+
+    - OpenAI chat：``usage.prompt_tokens`` / ``completion_tokens`` / ``total_tokens``；
+    - OpenAI responses：``usage.input_tokens`` / ``output_tokens`` / ``total_tokens``；
+    - Anthropic messages：非流式 ``usage.input_tokens`` / ``output_tokens``；流式
+      ``message_start.message.usage``（输入）与 ``message_delta.usage``（输出）。
+
+    分片事件按字段取最大值累计（Anthropic 的输入/输出常分在两个事件里，取 max 后再相加），
+    绝不记录任何正文内容。
+    """
+
+    def __init__(self) -> None:
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.total_tokens = 0
+
+    def observe(self, payload: Any) -> None:
+        if not isinstance(payload, Mapping):
+            return
+        self._observe_usage(payload.get("usage"))
+        message = payload.get("message")
+        if isinstance(message, Mapping):
+            self._observe_usage(message.get("usage"))
+        response = payload.get("response")
+        if isinstance(response, Mapping):
+            self._observe_usage(response.get("usage"))
+
+    def _observe_usage(self, usage: Any) -> None:
+        if not isinstance(usage, Mapping):
+            return
+        prompt = _first_usage_int(usage, "prompt_tokens", "input_tokens")
+        completion = _first_usage_int(usage, "completion_tokens", "output_tokens")
+        total = _first_usage_int(usage, "total_tokens")
+        self.prompt_tokens = max(self.prompt_tokens, prompt)
+        self.completion_tokens = max(self.completion_tokens, completion)
+        self.total_tokens = max(self.total_tokens, total, self.prompt_tokens + self.completion_tokens)
+
+    @property
+    def total(self) -> int:
+        return max(0, self.total_tokens)
+
+
+class _ResponseUsageParser:
+    """增量解析上游响应的 token 用量（只取 usage 数字，不保留正文）。
+
+    上游响应在本 Broker 里一律以 ``aiter_bytes`` 透传（不论客户端是否流式），所以这里
+    同时处理两种形态：``text/event-stream`` 按行扫描 ``data:`` 里的 JSON；其它响应在
+    体积不超过 :data:`_USAGE_BODY_MAX_BYTES` 时整段缓存、结束时解析一次 JSON。
+    解析失败/缺失/超限一律按 0（保持原有行为，不影响转发）。
+    """
+
+    def __init__(self, *, content_type: str = "") -> None:
+        self._sse = "text/event-stream" in (content_type or "").lower()
+        self._acc = _UsageAccumulator()
+        self._buffer = bytearray()
+        self._stopped = False
+        self._limit = _USAGE_SSE_LINE_MAX_BYTES if self._sse else _USAGE_BODY_MAX_BYTES
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk or self._stopped:
+            return
+        if not self._sse:
+            if len(self._buffer) + len(chunk) > self._limit:
+                # 响应体过大：放弃统计，不能让审计缓存拖垮内存。
+                self._stopped = True
+                self._buffer.clear()
+                return
+            self._buffer.extend(chunk)
+            return
+        self._buffer.extend(chunk)
+        self._drain_sse(final=False)
+
+    def finish(self) -> int:
+        """收尾并返回累计的 total tokens（解析不到按 0）。"""
+        if self._sse:
+            self._drain_sse(final=True)
+        elif self._buffer and not self._stopped:
+            self._observe_json(bytes(self._buffer))
+        self._buffer.clear()
+        return self._acc.total
+
+    def _drain_sse(self, *, final: bool) -> None:
+        while True:
+            idx = self._buffer.find(b"\n")
+            if idx < 0:
+                break
+            line = bytes(self._buffer[:idx])
+            del self._buffer[: idx + 1]
+            self._observe_sse_line(line)
+        if len(self._buffer) > self._limit:
+            # 单行超长（多半是模型大段输出）：丢弃缓冲，后续行照常解析。
+            self._buffer.clear()
+        if final and self._buffer:
+            self._observe_sse_line(bytes(self._buffer))
+            self._buffer.clear()
+
+    def _observe_sse_line(self, line: bytes) -> None:
+        text = line.strip()
+        if not text.startswith(b"data:"):
+            return
+        data = text[5:].strip()
+        if not data or data == b"[DONE]":
+            return
+        self._observe_json(data)
+
+    def _observe_json(self, raw: bytes) -> None:
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return
+        self._acc.observe(payload)
+
+
+class _RequestAudit:
+    """单次代理请求的结构化审计状态（只含调用方/平台/模型/状态/耗时/用量，绝不含 body/key/token）。"""
+
+    def __init__(self, *, method: str = "", path: str = "") -> None:
+        self.started = time.monotonic()
+        self.caller = "unauthenticated"
+        self.provider = ""
+        self.model = "*"
+        self.status = 500
+        self.tokens = 0
+        self.provider_override = False
+        self.method = method
+        self.path = path
+        self._deferred = False
+        self._logged = False
+
+    def defer(self) -> None:
+        """流式响应：本函数返回时流还没跑完，审计改到流收口时再落。"""
+        self._deferred = True
+
+    @property
+    def deferred(self) -> bool:
+        return self._deferred
+
+    def emit(self) -> None:
+        """写一行 ``broker_request`` 结构化审计（幂等；异常/断连路径也会调用）。"""
+        if self._logged:
+            return
+        self._logged = True
+        duration_ms = round(max(0.0, (time.monotonic() - self.started) * 1000.0), 1)
+        logger.info(
+            "broker_request",
+            extra={
+                "caller": self.caller,
+                "provider": self.provider or "-",
+                "model": self.model or "*",
+                "status": int(self.status),
+                "duration_ms": duration_ms,
+                "tokens": int(self.tokens),
+                "method": self.method or "-",
+                "path": self.path or "-",
+                "provider_override": bool(self.provider_override),
+            },
+        )
 
 
 #: 流式响应结束后要跑的收口回调（尽量零参）。
@@ -495,11 +749,21 @@ class _RequestBudget:
         self._upstream: httpx.Response | None = None
         self._handed_off = False
         self._finished = False
+        self._tokens = 0
 
     @property
     def handed_off(self) -> bool:
         """租约与配额的生命周期是否已转交给流式响应。"""
         return self._handed_off
+
+    @property
+    def tokens(self) -> int:
+        """本请求从上游响应解析到的 token 总量（未拿到按 0）。"""
+        return self._tokens
+
+    def add_tokens(self, tokens: int) -> None:
+        """累计本请求 tokens（供归还租约时回传 KeyPool 的 60s 滑窗）。"""
+        self._tokens += _nonneg_int(tokens)
 
     async def acquire_inflight(self) -> bool:
         return await self._inflight.acquire()
@@ -519,6 +783,7 @@ class _RequestBudget:
         success: bool,
         error: BaseException | None = None,
         cooldown_seconds: float | None = None,
+        tokens: int | None = None,
     ) -> None:
         """停掉心跳并归还当前租约（幂等：没持着租约就什么都不做）。"""
         lease, self._lease = self._lease, None
@@ -526,6 +791,7 @@ class _RequestBudget:
         await _cancel_task(heartbeat)
         if lease is None:
             return
+        charged = self._tokens if tokens is None else _nonneg_int(tokens)
         await _release_lease(
             self._pool,
             lease,
@@ -533,6 +799,7 @@ class _RequestBudget:
             model=self.model,
             error=error,
             cooldown_seconds=cooldown_seconds,
+            tokens=charged,
         )
 
     async def finish(self, *, success: bool = False, error: BaseException | None = None) -> None:
@@ -610,18 +877,23 @@ class KeyBrokerApp:
         provider_loader: ProviderLoader | None = None,
         http_client: httpx.AsyncClient | None = None,
         auth_token: str | None = None,
-        auth_tokens: Iterable[str] | None = None,
+        auth_tokens: Iterable[str] | Mapping[str, str] | None = None,
+        auth_identities: Mapping[str, str] | None = None,
         allow_unauth: bool | None = None,
     ) -> None:
         self._provider_loader: ProviderLoader = provider_loader or _default_load_providers
         self._external_client = http_client
         self._client: httpx.AsyncClient | None = http_client
-        if auth_tokens is not None:
-            self._auth_tokens: tuple[str, ...] = tuple(token for token in auth_tokens if token)
+        if auth_identities is not None:
+            self._auth_identities: dict[str, str] = dict(_normalize_auth_identities(auth_identities))
+        elif auth_tokens is not None:
+            self._auth_identities = dict(_normalize_auth_identities(auth_tokens))
         elif auth_token is not None:
-            self._auth_tokens = (auth_token,) if auth_token else ()
+            self._auth_identities = {"default": auth_token} if auth_token else {}
         else:
-            self._auth_tokens = broker_auth_tokens()
+            self._auth_identities = broker_auth_identities()
+        # 兼容视图：仍保留令牌元组（既有调用方/测试按“已配令牌数”判断是否启用鉴权）。
+        self._auth_tokens: tuple[str, ...] = tuple(self._auth_identities.values())
         # 构造期不留「空令牌即放行」的静默默认：未显式注入 allow_unauth 时读环境变量，
         # 默认 False（缺令牌时所有需要鉴权的入口一律 401，C-08）。
         self._allow_unauth = allow_unauth if allow_unauth is not None else broker_allow_unauth()
@@ -630,16 +902,20 @@ class KeyBrokerApp:
         self._client_window = -1
         self._client_counts: dict[str, int] = {}
 
-    def _client_retry_after(self, headers: Any) -> int:
-        """鉴权成功后按凭据计数。仅在当前事件循环使用，不记录令牌或请求内容。"""
+    def _client_retry_after(self, headers: Any, *, caller: str | None = None) -> int:
+        """鉴权成功后按调用方计数。仅在当前事件循环使用，不记录令牌或请求内容。"""
         if not self._client_rpm:
             return 0
         window, elapsed = divmod(int(time.monotonic()), 60)
         if window != self._client_window:
             self._client_counts.clear()
             self._client_window = window
-        # 显式匿名模式共享一个桶。正常模式下键的数量受已配置凭据数限制。
-        client = _extract_client_token(headers) if self._auth_tokens else ""
+        # 显式匿名模式共享一个桶。正常模式下键的数量受已配置凭据/调用方数限制；
+        # 计数键用调用方名而不是原始令牌，避免把令牌明文留在进程字典里。
+        if caller is not None:
+            client = caller
+        else:
+            client = _extract_client_token(headers) if self._auth_tokens else ""
         count = self._client_counts.get(client, 0)
         if count >= self._client_rpm:
             return 60 - elapsed
@@ -683,7 +959,7 @@ class KeyBrokerApp:
     async def handle_status(self, request: Any) -> Any:
         from starlette.responses import JSONResponse
 
-        if not _check_auth(request.headers, self._auth_tokens, allow_unauth=self._allow_unauth):
+        if _check_auth(request.headers, self._auth_identities, allow_unauth=self._allow_unauth) is None:
             return _json_error(401, "invalid broker token", code="authentication_error")
 
         providers = await self._provider_loader()
@@ -692,9 +968,9 @@ class KeyBrokerApp:
             if not provider.enabled:
                 continue
             pool = self._pool_for(provider)
-            # active_counts / snapshot 内部是同步 redis-py 读（ZCARD/ZRANGE）：必须挪出事件循环，
-            # 否则运维一刷 /broker/status 就卡住所有在飞 SSE。
-            active, snap = await asyncio.to_thread(_read_pool_status, pool)
+            # active_counts / snapshot / rate_snapshot 内部是同步 redis-py 读（ZCARD/ZRANGE）：
+            # 必须挪出事件循环，否则运维一刷 /broker/status 就卡住所有在飞 SSE。
+            active, snap, rate = await asyncio.to_thread(_read_pool_status, pool)
             key_count = len(pool.keys)
             limit = pool.configured_limit
             rows.append(
@@ -708,6 +984,9 @@ class KeyBrokerApp:
                     "active_per_key": active,
                     "cooling_count": sum(1 for item in snap if item.get("cooling")),
                     "snapshot": snap,
+                    "rate_snapshot": rate,
+                    "requests_60s_total": sum(int(item.get("requests_60s") or 0) for item in rate),
+                    "tokens_60s_total": sum(int(item.get("tokens_60s") or 0) for item in rate),
                 }
             )
         return JSONResponse(
@@ -719,90 +998,134 @@ class KeyBrokerApp:
         )
 
     async def handle_proxy(self, request: Any) -> Any:
-        """代理入口：鉴权/白名单/体积 → 选平台 → （带入口配额地）占 Key 槽位转发。"""
-        if not _check_auth(request.headers, self._auth_tokens, allow_unauth=self._allow_unauth):
-            return _json_error(401, "invalid broker token", code="authentication_error")
+        """代理入口：鉴权/白名单/体积 → 选平台 → （带入口配额地）占 Key 槽位转发。
 
-        proxy_path = _normalize_proxy_path(request.url.path)
-        if proxy_path is None:
-            return _json_error(403, f"path not allowed: {request.url.path}", code="forbidden_path")
-
-        retry_after = self._client_retry_after(request.headers)
-        if retry_after:
-            return _json_error(429, "client request limit reached", code="client_rate_limited", retry_after=retry_after)
-
-        content_length = request.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
-            return _json_error(413, "request body too large", code="payload_too_large")
-
-        body = await request.body()
-        if len(body) > _MAX_BODY_BYTES:
-            return _json_error(413, "request body too large", code="payload_too_large")
-
-        model = _extract_model(body, request.query_params.get("model", ""))
-        preferred_provider = str(request.headers.get("x-fachuan-provider") or "").strip()
-        providers = await self._provider_loader()
-        provider = _pick_provider(providers, model, preferred_name=preferred_provider)
-        if provider is None:
-            has_enabled = any(p.enabled and p.base_url for p in providers)
-            if model and has_enabled:
-                return _json_error(
-                    503,
-                    f"model {model!r} is not declared by any enabled LLMProvider",
-                    code="model_not_declared",
-                )
-            return _json_error(503, "no enabled LLMProvider configured", code="provider_unavailable")
-
-        upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)
-        if upstream_url is None:
-            return _json_error(503, "invalid upstream provider base_url", code="provider_misconfigured")
-        if not model_origin_allowed(upstream_url):
-            return _json_error(403, "model destination not permitted", code="model_origin_denied")
-
-        # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
-        if not provider.api_keys:
-            return await self._forward_keyless(
-                request, upstream_url, proxy_path, body, timeout=float(provider.timeout or 300.0)
-            )
-
-        pool = self._pool_for(provider)
-        if model and not pool.has_key_for(model):
-            return _json_error(
-                403,
-                f"provider {provider.name!r} has no key authorized for model {model!r}",
-                code="model_not_authorized",
-            )
-
-        budget = _RequestBudget(self._inflight, pool, model)
-        if not await budget.acquire_inflight():
-            logger.warning(
-                "Key Broker 入口并发已满（上限 %d，等了 %.2fs）：provider=%s model=%s → 立刻 429",
-                self._inflight.limit,
-                broker_overload_wait_seconds(),
-                provider.name,
-                model or "*",
-            )
-            return _json_error(
-                429,
-                "broker overloaded: too many in-flight requests, please retry",
-                code="broker_overloaded",
-                retry_after=1,
-            )
+        逐请求结构化审计 ``broker_request`` 只记 caller/provider/model/status/duration_ms/
+        tokens/method/path/provider_override，绝不记请求体、Key 或 token 明文；错误路径
+        （401/403/413/429/5xx）同样落审计。
+        """
+        url = getattr(request, "url", None)
+        # 初始 path 留空：白名单校验通过前绝不把原始请求路径写进审计（防把凭据/隐私带进日志）。
+        audit = _RequestAudit(
+            method=str(getattr(request, "method", "") or ""),
+            path="",
+        )
         try:
-            return await self._forward_with_lease(
-                request,
-                provider=provider,
-                pool=pool,
-                budget=budget,
-                proxy_path=proxy_path,
-                upstream_url=upstream_url,
-                body=body,
-            )
+            caller = _check_auth(request.headers, self._auth_identities, allow_unauth=self._allow_unauth)
+            if caller is None:
+                audit.status = 401
+                return _json_error(401, "invalid broker token", code="authentication_error")
+            audit.caller = caller
+
+            proxy_path = _normalize_proxy_path(request.url.path)
+            if proxy_path is None:
+                audit.status = 403
+                audit.path = "-"
+                return _json_error(403, f"path not allowed: {request.url.path}", code="forbidden_path")
+            audit.path = proxy_path
+
+            retry_after = self._client_retry_after(request.headers, caller=caller)
+            if retry_after:
+                audit.status = 429
+                return _json_error(
+                    429, "client request limit reached", code="client_rate_limited", retry_after=retry_after
+                )
+
+            content_length = request.headers.get("content-length")
+            if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
+                audit.status = 413
+                return _json_error(413, "request body too large", code="payload_too_large")
+
+            body = await request.body()
+            if len(body) > _MAX_BODY_BYTES:
+                audit.status = 413
+                return _json_error(413, "request body too large", code="payload_too_large")
+
+            model = _extract_model(body, request.query_params.get("model", ""))
+            audit.model = model or "*"
+            preferred_provider = str(request.headers.get("x-fachuan-provider") or "").strip()
+            audit.provider_override = bool(preferred_provider)
+            if preferred_provider and not broker_provider_override_allowed():
+                audit.status = 403
+                return _json_error(403, "x-fachuan-provider override is disabled", code="provider_override_forbidden")
+            providers = await self._provider_loader()
+            provider = _pick_provider(providers, model, preferred_name=preferred_provider)
+            if provider is None:
+                has_enabled = any(p.enabled and p.base_url for p in providers)
+                if model and has_enabled:
+                    audit.status = 503
+                    return _json_error(
+                        503,
+                        f"model {model!r} is not declared by any enabled LLMProvider",
+                        code="model_not_declared",
+                    )
+                audit.status = 503
+                return _json_error(503, "no enabled LLMProvider configured", code="provider_unavailable")
+            audit.provider = provider.name
+
+            upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)
+            if upstream_url is None:
+                audit.status = 503
+                return _json_error(503, "invalid upstream provider base_url", code="provider_misconfigured")
+            if not model_origin_allowed(upstream_url):
+                audit.status = 403
+                return _json_error(403, "model destination not permitted", code="model_origin_denied")
+
+            # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
+            if not provider.api_keys:
+                resp = await self._forward_keyless(
+                    request, upstream_url, proxy_path, body, timeout=float(provider.timeout or 300.0), audit=audit
+                )
+                audit.status = int(getattr(resp, "status_code", 502))
+                return resp
+
+            pool = self._pool_for(provider)
+            if model and not pool.has_key_for(model):
+                audit.status = 403
+                return _json_error(
+                    403,
+                    f"provider {provider.name!r} has no key authorized for model {model!r}",
+                    code="model_not_authorized",
+                )
+
+            budget = _RequestBudget(self._inflight, pool, model)
+            if not await budget.acquire_inflight():
+                logger.warning(
+                    "Key Broker 入口并发已满（上限 %d，等了 %.2fs）：provider=%s model=%s → 立刻 429",
+                    self._inflight.limit,
+                    broker_overload_wait_seconds(),
+                    provider.name,
+                    model or "*",
+                )
+                audit.status = 429
+                return _json_error(
+                    429,
+                    "broker overloaded: too many in-flight requests, please retry",
+                    code="broker_overloaded",
+                    retry_after=1,
+                )
+            try:
+                resp = await self._forward_with_lease(
+                    request,
+                    provider=provider,
+                    pool=pool,
+                    budget=budget,
+                    proxy_path=proxy_path,
+                    upstream_url=upstream_url,
+                    body=body,
+                    audit=audit,
+                )
+                audit.status = int(getattr(resp, "status_code", 500))
+                return resp
+            finally:
+                # 流式响应已交付时收口交给响应的 __call__ finally；其余任何退出路径（错误响应、
+                # 未预期异常、客户端在等 Key 时取消）都在这里兜底。finish 幂等，不会双释放。
+                if not budget.handed_off:
+                    await budget.finish()
         finally:
-            # 流式响应已交付时收口交给响应的 __call__ finally；其余任何退出路径（错误响应、
-            # 未预期异常、客户端在等 Key 时取消）都在这里兜底。finish 幂等，不会双释放。
-            if not budget.handed_off:
-                await budget.finish()
+            # 流式响应的审计在流收口时落；其余路径（含未预期异常）在此落。
+            if not audit.deferred:
+                audit.emit()
 
     async def _forward_with_lease(
         self,
@@ -814,6 +1137,7 @@ class KeyBrokerApp:
         proxy_path: str,
         upstream_url: str,
         body: bytes,
+        audit: _RequestAudit | None = None,
     ) -> Any:
         """占 Key 槽位 → 透明换 Key 重试 → 流式透传（租约/心跳/配额统一由 ``budget`` 收口）。"""
         from starlette.responses import Response
@@ -901,12 +1225,25 @@ class KeyBrokerApp:
             resp_headers = _passthrough_headers(upstream_resp.headers)
 
             budget.hold_stream(upstream_resp)
+            usage_parser = _ResponseUsageParser(content_type=upstream_resp.headers.get("content-type", ""))
+            tokens_collected = False
+
+            def _collect_usage() -> None:
+                nonlocal tokens_collected
+                if tokens_collected:
+                    return
+                tokens_collected = True
+                budget.add_tokens(usage_parser.finish())
+
+            if audit is not None:
+                audit.status = int(upstream_resp.status_code)
 
             async def _stream_body(_resp: httpx.Response = upstream_resp) -> Any:
                 ok = False
                 stream_exc: BaseException | None = None
                 try:
                     async for chunk in _resp.aiter_bytes():
+                        usage_parser.feed(chunk)
                         yield chunk
                     ok = True
                 except (GeneratorExit, asyncio.CancelledError):
@@ -916,14 +1253,39 @@ class KeyBrokerApp:
                     stream_exc = exc
                     raise
                 finally:
-                    await budget.finish(success=ok, error=None if ok else stream_exc)
+                    # 先解析 usage 再归还租约：tokens 必须随 release_lease 回传 KeyPool 的
+                    # 60 秒滑窗，否则经 Broker 的 tpm 恒为 0。
+                    _collect_usage()
+                    try:
+                        await budget.finish(success=ok, error=None if ok else stream_exc)
+                    finally:
+                        if audit is not None:
+                            audit.tokens = budget.tokens
+                            audit.emit()
 
-            return _streaming_response(
+            finish_hook = budget.handoff()
+
+            async def _on_stream_finish() -> None:
+                # 生成器已正常跑完时本钩子只兜底幂等；客户端在响应开始前断开（生成器一次
+                # 都没迭代）时，这里负责归还租约并落审计（usage 为 0）。
+                _collect_usage()
+                try:
+                    await finish_hook()
+                finally:
+                    if audit is not None:
+                        audit.tokens = budget.tokens
+                        audit.emit()
+
+            response = _streaming_response(
                 _stream_body(),
                 status_code=upstream_resp.status_code,
                 headers=resp_headers,
-                on_finish=budget.handoff(),
+                on_finish=_on_stream_finish,
             )
+            if audit is not None:
+                # 到这里流式响应确定已交付，审计改由流收口时落（见 _on_stream_finish）。
+                audit.defer()
+            return response
 
         # 所有尝试均未成功
         if last_error_resp is not None:
@@ -943,7 +1305,14 @@ class KeyBrokerApp:
         return _json_error(503, f"provider {provider.name!r} has no available key", code="no_available_key")
 
     async def _forward_keyless(
-        self, request: Any, upstream_url: str, proxy_path: str, body: bytes, *, timeout: float
+        self,
+        request: Any,
+        upstream_url: str,
+        proxy_path: str,
+        body: bytes,
+        *,
+        timeout: float,
+        audit: _RequestAudit | None = None,
     ) -> Any:
         client = self._get_client()
         headers = _build_upstream_headers(request.headers, api_key="", proxy_path=proxy_path)
@@ -954,6 +1323,8 @@ class KeyBrokerApp:
             return _json_error(502, f"upstream transport error: {type(exc).__name__}", code="bad_gateway")
 
         resp_headers = _passthrough_headers(upstream_resp.headers)
+        if audit is not None:
+            audit.status = int(upstream_resp.status_code)
 
         async def _close_upstream() -> None:
             with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
@@ -966,12 +1337,22 @@ class KeyBrokerApp:
             finally:
                 await _close_upstream()
 
-        return _streaming_response(
+        async def _on_finish() -> None:
+            try:
+                await _close_upstream()
+            finally:
+                if audit is not None:
+                    audit.emit()
+
+        response = _streaming_response(
             _stream_keyless(),
             status_code=upstream_resp.status_code,
             headers=resp_headers,
-            on_finish=_close_upstream,
+            on_finish=_on_finish,
         )
+        if audit is not None:
+            audit.defer()
+        return response
 
     def asgi_app(self) -> Any:
         from starlette.applications import Starlette
@@ -1007,7 +1388,8 @@ def create_broker_app(
     provider_loader: ProviderLoader | None = None,
     http_client: httpx.AsyncClient | None = None,
     auth_token: str | None = None,
-    auth_tokens: Iterable[str] | None = None,
+    auth_tokens: Iterable[str] | Mapping[str, str] | None = None,
+    auth_identities: Mapping[str, str] | None = None,
     allow_unauth: bool | None = None,
 ) -> Any:
     """创建中央 Key Broker ASGI 应用（供 uvicorn 与单测复用）。"""
@@ -1016,6 +1398,7 @@ def create_broker_app(
         http_client=http_client,
         auth_token=auth_token,
         auth_tokens=auth_tokens,
+        auth_identities=auth_identities,
         allow_unauth=allow_unauth,
     ).asgi_app()
 
@@ -1127,6 +1510,7 @@ if __name__ == "__main__":  # pragma: no cover
 
 __all__ = [
     "ALLOWED_PROXY_PATHS",
+    "BROKER_ALLOW_PROVIDER_OVERRIDE_ENV",
     "BROKER_ALLOW_UNAUTH_ENV",
     "BROKER_HOST_ENV",
     "BROKER_MAX_INFLIGHT_ENV",
@@ -1145,10 +1529,12 @@ __all__ = [
     "DEFAULT_BROKER_WORKERS",
     "KeyBrokerApp",
     "broker_allow_unauth",
+    "broker_auth_identities",
     "broker_auth_tokens",
     "broker_enabled",
     "broker_max_inflight",
     "broker_overload_wait_seconds",
+    "broker_provider_override_allowed",
     "broker_request_wait_seconds",
     "broker_token",
     "broker_url",
