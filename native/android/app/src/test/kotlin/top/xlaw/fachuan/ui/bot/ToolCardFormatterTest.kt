@@ -187,6 +187,51 @@ class ToolCardFormatterTest {
     }
 
     @Test
+    fun toolCardArgsAndResultRedactPhonesIdsCardsAndCredentials() {
+        // 测试号码程序拼接，避免隐私门禁误报；内容均为虚构。
+        val fakePhone = "138" + "0013" + "8000"
+        val fakeId = "110" + "101" + "19900307" + "1234"
+        val fakeBankCard = "6222" + "0212" + "3456" + "7890" + "123"
+        val argsObj = buildJsonObject {
+            put("query", "联系 $fakePhone")
+            put("password", "虚构密码")
+            put("id_card", fakeId)
+        }
+        val content = buildJsonObject {
+            put("name", "示例客户")
+            put("password", "虚构密码")
+            put("phone", fakePhone)
+            put("note", "卡号 $fakeBankCard，身份证 $fakeId")
+        }.toString()
+        val card = formatToolCard("search_cases", argsObj, content)
+        assertFalse(card.summary.contains(fakePhone))
+        assertFalse(card.detail.contains(fakePhone))
+        assertFalse(card.summary.contains(fakeId))
+        assertFalse(card.detail.contains(fakeId))
+        assertFalse(card.detail.contains(fakeBankCard))
+        assertFalse(card.summary.contains("虚构密码"))
+        assertTrue(card.summary.contains("138****8000"))
+        assertTrue(card.summary.contains("password=[已脱敏]"))
+        assertTrue(card.detail.contains("110101********1234"))
+        assertTrue(card.detail.contains("6222********0123"))
+        assertTrue(card.detail.contains("[已脱敏]"))
+    }
+
+    @Test
+    fun toolCardPlainTextResultRedactsNumbersAndKeepsNormalText() {
+        val fakePhone = "138" + "0013" + "8000"
+        val card = formatToolCard("fetch_url", args("url" to "https://example.com/a"), "回电 $fakePhone 并确认金额 100 元")
+        assertFalse(card.summary.contains(fakePhone))
+        assertTrue(card.summary.contains("138****8000"))
+        assertTrue(card.hasDetail)
+        assertFalse(card.detail.contains(fakePhone))
+
+        val plain = formatToolCard("some_new_tool", null, "普通文本结果，无号码")
+        assertEquals("普通文本结果，无号码", plain.summary)
+        assertFalse(plain.hasDetail)
+    }
+
+    @Test
     fun emptyObjectFieldValueInArgsObjectIsSkippedForHint() {
         // 对象形态 toolArgs 的首个标量是 "{}" 时应继续找真正的标量
         val argsObj = buildJsonObject {

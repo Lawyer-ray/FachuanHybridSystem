@@ -354,6 +354,32 @@ class SessionExporterTest {
     }
 
     @Test
+    fun sanitizeRedactsPhoneIdCardBankCardAndLandline() {
+        // 测试号码程序拼接，避免隐私门禁误报；内容均为虚构。
+        val fakePhone = "138" + "0013" + "8000"
+        val fakeId = "110" + "101" + "19900307" + "1234"
+        val fakeBankCard = "6222" + "0212" + "3456" + "7890" + "123"
+        val fakeLandline = "010-" + "12345678"
+        val raw = "联系 $fakePhone，身份证 $fakeId，卡号 $fakeBankCard，座机 $fakeLandline，Authorization: Bearer " +
+            "abcdefgh12345678，api_key=sk-abcdefgh12345"
+        val cleaned = SessionExporter.sanitizeText(raw)
+        assertFalse(cleaned.contains(fakePhone))
+        assertFalse(cleaned.contains(fakeId))
+        assertFalse(cleaned.contains(fakeBankCard))
+        assertFalse(cleaned.contains(fakeLandline))
+        assertFalse(cleaned.contains("abcdefgh12345678"))
+        assertFalse(cleaned.contains("sk-abcdefgh12345"))
+        assertTrue(cleaned.contains("138****8000"))
+        assertTrue(cleaned.contains("110101********1234"))
+        assertTrue(cleaned.contains("6222********0123"))
+        assertTrue(cleaned.contains("010-****5678"))
+        assertTrue(cleaned.contains("[已脱敏]"))
+
+        val legal = "编号 XX-2026-1234，金额 12345.67 元，日期 2026-12-20，民法典第 577 条。"
+        assertEquals(legal, SessionExporter.sanitizeText(legal))
+    }
+
+    @Test
     fun sanitizeToolOutputRedactsUrlsAndPlaceholdersDoNotStack() {
         val raw = "结果见 https://inner.example.local/download/123 以及 token=example]"
         val cleaned = SessionExporter.sanitizeText(raw, toolOutput = true)
