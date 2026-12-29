@@ -123,6 +123,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
         hint="检测到本机 PostgreSQL 集群 ${ver}/${name}（状态 ${status:-未知}），请运行：sudo pg_ctlcluster ${ver} ${name} start（或 sudo systemctl start postgresql）"
       fi
     fi
+  else
+    # RPM 系（openEuler / 麒麟服务器）没有 pg_lsclusters，改用 systemd 单元名给指引
+    unit=$(systemctl list-unit-files 'postgres*' 2>/dev/null | awk '{print $1}' | grep -E '^postgres(ql)?(-[0-9]+)?\.service$' | head -1 || true)
+    if [[ -n "${unit}" ]]; then
+      hint="检测到 PostgreSQL 单元 ${unit}，请运行：sudo systemctl start ${unit}"
+    fi
   fi
   log "${hint}"
   wait_for_ready "${TIMEOUT}" "等待 PostgreSQL 就绪" && { ok "PostgreSQL 已就绪: ${PG_HOST}:${PG_PORT}"; exit 0; }
