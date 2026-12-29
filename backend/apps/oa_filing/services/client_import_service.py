@@ -61,7 +61,7 @@ class ClientImportService:
 
         import django
 
-        from apps.oa_filing.services.oa_firm_registry import create_adapter
+        from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME, create_adapter
 
         logger.info("开始导入客户，session_id=%d headless=%s limit=%s", self._session.id, headless, limit)
 
@@ -81,7 +81,7 @@ class ClientImportService:
                 progress_message="正在登录OA并查找当事人列表",
             )
 
-            site_name = self.credential.site_name if self.credential else "金诚同达OA"
+            site_name = self.credential.site_name if self.credential else DEFAULT_SITE_NAME
             adapter = create_adapter(
                 site_name,
                 str(self.credential.account),

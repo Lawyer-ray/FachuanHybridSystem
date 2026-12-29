@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -467,6 +468,54 @@ class TestMediaObjectAcl:
         assert denied.status_code == 403
         assert allowed.status_code == 200
         assert b"".join(allowed.streaming_content) == b"%PDF-1.4"
+
+
+@pytest.mark.django_db
+class TestSensitiveMediaAccessAudit:
+    """敏感客户媒体放行审计：结构化日志只带 user_id/prefix/reason/request_id，不带文件名。"""
+
+    def test_sensitive_prefix_allow_logs_structured_audit_without_filename(
+        self, media_root: Any, media_user: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from django.contrib.auth.models import Permission
+
+        from apps.client.models import Client, ClientIdentityDoc
+
+        perm = Permission.objects.get(content_type__app_label="client", codename="view_client")
+        media_user.user_permissions.add(perm)
+        client = Client.objects.create(name="媒体审计占位客户", client_type=Client.NATURAL)
+        filename = "audit_placeholder_scan.pdf"
+        rel = f"client_docs/{client.pk}/{filename}"
+        ClientIdentityDoc.objects.create(client=client, doc_type=ClientIdentityDoc.ID_CARD, file_path=rel)
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+
+        with caplog.at_level(logging.INFO, logger="apps.core.media"), override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+
+        assert response.status_code == 200
+        audit_records = [r for r in caplog.records if r.getMessage() == "media_sensitive_access"]
+        assert len(audit_records) == 1
+        record = audit_records[0]
+        assert record.levelno == logging.INFO
+        assert record.user_id == media_user.id
+        assert record.prefix == "client_docs"
+        assert record.reason == "client_identity_doc"
+        assert hasattr(record, "request_id")
+        assert filename not in caplog.text
+
+    def test_non_sensitive_prefix_allow_does_not_log_sensitive_audit(
+        self, media_root: Any, media_user: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        rel = _owned_rel(media_user)
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(SAMPLE_CONTENT))
+
+        with caplog.at_level(logging.INFO, logger="apps.core.media"), override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+
+        assert response.status_code == 200
+        assert not any(r.getMessage() == "media_sensitive_access" for r in caplog.records)
 
 
 class TestFrameHeaders:

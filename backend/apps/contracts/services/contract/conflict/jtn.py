@@ -38,13 +38,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from apps.core.exceptions import ExternalServiceError
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
 
 from .verdict import CaseParty, ConflictProjectRow
 
 logger = logging.getLogger(__name__)
 
 #: 账号凭证里律所 OA 的站点名（``AccountCredential.site_name``）。
-JTN_OA_SITE_NAME = "金诚同达OA"  # privacy-allow
+JTN_OA_SITE_NAME = DEFAULT_SITE_NAME
 
 #: 利冲精确检索端点。
 _CONFLICT_ENDPOINT = "https://ims.jtn.com/Handle/ConflictHandler.ashx/Conflict"

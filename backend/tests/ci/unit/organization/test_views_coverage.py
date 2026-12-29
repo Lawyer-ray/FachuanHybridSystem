@@ -22,6 +22,15 @@ def rf() -> RequestFactory:
     return RequestFactory()
 
 
+@pytest.fixture(autouse=True)
+def _clear_rate_limit_cache() -> None:
+    """每个用例前清缓存：register 视图已按 IP+路径限流（AUTH 5/60s），
+    同文件十余次 register() 调用会跨用例累积同一桶，导致后面用例被 429。"""
+    from django.core.cache import cache
+
+    cache.clear()
+
+
 class TestRegisterGet:
     @override_settings(ALLOW_ADMIN_REGISTER=True)
     def test_get_renders_form(self, rf: RequestFactory) -> None:

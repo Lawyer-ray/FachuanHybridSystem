@@ -170,7 +170,13 @@ def _has_client_perm(ctx: _AclContext) -> bool:
     return bool(ClientAccessPolicy().has_perm(ctx.user, "client.view_client"))
 
 
-_CLIENT_MEDIA_ROOTS = {"client_docs", "client_id_cards", "property_clue_attachments", "gsxt_reports"}
+_CLIENT_MEDIA_ROOTS = {
+    "client_docs",
+    "client_identity_docs",
+    "client_id_cards",
+    "property_clue_attachments",
+    "gsxt_reports",
+}
 
 
 def _client_media_owners(ctx: _AclContext) -> set[int | None]:
@@ -257,7 +263,7 @@ def _dispatch(ctx: _AclContext) -> MediaAccessDecision:
         return _resolve_evidence(ctx)
     if top == "contracts":
         return _resolve_contracts(ctx)
-    if top == "client_docs":
+    if top in {"client_docs", "client_identity_docs"}:
         return _resolve_client_docs(ctx)
     if top == "client_id_cards":
         return _allow_by_perm(_has_client_perm(ctx), "client_id_cards")
@@ -475,7 +481,7 @@ def _resolve_contracts(ctx: _AclContext) -> MediaAccessDecision:
 
 
 def _resolve_client_docs(ctx: _AclContext) -> MediaAccessDecision:
-    from apps.client.models import Client, ClientIdentityDoc
+    from apps.client.models import ClientIdentityDoc
 
     if not _has_client_perm(ctx):
         return _deny("client_docs_perm_denied")
@@ -483,12 +489,13 @@ def _resolve_client_docs(ctx: _AclContext) -> MediaAccessDecision:
     if len(ctx.parts) >= 2 and ctx.parts[1] == "recognize":
         return _allow("client_docs_recognize_admin") if ctx.is_admin else _deny("client_docs_recognize_denied")
 
+    # 客户证件目录（client_docs / client_identity_docs）一律以 DB 登记归属为准：
+    # 证件与工商报告落库时都会写 ClientIdentityDoc.file_path（含 GSXT 保存路径
+    # 与上传后改名回写）；不再按「目录里有已存在客户 id」推断，避免目录内孤儿/
+    # 临时产物被任意持有 client.view_client 的用户读取。
     doc = ClientIdentityDoc.objects.filter(file_path__in=_path_candidates(ctx)).only("client_id").first()
     if doc is not None:
         return _allow("client_identity_doc")
-    if len(ctx.parts) >= 3 and _int_segment(ctx.parts[1]) is not None:
-        if Client.objects.filter(pk=int(ctx.parts[1])).exists():
-            return _allow("client_docs_by_client_id")
     return _deny("client_docs_unmapped")
 
 

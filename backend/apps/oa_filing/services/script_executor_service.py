@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from django.apps import apps as django_apps
@@ -19,7 +19,7 @@ from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 from apps.oa_filing.services.session_heartbeat import heartbeat, reap_if_stale
 from apps.oa_filing.services.stamp_lookup_service import lookup_by_file_path
 
-from .oa_firm_registry import create_adapter
+from .oa_firm_registry import DEFAULT_SITE_NAME, create_adapter
 
 logger = logging.getLogger("apps.oa_filing")
 
@@ -373,7 +373,7 @@ class ScriptExecutorService:
     # 盖章
     # ------------------------------------------------------------------
 
-    def execute_stamp(self, file_path: str, user: Any, site_name: str = "金诚同达OA") -> Any:
+    def execute_stamp(self, file_path: str, user: Any, site_name: str = DEFAULT_SITE_NAME) -> Any:
         from apps.oa_filing.models import StampSession, StampSessionStatus
 
         lookup = lookup_by_file_path(file_path)
@@ -428,7 +428,7 @@ class ScriptExecutorService:
     # 归档
     # ------------------------------------------------------------------
 
-    def ensure_open_oa_ready(self, contract_id: int, user: Any, site_name: str = "金诚同达OA") -> None:
+    def ensure_open_oa_ready(self, contract_id: int, user: Any, site_name: str = DEFAULT_SITE_NAME) -> None:
         """「提交归档 / 打开 OA 归档页」前置校验：合同权限 → OA 凭证 → 律所 OA 案号。
 
         校验放在 service 且发生在请求路径上（不是后台线程）：缺凭证时旧代码要到
@@ -450,7 +450,7 @@ class ScriptExecutorService:
         if not str(contract.law_firm_oa_case_number or ""):
             raise OACaseNumberMissingError()
 
-    def execute_archive(self, file_paths: list[str], user: Any, site_name: str = "金诚同达OA") -> Any:
+    def execute_archive(self, file_paths: list[str], user: Any, site_name: str = DEFAULT_SITE_NAME) -> Any:
         from apps.oa_filing.models import ArchiveSession, ArchiveSessionStatus
 
         if not file_paths:
@@ -547,7 +547,7 @@ class ScriptExecutorService:
         threading.Thread(target=_run, daemon=True, name=f"oa-open-{method_name}").start()
 
     def open_oa_page(
-        self, contract_id: int, user: Any, description: str = "详见卷宗", site_name: str = "金诚同达OA"
+        self, contract_id: int, user: Any, description: str = "详见卷宗", site_name: str = DEFAULT_SITE_NAME
     ) -> None:
         """打开 OA 归档页面，填写案件编号和小结，保持浏览器打开。
 
@@ -591,7 +591,7 @@ class ScriptExecutorService:
     # 申请开票
     # ------------------------------------------------------------------
 
-    def open_invoice_page(self, contract_id: int, user: Any, site_name: str = "金诚同达OA") -> None:
+    def open_invoice_page(self, contract_id: int, user: Any, site_name: str = DEFAULT_SITE_NAME) -> None:
         """打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。"""
         from apps.contracts.models import Contract
 
@@ -611,7 +611,7 @@ class ScriptExecutorService:
     # 申请所函盖章
     # ------------------------------------------------------------------
 
-    def open_stamp_page(self, case_id: int, user: Any, site_name: str = "金诚同达OA") -> None:
+    def open_stamp_page(self, case_id: int, user: Any, site_name: str = DEFAULT_SITE_NAME) -> None:
         """打开 OA 盖章页面，登录→搜索案件→填表，保持浏览器打开。"""
         from apps.cases.models import Case
 
@@ -637,7 +637,7 @@ class ScriptExecutorService:
         self,
         keyword: str,
         user: Any,
-        site_name: str = "金诚同达OA",
+        site_name: str = DEFAULT_SITE_NAME,
     ) -> None:
         """打开 OA 利益冲突信息预检页面，填入当事人名称并搜索，保持浏览器打开。"""
         credential = _find_credential(user, site_name)
@@ -650,7 +650,7 @@ class ScriptExecutorService:
     # OA 会话无感刷新（纯 HTTP，供跨 app 调用，不直接 import jtn）
     # ------------------------------------------------------------------
 
-    def refresh_oa_cookies(self, user: Any, site_name: str = "金诚同达OA") -> bool:  # privacy-allow 站点注册表 key
+    def refresh_oa_cookies(self, user: Any, site_name: str = DEFAULT_SITE_NAME) -> bool:
         """纯 HTTP 尝试无感刷新当前用户 OA 登录态并写盘（飞连一键登录 + 账密）；成功返回 True。
 
         供 contracts 利冲等跨 app 场景在遇到 cookie 缺失/网关重定向时先续期一次再重查，
@@ -678,7 +678,7 @@ class ScriptExecutorService:
     def check_oa_session_health(
         self,
         user: Any,
-        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        site_name: str = DEFAULT_SITE_NAME,
         *,
         probe: bool = False,
     ) -> dict[str, Any]:
@@ -731,7 +731,7 @@ class ScriptExecutorService:
     def refresh_oa_session(
         self,
         user: Any,
-        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        site_name: str = DEFAULT_SITE_NAME,
     ) -> dict[str, Any]:
         """无感刷新当前用户 OA 会话；飞连不可用/无凭证时返回 need_qr=True 让前端拉起扫码。"""
         credential = _find_credential(user, site_name)
@@ -753,7 +753,7 @@ class ScriptExecutorService:
     # 案号查 GUID（纯 HTTP 只读）
     # ------------------------------------------------------------------
 
-    def lookup_oa_case_guid(self, case_no: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
+    def lookup_oa_case_guid(self, case_no: str, user: Any, site_name: str = DEFAULT_SITE_NAME) -> list[str]:
         """按案号查询 OA 案件 GUID（案件选择对话框搜索，纯 HTTP；仅当前账号可见的案件）。"""
         credential = _find_credential(user, site_name)
         if credential is None:
@@ -761,10 +761,13 @@ class ScriptExecutorService:
 
         adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         try:
-            return run_coro_sync(
-                adapter.lookup_case_guid(str(case_no).strip(), credential),
-                timeout=60,
-                thread_name_prefix="oa-guid-lookup",
+            return cast(
+                "list[str]",
+                run_coro_sync(
+                    adapter.lookup_case_guid(str(case_no).strip(), credential),
+                    timeout=60,
+                    thread_name_prefix="oa-guid-lookup",
+                ),
             )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
@@ -773,7 +776,7 @@ class ScriptExecutorService:
         self,
         case_no: str,
         user: Any,
-        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        site_name: str = DEFAULT_SITE_NAME,
     ) -> dict[str, Any]:
         """按案号一键查 GUID 并在同一 OA 会话内拉案件详情（新建合同「一键同步」）。
 
@@ -806,7 +809,7 @@ class ScriptExecutorService:
             raise RuntimeError("未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件")
         return {"matched": 1, "guid": guids[0], "oa_data": detail}
 
-    def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
+    def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = DEFAULT_SITE_NAME) -> list[str]:
         """按案名查询 OA 案件 GUID（同一对话框入口 project_name，纯 HTTP 只读）。"""
         credential = _find_credential(user, site_name)
         if credential is None:
@@ -814,15 +817,20 @@ class ScriptExecutorService:
 
         adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         try:
-            return run_coro_sync(
-                adapter.lookup_case_guid_by_name(str(case_name).strip(), credential),
-                timeout=60,
-                thread_name_prefix="oa-guid-lookup",
+            return cast(
+                "list[str]",
+                run_coro_sync(
+                    adapter.lookup_case_guid_by_name(str(case_name).strip(), credential),
+                    timeout=60,
+                    thread_name_prefix="oa-guid-lookup",
+                ),
             )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
-    def search_oa_case_candidates_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[Any]:
+    def search_oa_case_candidates_by_name(
+        self, case_name: str, user: Any, site_name: str = DEFAULT_SITE_NAME
+    ) -> list[Any]:
         """按名称搜 OA 候选案件（带**案号**/案名/链接，纯 HTTP 只读）。
 
         与 `lookup_oa_case_guid_by_name` 走同一条会话与回传口径，区别只在于把列表行
@@ -834,16 +842,19 @@ class ScriptExecutorService:
 
         adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         try:
-            return run_coro_sync(
-                adapter.search_case_candidates_by_name(str(case_name).strip(), credential),
-                timeout=90,
-                thread_name_prefix="oa-candidate-search",
+            return cast(
+                "list[Any]",
+                run_coro_sync(
+                    adapter.search_case_candidates_by_name(str(case_name).strip(), credential),
+                    timeout=90,
+                    thread_name_prefix="oa-candidate-search",
+                ),
             )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def lookup_oa_case_guid_by_customer_name(
-        self, customer_name: str, user: Any, site_name: str = "金诚同达OA"
+        self, customer_name: str, user: Any, site_name: str = DEFAULT_SITE_NAME
     ) -> list[str]:
         """按客户名称查询 OA 案件 GUID（同一对话框入口 project_customer_name，纯 HTTP 只读）。"""
         credential = _find_credential(user, site_name)
@@ -852,10 +863,13 @@ class ScriptExecutorService:
 
         adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         try:
-            return run_coro_sync(
-                adapter.lookup_case_guid_by_customer_name(str(customer_name).strip(), credential),
-                timeout=60,
-                thread_name_prefix="oa-guid-lookup",
+            return cast(
+                "list[str]",
+                run_coro_sync(
+                    adapter.lookup_case_guid_by_customer_name(str(customer_name).strip(), credential),
+                    timeout=60,
+                    thread_name_prefix="oa-guid-lookup",
+                ),
             )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
@@ -864,7 +878,7 @@ class ScriptExecutorService:
         self,
         keyid: str,
         user: Any,
-        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        site_name: str = DEFAULT_SITE_NAME,
     ) -> Any:
         """按律所ID（OA 案件 GUID）拉取案件详情（客户 / 案件信息 / 利冲，纯 HTTP 只读）。
 

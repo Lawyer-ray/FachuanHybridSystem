@@ -21,6 +21,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect
 from django.views import View
 
+from apps.core.infrastructure.throttling import ip_rate_limiter_from_settings, rate_limit_exceeded_response
 from apps.organization.models import Lawyer
 from apps.social_auth.models import TempAuth
 from apps.social_auth.providers import ProviderRegistry
@@ -35,6 +36,10 @@ from .services import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 安全审计 V2-new-3：/social/<provider>/login/ 与 /callback/ 按 IP 限流（AUTH 档，
+# 计数层故障时独立 fail-closed）。作为 URL 入口（dispatch 路径）的兜底防护。
+_social_rate_limiter = ip_rate_limiter_from_settings("AUTH")
 
 # oauth state 有效期（秒）。与飞书授权码 5 分钟有效期对齐，取更短的一方。
 STATE_TTL_SECONDS = 300
@@ -144,6 +149,13 @@ def build_authorization_session(
 class SocialLoginView(View):
     """GET /social/{provider}/login/ — 重定向到 Provider 授权页（REDIRECT 型）。"""
 
+    def dispatch(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
+        # 按 IP+路径计数（RateLimiter 默认 key 口径）：login 与 callback 各自独立额度。
+        allowed, info = _social_rate_limiter.is_allowed(request)
+        if not allowed:
+            return rate_limit_exceeded_response(info)
+        return super().dispatch(request, *args, **kwargs)  # type: ignore[return-value]
+
     def get(self, request: HttpRequest, provider: str) -> HttpResponse:  # pragma: no cover
         ProviderRegistry.ensure_configs_fresh()
 
@@ -162,6 +174,12 @@ class SocialCallbackView(View):
     """GET /social/{provider}/callback/ — 接收 Provider 回调（302 落点）。"""
 
     async def get(self, request: HttpRequest, provider: str) -> HttpResponse:  # pragma: no cover
+        # 安全审计 V2-new-3：回调入口先按 IP+路径限流（async 视图走 ais_allowed，
+        # 避免在事件循环里做阻塞的同步 cache I/O）。
+        allowed, info = await _social_rate_limiter.ais_allowed(request)
+        if not allowed:
+            return rate_limit_exceeded_response(info)
+
         # session 是懒加载同步 API：cached_db 缓存未命中时 load() 回落同步 ORM，
         # 直接读写 request.session 会在事件循环里抛 SynchronousOnlyOperation
         # （与下面 get_config 同源）。统一走 Django 的 async session API。

@@ -13,8 +13,10 @@ from apps.core.exceptions import RateLimitError
 from apps.core.infrastructure.throttling import (
     RateLimiter,
     auth_limiter,
+    client_ip_key,
     default_limiter,
     get_rate_limit_config,
+    ip_rate_limiter_from_settings,
     rate_limit,
     rate_limit_by_user,
     rate_limit_from_settings,
@@ -193,17 +195,104 @@ class TestRateLimiter:
         assert allowed is False
         assert info["remaining"] == 0
 
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_is_allowed_auth_limiter_fail_closed_even_when_global_fail_open(
+        self, mock_cache: MagicMock, monkeypatch: Any
+    ) -> None:
+        """AUTH 类限流器在全局 fail-open 下仍独立拒绝（F1：缓存故障不能放大密码猜测）。"""
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        mock_cache.add.side_effect = RuntimeError("redis down")
+        auth = RateLimiter(requests=5, window=60, fail_closed_on_cache_error=True)
+        request = MagicMock(spec=HttpRequest)
+        request.META = {"REMOTE_ADDR": "1.2.3.4"}
+        request.path = "/api/v1/organization/login"
+        allowed, info = auth.is_allowed(request)
+        assert allowed is False
+        assert info["remaining"] == 0
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_is_allowed_non_auth_limiter_still_fail_open_by_default(
+        self, mock_cache: MagicMock, monkeypatch: Any
+    ) -> None:
+        """普通档位保持全局 fail-open 的可用性取舍（不改默认值）。"""
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        mock_cache.add.side_effect = RuntimeError("redis down")
+        limiter = RateLimiter(requests=5, window=60)
+        request = MagicMock(spec=HttpRequest)
+        request.META = {"REMOTE_ADDR": "1.2.3.4"}
+        request.path = "/api/v1/cases"
+        allowed, info = limiter.is_allowed(request)
+        assert allowed is True
+        assert info["limit"] == 5
+
 
 class TestPredefinedLimiters:
     def test_default_limiter(self) -> None:
         assert default_limiter.requests == 100
         assert default_limiter.window == 60
+        assert default_limiter.fail_closed_on_cache_error is False
 
     def test_strict_limiter(self) -> None:
         assert strict_limiter.requests == 10
 
     def test_auth_limiter(self) -> None:
         assert auth_limiter.requests == 5
+        assert auth_limiter.fail_closed_on_cache_error is True
+
+
+class TestAuthFailClosedWiring:
+    """rate_limit_from_settings / ip_rate_limiter_from_settings 的 AUTH/ADMIN 独立策略。"""
+
+    def test_rate_limit_from_settings_auth_is_fail_closed(self) -> None:
+        # by_user 模式生成的 limiter 存放在闭包/装饰器上不可直接读，改从行为验证：
+        with (
+            patch("apps.core.infrastructure.throttling.cache") as mock_cache,
+            patch("apps.core.infrastructure.throttling.rate_limit_fail_open", return_value=True),
+        ):
+            mock_cache.add.side_effect = RuntimeError("redis down")
+            request = MagicMock(spec=HttpRequest)
+            request.META = {"REMOTE_ADDR": "1.2.3.4"}
+            request.path = "/api/v1/organization/login"
+            request.user = MagicMock(is_authenticated=False)
+
+            @rate_limit_from_settings("AUTH")
+            def view(request: HttpRequest) -> dict:
+                return {"ok": True}
+
+            with pytest.raises(RateLimitError):
+                view(request)
+
+    def test_rate_limit_from_settings_non_auth_still_fail_open(self) -> None:
+        with (
+            patch("apps.core.infrastructure.throttling.cache") as mock_cache,
+            patch("apps.core.infrastructure.throttling.rate_limit_fail_open", return_value=True),
+        ):
+            mock_cache.add.side_effect = RuntimeError("redis down")
+            request = MagicMock(spec=HttpRequest)
+            request.META = {"REMOTE_ADDR": "1.2.3.4"}
+            request.path = "/api/v1/cases"
+            request.user = MagicMock(is_authenticated=False)
+
+            @rate_limit_from_settings("EXPORT", by_user=False)
+            def view(request: HttpRequest) -> dict:
+                return {"ok": True}
+
+            assert view(request) == {"ok": True}
+
+    def test_ip_rate_limiter_kind_policy(self) -> None:
+        auth = ip_rate_limiter_from_settings("AUTH")
+        admin = ip_rate_limiter_from_settings("ADMIN")
+        export = ip_rate_limiter_from_settings("EXPORT")
+        assert auth.fail_closed_on_cache_error is True
+        assert admin.fail_closed_on_cache_error is True
+        assert export.fail_closed_on_cache_error is False
+        assert auth.key_prefix == "ratelimit"
+        assert export.key_prefix == "ratelimit:export"
+
+    def test_client_ip_key_scope(self) -> None:
+        request = MagicMock(spec=HttpRequest)
+        request.META = {"REMOTE_ADDR": "203.0.113.5"}
+        assert client_ip_key(request) == "ip:203.0.113.5"
 
 
 class TestGetRateLimitConfig:
@@ -376,6 +465,21 @@ class TestAsyncRateLimit:
         monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
         mock_cache.aadd = AsyncMock(side_effect=RuntimeError("redis down"))
         limiter = RateLimiter(requests=5, window=60)
+        allowed, info = async_to_sync(limiter.ais_allowed)(self._make_request())
+        assert allowed is False
+        assert info["remaining"] == 0
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_ais_allowed_auth_limiter_fail_closed_even_when_global_fail_open(
+        self, mock_cache: MagicMock, monkeypatch: Any
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        from asgiref.sync import async_to_sync
+
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "1")
+        mock_cache.aadd = AsyncMock(side_effect=RuntimeError("redis down"))
+        limiter = RateLimiter(requests=5, window=60, fail_closed_on_cache_error=True)
         allowed, info = async_to_sync(limiter.ais_allowed)(self._make_request())
         assert allowed is False
         assert info["remaining"] == 0
