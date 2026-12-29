@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
@@ -103,6 +104,23 @@ class ConflictCheckAdapter(Protocol):
     async def wait_open_browsers_closed(self) -> None:
         """等待半自动浏览器关闭并回收资源（见 ArchiveAdapter 中的说明）。"""
         return None
+
+
+@runtime_checkable
+class ConflictQueryAdapter(Protocol):
+    """合同利冲 HTTP 直连查询协议（纯 HTTP，拿当事人名去 OA 利冲接口精确检索）。"""
+
+    def conflict_name_variants(self, name: str) -> list[str]:
+        """把当事人名展开成精确检索变体（顺序即优先级）。"""
+        ...
+
+    def load_conflict_cookies(self, credential: Any) -> dict[str, str]:
+        """读该 OA 账号的利冲登录态 cookies（缺失时抛中性 OACookieMissingError）。"""
+        ...
+
+    def build_conflict_client(self, cookies: Mapping[str, str]) -> Any:
+        """按 cookies 构造利冲查询客户端（需提供 query_projects(name) 与 close()）。"""
+        ...
 
 
 @runtime_checkable

@@ -157,7 +157,7 @@ INSTALLED_APPS = [
 ]
 
 # 响应压缩开关：默认启用（dev 栈 vite:5090 → uvicorn:8002 无 nginx，行为与历史一致）；
-# 生产由 nginx 统一 gzip（deploy/nginx/nginx.conf 的 gzip_types 含 application/json、
+# 生产由 nginx 统一 gzip（scripts/ops/nginx/fachuan.conf.example 的 gzip_types 含 application/json、
 # 不含 text/event-stream），deploy/env/prod.env 设 DJANGO_GZIP_MIDDLEWARE=0 时移出本项，
 # 省 gunicorn worker 压缩 CPU 并避免 SSE 再包一层。
 _gzip_middleware_env = (os.environ.get("DJANGO_GZIP_MIDDLEWARE", "true") or "true").lower().strip()

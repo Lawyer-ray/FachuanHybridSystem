@@ -98,12 +98,12 @@ const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
  * UNKNOWN 文案）本身就含「OA 登录态」，扫它会把超时 / HTTP 错 / 返回码异常一并误判成
  * 登录失效——真实原因（degraded_reason）被藏掉，还把律师推向扫码这个修不好的动作。
  */
-const OA_LOGIN_MISSING = /JTN_OA_COOKIE_MISSING|OA 登录态/
+const OA_LOGIN_MISSING = /JTN_OA_COOKIE_MISSING|OA_COOKIE_MISSING|OA 登录态/
 
 /** 内部错误码对律师没有意义，展示前剥掉（判定已经做完了，不靠它） */
 function stripCode(text: string | null | undefined): string | null {
   if (!text) return null
-  return text.replace(/JTN_OA_COOKIE_MISSING:\s*/g, '').trim()
+  return text.replace(/(?:JTN_OA_COOKIE_MISSING|OA_COOKIE_MISSING):\s*/g, '').trim()
 }
 
 /**
