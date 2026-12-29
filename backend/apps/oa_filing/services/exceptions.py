@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from apps.core.exceptions import ValidationException
+from apps.core.exceptions import ExternalServiceError, ValidationException
 
 # 当前用户没有目标 OA 站点的登录凭证
 OA_CREDENTIAL_MISSING_MESSAGE = "OA 未登录或未配置账号，请先在设置里登录律所 OA"
@@ -38,3 +38,24 @@ class OACredentialMissingError(ValidationException):
 
     def __init__(self, message: str = OA_CREDENTIAL_MISSING_MESSAGE) -> None:
         super().__init__(message=message, code="OA_CREDENTIAL_MISSING")
+
+
+class OAConflictError(ExternalServiceError):
+    """律所 OA 利冲检索失败的基类（``message`` 是可直接给律师看的中文原因）。"""
+
+    def __init__(self, message: str = "律所 OA 利冲检索失败", code: str | None = None) -> None:
+        super().__init__(message=message, code=code or "OA_CONFLICT_ERROR")
+
+
+class OACookieMissingError(OAConflictError):
+    """该律师没有可用的 OA 登录态（或根本没登记 OA 账号）。"""
+
+    def __init__(self, message: str = "该律师尚未登录律所 OA，需先扫码登录一次", code: str | None = None) -> None:
+        super().__init__(message=message, code=code or "OA_COOKIE_MISSING")
+
+
+class OAConflictRequestError(OAConflictError):
+    """利冲接口调用失败：网络错误 / 超时 / 非 JSON / ``code != 1``。可降级，不致命。"""
+
+    def __init__(self, message: str = "律所 OA 利冲接口调用失败", code: str | None = None) -> None:
+        super().__init__(message=message, code=code or "OA_CONFLICT_REQUEST_FAILED")

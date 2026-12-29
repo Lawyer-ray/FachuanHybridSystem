@@ -6,7 +6,7 @@
 - ``oa_scripts/`` 下每个真实子包目录都必须有注册条目（防复制了目录忘了注册）；
 - ``SUPPORTED_SITES == list(_ADAPTERS)``；未知站点抛 ``ValueError``；
 - 每个注册站点经 ``create_adapter`` 构造的实例对 ``base_firm_adapter`` 全部
-  ``@runtime_checkable Protocol`` 为 ``isinstance`` 真（当前 8 个）；
+  ``@runtime_checkable Protocol`` 为 ``isinstance`` 真（当前 9 个）；
 - 协议方法完整性：``JTNAdapter`` 的公开方法中不在任何 Protocol 里的只能用
   ``UNPROTOCOLED_ALLOWLIST`` 冻结（只减不增）。
 """
@@ -25,13 +25,14 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[4]
 _OA_SCRIPTS_DIR = _BACKEND_ROOT / "apps" / "oa_filing" / "services" / "oa_scripts"
 _SCRIPTS_MODULE_PREFIX = "apps.oa_filing.services.oa_scripts"
 
-#: base_firm_adapter 里必须保持的 runtime_checkable Protocol 集合（当前 8 个）。
+#: base_firm_adapter 里必须保持的 runtime_checkable Protocol 集合（当前 9 个）。
 #: 新增/删除 Protocol 时同步更新这里，确保下面的实例符合性测试覆盖到全部协议。
 EXPECTED_PROTOCOLS: tuple[str, ...] = (
     "FilingAdapter",
     "StampAdapter",
     "ArchiveAdapter",
     "ConflictCheckAdapter",
+    "ConflictQueryAdapter",
     "CaseImportAdapter",
     "CaseGuidLookupAdapter",
     "SessionRefreshAdapter",
@@ -120,13 +121,13 @@ class TestRegistryStructure:
 
 
 class TestProtocolConformance:
-    def test_protocol_inventory_is_the_expected_eight(self) -> None:
+    def test_protocol_inventory_is_the_expected_nine(self) -> None:
         protocols = _runtime_protocols()
         assert set(protocols) == set(EXPECTED_PROTOCOLS), (
             f"base_firm_adapter 的 runtime_checkable Protocol 集合变了：{sorted(protocols)}；"
             "请同步更新 EXPECTED_PROTOCOLS 并确认每个 adapter 满足新协议"
         )
-        assert len(protocols) == 8
+        assert len(protocols) == 9
 
     def test_every_registered_site_adapter_satisfies_all_protocols(self) -> None:
         protocols = _runtime_protocols()

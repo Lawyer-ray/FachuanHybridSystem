@@ -32,7 +32,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
-from apps.contracts.services.contract.conflict import ContractConflictCheckService, JtnCookieMissingError
+from apps.contracts.services.contract.conflict import ContractConflictCheckService, OACookieMissingError
 from apps.core.security.admin_access import get_request_user
 
 router = Router(tags=["合同利冲"])
@@ -93,7 +93,7 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
             # 所以这里取发起人的真实姓名（与 OA 显示名同一套写法）。
             viewer_name=getattr(user, "real_name", "") or getattr(user, "username", ""),
         )
-    except JtnCookieMissingError as exc:
+    except OACookieMissingError as exc:
         return _degraded(str(exc))
 
     return result.to_dict()

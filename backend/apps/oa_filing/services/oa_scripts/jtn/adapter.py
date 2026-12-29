@@ -144,6 +144,7 @@ from apps.oa_filing.services.base_firm_adapter import (
     CaseImportAdapter,
     ClientImportAdapter,
     ConflictCheckAdapter,
+    ConflictQueryAdapter,
     FilingAdapter,
     SessionRefreshAdapter,
     StampAdapter,
@@ -926,6 +927,7 @@ class JTNAdapter(
     StampAdapter,
     ArchiveAdapter,
     ConflictCheckAdapter,
+    ConflictQueryAdapter,
     CaseImportAdapter,
     CaseGuidLookupAdapter,
     ClientImportAdapter,
@@ -1249,6 +1251,28 @@ class JTNAdapter(
         await _cleanup_stale_sessions()
         self._opened_sessions.append(session)
         _active_browser_sessions.append(session)
+
+    # ==================================================================
+    # ConflictQueryAdapter（合同利冲 HTTP 直连查询）
+    # ==================================================================
+
+    def conflict_name_variants(self, name: str) -> list[str]:
+        """当事人名 → 精确检索变体（顺序即优先级）。"""
+        from apps.oa_filing.services.oa_scripts.jtn.conflict_check.http_client import name_variants
+
+        return name_variants(name)
+
+    def load_conflict_cookies(self, credential: Any) -> dict[str, str]:
+        """读该 OA 账号的利冲登录态 cookies。"""
+        from apps.oa_filing.services.oa_scripts.jtn.conflict_check.http_client import load_jtn_cookies
+
+        return load_jtn_cookies(str(credential.account))
+
+    def build_conflict_client(self, cookies: Any) -> Any:
+        """按 cookies 构造利冲查询客户端。"""
+        from apps.oa_filing.services.oa_scripts.jtn.conflict_check.http_client import JtnConflictClient
+
+        return JtnConflictClient(cookies)
 
     async def wait_open_browsers_closed(self) -> None:
         """等本次实例打开的半自动浏览器全部关闭，再逐个回收浏览器会话。
