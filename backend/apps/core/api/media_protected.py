@@ -80,6 +80,27 @@ logger = logging.getLogger("apps.core.media")
 
 _auth = JWTOrSessionAuth()
 
+# 敏感客户材料前缀：放行时写结构化审计日志（只记用户/前缀/原因/请求号，不记文件名或路径正文）
+_SENSITIVE_MEDIA_PREFIXES = frozenset(
+    {
+        "client_docs",
+        "client_identity_docs",
+        "client_id_cards",
+        "property_clue_attachments",
+        "gsxt_reports",
+    }
+)
+
+
+def _known_sensitive_prefix(rel_path: str) -> str | None:
+    """命中敏感前缀时返回表中的**常量**值（不把用户可控路径串写日志，防 log-injection）。"""
+    raw_prefix = rel_path.split("/", 1)[0]
+    for known in _SENSITIVE_MEDIA_PREFIXES:
+        if raw_prefix == known:
+            return known
+    return None
+
+
 # 危险扩展名：命中即强制附件下载（与其 guess 出的 Content-Type 一并兜底，
 # 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）。与 folder-file / streaming
 # 共用同一张表（B-INJ-04 补齐 .xht/.svgz/.shtml/.mht/.mhtml/.hta）。
@@ -128,7 +149,27 @@ def _media_acl_allowed(*, request: HttpRequest, user: Any, rel_path: str, abs_pa
     if not decision.allowed:
         # 只记内部原因代号（media_acl 常量），不记用户可控路径（防 py/log-injection）
         logger.info("media_acl_denied", extra={"reason": decision.reason})
-    return bool(decision.allowed)
+        return False
+
+    prefix = _known_sensitive_prefix(rel_path)
+    if prefix is not None:
+        # 敏感媒体（客户证件/线索/工商报告）放行留痕：只记结构化元数据，
+        # 不记文件名/路径正文，避免 PII 进日志。
+        request_id = getattr(request, "request_id", None)
+        if not request_id:
+            from apps.core.infrastructure.request_context import get_request_id
+
+            request_id = get_request_id(fallback_generate=False) or ""
+        logger.info(
+            "media_sensitive_access",
+            extra={
+                "user_id": getattr(user, "id", None),
+                "prefix": prefix,
+                "reason": decision.reason,
+                "request_id": request_id,
+            },
+        )
+    return True
 
 
 @require_http_methods(["GET", "HEAD"])

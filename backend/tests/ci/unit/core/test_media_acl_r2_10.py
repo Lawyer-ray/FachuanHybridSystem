@@ -2,7 +2,9 @@
 
 - 文档解析 / 文书识别的存量 NULL 归属任务：非管理员默认拒绝（仅管理员可读）；
 - 法律检索结果 PDF：取消「同所即读他人结果」，按 created_by / credential owner / superuser 收敛；
-- 客户证件 / 工商报告仍为功能级 ``client.view_client``（产品口径未定，代码注释明确登记为遗留）。
+- 客户证件 / 工商报告仍为功能级 ``client.view_client``（产品口径未定，代码注释明确登记为遗留）；
+- 客户证件目录（``client_docs`` / ``client_identity_docs``）只认 DB 登记归属
+  （``ClientIdentityDoc.file_path``），取消按路径里的客户 id 放行。
 """
 
 from __future__ import annotations
@@ -134,3 +136,73 @@ class TestLegalResearchOwnership:
 
         assert _decision(owner, rel).allowed is True
         assert _decision(admin, rel).allowed is True
+
+
+@pytest.mark.django_db
+class TestClientDocsDbAttribution:
+    """V2-new-2 / V2-new-4：客户证件目录前缀登记 + 去按路径段放行。"""
+
+    @staticmethod
+    def _view_client_user(username: str) -> Lawyer:
+        from django.contrib.auth.models import Permission
+
+        firm = LawFirm.objects.create(name=f"ACL-R2-10-律所-{username}")
+        user = _media_user(firm, username)
+        perm = Permission.objects.get(content_type__app_label="client", codename="view_client")
+        user.user_permissions.add(perm)
+        return user
+
+    def test_client_identity_docs_registered_doc_allowed(self) -> None:
+        from apps.client.models import Client, ClientIdentityDoc
+
+        user = self._view_client_user("acl_r2_10_identity_doc_ok")
+        client = Client.objects.create(name="ACL-R2-10-证件客户", client_type=Client.NATURAL)
+        rel = "client_identity_docs/acl_placeholder_id_card.pdf"
+        ClientIdentityDoc.objects.create(client=client, doc_type=ClientIdentityDoc.ID_CARD, file_path=rel)
+
+        decision = _decision(user, rel)
+        assert decision.allowed is True
+        assert decision.reason == "client_identity_doc"
+
+    def test_client_identity_docs_unregistered_doc_denied(self) -> None:
+        user = self._view_client_user("acl_r2_10_identity_doc_deny")
+
+        decision = _decision(user, "client_identity_docs/unregistered_placeholder.pdf")
+        assert decision.allowed is False
+        assert decision.reason == "client_docs_unmapped"
+
+    def test_client_docs_unregistered_file_in_existing_client_dir_denied(self) -> None:
+        from apps.client.models import Client
+
+        user = self._view_client_user("acl_r2_10_client_dir_deny")
+        client = Client.objects.create(name="ACL-R2-10-目录客户", client_type=Client.NATURAL)
+        rel = f"client_docs/{client.pk}/unregistered_placeholder.pdf"
+
+        decision = _decision(user, rel)
+        assert decision.allowed is False
+        assert decision.reason == "client_docs_unmapped"
+
+    def test_client_docs_registered_doc_allowed(self) -> None:
+        from apps.client.models import Client, ClientIdentityDoc
+
+        user = self._view_client_user("acl_r2_10_client_dir_ok")
+        client = Client.objects.create(name="ACL-R2-10-登记客户", client_type=Client.NATURAL)
+        rel = f"client_docs/{client.pk}/registered_placeholder.pdf"
+        ClientIdentityDoc.objects.create(client=client, doc_type=ClientIdentityDoc.BUSINESS_LICENSE, file_path=rel)
+
+        decision = _decision(user, rel)
+        assert decision.allowed is True
+        assert decision.reason == "client_identity_doc"
+
+    def test_client_docs_registered_doc_denied_without_view_client_perm(self) -> None:
+        from apps.client.models import Client, ClientIdentityDoc
+
+        firm = LawFirm.objects.create(name="ACL-R2-10-律所-无权限")
+        user = _media_user(firm, "acl_r2_10_no_view_perm")
+        client = Client.objects.create(name="ACL-R2-10-无权限客户", client_type=Client.NATURAL)
+        rel = f"client_docs/{client.pk}/perm_placeholder.pdf"
+        ClientIdentityDoc.objects.create(client=client, doc_type=ClientIdentityDoc.BUSINESS_LICENSE, file_path=rel)
+
+        decision = _decision(user, rel)
+        assert decision.allowed is False
+        assert decision.reason == "client_docs_perm_denied"
