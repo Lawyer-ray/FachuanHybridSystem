@@ -64,13 +64,25 @@ final class RunRegistry {
     static let maxConcurrent = 3
     /// 满槽提示条的稳定视图 ID：避免每次读取计算属性生成新 UUID 导致 SwiftUI 每帧重建。
     static let fullSlotStatusID = UUID(uuidString: "00000000-0000-4000-8000-00000000A403")!
+    /// 空闲会话运行时 LRU 上限（P1-11）：会话切得再多，也只把最近用过的这么多个 `SessionRuntime` 留在内存。
+    static let idleSessionLimit = 8
+    /// 允许回收的终态集合（保守口径：不在集合内一律不回收，宁可多留也不打断恢复/对账）。
+    private static let terminalPhases: [SessionRun.Phase] = [.completed, .cancelled, .failed, .degraded]
 
     private var sessions: [DraftKey: SessionRuntime] = [:]
     private var activeRuns: [DraftKey: SessionRun] = [:]
     /// 按启动顺序保序记录活跃会话键，保证 `activeSessions` / 返回会话跳转稳定不跳变。
     private var activeOrder: [DraftKey] = []
+    /// 空闲会话运行时 LRU 记账：每次访问递增计数，淘汰时取计数最小（最久未用）的键。
+    private var lastUsed: [DraftKey: UInt64] = [:]
+    private var accessClock: UInt64 = 0
 
     var activeCount: Int { activeRuns.count }
+
+    /// 当前缓存的会话运行时个数（诊断 / 测试）。
+    var cachedSessionCount: Int { sessions.count }
+
+    func isCached(_ key: DraftKey) -> Bool { sessions[key] != nil }
 
     var activeSessions: [SessionRuntime] {
         activeOrder.compactMap { key in
@@ -88,10 +100,18 @@ final class RunRegistry {
     var active: SessionRuntime? { activeSessions.first }
 
     func project(_ key: DraftKey) -> SessionRuntime {
-        if let cached = sessions[key] { return cached }
+        if let cached = sessions[key] {
+            touch(key)
+            return cached
+        }
         let session = SessionRuntime(key: key)
         // 未验证的中间态和没发过的空白新稿不进入注册表。
-        if key.sessionID != nil, key.kind != nil { sessions[key] = session }
+        if key.sessionID != nil, key.kind != nil {
+            sessions[key] = session
+            touch(key)
+            // 每次新会话进缓存都顺手做一次 LRU 收缩，调用方无需各自记账。
+            trimIdle(limit: Self.idleSessionLimit, keeping: [key])
+        }
         return session
     }
 
@@ -114,9 +134,11 @@ final class RunRegistry {
         precondition(activeRuns[session.key] == nil, "同一会话只允许一轮活动流")
         precondition(activeRuns.count < Self.maxConcurrent, "并发会话槽已满，调用方应先经 checkRunSlot 阻断")
         sessions[session.key] = session
+        touch(session.key)
         activeRuns[session.key] = run
         activeOrder.removeAll { $0 == session.key }
         activeOrder.append(session.key)
+        trimIdle(limit: Self.idleSessionLimit, keeping: [session.key])
         TurnStatsLedger.shared.register(
             turnID: run.id,
             userID: run.userID,
@@ -136,8 +158,10 @@ final class RunRegistry {
         if oldKey == key { return }
         let activeRun = activeRuns.removeValue(forKey: oldKey)
         sessions[oldKey] = nil
+        dropUsage(oldKey)
         session.key = key
         sessions[key] = session
+        touch(key)
         if let activeRun {
             activeRuns[key] = activeRun
             if let idx = activeOrder.firstIndex(of: oldKey) {
@@ -147,6 +171,7 @@ final class RunRegistry {
             }
         }
         TurnStatsLedger.shared.updateDraftKey(turnID: activeRun?.id ?? session.turn?.id, key: key)
+        trimIdle(limit: Self.idleSessionLimit, keeping: [key])
     }
 
     func contains(_ session: SessionRuntime, _ run: SessionRun) -> Bool {
@@ -168,6 +193,37 @@ final class RunRegistry {
         TurnStatsLedger.shared.recordDone(turnID: run.id)
     }
 
+    /// 空闲 `SessionRuntime` LRU 回收：按最久未用淘汰「不在活跃 run、turn 已终态、且不在 keeping 里」
+    /// 的会话，直到 `sessions.count <= limit`。有 active run 或未终态 turn（streaming/stopping/
+    /// reconciling/stopUnknown/creationUnknown/needsSync/retryable…）的会话即使超限也绝不回收；
+    /// 不动 `activeRuns` / `activeOrder`，也不清 `TurnStatsLedger`（已完成轮次的 tok/s 统计保留）。
+    /// `keeping` 供调用方传入不能丢的键（当前选中会话、仍有可恢复待发稿的键）。
+    func trimIdle(limit: Int = RunRegistry.idleSessionLimit, keeping: Set<DraftKey> = []) {
+        let target = max(0, limit)
+        guard sessions.count > target else { return }
+        let candidates = sessions.keys.filter { key in
+            guard activeRuns[key] == nil, !keeping.contains(key) else { return false }
+            guard let turn = sessions[key]?.turn else { return true }
+            return Self.terminalPhases.contains(turn.phase)
+        }.sorted { (lastUsed[$0] ?? 0) < (lastUsed[$1] ?? 0) }
+        var excess = sessions.count - target
+        for key in candidates where excess > 0 {
+            // 保守为要：只删 sessions 条目与 LRU 记账，不调用任何清理副作用。
+            sessions[key] = nil
+            dropUsage(key)
+            excess -= 1
+        }
+    }
+
+    private func touch(_ key: DraftKey) {
+        accessClock &+= 1
+        lastUsed[key] = accessClock
+    }
+
+    private func dropUsage(_ key: DraftKey) {
+        lastUsed[key] = nil
+    }
+
     /// 失权、删除和登出不请求服务器停止。把旧结果留在原账号的待核对区。
     func remove(where predicate: (DraftKey) -> Bool, drafts: DraftBook) {
         for (key, session) in sessions where predicate(key) {
@@ -181,6 +237,7 @@ final class RunRegistry {
             activeRuns.removeValue(forKey: key)
             activeOrder.removeAll { $0 == key }
             sessions[key] = nil
+            dropUsage(key)
         }
     }
 }

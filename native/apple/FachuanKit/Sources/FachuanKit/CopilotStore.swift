@@ -289,6 +289,8 @@ public final class CopilotStore {
 
     func clearProjection() {
         runtime = runs.project(selection.key)
+        // P1-11：切会话后顺手裁掉最久未用的空闲会话运行时；当前选中键与在飞/未终态会话永不回收。
+        runs.trimIdle(limit: RunRegistry.idleSessionLimit, keeping: [selection.key])
         pendingQuoteReplacement = nil
         isSteering = false
         isCompacting = false
