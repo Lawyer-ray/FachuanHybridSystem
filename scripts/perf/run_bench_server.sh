@@ -98,7 +98,7 @@ export DJANGO_SETTINGS_MODULE=bench_settings
 # apiSystem：apiSystem 包；.：backend/apiSystem（含 manage.py）；$SCRIPT_DIR：bench_settings/perf_sql_stats
 export PYTHONPATH="$API_DIR/apiSystem:$API_DIR:$SCRIPT_DIR"
 
-nohup "$UVICORN" apiSystem.asgi:application --host 127.0.0.1 --port "$PORT" \
+nohup "$UVICORN" apiSystem.asgi:application --host 127.0.0.1 --port "$PORT" --no-access-log \
   >>"$LOG_FILE" 2>&1 &
 pid=$!
 echo "$pid" >"$PID_FILE"

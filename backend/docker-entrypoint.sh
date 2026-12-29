@@ -66,4 +66,7 @@ echo "Collecting static files..."
 uv run python manage.py collectstatic --noinput
 
 echo "Starting server..."
-exec uv run uvicorn apiSystem.asgi:application --host 0.0.0.0 --port 8002 --workers ${UVICORN_WORKERS:-4}
+# --no-access-log：默认 uvicorn access log 会把含 query string 的请求行（OnlyOffice ?sig=、
+# 下载 ?ticket=/name=）写到 stdout，且绕过 Django LOGGING 的 SensitiveDataFilter。
+# 访问审计交给网关层：nginx 的 fachuan_safe 格式只记 $uri，不记 query。
+exec uv run uvicorn apiSystem.asgi:application --host 0.0.0.0 --port 8002 --workers ${UVICORN_WORKERS:-4} --no-access-log
