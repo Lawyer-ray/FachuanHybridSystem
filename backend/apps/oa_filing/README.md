@@ -22,7 +22,7 @@ oa_filing/
 ├── api/                        # filing / stamp / archive / case_import / client_import 路由
 ├── schemas/
 ├── services/
-│   ├── base_firm_adapter.py    # 6 个 runtime_checkable Protocol（律所无关接口）
+│   ├── base_firm_adapter.py    # 8 个 runtime_checkable Protocol（律所无关接口）
 │   ├── oa_firm_registry.py     # site_name → adapter 类路径注册表（importlib 动态加载）
 │   ├── script_executor_service.py  # 通用调度器（session 管理+凭证查找+线程调度+友好错误翻译）
 │   ├── case_import_service.py / client_import_service.py
@@ -41,7 +41,7 @@ oa_filing/
 
 ### 核心设计
 
-- **Protocol 隔离 + 注册表分发**：新增律所只需 `oa_scripts/<firm>/adapter.py` 实现 Protocol 并在 `_ADAPTERS` 注册一行，调度器零改动
+- **Protocol 隔离 + 注册表分发**：新增律所只需 `oa_scripts/<firm>/adapter.py` 实现 Protocol 并在 `_ADAPTERS` 注册一行，调度器零改动（注：协议尚未覆盖名称检索方法，见 `tests/ci/unit/oa_filing/test_oa_firm_registry_contract.py` 的 `UNPROTOCOLED_ALLOWLIST`）
 - **jtn/ 以外禁止 import jtn 模块**；adapter 只做薄委托，Playwright 逻辑在各功能子包的 mixin/service 中
 - **HTTP 优先 / Playwright 兜底**分层（立案、案件导入、客户导入均如此），失败分类为「换链路重试」而非简单报错
 - **jtn/http_session 纯 HTTP 会话基建**：headers/timeout/登录 URL 统一从 auth/constants 出口；会话失效判定小件（登录 URL / location.replace 占位页 / 账密表单 / 错误文案）；缓存 cookies 优先的会话解析（兼容仅支持扫码登录的账号）+ `http_login_cookies` 友好错误包装；`build_client` 客户端工厂（trust_env=False 内聚）。各纯 HTTP 链路（立案/案件导入/客户导入/案号查 GUID）共用，登录失败判定为强口径（停在登录页且带账密表单，或错误文案）
@@ -61,7 +61,7 @@ oa_filing/
    两家的回归（理由与止损线见 `docs/analysis/oa-firm-multi-isolation-2026-11-26/SUMMARY.md`）。
 2. **跨所 import 是一条硬红线**：`oa_scripts/<firm>` 不许 import `oa_scripts/jtn` 的任何模块；
    要共享的东西上提到中性模块，不要横向借。
-3. **注册一行**：在 `oa_firm_registry.py` 的 `_ADAPTERS` 里加 `"<所名>OA": "apps.oa_filing.services.oa_scripts.<firm>.adapter.<Firm>Adapter"`，
+3. **注册一行**：在 `oa_firm_registry.py` 的 `_ADAPTERS` 里加 `"<所名>OA": "apps.oa_filing.services.oa_scripts.<firm>.adapter.<Firm>Adapter"`（现状键是中文展示名如 `"金诚同达OA"`，slug 化留待 P6），
    调度器与前端站点下拉都靠这一行，别处不用改。
 4. **验收**：按 `oa_scripts/jtn` 的既有链路逐条跑通（登录 / 立案 / 案号查 GUID / 客户导入 / 案件导入 /
    归档 / 开票入口），每一项都要在真账号上验过再上台；`site_name` 的默认值、cookie 前缀、
