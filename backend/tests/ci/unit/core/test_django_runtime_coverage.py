@@ -473,7 +473,15 @@ class TestResolveContentSecurityPolicy:
         assert values["CONTENT_SECURITY_POLICY_ADMIN"] == "default-src \x27self\x27"
         assert values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == "default-src \x27none\x27"
 
-    def test_admin_has_no_default_policy(self) -> None:
+    def test_admin_default_limits_base_and_frames_only(self) -> None:
         values = self._resolve()
-        assert values["CONTENT_SECURITY_POLICY_ADMIN"] == ""
+        assert values["CONTENT_SECURITY_POLICY_ADMIN"] == "base-uri 'self'; frame-ancestors 'self'"
         assert values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == ""
+
+    def test_admin_observation_preserves_explicit_policy(self) -> None:
+        values = self._resolve(CONTENT_SECURITY_POLICY_ENFORCE="0")
+        assert values["CONTENT_SECURITY_POLICY_ADMIN"] == ""
+        assert values["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == "base-uri 'self'; frame-ancestors 'self'"
+        custom = self._resolve(CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY="frame-ancestors 'none'")
+        assert custom["CONTENT_SECURITY_POLICY_ADMIN"] == ""
+        assert custom["CONTENT_SECURITY_POLICY_ADMIN_REPORT_ONLY"] == "frame-ancestors 'none'"

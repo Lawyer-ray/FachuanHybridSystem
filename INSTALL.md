@@ -140,7 +140,7 @@ docker compose up -d --build    # 更新后重建
 - `DJANGO_DEBUG` 缺省为关闭（fail-closed）：开发环境需在 `.env` 显式 `DJANGO_DEBUG=True`；全新 clone 不带 `.env` 会按生产口径启动
 - 部署在反向代理（nginx 等）后时，必须设置 `DJANGO_TRUST_X_FORWARDED_FOR=true` 与 `DJANGO_TRUSTED_PROXY_IPS=代理IP`，否则登录限流会全站共享同一 IP 桶
 - 文件夹绑定的浏览根默认为 `/Users`、`/Volumes`（macOS）与 `~/Downloads`；生产绑定目录若不在其中，需设置 `CONTRACT_FOLDER_BROWSE_ROOTS`，否则重绑会被拒绝
-- 非 DEBUG 默认强制下发的 `Content-Security-Policy` 含每请求 nonce（旧落地页 `/index/` 内联脚本靠它放行）；若在 Django 前面加了会缓存 HTML 的网关，请按请求维度关闭 HTML 缓存，否则 nonce 会被复用/失配。需要退回 Report-Only 观察设 `CONTENT_SECURITY_POLICY_ENFORCE=0`（`/admin/` 默认不套默认策略，Django admin 自带内联脚本不受影响）
+- 非 DEBUG 默认强制下发的 `Content-Security-Policy` 含每请求 nonce（旧落地页 `/index/` 内联脚本靠它放行）；若在 Django 前面加了会缓存 HTML 的网关，请按请求维度关闭 HTML 缓存，否则 nonce 会被复用/失配。需要退回 Report-Only 观察设 `CONTENT_SECURITY_POLICY_ENFORCE=0`（`/admin/` 使用独立的同源基址和嵌入策略，不限制内联脚本。跨域嵌入后台的部署需先评估并配置 `CONTENT_SECURITY_POLICY_ADMIN`）
 
 ## 2. 本地开发（macOS）
 
