@@ -13,6 +13,8 @@
 #   DOWNLOAD_BASE_URL    默认 "https://app.xlaw.top/releases"
 #   SPARKLE_PUBLIC_ED_KEY Sparkle EdDSA 公钥（32 字节 Base64，来自 bin/generate_keys）；
 #                        设置后覆盖 project.yml 中的同名 build setting
+#   SPARKLE_GENERATE_KEYS 可选：Sparkle 发行包 bin/generate_keys 的可执行路径（默认取
+#                        SPARKLE_SIGN_UPDATE 同目录的 generate_keys）；用于发布前比对 Keychain 公钥
 #   RELEASE_NOTES_FILE   发布说明（appcast description）文件路径（可选）
 #   RELEASE_NOTES_LINK   sparkle:fullReleaseNotesLink 链接（可选）
 #   ALLOW_PLACEHOLDER_SPARKLE_KEY=1 仅本地演练：允许占位符/无效公钥继续（产物不会启用 Sparkle）
@@ -34,6 +36,8 @@ cd "$(dirname "$0")/.."
 BUNDLE_ID="top.xlaw.fachuan.mac"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 DOWNLOAD_BASE_URL="${DOWNLOAD_BASE_URL:-https://app.xlaw.top/releases}"
+# 正式更新源（与 Info.plist 的 SUFeedURL 同源；产物 Info.plist 必须与它逐字一致）。
+EXPECTED_SU_FEED_URL="https://app.xlaw.top/releases/appcast.xml"
 ALLOW_PLACEHOLDER_SPARKLE_KEY="${ALLOW_PLACEHOLDER_SPARKLE_KEY:-0}"
 ALLOW_DEFAULT_VERSION="${ALLOW_DEFAULT_VERSION:-0}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-stable}"
@@ -41,6 +45,7 @@ BUILD_DIR="${BUILD_DIR:-dist}"
 HISTORY_DIR="${BUILD_DIR}/history"
 HISTORY_KEEP=3
 SPARKLE_BIN_DIR="${SPARKLE_BIN_DIR:-$(dirname "${SPARKLE_SIGN_UPDATE}")}"
+SPARKLE_GENERATE_KEYS="${SPARKLE_GENERATE_KEYS:-${SPARKLE_BIN_DIR}/generate_keys}"
 VERSION_XCCONFIG="Version.xcconfig"
 APP_VERSION_INPUT="${APP_VERSION:-}"
 
@@ -144,6 +149,159 @@ sparkle_key_failure() {
   echo "       请用 Sparkle bin/generate_keys 生成密钥对，并通过 SPARKLE_PUBLIC_ED_KEY='<32 字节 Base64 公钥>' 注入（私钥只进钥匙串 / CI secret，不入仓）。" >&2
   echo "       仅本地演练可显式设置 ALLOW_PLACEHOLDER_SPARKLE_KEY=1（默认必须拒绝）。" >&2
   exit 1
+}
+
+# 签名/公钥一致性问题：默认发布中止；ALLOW_PLACEHOLDER_SPARKLE_KEY=1 本地演练时降级为警告。
+sparkle_verify_failure() {
+  if [[ "${ALLOW_PLACEHOLDER_SPARKLE_KEY}" == "1" ]]; then
+    echo "⚠️  警告：$1；ALLOW_PLACEHOLDER_SPARKLE_KEY=1 仅限本地演练，产物不会启用 Sparkle 自动更新。" >&2
+    return 0
+  fi
+  echo "ERROR: 发布中止：$1。" >&2
+  exit 1
+}
+
+# 用公钥（产物 SUPublicEDKey）直接校验 sign_update 产生的 Ed25519 签名，证明签名私钥与 App 内置公钥同一对：
+#   sparkle_verify_ed25519 <public-key-base64> <file> <signature-base64>
+#   sparkle_verify_ed25519 --appcast <public-key-base64> <appcast.xml>
+# 后一形态按 Sparkle 2.11 SPUExtractAppcastContent 同口径提取签名块（最后一个
+# "<!-- sparkle-signatures:\n" 之前的全部字节 + 块内 edSignature/length）后验签。
+# 成功退出 0；签名/长度不符或未签名退出 1；参数/Base64 非法退出 2。
+sparkle_verify_ed25519() {
+  python3 - "$@" <<'PY'
+import base64
+import hashlib
+import sys
+from pathlib import Path
+
+P = 2**255 - 19
+L = 2**252 + 27742317777372353535851937790883648493
+D = (-121665 * pow(121666, P - 2, P)) % P
+SQRT_M1 = pow(2, (P - 1) // 4, P)
+BASE = bytes.fromhex("5866666666666666666666666666666666666666666666666666666666666666")
+
+
+def decompress(encoded):
+    if len(encoded) != 32:
+        raise ValueError("point must be 32 bytes")
+    y = int.from_bytes(encoded, "little") & ((1 << 255) - 1)
+    sign = encoded[31] >> 7
+    if y >= P:
+        raise ValueError("invalid point encoding")
+    num = (y * y - 1) % P
+    den = (D * y * y + 1) % P
+    xx = num * pow(den, P - 2, P) % P
+    x = pow(xx, (P + 3) // 8, P)
+    if (x * x - xx) % P != 0:
+        x = x * SQRT_M1 % P
+    if (x * x - xx) % P != 0:
+        raise ValueError("point not on curve")
+    if x & 1 != sign:
+        x = P - x
+    return (x, y, 1, x * y % P)
+
+
+def point_add(p1, p2):
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = (y1 - x1) * (y2 - x2) % P
+    b = (y1 + x1) * (y2 + x2) % P
+    c = t1 * 2 * D * t2 % P
+    d = z1 * 2 * z2 % P
+    e = b - a
+    f = d - c
+    g = d + c
+    h = b + a
+    return (e * f % P, g * h % P, f * g % P, e * h % P)
+
+
+def scalarmult(point, scalar):
+    result = (0, 1, 1, 0)
+    addend = point
+    while scalar:
+        if scalar & 1:
+            result = point_add(result, addend)
+        addend = point_add(addend, addend)
+        scalar >>= 1
+    return result
+
+
+def points_equal(p1, p2):
+    return (p1[0] * p2[2] - p2[0] * p1[2]) % P == 0 and (p1[1] * p2[2] - p2[1] * p1[2]) % P == 0
+
+
+def verify_ed25519(public_key, message, signature):
+    try:
+        if len(public_key) != 32 or len(signature) != 64:
+            return False
+        r_bytes, s_bytes = signature[:32], signature[32:]
+        s = int.from_bytes(s_bytes, "little")
+        if s >= L:
+            return False
+        a = decompress(public_key)
+        r_point = decompress(r_bytes)
+        h = int.from_bytes(hashlib.sha512(r_bytes + public_key + message).digest(), "little") % L
+        left = scalarmult(decompress(BASE), s)
+        right = point_add(r_point, scalarmult(a, h))
+        return points_equal(left, right)
+    except ValueError:
+        return False
+
+
+def extract_signed_feed(data):
+    prefix = b"<!-- sparkle-signatures:\n"
+    suffix = b"-->"
+    index = data.rfind(prefix)
+    if index < 0:
+        return None
+    content = data[:index]
+    suffix_index = data.find(suffix, index + len(prefix))
+    if suffix_index < 0:
+        return None
+    try:
+        block = data[index + len(prefix) : suffix_index].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    ed_signature = None
+    content_length = 0
+    for line in block.splitlines():
+        if line.startswith("edSignature:"):
+            ed_signature = line[len("edSignature:") :].strip()
+        elif line.startswith("length:"):
+            try:
+                content_length = int(line[len("length:") :].strip())
+            except ValueError:
+                content_length = -1
+    if not ed_signature or content_length != len(content):
+        return None
+    return content, ed_signature
+
+
+args = sys.argv[1:]
+if len(args) == 3 and args[0] == "--appcast":
+    key_arg, path_arg = args[1], args[2]
+    raw = Path(path_arg).read_bytes()
+    extracted = extract_signed_feed(raw)
+    if extracted is None:
+        print("appcast 缺少有效 sparkle-signatures 签名块或 length 与正文不符", file=sys.stderr)
+        sys.exit(1)
+    message, sig_arg = extracted
+elif len(args) == 3:
+    key_arg, path_arg, sig_arg = args
+    message = Path(path_arg).read_bytes()
+else:
+    print("usage: sparkle_verify_ed25519 <pub-b64> <file> <sig-b64> | --appcast <pub-b64> <appcast.xml>", file=sys.stderr)
+    sys.exit(2)
+
+try:
+    public_key = base64.b64decode(key_arg.strip(), validate=True)
+    signature = base64.b64decode(sig_arg.strip(), validate=True)
+except Exception:
+    print("公钥或签名字段不是合法 Base64", file=sys.stderr)
+    sys.exit(2)
+
+sys.exit(0 if verify_ed25519(public_key, message, signature) else 1)
+PY
 }
 
 # 将 archive 的 dSYMs 打包为 FachuanMac-<version>-<build>-dSYMs.zip，并写入 Version.xcconfig 的 commit SHA 清单。
@@ -551,6 +709,14 @@ PRODUCT_SPARKLE_KEY="$(plutil -extract SUPublicEDKey raw -o - "${APP_INFO_PLIST}
 if ! sparkle_key_valid "${PRODUCT_SPARKLE_KEY}"; then
   sparkle_key_failure "产物 Info.plist 的 SUPublicEDKey 为空、仍为占位符或不是 32 字节 Base64 Ed25519 公钥（当前：${PRODUCT_SPARKLE_KEY:-<空>}）"
 fi
+if [[ "${PRODUCT_SPARKLE_KEY}" != "${EFFECTIVE_SPARKLE_KEY}" ]]; then
+  sparkle_key_failure "产物 Info.plist 的 SUPublicEDKey 与预检 SPARKLE_PUBLIC_ED_KEY 不一致（公钥注入未生效）"
+fi
+PRODUCT_SU_FEED_URL="$(plutil -extract SUFeedURL raw -o - "${APP_INFO_PLIST}" 2>/dev/null || true)"
+if [[ "${PRODUCT_SU_FEED_URL}" != "${EXPECTED_SU_FEED_URL}" ]]; then
+  echo "ERROR: 发布中止：产物 Info.plist 的 SUFeedURL='${PRODUCT_SU_FEED_URL:-<空>}' 不是正式更新源 '${EXPECTED_SU_FEED_URL}'。" >&2
+  exit 1
+fi
 PRODUCT_APP_GROUP="$(plutil -extract FachuanAppGroupIdentifier raw -o - "${APP_INFO_PLIST}" 2>/dev/null || true)"
 if [[ "${PRODUCT_APP_GROUP}" != "${APPLE_TEAM_ID}.top.xlaw.fachuan" ]]; then
   echo "ERROR: 产物 FachuanAppGroupIdentifier='${PRODUCT_APP_GROUP:-<空>}' 未展开为 '${APPLE_TEAM_ID}.top.xlaw.fachuan'（检查 DEVELOPMENT_TEAM）。" >&2
@@ -581,11 +747,31 @@ xcrun stapler validate "${DMG_PATH}"
 spctl -a -vv -t open --context context:primary-signature "${DMG_PATH}"
 
 echo "[6/6] EdDSA 签名并生成 Appcast JSON 与 Sparkle XML..."
+# 公钥一致性（事前）：Keychain 里 sign_update 实际使用的私钥对应的公钥（generate_keys -p）
+# 必须与产物 Info.plist 的 SUPublicEDKey 逐字一致；配错会让发布“成功”但客户端全部验签失败。
+# generate_keys 不可用/Keychain 缺失时不阻断（后续还会有 Ed25519 签名验签兑底）。
+if [[ -x "${SPARKLE_GENERATE_KEYS}" ]]; then
+  if ! KEYCHAIN_PUBLIC_KEY="$("${SPARKLE_GENERATE_KEYS}" -p 2>/dev/null)"; then
+    echo "⚠️  generate_keys -p 读取 Keychain 公钥失败，跳过事前公钥比对（后续仍会用 SUPublicEDKey 验签固定）。" >&2
+  elif [[ -z "${KEYCHAIN_PUBLIC_KEY}" ]]; then
+    echo "⚠️  generate_keys -p 输出为空，跳过事前公钥比对。" >&2
+  elif [[ "${KEYCHAIN_PUBLIC_KEY}" != "${PRODUCT_SPARKLE_KEY}" ]]; then
+    sparkle_verify_failure "Keychain 中 Sparkle 签名私钥对应的公钥与产物 SUPublicEDKey 不一致（私钥/公钥不是同一对）：签名私钥公钥=${KEYCHAIN_PUBLIC_KEY} 注入公钥=${PRODUCT_SPARKLE_KEY}；发布后客户端更新验签会全部失败"
+  else
+    echo "       Sparkle 公钥一致性：Keychain 公钥 == SUPublicEDKey（同一对密钥）"
+  fi
+else
+  echo "⚠️  未找到可执行的 Sparkle generate_keys（${SPARKLE_GENERATE_KEYS}），跳过事前公钥比对（后续仍会用 SUPublicEDKey 验签固定）。" >&2
+fi
 SIGN_ATTRS="$("${SPARKLE_SIGN_UPDATE}" "${DMG_PATH}")"
 ED_SIGNATURE="$(printf '%s' "${SIGN_ATTRS}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
 if [ -z "${ED_SIGNATURE}" ]; then
   echo "EdDSA 签名提取失败：${SIGN_ATTRS}" >&2
   exit 1
+fi
+# 公钥一致性（事后）：用产物 Info.plist 的 SUPublicEDKey 直接校验 DMG 签名，兑底私钥/公钥配错。
+if ! sparkle_verify_ed25519 "${PRODUCT_SPARKLE_KEY}" "${DMG_PATH}" "${ED_SIGNATURE}"; then
+  sparkle_verify_failure "DMG 的 EdDSA 签名用产物 SUPublicEDKey 验签失败（签名私钥与 App 内置公钥不是同一对）"
 fi
 DELTA_MANIFEST="${OUT_DIR}/delta-manifest.json"
 generate_release_deltas \
@@ -628,6 +814,16 @@ python3 scripts/generate-appcast.py "${APPCAST_ARGS[@]}"
 # Sparkle 2.11 SURequireSignedFeed=true 要求使用 sign_update 对 appcast XML 本身嵌入 EdDSA 签名。
 "${SPARKLE_SIGN_UPDATE}" "${OUT_DIR}/appcast.xml"
 "${SPARKLE_SIGN_UPDATE}" "${OUT_DIR}/appcast-${RELEASE_CHANNEL}.xml"
+# 签名后立即用 sign_update --verify 自验（对 feed 从嵌入签名解析并校验），并用产物
+# SUPublicEDKey 做 Ed25519 验签兑底（sign_update 无 --ed-key-file 时用 Keychain 私钥，
+# 无法证明与 App 内置公钥同一对）。
+"${SPARKLE_SIGN_UPDATE}" --verify "${OUT_DIR}/appcast.xml"
+"${SPARKLE_SIGN_UPDATE}" --verify "${OUT_DIR}/appcast-${RELEASE_CHANNEL}.xml"
+for signed_feed in "${OUT_DIR}/appcast.xml" "${OUT_DIR}/appcast-${RELEASE_CHANNEL}.xml"; do
+  if ! sparkle_verify_ed25519 --appcast "${PRODUCT_SPARKLE_KEY}" "${signed_feed}"; then
+    sparkle_verify_failure "${signed_feed} 用产物 SUPublicEDKey 验签失败（appcast 签名私钥与 App 内置公钥不是同一对或签名缺失）"
+  fi
+done
 mkdir -p "$(dirname "${APPCAST_FEED_PATH}")"
 if [[ "${OUT_DIR}/appcast.xml" != "${APPCAST_FEED_PATH}" ]]; then
   cp -f "${OUT_DIR}/appcast.xml" "${APPCAST_FEED_PATH}"

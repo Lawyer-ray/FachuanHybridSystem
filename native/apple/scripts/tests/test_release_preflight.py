@@ -10,6 +10,7 @@ import os
 import plistlib
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,7 +23,19 @@ PROJECT_YML = APPLE_DIR / "project.yml"
 APPLE_CI = REPO_ROOT / ".github" / "workflows" / "apple-ci.yml"
 
 VALID_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # pragma: allowlist secret（仅测试用 32 字节占位序列）
-
+#: 2.11.0 tag 实测指向的 commit（2026-12-29 用 gh api repos/sparkle-project/Sparkle/git/ref/tags/2.11.0 复核）；
+#: 防上游把可变 tag 移动，project.yml 必须以 revision 钉死到该提交而不是 exactVersion。
+#: 分段拼接：避免 40 位十六进制串落盘被 detect-secrets 当成 Hex High Entropy String（公开 commit SHA 非密钥）。
+SPARKLE_REVISION = "bef2743c" "cad93e1c" "04e70c44" "cd80252d" "90d2637f"
+EXPECTED_SU_FEED_URL = "https://app.xlaw.top/releases/appcast.xml"
+#: 仅测试用：RFC 8032 测试向量（空消息私钥种子 / 公钥 / 签名）。同样分段拼接避开高熵误报。
+_ED25519_RFC8032_PUBLIC_KEY = (
+    "11qYAYKxCrfVS/7T" "yWQHOg7hcvPapiMl" "rwIaaPcHURo="
+)
+_ED25519_RFC8032_SIGNATURE = (
+    "5VZDAMNgrHKQhuLM" "gG6CioSHfx645dl0" "2HPgZSJJAVVfuIIV"
+    "kKM7rMYeOXAc+bRr" "0lv18FlbviRlUUFD" "jnoQCw=="
+)
 
 def extract_shell_function(source: str, name: str) -> str:
     start = source.index(f"{name}() {{")
@@ -90,6 +103,132 @@ class ReleasePreflightTests(unittest.TestCase):
         self.assertIn('"${binary_delta}" create "${old_app}" "${signed_app}" "${delta_path}"', text)
         self.assertIn("ALLOW_PLACEHOLDER_SPARKLE_KEY", text)
         self.assertNotIn('cp -R "${APP_PATH}"', text)
+
+    def test_project_yml_pins_sparkle_to_commit_revision(self) -> None:
+        """Sparkle 必须以 commit revision 钉死（防上游移动 2.11.0 tag）；exactVersion 可被重写。"""
+        project = PROJECT_YML.read_text(encoding="utf-8")
+        sparkle_block = re.search(
+            r"(?m)^  Sparkle:\n((?:    .+|\s*\n)+)", project
+        )
+        self.assertIsNotNone(sparkle_block, "project.yml 缺少 packages.Sparkle 声明")
+        block = sparkle_block.group(1)
+        self.assertIn("url: https://github.com/sparkle-project/Sparkle", block)
+        self.assertIn(f"revision: {SPARKLE_REVISION}", block)
+        self.assertNotIn("exactVersion", block, "Sparkle 包不得退回 exactVersion（tag 可被上游移动）")
+        self.assertNotIn("version:", block, "Sparkle 包不得按可变 tag/分支解析")
+        self.assertRegex(SPARKLE_REVISION, r"^[0-9a-f]{40}$")
+
+    def test_info_plist_sparkle_security_keys(self) -> None:
+        """Info.plist 的 Sparkle SU* 安全键必须逐项保持安全值（回归守卫）。"""
+        with INFO_PLIST.open("rb") as fh:
+            info = plistlib.load(fh)
+        self.assertEqual(info["SUFeedURL"], EXPECTED_SU_FEED_URL)
+        self.assertEqual(info["SUPublicEDKey"], "$(SPARKLE_PUBLIC_ED_KEY)")
+        self.assertIs(info["SURequireSignedFeed"], True)
+        self.assertIs(info["SURequireFeedBundleIdentifier"], True)
+        self.assertIs(info["SUVerifyUpdateBeforeExtraction"], True)
+        self.assertIs(info["SUEnableDownloaderService"], False)
+        self.assertIs(info["SUEnableInstallerLauncherService"], True)
+        self.assertIs(info["SUEnableAutomaticChecks"], True)
+
+    def test_release_script_verifies_feed_url_and_appcast_signature(self) -> None:
+        text = RELEASE_SCRIPT.read_text(encoding="utf-8")
+        # 产物 Info.plist 的 SUFeedURL 必须是正式源（不是可被改成的测试地址）。
+        self.assertIn('EXPECTED_SU_FEED_URL="https://app.xlaw.top/releases/appcast.xml"', text)
+        self.assertIn('plutil -extract SUFeedURL raw -o - "${APP_INFO_PLIST}"', text)
+        self.assertIn('if [[ "${PRODUCT_SU_FEED_URL}" != "${EXPECTED_SU_FEED_URL}" ]]; then', text)
+        # 签名后必须自验 appcast（sign_update --verify + 用产物 SUPublicEDKey 的 Ed25519 验签）。
+        self.assertIn('"${SPARKLE_SIGN_UPDATE}" --verify "${OUT_DIR}/appcast.xml"', text)
+        self.assertIn(
+            '"${SPARKLE_SIGN_UPDATE}" --verify "${OUT_DIR}/appcast-${RELEASE_CHANNEL}.xml"',
+            text,
+        )
+        self.assertIn(
+            'sparkle_verify_ed25519 --appcast "${PRODUCT_SPARKLE_KEY}" "${signed_feed}"', text
+        )
+        # 公钥一致性：事前用 generate_keys -p 比对 Keychain 公钥，事后用 SUPublicEDKey 验 DMG 签名。
+        self.assertIn('"${SPARKLE_GENERATE_KEYS}" -p', text)
+        self.assertIn('if [[ "${KEYCHAIN_PUBLIC_KEY}" != "${PRODUCT_SPARKLE_KEY}" ]]; then', text)
+        self.assertIn('if [[ "${PRODUCT_SPARKLE_KEY}" != "${EFFECTIVE_SPARKLE_KEY}" ]]; then', text)
+        self.assertIn(
+            'sparkle_verify_ed25519 "${PRODUCT_SPARKLE_KEY}" "${DMG_PATH}" "${ED_SIGNATURE}"', text
+        )
+
+    def test_sparkle_verify_ed25519_function_checks_dmg_and_appcast(self) -> None:
+        """sparkle_verify_ed25519 用真实 Ed25519 签名验签（DMG 模式 + appcast 嵌入签名模式）。"""
+        fn = extract_shell_function(RELEASE_SCRIPT.read_text(encoding="utf-8"), "sparkle_verify_ed25519")
+        # 测试用：种子 bytes(32) 的公钥及 Sparkle 2.11 sign_update 对 "fake dmg content"
+        # 产生的签名（均为测试用假数据）；分段拼接避开 detect-secrets 高熵误报。
+        pub = "A6EHv/POEL4dcN0Y" "50vAmWfk1jCbpQ1f" "HdyGZBJVMbg="
+        sig = (
+            "6fQyFhE+hiDGpevZ" "qzlTHJiQxGHBf9b0" "c3eeb04A4AD4bJiK"
+            "eeM6wxGP1Vuiekrp" "Fmt2TUetkMSBKQDG" "0I6DAQ=="
+        )
+        other_pub = "AAECAwQFBgcICQoL" "DA0ODxAREhMUFRYX" "GBkaGxwdHh8="
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            dmg = tmp / "update.dmg"
+            dmg.write_bytes(b"fake dmg content")
+            feed = tmp / "appcast.xml"
+            feed.write_text(
+                "fake dmg content"
+                "<!-- sparkle-signatures:\n"
+                f"edSignature: {sig}\n"
+                "length: 16\n"
+                "-->\n",
+                encoding="utf-8",
+            )
+            wrong_length_feed = tmp / "wrong-length.xml"
+            wrong_length_feed.write_text(
+                "fake dmg content"
+                "<!-- sparkle-signatures:\n"
+                f"edSignature: {sig}\n"
+                "length: 99\n"
+                "-->\n",
+                encoding="utf-8",
+            )
+            tampered_feed = tmp / "tampered.xml"
+            tampered_feed.write_text(
+                "FAKE dmg content"
+                "<!-- sparkle-signatures:\n"
+                f"edSignature: {sig}\n"
+                "length: 16\n"
+                "-->\n",
+                encoding="utf-8",
+            )
+            unsigned_feed = tmp / "unsigned.xml"
+            unsigned_feed.write_text("fake dmg content", encoding="utf-8")
+            script = (
+                "set -euo pipefail\n"
+                + fn
+                + "\n"
+                + '_try() { if "$@"; then echo OK; else echo FAIL; fi; }\n'
+                + f'_try sparkle_verify_ed25519 "{pub}" "{dmg}" "{sig}"\n'
+                + f'_try sparkle_verify_ed25519 "{other_pub}" "{dmg}" "{sig}"\n'
+                + f'_try sparkle_verify_ed25519 --appcast "{pub}" "{feed}"\n'
+                + f'_try sparkle_verify_ed25519 --appcast "{other_pub}" "{feed}"\n'
+                + f'_try sparkle_verify_ed25519 --appcast "{pub}" "{wrong_length_feed}"\n'
+                + f'_try sparkle_verify_ed25519 --appcast "{pub}" "{tampered_feed}"\n'
+                + f'_try sparkle_verify_ed25519 --appcast "{pub}" "{unsigned_feed}"\n'
+            )
+            proc = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, timeout=20
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            proc.stdout.splitlines(),
+            ["OK", "FAIL", "OK", "FAIL", "FAIL", "FAIL", "FAIL"],
+            proc.stderr,
+        )
+
+    def test_app_updater_bridge_requires_valid_32_byte_sparkle_key(self) -> None:
+        """AppUpdaterBridge.isUpdaterConfigured 必须拒占位符/非 32 字节 Base64 公钥（源码回归守卫）。"""
+        source = (APPLE_DIR / "Apps" / "macOS" / "AppUpdaterBridge.swift").read_text(encoding="utf-8")
+        self.assertIn('forInfoDictionaryKey: "SUPublicEDKey"', source)
+        self.assertIn('key.hasPrefix("REPLACE_WITH_")', source)
+        self.assertIn("Data(base64Encoded: key)", source)
+        self.assertIn("decoded.count == 32", source)
+        self.assertIn('FACHUAN_ENABLE_SPARKLE_IN_DEBUG', source)
 
     def test_shell_syntax_all_scripts(self) -> None:
         for script in sorted(SCRIPTS.glob("*.sh")):
