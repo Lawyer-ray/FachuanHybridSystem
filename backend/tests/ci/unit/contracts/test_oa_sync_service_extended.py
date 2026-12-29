@@ -533,7 +533,7 @@ class TestResolveOACredential:
     def test_no_credential_raises(self, mock_cred_objects):
         mock_cred_objects.filter.return_value.order_by.return_value.first.return_value = None
         svc = _make_service()
-        with pytest.raises(RuntimeError, match="未找到金诚同达OA账号"):
+        with pytest.raises(RuntimeError, match="未找到 OA 账号"):
             svc._resolve_oa_credential(lawyer_id=1)
 
     @patch("apps.organization.models.AccountCredential.objects")

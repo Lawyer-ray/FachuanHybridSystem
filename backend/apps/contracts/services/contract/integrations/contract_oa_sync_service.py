@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from apps.contracts.models import Contract, ContractOASyncSession, ContractOASyncStatus
 from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME, create_adapter
 
 from ._oa_field_mixin import _OAFieldMixin
 from ._oa_matching_mixin import _OAMatchingMixin
@@ -33,6 +34,8 @@ __all__ = [
     "ContractOASyncService",
     "ContractOASyncSession",
     "ContractOASyncStatus",
+    "DEFAULT_SITE_NAME",
+    "create_adapter",
     "run_contract_oa_sync_task",
     "timezone",
 ]
