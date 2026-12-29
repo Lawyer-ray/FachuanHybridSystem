@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 import httpx2 as httpx
 import openai
 
+from apps.core.http.model_egress import model_origin_allowed
 from apps.core.llm import gateway_profile
 from apps.core.llm.config import LLMConfig
 from apps.core.llm.exceptions import LLMAPIError, LLMAuthenticationError, LLMError, LLMNetworkError, LLMTimeoutError
@@ -475,6 +476,8 @@ class OpenAICompatibleBackend:
 
     def _build_sync_client(self, api_key: str, base_url: str, timeout_seconds: float) -> openai.OpenAI:
         timeout_val = float(timeout_seconds)
+        if not model_origin_allowed(base_url):
+            raise LLMAPIError(message="当前部署未批准此模型服务地址")
         cache_key = (api_key, base_url, timeout_val)
         cached = self._sync_clients.get(cache_key)
         if cached is not None:
@@ -518,6 +521,8 @@ class OpenAICompatibleBackend:
     async def _build_async_client(self, api_key: str, base_url: str, timeout_seconds: float) -> openai.AsyncOpenAI:
         timeout_val = float(timeout_seconds)
         loop_id = id(asyncio.get_running_loop())
+        if not model_origin_allowed(base_url):
+            raise LLMAPIError(message="当前部署未批准此模型服务地址")
         cache_key = (loop_id, api_key, base_url, timeout_val)
         cached = self._async_clients.get(cache_key)
         if cached is not None:

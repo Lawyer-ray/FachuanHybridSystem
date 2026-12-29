@@ -55,6 +55,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from apps.core.http.model_egress import model_origin_allowed
 from apps.core.llm.backends.base import OpenAIProviderConfig
 from apps.core.llm.key_pool import KeyPool, SlotLease, cooldown_hint, is_key_fault, key_lease_ttl_seconds, shared_pool
 from apps.core.llm.redis_lease import redis_leases_available
@@ -710,6 +711,8 @@ class KeyBrokerApp:
         upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)
         if upstream_url is None:
             return _json_error(503, "invalid upstream provider base_url", code="provider_misconfigured")
+        if not model_origin_allowed(upstream_url):
+            return _json_error(403, "model destination not permitted", code="model_origin_denied")
 
         # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
         if not provider.api_keys:
