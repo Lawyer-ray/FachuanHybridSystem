@@ -237,6 +237,9 @@ def test_submit_copies_attachment_and_keeps_original_local_path(
         assert copied != original
         assert copied.is_relative_to(media_root / "automation" / "uploads")
         assert copied.read_bytes() == b"%PDF-1.4 original"
+        # 回归点：副本沿用来源附件名。落成 uuid 名会让下游重命名在抽不出标题时
+        # 只能拿哈希兜底，律师看到的文件名就只剩「9a2c5d20…（案件名）」
+        assert copied.name == "文书_0.pdf"
         # 回归点：原 local_path 仍然存在且内容不变（否则收件箱预览/转包会 404）
         assert original.exists()
         assert original.read_bytes() == b"%PDF-1.4 original"

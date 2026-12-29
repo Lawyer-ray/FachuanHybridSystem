@@ -59,6 +59,8 @@ class TestSaveMaterials:
         assert sms.status == CourtSMSStatus.MATCHING
         # 存的是 media 绝对路径，重命名后回写引用才不会漂移
         assert all(p.startswith(str(tmp_path)) for p in sms.document_file_paths)
+        # 落盘沿用原始文件名：下游重命名抽不出标题时靠它兜底，不能落成 uuid 名
+        assert [Path(p).name for p in sms.document_file_paths] == ["判决书.pdf", "证据.png"]
         # 无下载链接 → 下游自动跳过下载阶段
         assert sms.download_links == []
 
