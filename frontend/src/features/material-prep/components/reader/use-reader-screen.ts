@@ -17,6 +17,7 @@ import { useRedetectParties } from './use-redetect-parties'
 import { useReviewBackfill } from './use-review-backfill'
 import { useReaderKeys } from './use-reader-keys'
 import { useWheelZoom } from './use-wheel-zoom'
+import { useReplayDirector } from './replay'
 
 /**
  * Reader 的全部接线：store 字段、子 hook、派生量与 props 装配都收在这里，
@@ -67,10 +68,6 @@ export function useReaderScreen() {
   const onExitHint = useReaderHintExit()
   const navigate = useNavigate()
 
-  useReaderKeys()
-  // ⌘/Ctrl + 滚轮（含触控板捏合）缩放画布，挂在中栏滚动容器上
-  useWheelZoom(flowWrapEl, zoom)
-
   const widths = useReaderWidths({
     cols,
     flowWrapW,
@@ -78,6 +75,23 @@ export function useReaderScreen() {
     railOpen: view.railOpen,
     metaOpen: view.metaOpen,
   })
+
+  // 多机器人识别过程回放：只读投影草稿，绝不污染 store / draft_state
+  const replay = useReplayDirector({
+    draft: readyDraft,
+    flowWrapEl,
+    maxColsAllowed: widths.maxCols,
+  })
+  const displayDraft = replay.projectedDraft ?? readyDraft
+
+  useReaderKeys({
+    canReplay: replay.canReplay,
+    replayActive: replay.active,
+    onStartReplay: replay.startReplay,
+    onStopReplay: () => replay.stopReplay(false),
+  })
+  // ⌘/Ctrl + 滚轮（含触控板捏合）缩放画布，挂在中栏滚动容器上
+  useWheelZoom(flowWrapEl, zoom)
 
   // ops 稳定化：让 Flow → PageCell 的 memo 真正命中（st.update / pickPage 都是稳定引用）
   const flowOps = useMemo(() => buildFlowOps(st.update, ocr.pickPage), [st.update, ocr.pickPage])
@@ -121,6 +135,9 @@ export function useReaderScreen() {
     addInput: view.addInput,
     focusedSeg: actions.focusedSeg,
     autoSplit,
+    canReplay: replay.canReplay,
+    replayActive: replay.active,
+    onReplay: replay.startReplay,
   })
 
   const selDetail = readyDraft ? selDetailOf(readyDraft, selPages) : { count: 0, cross: false }
@@ -133,12 +150,12 @@ export function useReaderScreen() {
   // 草稿未就绪时整份 props 为 null（Reader 先显示加载骸架）。这样收窄而不用
   // `as DraftState`：断言只在类型层生效，运行期 null 照样会传给下游读 `segs`，
   // 而这正是文件头警告过的那种白屏。
-  const bodyProps = !readyDraft
+  const bodyProps = !displayDraft
     ? null
     : {
-      draft: readyDraft,
+      draft: displayDraft,
       // 页级质量统计与跨页不一致都是「机器读到什么」，旧任务里直接是空 / 缺省
-      pageQualityByMi: readyDraft.pageQualityByMi ?? null,
+      pageQualityByMi: displayDraft.pageQualityByMi ?? null,
       inconsistencies,
       // 0 = 还没打开任何材料包（与 useAssignLaunch 的 `messageId: openId ?? 0`
       // 同一口径）。不要写成 `openId as number`：断言不会把 null 变成 0，
@@ -162,7 +179,7 @@ export function useReaderScreen() {
       selCross: selDetail.cross,
       focusedSeg: actions.focusedSeg,
       zoom,
-      effCols: widths.effCols,
+      effCols: replay.effectiveReplayCols ?? widths.effCols,
       ocrPending,
       flowOps,
       metaOps,
@@ -184,13 +201,16 @@ export function useReaderScreen() {
       // 重跑当事人识别（只覆盖机填值，见 use-redetect-parties）
       onRedetectParties: redetect.redetect,
       redetectBusy: redetect.busy,
+      replayEngineFocus: replay.replayEngineFocus,
     }
 
   return {
     // 逐个解构而不是把 st / ocr / actions / view 整个返回：React Compiler 的 ref 规则
     // 会把「含 useRef 的 hook（含自定义 hook）返回值」当 ref 对象，整个返回后消费端读
     // 任何字段都会被判成 "access ref during render"。分开给值就没有这个歧义。
-    data: { draft, detail, openId, ocrPending },
+    data: { draft: displayDraft, detail, openId, ocrPending },
+    replayOverlayProps: replay.overlayProps,
+    onReplayTrigger: replay.canReplay ? replay.startReplay : undefined,
     meta: { status: st.status, error: st.error, closing: st.closing },
     store: {
       close: st.close,

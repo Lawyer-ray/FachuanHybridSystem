@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 
-import type { DraftState, Inconsistency, OcrPending, PageKey, PageQualityByMi } from '../../types'
+import type { DraftState, EngineDisagreement, Inconsistency, OcrPending, PageKey, PageQualityByMi } from '../../types'
 import { injectionNotice, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
@@ -62,6 +62,7 @@ export function ReaderBody({
   onHideAutoSplit,
   onRedetectParties,
   redetectBusy = false,
+  replayEngineFocus = null,
 }: {
   draft: DraftState
   /** 按源（mi）存的页级质量统计（`summary.page_quality`，旧任务为 null） */
@@ -113,6 +114,8 @@ export function ReaderBody({
   /** 重跑当事人识别（只覆盖机填值；无此回调时右栏不显示入口） */
   onRedetectParties?: () => void
   redetectBusy?: boolean
+  /** 识别回放分歧幕时临时高亮的多引擎对照框 */
+  replayEngineFocus?: EngineDisagreement | null
 }) {
   // Markdown 面板展开态：右栏自己记，不落草稿（纯阅读偏好）
   const [mdOpen, setMdOpen] = useState(true)
@@ -251,7 +254,7 @@ export function ReaderBody({
         selPages={selPages}
         ocrPending={ocrPending}
         focusedBlockKey={focusedBlockKey}
-        engineFocus={engineFocus}
+        engineFocus={replayEngineFocus ?? engineFocus}
         onActivateHit={onActivateHit}
         onToggleSel={onToggleSel}
         onOcrBox={onOcrBox}

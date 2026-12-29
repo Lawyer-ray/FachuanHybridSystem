@@ -61,6 +61,9 @@ export function ReaderToolbar({
   judgeOn,
   onToggleJudge,
   onApplyTier,
+  canReplay = false,
+  replayActive = false,
+  onReplay,
   inline = false,
 }: {
   narrow: boolean
@@ -105,6 +108,10 @@ export function ReaderToolbar({
   judgeOn: boolean
   onToggleJudge: () => void
   onApplyTier: (id: SplitTierId) => void
+  /** 自动分段完成后解锁隐藏推演入口 */
+  canReplay?: boolean
+  replayActive?: boolean
+  onReplay?: () => void
   /** 嵌入顶栏行（≥1100px）：只输出按钮组，不自带容器 */
   inline?: boolean
 }) {
@@ -265,18 +272,14 @@ export function ReaderToolbar({
           variant="outline"
           className="rounded-r-none border-r-0"
           onClick={onAutoSplit}
-          disabled={autoSplitRunning}
+          disabled={autoSplitRunning || replayActive}
           title={autoSplitProgress || autoSplitTitle(layoutMode, cloudSelection)}
         >
-          {/* 运行中只留固定短文案：详细进度（阶段 / 页数 / 耗时）已经在底部进度面板上，
-              按钮再背长文案会把工具条撑爆——手机 .mp-rd-toolbar 是 46px 固定高度的横向滚动条，
-              一行「正在识别 84/164 页（51%）」直接把它挤成两行或截断。
-              progress 仍留在 title 上：鼠标悬停能看当前页，不占布局。 */}
-          {autoSplitRunning && <Loader2 className="h-4 w-4 animate-spin" />}
-          {autoSplitRunning ? '识别中…' : '自动分段'}
+          {(autoSplitRunning || replayActive) && <Loader2 className="h-4 w-4 animate-spin" />}
+          {replayActive ? '推演中…' : autoSplitRunning ? '识别中…' : '自动分段'}
         </Button>
         <AutoSplitSettings
-          disabled={autoSplitRunning}
+          disabled={autoSplitRunning || replayActive}
           layoutMode={layoutMode}
           onLayoutModeChange={onLayoutModeChange}
           cloudSelection={cloudSelection}
@@ -288,6 +291,8 @@ export function ReaderToolbar({
           judgeOn={judgeOn}
           onToggleJudge={onToggleJudge}
           onApplyTier={onApplyTier}
+          canReplay={canReplay}
+          onReplay={onReplay}
         />
       </div>
     </>

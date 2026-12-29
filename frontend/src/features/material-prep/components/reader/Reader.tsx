@@ -10,6 +10,7 @@ import { ReaderDialogs } from './ReaderDialogs'
 import { loadDocxBytes, partiesOf } from './use-assign-launch'
 import { useReaderScreen } from './use-reader-screen'
 import { READER_FILE_ACCEPT } from './ui'
+import { ReplayStageOverlay } from './replay'
 
 /**
  * 阅读器：阅读器顶层编排。状态、loading/error 分支、三栏布局组合，
@@ -41,6 +42,8 @@ export function Reader() {
     setAddInputRef,
     launchFile,
     autoSplit,
+    replayOverlayProps,
+    onReplayTrigger,
   } = useReaderScreen()
   const { draft, detail, openId, ocrPending } = data
 
@@ -72,6 +75,7 @@ export function Reader() {
         onReject={actions.onReject}
         onAssign={toolbarProps.handleAssign}
         onRename={() => setRenaming(true)}
+        onReplayTrigger={onReplayTrigger}
       />
 
       {/* 窄于 1100（抽屉布局 / 手机，按阅读器净宽）：工具组独立一行，放不下就横滚 */}
@@ -80,6 +84,8 @@ export function Reader() {
       </div>
 
       <ReaderBody {...bodyProps} />
+
+      {replayOverlayProps && <ReplayStageOverlay {...replayOverlayProps} />}
 
       {/* 追加材料文件选择（input 隐藏，由工具组的「追加」触发） */}
       <input

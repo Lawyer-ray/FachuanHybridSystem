@@ -1,29 +1,48 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useReader } from '../../store'
+
+export interface ReaderKeyReplayHooks {
+  canReplay: boolean
+  replayActive: boolean
+  onStartReplay: () => void
+  onStopReplay: () => void
+}
 
 /**
  * 阅读器全局键位：
- *   - Esc 逐级退出（OCR 待确认 → 选页模式 → 有选页 → 取字态 → 关闭阅读器）
+ *   - Esc 逐级退出（推演回放 → OCR 待确认 → 选页模式 → 有选页 → 取字态 → 关闭阅读器）
+ *   - Option/Alt + Shift + R 隐藏快捷键：自动分段后唤醒多机器人识别回放
  *   - S（无修饰键）合并当前选中页
  *   - R / Shift+R 把选中页顺时针 / 逆时针转 90°（倒着送纸扫出来的页最常用）
  * 输入框内不劫持。直读 store.getState()，不随状态重建 listener。
- *
- * 归案弹窗（AssignModal）**不在这条 Esc 栈里**：它已改成 Radix Dialog，Esc 由
- * Radix 的 DismissableLayer 自己处理（该监听挂在 document 上，按下时就把
- * defaultPrevented 置真，本 hook 在这里直接让路）。因此不能再判 store 的
- * assignOpen —— 那会和 Radix 形成双重关闭（Radix 关一次、这里再关一次，
- * 后者还会顺手把阅读器关掉）。
  */
-export function useReaderKeys() {
+export function useReaderKeys(replay?: ReaderKeyReplayHooks) {
+  const replayRef = useRef(replay)
+  useEffect(() => {
+    replayRef.current = replay
+  }, [replay])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
       if (t && t.closest && t.closest('input, textarea, select')) return
+      const rp = replayRef.current
+      if (e.altKey && e.shiftKey && (e.code === 'KeyR' || e.key === 'R' || e.key === 'r')) {
+        if (rp && rp.canReplay && !rp.replayActive) {
+          e.preventDefault()
+          rp.onStartReplay()
+        }
+        return
+      }
       const s = useReader.getState()
       if (e.key === 'Escape') {
         // 已被更上层的弹层（Radix Dialog 的 Esc 关闭）消费：让路，不越级关阅读器
         if (e.defaultPrevented) return
         e.preventDefault()
+        if (rp?.replayActive) {
+          rp.onStopReplay()
+          return
+        }
         if (s.ocrPending) {
           s.setOcrPending(null)
           s.setPickInfo(-1)
