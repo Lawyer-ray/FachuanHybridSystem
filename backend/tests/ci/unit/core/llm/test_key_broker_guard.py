@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -44,6 +45,7 @@ def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """清掉开发机上可能存在的调参，让每条断言都是「默认值 + 本用例显式设定」的结果。"""
     for name in (
         broker.BROKER_MAX_INFLIGHT_ENV,
+        broker.BROKER_CLIENT_RPM_ENV,
         broker.BROKER_OVERLOAD_WAIT_ENV,
         broker.BROKER_REQUEST_WAIT_ENV,
         broker.BROKER_WORKERS_ENV,
@@ -638,6 +640,43 @@ def test_main_refuses_startup_without_token_on_loopback(
 
 
 # ─── 8. C-08 增强：每客户端独立凭据（FACHUAN_KEY_BROKER_TOKENS）────────────────
+
+
+def test_independent_client_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(broker.BROKER_CLIENT_RPM_ENV, "1")
+    app = broker.KeyBrokerApp(auth_tokens=["client-a", "client-b"])
+    # 仅替换 broker 模块的时钟，不影响 asyncio 事件循环。
+    monkeypatch.setattr(broker, "time", SimpleNamespace(monotonic=lambda: 119.0))
+    assert app._client_retry_after({"authorization": "Bearer client-a"}) == 0
+    assert app._client_retry_after({"x-api-key": "client-a"}) == 1
+    assert app._client_retry_after({"x-api-key": "client-b"}) == 0
+    monkeypatch.setattr(broker, "time", SimpleNamespace(monotonic=lambda: 120.0))
+    assert app._client_retry_after({"x-api-key": "client-a"}) == 0
+
+
+def test_client_rpm_before_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(broker.BROKER_CLIENT_RPM_ENV, "1")
+
+    monkeypatch.setattr(broker, "time", SimpleNamespace(monotonic=lambda: 65.0))
+
+    async def load() -> list[OpenAIProviderConfig]:
+        return []
+
+    async def run() -> None:
+        app = broker.create_broker_app(provider_loader=load, auth_tokens=["client-a", "client-b"])
+        async with _asgi_client(app) as client:
+
+            async def request(token: str) -> httpx.Response:
+                return await client.post("/v1/models", headers={"x-api-key": token}, json={})
+
+            assert (await request("unknown")).status_code == 401
+            assert (await request("client-a")).status_code == 503  # 到达空平台列表
+            limited = await request("client-a")
+            assert limited.status_code == 429
+            assert 1 <= int(limited.headers["retry-after"]) <= 60
+            assert (await request("client-b")).status_code == 503
+
+    asyncio.run(run())
 
 
 def test_broker_auth_tokens_parses_many_and_compat_single(monkeypatch: pytest.MonkeyPatch) -> None:
