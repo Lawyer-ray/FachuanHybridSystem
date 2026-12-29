@@ -10,11 +10,15 @@ from mcp_server.client import client
 def trigger_client_import(
     headless: bool = True,
     limit: int | None = None,
+    site_name: str | None = None,
 ) -> dict[str, Any]:
-    """触发从 OA 系统导入客户。headless=True 为无头浏览器模式；limit 为最大导入数量（None 表示全量）。返回 session_id 用于查询进度。"""
+    """触发从 OA 系统导入客户。headless=True 为无头浏览器模式；limit 为最大导入数量（None 表示全量）；
+    site_name 可选（指定 OA 站点，缺省走服务端默认站点）。返回 session_id 用于查询进度。"""
     payload: dict[str, Any] = {"headless": headless}
     if limit is not None:
         payload["limit"] = limit
+    if site_name is not None:
+        payload["site_name"] = site_name
     return client.post("/client-import", json=payload)  # type: ignore[no-any-return]
 
 

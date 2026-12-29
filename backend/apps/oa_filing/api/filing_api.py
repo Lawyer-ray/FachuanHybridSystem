@@ -11,7 +11,7 @@ from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.admin_access import get_request_user
 from apps.oa_filing.schemas.filing_schemas import ExecuteFilingIn, FilingAttachmentOut, FilingSessionOut, OAConfigOut
-from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME, SUPPORTED_SITES
 
 logger = logging.getLogger("apps.oa_filing.api")
 router = Router()
@@ -45,7 +45,7 @@ async def list_configs(request: HttpRequest) -> Any:  # pragma: no cover
 @router.get("/session-health", response=dict[str, Any])
 async def get_session_health(
     request: HttpRequest,
-    site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    site_name: str = DEFAULT_SITE_NAME,
     probe: bool = False,
 ) -> Any:
     """只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。"""
@@ -62,7 +62,7 @@ async def get_session_health(
 
 
 @router.post("/session-refresh", response=dict[str, Any])
-async def refresh_session(request: HttpRequest, site_name: str = "金诚同达OA") -> Any:  # privacy-allow 站点注册表 key
+async def refresh_session(request: HttpRequest, site_name: str = DEFAULT_SITE_NAME) -> Any:
     """无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。"""
     user = get_request_user(request)
     if user is None:
