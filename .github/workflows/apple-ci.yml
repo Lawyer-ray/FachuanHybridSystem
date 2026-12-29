@@ -9,6 +9,12 @@ on:
     paths:
       - 'native/apple/**'
       - '.github/workflows/apple-ci.yml'
+  # 安全审查 V4-新-7b：此前只有 PR/push paths（依赖/工具链变动不改 native/apple 路径就
+  # 永不重跑）；weekly schedule 每周一 UTC 3:15（错开 backend-ci 周日 2:00 与 frontend-ci
+  # 周一 2:30），schedule 事件忽略 paths 过滤、直接跑 build job 全量（无 event_name 条件，
+  # 没有任何部署/发布步骤）。
+  schedule:
+    - cron: "15 3 * * 1"  # 每周一 UTC 3:15
 
 concurrency:
   group: apple-ci-${{ github.event.pull_request.number || github.ref }}

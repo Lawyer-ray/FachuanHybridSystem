@@ -62,6 +62,17 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
 
+  # 安全审查 V4-新-7a：`backend/docker-compose.yml` 的 `postgres:16` /
+  # `valkey/valkey:8-alpine` 此前没有任何 ecosystem 盯（上面的 docker-compose 只覆盖
+  # `/deploy/onlyoffice`，`docker` ecosystem 只看 Dockerfile）；补 `/backend` 的
+  # docker-compose 条目，让两个镜像 tag 的升级有 Dependabot PR 可评审（与
+  # `/deploy/onlyoffice` 同样按 weekly 单不分组提）。
+  - package-ecosystem: "docker-compose"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
   - package-ecosystem: "docker"
     directory: "/backend"
     schedule:

@@ -441,24 +441,21 @@ jobs:
         run: uv sync --frozen
 
       - name: Dependency audit ignore-list hygiene
-        # 豁免棘轮：复评日期过期即 fail，强制清退或续期（约定见 devtools/pip-audit-ignores.txt 头部）
+        # 豁免棘轮（安全审查 V4-新-3a）：唯一校验实现是纯标准库的
+        # tests/ci/structure/supply_chain_exemptions.py（与本地 scripts/ci-local.sh 及结构测试共用）。
+        # 每个数据行都会被 --ignore-vuln 使用，所以逐行严格校验 8 列完整格式（含责任人）、
+        # 合法日期、复评日 > 添加日 且 ≤ 添加日+6 个月、未过期、状态合法；少列/空列/坏日期
+        # 不再能跳过过期检查（旧 awk `NF>=7` 的绕过路径已封死）。
         run: |
           set -euo pipefail
-          today="$(date -u +%F)"
-          expired="$(grep -Ev '^[[:space:]]*(#|$)' devtools/pip-audit-ignores.txt \
-            | awk -F' *[|] *' -v t="$today" 'NF>=7 && $5 != "" && $5 < t {print "  " $1 " (" $2 ") 复评日 " $5 " 已过"}' || true)"
-          if [ -n "${expired}" ]; then
-            echo "::error::以下 pip-audit 豁免已过复评日期，请复评后更新清单（升级删除或续期）："
-            echo "${expired}"
-            exit 1
-          fi
-          echo "豁免条目 $(grep -cEv '^[[:space:]]*(#|$)' devtools/pip-audit-ignores.txt) 条，均未过期。"
+          python3 tests/ci/structure/supply_chain_exemptions.py check-pip-audit devtools/pip-audit-ignores.txt
+          echo "豁免条目 $(grep -cEv '^[[:space:]]*(#|$)' devtools/pip-audit-ignores.txt) 条，均格式完整且未过期。"
 
       - name: Dependency audit (pip-audit)
+        # 同一校验器通过后才输出 --ignore-vuln 参数串：不合规的豁免行不会被喂给 pip-audit。
         run: |
           set -euo pipefail
-          ignore_args="$(grep -Ev '^[[:space:]]*(#|$)' devtools/pip-audit-ignores.txt \
-            | awk -F' *[|] *' '{printf "--ignore-vuln %s ", $1}')"
+          ignore_args="$(python3 tests/ci/structure/supply_chain_exemptions.py print-pip-audit-args devtools/pip-audit-ignores.txt)"
           # shellcheck disable=SC2086
           uv run pip-audit ${ignore_args}
 

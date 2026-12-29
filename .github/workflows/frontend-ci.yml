@@ -15,6 +15,12 @@ on:
       - 'frontend/**'
       - 'scripts/check-guardrails-wired.mjs'
       - '.github/workflows/frontend-ci.yml'
+  # 安全审查 V4-新-7b：此前只有 PR/push paths，依赖 advisory（pnpm audit）在不改
+  # 前端路径时永远不会被重扫；weekly schedule 与 backend-ci（周日 UTC 2:00）错开，
+  # 每周一 UTC 2:30 跑全量（schedule 事件不受 paths 过滤限制，两个 job 都无
+  # event_name/路径过滤条件，pull_request 语义不变）。不触发任何部署/发布 job。
+  schedule:
+    - cron: "30 2 * * 1"  # 每周一 UTC 2:30（错开 backend-ci 周日 2:00）
 
 concurrency:
   group: frontend-ci-${{ github.event.pull_request.number || github.ref }}
@@ -43,6 +49,12 @@ jobs:
 
       - name: Guardrails wired (check scripts must run somewhere)
         run: node scripts/check-guardrails-wired.mjs
+
+      - name: pnpm release-age exemptions hygiene
+        # 安全审查 V4-新-3b：minimumReleaseAgeExclude / allowBuilds 每条必须有带
+        # owner/added/review/reason 的 `# exempt:` 注释且未过期（校验器与本地
+        # ci-local.sh / backend 结构测试共用，纯标准库）。
+        run: python3 backend/tests/ci/structure/supply_chain_exemptions.py check-pnpm-cooldown frontend/pnpm-workspace.yaml
 
   frontend:
     runs-on: ubuntu-latest
