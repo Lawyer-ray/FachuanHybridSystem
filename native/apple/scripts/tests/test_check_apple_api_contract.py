@@ -467,8 +467,8 @@ class RealRepositoryGateTests(unittest.TestCase):
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(code, 0, output)
         self.assertIn("PASS apple-api-contract", output)
-        self.assertIn("SKIP 契约模型 AgentSession", output)
-        self.assertIn("SKIP 契约模型 PendingQuestion", output)
+        self.assertNotIn("SKIP 契约模型 AgentSession", output)
+        self.assertNotIn("SKIP 契约模型 PendingQuestion", output)
 
 
 if __name__ == "__main__":

@@ -19,19 +19,44 @@ public enum AttachmentIntake {
         }
     }
 
-    /// 读取 LaunchServices 投递的 `file://` 或用户选择器返回的文件；超出 `maxCount` 的部分直接忽略并说明原因。
+    /// 读取 LaunchServices 投递的 `file://` 或用户选择器返回的文件/目录；
+    /// 拖入目录时安全展开其中的常规文件（跳隐藏文件与符号链接），超出 `maxCount` 截断并说明原因。
     public static func load(from urls: [URL]) -> Result {
         guard !urls.isEmpty else { return Result(loaded: [], rejected: []) }
-        var loaded: [OutgoingAttachment] = []
+        var expanded: [URL] = []
         var rejected: [String] = []
-        if urls.count > maxCount {
-            rejected.append("一次最多添加 \(maxCount) 个附件，多余文件已忽略。")
-        }
-        for url in urls.prefix(maxCount) {
+        for url in urls {
             guard url.isFileURL else {
                 rejected.append("仅支持本地文件")
                 continue
             }
+            let scoped = url.startAccessingSecurityScopedResource()
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if exists && isDir.boolValue {
+                let enumerator = FileManager.default.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                )
+                while let child = enumerator?.nextObject() as? URL {
+                    if let vals = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                       vals.isRegularFile == true, vals.isSymbolicLink != true {
+                        expanded.append(child)
+                        if expanded.count > maxCount { break }
+                    }
+                }
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            } else {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+                expanded.append(url)
+            }
+        }
+        var loaded: [OutgoingAttachment] = []
+        if expanded.count > maxCount {
+            rejected.append("一次最多添加 \(maxCount) 个附件，多余文件已忽略。")
+        }
+        for url in expanded.prefix(maxCount) {
             let filename = url.lastPathComponent
             guard !filename.isEmpty else {
                 rejected.append("无法读取文件")

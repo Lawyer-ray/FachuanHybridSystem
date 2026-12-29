@@ -1,8 +1,10 @@
 #if os(macOS)
 import AppKit
 import AVFoundation
+import EventKit
 import Foundation
 import Observation
+import SafariServices
 import Speech
 import UserNotifications
 
@@ -80,13 +82,62 @@ extension SettingsPermissionState {
         @unknown default: return .denied
         }
     }
+
+    static func eventKit(_ status: EKAuthorizationStatus) -> SettingsPermissionState {
+        switch status {
+        case .fullAccess, .writeOnly, .authorized: return .allowed
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .notDetermined: return .notDetermined
+        @unknown default: return .denied
+        }
+    }
+
+    nonisolated static func currentSafariExtension(identifier: String) async -> SettingsPermissionState {
+        await withCheckedContinuation { continuation in
+            SFSafariExtensionManager.getStateOfSafariExtension(withIdentifier: identifier) { state, error in
+                if error != nil {
+                    continuation.resume(returning: .disabled)
+                } else {
+                    continuation.resume(returning: state?.isEnabled == true ? .enabled : .disabled)
+                }
+            }
+        }
+    }
 }
 
 /// 权限状态探测 seam：默认走系统 API，测试可注入假值且不触发系统授权框。
 struct SettingsPermissionProbes: Sendable {
+    static let safariExtensionIdentifier = "top.xlaw.fachuan.mac.safari-extension"
+
     var notification: @MainActor @Sendable () async -> SettingsPermissionState
     var microphone: @MainActor @Sendable () -> SettingsPermissionState
     var speech: @MainActor @Sendable () -> SettingsPermissionState
+    var calendars: @MainActor @Sendable () -> SettingsPermissionState
+    var reminders: @MainActor @Sendable () -> SettingsPermissionState
+    var safariExtension: @MainActor @Sendable () async -> SettingsPermissionState
+
+    init(
+        notification: @escaping @MainActor @Sendable () async -> SettingsPermissionState,
+        microphone: @escaping @MainActor @Sendable () -> SettingsPermissionState,
+        speech: @escaping @MainActor @Sendable () -> SettingsPermissionState,
+        calendars: @escaping @MainActor @Sendable () -> SettingsPermissionState = {
+            SettingsPermissionState.eventKit(EKEventStore.authorizationStatus(for: .event))
+        },
+        reminders: @escaping @MainActor @Sendable () -> SettingsPermissionState = {
+            SettingsPermissionState.eventKit(EKEventStore.authorizationStatus(for: .reminder))
+        },
+        safariExtension: @escaping @MainActor @Sendable () async -> SettingsPermissionState = {
+            await SettingsPermissionState.currentSafariExtension(identifier: SettingsPermissionProbes.safariExtensionIdentifier)
+        }
+    ) {
+        self.notification = notification
+        self.microphone = microphone
+        self.speech = speech
+        self.calendars = calendars
+        self.reminders = reminders
+        self.safariExtension = safariExtension
+    }
 
     static let system = SettingsPermissionProbes(
         notification: {
@@ -113,12 +164,25 @@ enum SettingsSystemSettingsLink {
     static let speech = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
     )
+    static let calendars = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+    )
+    static let reminders = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders"
+    )
     static let keyboard = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
 
     @MainActor
     static func open(_ url: URL?) {
         guard let url else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    @MainActor
+    static func openSafariExtensionPreferences() {
+        SFSafariApplication.showPreferencesForExtension(
+            withIdentifier: SettingsPermissionProbes.safariExtensionIdentifier
+        ) { _ in }
     }
 }
 
@@ -130,6 +194,9 @@ final class SettingsPermissionMonitor {
     private(set) var notification: SettingsPermissionState = .notDetermined
     private(set) var microphone: SettingsPermissionState = .notDetermined
     private(set) var speech: SettingsPermissionState = .notDetermined
+    private(set) var calendars: SettingsPermissionState = .notDetermined
+    private(set) var reminders: SettingsPermissionState = .notDetermined
+    private(set) var safariExtension: SettingsPermissionState = .disabled
     private(set) var notificationNotice: String?
 
     @ObservationIgnored private let probes: SettingsPermissionProbes
@@ -142,9 +209,22 @@ final class SettingsPermissionMonitor {
         notification = await probes.notification()
         microphone = probes.microphone()
         speech = probes.speech()
+        calendars = probes.calendars()
+        reminders = probes.reminders()
+        safariExtension = await probes.safariExtension()
         if notification.isGranted {
             notificationNotice = nil
         }
+    }
+
+    func requestCalendars() async {
+        _ = try? await Self.requestEventKitAccess(for: .event)
+        await refresh()
+    }
+
+    func requestReminders() async {
+        _ = try? await Self.requestEventKitAccess(for: .reminder)
+        await refresh()
     }
 
     func requestNotification() async {
@@ -185,6 +265,15 @@ final class SettingsPermissionMonitor {
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status)
             }
+        }
+    }
+
+    nonisolated private static func requestEventKitAccess(for entity: EKEntityType) async throws -> Bool {
+        let store = EKEventStore()
+        if entity == .event {
+            return try await store.requestFullAccessToEvents()
+        } else {
+            return try await store.requestFullAccessToReminders()
         }
     }
 }

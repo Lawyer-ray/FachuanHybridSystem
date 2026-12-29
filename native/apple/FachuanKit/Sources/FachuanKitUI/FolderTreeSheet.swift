@@ -170,6 +170,7 @@ public struct FolderTreeSheet: View {
 
 /// 一层目录（递归：目录展开后再渲染一层自己）。
 private struct FolderLevelView: View {
+    @Environment(\.fachuanFolderFileLoader) private var folderFileLoader
     let model: FolderTreeModel
     let subpath: String
     let depth: Int
@@ -239,6 +240,23 @@ private struct FolderLevelView: View {
             .padding(.leading, CGFloat(depth) * 14 + 2)
             .padding(.trailing, 2)
             .padding(.vertical, 5)
+            .fachuanContextMenu(
+                items: ContextMenuPlanner.folderTreeRow(
+                    isFolder: true, isFile: false, hasLocalData: false,
+                    canDownload: false, canReference: true,
+                    capabilities: ContextMenuCapabilities(
+                        isLoggedIn: true,
+                        isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded()
+                    )
+                )
+            ) { action in
+                if action == "folderTree.reference" {
+                    onPick(FolderPick(
+                        kind: ownerKind, ownerId: ownerId,
+                        subpath: folder.subpath, name: folder.name, isFolder: true
+                    ))
+                }
+            }
 
             if open {
                 FolderLevelView(
@@ -285,6 +303,42 @@ private struct FolderLevelView: View {
                 } else if model.quickLookTarget?.file.subpath == file.subpath {
                     model.quickLookTarget = nil
                 }
+            }
+        }
+        .fachuanContextMenu(
+            items: ContextMenuPlanner.folderTreeRow(
+                isFolder: false, isFile: true, hasLocalData: folderFileLoader != nil,
+                canDownload: folderFileLoader != nil, canReference: true,
+                capabilities: ContextMenuCapabilities(
+                    isLoggedIn: true,
+                    isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+                    hasWeChatService: MacSharingBridge.isWeChatAvailable
+                )
+            )
+        ) { action in
+            handleFileContextAction(action, file: file)
+        }
+    }
+
+    private func handleFileContextAction(_ action: String, file: FolderFileEntry) {
+        if action == "folderTree.reference" {
+            onPick(FolderPick(kind: ownerKind, ownerId: ownerId, subpath: file.subpath, name: file.name, isFolder: false))
+            return
+        }
+        guard let loader = folderFileLoader else { return }
+        Task { @MainActor in
+            guard let downloaded = try? await loader.load(ownerKind, ownerId, file.subpath) else { return }
+            switch action {
+            case "folderTree.quickLook":
+                _ = QuickLookLocalPreview.shared.present(data: downloaded.data, filename: downloaded.filename)
+            case "folderTree.saveAs":
+                _ = fachuanSaveData(downloaded.data, suggestedName: downloaded.filename)
+            case "folderTree.sendToWeChat":
+                _ = MacSharingBridge.deliverData(downloaded.data, filename: downloaded.filename, preferWeChat: true)
+            case "folderTree.copyFileToClipboard":
+                _ = MacSharingBridge.deliverData(downloaded.data, filename: downloaded.filename, preferWeChat: false)
+            default:
+                break
             }
         }
     }

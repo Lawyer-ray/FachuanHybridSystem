@@ -85,7 +85,7 @@ extension SettingsView {
                 title: "语音听写",
                 detail: "听写需同时允许语音识别与麦克风；被拒绝后只能到系统设置重新允许。",
                 state: permissions.speech,
-                showsDivider: false
+                showsDivider: true
             ) {
                 switch permissions.speech {
                 case .notDetermined:
@@ -100,6 +100,83 @@ extension SettingsView {
                     .controlSize(.small)
                 default:
                     EmptyView()
+                }
+            }
+
+            PermissionStatusRow(
+                title: "系统日历",
+                detail: "将案件法定期限与开庭日程同步到系统日历「法穿·审限」。",
+                state: permissions.calendars,
+                showsDivider: true
+            ) {
+                switch permissions.calendars {
+                case .notDetermined:
+                    Button("请求授权") { Task { await permissions.requestCalendars() } }
+                        .controlSize(.small)
+                case .denied, .restricted:
+                    Button("打开系统设置") {
+                        SettingsSystemSettingsLink.open(SettingsSystemSettingsLink.calendars)
+                    }
+                    .controlSize(.small)
+                default:
+                    EmptyView()
+                }
+            }
+
+            PermissionStatusRow(
+                title: "提醒事项",
+                detail: "在审限到期前创建可勾选的系统提醒事项清单。",
+                state: permissions.reminders,
+                showsDivider: true
+            ) {
+                switch permissions.reminders {
+                case .notDetermined:
+                    Button("请求授权") { Task { await permissions.requestReminders() } }
+                        .controlSize(.small)
+                case .denied, .restricted:
+                    Button("打开系统设置") {
+                        SettingsSystemSettingsLink.open(SettingsSystemSettingsLink.reminders)
+                    }
+                    .controlSize(.small)
+                default:
+                    EmptyView()
+                }
+            }
+
+            PermissionStatusRow(
+                title: "访达云盘扩展",
+                detail: FileProviderMountCoordinator.shared.lastErrorMessage
+                    ?? (FileProviderMountCoordinator.shared.isMounted
+                        ? "「法穿案卷」已挂载到访达侧边栏「位置」。"
+                        : "在「桌面与文书」开启访达云盘开关后按需挂载。"),
+                state: FileProviderMountCoordinator.shared.lastErrorMessage != nil
+                    ? .failed
+                    : (FileProviderMountCoordinator.shared.isMounted ? .enabled : .disabled),
+                showsDivider: true
+            ) {
+                if settings.fileProviderEnabled && !FileProviderMountCoordinator.shared.isMounted {
+                    Button("重试挂载") {
+                        FileProviderMountCoordinator.shared.sync(
+                            enabled: settings.fileProviderEnabled,
+                            isSignedIn: model.user != nil,
+                            apiBaseURL: settings.apiBaseURLValue
+                        )
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            PermissionStatusRow(
+                title: "Safari 网页摘录扩展",
+                detail: "在 Safari 浏览法条/判例页面时一键摘录到法穿（需在 Safari 扩展设置中勾选启用）。",
+                state: permissions.safariExtension,
+                showsDivider: false
+            ) {
+                if !permissions.safariExtension.isGranted {
+                    Button("打开 Safari 扩展") {
+                        SettingsSystemSettingsLink.openSafariExtensionPreferences()
+                    }
+                    .controlSize(.small)
                 }
             }
         }
@@ -185,7 +262,7 @@ extension SettingsView {
 
             SettingsRow(
                 title: "导出设置",
-                description: settingsNotice ?? "只导出 12 项非敏感外观与行为开关；连接地址、凭据与本地缓存均不会写入文件。"
+                description: settingsNotice ?? "只导出 \(SettingsStore.PortableKey.allCases.count) 项非敏感外观与行为开关；连接地址、凭据与本地缓存均不会写入文件。"
             ) {
                 Button("导出设置…") {
                     exportPortableSettings()
@@ -195,7 +272,7 @@ extension SettingsView {
 
             SettingsRow(
                 title: "恢复默认设置",
-                description: "将 20 项设备偏好恢复为默认值；不会退出登录，也不会删除本地加密缓存与草稿。",
+                description: "将全部设备偏好与自定义快捷键恢复为默认值；不会退出登录，也不会删除本地加密缓存与草稿。",
                 showsDivider: false
             ) {
                 SettingsDangerButton(title: "恢复默认…") {
@@ -258,11 +335,14 @@ extension SettingsView {
 
     private func resetSettings() {
         settings.resetToDefaults()
+        ShortcutCustomizationStore.shared.resetAll()
         // AUDIT P3-1：macOS 设置页的「自动检查更新」绑的是 Sparkle（`AppUpdaterBridge`），
         // 与 `settings.autoCheckUpdates` 分离；恢复默认设置时同步把 Sparkle 自动检查开关打开。
         // `setAutomaticallyChecksForUpdates` 幂等：未配置 Sparkle 的构建只更新内存态，无副作用。
         AppUpdaterBridge.shared.setAutomaticallyChecksForUpdates(true)
         model.applyAppearance()
+        model.syncDockBadge()
+        model.spotlightSettingChanged(false)
         GlobalHotKeyManager.shared.configure(enabled: settings.globalHotKeyEnabled) { [model] in
             QuickAskPanelController.shared.toggle(model: model)
         }

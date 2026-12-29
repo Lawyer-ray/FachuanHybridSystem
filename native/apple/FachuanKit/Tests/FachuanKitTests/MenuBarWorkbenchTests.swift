@@ -939,7 +939,7 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
         await store.setInboxSearch("判决")
         calls = await api.calls
         XCTAssertTrue(calls.contains(.fetchInboxMessages(
-            sourceType: "court", unreadOnly: true, search: "判决", limit: 40, cursor: nil
+            sourceType: "court,court_notice", unreadOnly: true, search: "判决", limit: 40, cursor: nil
         )))
     }
 

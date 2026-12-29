@@ -26,7 +26,9 @@ public struct NativeFilePreviewView: View {
     /// MAC-16：扫描件右键「引用此段证据到输入框」回调。
     public let onQuoteVisionText: ((String) -> Void)?
 
+    @Environment(\.fachuanPrivacyShielded) var environmentPrivacyShielded
     @State var tempURL: URL?
+    @State var userSearchQuery = ""
     @State var activeMatchIndex = 0
     @State var matchCount = 0
     @State var plainText: String?
@@ -131,6 +133,9 @@ public struct NativeFilePreviewView: View {
                 }
                 pdfLayerNotice
                 visionTextLayerBadge
+                if pdfLayer == .present || pdfLayer?.usesVisionTextLayer == true {
+                    pdfInteractiveSearchBar
+                }
                 if pdfLayer == .present, !cleanedSearchSeed.isEmpty {
                     pdfSearchStatusBar
                 }
@@ -153,7 +158,7 @@ public struct NativeFilePreviewView: View {
                     NativePDFRepresentable(
                         loadID: file.loadID,
                         data: file.data,
-                        searchQuery: searchQuery,
+                        searchQuery: effectiveSearchQuery,
                         pageAnchor: activeAnchor,
                         locateRequest: effectiveLocateRequest,
                         activeMatchIndex: activeMatchIndex,
@@ -244,6 +249,7 @@ public struct NativeFilePreviewView: View {
             cleanupTempFile()
             #endif
             activeMatchIndex = 0
+            userSearchQuery = ""
             matchCount = 0
             isSearching = false
             currentPageIndex = 0
@@ -259,7 +265,13 @@ public struct NativeFilePreviewView: View {
             resetExtractionState()
             prepareTempFileIfNeeded()
         }
+        .onChange(of: environmentPrivacyShielded, initial: true) { _, shielded in
+            visionModel.isPrivacyShielded = shielded || FachuanFilePreviewAccess.isPrivacyShielded()
+        }
         .onChange(of: searchQuery) { _, _ in
+            activeMatchIndex = 0
+        }
+        .onChange(of: userSearchQuery) { _, _ in
             activeMatchIndex = 0
         }
         .onChange(of: cleanedSearchSeed) { _, seed in

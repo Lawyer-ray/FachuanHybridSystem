@@ -540,9 +540,8 @@ public struct ComposerView: View {
             recoverableSendMenus: recoverableSendMenus,
             isRecording: dictation.isRecording,
             onToggleDictation: {
-                dictation.toggle(currentText: text) { transcript in
-                    text = transcript
-                }
+                let terms = activeScopeTitle.map { LegalSpeechLexicon.mergedTerms(context: LegalSpeechContext(aliases: [$0])) } ?? []
+                dictation.toggle(currentText: text, contextualTerms: terms) { text = $0 }
             },
             pickedPhotos: $pickedPhotos,
             supportsPhotoAttachment: onPasteAttachment != nil,
@@ -594,9 +593,8 @@ public struct ComposerView: View {
             recoverableSendMenus: recoverableSendMenus,
             isRecording: dictation.isRecording,
             onToggleDictation: {
-                dictation.toggle(currentText: text) { transcript in
-                    text = transcript
-                }
+                let terms = activeScopeTitle.map { LegalSpeechLexicon.mergedTerms(context: LegalSpeechContext(aliases: [$0])) } ?? []
+                dictation.toggle(currentText: text, contextualTerms: terms) { text = $0 }
             },
             availableBackends: availableBackends,
             currentBackend: currentBackend,

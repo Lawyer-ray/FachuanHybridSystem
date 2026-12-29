@@ -430,6 +430,7 @@ public struct Citation: Codable, Equatable, Sendable {
     public var page: Int?
     public var clause: String?
     public var chunkId: Int?
+    public var attachmentId: String?
     public var text: String?
     public var keywords: [String]?
 }

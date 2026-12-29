@@ -87,14 +87,14 @@ public struct MessageRow: View {
         case .user:
             if message.isLocalCopy {
                 DisclosureGroup {
-                    MessageUserBubbleView(message: message, isScrolling: isScrolling)
+                    MessageUserBubbleView(message: message, isScrolling: isScrolling, onEditAndResend: onEditAndResend, onCopyToNewSession: onCopyToNewSession)
                 } label: {
                     Label("本地提问副本 · 无编号可关联", systemImage: "doc.on.doc")
                         .fachuanFont(.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
             } else {
-                MessageUserBubbleView(message: message, isScrolling: isScrolling)
+                MessageUserBubbleView(message: message, isScrolling: isScrolling, onEditAndResend: onEditAndResend, onCopyToNewSession: onCopyToNewSession)
             }
         case .assistant:
             assistantRow

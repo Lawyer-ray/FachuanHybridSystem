@@ -64,7 +64,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .privacy:
             return ["通知", "隐私", "安全", "遮挡", "防窥", "Touch ID", "指纹", "口令", "锁定", "超时", "Spotlight", "索引", "privacy", "biometric", "lock"]
         case .permissions:
-            return ["权限", "授权", "系统设置", "通知", "热键", "麦克风", "语音", "听写", "permission", "microphone", "speech"]
+            return ["权限", "授权", "系统设置", "通知", "热键", "麦克风", "语音", "听写", "日历", "提醒", "访达", "云盘", "Safari", "扩展", "permission", "microphone", "speech", "calendar"]
         case .connection:
             return ["连接", "网络", "服务器", "API", "Web", "地址", "URL", "版本", "更新", "Sparkle", "开源许可", "许可", "依赖", "connection", "update", "version", "license"]
         case .data:
@@ -341,6 +341,7 @@ struct SettingsView: View {
             .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovered in
             hoveredCategory = hovered ? .account : (hoveredCategory == .account ? nil : hoveredCategory)
         }
@@ -374,6 +375,7 @@ struct SettingsView: View {
             .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovered in
             hoveredCategory = hovered ? category : (hoveredCategory == category ? nil : hoveredCategory)
         }

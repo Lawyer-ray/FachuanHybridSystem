@@ -57,7 +57,7 @@ extension SessionRun {
         let agent = event.agent ?? ""
         let lane = multi ? agent : ""
         if multi && agent.isEmpty {
-            guard ["meta", "activity", "usage", "approval_request", "question_request", "error"].contains(event.type) else {
+            guard ["meta", "activity", "compaction", "usage", "approval_request", "question_request", "error"].contains(event.type) else {
                 return false
             }
         } else {
@@ -115,22 +115,66 @@ extension CopilotStore {
         let bubbleID = run.bubbles[lane]
         if let id = event.approvalId, session.decided.contains(id) { return }
         if let id = event.questionId, session.answered.contains(id) { return }
-        let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
+        let isTextStreamEvent = event.type == "delta" || event.type == "thinking"
         if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
-            let restored = dePseudonymizedInbound(chunk, sessionID: sessionID, type: event.type)
-            if !restored.isEmpty {
-                enqueueStreamText(type: event.type, chunk: restored, bubbleID: bubbleID, in: session, run: run)
+            if session.activityNotice?.hasPrefix("正在排队") == true {
+                session.activityNotice = nil
             }
-            return
+            let restored = dePseudonymizedInbound(chunk, sessionID: sessionID, type: event.type, lane: lane)
+            if !restored.isEmpty {
+                if !replay {
+                    enqueueStreamText(type: event.type, chunk: restored, bubbleID: bubbleID, in: session, run: run)
+                } else {
+                    event.content = restored
+                }
+            }
+            if !replay { return }
         }
-        if !replay && (event.type == "done" || event.type == "error") {
-            flushDePseudonymTail(sessionID: sessionID, bubbleID: bubbleID, in: session, run: run)
+        if event.type == "done" || event.type == "error" {
+            flushDePseudonymTail(sessionID: sessionID, lane: lane, bubbleID: bubbleID, in: session, run: run)
         }
         let mutatesTranscript = ["done", "error", "citations", "tool_call", "tool_result", "tool_cancelled"].contains(event.type)
         if mutatesTranscript && (!run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty) {
             flushPendingStreamText(in: session, run: run)
         }
+        if event.type == "compaction" {
+            if event.phase == "start" {
+                if session === runtime { isCompacting = true }
+                session.activityNotice = "正在压缩上下文，请稍候…"
+            } else if event.phase == "end" {
+                if session === runtime { isCompacting = false }
+                session.activityNotice = "已完成上下文压缩"
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    if let self, self.runs.contains(session, run), session.activityNotice == "已完成上下文压缩" {
+                        session.activityNotice = nil
+                    }
+                }
+            }
+        }
+        if event.type == "activity" {
+            if let work = event.work {
+                session.activeWorkReport = work
+            }
+            switch event.status {
+            case "queued":
+                session.activityNotice = event.position.map { "正在排队处理（第 \($0) 位）…" } ?? "正在排队处理…"
+            case "degraded":
+                let reason = event.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                session.activityNotice = reason.isEmpty ? "部分辅助栏未启用，已降级为主栏继续" : "已降级运行：\(reason)"
+            case "thinking":
+                if session.activityNotice?.hasPrefix("正在排队") == true {
+                    session.activityNotice = nil
+                }
+            default:
+                break
+            }
+        }
         if event.type == "done" {
+            if session === runtime { isCompacting = false }
+            if session.activityNotice?.hasPrefix("正在排队") == true || session.activityNotice?.hasPrefix("正在压缩") == true {
+                session.activityNotice = nil
+            }
             guard let bubbleID else { return }
             session.commitLiveBuffer(for: bubbleID, removing: true)
             if let id = event.messageId, id <= 0 { event.messageId = nil }
@@ -249,22 +293,39 @@ extension CopilotStore {
         case "ui_action":
             guard let id = event.callId, !id.isEmpty, run.handled.insert("action:\(id)").inserted else { return }
             let action = event.action ?? ""
+            let arguments = event.arguments?.objectValue ?? [:]
             let supported = action == "ui_copilot_open" && session === runtime
             let targetPath = Self.uiActionTargetPath(action: action, arguments: event.arguments)
             session.uiActionBanner = (action, "running")
             session.uiActionPath = targetPath
             Task { [weak self] in
                 guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
-                let opened = supported && self.runtime === session
-                let detail = opened ? "" : "原生端暂不直接执行该页面动作，可切到 Web 标签打开"
+                let outcome: String
+                let code: String
+                let detail: String
+                let location: String
+                if !supported, let bridge = self.webBridgeRelay, bridge.isWebMounted(),
+                   let ack = await bridge.dispatchUiAction(callId: id, action: action, payload: arguments) {
+                    outcome = ack.outcome
+                    code = ack.code
+                    detail = ack.detail
+                    location = ack.observedLocation
+                } else {
+                    let opened = supported && self.runtime === session
+                    outcome = opened ? "ok" : "aborted"
+                    code = opened ? "" : "unsupported"
+                    detail = opened ? "" : "原生端暂不直接执行该页面动作，可切到 Web 标签或并排模式打开"
+                    location = "native"
+                }
+                guard self.runs.contains(session, run), !run.stopRequested else { return }
                 try? await self.api.submitUiActionResult(
-                    callId: id, outcome: opened ? "ok" : "aborted", code: opened ? "" : "unsupported",
-                    detail: detail, observedLocation: "native"
+                    callId: id, outcome: outcome, code: code,
+                    detail: detail, observedLocation: location
                 )
                 guard self.runs.contains(session, run) else { return }
-                session.uiActionBanner = (action, opened ? "ok" : "error")
-                // 保留非支持类动作更长时间，方便用户点击「在 Web 标签打开」。
-                let delay: Int = opened ? 1200 : 8000
+                let isOK = outcome == "ok"
+                session.uiActionBanner = (action, isOK ? "ok" : "error")
+                let delay: Int = isOK ? 1200 : 8000
                 try? await Task.sleep(for: .milliseconds(delay))
                 if self.runs.contains(session, run), session.uiActionBanner?.action == action {
                     session.uiActionBanner = nil
@@ -279,10 +340,23 @@ extension CopilotStore {
             session.uiActionBanner = ("本地工具待确认：\(request.tool.displayName)", "pending")
         case "ui_snapshot_request":
             guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
+            let requestedPage = event.page
             Task { [weak self] in
                 guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
-                try? await self.api.submitUiSnapshot(requestId: id, state: [:], route: "native", note: "原生端无页面状态",
-                                                     availableActions: [], blockedActions: [], privateState: [:])
+                if let bridge = self.webBridgeRelay, bridge.isWebMounted(),
+                   let snap = await bridge.requestUiSnapshot(requestId: id, page: requestedPage) {
+                    guard self.runs.contains(session, run), !run.stopRequested else { return }
+                    try? await self.api.submitUiSnapshot(
+                        requestId: id, state: snap.state, route: snap.route, note: snap.note,
+                        availableActions: snap.availableActions, blockedActions: snap.blockedActions,
+                        privateState: snap.privateState
+                    )
+                } else {
+                    try? await self.api.submitUiSnapshot(
+                        requestId: id, state: [:], route: "native", note: "原生端无已挂载 Web 页面状态",
+                        availableActions: [], blockedActions: [], privateState: [:]
+                    )
+                }
             }
         default: break
         }

@@ -6,12 +6,14 @@ import FachuanKit
 struct CourtSmsRowContextMenu: ViewModifier {
     let item: CourtSmsItem
     let store: MenuBarWorkbenchStore
+    @Environment(\.fachuanPrivacyShielded) private var privacyShielded
 
     func body(content: Content) -> some View {
+        let shielded = privacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
         content.fachuanMenuBarCourtSmsContextMenu(
             item: item,
             capabilities: ContextMenuCapabilities(
-                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                isLoggedIn: true, isStreaming: false, isPrivacyShielded: shielded,
                 hasWeChatService: MacSharingBridge.isWeChatAvailable
             )
         ) { action in
@@ -20,6 +22,15 @@ struct CourtSmsRowContextMenu: ViewModifier {
                 store.openCourtSmsDetail(item.id)
             case "menubar.courtSms.copyContent":
                 fachuanCopy(item.content)
+            case "menubar.courtSms.sendToWeChat", "menubar.courtSms.copyFileToClipboard":
+                let preferWeChat = action == "menubar.courtSms.sendToWeChat"
+                Task { @MainActor in
+                    if let doc = await store.downloadCourtSmsDocument(smsId: item.id, refIndex: 0) {
+                        _ = MacSharingBridge.deliverData(doc.data, filename: doc.filename, preferWeChat: preferWeChat)
+                    } else {
+                        store.openCourtSmsDetail(item.id)
+                    }
+                }
             default:
                 break
             }

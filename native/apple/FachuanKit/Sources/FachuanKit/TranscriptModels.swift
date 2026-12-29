@@ -208,6 +208,90 @@ public struct PendingQuestion: Identifiable, Equatable, Sendable {
     }
 }
 
+// MARK: - Structured Activity Work Report (aligns with apps/agent/sse_types.py WorkReport)
+
+public struct WorkStep: Codable, Equatable, Sendable {
+    public var label: String
+    public var state: String
+
+    public init(label: String, state: String) {
+        self.label = label
+        self.state = state
+    }
+}
+
+public struct WorkDelivery: Codable, Equatable, Sendable {
+    public var artifactId: String
+    public var filename: String
+    public var size: Int
+
+    public init(artifactId: String, filename: String, size: Int) {
+        self.artifactId = artifactId
+        self.filename = filename
+        self.size = size
+    }
+}
+
+public struct WorkCheckedQuote: Codable, Equatable, Sendable {
+    public var citeNo: Int
+    public var quote: String
+
+    public init(citeNo: Int, quote: String) {
+        self.citeNo = citeNo
+        self.quote = quote
+    }
+}
+
+public struct WorkRenewalCheck: Codable, Equatable, Sendable {
+    public var dates: [String]
+    public var conflicts: [String]
+    public var missing: [String]
+    public var blocked: Bool
+    public var degraded: Bool
+
+    public init(
+        dates: [String] = [],
+        conflicts: [String] = [],
+        missing: [String] = [],
+        blocked: Bool = false,
+        degraded: Bool = false
+    ) {
+        self.dates = dates
+        self.conflicts = conflicts
+        self.missing = missing
+        self.blocked = blocked
+        self.degraded = degraded
+    }
+}
+
+public struct WorkReport: Codable, Equatable, Sendable {
+    public var topic: String
+    public var steps: [WorkStep]
+    public var artifacts: [WorkDelivery]
+    public var quotes: [WorkCheckedQuote]
+    public var renewal: WorkRenewalCheck?
+    public var notice: String
+    public var resumed: Bool
+
+    public init(
+        topic: String,
+        steps: [WorkStep] = [],
+        artifacts: [WorkDelivery] = [],
+        quotes: [WorkCheckedQuote] = [],
+        renewal: WorkRenewalCheck? = nil,
+        notice: String = "",
+        resumed: Bool = false
+    ) {
+        self.topic = topic
+        self.steps = steps
+        self.artifacts = artifacts
+        self.quotes = quotes
+        self.renewal = renewal
+        self.notice = notice
+        self.resumed = resumed
+    }
+}
+
 // MARK: - SSE events
 
 /// 一个 SSE 帧（`id:` 行 + `data:` JSON 帧）。
@@ -257,6 +341,10 @@ public struct AgentStreamEvent: Equatable, Sendable {
     public var callId: String?
     /// `ui_snapshot_request.request_id`（原生端回执 submitUiSnapshot 用）
     public var requestId: String?
+    /// `ui_snapshot_request.page`（期望读取的页面标识，nil 表示当前已挂载页面）
+    public var page: String?
+    /// `activity.work`（结构化工作进展与交付产物清单）
+    public var work: WorkReport?
     public var action: String?
     public var route: String?
     public var phase: String?
@@ -352,6 +440,8 @@ extension AgentStreamEvent: Decodable {
         timeoutSeconds = double("timeout_seconds")
         callId = str("call_id")
         requestId = str("request_id")
+        page = str("page")
+        work = decodeJSON(WorkReport.self, from: obj["work"], as: "work")
         action = str("action")
         route = str("route")
         phase = str("phase")

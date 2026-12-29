@@ -241,15 +241,7 @@ public struct MenuBarFinancePane: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fachuanMenuBarPaymentContextMenu(
-            item: item,
-            capabilities: ContextMenuCapabilities(
-                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
-                hasWeChatService: MacSharingBridge.isWeChatAvailable
-            )
-        ) { action in
-            if action == "menubar.finance.openDetail" { store.selectFinanceItem(.payment(item.id)) }
-        }
+        .modifier(PaymentRowContextMenu(item: item, store: store))
     }
 
     private func invoiceRow(_ item: InvoiceIntakeItem) -> some View {
@@ -300,15 +292,7 @@ public struct MenuBarFinancePane: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fachuanMenuBarInvoiceContextMenu(
-            item: item,
-            capabilities: ContextMenuCapabilities(
-                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
-                hasWeChatService: MacSharingBridge.isWeChatAvailable
-            )
-        ) { action in
-            if action == "menubar.finance.openDetail" { store.selectFinanceItem(.invoice(item.id)) }
-        }
+        .modifier(InvoiceRowContextMenu(item: item, store: store))
     }
 
     private func confirmedRow(_ row: ConfirmedInvoice) -> some View {

@@ -43,24 +43,30 @@ final class MacTabSwitchTests: XCTestCase {
             "设置页进出也要走同一档位动画（SettingsView 的 .transition(.opacity) 之前没有事务）"
         )
         XCTAssertTrue(
-            macOSTabs.contains("tabContent(.web) { webTab }\n                    .transition(.opacity)"),
+            macOSTabs.contains("FachuanWorkbenchHost("),
+            "Bot / 并排 / Web 三态必须共用 FachuanWorkbenchHost 稳定视图树，避免切态销毁 WKWebView"
+        )
+        let splitSource = try source("Apps/Shared/FachuanApp+SplitWorkbench.swift")
+        let hostBody = try body(of: splitSource, from: "struct FachuanWorkbenchHost", to: "private func splitDivider")
+        XCTAssertTrue(
+            hostBody.contains(".transition(.opacity)"),
             "Web 是首次打开才插入的视图，必须带 .transition(.opacity)，否则插入不走透明度插值"
         )
     }
 
     func testTabContentKeepsBotOpaqueUnderneath() throws {
-        let text = try source("Apps/Shared/FachuanApp.swift")
-        let tabContent = try body(of: text, from: "private func tabContent(_ tab: AppTab", to: "#else\n    private var iOSTabs")
+        let splitSource = try source("Apps/Shared/FachuanApp+SplitWorkbench.swift")
+        let hostBody = try body(of: splitSource, from: "struct FachuanWorkbenchHost", to: "private func splitDivider")
         XCTAssertTrue(
-            tabContent.contains("let selected = selectedTab == tab"),
-            "tabContent 应区分「选中」与「可交互（未打开设置）」两种状态"
+            hostBody.contains("let botActive = isInteractive && mode.showsBot"),
+            "FachuanWorkbenchHost 应区分「可见」与「可交互（未打开设置）」两种状态"
         )
         XCTAssertTrue(
-            tabContent.contains(".opacity(tab == .bot || selected ? 1 : 0)"),
+            hostBody.contains(".opacity(1)"),
             "Bot 必须常驻底层不透明：避免侧栏毛玻璃吃到整窗实底，也避免淡入淡出时露窗口背板"
         )
         XCTAssertTrue(
-            tabContent.contains(".allowsHitTesting(interactive)"),
+            hostBody.contains(".allowsHitTesting(botActive)") && hostBody.contains(".allowsHitTesting(webActive)"),
             "非激活或打开设置页时不得可交互"
         )
     }

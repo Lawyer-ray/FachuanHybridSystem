@@ -73,8 +73,9 @@ public struct BotChatView: View {
     @State var lastHandledWorkspaceReopenTrigger: UUID?
     /// C4：按 `DraftArtifactID` 隔离的候选稿与逐条修订历史（支持采纳/保留/撤回/重做）。
     @State var draftArtifacts: [DraftArtifactID: DraftArtifact] = [:]
-    /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
+    /// C3：本机核验记录（与 `fachuanVerificationBridge` 加密落库台账双向同步）。
     @State var localVerificationRecords: [String: [EvidenceVerificationRecord]] = [:]
+    @Environment(\.fachuanVerificationBridge) var verificationBridge
     @State var showMultiLane = false
     @State var multiLaneSelection: MultiLaneSelection
     @State var showMemoryNote = false
@@ -489,7 +490,7 @@ public struct BotChatView: View {
         }
         .background(FachuanColor.background)
         #if os(macOS)
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { providers in
             handleDrop(providers)
         }
         .overlay {

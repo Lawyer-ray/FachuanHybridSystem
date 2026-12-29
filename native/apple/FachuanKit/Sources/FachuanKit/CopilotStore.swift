@@ -15,6 +15,7 @@ public final class CopilotStore {
     var deleting: Set<String> = []
     var pendingSubmissions: [UUID: Task<Void, Never>] = [:]
     let runs = RunRegistry()
+    @ObservationIgnored public var webBridgeRelay: NativeWebBridgeRelay?
     var runtime: SessionRuntime
     var latestTurn: UUID? { runtime.turn?.id }
     var activeRunToken: UUID? { isStreaming ? latestTurn : nil }
@@ -150,6 +151,10 @@ public final class CopilotStore {
     public var uiActionBanner: (action: String, state: String)? { runtime.uiActionBanner }
     /// 当前 UI 动作对应的站内目标路径（可用于「在 Web 标签打开」精准落页）。
     public var uiActionPath: String? { runtime.uiActionPath }
+    /// 当前会话最近收到的结构化工作进展卡（`activity.work`）。
+    public var activeWorkReport: WorkReport? { runtime.activeWorkReport }
+    /// 当前会话的活动/排队/降级/压缩实时提示条。
+    public var activityNotice: String? { runtime.activityNotice }
 
     /// 应用级监控器钩子：待办来自 SSE 或恢复快照时同步到全局索引，不在视图层另存一份。
     public var onPendingEvent: ((PendingEvent) -> Void)?

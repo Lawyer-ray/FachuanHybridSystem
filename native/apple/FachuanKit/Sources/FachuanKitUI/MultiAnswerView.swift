@@ -83,14 +83,19 @@ public struct MultiAnswerView: View {
         return trimmed.isEmpty ? defaultAgentKind : trimmed
     }
 
+    private var visibleMessages: [CopilotMessage] {
+        // 与 Web `domain/dual.ts` 一致：synthesis 归 SynthesisCard 展示，不进入普通多栏并列对比。
+        messages.filter { $0.agentKind?.trimmingCharacters(in: .whitespacesAndNewlines) != "synthesis" }
+    }
+
     private var assistantKindCount: Int {
-        Set(messages.filter { $0.role == .assistant }.map(Self.kind(of:))).count
+        Set(visibleMessages.filter { $0.role == .assistant }.map(Self.kind(of:))).count
     }
 
     private var columns: [AnswerColumn] {
         var order: [String] = []
         var grouped: [String: [CopilotMessage]] = [:]
-        for message in messages {
+        for message in visibleMessages {
             let kind = Self.kind(of: message)
             if grouped[kind] == nil { order.append(kind) }
             grouped[kind, default: []].append(message)
@@ -105,7 +110,7 @@ public struct MultiAnswerView: View {
     public var body: some View {
         if assistantKindCount <= 1 {
             VStack(alignment: .leading, spacing: FachuanSpacing.lg) {
-                ForEach(messages) { message in
+                ForEach(visibleMessages) { message in
                     row(message)
                 }
             }

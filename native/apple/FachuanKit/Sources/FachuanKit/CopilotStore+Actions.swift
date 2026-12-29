@@ -131,8 +131,9 @@ extension CopilotStore {
               canSteer, !Task.isCancelled else { return }
         do {
             try checkDestination()
-            let receipt = try await (followUp ? api.followUp(sessionId: id, message: snapshot.text)
-                                              : api.steer(sessionId: id, message: snapshot.text))
+            let wireMessage = pseudonymizedOutgoing(snapshot.text, sessionID: id)
+            let receipt = try await (followUp ? api.followUp(sessionId: id, message: wireMessage)
+                                              : api.steer(sessionId: id, message: wireMessage))
             let queued = receipt.disposition == "queued" || receipt.disposition == "follow_up"
             confirmed = receipt.success && (queued || receipt.disposition == "handled")
             guard drafts.matches(epoch), activeRunToken == turn else { return }
@@ -492,19 +493,12 @@ extension CopilotStore {
 
     public func globalSearchCandidates(query: String) async -> [MentionCandidate] {
         guard let result = await search(query) else { return [] }
-        var out: [MentionCandidate] = []
-        for item in result.cases {
-            out.append(MentionCandidate(
-                kind: "case", refId: item.id, label: item.title, sublabel: item.subtitle,
-                subpath: ".", ownerKind: "case", ownerId: item.id
-            ))
+        let cases = result.cases.map {
+            MentionCandidate(kind: "case", refId: $0.id, label: $0.title, sublabel: $0.subtitle, subpath: ".", ownerKind: "case", ownerId: $0.id)
         }
-        for item in result.contracts {
-            out.append(MentionCandidate(
-                kind: "contract", refId: item.id, label: item.title, sublabel: item.subtitle,
-                subpath: ".", ownerKind: "contract", ownerId: item.id
-            ))
+        let contracts = result.contracts.map {
+            MentionCandidate(kind: "contract", refId: $0.id, label: $0.title, sublabel: $0.subtitle, subpath: ".", ownerKind: "contract", ownerId: $0.id)
         }
-        return out
+        return cases + contracts
     }
 }
