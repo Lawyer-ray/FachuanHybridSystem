@@ -12,7 +12,7 @@ from ninja import Router
 
 from apps.core.security.auth import JWTOrSessionAuth
 
-from ..schemas import QuestionAnswerIn
+from ..schemas import PendingQuestionOut, QuestionAnswerIn
 from ..services.question import get_question_by_id, list_pending_questions_for_user, submit_answer
 from ._helpers import _current_user
 
@@ -60,19 +60,19 @@ async def submit_question_answer(  # pragma: no cover
     }
 
 
-@router.get("/questions/pending", response=list[dict[str, Any]])
-async def list_pending_questions(request: Any) -> list[dict[str, Any]]:  # pragma: no cover
+@router.get("/questions/pending", response=list[PendingQuestionOut])
+async def list_pending_questions(request: Any) -> list[PendingQuestionOut]:  # pragma: no cover
     """当前律师待回答的提问（重开会话时补拉，避免错过）。"""
     user = _current_user(request)
     if user is None:
         return []
     rows = await list_pending_questions_for_user(user.pk, limit=20)
     return [
-        {
-            "question_id": str(row.question_id),
-            "session_id": str(row.session.session_id) if row.session else "",
-            "questions": row.questions,
-            "created_at": row.created_at.isoformat(),
-        }
+        PendingQuestionOut(
+            question_id=str(row.question_id),
+            session_id=str(row.session.session_id) if row.session else "",
+            questions=list(row.questions or []),
+            created_at=row.created_at.isoformat(),
+        )
         for row in rows
     ]

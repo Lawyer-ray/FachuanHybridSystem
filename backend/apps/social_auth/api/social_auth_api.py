@@ -25,7 +25,7 @@ from .social_auth_schemas import (
     BoundAccountsOut,
     ProviderOut,
     ProvidersListOut,
-    SessionOut,
+    SocialSessionOut,
     TokenExchangeIn,
     TokenExchangeOut,
     UnbindOut,
@@ -56,7 +56,7 @@ def list_providers(request: HttpRequest) -> ProvidersListOut:  # pragma: no cove
     return ProvidersListOut(providers=providers)
 
 
-@router.post("/{provider}/session", response=SessionOut, auth=None)
+@router.post("/{provider}/session", response=SocialSessionOut, auth=None)
 # 用 EXPORT 档而非 AUTH 档：AUTH 是 5 次/60 秒，按「账密登录防爆破」设的，
 # 而本端点只发放授权 URL、不校验任何凭据，正常用户也会因二维码过期反复刷新，
 # 套 AUTH 档会把真人挡在门外。20 次/60 秒仍能拦住脚本刷授权 URL。
@@ -65,7 +65,7 @@ def create_session(
     request: HttpRequest,
     provider: str,
     redirect: str = "/",
-) -> SessionOut:  # pragma: no cover
+) -> SocialSessionOut:  # pragma: no cover
     """为内嵌二维码登录生成授权 URL。
 
     前端拿到 goto 后交给 JS SDK 渲染二维码，不跳页；扫码后由前端拼上 tmp_code
@@ -83,9 +83,9 @@ def create_session(
         next_url=sanitize_next_url(redirect),
     )
     if session is None:
-        return SessionOut(success=False, message="该登录方式暂不可用，请刷新页面后重试")
+        return SocialSessionOut(success=False, message="该登录方式暂不可用，请刷新页面后重试")
 
-    return SessionOut(
+    return SocialSessionOut(
         success=True,
         goto=session.goto,
         state=session.state,
@@ -137,13 +137,13 @@ async def list_bindings(request: HttpRequest) -> BoundAccountsOut:  # pragma: no
     return BoundAccountsOut(accounts=accounts)
 
 
-@router.post("/{provider}/bind-session", response=SessionOut, auth=JWTOrSessionAuth())
+@router.post("/{provider}/bind-session", response=SocialSessionOut, auth=JWTOrSessionAuth())
 @rate_limit_from_settings("EXPORT")
 def create_bind_session(
     request: HttpRequest,
     provider: str,
     redirect: str = "/",
-) -> SessionOut:  # pragma: no cover
+) -> SocialSessionOut:  # pragma: no cover
     """为「个人设置 → 绑定账号」发起一次授权会话。
 
     与 ``create_session`` 共用同一套 build_authorization_session，唯一区别是
@@ -160,9 +160,9 @@ def create_bind_session(
         bind_user_id=user.id,
     )
     if session is None:
-        return SessionOut(success=False, message="该登录方式暂不可用，请刷新页面后重试")
+        return SocialSessionOut(success=False, message="该登录方式暂不可用，请刷新页面后重试")
 
-    return SessionOut(
+    return SocialSessionOut(
         success=True,
         goto=session.goto,
         state=session.state,

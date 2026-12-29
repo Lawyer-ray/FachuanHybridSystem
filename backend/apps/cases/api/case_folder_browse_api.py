@@ -23,6 +23,7 @@ from apps.cases.schemas import (
     CaseFolderEntriesResponseSchema,
     CaseFolderEntryNameIn,
     CaseFolderPathIn,
+    CaseFolderSaveOut,
 )
 from apps.core.http.download import content_disposition
 from apps.core.http.streaming import resolve_inline_content_type
@@ -104,6 +105,44 @@ async def upload_case_folder_files(request: HttpRequest, case_id: int, subpath: 
     await _ensure_not_multi_lane(request, "cases.folder_upload")
     files = request.FILES.getlist("files") if hasattr(request, "FILES") else []
     return await _call_service("save_uploads", request, case_id, subpath=subpath, files=files)
+
+
+async def _read_single_upload(request: HttpRequest) -> bytes:
+    """读取 multipart 字段 `file` 的单个上传字节（与合同 folder-save 同口径）。"""
+    from apps.core.exceptions import ValidationException
+
+    files = request.FILES.getlist("file") if hasattr(request, "FILES") else []
+    if not files:
+        raise ValidationException(message="未收到文件内容", errors={"file": "空"})
+    f = files[0]
+
+    def _read() -> bytes:
+        f.seek(0)
+        data: bytes = f.read()
+        return data
+
+    return await sync_to_async(_read, thread_sensitive=True)()
+
+
+@router.post("/{case_id}/folder-save", response=CaseFolderSaveOut)
+@rate_limit_from_settings("UPLOAD", by_user=True)
+async def save_case_folder_file(
+    request: HttpRequest,
+    case_id: int,
+    subpath: str,
+    expect_mtime: float | None = None,
+) -> Any:
+    """原地覆写案件绑定文件夹内的已有文件（带 expect_mtime 乐观锁，409 冲突保护）。"""
+    await _ensure_not_multi_lane(request, "cases.folder_save")
+    data = await _read_single_upload(request)
+    return await _call_service(
+        "save_file_content",
+        request,
+        case_id,
+        subpath=subpath,
+        data=data,
+        expect_mtime=expect_mtime,
+    )
 
 
 @router.post("/{case_id}/folder-rename")

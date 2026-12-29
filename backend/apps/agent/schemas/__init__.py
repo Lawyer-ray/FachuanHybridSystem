@@ -34,7 +34,7 @@ from .memory_schemas import (
     SnapshotOut,
 )
 from .push_schemas import PushDeviceAck, PushDeviceIn
-from .question_schemas import QuestionAnswerIn, QuestionAnswerItem
+from .question_schemas import PendingQuestionOut, QuestionAnswerIn, QuestionAnswerItem
 from .session_schemas import (
     AgentSpecIn,
     CompactOut,
@@ -103,6 +103,7 @@ __all__ = [
     "MemoryOut",
     "MessageIn",
     "MessageOut",
+    "PendingQuestionOut",
     "PiApprovalIn",
     "PiApprovalOut",
     "PromoteCandidateOut",

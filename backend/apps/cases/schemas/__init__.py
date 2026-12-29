@@ -9,6 +9,7 @@ from .case_folder_browse_schemas import (
     CaseFolderEntryNameIn,
     CaseFolderFileSchema,
     CaseFolderPathIn,
+    CaseFolderSaveOut,
     CaseFolderSubfolderSchema,
 )
 from .case_schemas import (
@@ -108,6 +109,7 @@ __all__ = [
     "CaseFolderEntryNameIn",
     "CaseFolderCopyIn",
     "CaseFolderPathIn",
+    "CaseFolderSaveOut",
     "CaseFolderFileSchema",
     "CaseFolderSubfolderSchema",
     "CaseFolderScanCandidateOut",

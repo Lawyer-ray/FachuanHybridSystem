@@ -2179,6 +2179,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/folder-save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Case Folder File
+         * @description 原地覆写案件绑定文件夹内的已有文件（带 expect_mtime 乐观锁，409 冲突保护）。
+         */
+        post: operations["apps_cases_api_case_folder_browse_api_save_case_folder_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/folder-rename": {
         parameters: {
             query?: never;
@@ -2803,6 +2823,11 @@ export interface paths {
          *     - party=名称片段：按**当事人姓名**匹配（匹配 client.name，非合同名）。
          *       材料预处理识别出「这份合同属于哪个委托」时用它——客户送审的合同
          *       由客户与第三方签订，无案号、无 OA 编号，当事人名称是唯一可靠锚点。
+         *
+         *     响应体直出：`ContractListPageOut` 是单一类，但端点返回的是 dict（非 BaseModel 实例），
+         *     Ninja 的快路径（ninja/operation.py:426-447）仍走不到，会对 items 里每行已序列化的
+         *     dict 再做一遍 model_validate + model_dump；这里直接渲染成 HttpResponse 跳掉它
+         *     （operation.py:384 对 HttpResponse 原样放行）。`response=` 声明不变，OpenAPI 形状不变。
          *
          *     Requirements: 6.1, 6.2, 6.3
          */
@@ -18662,6 +18687,23 @@ export interface components {
             name: string;
         };
         /**
+         * CaseFolderSaveOut
+         * @description 原地覆写保存结果：新 subpath / 文件名 / 字节大小 / modified_at（供乐观锁刷新）。
+         */
+        CaseFolderSaveOut: {
+            /** Subpath */
+            subpath: string;
+            /** Name */
+            name: string;
+            /**
+             * Size
+             * @default 0
+             */
+            size: number;
+            /** Modified At */
+            modified_at?: string | null;
+        };
+        /**
          * CaseFolderCopyIn
          * @description 复制入参：subpath 为复制源，dest_subpath 为目标目录（空 = 绑定根）。
          */
@@ -32656,33 +32698,64 @@ export interface components {
              */
             action_label: string;
         };
-        /** SessionOut */
+        /**
+         * SessionOut
+         * @description 会话输出。``llm_model`` 为最近一轮对话实际使用的模型（未对话过为空）。
+         */
         SessionOut: {
+            /** Session Id */
+            session_id: string;
+            /** Title */
+            title: string;
+            /** Status */
+            status: string;
+            /** Llm Model */
+            llm_model: string;
             /**
-             * Success
-             * @default true
+             * Agent Kind
+             * @default pi
              */
-            success: boolean;
+            agent_kind: string;
             /**
-             * Goto
+             * Bot Id
              * @default
              */
-            goto: string;
+            bot_id: string;
+            /** Origin */
+            origin: string;
+            /** Case Id */
+            case_id?: number | null;
+            /** Contract Id */
+            contract_id?: number | null;
             /**
-             * State
+             * Task State
              * @default
              */
-            state: string;
+            task_state: string;
             /**
-             * Expires In
-             * @default 300
-             */
-            expires_in: number;
-            /**
-             * Message
+             * Task Id
              * @default
              */
-            message: string;
+            task_id: string;
+            /**
+             * Task Error
+             * @default
+             */
+            task_error: string;
+            /**
+             * Task Finished At
+             * @default
+             */
+            task_finished_at: string;
+            /**
+             * Scope Name
+             * @default
+             */
+            scope_name: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
         };
         /**
          * SessionIn
@@ -33334,6 +33407,28 @@ export interface components {
              * @default
              */
             comment: string;
+        };
+        /**
+         * PendingQuestionOut
+         * @description 待回答提问条目（``GET /agent/questions/pending`` 具名响应契约）。
+         */
+        PendingQuestionOut: {
+            /** Question Id */
+            question_id: string;
+            /**
+             * Session Id
+             * @default
+             */
+            session_id: string;
+            /**
+             * Questions
+             * @default []
+             */
+            questions: {
+                [key: string]: unknown;
+            }[];
+            /** Created At */
+            created_at: string;
         };
         /**
          * UiActionResultIn
@@ -35670,6 +35765,34 @@ export interface components {
         ProvidersListOut: {
             /** Providers */
             providers: components["schemas"]["ProviderOut"][];
+        };
+        /** SocialSessionOut */
+        SocialSessionOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Goto
+             * @default
+             */
+            goto: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+            /**
+             * Expires In
+             * @default 300
+             */
+            expires_in: number;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
         };
         /** TokenExchangeOut */
         TokenExchangeOut: {
@@ -39259,6 +39382,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_cases_api_case_folder_browse_api_save_case_folder_file: {
+        parameters: {
+            query: {
+                subpath: string;
+                expect_mtime?: number | null;
+            };
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseFolderSaveOut"];
+                };
             };
         };
     };
@@ -53649,9 +53797,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["PendingQuestionOut"][];
                 };
             };
         };
@@ -55944,7 +56090,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionOut"];
+                    "application/json": components["schemas"]["SocialSessionOut"];
                 };
             };
         };
@@ -56012,7 +56158,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionOut"];
+                    "application/json": components["schemas"]["SocialSessionOut"];
                 };
             };
         };
@@ -56584,4 +56730,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 43ff798ac3072300e60a594a2139d96b8cbe42f1add9bc32437895df4b5811d5
+// openapi-json-sha256: 6473e977b8023b37a0ee96b04eecdd66e3bf42b7b2cb31e3238f093dec9d4b5f
