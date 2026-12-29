@@ -25,10 +25,20 @@ _TOKEN_RATE_WINDOW = 60  # seconds
 _CACHE_PREFIX = "jwt_token_rl"
 
 
+def _token_fail_closed() -> bool:
+    """令牌端点计数故障策略：默认 fail-closed，显式 ``=0`` 时才回退全局开关。
+
+    token/pair、refresh、verify 是暴力猜密码的另一入口：与 AUTH 档同一安全口径，
+    即使部署保留 ``FACHUAN_RL_FAIL_OPEN=1`` 的可用性取舍，cache 计数故障时也拒绝。
+    ``FACHUAN_TOKEN_RL_FAIL_CLOSED=0`` 可单独放宽回全局 fail-open（不能收紧方向相反）。
+    """
+    raw = (os.environ.get("FACHUAN_TOKEN_RL_FAIL_CLOSED", "1") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def _on_counter_error() -> int:
-    """令牌端点可单独收紧，不能覆盖全局拒绝策略。"""
-    strict = os.environ.get("FACHUAN_TOKEN_RL_FAIL_CLOSED", "").strip().lower() in ("1", "true", "yes", "on")
-    if strict or not rate_limit_fail_open():
+    """令牌端点计数故障时的返回计数：超阈值 → 429，按默认 fail-closed。"""
+    if _token_fail_closed() or not rate_limit_fail_open():
         logger.warning("令牌限流计数失败（本次拒绝）", exc_info=True)
         return _TOKEN_RATE_LIMIT + 1
     logger.warning("令牌限流计数失败（已忽略，本次放行）", exc_info=True)

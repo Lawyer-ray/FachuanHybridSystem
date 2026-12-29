@@ -13,7 +13,7 @@ from functools import wraps
 from typing import Any
 
 from django.core.cache import cache
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 
 from apps.core.exceptions import RateLimitError
 from apps.core.infrastructure.cache import CACHE_ERRORS
@@ -27,6 +27,9 @@ def rate_limit_fail_open() -> bool:
     为什么默认放行：缓存（Redis）抖动不等于攻击，把整站带限流的端点一起 500/403
     的代价远大于「这一小段时间没限流」。要求严格拒绝的部署显式配 0。
     同一开关同时约束 ``throttling.RateLimiter`` 与 ``middleware.token_rate_limit``。
+    例外：AUTH/ADMIN 类限流器（``fail_closed_on_cache_error=True``，由
+    ``rate_limit_from_settings`` 按 kind 自动设置）与令牌端点不受本开关放宽，
+    计数层故障时始终拒绝——登录/注册等入口不能因缓存故障变成无限次猜密码。
     """
     raw = (os.environ.get("FACHUAN_RL_FAIL_OPEN", "1") or "1").strip().lower()
     return raw not in ("0", "false", "no", "off")
@@ -94,6 +97,7 @@ class RateLimiter:
         requests: int = 100,
         window: int = 60,
         key_prefix: str = "ratelimit",
+        fail_closed_on_cache_error: bool = False,
     ) -> None:
         """
         初始化限流器
@@ -102,10 +106,14 @@ class RateLimiter:
             requests: 时间窗口内允许的最大请求数
             window: 时间窗口(秒)
             key_prefix: 缓存 key 前缀
+            fail_closed_on_cache_error: 计数层故障时是否独立于全局开关强制拒绝。
+                AUTH/ADMIN 等敏感入口置 True：即使部署保留 ``FACHUAN_RL_FAIL_OPEN=1``
+                的可用性取舍，缓存故障时这些端点也不能放行暴力猜测。
         """
         self.requests = requests
         self.window = window
         self.key_prefix = key_prefix
+        self.fail_closed_on_cache_error = fail_closed_on_cache_error
 
     def get_client_ip(self, request: HttpRequest) -> str:
         """获取客户端 IP"""
@@ -202,14 +210,16 @@ class RateLimiter:
         try:
             count = _count_in_window(cache_key, timeout=self.window + 5)
         except CACHE_ERRORS:
-            # 计数层故障（Redis 抖动 / cache 未配置）：按开关决定放行还是拒绝。
-            # 放行时按 count=0 记（额度信息照旧下发，不假装已经用了多少）。
-            if rate_limit_fail_open():
+            # 计数层故障（Redis 抖动 / cache 未配置）：AUTH/ADMIN 独立 fail-closed，
+            # 其余按全局开关决定放行还是拒绝。放行时按 count=0 记（额度信息照旧下发）。
+            fail_closed = self.fail_closed_on_cache_error or not rate_limit_fail_open()
+            if fail_closed:
+                reason = "AUTH/ADMIN 独立策略" if self.fail_closed_on_cache_error else "FACHUAN_RL_FAIL_OPEN=0"
+                logger.warning("限流计数失败（%s，本次拒绝）", reason, exc_info=True)
+                count = self.requests + 1
+            else:
                 logger.warning("限流计数失败（已忽略，本次放行）", exc_info=True)
                 count = 0
-            else:
-                logger.warning("限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
-                count = self.requests + 1
 
         remaining = max(0, self.requests - count)
         info = {
@@ -240,13 +250,15 @@ class RateLimiter:
         try:
             count = await _acount_in_window(cache_key, timeout=self.window + 5)
         except CACHE_ERRORS:
-            # 与同步版同口径：默认放行，FACHUAN_RL_FAIL_OPEN=0 时拒绝
-            if rate_limit_fail_open():
+            # 与同步版同口径：AUTH/ADMIN 独立 fail-closed，其余按全局开关。
+            fail_closed = self.fail_closed_on_cache_error or not rate_limit_fail_open()
+            if fail_closed:
+                reason = "AUTH/ADMIN 独立策略" if self.fail_closed_on_cache_error else "FACHUAN_RL_FAIL_OPEN=0"
+                logger.warning("限流计数失败（%s，本次拒绝）", reason, exc_info=True)
+                count = self.requests + 1
+            else:
                 logger.warning("限流计数失败（已忽略，本次放行）", exc_info=True)
                 count = 0
-            else:
-                logger.warning("限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
-                count = self.requests + 1
 
         remaining = max(0, self.requests - count)
         info = {
@@ -264,7 +276,8 @@ class RateLimiter:
 # 预定义的限流器实例
 default_limiter = RateLimiter(requests=100, window=60)  # 每分钟 100 次
 strict_limiter = RateLimiter(requests=10, window=60)  # 每分钟 10 次
-auth_limiter = RateLimiter(requests=5, window=60)  # 登录限流:每分钟 5 次
+# 登录限流：每分钟 5 次，且计数层故障时独立 fail-closed（不受全局 fail-open 放宽）
+auth_limiter = RateLimiter(requests=5, window=60, fail_closed_on_cache_error=True)
 
 
 def get_rate_limit_config(kind: str, *, fallback_requests: int, fallback_window: int) -> tuple[int, int]:
@@ -362,6 +375,7 @@ def rate_limit_by_user(
     requests: int = 60,
     window: int = 60,
     key_prefix: str = "ratelimit",
+    fail_closed_on_cache_error: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """按用户限流(已认证用户按 user.id,匿名按 IP)。"""
 
@@ -369,20 +383,74 @@ def rate_limit_by_user(
         user = getattr(request, "user", None)
         if user and getattr(user, "is_authenticated", False):
             return f"user:{user.id}"
-        return f"ip:{RateLimiter().get_client_ip(request)}"
+        return client_ip_key(request)
 
-    limiter = RateLimiter(requests=requests, window=window, key_prefix=key_prefix)
+    limiter = RateLimiter(
+        requests=requests,
+        window=window,
+        key_prefix=key_prefix,
+        fail_closed_on_cache_error=fail_closed_on_cache_error,
+    )
     return rate_limit(requests=requests, window=window, key_func=key_func, limiter=limiter)
+
+
+#: 计数层故障时独立 fail-closed 的限流档位（登录/注册/密码重置、管理员敏感配置）。
+_FAIL_CLOSED_RATE_LIMIT_KINDS = frozenset({"AUTH", "ADMIN"})
+
+
+def _is_fail_closed_kind(kind: str) -> bool:
+    """该限流档位是否属于计数故障时必须拒绝的敏感入口。"""
+    return kind.upper() in _FAIL_CLOSED_RATE_LIMIT_KINDS
+
+
+def client_ip_key(request: HttpRequest) -> str:
+    """匿名按 IP 的限流标识（与 ``rate_limit_by_user`` 的匿名桶同口径）。"""
+    return f"ip:{RateLimiter().get_client_ip(request)}"
+
+
+def ip_rate_limiter_from_settings(kind: str) -> RateLimiter:
+    """构造普通 Django 视图用的按 IP+路径限流器（读 RATE_LIMIT 档位配置）。
+
+    ``rate_limit_from_settings`` 的装饰器面向首参是 ``request`` 的函数；CBV 的
+    ``dispatch`` / 入口里直接调用 ``is_allowed`` / ``ais_allowed`` 时用本函数拿同一
+    档位阈值与计数策略（含 AUTH/ADMIN 独立 fail-closed）。默认 key 为
+    ``<key_prefix>:<md5(ip:path)>:<bucket>``，每个入口独立计数。
+    """
+    requests, window = get_rate_limit_config(kind, fallback_requests=100, fallback_window=60)
+    key_prefix = "ratelimit" if kind.upper() == "AUTH" else f"ratelimit:{kind.lower()}"
+    return RateLimiter(
+        requests=requests,
+        window=window,
+        key_prefix=key_prefix,
+        fail_closed_on_cache_error=_is_fail_closed_kind(kind),
+    )
+
+
+def rate_limit_exceeded_response(info: dict[str, int]) -> HttpResponse:
+    """普通 Django 视图超限时的 429 响应（带 Retry-After，不发 Ninja 异常）。"""
+    wait_seconds = max(0, int(info.get("reset", 0)) - int(time.time()))
+    response = HttpResponse(f"请求过于频繁,请 {wait_seconds} 秒后重试", status=429)
+    response["Retry-After"] = str(wait_seconds)
+    return response
 
 
 def rate_limit_from_settings(
     kind: str, *, by_user: bool = True, key_func: Callable[[HttpRequest], str] | None = None
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     requests, window = get_rate_limit_config(kind, fallback_requests=100, fallback_window=60)
+    # AUTH/ADMIN 属敏感入口：即便全局 FACHUAN_RL_FAIL_OPEN=1（可用性取舍），
+    # cache/计数故障时也独立 fail-closed，避免暴力猜密码/枚举在故障期间无限放行。
+    fail_closed = _is_fail_closed_kind(kind)
     if by_user:
         # 每个 kind 独立计数桶：否则所有 by_user 端点共用默认前缀 ratelimit 的同一个
         # md5 键，AUTH/LLM/EXPORT/UPLOAD/TASK 在同一 60s 窗口互相消耗额度。
         # AUTH 沿用裸前缀以保持历史键格式（清桶脚本按 ratelimit:<md5> 删键）。
         key_prefix = "ratelimit" if kind.upper() == "AUTH" else f"ratelimit:{kind.lower()}"
-        return rate_limit_by_user(requests=requests, window=window, key_prefix=key_prefix)
-    return rate_limit(requests=requests, window=window, key_func=key_func)
+        return rate_limit_by_user(
+            requests=requests,
+            window=window,
+            key_prefix=key_prefix,
+            fail_closed_on_cache_error=fail_closed,
+        )
+    limiter = RateLimiter(requests=requests, window=window, fail_closed_on_cache_error=fail_closed)
+    return rate_limit(requests=requests, window=window, key_func=key_func, limiter=limiter)
