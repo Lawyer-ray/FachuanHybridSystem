@@ -147,6 +147,8 @@ struct LegalMarkdownCodeBlockView: View {
     let textScale: CGFloat
     let onCitationTap: ((Int) -> Void)?
     @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
+    @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
         let privacyBlocked = environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
@@ -188,6 +190,8 @@ struct LegalMarkdownCodeBlockView: View {
             isStreaming: streaming,
             isPrivacyShielded: privacyBlocked
         )
+        let host = highlightedAttributed()
+        let pieces = LongCodeBlockView.pieces(of: host, code: content)
         return VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
             HStack(spacing: FachuanSpacing.sm) {
                 if !language.isEmpty {
@@ -196,20 +200,29 @@ struct LegalMarkdownCodeBlockView: View {
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 Spacer(minLength: 0)
-                Button("复制") {
+                Button(copied ? "已复制" : "复制") {
                     guard !privacyBlocked else { return }
                     fachuanCopy(content)
+                    copied = true
+                    copyResetTask?.cancel()
+                    copyResetTask = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled else { return }
+                        copied = false
+                    }
                 }
                 .fachuanFont(.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .buttonStyle(.plain)
                 .accessibilityLabel("复制代码")
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(renderCache.highlightedCode(content, language: language, textScale: textScale))
-                    .modifier(LegalMarkdownTextSelectionModifier(enabled: !streaming))
-                    .fixedSize(horizontal: true, vertical: false)
-            }
+            LongCodeBlockView(
+                pieces: pieces,
+                lineCount: MarkdownCodeLayout.lineCount(content),
+                wraps: MarkdownCodeLayout.wraps(code: content, language: language),
+                streaming: streaming,
+                collapsible: MarkdownCodeLayout.shouldCollapse(content)
+            )
         }
         .padding(FachuanSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -221,6 +234,26 @@ struct LegalMarkdownCodeBlockView: View {
         ) { action in
             handleCodeMenu(action, privacyBlocked: privacyBlocked)
         }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    /// 流式或超长（>20k 字符）不高亮：用空语言走缓存得到纯等宽文本（保留 textScale 缩放）；
+    /// 非流式且不超长才用真语言 tokenize。
+    @MainActor
+    private func highlightedAttributed() -> AttributedString {
+        let allowHighlight = MarkdownCodeLayout.shouldHighlight(
+            code: content,
+            language: language,
+            streaming: streaming
+        )
+        return renderCache.highlightedCode(
+            content,
+            language: allowHighlight ? language : "",
+            textScale: textScale
+        )
     }
 
     @MainActor
@@ -237,19 +270,6 @@ struct LegalMarkdownCodeBlockView: View {
             )
         default:
             break
-        }
-    }
-}
-
-private struct LegalMarkdownTextSelectionModifier: ViewModifier {
-    let enabled: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.textSelection(.enabled)
-        } else {
-            content
         }
     }
 }
