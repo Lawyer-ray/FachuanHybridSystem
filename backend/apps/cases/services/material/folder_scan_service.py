@@ -146,7 +146,10 @@ class CaseFolderScanService:
         "证据目录",
     )
     # 证据材料目录下仅保留文件名含以下关键词的材料（其余散件一律不取）
-    _EVIDENCE_FILENAME_KEYWORDS = ("证据明细",)
+    # 证据清单与证据明细同属「证据目录及证据材料」槽位，必须一起保留：
+    # 只留「证据明细」会把 4-证据目录/原告证据清单一.pdf 整份丢掉，一张网立案时
+    # 证据清单进不了 materials_map["3"]（与合同归档分类器口径对齐）。
+    _EVIDENCE_FILENAME_KEYWORDS = ("证据明细", "证据清单")
 
     _ACTIVE_STATUSES = {
         CaseFolderScanStatus.PENDING,
@@ -682,10 +685,10 @@ class CaseFolderScanService:
         return normalized
 
     def _filter_evidence_folder_candidates(self, result: dict[str, Any]) -> dict[str, Any]:
-        """证据材料目录下仅保留「证据明细」材料，其余材料一律不取。
+        """证据材料目录下仅保留「证据清单 / 证据明细」材料，其余散件一律不取。
 
         规则：候选文件的 source_path 命中证据材料目录关键词（主要证据材料/证据材料/证据目录）时，
-        仅保留文件名含「证据明细」的候选；不含的候选直接丢弃。
+        仅保留文件名含「证据清单」或「证据明细」的候选；不含的候选直接丢弃。
         非证据目录下的候选不受影响。
         """
         candidates = result.get("candidates") or []
