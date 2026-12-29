@@ -64,7 +64,7 @@ export async function createPdfSplitJob(
     segmentStrategy?: string
     /**
      * 分歧自动裁定：两个引擎读得不一样时打分裁定「哪一侧与图上的字相符」。
-     * 默认由后端取 true；**只在 ≥2 个可比对引擎时才有分歧可判**，单引擎下开着也是空转。
+     * 后端默认 false（安全默认）；**只在 ≥2 个可比对引擎时才有分歧可判**，单引擎下开着也是空转。
      */
     ocrJudgeEnabled?: boolean
   } = {},

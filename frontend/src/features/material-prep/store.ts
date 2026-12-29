@@ -59,7 +59,8 @@ function resetState(over: Partial<ReaderState>): Partial<ReaderState> {
     layoutMode: 'layout',
     cloudSelection: [],
     segmentStrategy: 'batch',
-    judgeOn: true,
+    // 判定默认关（安全默认）：裁定会把卷宗图块与文本发往第三方端点，必须显式开启。
+    judgeOn: false,
     selMode: false,
     selPages: [],
     lastAnchor: -1,
@@ -85,7 +86,7 @@ function recognitionOf(
     layoutMode: d.recognition?.layoutMode ?? 'layout',
     cloudSelection: normalizeCloudSelection(d.recognition?.engines ?? []),
     segmentStrategy: normalizeSegmentStrategy(d.recognition?.segmentStrategy),
-    judgeOn: d.recognition?.judge ?? true,
+    judgeOn: d.recognition?.judge ?? false,
   }
 }
 
@@ -102,7 +103,7 @@ export const useReader = create<ReaderState>((set, get) => ({
   layoutMode: 'layout',
   cloudSelection: [],
   segmentStrategy: 'batch',
-  judgeOn: true,
+  judgeOn: false,
   selMode: false,
   selPages: [],
   lastAnchor: -1,

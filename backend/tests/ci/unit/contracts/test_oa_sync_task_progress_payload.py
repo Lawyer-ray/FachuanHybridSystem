@@ -11,6 +11,7 @@ import pytest
 from apps.contracts.models import ContractOASyncSession, ContractOASyncStatus
 from apps.contracts.services.contract.integrations.contract_oa_sync_service import ContractOASyncService
 from apps.core.infrastructure.async_context import allow_async_unsafe
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
 from apps.testing.factories import ContractFactory
 
 
@@ -20,11 +21,14 @@ def test_progress_updates_do_not_rewrite_result_payload_per_contract(lawyer: Any
     session = ContractOASyncSession.objects.create(
         status=ContractOASyncStatus.RUNNING, started_by=lawyer, total_count=len(contracts)
     )
-    service, cred = ContractOASyncService(), MagicMock()
+    service, cred = ContractOASyncService(), MagicMock(site_name=DEFAULT_SITE_NAME, account="acc", password="p")
     script = MagicMock(ensure_name_search_ready=AsyncMock(), close=AsyncMock())
     with patch.object(service, "_update_session") as update_session:
         with patch.object(service, "_search_candidates_with_fallback_keywords", new=AsyncMock(return_value=[])):
-            with patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", return_value=script):
+            with patch(
+                "apps.contracts.services.contract.integrations.contract_oa_sync_service.create_adapter",
+                return_value=script,
+            ):
                 with allow_async_unsafe():  # 事件循环里 sync ORM 写进度（生产走 allow_async_unsafe=True）
                     final_payload = asyncio.run(
                         service._run_sync_inner(

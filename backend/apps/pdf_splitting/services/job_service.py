@@ -346,7 +346,7 @@ class PdfSplitJobService:
         layout_mode: str = PdfSplitLayoutMode.FAST_TEXT,
         cloud_backend: str = PdfSplitCloudBackend.AUTO,
         dual_engines: str = "",
-        ocr_judge_enabled: bool | str = True,
+        ocr_judge_enabled: bool | str = False,
         segment_strategy: str = PdfSplitSegmentStrategy.BATCH,
         pack_message_id: int | None = None,
         source_sha256: str | None = None,
@@ -1123,17 +1123,21 @@ class PdfSplitJobService:
         还是没人管」。契约写错（如 ``on_`` / ``maybe``）时静默关掉，律师会以为
         自动裁定坏了，而不是自己传错了值。
 
-        空值（None / 空串）按**默认开**：与 `PdfSplitJob.ocr_judge_enabled` 的
-        默认值一致，未表态不应该得到比显式关掉更少的功能。
+        空值（None / 空串）按**默认关**：与 `PdfSplitJob.ocr_judge_enabled` 的
+        默认值一致。裁定会把卷宗图块与文本发往第三方端点，未表态时按安全默认不外发，
+        要用的任务必须显式传 1/true/yes/on。
+
+        **非法值仍报错而不是静默当 False**：契约写错（如 ``on_`` / ``maybe``）时静默关掉，
+        调用方会以为自动裁定开了，而实际一条都没判——那比默认关更难查。
         """
         if isinstance(value, bool):
             return value
         if value is None:
-            return True
-        # 不能用 `value or ""`：整数 0 是合法取值，会被当成空串走「默认开」
+            return False
+        # 不能用 `value or ""`：整数 0 是合法取值，会被当成空串走默认
         raw = str(value).strip().lower()
         if not raw:
-            return True
+            return False
         if raw in _JUDGE_ENABLED_TRUE_VALUES:
             return True
         if raw in _JUDGE_ENABLED_FALSE_VALUES:

@@ -20,10 +20,10 @@ from ._oa_service_contract import _OAServiceContract
 
 if TYPE_CHECKING:
     from apps.contracts.models import ContractOaBackfillBot
+    from apps.oa_filing.services.base_firm_adapter import CaseImportAdapter
     from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
 
 from apps.contracts.models import Contract, ContractOASyncSession
-from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ class _OASyncTaskMixin(_OAServiceContract):
                 multiple_count=0,
                 not_found_count=0,
                 error_count=0,
-                progress_message="正在连接金诚同达OA",  # privacy-allow OA 对接名
+                progress_message="正在连接 OA",
                 error_message="",
                 started_at=session.started_at or self._host.timezone.now(),
                 result_payload={"items": [], "summary": {}, "remaining_contracts": []},
@@ -146,8 +146,6 @@ class _OASyncTaskMixin(_OAServiceContract):
                     result_payload={"items": [], "summary": {}, "remaining_contracts": []},
                 )
                 return
-
-            from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
             final_payload = asyncio.run(
                 self._run_sync_inner(
@@ -198,12 +196,8 @@ class _OASyncTaskMixin(_OAServiceContract):
         ``bot`` 非空表示这次跑的是机器人任务：唯一命中时**直接落库**（只填空），
         多命中 / 零命中 / 异常一律只记录候选——猜错一次就是把合同绑到别的案件上。
         """
-        from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
-
-        script = JtnCaseImportScript(
-            account=credential.account,
-            password=credential.password,
-        )
+        site_name = str(getattr(credential, "site_name", "") or self._host.DEFAULT_SITE_NAME)
+        script = self._host.create_adapter(site_name, str(credential.account), str(credential.password))
         items: list[dict[str, Any]] = []
         matched_count = 0
         multiple_count = 0
@@ -213,9 +207,7 @@ class _OASyncTaskMixin(_OAServiceContract):
         filled_count = 0
 
         try:
-            ensure_name_search_ready = getattr(script, "ensure_name_search_ready", None)
-            if callable(ensure_name_search_ready):
-                await ensure_name_search_ready()
+            await script.ensure_name_search_ready()
             remaining_contracts_payload = self._serialize_missing_contracts(contracts)
             # result_payload 只在开跑与终态各写一次：items 随进度增长、remaining_contracts
             # 恒是整张缺 OA 合同表，每合同整包重写就是 O(N²) 写入量；循环内只写计数标量。
@@ -419,7 +411,7 @@ class _OASyncTaskMixin(_OAServiceContract):
     async def _search_candidates_with_fallback_keywords(
         self,
         *,
-        script: JtnCaseImportScript,
+        script: CaseImportAdapter,
         contract_id: int,
         contract_name: str,
         limit: int,
@@ -512,7 +504,7 @@ class _OASyncTaskMixin(_OAServiceContract):
     async def _search_candidates_via_case_guid(
         self,
         *,
-        script: JtnCaseImportScript,
+        script: CaseImportAdapter,
         keywords: list[str],
         contract_name: str,
         limit: int,
@@ -527,8 +519,6 @@ class _OASyncTaskMixin(_OAServiceContract):
         为什么不用详情页补案号：详情页「案件编号」「项目编号」两种标签都解析不出值
         （`OACaseData.case_no` 恒为空，2026-11-30 实测），而**搜索结果行里就带着案号**。
         """
-        from apps.oa_filing.services.oa_scripts.jtn.case_import.models import OAListCaseCandidate
-
         collected: list[OAListCaseCandidate] = []
         seen_keyids: set[str] = set()
         for keyword in keywords[:2]:

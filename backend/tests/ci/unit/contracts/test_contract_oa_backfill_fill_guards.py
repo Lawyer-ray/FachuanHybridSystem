@@ -19,7 +19,7 @@ import pytest
 
 from apps.contracts.models import Contract
 from apps.contracts.services.contract.integrations.contract_oa_sync_service import ContractOASyncService
-from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
+from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
 
 # 全部虚构数据；案号刻意写成形似真实编号的样子，标注 privacy-allow
 _EXISTING_CASE_NO = "2026WT8888"  # privacy-allow 虚构案号

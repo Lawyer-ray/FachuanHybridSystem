@@ -225,20 +225,30 @@ def _local_enhance_enabled() -> bool:
     return os.getenv(ENV_LOCAL_ENHANCE, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _local_layout_only() -> bool:
-    """``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 时，本次取字**不回落到云端「解析平台」**。
+def local_layout_only_enabled() -> bool:
+    """``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1``：进程级保密开关，**一个字都不许出本机**。
 
     为什么要有这个开关：客户卷宗出内网是不可逆的事。把解析平台停用是**全局**动作，
-    会连带影响其他依赖云解析的功能；这个开关只作用在本次处理的选路。
+    会连带影响其他依赖云解析的功能；这个开关只作用在本次处理的所有出网入口。
 
-    ⚠️ 边界要说清：它只挡住 MinerU / Textin / DeepSeek 这条「整本解析」的路。
-    本地 OCR 阶段若开着**双引擎**且配置了 PaddleOCR-VL API，那一路仍会出网——
-    那条是**每个任务各自的产品设置**（`recognition.dualEngines`，律师在识别设置里选），
-    不是取字选路。**表格几何**（PP-Structure，默认开）同样把整页图送上云，但它由本开关
-    一并压掉（判据在 ``pipeline.table_geometry_skip_summary``，分析/确认重建两条入口共用）。
-    要做到「这份材料一个字都不出本机」，**三处都要关**：取字选路 / 双引擎 VL / 表格几何。
+    覆盖范围（每一处出网入口都必须查本函数，缺一处就等于开关失效）：
+    · 取字选路：候选清空，不回落 MinerU / Textin / DeepSeek 整本解析（本文件 ``extract``）；
+    · 双引擎：不启动 MinerU / PaddleOCR-VL（``service.cross_check_stage`` 与
+      ``dual_engine_runner.run_dual_engine``）；
+    · 分歧裁定：不调第三方裁定端点（``dual_engine_runner`` 与 ``disagreement_judge``）；
+    · 表格几何：不把整页图送云端 PP-Structure（``pipeline.table_geometry_skip_summary``，
+      分析 / 确认重建两条入口共用）；
+    · 本地 OCR 兜底：强制本机引擎，不用会被配置成云端的 provider（``ocr_handler._recognize_page``）。
+
+    旧实现叫 ``_local_layout_only`` 且自述「只挡整本解析」——那个边界是错的：双引擎 VL
+    与第三方裁定同样把卷宗发到外部。现在统一走本函数，旧名保留为兼容别名。
     """
     return os.getenv("PDF_SPLIT_LAYOUT_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _local_layout_only() -> bool:
+    """兼容旧引用（历史 import / 测试桩）：判据只有 :func:`local_layout_only_enabled` 一处。"""
+    return local_layout_only_enabled()
 
 
 def layouts_from_parsed_blocks(blocks: Any) -> dict[int, dict[str, Any]]:

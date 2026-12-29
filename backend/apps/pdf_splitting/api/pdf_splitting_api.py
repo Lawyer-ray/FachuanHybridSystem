@@ -395,11 +395,12 @@ def create_pdf_split_job(  # pragma: no cover
     layout_mode: str = Form("fast_text"),
     cloud_backend: str = Form("auto"),
     dual_engines: str = Form(""),
-    # 这两个是**用户语义**的任务级选项（默认判定开、默认分批摘要）。全局配置
+    # 这两个是**用户语义**的任务级选项（判定默认关、默认分批摘要）。全局配置
     # （OCR_JUDGE_ENABLED / PDF_SPLIT_SEGMENT_STRATEGY）降为部署级默认值 / 能力总闸。
+    # 判定默认关是安全默认：裁定会把卷宗图块与文本发往第三方端点，必须由用户显式开启。
     # 取值校验在 service 层（`_normalize_ocr_judge_enabled` / `_normalize_segment_strategy`）：
     # 非法值抛 ValidationException（400），不在这里静默兼容。
-    ocr_judge_enabled: str = Form("1"),
+    ocr_judge_enabled: str = Form("0"),
     segment_strategy: str = Form("batch"),
     # 提交来源材料包（InboxMessage 主键）。前端从阅读器发起时必传：它决定
     # 「接管在飞任务 / 复用已算好的任务」能不能按包收敛——只按文件名 + 页数匹配时，

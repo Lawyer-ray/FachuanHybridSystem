@@ -12,13 +12,16 @@ import logging
 import re
 import time
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from django.apps import apps as django_apps
 from django.core.cache import cache
 
 from apps.core.services.browser import BrowserSessionHandle, close_browser_session
+
+if TYPE_CHECKING:
+    from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
 
 # 保持"打开并留给用户操作"的浏览器会话存活，防止 GC 回收。
 # 每个元素是浏览器工厂返回的 BrowserSessionHandle（长生命周期会话句柄）。
@@ -940,6 +943,8 @@ class JTNAdapter(
         # 回收（wait_open_browsers_closed）只处理自己打开的会话，
         # 不误等其他线程/请求打开的浏览器。
         self._opened_sessions: list[BrowserSessionHandle] = []
+        # 合同 OA 同步按名称检索复用的脚本实例（首次调用时懒创建，close 后清空）。
+        self._name_search_script: Any = None
 
     # ==================================================================
     # FilingAdapter
@@ -1389,6 +1394,43 @@ class JTNAdapter(
     def build_case_detail_url(self, oa_data: Any) -> str:
         """构建 OA 案件详情页 URL。"""
         return f"https://ims.jtn.com/project/projectView.aspx?keyid={oa_data.keyid}&FirstModel=PROJECT&SecondModel=PROJECT002"
+
+    # ------------------------------------------------------------------
+    # 合同 OA 同步按名称检索（薄委托给按需复用的 JtnCaseImportScript）
+    # ------------------------------------------------------------------
+
+    def _get_name_search_script(self) -> Any:
+        if self._name_search_script is None:
+            from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
+
+            self._name_search_script = JtnCaseImportScript(account=self._account, password=self._password)
+        return self._name_search_script
+
+    async def ensure_name_search_ready(self) -> None:
+        """预热按名称检索会话（同一适配器实例复用同一个 JtnCaseImportScript）。"""
+        await self._get_name_search_script().ensure_name_search_ready()
+
+    async def search_cases_by_name(self, *, contract_name: str, limit: int = 6) -> list[OAListCaseCandidate]:
+        """按案件名称查询 OA 列表候选项。"""
+        return cast(
+            "list[OAListCaseCandidate]",
+            await self._get_name_search_script().search_cases_by_name(contract_name=contract_name, limit=limit),
+        )
+
+    async def search_case_candidates_via_case_guid(self, keyword: str) -> list[OAListCaseCandidate]:
+        """按名称经案件 GUID 链路查询带案号的列表候选项（兜底路径）。"""
+        return cast(
+            "list[OAListCaseCandidate]",
+            await self._get_name_search_script().search_case_candidates_via_case_guid(keyword),
+        )
+
+    async def close(self) -> None:
+        """关闭复用的按名称检索脚本并清空缓存；未创建时为空操作。"""
+        script = self._name_search_script
+        if script is None:
+            return
+        self._name_search_script = None
+        await script.close()
 
     # ==================================================================
     # CaseGuidLookupAdapter
