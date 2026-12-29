@@ -199,6 +199,7 @@ start_backend() {
     env WATCHFILES_FORCE_POLLING="${WATCHFILES_FORCE_POLLING:-false}" WATCHFILES_POLL_DELAY_MS="${WATCHFILES_POLL_DELAY_MS:-300}" \
     "${PY}" ../.venv/bin/uvicorn apiSystem.asgi:application \
     --host "${BACKEND_HOST}" --port "${BACKEND_PORT}" --reload --reload-delay 0.5 \
+    --no-access-log \
     --reload-dir ../apps --reload-dir ../plugins --reload-dir . --reload-include '*.html')
   wait_http "http://127.0.0.1:${BACKEND_PORT}/api/v1/openapi.json" 60 "后端" || true
   ok "后端 pid=${pid}，日志 ${LOG_DIR}/backend.log"

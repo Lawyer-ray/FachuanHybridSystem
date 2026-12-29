@@ -517,6 +517,39 @@ sudo chown -R <user>:<user> /path/to/repo/.fachuan-backups   # 若备份落地�
 sudo chmod 600 /path/to/repo/backend/.env                    # 里面是主密钥与库密码
 ```
 
+### 3.8 备份与恢复（DB + media 成对）
+
+备份每天 02:30 由 `fachuan-backup.timer` 跑 `scripts/backup-db.sh --cloud`（macOS 是 launchd
+`com.user.fachuan-backup`）。`--cloud` 要求云端同步成功且 media 归档成功，任一步失败都会非 0 退出；
+`fachuan-backup.service` 已带 `EnvironmentFile=@REPO@/backend/.env`，`.env` 里的
+`FACHUAN_DB_BACKUP_DIR` / `FACHUAN_BACKUP_KEEP` / `FACHUAN_BACKUP_REMOTE` /
+`FACHUAN_BACKUP_TO_CLOUD` / `FACHUAN_BACKUP_SKIP_MEDIA` 等开关对定时任务生效（`backup-db.sh`
+自身也会在进程环境缺失时回退读 `.env`，手工/launchd 同口径；`.env` 值请写裸值，不要引号/转义）。
+
+恢复必须 **DB 与 media 成对**（备份产物同一 `STAMP`，例如 `fachuan-20260101-020000.dump` +
+`media-20260101-020000.tar.gz`），顺序：
+
+```bash
+# 0) 停写服务（web / qcluster / mcp），避免恢复期间继续写入
+sudo systemctl stop fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp
+
+# 1) 先恢复数据库（--exit-on-error，失败非 0；不会吞错打印「还原完成」）
+bash scripts/backup-db.sh --restore-db /path/to/backups/fachuan-<STAMP>.dump --yes
+
+# 2) 再恢复 media（预检归档条目拒绝绝对路径 / .. / 符号链接后，解到临时目录再替换 MEDIA_ROOT；
+#    原目录改名为 <MEDIA_ROOT>.before-restore-<STAMP>-<pid> 供核对，确认后自行删除）
+bash scripts/backup-db.sh --restore-media /path/to/backups/media-<STAMP>.tar.gz --yes
+
+# 3) 校验最近一份 .dump 与 media-*.tar.gz 可读，然后重启服务
+bash scripts/backup-db.sh --verify
+sudo systemctl start fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp
+```
+
+- `--restore-db` 用 `pg_restore --clean --if-exists --exit-on-error --no-owner --no-privileges`，密码错/库不存在/权限不足/dump 损坏都会打印错误摘要而非 0 退出；
+- `--restore-media` 拒绝不安全条目（绝对路径、`..`、符号链接/硬链接等特殊条目），必须先加 `--yes`；
+- `MEDIA_ROOT` 以 `.env` 的 `MEDIA_ROOT` 为准（未设时依次探测 `backend/apiSystem/media`、`backend/media`）；
+- `.env` 本身另有 `scripts/backup-env.sh` 单独备份，不包含在 DB/media 包内。
+
 ## 4. 本地开发（Windows）
 
 ### 4.1 安装 PostgreSQL

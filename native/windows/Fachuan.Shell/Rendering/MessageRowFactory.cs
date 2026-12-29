@@ -456,7 +456,7 @@ public sealed class MessageRowFactory
                 Padding = new Thickness(8, 6, 8, 6),
                 Child = new TextBlock
                 {
-                    Text = ToolView.FormatArgs(args, 2000),
+                    Text = ToolView.FormatArgs(ToolRedaction.RedactArgs(args), 2000),
                     FontFamily = _theme.MonoFont,
                     FontSize = 11,
                     TextWrapping = TextWrapping.Wrap,
@@ -475,7 +475,7 @@ public sealed class MessageRowFactory
                 Padding = new Thickness(8, 6, 8, 6),
                 Child = new TextBlock
                 {
-                    Text = ToolView.TruncateContent(m.Content, 2000),
+                    Text = ToolView.TruncateContent(ToolRedaction.RedactText(m.Content), 2000),
                     FontFamily = _theme.MonoFont,
                     FontSize = 11,
                     TextWrapping = TextWrapping.Wrap,

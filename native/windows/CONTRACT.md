@@ -74,6 +74,7 @@ native/windows/
 │   ├── StreamAccumulator.cs    # SSE 事件归并到气泡
 │   ├── TaskMonitor.cs          # 任务中心纯模型（状态归类/去重墓碑/取消回执/退避）
 │   ├── ToastIdentity.cs        # 通知去重标识
+│   ├── ToolRedaction.cs        # 工具卡/导出文本脱敏（身份证/银行卡/手机/座机/凭据，对齐 Apple）
 │   ├── Transcript.cs           # 引用块解析 / 历史 → 气泡
 │   ├── TurnOutline.cs          # 轮次大纲 + 输出速度/用量纯函数与格式分档
 │   ├── UpdateCheck.cs          # 手动检查更新清单（无自动下载）

@@ -14,14 +14,18 @@
 #
 # ── TLS / 协议分支（部署前先选定一种，两种配反了都是全站打不开）──────────────
 # 下面只写了 80 端口的内网形态。要上 HTTPS 时按这个骨架加 server 块：
+# 注意两个 server 块都要显式写 access_log（沿用下面定义的 fachuan_safe 格式，
+# 不写会落回 nginx 默认 combined，记录含 query string 的完整 $request）：
 #   server {
 #       listen 80;
 #       server_name your.domain;
-#       return 301 https://$host$request_uri;      # 80 全跳 443
+#       access_log /var/log/nginx/fachuan.access.log fachuan_safe;
+#       return 301 https://$host$request_uri;      # 80 全跳 443（query 只在 Location 头里，不进日志）
 #   }
 #   server {
 #       listen 443 ssl http2;
 #       server_name your.domain;
+#       access_log /var/log/nginx/fachuan.access.log fachuan_safe;
 #       ssl_certificate     /etc/letsencrypt/live/your.domain/fullchain.pem;
 #       ssl_certificate_key /etc/letsencrypt/live/your.domain/privkey.pem;
 #       ...  # 其余 location 与下面 80 端口那份相同（含 X-Forwarded-Proto $scheme）
@@ -34,6 +38,23 @@
 #   (b) 纯内网 HTTP（只有 80，无证书）：.env 必须设 SECURE_SSL_REDIRECT=false，
 #       否则非 DEBUG 下 Django 默认 true，请求会被 301 到 https://… 而本机没监听 443
 
+# 全部 server/location 使用的**脱敏访问日志格式**（必须与 upstream/server 并列放在 http 内）。
+#
+# 为什么不用 nginx 默认 combined 的 `$request`：`$request` 是原始请求行
+# `$request_method $request_uri $server_protocol`，其中 `$request_uri` 带完整 query string。
+# 本项目的敏感参数会出现在 query / path 里，写进 access log 等于长期落盘可重放凭证：
+#   - OnlyOffice 文件代理 ?src=...&sig=...（HMAC 签名 4 小时内可反复验证）
+#   - 公开结果文件下载 ?name=...（文件名本身是业务信息）
+#   - 律师端下载 ?ticket=...（短时下载票据）与 ?subpath=...
+#   - 公开页 /u/{token}（token 在 path 里，故也刻意**不记** `$http_referer`，
+#     否则子资源请求的 Referer 会把完整 /u/{token} 路径带进日志）
+# 这里改用规范化路径 `$uri`（不含 query string）拼请求行，并且不引用
+# `$request_uri` / `$args` / `$query_string`。
+log_format fachuan_safe
+    '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+    '$status $body_bytes_sent "$http_user_agent" '
+    'host=$host rt=$request_time urt=$upstream_response_time xff="$http_x_forwarded_for"';
+
 # 与 server 并列放在 http 内；HTTP/HTTPS 共用一份。keepalive 是每个 nginx worker
 # 可保留的空闲连接数，不限制并发；空闲超时略短于 uvicorn 默认的 5s，不影响活动长流。
 upstream fachuan_web {
@@ -45,6 +66,9 @@ upstream fachuan_web {
 server {
     listen 80;
     server_name _;                     # 生产环境换成你的域名
+
+    # server 级兜底：所有未显式覆盖的 location 都走脱敏格式（子块可继承）。
+    access_log /var/log/nginx/fachuan.access.log fachuan_safe;
 
     client_max_body_size 200m;         # 案卷/扫描件上传上限，按实际调整
 
@@ -107,6 +131,7 @@ server {
         chunked_transfer_encoding on;
         proxy_read_timeout 300s;        # agent 长流 / 长任务
         proxy_send_timeout 300s;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 
     # 其余 API：OCR、文书解析、批量导出同样可能跑几十秒，超时放宽到 300s
@@ -120,6 +145,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 
     # Django admin 静态资源：collectstatic 产物，由 nginx 直接吐（不经 Django）
@@ -139,6 +165,7 @@ server {
     location /protected_media/ {
         internal;
         alias @REPO@/backend/apiSystem/media/;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 
     # 受保护 media 的对外入口：**必须显式代理给 Django**（不能靠兜底 location / 隐式匹配）。
@@ -154,6 +181,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 
     # 兜底：其余路径（Django admin 页面等）反代到后端。
@@ -167,5 +195,6 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 }
