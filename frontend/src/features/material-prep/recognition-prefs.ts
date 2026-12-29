@@ -94,6 +94,7 @@ export interface RecognitionPrefs {
   /** 分段策略（见 `SegmentStrategy`）。缺省 = batch */
   segmentStrategy?: SegmentStrategy
   /** 分歧自动裁定：两个引擎读得不一样时，用打分器判「哪一侧与图上的字相符」。
-   *  默认 **true**；但**只在 ≥2 个可比对引擎时才有分歧可判**，单引擎下开着也是空转。 */
+   *  默认 **false**（安全默认：裁定会把卷宗图块与文本发往第三方端点，须用户显式开启）；
+   *  只在 ≥2 个可比对引擎时才有分歧可判，单引擎下开着也是空转。 */
   judge?: boolean
 }

@@ -798,9 +798,9 @@ describe('识别成本选择按包持久化', () => {
     expect(useReader.getState().draft?.recognition).toEqual({
       layoutMode: 'layout',
       engines: ['mineru', 'paddleocr_vl'],
-      // 分段默认分批（稳），判定默认开（用户要求默认开；只有双引擎分歧时才有事可做）
+      // 分段默认分批（稳），判定默认关（安全默认：裁定会外发卷宗，须用户逐包显式开启）
       segmentStrategy: 'batch',
-      judge: true,
+      judge: false,
     })
   })
 

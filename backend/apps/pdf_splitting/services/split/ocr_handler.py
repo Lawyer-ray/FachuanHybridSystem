@@ -242,7 +242,15 @@ def _recognize_page(ocr_service: Any, image_bytes: bytes, *, page_no: int) -> tu
     为什么不再直接调 ``recognize_bytes``：那层只返回拼好的文字，同一次响应里的
     ``layout_results``（块坐标）与印章图当场被丢掉。164 页实测有 29 页走这条兜底路径，
     它们本来就只有纯文本、没有坐标——而版面结果就在已经付过费的那次响应里。
+
+    保密开关 ``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 下**强制本机引擎**：``OCR_PROVIDER``
+    可能被配成 ``paddleocr_api``（云端），那条路同样会把整页图送出本机。走
+    ``recognize_bytes_local``（macOS Vision / RapidOCR），没有版面概念所以 layout 为 None。
     """
+    from .page_text_extractor import local_layout_only_enabled
+
+    if local_layout_only_enabled():
+        return str(ocr_service.recognize_bytes_local(image_bytes) or ""), None
     result = ocr_service.recognize_layout(image_bytes)
     if result is None:
         # 本地引擎没有版面概念；云端版面调用失败时也走这里（与改动前同样的纯文本兜底）。
@@ -386,11 +394,21 @@ class OCRHandler:
         """
         from apps.document_parsing.services.parser_factory import CLOUD_BACKEND_CHOICES, resolve_cloud_backends
 
+        from .page_text_extractor import local_layout_only_enabled
+
+        if local_layout_only_enabled():
+            # 保密开关：无论部署配了哪些平台，候选一律为空（取字选路会因此直接走本地）。
+            return []
         allowed = set(CLOUD_BACKEND_CHOICES)
         return [b for b in resolve_cloud_backends(cloud_backend) if b in allowed]
 
     def parse_cloud_pages(self, *, pdf_path: Path, backend: str) -> dict[int, OCRPageResult]:
         """一次解析整份 PDF，并恢复各解析块对应的原始页码。"""
+        from .page_text_extractor import local_layout_only_enabled
+
+        if local_layout_only_enabled():
+            # 兜底：即使有人绕过取字选路直接调本方法，也不许把 PDF 交给云端解析平台。
+            raise RuntimeError("PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式禁止云端整本解析")
         from apps.document_parsing.services import get_document_parser
 
         parsed = get_document_parser(backend=backend).parse_document(

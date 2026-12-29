@@ -146,6 +146,10 @@ GATE_ENABLED = "enabled"
 GATE_OFF = "gate_off"
 GATE_MISSING_KEY = "missing_key"
 GATE_NOT_REQUESTED = "not_requested"
+#: 进程级保密开关 ``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1``：本次处理禁止任何外部请求，
+#: 与配置无关（即使总闸打开且配了 Key 也不判）。带这个原因码是为了让 summary 能说清
+#: 「不是没配，是保密模式主动禁止」——界面对未知原因按「未启用」展示，不误导运维去改配置。
+GATE_LOCAL_ONLY = "local_only"
 
 # ── 传输参数（每条都有实测来源，别凭感觉调）───────────────────────────────────
 #: 实测并发 > 2 立刻 429；这是供应商硬墙，不做成配置项（只能改代码）。
@@ -303,7 +307,7 @@ def judge_candidates(image_bytes: bytes, candidates: Sequence[str], *, domain: s
 
     决策顺序固定（依据写在各分支与 :func:`_decide` 的注释里）：
 
-    1. 未启用（``OCR_JUDGE_ENABLED`` 默认 ``"0"``）→ ``human / disabled``；
+    1. 未启用（``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 或 ``OCR_JUDGE_ENABLED`` 默认 ``"0"``）→ ``human / disabled``；
     2. ``domain in BLOCKED_DOMAINS`` → ``human / domain_blocked``，**一次 HTTP 都不发**；
     3. 去重后只剩一条 → ``accept / identical``（没有分歧可判，也省掉请求）；
     4. 任一候选被策略拒绝 → ``human / policy_rejected``；
@@ -339,6 +343,13 @@ def judge_candidates(image_bytes: bytes, candidates: Sequence[str], *, domain: s
 
 def _judge(*, image_bytes: bytes, candidates: Sequence[str], domain: str, started: float) -> Judgement:
     deadline = started + _TOTAL_BUDGET_SECONDS
+    if _local_only_enabled():
+        # 保密开关优先级高于一切配置：哪怕调用方把 settings 桩成 enabled，这里也一次请求不发。
+        return _record(
+            Judgement(decision=DECISION_HUMAN, winner=None, scores=(), reason=REASON_DISABLED),
+            domain=domain,
+            started=started,
+        )
     settings = _load_settings()
     if not settings.enabled:
         # 规则 1：默认关闭。关着时与引入本模块前逐位一致——分歧只进人工抽屉，不产生任何
@@ -714,6 +725,13 @@ def _sleep_before_retry(*, attempt: int, slept_seconds: float) -> float:
     return slept_seconds + delay
 
 
+def _local_only_enabled() -> bool:
+    """延迟读进程级保密开关：判据只有 ``page_text_extractor.local_layout_only_enabled`` 一处。"""
+    from .page_text_extractor import local_layout_only_enabled
+
+    return local_layout_only_enabled()
+
+
 def gate_state() -> tuple[bool, str]:
     """部署级门禁：是否可用，**以及不可用的原因码**。
 
@@ -728,9 +746,11 @@ def gate_state() -> tuple[bool, str]:
     与「缺 key」——这两个状态让运维去改的是**两个不同的配置项**。
 
     Returns:
-        ``(是否可用, 原因码)``。原因码见 :data:`GATE_ENABLED` 等四个常量；
+        ``(是否可用, 原因码)``。原因码见 :data:`GATE_ENABLED` 等常量；
         可用时恒为 ``GATE_ENABLED``。
     """
+    if _local_only_enabled():
+        return False, GATE_LOCAL_ONLY
     if not _parse_bool(OCR_JUDGE_ENABLED_KEY, _config_value(OCR_JUDGE_ENABLED_KEY, label="enabled"), default=False):
         return False, GATE_OFF
     if not _config_value(OCR_JUDGE_API_KEY_KEY, label="api_key"):

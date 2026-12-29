@@ -56,7 +56,7 @@ from typing import Any
 
 import pymupdf as fitz
 
-from .disagreement_judge import GATE_NOT_REQUESTED, gate_state
+from .disagreement_judge import GATE_LOCAL_ONLY, GATE_NOT_REQUESTED, gate_state
 from .dual_engine import (
     ENGINE_MINERU,
     ENGINE_PADDLEOCR_VL,
@@ -77,6 +77,7 @@ from .dual_engine_judgement import judge_disagreements
 from .dual_engine_judgement import summarize as judge_summary
 from .limiter import global_limiter
 from .page_rotation import page_angle
+from .page_text_extractor import local_layout_only_enabled
 
 logger = logging.getLogger("apps.pdf_splitting")
 
@@ -199,6 +200,36 @@ def run_dual_engine(
         失败原因写在 ``summary["dual_engine"][引擎]["error"]``。
     """
     source = Path(pdf_path)
+    if local_layout_only_enabled():
+        # 保密开关：双引擎（MinerU + PaddleOCR-VL）都是整本上传云端，本地模式下直接不跑，
+        # 连默认工厂都不构造（构造也要读配置/校验 Key）。返回空结果的同形 summary，
+        # 让调用方与前端仍按固定形状渲染。
+        logger.warning(
+            "pdf_split_dual_engine_skipped_local_only",
+            extra={"pdf_path": source.as_posix(), "reason": "local_only"},
+        )
+        return DualEngineOutcome(
+            engine_pages={},
+            blocks_by_engine={},
+            disagreements=[],
+            engine_page_angles={},
+            summary={
+                SUMMARY_ENGINE_DISAGREEMENTS: [],
+                SUMMARY_ENGINE_DISAGREE_SUMMARY: {"high": 0, "medium": 0, "low": 0},
+                SUMMARY_ENGINE_DISAGREE_JUDGE: {
+                    "enabled": False,
+                    "requested": judge_enabled is not False,
+                    # 保密模式优先于任务级开关：无论勾没勾，这次都是「local_only 挡掉的」。
+                    "reason": GATE_LOCAL_ONLY,
+                    **judge_summary({}),
+                },
+                "dual_engine": {
+                    "engines": {},
+                    "pages": [],
+                    "skipped_reason": "local_only",
+                },
+            },
+        )
     targets = _normalize_page_numbers(page_numbers)
     factories = dict(engine_factories) if engine_factories is not None else _default_engine_factories()
 
@@ -271,7 +302,15 @@ def run_dual_engine(
     judge_requested = judge_enabled is not False
     # 没被要求时不去问门禁：``gate_state()`` 在缺 key 时会打一条 warning，
     # 而「用户本来就没开」发那条 warning 是误报。
-    judge_available, judge_reason = gate_state() if judge_requested else (False, GATE_NOT_REQUESTED)
+    if local_layout_only_enabled():
+        # 保密模式：即使任务要求、部署门禁也开着，也绝不把齐块图 + 双引擎文本送第三方。
+        judge_available, judge_reason = False, GATE_LOCAL_ONLY
+        logger.warning(
+            "pdf_split_judge_skipped_local_only",
+            extra={"pdf_path": Path(source).as_posix(), "reason": "local_only"},
+        )
+    else:
+        judge_available, judge_reason = gate_state() if judge_requested else (False, GATE_NOT_REQUESTED)
     judge_effective = judge_requested and judge_available
     judgements: dict[tuple[int, str, str], dict[str, Any]] = {}
     if judge_effective:

@@ -87,7 +87,8 @@ export function defaultRecognition(): RecognitionPrefs {
     layoutMode: 'layout',
     engines: ['mineru', 'paddleocr_vl'],
     // 分段策略与判定都按包持久化：前者决定分段 LLM 调用次数，后者只在双引擎下有分歧可判。
+    // 判定默认关（安全默认）：裁定会把卷宗图块与文本发往第三方端点，必须由用户逐包显式开启。
     segmentStrategy: 'batch',
-    judge: true,
+    judge: false,
   }
 }
