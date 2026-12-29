@@ -320,7 +320,7 @@ class SegmentDetector:
                 )
             )
 
-        merged_segments = self._merge_adjacent_pack_segments(segments)
+        merged_segments = self._merge_adjacent_pack_segments(segments, pages=pages)
         detected = self.fill_unrecognized_gaps(segments=merged_segments, total_pages=len(pages))
         attach_cut_candidates(pages, detected)
         return detected
@@ -402,18 +402,34 @@ class SegmentDetector:
             )
         return filled
 
-    def _merge_adjacent_pack_segments(self, segments: list[SegmentDraft]) -> list[SegmentDraft]:
+    def _merge_adjacent_pack_segments(
+        self,
+        segments: list[SegmentDraft],
+        *,
+        pages: list[PageDescriptor] | None = None,
+    ) -> list[SegmentDraft]:
+        """相邻同类型段合并（只限同一份文书的续页）。
+
+        多份独立文书（开户许可证 / 法定代表人身份证 / 营业执照）在规则引擎里
+        同属 ``party_identity``，但标题不同——类别相同不等于同一份文书，必须
+        保持独立段。有页面信息时只在两侧标题归一后**相同**才合并；任一侧标题
+        缺失按「不确定同一份」处理，宁可不合并。
+        """
         if not segments:
             return []
+
+        from .doc_title_split import titles_conflict
 
         merged: list[SegmentDraft] = []
         mergeable_types = {PdfSplitSegmentType.PARTY_IDENTITY}
         for item in sorted(segments, key=lambda value: (value.page_start, value.page_end)):
+            title_conflict = bool(merged and pages is not None and titles_conflict(merged[-1], item, pages=pages))
             if (
                 merged
                 and item.segment_type in mergeable_types
                 and merged[-1].segment_type == item.segment_type
                 and item.page_start == merged[-1].page_end + 1
+                and not title_conflict
             ):
                 previous = merged[-1]
                 merged[-1] = SegmentDraft(
