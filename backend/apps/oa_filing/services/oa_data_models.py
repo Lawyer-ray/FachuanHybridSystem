@@ -72,6 +72,16 @@ class OACaseData:
     conflicts: list[OAConflictData] = field(default_factory=list)
 
 
+@dataclass
+class OAListCaseCandidate:
+    """OA 列表页候选案件（中性 DTO，供所外调用方做类型注解；jtn 侧再导出保持原 import 路径）。"""
+
+    case_no: str
+    case_name: str
+    keyid: str
+    detail_url: str
+
+
 # ── 客户导入数据 ──────────────────────────────────────────────────
 
 

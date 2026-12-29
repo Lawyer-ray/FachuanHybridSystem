@@ -26,7 +26,8 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from apps.contracts.models import Contract, ContractOASyncSession, ContractOASyncStatus
-    from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript, OAListCaseCandidate
+    from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
+    from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
     from apps.organization.models import AccountCredential
 
     class _TZModule(Protocol):
