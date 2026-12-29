@@ -200,12 +200,13 @@ PY
   echo "      .dSYM 清单：${manifest_path}（git ${git_sha}）"
 }
 
-# 读取历史发布 DMG，调用 Sparkle BinaryDelta create 生成 FachuanMac-<old>-to-<new>.delta 并签名。
+# 读取历史发布 DMG，只读挂载后取出旧 .app 与新 .app，调用 Sparkle BinaryDelta create 生成 .delta 并签名。
+# （Sparkle BinaryDelta create 要求传入两个 .app bundle 目录，不能传 .dmg 文件。）
 # 工具缺失或生成/签名失败时跳过并明示（返回 0，不阻断发布）。
 generate_release_deltas() {
   local history_dir="$1"
   local out_dir="$2"
-  local dmg_path="$3"
+  local signed_app="$3"
   local app_version="$4"
   local build_number="$5"
   local download_base_url="$6"
@@ -220,16 +221,41 @@ generate_release_deltas() {
     printf '{"deltas": []}\n' > "${manifest_path}"
     return 0
   fi
+  if [[ ! -d "${signed_app}" ]]; then
+    echo "⚠️  跳过 .delta 差分生成：未找到新版本 .app 目录（${signed_app}）。" >&2
+    printf '{"deltas": []}\n' > "${manifest_path}"
+    return 0
+  fi
   local index_file="${history_dir}/index.json"
   local entry_index=0
   if [[ -f "${index_file}" ]]; then
     while IFS=$'\t' read -r old_version old_build old_dmg; do
-      if [[ -z "${old_version}" || -z "${old_build}" || ! -f "${old_dmg}" ]]; then
+      if [[ -z "${old_version}" || -z "${old_build}" || ! -e "${old_dmg}" ]]; then
         continue
       fi
       local delta_name="FachuanMac-${old_version}-to-${app_version}.delta"
       local delta_path="${out_dir}/${delta_name}"
-      if ! "${binary_delta}" create "${old_dmg}" "${dmg_path}" "${delta_path}" >/dev/null 2>&1; then
+      local delta_ok=0
+      if [[ -d "${old_dmg}" ]]; then
+        if "${binary_delta}" create "${old_dmg}" "${signed_app}" "${delta_path}" >/dev/null 2>&1; then
+          delta_ok=1
+        fi
+      else
+        local mount_dir=""
+        mount_dir="$(mktemp -d "${out_dir}/.delta-mount-XXXXXX")"
+        local old_app=""
+        if hdiutil attach -nobrowse -readonly -mountpoint "${mount_dir}" "${old_dmg}" >/dev/null 2>&1; then
+          old_app="$(find "${mount_dir}" -maxdepth 1 -name '*.app' -type d | head -n 1 || true)"
+          if [[ -n "${old_app}" && -d "${old_app}" ]]; then
+            if "${binary_delta}" create "${old_app}" "${signed_app}" "${delta_path}" >/dev/null 2>&1; then
+              delta_ok=1
+            fi
+          fi
+          hdiutil detach "${mount_dir}" -quiet >/dev/null 2>&1 || hdiutil detach "${mount_dir}" -force -quiet >/dev/null 2>&1 || true
+        fi
+        rmdir "${mount_dir}" 2>/dev/null || true
+      fi
+      if [[ "${delta_ok}" != "1" ]]; then
         echo "⚠️  .delta 生成失败，已跳过：${old_version} → ${app_version}" >&2
         rm -f "${delta_path}"
         continue
@@ -298,7 +324,7 @@ for entry in reversed(entries[-3:]):
     if build == current_build or not dmg_name:
         continue
     dmg_path = history_dir / dmg_name
-    if not dmg_path.is_file():
+    if not dmg_path.exists():
         continue
     print(f"{version}\t{build}\t{dmg_path}")
 PY
@@ -471,6 +497,7 @@ echo "[1/6] 生成 Xcode 工程..."
 xcodegen generate
 
 echo "[2/6] Release Archive（Hardened Runtime + Developer ID）..."
+APPLE_TEAM_ID="${APPLE_TEAM_ID:-QUD4727KNJ}"
 XCODEBUILD_KEY_ARGS=()
 if [[ -n "${SPARKLE_PUBLIC_ED_KEY:-}" ]]; then
   XCODEBUILD_KEY_ARGS=(SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY}")
@@ -479,6 +506,7 @@ xcodebuild -project Fachuan.xcodeproj \
   -scheme FachuanMac \
   -configuration Release \
   -archivePath "${ARCHIVE_PATH}" \
+  DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
   MARKETING_VERSION="${APP_VERSION}" \
   CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
   CODE_SIGN_STYLE=Manual \
@@ -523,6 +551,11 @@ PRODUCT_SPARKLE_KEY="$(plutil -extract SUPublicEDKey raw -o - "${APP_INFO_PLIST}
 if ! sparkle_key_valid "${PRODUCT_SPARKLE_KEY}"; then
   sparkle_key_failure "产物 Info.plist 的 SUPublicEDKey 为空、仍为占位符或不是 32 字节 Base64 Ed25519 公钥（当前：${PRODUCT_SPARKLE_KEY:-<空>}）"
 fi
+PRODUCT_APP_GROUP="$(plutil -extract FachuanAppGroupIdentifier raw -o - "${APP_INFO_PLIST}" 2>/dev/null || true)"
+if [[ "${PRODUCT_APP_GROUP}" != "${APPLE_TEAM_ID}.top.xlaw.fachuan" ]]; then
+  echo "ERROR: 产物 FachuanAppGroupIdentifier='${PRODUCT_APP_GROUP:-<空>}' 未展开为 '${APPLE_TEAM_ID}.top.xlaw.fachuan'（检查 DEVELOPMENT_TEAM）。" >&2
+  exit 1
+fi
 
 echo "[4/6] 公证 App 并装订票据（stapler staple App）..."
 # 先公证 App 自身（ZIP 容器）并 staple，保证用户从 DMG 拷出的 App 离线首次启动也有票据。
@@ -558,7 +591,7 @@ DELTA_MANIFEST="${OUT_DIR}/delta-manifest.json"
 generate_release_deltas \
   "${HISTORY_DIR}" \
   "${OUT_DIR}" \
-  "${DMG_PATH}" \
+  "${SIGNED_APP}" \
   "${APP_VERSION}" \
   "${BUILD_NUMBER}" \
   "${DOWNLOAD_BASE_URL}" \
@@ -592,6 +625,9 @@ if [[ -n "${EXISTING_APPCAST_EFFECTIVE}" && -f "${EXISTING_APPCAST_EFFECTIVE}" ]
   APPCAST_ARGS+=(--existing-appcast "${EXISTING_APPCAST_EFFECTIVE}")
 fi
 python3 scripts/generate-appcast.py "${APPCAST_ARGS[@]}"
+# Sparkle 2.11 SURequireSignedFeed=true 要求使用 sign_update 对 appcast XML 本身嵌入 EdDSA 签名。
+"${SPARKLE_SIGN_UPDATE}" "${OUT_DIR}/appcast.xml"
+"${SPARKLE_SIGN_UPDATE}" "${OUT_DIR}/appcast-${RELEASE_CHANNEL}.xml"
 mkdir -p "$(dirname "${APPCAST_FEED_PATH}")"
 if [[ "${OUT_DIR}/appcast.xml" != "${APPCAST_FEED_PATH}" ]]; then
   cp -f "${OUT_DIR}/appcast.xml" "${APPCAST_FEED_PATH}"

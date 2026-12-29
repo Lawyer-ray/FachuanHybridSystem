@@ -173,7 +173,7 @@ public struct AttachmentChipsView: View {
                 selectedAttachmentID = nil
             }
         }
-        // MAC-01：附件芯片右键（QuickLook 速览 / 从草稿移除）。
+        // MAC-01：附件芯片右键（QuickLook 速览 / 另存 / 发送到微信 / 复制文件 / 移除）。
         .fachuanContextMenu(
             items: ContextMenuPlanner.attachmentChip(
                 isDraft: true,
@@ -181,13 +181,29 @@ public struct AttachmentChipsView: View {
                 needsReselection: attachment.needsReselection,
                 canDownload: false,
                 canRemove: true,
-                capabilities: ContextMenuCapabilities(isLoggedIn: true)
+                capabilities: ContextMenuCapabilities(
+                    isLoggedIn: true,
+                    isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
+                    hasWeChatService: MacSharingBridge.isWeChatAvailable
+                )
             )
         ) { action in
             switch action {
             case "attachment.quickLook":
                 if let data = attachment.data {
                     _ = QuickLookLocalPreview.shared.present(data: data, filename: attachment.filename)
+                }
+            case "attachment.saveAs":
+                if let data = attachment.data {
+                    _ = fachuanSaveData(data, suggestedName: attachment.filename)
+                }
+            case "attachment.sendToWeChat":
+                if let data = attachment.data {
+                    _ = MacSharingBridge.deliverData(data, filename: attachment.filename, preferWeChat: true)
+                }
+            case "attachment.copyToPasteboard":
+                if let data = attachment.data {
+                    _ = MacSharingBridge.deliverData(data, filename: attachment.filename, preferWeChat: false)
                 }
             case "attachment.removeFromDraft":
                 onRemove(attachment.id)

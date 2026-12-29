@@ -538,11 +538,6 @@ public struct SkillDrawerSheet: View {
                     .buttonStyle(.plain)
                     .fachuanInteractivePointer()
                     .help("新建你的个人法律技能")
-
-                    SkillEditorActionHost(
-                        onCreateSkill: onCreateSkill,
-                        onSaved: { installBannerMessage = "已安装技能「\(Self.displayTitle(for: $0))」，输入 /skill:\($0.name) 即可调用" }
-                    )
                 }
             }
         case .mcp:

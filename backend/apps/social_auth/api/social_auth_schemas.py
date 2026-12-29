@@ -16,7 +16,7 @@ class ProvidersListOut(Schema):
     providers: list[ProviderOut]
 
 
-class SessionOut(Schema):
+class SocialSessionOut(Schema):
     success: bool = True
     # 授权页地址；前端拼上 tmp_code 后整页导航过去
     goto: str = ""

@@ -5,25 +5,17 @@ import UniformTypeIdentifiers
 import FachuanKit
 import FachuanKitUI
 
-/// Spotlight 风格的全局悬浮速问面板（`⌥Space` 唤出，可在 Word / PDF / 微信之上直接速问或粘条款）。
-/// MAC-05：`⌘↩` 后不关闭窗口，原地流式输出（独立 `QuickAskSessionController` 会话投影，不改写主窗口当前会话）；
-/// 两段式高度 580×176 → 580×440；`⌘C` 复制结论并收起、`⌘R` 重试、`⌘⇧O` 在主窗口打开完整会话。
-/// Quick Entry 2.0：语音听写 + 最近 5 个会话（点击切换并唤起主窗，绝不自动发送）+ 拖入/粘贴附件带入草稿。
-/// C-12 隐私锁不放松：锁定态不渲染输入区/听写/最近会话/附件，发送与带入草稿入口仍二次校验，锁屏瞬间清空流缓冲。
+/// Spotlight 风格的全局悬浮速问面板（`⌥Space` 唤出；MAC-05 两段式原地流式 + MAC-20 `/cc` 利冲 + MAC-31 假名化 + C-12 隐私锁）。
 @MainActor
 final class QuickAskPanelController {
     static let shared = QuickAskPanelController()
-
     private var panel: QuickAskPanel?
-    /// 当前速问独立会话投影（每次唤出重建；dismiss / 锁屏立即 `resetForPrivacyLock` 清空内存流缓冲）。
     private(set) var session: QuickAskSessionController?
-    /// 面板与听写共用同一实例：dismiss / 锁屏 / 失焦收起时统一 stop，避免面板隐藏后麦克风仍在采集。
     let dictation = SpeechDictationController()
-    /// 听写启动在途标记（首次授权的系统弹窗会让非活跃面板失焦，此时不自动收起，授权完成后恢复 key）。
+    let conflictModel = QuickAskConflictCheckModel()
     private var dictationRequestInFlight = false
 
     init() {
-        // 失焦 / 切应用自动收起（未钉住且无听写权限弹窗在途时）；钉住态由 `applyPin` 放开。
         _ = NotificationCenter.default.addObserver(
             forName: NSApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -34,41 +26,21 @@ final class QuickAskPanelController {
         }
     }
 
-    /// 权限弹窗等启动在途阶段，`resignKey` 不得收起面板，否则迟到的启动会在后台开麦。
-    var isDictationStarting: Bool {
-        dictationRequestInFlight
-    }
-
-    /// 图钉态：true 时失焦 / 切应用都不自动收起（`hidesOnDeactivate` 与 `resignKey` 同步放开）。
+    var isDictationStarting: Bool { dictationRequestInFlight }
     var isPinned: Bool { session?.isPinned ?? false }
 
     func toggle(model: AppModel) {
-        if let panel, panel.isVisible {
-            dismiss()
-            return
-        }
-        // C-12：系统锁屏 / 生物识别锁 / lockOnInactive 切后台时，全局热键不得唤出速问面板。
-        guard model.canUseQuickAsk else {
-            dismiss()
-            return
-        }
+        if let panel, panel.isVisible { dismiss(); return }
+        guard model.canUseQuickAsk else { dismiss(); return }
         show(model: model)
     }
 
     func show(model: AppModel) {
-        // C-12：纵深防御——非热键调用方（菜单/服务）同样不得在遮罩态显示面板。
-        guard model.canUseQuickAsk else {
-            dismiss()
-            return
-        }
-        // 每次唤出都是新会话：先停掉遗留录音、销毁旧速问流缓冲并清掉上次的权限/设备报错。
-        dictation.stop()
-        dictation.clearError()
-        session?.resetForPrivacyLock()
-        let newSession = makeSession(model: model)
-        session = newSession
+        guard model.canUseQuickAsk else { dismiss(); return }
+        dictation.stop(); dictation.clearError(); conflictModel.reset(); session?.resetForPrivacyLock()
+        let newSession = makeSession(model: model); session = newSession
         let content = QuickAskPanelView(
-            model: model, dictation: dictation, session: newSession,
+            model: model, dictation: dictation, session: newSession, conflictModel: conflictModel,
             onSubmit: { [weak self] text in self?.submit(model: model, text: text) },
             onPinChange: { [weak self] pinned in self?.applyPin(pinned) },
             onPhaseChange: { [weak self] expanded in self?.resizePanel(expanded: expanded) },
@@ -76,45 +48,35 @@ final class QuickAskPanelController {
         )
         let hosting = NSHostingController(rootView: content.fachuanTextScale(model.settings.textScale))
         hosting.sizingOptions = []
-
         let targetPanel: QuickAskPanel
         if let existing = panel {
-            existing.contentViewController = hosting
-            targetPanel = existing
+            existing.contentViewController = hosting; targetPanel = existing
         } else {
             let created = QuickAskPanel(
                 contentRect: NSRect(origin: .zero, size: QuickAskPanelMetrics.collapsedSize),
                 styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false
             )
-            created.titleVisibility = .hidden
-            created.titlebarAppearsTransparent = true
-            created.isMovableByWindowBackground = true
-            created.level = .statusBar
+            created.titleVisibility = .hidden; created.titlebarAppearsTransparent = true
+            created.isMovableByWindowBackground = true; created.level = .statusBar
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            created.isFloatingPanel = true
-            created.hidesOnDeactivate = false
-            created.animationBehavior = .none
-            created.becomesKeyOnlyIfNeeded = false
-            created.isRestorable = false
-            created.backgroundColor = .clear
-            created.isOpaque = false
-            created.hasShadow = true
-            created.contentViewController = hosting
-            self.panel = created
-            targetPanel = created
+            created.isFloatingPanel = true; created.hidesOnDeactivate = false
+            created.animationBehavior = .none; created.becomesKeyOnlyIfNeeded = false
+            created.isRestorable = false; created.backgroundColor = .clear
+            created.isOpaque = false; created.hasShadow = true; created.contentViewController = hosting
+            self.panel = created; targetPanel = created
         }
         targetPanel.hidesOnDeactivate = !newSession.isPinned
-        // 初始态固定 580×176（两段式第一段），再按可见区顶部居中对齐。
         let collapsed = NSRect(origin: .zero, size: QuickAskPanelMetrics.collapsedSize)
         let frameSize = targetPanel.frameRect(forContentRect: collapsed).size
-        if let screen = NSScreen.main ?? NSScreen.screens.first {
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        if let screen = pointerScreen ?? NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.visibleFrame
-            let x = frame.midX - frameSize.width / 2
-            let y = frame.maxY - frameSize.height - 120
-            targetPanel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: frameSize.width, height: frameSize.height), display: false)
+            targetPanel.setFrame(NSRect(
+                x: (frame.midX - frameSize.width / 2).rounded(),
+                y: (frame.maxY - frameSize.height - 120).rounded(),
+                width: frameSize.width, height: frameSize.height
+            ), display: false)
         }
-        // 先施加隐身护盾（MAC-19 首帧不闪）再 orderFrontRegardless 置本 level 最前；不主动激活 App（避免把 Word/PDF 踢后台），
-        // 随后 makeKey 触发 SwiftUI .onAppear 落焦。
         ScreenShareStealthController.shared.applyToAllWindows()
         targetPanel.orderFrontRegardless()
         targetPanel.makeKey()
@@ -140,11 +102,25 @@ final class QuickAskPanelController {
             dismiss()
             return
         }
+        // MAC-20：识别 `/cc 主体名称` 走确定性利冲检索，不发给大模型。
+        if routeConflictCheckIfNeeded(model: model, text: text, serviceKind: serviceKind, conflictModel: conflictModel) {
+            resizePanel(expanded: true)
+            return
+        }
         let store = model.store
         let resolved = QuickAskSessionController.resolvedScope(store?.selectedScope ?? .chat)
+        // MAC-31：假名化开启时速问同步出站脱敏，不泄露原文 PII。
+        let outgoingText: String = {
+            guard PseudonymFeatureFlag.isEnabled(),
+                  let account = model.currentAccount else { return text }
+            let key = "quickask:\(account.identifier):\(resolved.refId ?? 0)"
+            return PseudonymSessionCoordinator.shared.pseudonymize(
+                text, sessionKey: key, manualTerms: PseudonymFeatureFlag.manualTerms()
+            )
+        }()
         let thinking = store?.selectedThinkingLevel ?? ""
         let accepted = current.submit(
-            text: text, scope: resolved,
+            text: outgoingText, scope: resolved,
             attachedScopeLabel: QuickAskSessionController.scopeLabel(for: resolved),
             model: store?.selectedModel ?? "", thinking: thinking,
             agents: QuickAskSessionController.agentSpecs(
@@ -235,7 +211,15 @@ final class QuickAskPanelController {
         dictationRequestInFlight = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.dictation.start(currentText: currentText, onTranscript: onTranscript)
+            let scopeTitle = OpenEventBridge.shared.currentModel?.store?.currentScope?.title ?? ""
+            let contextTerms = LegalSpeechLexicon.mergedTerms(
+                context: LegalSpeechContext(aliases: scopeTitle.isEmpty ? [] : [scopeTitle])
+            )
+            await self.dictation.start(
+                currentText: currentText,
+                contextualTerms: contextTerms,
+                onTranscript: onTranscript
+            )
             self.dictationRequestInFlight = false
             if self.panel?.isVisible == true {
                 // 权限弹窗可能让非活跃面板失去 key；授权成功后恢复焦点继续说话。
@@ -250,6 +234,7 @@ final class QuickAskPanelController {
     /// 收起面板：停录音 + C-12 立即销毁速问内存流缓冲（`resetForPrivacyLock`）再 orderOut。
     func dismiss() {
         dictation.stop()
+        conflictModel.reset()
         session?.resetForPrivacyLock()
         session = nil
         panel?.hidesOnDeactivate = false
@@ -278,6 +263,7 @@ private struct QuickAskPanelView: View {
     @Bindable var model: AppModel
     let dictation: SpeechDictationController
     let session: QuickAskSessionController
+    let conflictModel: QuickAskConflictCheckModel
     let onSubmit: (String) -> Void
     let onPinChange: (Bool) -> Void
     let onPhaseChange: (Bool) -> Void
@@ -345,6 +331,16 @@ private struct QuickAskPanelView: View {
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .padding(.vertical, 8)
+            } else if conflictModel.isActive {
+                QuickAskConflictCheckPanel(
+                    model: conflictModel,
+                    onSaveRecord: { record in
+                        let md = QuickAskConflictCheckModel.auditMarkdown(for: record)
+                        fachuanCopy(md)
+                        _ = fachuanSaveData(Data(md.utf8), suggestedName: "利冲初筛留痕-\(record.entity).md")
+                    },
+                    onDismiss: { onPhaseChange(false) }
+                )
             } else if session.isExpanded {
                 // MAC-05：⌘↩ 后不关闭面板，原地流式输出（580×440 展开态）。
                 QuickAskResultView(session: session, onCopy: { copyAnswer() })

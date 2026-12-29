@@ -303,17 +303,13 @@ extension SettingsView {
     }
 
     var hotKeyDetail: String {
+        let key = ShortcutCustomizationStore.shared.binding(for: .quickAsk).displayString
         switch GlobalHotKeyManager.shared.status.registration {
-        case .disabled:
-            return "⌥Space 唤出悬浮速问窗（当前关闭）。"
-        case .active:
-            return "⌥Space 已注册，可在任意应用上唤出悬浮速问窗。"
-        case .registrationConflict:
-            return "⌥Space 注册冲突（错误码 -9878）：可能本应用重复注册，或与其他应用同时使用了系统独占注册；可重试注册或查看下方热键状态。"
-        case let .failed(status):
-            return "⌥Space 注册失败（错误码 \(status)）；可重试或检查系统键盘快捷键。"
-        case .blockedBySystem:
-            return "当前 macOS 版本限制沙盒应用使用仅 Option 的组合键，请升级系统后重试。"
+        case .disabled: return "\(key) 唤出悬浮速问窗（当前关闭）。"
+        case .active: return "\(key) 已注册，可在任意应用上唤出悬浮速问窗。"
+        case .registrationConflict: return "\(key) 注册冲突（错误码 -9878）：可能与其他应用同时独占注册，可重试或在下方改键。"
+        case let .failed(status): return "\(key) 注册失败（错误码 \(status)）；可重试或检查系统键盘快捷键。"
+        case .blockedBySystem: return "当前 macOS 版本限制沙盒应用使用仅 Option 的组合键，请升级系统或在下方改键。"
         }
     }
 
@@ -363,17 +359,10 @@ extension SettingsView {
         }
     }
 
-    private func hotKeyStatusAccessibilityValue(
-        _ status: GlobalHotKeyManager.Status,
-        lastCheckedAt: Date?
-    ) -> String {
+    private func hotKeyStatusAccessibilityValue(_ status: GlobalHotKeyManager.Status, lastCheckedAt: Date?) -> String {
         var parts = [hotKeyStatusTitle(status)]
-        if let detail = hotKeyStatusDetail(status) {
-            parts.append(detail)
-        }
-        if let lastCheckedAt {
-            parts.append("上次检测 \(lastCheckedAt.formatted(.dateTime.hour().minute().second()))")
-        }
+        if let detail = hotKeyStatusDetail(status) { parts.append(detail) }
+        if let lastCheckedAt { parts.append("上次检测 \(lastCheckedAt.formatted(.dateTime.hour().minute().second()))") }
         return parts.joined(separator: "，")
     }
 
@@ -463,15 +452,25 @@ private struct ShortcutCustomizationSettingsRow: View {
                 VStack(spacing: 0) {
                     ForEach(ShortcutAction.allCases) { action in
                         HStack(spacing: 8) {
-                            Text(action.title).fachuanFont(.body)
-                            Spacer(minLength: 8)
-                            Text(recording == action ? "请按新组合键…" : store.binding(for: action).displayString)
-                                .fachuanFont(.small, weight: .medium)
-                                .foregroundStyle(recording == action ? FachuanColor.statusBlueFg : FachuanColor.foreground)
+                            Button {
+                                recording = recording == action ? nil : action
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(action.title).fachuanFont(.body)
+                                    Spacer(minLength: 8)
+                                    Text(recording == action ? "请按新组合键…" : store.binding(for: action).displayString)
+                                        .fachuanFont(.small, weight: .medium)
+                                        .foregroundStyle(recording == action ? FachuanColor.statusBlueFg : FachuanColor.foreground)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(action.title)，当前快捷键 \(store.binding(for: action).displayString)")
+                            .accessibilityHint(recording == action ? "请按下新的快捷键，按 Esc 取消" : "点击录制新快捷键")
                             Button("恢复默认") { store.reset(action) }.controlSize(.small).disabled(!store.isCustomized(action))
                         }
-                        .padding(.vertical, 6).contentShape(Rectangle())
-                        .onTapGesture { recording = recording == action ? nil : action }
+                        .padding(.vertical, 6)
                         Divider()
                     }
                 }

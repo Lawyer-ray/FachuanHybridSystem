@@ -306,7 +306,7 @@ final class SquirrelNudgeFeed {
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            let list: ProactiveNudgeList = try await client.get(Self.endpointPath)
+            let list: ProactiveNudgeList = try await client.get("insight/nudges")
             guard !self.isPrivacyShielded else { return }
             apply(list, fetchedAt: now)
         } catch is CancellationError {

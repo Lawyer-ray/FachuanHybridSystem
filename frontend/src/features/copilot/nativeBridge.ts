@@ -59,32 +59,15 @@ interface NativeBridgeWindow extends Window {
   __FACHUAN_NATIVE_SPLIT__?: boolean
   __fachuanNativeBridge?: NativeBridgeReceiveApi
   __fachuanOnlyOfficeCanvas?: OnlyOfficeCanvasHook
+  __fachuanCanHibernate?: () => boolean
 }
 
-function nativeWindow(): NativeBridgeWindow {
-  return window
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function clip(value: string, limit: number): string {
-  const chars = Array.from(value)
-  return chars.length <= limit ? value : chars.slice(0, limit).join('')
-}
-
-function readTrimmedString(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
+function nativeWindow(): NativeBridgeWindow { return window }
+function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
+function clip(value: string, limit: number): string { const chars = Array.from(value); return chars.length <= limit ? value : chars.slice(0, limit).join('') }
+function readTrimmedString(value: unknown): string | null { if (typeof value !== 'string') return null; const trimmed = value.trim(); return trimmed.length > 0 ? trimmed : null }
 function hasControlChars(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0)
-    if (code < 0x20 || code === 0x7f) return true
-  }
+  for (const char of value) { const code = char.charCodeAt(0); if (code < 0x20 || code === 0x7f) return true }
   return false
 }
 
@@ -229,8 +212,21 @@ function isNativeSplitLayout(): boolean {
 
 const SPLIT_HIDE_CSS = [
   'aside[aria-label="Bot"] { display: none !important; }',
+  'button[aria-label="Bot"] { display: none !important; }',
   '[data-fachuan-copilot-fab], [data-fachuan-native-hide="copilot"] { display: none !important; }',
 ].join('\n')
+
+/** 供 macOS WKWebView 休眠探针判断当前页是否处于不可回收的编辑态（OnlyOffice 画布 / 脏表单）。 */
+function canHibernateCurrentPage(): boolean {
+  if (typeof document === 'undefined') return true
+  if (document.querySelector('[data-fachuan-onlyoffice-active="true"], iframe[name="frameEditor"]')) {
+    return false
+  }
+  if (document.querySelector('input:focus, textarea:focus, [data-dirty="true"]')) {
+    return false
+  }
+  return true
+}
 
 /** 仅并排态隐藏 Web 端重复的 Copilot 抽屉 / AI 浮球；普通 Web 不加任何样式。 */
 function applySplitLayoutVisibility(): void {
@@ -399,6 +395,8 @@ export function installNativeBridge(): () => void {
     return cleanup
   }
   const previousApi = nativeWindow().__fachuanNativeBridge
+  const previousCanHibernate = nativeWindow().__fachuanCanHibernate
+  nativeWindow().__fachuanCanHibernate = canHibernateCurrentPage
   nativeWindow().__fachuanNativeBridge = {
     receive: (envelope) => { void handleNativeEnvelope(envelope) },
     reportContextSync,
@@ -411,36 +409,23 @@ export function installNativeBridge(): () => void {
   window.addEventListener('hashchange', onRoute)
   const originalPush = window.history.pushState.bind(window.history)
   const originalReplace = window.history.replaceState.bind(window.history)
-  window.history.pushState = function pushStatePatched(
-    data: unknown,
-    unused: string,
-    url?: string | URL | null,
-  ): void {
-    originalPush(data, unused, url)
-    scheduleRouteReport()
+  window.history.pushState = function pushStatePatched(data: unknown, unused: string, url?: string | URL | null): void {
+    originalPush(data, unused, url); scheduleRouteReport()
   }
-  window.history.replaceState = function replaceStatePatched(
-    data: unknown,
-    unused: string,
-    url?: string | URL | null,
-  ): void {
-    originalReplace(data, unused, url)
-    scheduleRouteReport()
+  window.history.replaceState = function replaceStatePatched(data: unknown, unused: string, url?: string | URL | null): void {
+    originalReplace(data, unused, url); scheduleRouteReport()
   }
   scheduleRouteReport(0)
   const cleanup = (): void => {
-    if (scheduledReport !== null) {
-      window.clearTimeout(scheduledReport)
-      scheduledReport = null
-    }
+    if (scheduledReport !== null) { window.clearTimeout(scheduledReport); scheduledReport = null }
     window.removeEventListener('fachuan:native-split', onSplit)
     window.removeEventListener('fachuan:native-bridge', onBridgeEvent)
     window.removeEventListener('popstate', onRoute)
     window.removeEventListener('hashchange', onRoute)
     window.history.pushState = originalPush
     window.history.replaceState = originalReplace
-    if (previousApi === undefined) delete nativeWindow().__fachuanNativeBridge
-    else nativeWindow().__fachuanNativeBridge = previousApi
+    if (previousApi === undefined) delete nativeWindow().__fachuanNativeBridge; else nativeWindow().__fachuanNativeBridge = previousApi
+    if (previousCanHibernate === undefined) delete nativeWindow().__fachuanCanHibernate; else nativeWindow().__fachuanCanHibernate = previousCanHibernate
     lastReportedKey = ''
     activeCleanup = null
   }

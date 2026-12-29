@@ -158,6 +158,67 @@ struct LocalWordEditActionHost: View {
     }
 }
 
+// MARK: - MAC-17 / MAC-18 / MAC-20：成果区复合高阶动作条（证据册 / 双屏投送 / 质证表导出）
+
+/// 把证据册预填充、双屏外屏投送与证据核验导出收在一行容器内，不增加 `WorkspaceView.swift` 行数。
+struct WorkspacePowerActionStrip: View {
+    let loadedFile: DownloadedFolderFile?
+    @Environment(\.fachuanPresenterPushHandler) private var presenter
+    @Environment(\.fachuanVerificationBridge) private var verificationBridge
+    @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
+
+    private var initialEvidence: [BinderEvidenceItem] {
+        guard let loadedFile else { return [] }
+        let stem = (loadedFile.filename as NSString).deletingPathExtension
+        guard let item = EvidenceBinderFileImporter.makeItem(
+            title: stem.isEmpty ? loadedFile.filename : stem,
+            filename: loadedFile.filename,
+            data: loadedFile.data
+        ) else { return [] }
+        return [item]
+    }
+
+    var body: some View {
+        let blocked = environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
+        if !blocked {
+            FlowLayoutRow(spacing: FachuanSpacing.xs) {
+                EvidenceBinderActionHost(initialEvidence: initialEvidence)
+                if let presenter, let loadedFile, loadedFile.filename.lowercased().hasSuffix(".pdf") {
+                    Button(presenter.isPresenting() ? "投送此卷宗至外屏" : "开启外屏质证并投送") {
+                        presenter.pushEvidence(loadedFile.data, 0, nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fachuanFont(.micro)
+                    .accessibilityIdentifier("workspace.pushToPresenter")
+                }
+                if let verificationBridge, !verificationBridge.records.values.allSatisfy(\.isEmpty) {
+                    Menu("导出质证表…") {
+                        Button("导出 Markdown（《证据三性质证表》）") { verificationBridge.onExportMarkdown() }
+                        Button("导出 CSV 表格") { verificationBridge.onExportCSV() }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .controlSize(.small)
+                    .fachuanFont(.micro)
+                    .accessibilityIdentifier("workspace.exportVerifications")
+                }
+            }
+        }
+    }
+}
+
+private struct FlowLayoutRow<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: spacing) { content }
+            VStack(alignment: .leading, spacing: spacing) { content }
+        }
+    }
+}
+
 // MARK: - MAC-17：出庭证据册合成与场控打印入口
 
 public struct EvidenceBinderActionHost: View {

@@ -4,14 +4,22 @@
   "short_name": "法穿固证",
   "description": "将当前网页的清洗正文、用户选段与可视区快照一键固证，交给法穿 macOS 客户端入卷。",
   "version": "1.0.0",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "permissions": ["activeTab", "scripting", "storage", "nativeMessaging"],
   "host_permissions": ["http://*/*", "https://*/*"],
+  "icons": {
+    "48": "resources/icon-48.png",
+    "128": "resources/icon-128.png"
+  },
   "background": {
     "service_worker": "background.js"
   },
   "action": {
     "default_title": "收进法穿本案",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "resources/icon-48.png",
+      "128": "resources/icon-128.png"
+    }
   },
   "content_scripts": [
     {

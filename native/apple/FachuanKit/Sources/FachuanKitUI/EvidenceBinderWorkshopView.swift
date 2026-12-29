@@ -254,7 +254,16 @@ public struct EvidenceBinderWorkshopView: View {
     // MARK: Actions
 
     private func addEvidence() {
-        items.append(BinderEvidenceItem(title: "新证据 \(items.count + 1)", pages: [.blank]))
+        let imported = EvidenceBinderFileImporter.pickEvidenceItems()
+        if !imported.isEmpty {
+            items.append(contentsOf: imported)
+            composed = nil
+            statusMessage = "已导入 \(imported.count) 份证据材料"
+        }
+    }
+
+    private func addBlankPlaceholder() {
+        items.append(BinderEvidenceItem(title: "空白分隔证据 \(items.count + 1)", pages: [.blank]))
         composed = nil
     }
 

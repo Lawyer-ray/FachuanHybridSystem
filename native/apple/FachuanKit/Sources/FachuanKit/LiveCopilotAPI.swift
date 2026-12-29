@@ -55,7 +55,7 @@ public extension CopilotAPI {
 
 /// `CopilotAPI` 的真实实现：JSON 走 `APIClient`，发消息走 `SSEClient`。
 public struct LiveCopilotAPI: CopilotAPI {
-    private let client: APIClient
+    let client: APIClient
     private let sse: SSEClient
     private let idleTimeout: TimeInterval
 

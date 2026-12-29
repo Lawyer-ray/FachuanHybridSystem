@@ -198,7 +198,10 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
             sqlite3_bind_int(stmt, 1, Int32(maxSessionHistories))
             sqlite3_step(stmt)
+            sqlite3_exec(db, "PRAGMA incremental_vacuum(64);", nil, nil, nil)
+            sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
         }
+        protectFile(at: dbURL)
     }
 
     private func databaseURL(for account: AccountNamespace) -> URL? {
@@ -225,16 +228,24 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
     }
 
     private func protectFile(at url: URL) {
-        var mutable = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? mutable.setResourceValues(values)
-        #if os(iOS)
-        try? FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.complete],
-            ofItemAtPath: url.path
-        )
-        #endif
+        let targets = [
+            url,
+            URL(fileURLWithPath: url.path + "-wal"),
+            URL(fileURLWithPath: url.path + "-shm"),
+        ]
+        for file in targets where FileManager.default.fileExists(atPath: file.path) {
+            var mutable = file
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? mutable.setResourceValues(values)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            #if os(iOS)
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.complete],
+                ofItemAtPath: file.path
+            )
+            #endif
+        }
     }
 
     private func withDatabase(at url: URL, createIfNeeded: Bool, body: (OpaquePointer) -> Void) {
@@ -249,6 +260,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 1500)
         if createIfNeeded {
+            sqlite3_exec(db, "PRAGMA auto_vacuum=INCREMENTAL;", nil, nil, nil)
             sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nil, nil, nil)
             sqlite3_exec(db, "PRAGMA user_version=1;", nil, nil, nil)
             sqlite3_exec(

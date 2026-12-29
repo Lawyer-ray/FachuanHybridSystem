@@ -12,9 +12,10 @@ import Observation
 
 // MARK: - MAC-31 端侧假名化开关（默认关闭）
 
-/// 端侧假名化总开关（本机 UserDefaults，默认 `false`：只有用户显式开启才出站替换）。
+/// 端侧假名化总开关与自定义敏感词表（本机 UserDefaults，默认 `false`：只有用户显式开启才出站替换）。
 public enum PseudonymFeatureFlag {
     public static let userDefaultsKey = "fachuan.pseudonymizationEnabled"
+    public static let manualTermsKey = "fachuan.pseudonymManualTerms"
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: userDefaultsKey)
@@ -22,6 +23,17 @@ public enum PseudonymFeatureFlag {
 
     public static func setEnabled(_ enabled: Bool, in defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: userDefaultsKey)
+    }
+
+    public static func manualTerms(in defaults: UserDefaults = .standard) -> [String] {
+        (defaults.stringArray(forKey: manualTermsKey) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    public static func setManualTerms(_ terms: [String], in defaults: UserDefaults = .standard) {
+        let cleaned = Array(Set(terms.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+        defaults.set(cleaned, forKey: manualTermsKey)
     }
 }
 
@@ -57,10 +69,11 @@ public final class PseudonymSessionCoordinator {
         entities: [PseudonymEntity] = []
     ) -> String {
         guard isEnabled(), !text.isEmpty else { return text }
+        let combinedTerms = Array(Set(manualTerms + PseudonymFeatureFlag.manualTerms()))
         var state = states[sessionKey] ?? SessionState(map: PseudonymSessionMap(), streams: [:])
         let result = pseudonymizer.pseudonymize(
             text: text,
-            manualTerms: manualTerms,
+            manualTerms: combinedTerms,
             map: state.map,
             entities: entities
         )
@@ -70,27 +83,60 @@ public final class PseudonymSessionCoordinator {
         return result.outgoingText
     }
 
-    /// 入站 SSE 分片还原：占位符被劈开时尾部驻留直到闭合或 `finishInbound`；无映射时原样返回。
+    /// 入站 SSE 分片还原：按 `(lane, channel)` 独立滑动窗口（多栏并行互不串字），占位符被劈开时尾部驻留直到闭合或 `finishInbound`。
     public func consumeInbound(
         _ chunk: String,
         sessionKey: String,
-        channel: PseudonymInboundChannel
+        channel: PseudonymInboundChannel,
+        lane: String = ""
     ) -> String {
         guard !chunk.isEmpty, var state = states[sessionKey] else { return chunk }
-        var stream = state.streams[channel.rawValue] ?? StreamingDePseudonymizer(map: state.map)
+        let streamKey = Self.streamKey(lane: lane, channel: channel)
+        var stream = state.streams[streamKey] ?? StreamingDePseudonymizer(map: state.map)
         let restored = stream.consume(chunk)
-        state.streams[channel.rawValue] = stream
+        state.streams[streamKey] = stream
         states[sessionKey] = state
         return restored
     }
 
-    /// 本轮结束（done / error / 断流）：冲刷驻留尾部并摘掉该通道还原器，保留映射表供多轮复用。
-    public func finishInbound(sessionKey: String, channel: PseudonymInboundChannel) -> String {
-        guard var state = states[sessionKey],
-              var stream = state.streams.removeValue(forKey: channel.rawValue) else { return "" }
+    /// 本轮单栏结束（done / error / 断流）：仅冲刷并摘掉该 `(lane, channel)` 窗口，不影响同轮其它并答栏。
+    public func finishInbound(
+        sessionKey: String,
+        channel: PseudonymInboundChannel,
+        lane: String = ""
+    ) -> String {
+        guard var state = states[sessionKey] else { return "" }
+        let streamKey = Self.streamKey(lane: lane, channel: channel)
+        guard var stream = state.streams.removeValue(forKey: streamKey) else { return "" }
         let tail = stream.finish()
         states[sessionKey] = state
         return tail
+    }
+
+    private static func streamKey(lane: String, channel: PseudonymInboundChannel) -> String {
+        lane.isEmpty ? channel.rawValue : "\(lane):\(channel.rawValue)"
+    }
+
+    /// 当前所有活动会话已登记的替换词条总数（供徽标与弹层展示，不暴露原文以外信息）。
+    public var activeTotalMappingCount: Int {
+        states.values.reduce(0) { $0 + $1.map.reverse.count }
+    }
+
+    /// 供用户在本机弹窗审阅当前已替换占位符清单（占位符 → 替换次数/脱敏预览）。
+    public var activePlaceholderSummaries: [(placeholder: String, maskedOriginal: String)] {
+        var seen = Set<String>()
+        var result: [(String, String)] = []
+        for state in states.values {
+            for (placeholder, original) in state.map.reverse.sorted(by: { $0.key < $1.key }) {
+                guard seen.insert(placeholder).inserted else { continue }
+                let chars = Array(original)
+                let masked: String = chars.count <= 2
+                    ? String(repeating: "*", count: max(1, chars.count))
+                    : "\(chars.first!)***\(chars.last!)"
+                result.append((placeholder, masked))
+            }
+        }
+        return result
     }
 
     /// 当前会话是否真的发生过替换（徽标 / 诊断用；仅开关打开不算保护中）。
@@ -136,22 +182,28 @@ extension CopilotStore {
         )
     }
 
-    /// 入站 SSE 分片还原入口：主控应在 `consume` 把 `delta` / `thinking` 文本入队前调用；
-    /// 其余事件类型原样返回。
-    public func dePseudonymizedInbound(_ chunk: String, sessionID: String, type: String) -> String {
+    /// 入站 SSE 分片还原入口：按 `(sessionID, lane, channel)` 分流，支持多栏并行与断线回放。
+    public func dePseudonymizedInbound(_ chunk: String, sessionID: String, type: String, lane: String = "") -> String {
         guard let channel = PseudonymInboundChannel(rawValue: type), !sessionID.isEmpty else { return chunk }
         return PseudonymSessionCoordinator.shared.consumeInbound(
             chunk,
             sessionKey: pseudonymSessionKey(sessionID),
-            channel: channel
+            channel: channel,
+            lane: lane
         )
     }
 
-    /// `done` / `error` 收口前冲刷驻留尾部：直接并入本帧待刷增量并立即落地。
-    func flushDePseudonymTail(sessionID: String, bubbleID: String?, in session: SessionRuntime, run: SessionRun) {
+    /// `done` / `error` 收口前冲刷本栏驻留尾部：直接并入本帧待刷增量并立即落地，不干扰其它并行栏。
+    func flushDePseudonymTail(
+        sessionID: String,
+        lane: String = "",
+        bubbleID: String?,
+        in session: SessionRuntime,
+        run: SessionRun
+    ) {
         let key = pseudonymSessionKey(sessionID)
-        let deltaTail = PseudonymSessionCoordinator.shared.finishInbound(sessionKey: key, channel: .delta)
-        let thinkingTail = PseudonymSessionCoordinator.shared.finishInbound(sessionKey: key, channel: .thinking)
+        let deltaTail = PseudonymSessionCoordinator.shared.finishInbound(sessionKey: key, channel: .delta, lane: lane)
+        let thinkingTail = PseudonymSessionCoordinator.shared.finishInbound(sessionKey: key, channel: .thinking, lane: lane)
         guard let bubbleID else { return }
         if !deltaTail.isEmpty { run.pendingDeltas[bubbleID, default: ""] += deltaTail }
         if !thinkingTail.isEmpty { run.pendingThinking[bubbleID, default: ""] += thinkingTail }

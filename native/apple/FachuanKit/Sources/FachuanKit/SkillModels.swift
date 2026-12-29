@@ -115,6 +115,54 @@ public struct SkillCreateRequest: Codable, Equatable, Sendable {
     }
 }
 
+public struct SkillDetailOut: Codable, Equatable, Sendable {
+    public var key: String
+    public var name: String
+    public var title: String
+    public var description: String
+    public var scope: String
+    public var version: Int
+    public var body: String
+    public var editable: Bool
+    public var canEdit: Bool
+
+    public init(
+        key: String,
+        name: String,
+        title: String = "",
+        description: String = "",
+        scope: String = "lawyer",
+        version: Int = 1,
+        body: String = "",
+        editable: Bool = true,
+        canEdit: Bool = true
+    ) {
+        self.key = key
+        self.name = name
+        self.title = title
+        self.description = description
+        self.scope = scope
+        self.version = version
+        self.body = body
+        self.editable = editable
+        self.canEdit = canEdit
+    }
+}
+
+public struct SkillUpdateRequest: Codable, Equatable, Sendable {
+    public var title: String
+    public var description: String
+    public var body: String
+    public var version: Int
+
+    public init(title: String, description: String, body: String, version: Int) {
+        self.title = title
+        self.description = description
+        self.body = body
+        self.version = version
+    }
+}
+
 /// 从本地 `SKILL.md` / `.md` 文件解析出的待安装技能草稿。
 public struct ParsedSkillDraft: Equatable, Sendable {
     public var name: String

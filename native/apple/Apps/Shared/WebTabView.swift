@@ -12,6 +12,10 @@ import AppKit
 
 // MARK: - SwiftUI 封装
 
+extension WebViewCoordinator: WebBridgeDispatching {
+    var isWebMountedForBridge: Bool { webView != nil }
+}
+
 /// Web 内容进程恢复状态：只在连续终止（首次自动重载仍失败）时显示原生恢复占位。
 @MainActor
 @Observable
@@ -205,6 +209,7 @@ private struct WebContentView {
                 coordinator?.probeCanHibernate { can in lifecycle?.noteDirtyProbe(can) }
             }
         }
+        WebBridgeHostAdapter.shared.attach(coordinator: coordinator)
         return coordinator
     }
 }
@@ -225,6 +230,7 @@ extension WebContentView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
+        WebBridgeHostAdapter.shared.detach(coordinator: coordinator)
         coordinator.detach(from: uiView)
     }
 }
@@ -250,6 +256,7 @@ extension WebContentView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {
+        WebBridgeHostAdapter.shared.detach(coordinator: coordinator)
         coordinator.detach(from: nsView)
     }
 }

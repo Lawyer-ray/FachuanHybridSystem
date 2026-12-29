@@ -257,18 +257,18 @@ public struct SessionFindSheet: View {
         .presentationDetents([.medium])
         #endif
         .onChange(of: query) { _, _ in index = 0 }
-        .onAppear {
-            Task { @MainActor in queryFocused = true }
-        }
+        .onAppear { Task { @MainActor in queryFocused = true } }
         #if os(macOS)
         .onExitCommand { closeFind() }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanFindNavigate)) { note in
+            let delta = (note.userInfo?["direction"] as? Int) ?? 1
+            stepSelection(delta: delta, in: list)
+        }
         #endif
     }
 
     private func hairlineDivider(height: CGFloat) -> some View {
-        Rectangle()
-            .fill(FachuanColor.borderLight)
-            .frame(height: height)
+        Rectangle().fill(FachuanColor.borderLight).frame(height: height)
     }
 
     // MARK: - 无框通栏搜索头（Spotlight / CommandPalette 统一工艺）

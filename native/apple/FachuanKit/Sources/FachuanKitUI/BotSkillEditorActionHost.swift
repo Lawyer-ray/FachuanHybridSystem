@@ -106,6 +106,157 @@ public struct SkillEditorActionHost: View {
     }
 }
 
+// MARK: - Runtime Environment Bridges (Bot CRUD & Skill Edit/Duplicate)
+
+public struct FachuanBotSaveHandler: Sendable {
+    public let save: @MainActor @Sendable (BotDraft) async throws -> Void
+    public init(save: @escaping @MainActor @Sendable (BotDraft) async throws -> Void) {
+        self.save = save
+    }
+}
+
+public struct FachuanSkillManageBridge: Sendable {
+    public let fetchDetail: @MainActor @Sendable (String) async throws -> SkillDetailOut
+    public let update: @MainActor @Sendable (String, SkillUpdateRequest) async throws -> SkillDetailOut
+    public let duplicate: @MainActor @Sendable (String) async throws -> SkillDetailOut
+
+    public init(
+        fetchDetail: @escaping @MainActor @Sendable (String) async throws -> SkillDetailOut,
+        update: @escaping @MainActor @Sendable (String, SkillUpdateRequest) async throws -> SkillDetailOut,
+        duplicate: @escaping @MainActor @Sendable (String) async throws -> SkillDetailOut
+    ) {
+        self.fetchDetail = fetchDetail
+        self.update = update
+        self.duplicate = duplicate
+    }
+}
+
+private struct FachuanBotSaveHandlerKey: EnvironmentKey {
+    static let defaultValue: FachuanBotSaveHandler? = nil
+}
+
+private struct FachuanSkillManageBridgeKey: EnvironmentKey {
+    static let defaultValue: FachuanSkillManageBridge? = nil
+}
+
+public extension EnvironmentValues {
+    var fachuanBotSaveHandler: FachuanBotSaveHandler? {
+        get { self[FachuanBotSaveHandlerKey.self] }
+        set { self[FachuanBotSaveHandlerKey.self] = newValue }
+    }
+
+    var fachuanSkillManageBridge: FachuanSkillManageBridge? {
+        get { self[FachuanSkillManageBridgeKey.self] }
+        set { self[FachuanSkillManageBridgeKey.self] = newValue }
+    }
+}
+
+/// 技能行内编辑 / 复制为我的按钮（不涨 `SkillDrawerSheet` 行数，复用 `SkillEditorSheet`）。
+public struct SkillRowManageButtons: View {
+    public let skill: SkillOut
+    public let isHovered: Bool
+    public let onStatusNotice: ((String, Bool) -> Void)?
+
+    @Environment(\.fachuanSkillManageBridge) private var bridge
+    @Environment(\.fachuanPrivacyShielded) private var privacyShielded
+    @State private var editingDraft: SkillDraft?
+    @State private var isLoading = false
+
+    public init(skill: SkillOut, isHovered: Bool, onStatusNotice: ((String, Bool) -> Void)? = nil) {
+        self.skill = skill
+        self.isHovered = isHovered
+        self.onStatusNotice = onStatusNotice
+    }
+
+    public var body: some View {
+        let blocked = privacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
+        if let bridge, !blocked {
+            HStack(spacing: 4) {
+                if skill.canEdit || skill.editable {
+                    Button {
+                        guard !isLoading else { return }
+                        isLoading = true
+                        Task { @MainActor in
+                            defer { isLoading = false }
+                            do {
+                                let detail = try await bridge.fetchDetail(skill.key)
+                                editingDraft = SkillDraft(
+                                    key: detail.key,
+                                    name: detail.name,
+                                    title: detail.title,
+                                    description: detail.description,
+                                    body: detail.body,
+                                    scope: detail.scope,
+                                    version: detail.version,
+                                    reviewStatus: skill.reviewStatus
+                                )
+                            } catch {
+                                onStatusNotice?(error.localizedDescription, true)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .frame(width: 26, height: 26)
+                            .accessibilityHidden(true)
+                    }
+                    .buttonStyle(.plain)
+                    .fachuanInteractivePointer()
+                    .opacity(isHovered ? 1 : 0.45)
+                    .disabled(isLoading)
+                    .accessibilityLabel("编辑技能 \(skill.title.isEmpty ? skill.name : skill.title)")
+                    .help("编辑该技能正文与说明")
+                } else if skill.scope == "builtin" {
+                    Button {
+                        guard !isLoading else { return }
+                        isLoading = true
+                        Task { @MainActor in
+                            defer { isLoading = false }
+                            do {
+                                let copy = try await bridge.duplicate(skill.key)
+                                onStatusNotice?("已复制为个人技能「\(copy.title.isEmpty ? copy.name : copy.title)」（/skill:\(copy.name)）", false)
+                            } catch {
+                                onStatusNotice?(error.localizedDescription, true)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .frame(width: 26, height: 26)
+                            .accessibilityHidden(true)
+                    }
+                    .buttonStyle(.plain)
+                    .fachuanInteractivePointer()
+                    .opacity(isHovered ? 1 : 0.4)
+                    .disabled(isLoading)
+                    .accessibilityLabel("复制内置技能 \(skill.title.isEmpty ? skill.name : skill.title) 为个人技能")
+                    .help("复制为我的个人技能进行自定义修改")
+                }
+            }
+            .sheet(item: $editingDraft) { draft in
+                SkillEditorSheet(draft: draft) { updated in
+                    let clean = updated.normalized
+                    guard let key = clean.key else {
+                        throw FachuanAPIError.network("缺少技能标识")
+                    }
+                    let saved = try await bridge.update(
+                        key,
+                        SkillUpdateRequest(
+                            title: clean.title,
+                            description: clean.description,
+                            body: clean.body,
+                            version: max(1, clean.version)
+                        )
+                    )
+                    onStatusNotice?("已保存技能「\(saved.title.isEmpty ? saved.name : saved.title)」", false)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - BotEditorActionHost
 
 /// 聊天顶栏的「编辑专业 Bot」入口 + `BotEditorSheet` 弹层。
@@ -122,6 +273,7 @@ public struct BotEditorActionHost: View {
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
+    @Environment(\.fachuanBotSaveHandler) private var environmentBotSaveHandler
 
     public init(
         bots: [AgentBotSummary],
@@ -185,12 +337,13 @@ public struct BotEditorActionHost: View {
     }
 
     private var resolvedSave: @MainActor (BotDraft) async throws -> Void {
-        guard let onSave else {
+        let effectiveSave = onSave ?? environmentBotSaveHandler?.save
+        guard let effectiveSave else {
             return { _ in throw FachuanAPIError.network("当前环境不支持保存 Bot") }
         }
-        guard let onSaved else { return onSave }
+        guard let onSaved else { return effectiveSave }
         return { draft in
-            try await onSave(draft)
+            try await effectiveSave(draft)
             onSaved(draft)
         }
     }

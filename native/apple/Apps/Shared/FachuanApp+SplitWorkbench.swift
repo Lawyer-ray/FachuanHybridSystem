@@ -215,6 +215,122 @@ struct FachuanSplitWorkbench<Bot: View, Web: View>: View {
     }
 }
 
+// MARK: - 零重建三态宿主（Bot / 并排 / Web 共用稳定视图树身份，绝不销毁 WKWebView）
+
+struct FachuanWorkbenchHost<Bot: View, Web: View>: View {
+    let mode: FachuanSplitTab
+    let webMounted: Bool
+    let isInteractive: Bool
+    private let bot: Bot
+    private let web: Web
+    @State private var splitRatio: CGFloat = FachuanSplitLayout.defaultRatio
+    @State private var dragStartRatio: CGFloat?
+    @State private var isDividerHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        mode: FachuanSplitTab,
+        webMounted: Bool,
+        isInteractive: Bool,
+        @ViewBuilder bot: () -> Bot,
+        @ViewBuilder web: () -> Web
+    ) {
+        self.mode = mode
+        self.webMounted = webMounted
+        self.isInteractive = isInteractive
+        self.bot = bot()
+        self.web = web()
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let totalWidth = max(1, proxy.size.width)
+            let totalHeight = max(1, proxy.size.height)
+            let splitWebW = FachuanSplitLayout.webWidth(totalWidth: totalWidth, ratio: splitRatio)
+            let dividerW = FachuanSplitLayout.dividerHitWidth
+            let splitBotW = max(1, totalWidth - splitWebW - dividerW)
+            let botW = mode == .split ? splitBotW : totalWidth
+            let botOffsetX = mode == .split ? splitWebW + dividerW : 0
+            let webW = mode == .split ? splitWebW : totalWidth
+            let botActive = isInteractive && mode.showsBot
+            let webActive = isInteractive && mode.showsWeb
+
+            ZStack(alignment: .topLeading) {
+                bot
+                    .frame(width: botW, height: totalHeight)
+                    .clipped()
+                    .offset(x: botOffsetX)
+                    .opacity(1)
+                    .allowsHitTesting(botActive)
+                    .accessibilityHidden(!botActive)
+                    .disabled(!botActive)
+
+                if webMounted || mode.showsWeb {
+                    web
+                        .frame(width: webW, height: totalHeight)
+                        .clipped()
+                        .opacity(mode == .bot ? 0 : 1)
+                        .allowsHitTesting(webActive)
+                        .accessibilityHidden(!webActive)
+                        .disabled(!webActive)
+                        .transition(.opacity)
+                }
+
+                if mode == .split {
+                    splitDivider(totalWidth: totalWidth)
+                        .frame(height: totalHeight)
+                        .offset(x: splitWebW)
+                }
+            }
+            .frame(width: totalWidth, height: totalHeight, alignment: .topLeading)
+        }
+    }
+
+    private func splitDivider(totalWidth: CGFloat) -> some View {
+        let isActive = dragStartRatio != nil || isDividerHovered
+        return ZStack {
+            Color.clear
+            Rectangle()
+                .fill(isActive ? FachuanColor.borderStrong : FachuanColor.border)
+                .frame(width: FachuanSplitLayout.dividerLineWidth)
+        }
+        .frame(width: FachuanSplitLayout.dividerHitWidth)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = dragStartRatio ?? splitRatio
+                    if dragStartRatio == nil { dragStartRatio = start }
+                    splitRatio = FachuanSplitLayout.draggedRatio(
+                        start: start, translation: value.translation.width, totalWidth: totalWidth
+                    )
+                }
+                .onEnded { _ in dragStartRatio = nil }
+        )
+        #if os(macOS)
+        .onHover { isDividerHovered = $0 }
+        #endif
+        .animation(
+            FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion),
+            value: isActive
+        )
+        .accessibilityElement()
+        .accessibilityLabel("调整并排分栏宽度")
+        .accessibilityValue("网页占比 \(Int((splitRatio * 100).rounded()))%")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                splitRatio = FachuanSplitLayout.clampedRatio(splitRatio + FachuanSplitLayout.ratioStep)
+            case .decrement:
+                splitRatio = FachuanSplitLayout.clampedRatio(splitRatio - FachuanSplitLayout.ratioStep)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityIdentifier("splitWorkbench.divider")
+    }
+}
+
 // MARK: - 便捷构造
 
 extension View {

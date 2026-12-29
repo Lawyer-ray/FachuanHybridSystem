@@ -444,7 +444,9 @@ final class DeadlineWidgetAndCalendarTests: XCTestCase {
 
         let macInfo = try source("Apps/MacWidgets/Info.plist")
         XCTAssertTrue(macInfo.contains("com.apple.widgetkit-extension"))
-        XCTAssertTrue(macInfo.contains("$(PRODUCT_MODULE_NAME).FachuanMacWidgetsBundle"))
+        XCTAssertFalse(macInfo.contains("NSExtensionPrincipalClass"), "@main WidgetBundle 严禁再配 NSExtensionPrincipalClass")
+        let macBundle = try source("Apps/MacWidgets/FachuanMacWidgetsBundle.swift")
+        XCTAssertTrue(macBundle.contains("@main"))
         XCTAssertTrue(macInfo.contains("FachuanAppGroupIdentifier"))
         XCTAssertTrue(macInfo.contains("$(TeamIdentifierPrefix)top.xlaw.fachuan"))
         XCTAssertFalse(macInfo.contains("group.top.xlaw.fachuan"))

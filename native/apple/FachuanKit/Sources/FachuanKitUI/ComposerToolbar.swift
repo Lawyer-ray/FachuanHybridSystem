@@ -71,6 +71,7 @@ struct ComposerToolbar: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.fachuanTextScale) var textScale
     @Environment(\.fachuanGlobalApproval) var globalApproval
+    @Environment(\.fachuanOpenAudioTranscriber) var openAudioTranscriber
 
     /// 底栏 36–40 高随字号小步放大（Gemini 节奏）。
     var toolbarHeight: CGFloat { FachuanGeometryScale.scaled(32, textScale: textScale) }
@@ -206,6 +207,13 @@ struct ComposerToolbar: View {
                     Label("引用案卷目录…", systemImage: "folder")
                 }
                 .disabled(isStreaming || !isEnabled)
+            }
+
+            if let openAudioTranscriber {
+                Button(action: openAudioTranscriber) {
+                    Label("离线录音转写纪要…", systemImage: "waveform.badge.mic")
+                }
+                .disabled(!isEnabled)
             }
 
             #if os(iOS)

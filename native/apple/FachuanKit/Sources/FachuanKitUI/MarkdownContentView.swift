@@ -54,6 +54,7 @@ public struct MarkdownContentView: View {
                             knownCitations: knownCitations,
                             onCitationTap: onCitationTap,
                             onQuoteSelection: onQuoteSelection,
+                            onCopy: { fachuanCopy($0) },
                             searchQuery: searchQuery
                         )
                     case .card(let parsed, let index):

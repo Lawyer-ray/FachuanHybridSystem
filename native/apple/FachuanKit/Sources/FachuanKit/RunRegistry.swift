@@ -204,6 +204,10 @@ final class SessionRuntime {
     /// 该动作用到的站内路径（如 `ui_navigate` 的 path / `ui_copilot_open` 的业务归属），
     /// 让原生横幅的「在 Web 标签打开」落到目标页而不是当前业务首页。
     var uiActionPath: String?
+    /// `activity.work` 结构化工作进展卡（本轮最新工作报告）。
+    var activeWorkReport: WorkReport?
+    /// `activity`（queued / degraded）与 `compaction` 实时运行提示条。
+    var activityNotice: String?
     var errorMessage: String?
     var lastErrorCode: String?
     var lastErrorScope: String?

@@ -17,21 +17,24 @@ import sys
 from pathlib import Path
 
 SWIFT_SOURCE_REL = Path("native/apple/FachuanKit/Sources/FachuanKit")
+SWIFT_APPS_REL = Path("native/apple/Apps")
 OPENAPI_REL = Path("backend/openapi.json")
 SSE_PY_REL = Path("backend/apps/agent/sse_types.py")
 SSE_TS_REL = Path("frontend/src/features/copilot/sse-events.ts")
 REST_FILES = ("LiveCopilotAPI.swift", "MenuBarDomainAPI.swift", "DocWorkspaceAPI.swift")
-REST_VERBS = {"get": "get", "getRaw": "get", "post": "post", "postWithStatus": "post", "patch": "patch", "delete": "delete", "deleteVoid": "delete", "upload": "post"}
-REST_CALL_RE = re.compile(r"\bclient\.(getRaw|get|postWithStatus|post|patch|deleteVoid|delete|upload|makeRequest)\s*\(")
+REST_VERBS = {
+    "get": "get", "getRaw": "get", "post": "post", "postWithStatus": "post",
+    "postRawJSON": "post", "put": "put", "patch": "patch", "delete": "delete",
+    "deleteVoid": "delete", "upload": "post",
+}
+REST_CALL_RE = re.compile(r"\bclient\.(getRaw|get|postWithStatus|postRawJSON|post|put|patch|deleteVoid|delete|upload|makeRequest)\s*\(")
 LITERAL_ANN_RE = re.compile(r'^\s*(?:Literal|typing\.Literal)\[(.*)\]\s*$', re.S)
 TOKEN_RE = re.compile(r'"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*[\s\S]*?\*/')
-KNOWN_NOOP_SSE_TYPES = {"compaction": "原生端不展示压缩提示（Web 专属）；帧已通用解码，StreamAccumulator default 分支安全忽略。"}
+KNOWN_NOOP_SSE_TYPES: dict[str, str] = {}
 KNOWN_UNCONSUMED_SSE_FIELDS = {
-    ("activity", "work"): "activity.work 工作汇报卡片仅 Web 渲染，原生不展示；缺省 null。",
-    ("ui_action", "sequence"): "ui_action.sequence 批次序号；原生只处理 ui_copilot_open 单步动作，不消费批次。",
-    ("ui_action", "batch_id"): "ui_action.batch_id 批次 id；原生不消费 ui_action 批次。",
-    ("ui_action", "batch_index"): "ui_action.batch_index 批次序号；原生不消费 ui_action 批次。",
-    ("ui_snapshot_request", "page"): "ui_snapshot_request.page 目标页；原生统一回传 route=native 空状态。",
+    ("ui_action", "sequence"): "ui_action.sequence 批次序号；原生按单步或 WebView 桥接执行，不重排批次。",
+    ("ui_action", "batch_id"): "ui_action.batch_id 批次 id；原生按单步或 WebView 桥接执行，不消费批次。",
+    ("ui_action", "batch_index"): "ui_action.batch_index 批次序号；原生按单步或 WebView 桥接执行，不消费批次。",
 }
 UNRESOLVED_REST_SKIPS: dict[tuple[str, int], str] = {}  # 无法静态解析的 (file, line) → 理由；真实仓当前为空
 # (模型名, Swift 文件, 线缆解码结构体, ((method, path), ...))；PendingApproval/PendingQuestion 公开模型非 Codable，实际由离线补拉 DTO 手动映射。
@@ -309,7 +312,7 @@ def extract_rest_calls(source: str, label: str):
     return calls, unresolved
 
 
-def check_rest_contract(swift_dir: Path, paths: dict, result: ContractResult) -> None:
+def check_rest_contract(repo_root: Path, swift_dir: Path, paths: dict, result: ContractResult) -> None:
     index: dict[str, dict[str, dict]] = {}
     for path, methods in paths.items():
         bucket = index.setdefault(normalize_openapi_template(path), {})
@@ -317,15 +320,31 @@ def check_rest_contract(swift_dir: Path, paths: dict, result: ContractResult) ->
             if method in ("get", "post", "put", "patch", "delete"):
                 bucket[method] = op if isinstance(op, dict) else {}
     total = 0
+    targets: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
     for filename in REST_FILES:
         file_path = swift_dir / filename
         if not file_path.is_file():
             result.errors.append(f"REST API 源文件缺失：{SWIFT_SOURCE_REL / filename}"); continue
-        calls, unresolved = extract_rest_calls(file_path.read_text(encoding="utf-8"), filename)
-        for label, line_no, expr in unresolved:
-            reason = UNRESOLVED_REST_SKIPS.get((label, line_no))
-            if reason: result.skips.append(f"REST 动态路径 {label}:{line_no} ({expr}): {reason}")
-            else: result.errors.append(f"REST 调用无法静态解析：{label}:{line_no} {expr}（改为字面量/局部变量赋值或登记 UNRESOLVED_REST_SKIPS）")
+        targets.append((filename, file_path))
+        seen.add(file_path.resolve())
+    scan_roots = [swift_dir]
+    apps_dir = repo_root / SWIFT_APPS_REL
+    if apps_dir.is_dir():
+        scan_roots.append(apps_dir)
+    for root in scan_roots:
+        for file_path in sorted(root.rglob("*.swift")):
+            resolved = file_path.resolve()
+            if resolved in seen: continue
+            seen.add(resolved)
+            rel_label = str(file_path.relative_to(repo_root / "native" / "apple")) if (repo_root / "native" / "apple") in file_path.parents else file_path.name
+            targets.append((rel_label, file_path))
+    for label, file_path in targets:
+        calls, unresolved = extract_rest_calls(file_path.read_text(encoding="utf-8"), label)
+        for item_label, line_no, expr in unresolved:
+            reason = UNRESOLVED_REST_SKIPS.get((item_label, line_no))
+            if reason: result.skips.append(f"REST 动态路径 {item_label}:{line_no} ({expr}): {reason}")
+            else: result.errors.append(f"REST 调用无法静态解析：{item_label}:{line_no} {expr}（改为字面量/局部变量赋值或登记 UNRESOLVED_REST_SKIPS）")
         for method, path, raw, location in calls:
             total += 1
             ops = index.get(path)
@@ -470,7 +489,7 @@ def run_checks(repo_root: Path) -> ContractResult:
         result.errors.append(f"Swift 源码目录缺失：{SWIFT_SOURCE_REL}"); return result
     paths, components = spec.get("paths") or {}, (spec.get("components") or {}).get("schemas") or {}
     check_sse_contract(repo_root, swift_dir, result)
-    check_rest_contract(swift_dir, paths, result)
+    check_rest_contract(repo_root, swift_dir, paths, result)
     check_contract_models(swift_dir, paths, components, result)
     return result
 

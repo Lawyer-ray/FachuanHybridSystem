@@ -73,6 +73,7 @@ extension BotChatView {
             .equatable()
             PseudonymStatusBadgeHost()
             DeviceToolApprovalHostView()
+            RuntimeActivityStatusHostView()
         }
     }
 

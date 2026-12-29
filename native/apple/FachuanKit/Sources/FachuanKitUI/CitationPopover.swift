@@ -6,6 +6,7 @@ import FachuanKit
 
 public struct CitationPopover: View {
     public let citation: Citation
+    @Environment(\.attachmentDownloadHandler) private var attachmentDownloadHandler
 
     public init(citation: Citation) {
         self.citation = citation
@@ -58,6 +59,20 @@ public struct CitationPopover: View {
                 Text("原文未随本轮保存")
                     .fachuanFont(.small)
                     .foregroundStyle(FachuanColor.mutedForeground)
+            }
+
+            if let attId = citation.attachmentId, !attId.isEmpty, let handler = attachmentDownloadHandler {
+                HStack {
+                    Button {
+                        handler.handle(SentAttachmentRef(attachmentId: attId, name: citation.name))
+                    } label: {
+                        Label("预览 / 下载原件", systemImage: "paperclip")
+                            .fachuanFont(.micro, weight: .medium)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(FachuanSpacing.md)

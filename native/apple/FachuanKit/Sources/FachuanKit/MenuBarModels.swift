@@ -41,7 +41,7 @@ public enum MenuBarInboxSourceFilter: String, CaseIterable, Codable, Identifiabl
     public var sourceTypeParam: String {
         switch self {
         case .all: return "court,court_notice,imap"
-        case .court: return "court"
+        case .court: return "court,court_notice"
         case .imap: return "imap"
         }
     }

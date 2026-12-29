@@ -303,15 +303,18 @@ extension AppModel {
         // 已关闭副窗口的弱引用只在创建/销毁路径清理，不在 body 读取路径清理。
         secondaryStores.removeAll { $0.value == nil }
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session, monitor: networkMonitor)
-        // MAC-03：主窗已是 WAL 行级加密 SQLite 草稿仓，副窗派生同目录同密钥实例写独立 draft_key，
-        // 不再一律 memoryOnly；非 ProtectedDraftStorage 测试替身维持 storage: nil。
+        // MAC-03：每个副窗/标签页分配唯一 windowClaim，并共享加密只读离线缓存（离线打开副窗不再白屏）。
+        let windowClaim = "secondary-\(UUID().uuidString.prefix(8).lowercased())"
         let secondaryStorage: (any DraftStorage)? = (activeDraftStorage as? ProtectedDraftStorage)?
-            .makeWindowStorage(windowClaim: "secondary")
+            .makeWindowStorage(windowClaim: windowClaim)
+        let activeCache: (any CopilotCacheStore)? = (currentAccount.isPersistent && settings.offlineCacheEnabled) ? cacheStore : nil
         let secondary = CopilotStore(
             api: api,
             account: currentAccount,
-            storage: secondaryStorage
+            storage: secondaryStorage,
+            cache: activeCache
         )
+        secondary.webBridgeRelay = WebBridgeHostAdapter.shared.relay
         secondaryStores.append(WeakStoreBox(secondary))
         if let monitor = taskMonitor {
             wire(store: secondary, monitor: monitor, account: currentAccount, epoch: loginEpoch)

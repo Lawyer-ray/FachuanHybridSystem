@@ -373,3 +373,65 @@ public struct AgentBotSummary: Codable, Equatable, Sendable, Identifiable {
         self.updatedAt = updatedAt
     }
 }
+
+public struct BotCreateRequest: Encodable, Equatable, Sendable {
+    public var name: String
+    public var agentKind: String
+    public var model: String
+    public var scopeOrigin: String
+    public var scopeRefId: Int?
+    public var approvalTier: String
+    public var skills: [String]
+    public var instructions: String
+
+    public init(
+        name: String,
+        agentKind: String = "pi",
+        model: String = "",
+        scopeOrigin: String = "global",
+        scopeRefId: Int? = nil,
+        approvalTier: String = "ask_risky",
+        skills: [String] = [],
+        instructions: String = ""
+    ) {
+        self.name = name
+        self.agentKind = agentKind
+        self.model = model
+        self.scopeOrigin = scopeOrigin
+        self.scopeRefId = scopeRefId
+        self.approvalTier = approvalTier
+        self.skills = skills
+        self.instructions = instructions
+    }
+}
+
+public struct BotPatchRequest: Encodable, Equatable, Sendable {
+    public var name: String?
+    public var agentKind: String?
+    public var model: String?
+    public var scopeOrigin: String?
+    public var scopeRefId: Int?
+    public var approvalTier: String?
+    public var skills: [String]?
+    public var instructions: String?
+
+    public init(
+        name: String? = nil,
+        agentKind: String? = nil,
+        model: String? = nil,
+        scopeOrigin: String? = nil,
+        scopeRefId: Int? = nil,
+        approvalTier: String? = nil,
+        skills: [String]? = nil,
+        instructions: String? = nil
+    ) {
+        self.name = name
+        self.agentKind = agentKind
+        self.model = model
+        self.scopeOrigin = scopeOrigin
+        self.scopeRefId = scopeRefId
+        self.approvalTier = approvalTier
+        self.skills = skills
+        self.instructions = instructions
+    }
+}

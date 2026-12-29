@@ -61,9 +61,20 @@ struct FachuanCommands: Commands {
     }
     private var canFindInSession: Bool { windowCommands.map { $0.findInSession != nil } ?? true }
     private var canToggleInspector: Bool { windowCommands.map { $0.toggleInspector != nil } ?? true }
+    private var canSwitchSplit: Bool {
+        guard let width = NSApp?.keyWindow?.frame.width else { return false }
+        return width >= fachuanSplitMinimumWidth
+    }
 
     var body: some Commands {
-        // App：⌘, 直接在当前主窗口内切入独立设置路由，不再弹出独立小设置窗。
+        // App：检查更新 + ⌘, 主窗口内设置。
+        CommandGroup(after: .appInfo) {
+            Button("检查更新…") {
+                AppUpdaterBridge.shared.checkForUpdates()
+            }
+            .disabled(!AppUpdaterBridge.shared.canCheckForUpdates)
+        }
+
         CommandGroup(replacing: .appSettings) {
             Button("设置…") {
                 performOpenSettings()
@@ -71,12 +82,12 @@ struct FachuanCommands: Commands {
             .keyboardShortcut(",", modifiers: .command)
         }
 
-        // File：新建（HIG 标准 ⌘N）+ 命令面板。
+        // File：新建（HIG 标准 ⌘N）+ 命令面板（跟随自定义快捷键存储）。
         CommandGroup(replacing: .newItem) {
             Button("新建会话") {
                 performNewSession()
             }
-            .keyboardShortcut("n", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .newSession))
 
             Button("新建独立办案窗口") {
                 performOpenSecondaryWindow()
@@ -92,20 +103,20 @@ struct FachuanCommands: Commands {
             Button("命令面板") {
                 performOpenCommandPalette()
             }
-            .keyboardShortcut("k", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .openOmnibar))
 
             Button("聚焦会话搜索") {
                 performFocusSearch()
             }
-            .keyboardShortcut("f", modifiers: [.command, .option])
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .focusSearch))
         }
 
-        // File：会话级操作单独成组，避免和「新建」混在一起。
+        // File：会话级操作 + 打印 + 离线录音转写。
         CommandGroup(after: .newItem) {
             Button("停止生成") {
                 performStopStreaming()
             }
-            .keyboardShortcut(".", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .stopGeneration))
             .disabled(!canStopStreaming)
 
             Divider()
@@ -113,24 +124,48 @@ struct FachuanCommands: Commands {
             Button("任务中心") {
                 performOpenTaskCenter()
             }
-            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .openTaskCenter))
+
+            Button("离线录音转写纪要…") {
+                NotificationCenter.default.post(name: .fachuanOpenAudioTranscriber, object: nil)
+            }
+            .keyboardShortcut("l", modifiers: [.option, .command])
+
+            Divider()
+
+            Button("打印…") {
+                performPrintActiveWindow()
+            }
+            .keyboardShortcut("p", modifiers: .command)
         }
 
-        // Edit：查找属于 Edit 菜单（HIG Keyboards：Command-F — Open a Find window.）。
+        // Edit：查找属于 Edit 菜单（HIG Keyboards：⌘F / ⌘G / ⇧⌘G）。
         CommandGroup(after: .textEditing) {
             Button("在当前会话查找") {
                 performFindInSession()
             }
-            .keyboardShortcut("f", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .findInSession))
+            .disabled(!canFindInSession)
+
+            Button("查找下一个") {
+                NotificationCenter.default.post(name: .fachuanFindNavigate, object: nil, userInfo: ["direction": 1])
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(!canFindInSession)
+
+            Button("查找上一个") {
+                NotificationCenter.default.post(name: .fachuanFindNavigate, object: nil, userInfo: ["direction": -1])
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(!canFindInSession)
         }
 
-        // View：成果区开关（动态标题 + ⌥⌘I）+ 顶层标签切换。
+        // View：成果区开关（动态标题 + 自定义快捷键）+ 顶层标签切换。
         CommandGroup(after: .sidebar) {
             Button(inspectorOpen ? "隐藏成果区" : "显示成果区") {
                 performToggleInspector()
             }
-            .keyboardShortcut("i", modifiers: [.option, .command])
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .toggleInspector))
             .disabled(!canToggleInspector)
 
             // MAC-03：同窗双会话分屏对照（⌘D / ⌘⇧W）。
@@ -151,17 +186,18 @@ struct FachuanCommands: Commands {
             Button("切换到 Bot") {
                 performSwitchTab(isBot: true)
             }
-            .keyboardShortcut("1", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .switchToBot))
 
             Button("切换到 Web") {
                 performSwitchTab(isBot: false)
             }
-            .keyboardShortcut("2", modifiers: .command)
+            .keyboardShortcut(ShortcutCustomizationStore.shared.keyboardShortcut(for: .switchToWeb))
 
             Button("切换到并排") {
                 NotificationCenter.default.post(name: .fachuanSwitchTab, object: nil, userInfo: ["tab": "split"])
             }
             .keyboardShortcut("3", modifiers: .command)
+            .disabled(!canSwitchSplit)
 
             Divider()
 
@@ -171,9 +207,9 @@ struct FachuanCommands: Commands {
             .keyboardShortcut("p", modifiers: [.control, .command])
         }
 
-        // View：界面字号（B0：只改原生 SwiftUI 界面乘数，默认 100%；⌘+ / ⌘− / ⌘0 到边界置灰）。
+        // View：双屏质证（⌃⌥⌘P，归还系统全屏 ⌃⌘F）+ 界面字号 + 投屏隐身。
         CommandGroup(after: .toolbar) {
-            // MAC-18：双屏质证投屏（⌃⌘F）。
+            // MAC-18：双屏质证投屏（⌃⌥⌘P，不抢占系统全屏快捷键 ⌃⌘F）。
             Button(CourtroomPresenterController.shared.isPresenting ? "结束双屏质证投屏" : "开启双屏质证投屏") {
                 if CourtroomPresenterController.shared.isPresenting {
                     CourtroomPresenterController.shared.stopPresentation()
@@ -181,7 +217,7 @@ struct FachuanCommands: Commands {
                     _ = CourtroomPresenterController.shared.startPresentation()
                 }
             }
-            .keyboardShortcut("f", modifiers: [.control, .command])
+            .keyboardShortcut("p", modifiers: [.control, .option, .command])
             .disabled(!CourtroomPresenterController.shared.canEnableDualScreen && !CourtroomPresenterController.shared.isPresenting)
 
             Divider()
@@ -189,7 +225,7 @@ struct FachuanCommands: Commands {
             Button("增大界面字号") {
                 settings.textScale = FachuanTextScale.stepped(settings.textScale, by: FachuanTextScale.step)
             }
-            .keyboardShortcut("+", modifiers: .command)
+            .keyboardShortcut("=", modifiers: .command)
             .disabled(settings.textScale >= FachuanTextScale.range.upperBound - 0.001)
 
             Button("减小界面字号") {
@@ -211,6 +247,16 @@ struct FachuanCommands: Commands {
                 settings.screenShareStealthEnabled.toggle()
             }
             .keyboardShortcut("h", modifiers: [.control, .option, .command])
+        }
+
+        // Help：诊断日志导出与快捷键设置跳转。
+        CommandGroup(replacing: .help) {
+            Button("快捷键与权限设置…") {
+                performOpenSettings()
+            }
+            Button("导出脱敏诊断日志…") {
+                performExportDiagnostics()
+            }
         }
     }
 
@@ -329,7 +375,7 @@ struct FachuanCommands: Commands {
             return
         }
         if let mainWindow = NSApp.windows.first(where: {
-            $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
+            MainWindowMatcher.isMain(windowID: $0.identifier?.rawValue, title: $0.title)
         }) {
             if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
             mainWindow.makeKeyAndOrderFront(nil)
@@ -341,6 +387,21 @@ struct FachuanCommands: Commands {
         // MAC-R1-002：`openWindow(id: "main")` 与通知同一 runloop 时新窗口还没建好，
         // 同步 NotificationCenter.post 会丢；改为持久请求标记，由主窗口 `.onAppear` / `.onChange` 消费一次。
         model.requestOpenSettings()
+    }
+
+    private func performPrintActiveWindow() {
+        guard let window = NSApp.keyWindow, let view = window.contentView else { return }
+        let op = NSPrintOperation(view: view)
+        op.showsPrintPanel = true
+        op.showsProgressPanel = true
+        op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    private func performExportDiagnostics() {
+        let entries = DiagnosticLogStore.shared.snapshot()
+        let lines = entries.map { "[\($0.timestamp)] [\($0.category.rawValue)] [\($0.level.rawValue)] \($0.event.rawValue)" }
+        let body = lines.isEmpty ? "暂无诊断日志记录。" : lines.joined(separator: "\n")
+        _ = fachuanSaveData(Data(body.utf8), suggestedName: "fachuan-diagnostics.log")
     }
 
     /// FocusedValue 不可用（如焦点在非 SwiftUI 视图）时的兜底：只发给当前 key window 的 Bot 令牌。

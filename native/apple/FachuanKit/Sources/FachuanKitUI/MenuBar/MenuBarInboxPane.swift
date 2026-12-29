@@ -273,7 +273,8 @@ public struct MenuBarInboxPane: View {
         .fachuanMenuBarInboxContextMenu(
             row: row,
             capabilities: ContextMenuCapabilities(
-                isLoggedIn: true, isStreaming: false, isPrivacyShielded: false,
+                isLoggedIn: true, isStreaming: false,
+                isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded(),
                 hasWeChatService: MacSharingBridge.isWeChatAvailable
             )
         ) { action in
@@ -282,7 +283,7 @@ public struct MenuBarInboxPane: View {
     }
 
 
-    /// MAC-01：收件箱行级右键动作（与列表主操作同源：选中/标已读）。
+    /// MAC-01：收件箱行级右键动作（选中 / 标已读 / 复制主题 / 转材料包 / 归档 / 发送到微信或剪贴板）。
     private func handleInboxContextAction(_ action: String, row: InboxMessageRow) {
         switch action {
         case "menubar.inbox.openDetail":
@@ -293,6 +294,22 @@ public struct MenuBarInboxPane: View {
             }
         case "menubar.inbox.copySubject":
             fachuanCopy(row.subject)
+        case "menubar.inbox.convertToPack":
+            Task { @MainActor in _ = await store.convertInboxMessage(messageId: row.id) }
+        case "menubar.inbox.archiveToFolder":
+            Task { @MainActor in _ = await store.archiveInboxMessage(messageId: row.id) }
+        case "menubar.inbox.sendToWeChat", "menubar.inbox.copyFileToClipboard":
+            Task { @MainActor in
+                if let downloaded = await store.fetchInboxAttachment(messageId: row.id, partIndex: 0) {
+                    _ = MacSharingBridge.deliverData(
+                        downloaded.data,
+                        filename: downloaded.filename,
+                        preferWeChat: action == "menubar.inbox.sendToWeChat"
+                    )
+                } else {
+                    await store.selectInboxMessage(row.id)
+                }
+            }
         default:
             break
         }

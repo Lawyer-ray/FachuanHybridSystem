@@ -348,33 +348,7 @@ extension BotChatView {
 
     #if os(macOS)
     func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard input.scopeConfirmed, !files.isEmpty else { return false }
-        // 捕获当前输入的回调；顺序读取，不让多个 provider 并发修改同一个数组。
-        Task { @MainActor in
-            var urls: [URL] = []
-            for provider in files {
-                let url: URL? = await withCheckedContinuation { continuation in
-                    Self.loadDroppedFileURL(from: provider) { resolved in
-                        continuation.resume(returning: resolved)
-                    }
-                }
-                guard input.isCurrent(), !Task.isCancelled else { return }
-                if let url, url.isFileURL { urls.append(url) }
-            }
-            addAttachments(from: urls, unreadable: files.count - urls.count)
-        }
-        return true
-    }
-
-    /// Swift 6：`NSItemProvider.loadObject` 在 XPC 后台队列回调，同步 `nonisolated static` 包装避免继承 `@MainActor` 崩溃。
-    nonisolated private static func loadDroppedFileURL(
-        from provider: NSItemProvider,
-        completion: @escaping @Sendable (URL?) -> Void
-    ) {
-        provider.loadObject(ofClass: NSURL.self) { item, _ in
-            completion(item as? URL)
-        }
+        handleDroppedProviders(providers)
     }
     #endif
 

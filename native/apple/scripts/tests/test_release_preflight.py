@@ -84,6 +84,10 @@ class ReleasePreflightTests(unittest.TestCase):
         self.assertIn('xcrun stapler validate "${DMG_PATH}"', text)
         self.assertIn('codesign --verify --deep --strict --verbose=2 "${SIGNED_APP}"', text)
         self.assertIn('plutil -extract SUPublicEDKey raw -o - "${APP_INFO_PLIST}"', text)
+        self.assertIn('plutil -extract FachuanAppGroupIdentifier raw -o - "${APP_INFO_PLIST}"', text)
+        self.assertIn('DEVELOPMENT_TEAM="${APPLE_TEAM_ID}"', text)
+        self.assertIn('"${SPARKLE_SIGN_UPDATE}" "${OUT_DIR}/appcast.xml"', text)
+        self.assertIn('"${binary_delta}" create "${old_app}" "${signed_app}" "${delta_path}"', text)
         self.assertIn("ALLOW_PLACEHOLDER_SPARKLE_KEY", text)
         self.assertNotIn('cp -R "${APP_PATH}"', text)
 

@@ -4,9 +4,14 @@ import SwiftUI
 import FachuanKit
 
 extension NativeFilePreviewView {
+    var effectiveSearchQuery: String? {
+        let user = userSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return user.isEmpty ? searchQuery : user
+    }
+
     var searchSeed: String {
         String(
-            searchQuery?
+            effectiveSearchQuery?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(whereSeparator: { $0.isWhitespace })
                 .prefix(8)
@@ -16,9 +21,46 @@ extension NativeFilePreviewView {
     }
 
     var cleanedSearchSeed: String {
-        let normalized = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = effectiveSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let raw = normalized.isEmpty ? (activeAnchor?.excerptText ?? "") : normalized
         return PDFSearchSeed.cleaned(raw)
+    }
+
+    var pdfInteractiveSearchBar: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .accessibilityHidden(true)
+            TextField(
+                pdfLayer?.usesVisionTextLayer == true ? "在扫描件中检索文字…" : "在 PDF 中检索关键词…",
+                text: $userSearchQuery
+            )
+            .textFieldStyle(.plain)
+            .font(FachuanType.micro)
+            .onSubmit {
+                if pdfLayer?.usesVisionTextLayer == true {
+                    visionModel.nextMatch()
+                } else if matchCount > 0 {
+                    activeMatchIndex = PDFFindMatchNavigator.nextIndex(from: activeMatchIndex, count: matchCount)
+                }
+            }
+            if !userSearchQuery.isEmpty {
+                Button {
+                    userSearchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空 PDF 检索")
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.xs)
+        .padding(.vertical, 4)
+        .background(FachuanColor.muted.opacity(0.45), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.ctl).stroke(FachuanColor.border.opacity(0.6), lineWidth: 0.75))
     }
 
     var zoomRange: PDFZoomRange { .preview }

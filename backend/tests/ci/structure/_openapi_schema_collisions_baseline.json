@@ -33,10 +33,6 @@
     "apps/contracts/api/invoice_intake_api.py",
     "apps/contracts/api/payment_intake_api.py"
   ],
-  "SessionOut": [
-    "apps/agent/schemas/session_schemas.py",
-    "apps/social_auth/api/social_auth_schemas.py"
-  ],
   "TaskOut": [
     "apps/agent/schemas/task_schemas.py",
     "apps/core/api/task_queue_api.py"

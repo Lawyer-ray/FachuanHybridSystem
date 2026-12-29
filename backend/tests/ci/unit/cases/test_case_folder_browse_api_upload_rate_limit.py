@@ -51,3 +51,54 @@ def test_folder_upload_consults_upload_rate_limiter(monkeypatch: Any) -> None:
     assert forwarded["method"] == "save_uploads"
     # 修复前恒为空列表：端点完全绕开限流器
     assert consulted == [("async", _EXPECTED_UPLOAD_REQUESTS, "ratelimit:upload")]
+
+
+def test_case_folder_save_consults_upload_rate_limiter_and_forwards_expect_mtime(monkeypatch: Any) -> None:
+    consulted: list[tuple[str, int, str]] = []
+
+    async def counting_ais_allowed(self: Any, request: Any, key_func: Any = None) -> tuple[bool, dict[str, int]]:
+        consulted.append(("async", self.requests, self.key_prefix))
+        return True, {"limit": self.requests, "remaining": self.requests - 1, "reset": 0, "window": self.window}
+
+    monkeypatch.setattr(RateLimiter, "ais_allowed", counting_ais_allowed)
+
+    async def fake_read_single_upload(_req: Any) -> bytes:
+        return b"docx-bytes"
+
+    monkeypatch.setattr(folder_api, "_read_single_upload", fake_read_single_upload)
+
+    forwarded: dict[str, Any] = {}
+
+    async def fake_call_service(method: str, request: Any, case_id: int, **kwargs: Any) -> dict[str, Any]:
+        forwarded.update(method=method, case_id=case_id, **kwargs)
+        return {
+            "name": "motion.docx",
+            "subpath": "1-起诉/motion.docx",
+            "size": 10,
+            "modified_at": "2026-12-29T10:00:00+08:00",
+        }
+
+    monkeypatch.setattr(folder_api, "_call_service", fake_call_service)
+
+    req = SimpleNamespace(
+        user=None,
+        META={"REMOTE_ADDR": "10.63.0.1"},
+        path="/api/v1/cases/7/folder-save",
+        FILES={},
+    )
+    result = asyncio.run(
+        folder_api.save_case_folder_file(
+            req,
+            case_id=7,
+            subpath="1-起诉/motion.docx",
+            expect_mtime=1700000000.5,
+        )
+    )
+
+    assert result["subpath"] == "1-起诉/motion.docx"
+    assert forwarded["method"] == "save_file_content"
+    assert forwarded["case_id"] == 7
+    assert forwarded["subpath"] == "1-起诉/motion.docx"
+    assert forwarded["expect_mtime"] == 1700000000.5
+    assert forwarded["data"] == b"docx-bytes"
+    assert consulted == [("async", _EXPECTED_UPLOAD_REQUESTS, "ratelimit:upload")]

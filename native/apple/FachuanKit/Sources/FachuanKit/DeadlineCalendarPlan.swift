@@ -245,6 +245,16 @@ public struct DeadlineCalendarPlan: Equatable, Sendable {
         return value
     }
 
+    /// 从 `EKCalendarItem.url` 解析所属案件 ID（`fachuan://case/<caseId>?...`），供单案增量同步隔离多案审限。
+    public static func caseId(fromItemURL url: URL?) -> Int? {
+        guard let url,
+              url.scheme?.lowercased() == "fachuan",
+              url.host?.lowercased() == "case" else { return nil }
+        let raw = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let id = Int(raw), id > 0 else { return nil }
+        return id
+    }
+
     public static func deepLink(caseId: Int?) -> URL {
         if let caseId, caseId > 0, let url = URL(string: "fachuan://case/\(caseId)") {
             return url

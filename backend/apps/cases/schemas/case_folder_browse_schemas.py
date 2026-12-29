@@ -11,6 +11,7 @@ __all__: list[str] = [
     "CaseFolderEntryNameIn",
     "CaseFolderCopyIn",
     "CaseFolderPathIn",
+    "CaseFolderSaveOut",
 ]
 
 
@@ -58,3 +59,12 @@ class CaseFolderPathIn(Schema):
     """删除入参：subpath 定位要移入回收目录的条目。"""
 
     subpath: str
+
+
+class CaseFolderSaveOut(Schema):
+    """原地覆写保存结果：新 subpath / 文件名 / 字节大小 / modified_at（供乐观锁刷新）。"""
+
+    subpath: str
+    name: str
+    size: int = 0
+    modified_at: str | None = None

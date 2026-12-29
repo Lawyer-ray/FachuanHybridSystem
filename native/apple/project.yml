@@ -285,6 +285,9 @@ targets:
         buildPhase: resources
       - path: Apps/SafariWebExtension/popup.js
         buildPhase: resources
+      - path: Apps/SafariWebExtension/resources
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: FachuanSafariExtension
@@ -312,6 +315,7 @@ targets:
       - path: Apps/Shared/AppModel+AuthAndWeb.swift
       - path: Apps/Shared/AppModel+Ecosystem.swift
       - path: Apps/Shared/AppModel+RuntimeSecurityBridges.swift
+      - path: Apps/Shared/AppModel+WebBridgeV2.swift
       - path: Apps/Shared/AppModel+WidgetAndRouteWiring.swift
       - path: Apps/Shared/OpenEventBridge.swift
       - path: Apps/Shared/BiometricLockController.swift
@@ -321,6 +325,7 @@ targets:
       - path: Apps/Shared/CopilotScreen+CaseAndReview.swift
       - path: Apps/Shared/CopilotScreen+RuntimeBridges.swift
       - path: Apps/Shared/CopilotScreen+SplitPane.swift
+      - path: Apps/Shared/CopilotScreen+VerificationsAndNudges.swift
       - path: Apps/Shared/CopilotScreen+WriteBack.swift
       - path: Apps/Shared/FachuanAppIntents.swift
       - path: Apps/Shared/FachuanAppIntents+Entities.swift
@@ -331,6 +336,8 @@ targets:
       - path: Apps/Shared/PushNotificationManager.swift
       - path: Apps/Shared/SettingsStore.swift
       - path: Apps/Shared/SpotlightIndexer.swift
+      - path: Apps/macOS/CourtroomPresenterController.swift
+      - path: Apps/macOS/FileProviderMountCoordinator.swift
       - path: Apps/macOS/ServicesProvider.swift
       - path: Apps/macOS/QuickAskSessionController.swift
       - path: Apps/macOS/DeadlineCalendarSyncController.swift

@@ -80,6 +80,34 @@ public struct SnapshotTimelineView: View {
                         // 每分钟重算相对时间（行本身无内部 @State，销毁重建不丢状态）。
                         TimelineView(.everyMinute) { context in
                             row(snapshot, now: context.date)
+                                .fachuanContextMenu(
+                                    items: ContextMenuPlanner.snapshotTimelineRow(
+                                        seq: snapshot.seq,
+                                        isCurrent: timeline.currentSeq == snapshot.seq,
+                                        canCompare: onCompare != nil,
+                                        canRestore: onRestore != nil,
+                                        concurrencyProtected: state.concurrencyProtected,
+                                        isLoadingCompare: state.isLoadingCompare,
+                                        isRestoring: state.restoringSeq != nil,
+                                        hasSummary: !snapshot.summaryText.isEmpty,
+                                        capabilities: ContextMenuCapabilities(
+                                            isLoggedIn: true,
+                                            isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded()
+                                        )
+                                    )
+                                ) { action in
+                                    switch action {
+                                    case "snapshot.compare":
+                                        onSelect?(snapshot.seq)
+                                        onCompare?(snapshot.seq)
+                                    case "snapshot.restore":
+                                        pendingRestore = snapshot
+                                    case "snapshot.copySummary":
+                                        fachuanCopy("v\(snapshot.seq)：\(snapshot.summaryText)")
+                                    default:
+                                        break
+                                    }
+                                }
                         }
                     }
                 }

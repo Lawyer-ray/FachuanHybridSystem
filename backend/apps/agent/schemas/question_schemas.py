@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ninja import Schema
 
 
@@ -25,3 +27,12 @@ class QuestionAnswerIn(Schema):
     answers: list[QuestionAnswerItem] = []
     #: 律师主动跳过（与「超时没看到」不同，要如实区分）
     skipped: bool = False
+
+
+class PendingQuestionOut(Schema):
+    """待回答提问条目（``GET /agent/questions/pending`` 具名响应契约）。"""
+
+    question_id: str
+    session_id: str = ""
+    questions: list[dict[str, Any]] = []
+    created_at: str

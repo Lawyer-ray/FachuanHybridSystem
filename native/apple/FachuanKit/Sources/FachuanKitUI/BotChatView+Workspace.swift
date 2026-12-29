@@ -88,7 +88,11 @@ extension BotChatView {
             },
             sourceCitation: workspaceCitation,
             onLoadFolderFile: onLoadFolderFile,
-            verificationRecords: localVerificationRecords[recordKey] ?? [],
+            verificationRecords: {
+                let persisted = verificationBridge?.records[recordKey] ?? []
+                let local = localVerificationRecords[recordKey] ?? []
+                return persisted.isEmpty ? local : persisted
+            }(),
             onRecordVerification: { decision, note in
                 let record = EvidenceVerificationRecord(
                     layer: .citationSnapshot,
@@ -99,9 +103,10 @@ extension BotChatView {
                     user: userName ?? "当前用户",
                     decision: decision,
                     note: note,
-                    isLocalOnly: true
+                    isLocalOnly: verificationBridge == nil
                 )
                 localVerificationRecords[recordKey, default: []].append(record)
+                verificationBridge?.onRecord(record)
             },
             draftPreview: currentDraftArtifact?.mergedPreview(),
             onDraftDecide: currentArtifactID.map { id in

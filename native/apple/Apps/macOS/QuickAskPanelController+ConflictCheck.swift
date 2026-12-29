@@ -226,6 +226,11 @@ final class QuickAskConflictCheckModel {
         runID = UUID()
         state = .idle
     }
+
+    static func auditMarkdown(for record: ConflictCheckRecord) -> String {
+        let ts = ISO8601DateFormatter().string(from: record.checkedAt)
+        return "# 利益冲突初筛核查留痕记录\n\n- 核查主体：\(record.entity)\n- 核查结论：\(record.verdict.title)（\(record.verdict.shortLabel)）\n- 命中记录数：\(record.hitCount)\n- 处理建议：\(record.advice)\n- 核查时间：\(ts)\n"
+    }
 }
 
 // MARK: - 速问舱接线入口（供主控在 `QuickAskPanelController.submit` 调用）

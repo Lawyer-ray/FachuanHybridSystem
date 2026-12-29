@@ -228,6 +228,7 @@ export function AppNavbar({
           <button
             type="button"
             aria-label="Bot"
+            data-fachuan-native-hide="copilot"
             title="Bot（⌘J）"
             className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
             onClick={onToggleCopilot}

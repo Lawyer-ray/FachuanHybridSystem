@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import FachuanKit
 import FachuanKitUI
 
@@ -30,6 +31,31 @@ final class ShortcutCustomizationStore {
         overrides[action] ?? action.defaultBinding
     }
 
+    /// 供 `Commands.swift` 动态绑定菜单栏快捷键（实时反映设置页自定义键位）。
+    func keyboardShortcut(for action: ShortcutAction) -> KeyboardShortcut {
+        let b = binding(for: action)
+        var mods: EventModifiers = []
+        if b.modifiers.contains(.command) { mods.insert(.command) }
+        if b.modifiers.contains(.shift) { mods.insert(.shift) }
+        if b.modifiers.contains(.option) { mods.insert(.option) }
+        if b.modifiers.contains(.control) { mods.insert(.control) }
+        return KeyboardShortcut(Self.keyEquivalent(for: b.keyCode), modifiers: mods)
+    }
+
+    private static func keyEquivalent(for keyCode: Int) -> KeyEquivalent {
+        switch keyCode {
+        case 49: return .space
+        case 47: return KeyEquivalent(".")
+        case 18: return KeyEquivalent("1")
+        case 19: return KeyEquivalent("2")
+        case 20: return KeyEquivalent("3")
+        default:
+            let label = ShortcutKey.label(for: keyCode).lowercased()
+            if label.count == 1, let ch = label.first { return KeyEquivalent(ch) }
+            return KeyEquivalent("k")
+        }
+    }
+
     func effectiveBindings() -> [ShortcutAction: ShortcutBinding] {
         var result = ShortcutAction.defaultBindings
         for (action, binding) in overrides { result[action] = binding }
@@ -54,6 +80,9 @@ final class ShortcutCustomizationStore {
         guard conflict == .none else { return conflict }
         overrides[action] = binding
         persist(binding, for: action)
+        if action == .quickAsk {
+            GlobalHotKeyManager.shared.retryRegistration()
+        }
         return .none
     }
 
@@ -62,6 +91,9 @@ final class ShortcutCustomizationStore {
         overrides.removeValue(forKey: action)
         defaults.removeObject(forKey: Self.storageKey(for: action))
         lastConflict = nil
+        if action == .quickAsk {
+            GlobalHotKeyManager.shared.retryRegistration()
+        }
     }
 
     /// 恢复全部默认（清除所有 `fachuan.shortcut.*` 覆盖）。
@@ -71,6 +103,7 @@ final class ShortcutCustomizationStore {
         }
         overrides.removeAll()
         lastConflict = nil
+        GlobalHotKeyManager.shared.retryRegistration()
     }
 
     /// 系统符号热键探测：读 `HotKeyConflictProbe.enabledSymbolicHotKeys()`；nil 表示系统未给出结果。

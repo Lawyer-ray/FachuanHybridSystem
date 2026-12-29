@@ -719,7 +719,7 @@ final class AppModel {
 
     /// 唯一装配点：Store → TaskMonitor 回执/待办事件、监控器 → 通知闸控、恢复登录后的PendingRoute。
     func wire(store: CopilotStore, monitor: TaskMonitor, account: AccountNamespace, epoch: UUID) {
-        let accountID = account.identifier
+        let accountID = account.identifier; store.webBridgeRelay = WebBridgeHostAdapter.shared.relay
         store.onPendingEvent = { [weak self, weak monitor] event in
             monitor?.observe(event)
             self?.notifyPendingArrived(event, accountID: accountID, epoch: epoch)

@@ -41,9 +41,9 @@ public struct TaskCenterView: View {
     public let onOpenPending: ((PendingKind, String, String?) -> Void)?
     public let onClose: (() -> Void)?
 
-    @State private var category: TaskCenterCategory = .pending
+    @State var category: TaskCenterCategory = .pending
     @State private var selectedCaseId: Int?
-    @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
+    @State var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
     @State private var cancelling: Set<String> = []
     @State var intakeExpanded = false
     @State var showIntake = true
@@ -118,7 +118,7 @@ public struct TaskCenterView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(entries) { entry in
-                            taskCard(entry)
+                            taskCardWithContextMenu(entry)
                         }
                     }
                 }
@@ -426,7 +426,7 @@ public struct TaskCenterView: View {
 
     // MARK: - Task Card
 
-    private func taskCard(_ entry: TaskCenterEntry) -> some View {
+    func taskCard(_ entry: TaskCenterEntry) -> some View {
         let isHovered = hoveredEntryID == entry.id
         let isKeyboardSelected = keyboardSelectedEntryId == entry.id
         return VStack(alignment: .leading, spacing: 10) {
@@ -504,7 +504,7 @@ public struct TaskCenterView: View {
     }
 
     /// 显式参数优先，其次用环境注入的壳层回调（macOS 侧栏画布调用点未直接传参）。
-    private var resolvedPendingOpen: ((PendingKind, String, String?) -> Void)? {
+    var resolvedPendingOpen: ((PendingKind, String, String?) -> Void)? {
         onOpenPending ?? pendingOpenHandler?.open
     }
 
@@ -573,11 +573,11 @@ public struct TaskCenterView: View {
         }
     }
 
-    private func pendingItemID(for entry: TaskCenterEntry) -> String? {
+    func pendingItemID(for entry: TaskCenterEntry) -> String? {
         PendingQueueOrdering.taskCenterPendingItemID(from: entry.id)
     }
 
-    private func cancel(_ entry: TaskCenterEntry, sessionId: String,
+    func cancel(_ entry: TaskCenterEntry, sessionId: String,
                         onCancelTask: @escaping (String) async -> TaskCancelOutcome) {
         guard !cancelling.contains(entry.id) else { return }
         cancelling.insert(entry.id)
@@ -588,7 +588,7 @@ public struct TaskCenterView: View {
         }
     }
 
-    private func resync(clearing entryId: String?) {
+    func resync(clearing entryId: String?) {
         if let entryId {
             cancelFeedback.removeValue(forKey: entryId)
         } else {

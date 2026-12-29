@@ -10,8 +10,15 @@ extension BotChatView {
     /// macOS ⌘K 浮层：6 分组 Omnibar（快捷动作 / 归属 / 会话 / 案卷 / Agent / 技能）。
     @ViewBuilder
     var macOSOmnibarOverlay: some View {
+        let loader: (@MainActor () async -> FolderEntries)? = {
+            guard let onLoadFolder, let refId = selectedScope.refId, refId > 0 else { return nil }
+            let scope = selectedScope
+            return { await onLoadFolder(scope, "") }
+        }()
         BotOmnibarOverlayHost(
             snapshot: macOSOmnibarSnapshot,
+            scopeLabel: omnibarScopeLabel,
+            loadCaseFiles: loader,
             onPick: { item in
                 handleOmnibarPick(item)
             },
@@ -283,6 +290,22 @@ extension BotChatView {
     }
 
     private func handleOmnibarPrefixedPick(_ item: OmnibarItem) {
+        if item.id.hasPrefix("caseFile.") {
+            let subpath = String(item.id.dropFirst("caseFile.".count))
+            guard let ownerId = selectedScope.refId, ownerId > 0 else { return }
+            let ownerKind = selectedScope.kind == .caseGroup ? "case" : "contract"
+            let isFolder = item.systemImage == "folder"
+            activeDetailSection = .chat
+            _ = input.pickMention(MentionCandidate(
+                kind: isFolder ? "folder" : "document",
+                label: item.title,
+                sublabel: subpath,
+                subpath: subpath,
+                ownerKind: ownerKind,
+                ownerId: ownerId
+            ))
+            return
+        }
         if item.id.hasPrefix("session.") {
             guard let session = sessions.first(where: { "session.\($0.sessionId)" == item.id }) else { return }
             activeDetailSection = .chat
@@ -323,17 +346,26 @@ extension BotChatView {
     }
 }
 
-/// 浮层宿主：单独读取隐私遮罩环境，隐私锁生效时不渲染 Omnibar（与 App 根遮罩同源）。
+/// 浮层宿主：单独读取隐私遮罩环境，隐私锁生效时不渲染 Omnibar（与 App 根遮罩同源）；
+/// 唤起时异步懒加载当前案卷真实文件列表，支持 ⌘K 直接检索并 `@` 引用真实案卷文件。
 private struct BotOmnibarOverlayHost: View {
     let snapshot: OmnibarSnapshot
+    let scopeLabel: String
+    let loadCaseFiles: (@MainActor () async -> FolderEntries)?
     let onPick: (OmnibarItem) -> Void
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
+    @State private var loadedFileItems: [OmnibarItem] = []
 
     private var isPrivacyShielded: Bool {
         environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded()
+    }
+
+    private var effectiveSnapshot: OmnibarSnapshot {
+        guard !loadedFileItems.isEmpty else { return snapshot }
+        return OmnibarSnapshot(items: snapshot.items + loadedFileItems)
     }
 
     var body: some View {
@@ -347,13 +379,40 @@ private struct BotOmnibarOverlayHost: View {
                     .onTapGesture { onDismiss() }
 
                 OmnibarPaletteView(
-                    snapshot: snapshot,
+                    snapshot: effectiveSnapshot,
                     onPick: onPick,
                     onDismiss: onDismiss
                 )
                 .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
                 .padding(.top, 84)
                 .padding(.horizontal, 24)
+            }
+            .task {
+                guard let loadCaseFiles else { return }
+                let listing = await loadCaseFiles()
+                guard !Task.isCancelled, listing.browsable else { return }
+                let folderItems = listing.folders.prefix(20).map { dir in
+                    OmnibarItem(
+                        id: "caseFile.\(dir.subpath)",
+                        title: dir.name,
+                        subtitle: "\(scopeLabel) · 文件夹，回车引用",
+                        group: .caseFiles,
+                        systemImage: "folder",
+                        keywords: [dir.subpath]
+                    )
+                }
+                let fileItems = listing.files.prefix(60).map { file in
+                    let ext = (file.name as NSString).pathExtension.lowercased()
+                    return OmnibarItem(
+                        id: "caseFile.\(file.subpath)",
+                        title: file.name,
+                        subtitle: "\(scopeLabel) · 案卷材料，回车引用",
+                        group: .caseFiles,
+                        systemImage: "doc.text",
+                        keywords: [file.subpath, ext].filter { !$0.isEmpty }
+                    )
+                }
+                loadedFileItems = folderItems + fileItems
             }
         }
     }

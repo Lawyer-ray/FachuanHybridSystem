@@ -91,6 +91,32 @@ public enum MacSharingBridge {
         #endif
     }
 
+    /// 把内存文件字节写入 0700/0600 临时目录并直投微信（微信不可用或 `preferWeChat == false` 时回退剪贴板）。
+    @discardableResult
+    public static func deliverData(_ data: Data, filename: String, preferWeChat: Bool) -> Bool {
+        #if os(macOS)
+        guard !data.isEmpty, !FachuanFilePreviewAccess.isPrivacyShielded() else { return false }
+        let safeName = (filename as NSString).lastPathComponent
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fachuan-share-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            let url = dir.appendingPathComponent(safeName.isEmpty ? "document.bin" : safeName)
+            try data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            if preferWeChat, shareToWeChat(fileURLs: [url]) { return true }
+            return copyFilesToPasteboard([url])
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
     #if os(macOS)
     /// 系统分享选择器（原生兜底入口）。持有当前 picker 防止展示期间被提前释放。
     public static func presentSharingPicker(for items: [Any], relativeTo rect: NSRect, of view: NSView) {

@@ -28,6 +28,8 @@ public extension EnvironmentValues {
 struct MessageUserBubbleView: View {
     let message: CopilotMessage
     var isScrolling: (() -> Bool)? = nil
+    var onEditAndResend: ((CopilotMessage) -> Void)? = nil
+    var onCopyToNewSession: ((String) -> Void)? = nil
     @Environment(\.attachmentDownloadHandler) private var attachmentDownloadHandler
     @Environment(\.fachuanTextScale) private var textScale
 
@@ -55,17 +57,41 @@ struct MessageUserBubbleView: View {
                             bubbleShape.strokeBorder(FachuanColor.border.opacity(0.55), lineWidth: 0.5)
                         )
                         .fixedSize(horizontal: false, vertical: true)
-                        // MAC-01：用户提问气泡右键（复制提问正文 / 复制引用材料清单 / 取回编辑重发等）。
+                        // MAC-01：用户提问气泡右键（复制提问正文 / 复制引用材料清单 / 取回编辑重发 / 多模型对比）。
                         .fachuanContextMenu(
                             items: ContextMenuPlanner.userBubble(
                                 hasText: !trimmed.isEmpty,
                                 hasAttachments: !message.attachmentNames.isEmpty,
                                 hasRefs: !message.refs.isEmpty,
                                 hasQuote: !(message.quote?.text.isEmpty ?? true),
-                                capabilities: ContextMenuCapabilities(isLoggedIn: true)
+                                capabilities: ContextMenuCapabilities(
+                                    isLoggedIn: true,
+                                    isPrivacyShielded: FachuanFilePreviewAccess.isPrivacyShielded()
+                                )
                             )
                         ) { action in
-                            if action == "user.copyText" { fachuanCopy(message.content) }
+                            switch action {
+                            case "user.copyText":
+                                fachuanCopy(message.content)
+                            case "user.copyMaterials":
+                                var parts: [String] = []
+                                if !message.attachmentNames.isEmpty {
+                                    parts.append("附件：" + message.attachmentNames.joined(separator: "、"))
+                                }
+                                if !message.refs.isEmpty {
+                                    parts.append("引用：" + message.refs.map(\.name).joined(separator: "、"))
+                                }
+                                if let q = message.quote, !q.text.isEmpty {
+                                    parts.append("引文：\(q.text)")
+                                }
+                                if !parts.isEmpty { fachuanCopy(parts.joined(separator: "\n")) }
+                            case "user.editAndResend":
+                                onEditAndResend?(message)
+                            case "user.newMultiLaneSession":
+                                onCopyToNewSession?(message.content)
+                            default:
+                                break
+                            }
                         }
                 }
                 if let createdAt = message.createdAt {
