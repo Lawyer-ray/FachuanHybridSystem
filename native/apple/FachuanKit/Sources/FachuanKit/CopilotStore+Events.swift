@@ -362,9 +362,8 @@ extension CopilotStore {
         }
     }
 
-    // MARK: - B4 33ms 流式微批合并（首帧立刷，后续 33ms 内合并，控制帧/终帧前同步冲刷）
-
-    private static let streamCoalesceInterval: Duration = .milliseconds(33)
+    // MARK: - B4 流式微批合并（首帧立刷，后续按 StreamPacing 节奏合并，控制帧/终帧前同步冲刷）
+    // 默认 33ms；键入 1.2s 窗内或主线程忙时让路到 250ms（StreamPacingPolicy），不丢字。
 
     private func enqueueStreamText(type: String, chunk: String, bubbleID: String, in session: SessionRuntime, run: SessionRun) {
         if type == "delta" {
@@ -373,13 +372,24 @@ extension CopilotStore {
             run.pendingThinking[bubbleID, default: ""] += chunk
         }
         let now = ContinuousClock.now
-        if let last = run.lastTextFlush, now - last < Self.streamCoalesceInterval {
+        let interval = StreamPacing.interval(now: now)
+        if let last = run.lastTextFlush, now - last < interval {
             guard run.deltaFlushTask == nil else { return }
-            let remaining = Self.streamCoalesceInterval - (now - last)
             run.deltaFlushTask = Task { [weak self] in
-                try? await Task.sleep(for: remaining)
-                guard let self, !Task.isCancelled, self.runs.contains(session, run) else { return }
-                self.flushPendingStreamText(in: session, run: run)
+                // 分段睡（每拍 ≤ 正常档 33ms）：让路结束或键入窗口过期后下一拍立即补齐，
+                // 让路期间则保持 250ms 合并节流，PendingDeltas/Thinking 全量累积不丢字。
+                while true {
+                    guard let self, !Task.isCancelled, self.runs.contains(session, run) else { return }
+                    let wake = ContinuousClock.now
+                    let current = StreamPacing.interval(now: wake)
+                    let sinceLast = run.lastTextFlush.map { wake - $0 } ?? current
+                    let remaining = current - sinceLast
+                    if remaining <= .zero {
+                        self.flushPendingStreamText(in: session, run: run)
+                        return
+                    }
+                    try? await Task.sleep(for: min(remaining, StreamPacingPolicy.normalInterval))
+                }
             }
             return
         }

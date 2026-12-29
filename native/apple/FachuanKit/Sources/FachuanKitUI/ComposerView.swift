@@ -283,7 +283,7 @@ public struct ComposerView: View {
         .padding(.horizontal, showsDisclaimerFooter ? FachuanSpacing.lg : 0)
         .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
-        .onChange(of: text) { _, _ in refreshMenus() }
+        .onChange(of: text) { _, _ in refreshMenus(); StreamPacingUI.noteTyping() }
         .onChange(of: editorSelection) { _, _ in refreshMenus() }
         .onChange(of: networkPathStatus) { _, _ in refreshMenus() }
         .onChange(of: transportFailureKind) { _, _ in refreshMenus() }
