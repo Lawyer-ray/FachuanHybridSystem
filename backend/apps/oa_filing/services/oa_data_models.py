@@ -82,6 +82,42 @@ class OAListCaseCandidate:
     detail_url: str
 
 
+# ── 利冲数据 ──────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class CaseParty:
+    """那件案子里的一名当事人（``listconflict`` 的一条）。
+
+    ``party_type`` 就是 OA 的 ``sct_typename``：立场值（``客户名称`` / ``委托方`` /
+    ``对方当事人``）直接决定 :func:`classify_role`；``个人`` 这类主体类别值不表态，走退路口径。
+    """
+
+    name: str = ""
+    party_type: str = ""
+    relation: str = ""
+    card_no: str = ""
+
+
+@dataclass(frozen=True)
+class ConflictProjectRow:
+    """OA 利冲接口返回的一行案件（``listconflict`` 的当事人保留在 ``parties`` 里）。
+
+    ``parties`` 是身份判定的依据；``relation`` / ``card_no`` 是拍平后的展示字段，
+    保留给界面与旧调用方。``card_no`` 实测基本为空，**不得作为身份判断的依据**。
+    """
+
+    project_no: str = ""
+    project_name: str = ""
+    customer_name: str = ""
+    status: str = ""
+    manager_name: str = ""
+    apptype: str = ""
+    relation: str = ""
+    card_no: str = ""
+    parties: tuple[CaseParty, ...] = ()
+
+
 # ── 客户导入数据 ──────────────────────────────────────────────────
 
 

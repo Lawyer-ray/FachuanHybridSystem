@@ -14,16 +14,15 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from apps.contracts.services.contract.conflict.jtn import (
+from apps.contracts.services.contract.conflict.service import ContractConflictCheckService
+from apps.contracts.services.contract.conflict.verdict import CaseParty, ConflictProjectRow, ConflictVerdict, HitRole
+from apps.oa_filing.services.exceptions import OAConflictRequestError, OACookieMissingError
+from apps.oa_filing.services.oa_scripts.jtn.conflict_check.http_client import (
     JtnConflictClient,
-    JtnConflictRequestError,
-    JtnCookieMissingError,
     cookie_file_path,
     load_jtn_cookies,
     name_variants,
 )
-from apps.contracts.services.contract.conflict.service import ContractConflictCheckService
-from apps.contracts.services.contract.conflict.verdict import CaseParty, ConflictProjectRow, ConflictVerdict, HitRole
 
 _PRINCIPAL = "PRINCIPAL"
 
@@ -108,7 +107,7 @@ class TestCookieFile:
     def test_missing_file_raises_login_hint(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-        with pytest.raises(JtnCookieMissingError) as excinfo:
+        with pytest.raises(OACookieMissingError) as excinfo:
             load_jtn_cookies("nobody")
 
         assert "扫码登录" in str(excinfo.value.message)
@@ -122,7 +121,7 @@ class TestCookieFile:
             encoding="utf-8",
         )
 
-        with pytest.raises(JtnCookieMissingError):
+        with pytest.raises(OACookieMissingError):
             load_jtn_cookies("zhangsan")
 
     def test_broken_json_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,7 +130,7 @@ class TestCookieFile:
         cookie_dir.mkdir()
         (cookie_dir / "jtn_cookies_zhangsan.json").write_text("not valid json {{{", encoding="utf-8")
 
-        with pytest.raises(JtnCookieMissingError):
+        with pytest.raises(OACookieMissingError):
             load_jtn_cookies("zhangsan")
 
 
@@ -230,7 +229,7 @@ class TestJtnConflictClient:
         )
         client = JtnConflictClient({"a": "b"}, http_client=http_client)
         try:
-            with pytest.raises(JtnConflictRequestError) as excinfo:
+            with pytest.raises(OAConflictRequestError) as excinfo:
                 client.query_projects("张三")
         finally:
             client.close()
@@ -244,7 +243,7 @@ class TestJtnConflictClient:
         )
         client = JtnConflictClient({"a": "b"}, http_client=http_client)
         try:
-            with pytest.raises(JtnConflictRequestError):
+            with pytest.raises(OAConflictRequestError):
                 client.query_projects("张三")
         finally:
             client.close()
@@ -257,7 +256,7 @@ class TestJtnConflictClient:
         http_client = httpx.Client(transport=httpx.MockTransport(handler))
         client = JtnConflictClient({"a": "b"}, http_client=http_client)
         try:
-            with pytest.raises(JtnConflictRequestError) as excinfo:
+            with pytest.raises(OAConflictRequestError) as excinfo:
                 client.query_projects("张三")
         finally:
             client.close()
@@ -300,7 +299,7 @@ class _FakeConflictClient:
     def __init__(
         self,
         rows_by_name: dict[str, list[ConflictProjectRow]],
-        error: JtnConflictRequestError | None = None,
+        error: OAConflictRequestError | None = None,
     ) -> None:
         self.queries: list[str] = []
         self.closed = False
@@ -345,6 +344,7 @@ def _service(
     service = ContractConflictCheckService(
         client_factory=factory,
         cookie_loader=_fixed_cookies(cookies or {"ASP.NET_SessionId": "s1"}),
+        name_variants_fn=name_variants,
     )
     return service, factory
 
@@ -398,7 +398,7 @@ class TestContractConflictCheckService:
         assert client.closed is False
 
     def test_request_failure_degrades_to_unknown(self) -> None:
-        client = _FakeConflictClient({}, error=JtnConflictRequestError("利冲接口调用失败：ConnectTimeout"))
+        client = _FakeConflictClient({}, error=OAConflictRequestError("利冲接口调用失败：ConnectTimeout"))
         service, _ = _service(client)
 
         result = service.check(lawyer_id=1, names=["张三"], side=_PRINCIPAL)
@@ -411,13 +411,15 @@ class TestContractConflictCheckService:
 
     def test_missing_login_state_propagates_and_skips_oa(self) -> None:
         def _raise(lawyer_id: int) -> dict[str, str]:
-            raise JtnCookieMissingError()
+            raise OACookieMissingError()
 
         client = _FakeConflictClient({})
         factory = _ClientFactorySpy(client)
-        service = ContractConflictCheckService(client_factory=factory, cookie_loader=_raise)
+        service = ContractConflictCheckService(
+            client_factory=factory, cookie_loader=_raise, name_variants_fn=name_variants
+        )
 
-        with pytest.raises(JtnCookieMissingError) as excinfo:
+        with pytest.raises(OACookieMissingError) as excinfo:
             service.check(lawyer_id=1, names=["张三"], side=_PRINCIPAL)
 
         assert "扫码登录" in str(excinfo.value.message)
