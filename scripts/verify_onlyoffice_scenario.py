@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -125,7 +126,11 @@ def main() -> int:
             "docserver": cfg.docserver_url,
         },
     )
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), handler)
+    # 默认仅绑回环；DS 经 host.docker.internal 回连 harness（OrbStack / Docker Desktop 会
+    # 转发到宿主回环）。需要从其它机器或 Linux host-gateway 访问时显式设置
+    # FACHUAN_ONLYOFFICE_HARNESS_HOST=0.0.0.0（测试脚本无鉴权，勿在不可信网络放开）。
+    harness_host = os.environ.get("FACHUAN_ONLYOFFICE_HARNESS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    server = ThreadingHTTPServer((harness_host, args.port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"harness 就绪: http://127.0.0.1:{args.port}/harness.html")
 
@@ -142,7 +147,7 @@ def main() -> int:
                 capture_output=True,
                 text=True,
                 timeout=300,
-                env={**__import__("os").environ, "PW_ROOT": pw_root, "PW_EXECUTABLE": base._chromium_executable() or ""},
+                env={**os.environ, "PW_ROOT": pw_root, "PW_EXECUTABLE": base._chromium_executable() or ""},
             )
         finally:
             driver.unlink(missing_ok=True)

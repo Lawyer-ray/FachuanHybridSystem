@@ -264,7 +264,11 @@ def main() -> int:
 
     port = free_port()
     Handler.root_dir = fixture.parent
-    srv = socketserver.TCPServer(("0.0.0.0", port), Handler)
+    # 默认仅绑回环；DS 经 host.docker.internal 回连 harness（OrbStack / Docker Desktop 会
+    # 转发到宿主回环）。需要从其它机器或 Linux host-gateway 访问时显式设置
+    # FACHUAN_ONLYOFFICE_HARNESS_HOST=0.0.0.0（测试脚本无鉴权，勿在不可信网络放开）。
+    harness_host = os.environ.get("FACHUAN_ONLYOFFICE_HARNESS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    srv = socketserver.TCPServer((harness_host, port), Handler)
     srv.allow_reuse_address = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 

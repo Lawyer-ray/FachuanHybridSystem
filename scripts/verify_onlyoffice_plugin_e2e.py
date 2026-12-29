@@ -559,7 +559,11 @@ def main() -> int:
         (_Handler,),
         {"docx_bytes": docx, "config": config, "out_path": out_path, "docserver": cfg.docserver_url},
     )
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), handler)
+    # 默认仅绑回环；DS 经 host.docker.internal 回连 harness（OrbStack / Docker Desktop 会
+    # 转发到宿主回环）。需要从其它机器或 Linux host-gateway 访问时显式设置
+    # FACHUAN_ONLYOFFICE_HARNESS_HOST=0.0.0.0（测试脚本无鉴权，勿在不可信网络放开）。
+    harness_host = os.environ.get("FACHUAN_ONLYOFFICE_HARNESS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    server = ThreadingHTTPServer((harness_host, args.port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"harness 已就绪: http://127.0.0.1:{args.port}/harness.html")
 
