@@ -71,6 +71,17 @@ export function MessageContent({
     // 由列表失效负责，详情不必反复重拉
     staleTime: 5 * 60_000,
   })
+  const preview = useAttachmentPreview()
+
+  // 附件预览直接占据侧栏内容区（不再弹居中 Dialog）：同层不再同时显示正文/操作按钮，
+  // 外层 h-full min-h-0 把高度约束交给侧栏，预览内部 viewer 自己滚动。
+  if (preview.target) {
+    return (
+      <div className="h-full min-h-0 min-w-0 overflow-hidden">
+        <AttachmentPreview target={preview.target} onClose={preview.close} onSwitch={preview.select} />
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-3">
@@ -80,7 +91,7 @@ export function MessageContent({
       {detail.isError && (
         <ErrorBlock error={detail.error} fallback={errMessage(detail.error, '正文加载失败')} />
       )}
-      {detail.data && <MessageBody detail={detail.data} />}
+      {detail.data && <MessageBody detail={detail.data} onPreview={preview.open} />}
 
       {/* 邮件才做合同匹配：一张网/短信是法院送达，与「我方在办项目」没有对应关系；
           材料包本身就是项目的产物，反向匹配没有意义。 */}
@@ -99,12 +110,17 @@ export function MessageContent({
 }
 
 /** 正文 + 附件清单（把详情查询的结果渲染成可读内容） */
-function MessageBody({ detail }: { detail: InboxDetail }) {
+function MessageBody({
+  detail,
+  onPreview,
+}: {
+  detail: InboxDetail
+  onPreview: ReturnType<typeof useAttachmentPreview>['open']
+}) {
   const hasText = Boolean(detail.body_text?.trim())
   const hasHtml = Boolean(detail.body_html?.trim())
   const attachments = detail.attachments ?? []
   const open = useAttachmentOpener(detail.id)
-  const preview = useAttachmentPreview()
 
   return (
     <div className="space-y-3">
@@ -121,7 +137,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                 <AttachmentThumb messageId={detail.id} attachment={att} className="h-9 w-7" />
                 <button
                   type="button"
-                  onClick={() => preview.open({ messageId: detail.id, subject: detail.subject, attachments, index })}
+                  onClick={() => onPreview({ messageId: detail.id, subject: detail.subject, attachments, index })}
                   className="min-w-0 flex-1 text-left"
                   title={`预览 ${attachmentDisplayName(att)}`}
                 >
@@ -132,7 +148,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => preview.open({ messageId: detail.id, subject: detail.subject, attachments, index })}
+                  onClick={() => onPreview({ messageId: detail.id, subject: detail.subject, attachments, index })}
                   className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
                   aria-label="预览附件"
                   title="预览（应用内）"
@@ -171,10 +187,6 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
             ))}
           </ul>
         </section>
-      )}
-
-      {preview.target && (
-        <AttachmentPreview target={preview.target} onClose={preview.close} onSwitch={preview.select} />
       )}
 
       {hasText ? (

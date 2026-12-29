@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 预览弹窗的**键盘语义**与页脚控件（jsdom）。
+ * 附件预览内联视图的**键盘语义**与页脚控件（jsdom）。
  *
  * 与 `AttachmentPreview.dom.test.tsx` 的分工：那份钉「打开就取字节 / 翻页真的把页码
  * 交给渲染器 / 下载走一次性票据」。这份钉三处只看代码看不出对错的地方：
@@ -80,9 +80,9 @@ function renderPreview(
   return { ...utils, onClose, onSwitch, rerenderWith }
 }
 
-/** 弹窗根节点：左右键打在它上面（真实键盘事件也是从这里冒上去的） */
-function dialog() {
-  return screen.getByRole('dialog')
+/** 预览根节点（内联 section）：左右键打在它上面（真实键盘事件也是从这里冒上去的） */
+function previewRoot() {
+  return screen.getByRole('region', { name: '附件预览' })
 }
 
 beforeEach(() => {
@@ -96,11 +96,11 @@ describe('AttachmentPreview：左右键语义', () => {
     const { onSwitch } = renderPreview([att(0, '起诉状.pdf'), att(1, '证据清单.pdf')])
     await screen.findByText('1 / 3')
 
-    fireEvent.keyDown(dialog(), { key: 'ArrowRight' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowRight' })
     await waitFor(() => expect(screen.getByText('2 / 3')).toBeTruthy())
     expect(pdfMock.renderPdfPage.mock.calls.at(-1)?.[1]).toBe(2)
 
-    fireEvent.keyDown(dialog(), { key: 'ArrowLeft' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowLeft' })
     await waitFor(() => expect(screen.getByText('1 / 3')).toBeTruthy())
     // 能翻页时箭头属于「翻页」这一层语义，不该同时切换附件
     expect(onSwitch).not.toHaveBeenCalled()
@@ -111,7 +111,7 @@ describe('AttachmentPreview：左右键语义', () => {
     const { onSwitch } = renderPreview([att(0, '受理通知书.pdf'), att(1, '证据清单.pdf')])
     await screen.findByText('共 1 页')
 
-    fireEvent.keyDown(dialog(), { key: 'ArrowRight' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowRight' })
     expect(onSwitch).toHaveBeenCalledWith(1)
   })
 
@@ -120,16 +120,16 @@ describe('AttachmentPreview：左右键语义', () => {
     const { onSwitch, rerenderWith } = renderPreview(single, 1)
 
     await screen.findByAltText('户口本.png')
-    fireEvent.keyDown(dialog(), { key: 'ArrowRight' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowRight' })
     // 已经最后一份：什么都不做（不能绕回第一份，那会让「看完一遍」没有终点）
     expect(onSwitch).not.toHaveBeenCalled()
 
     rerenderWith({ attachments: single, index: 0 })
     await screen.findByAltText('现场照片.png')
-    fireEvent.keyDown(dialog(), { key: 'ArrowLeft' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowLeft' })
     expect(onSwitch).not.toHaveBeenCalled()
 
-    fireEvent.keyDown(dialog(), { key: 'ArrowRight' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowRight' })
     expect(onSwitch).toHaveBeenCalledWith(1)
   })
 
@@ -137,8 +137,8 @@ describe('AttachmentPreview：左右键语义', () => {
     const { onSwitch } = renderPreview([att(0, '现场照片.png')])
     await screen.findByAltText('现场照片.png')
 
-    fireEvent.keyDown(dialog(), { key: 'ArrowRight' })
-    fireEvent.keyDown(dialog(), { key: 'ArrowLeft' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowRight' })
+    fireEvent.keyDown(previewRoot(), { key: 'ArrowLeft' })
 
     expect(onSwitch).not.toHaveBeenCalled()
     expect(screen.getByAltText('现场照片.png')).toBeTruthy()
@@ -148,7 +148,7 @@ describe('AttachmentPreview：左右键语义', () => {
     const { onSwitch } = renderPreview([att(0, '起诉状.pdf'), att(1, '证据清单.pdf')])
     await screen.findByText('1 / 3')
 
-    for (const key of ['a', 'Enter', 'Tab']) fireEvent.keyDown(dialog(), { key })
+    for (const key of ['a', 'Enter', 'Tab']) fireEvent.keyDown(previewRoot(), { key })
 
     expect(screen.getByText('1 / 3')).toBeTruthy()
     expect(onSwitch).not.toHaveBeenCalled()
@@ -217,22 +217,25 @@ describe('AttachmentPreview：越界与缺省值', () => {
   it('下标指到不存在的附件时不崩：标题回落到「附件」、下载置灰、不渲染查看器', () => {
     renderPreview([att(0, '起诉状.pdf')], 5)
 
-    expect(screen.getByText('附件预览：附件')).toBeTruthy()
+    const root = previewRoot()
+    expect(within(root).getByRole('heading', { name: '附件' })).toBeTruthy()
     expect((screen.getByRole('button', { name: '下载' }) as HTMLButtonElement).disabled).toBe(true)
     expect(bytesMock.fetchAttachmentBytes).not.toHaveBeenCalled()
   })
 
-  it('没有主题时预览说明写「这条消息」（不要留一句「预览 的附件」）', () => {
+  it('没有主题时不渲染空主题行，文件名与预览区域仍在', () => {
     renderPreview([att(0, '起诉状.pdf')], 0, { subject: '' })
 
-    expect(screen.getByText(/预览 这条消息 的附件/)).toBeTruthy()
+    const root = previewRoot()
+    expect(within(root).getByRole('heading', { name: '起诉状.pdf' })).toBeTruthy()
+    expect(root.querySelector('header p.truncate')).toBeNull()
   })
 
   it('按 Esc 关闭弹窗（关闭意图交给父级，弹窗自己不做跳转）', async () => {
     const { onClose } = renderPreview([att(0, '起诉状.pdf')])
     await screen.findByText('1 / 3')
 
-    fireEvent.keyDown(dialog(), { key: 'Escape' })
+    fireEvent.keyDown(previewRoot(), { key: 'Escape' })
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })

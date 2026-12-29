@@ -43,7 +43,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 // 真实渲染链路在 AttachmentPreview.dom.test.tsx 里单独测。
 const pdfMock = vi.hoisted(() => ({
   loadPdfDocument: vi.fn(async () => ({ numPages: 3 })),
-  renderPdfPage: vi.fn(async () => document.createElement('canvas')),
+  renderPdfPage: vi.fn(async (_doc: unknown, _page: number) => document.createElement('canvas')),
 }))
 vi.mock('@/lib/pdf', () => pdfMock)
 
@@ -271,7 +271,8 @@ describe('InboxView：形态（列表 / 卡片）', () => {
     wrap({ initial: { viewMode: 'grid' } })
 
     fireEvent.click(await screen.findByRole('button', { name: /预览附件/ }))
-    expect(await screen.findByRole('dialog', { name: /附件预览：裁定书/ })).toBeTruthy()
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
     // 看附件 ≠ 看过这条消息：不该开详情抽屉，也不该标已读
     expect(screen.queryByRole('dialog', { name: '消息详情' })).toBeNull()
     expect(apiMock.setReadState).not.toHaveBeenCalled()
@@ -363,19 +364,47 @@ describe('InboxView', () => {
     vi.unstubAllGlobals()
   })
 
-  it('应用内预览：走弹窗，不换票、不开新标签', async () => {
+  it('应用内预览：在消息详情侧栏内联渲染，不换票、不开新标签', async () => {
     const openSpy = vi.fn()
     vi.stubGlobal('open', openSpy)
     apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: true })])
     wrap()
     await clickRow(/执保XXXX号/)
+    const drawer = await screen.findByRole('dialog', { name: '消息详情' })
     fireEvent.click(await screen.findByRole('button', { name: '预览附件' }))
 
-    expect(await screen.findByRole('dialog', { name: /附件预览：裁定书\.pdf/ })).toBeTruthy()
+    // 预览内容在侧栏（消息详情 aside）内原位渲染，不再额外弹居中 Dialog
+    const region = await within(drawer).findByRole('region', { name: '附件预览' })
+    expect(within(region).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
     // 应用内预览不该换票（票据是给「新窗口/下载」用的），也不该开新标签
     expect(dlMock.withDownloadTicket).not.toHaveBeenCalled()
     expect(openSpy).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
+  })
+
+  it('侧栏内联预览可翻页：页码 1 / 24 → 点下一页变 2 / 24', async () => {
+    pdfMock.loadPdfDocument.mockResolvedValueOnce({ numPages: 24 })
+    apiMock.getInboxMessage.mockResolvedValue({
+      id: 1,
+      subject: '（20XX）粤0606执保XXXX号 - 告知书',
+      body_text: '请于本通知送达后三日内提交材料。',
+      body_html: '',
+      attachments: [
+        { filename: '裁定书.pdf', original_filename: '裁定书.pdf', size: 100, content_type: 'application/pdf', part_index: 0 },
+      ],
+    })
+    apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: true })])
+    wrap()
+    await clickRow(/执保XXXX号/)
+    const drawer = await screen.findByRole('dialog', { name: '消息详情' })
+    fireEvent.click(await within(drawer).findByRole('button', { name: '预览附件' }))
+
+    expect(await within(drawer).findByText('1 / 24')).toBeTruthy()
+    fireEvent.click(within(drawer).getByRole('button', { name: '下一页' }))
+    expect(await within(drawer).findByText('2 / 24')).toBeTruthy()
+    // 真正把页码交给渲染器（不只是改 UI 数字）
+    await waitFor(() => expect(pdfMock.renderPdfPage.mock.calls.at(-1)?.[1]).toBe(2))
   })
 
   it('下载附件：先换下载票据，再以带 ticket 的 URL 触发下载', async () => {
