@@ -15,7 +15,7 @@ from apps.core.llm.exceptions import LLMNetworkError, LLMTimeoutError
 
 from .data_classes import LLMExtractionError
 from .prompts import get_prompt_for_doc_type
-from .text_cleaning import _prepare_text_for_llm, _sanitize_pii_for_log
+from .text_cleaning import _prepare_text_for_llm, _redact_pii_for_llm, _restore_pii_from_llm, _sanitize_pii_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +24,15 @@ def _llm_extract(raw_text: str, doc_type: str, model: str) -> dict[str, Any]:  #
     """使用 LLM 从文字中提取结构化信息。"""
     try:
         llm_text = _prepare_text_for_llm(raw_text)
+        # 外发前脱敏（安全审计 03：证件 OCR 文本不得明文含完整证件号/手机号/住址）。
+        # 占位保留字段结构（有效期区间仍可识别）；模型返回后由本地映射还原原值。
+        llm_text, pii_mapping = _redact_pii_for_llm(llm_text)
+        # 提示词里的示例号码/地址同样脱敏（确保整条 messages 不含完整证件号/手机号/住址）；
+        # 示例占位不进入还原映射，避免模型照抄提示词示例时被还原成假数据。
+        prompt, _prompt_mapping = _redact_pii_for_llm(get_prompt_for_doc_type(doc_type, llm_text))
         logger.info("发送 LLM 前 OCR 文本清洗完成: 原始长度=%d, 清洗后长度=%d", len(raw_text), len(llm_text))
         logger.debug("发送 LLM 前 OCR 清洗后文本内容(脱敏截断): %s", _sanitize_pii_for_log(llm_text))
 
-        prompt = get_prompt_for_doc_type(doc_type, llm_text)
         # 推理模型需要更多 token（reasoning + output），普通模型 512 足够
         max_tokens = 2048
         logger.info(
@@ -48,7 +53,9 @@ def _llm_extract(raw_text: str, doc_type: str, model: str) -> dict[str, Any]:  #
             max_tokens=max_tokens,
             timeout_seconds=60,
             enable_thinking=False,
-            fallback=True,
+            # 证件识别路径关闭跨后端/跨平台降级：避免明文或脱敏上下文被悄悄
+            # 转发到未选择的平台（自动外发仅限本地平台的闸门见 client/tasks.py）。
+            fallback=False,
         )
         logger.debug(
             "LLM 响应详情(内容脱敏截断): backend=%s, model=%s, content=%s, prompt_tokens=%s, completion_tokens=%s",
@@ -64,7 +71,7 @@ def _llm_extract(raw_text: str, doc_type: str, model: str) -> dict[str, Any]:  #
 
         # 解析 JSON
         try:
-            extracted_data = _parse_llm_json(content)
+            extracted_data = _restore_pii_from_llm(_parse_llm_json(content), pii_mapping)
             logger.info("LLM 提取成功,字段数量: %s", len(extracted_data))
             return dict(extracted_data)
 
