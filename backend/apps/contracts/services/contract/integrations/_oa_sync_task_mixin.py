@@ -20,7 +20,7 @@ from ._oa_service_contract import _OAServiceContract
 
 if TYPE_CHECKING:
     from apps.contracts.models import ContractOaBackfillBot
-    from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
+    from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
 
 from apps.contracts.models import Contract, ContractOASyncSession
 from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript

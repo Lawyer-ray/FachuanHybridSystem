@@ -37,18 +37,16 @@ _SKIP_PARTS = {"__pycache__", "migrations"}
 
 # ---------------------------------------------------------------------------
 # 冻结基线：oa_scripts/ 之外对具体所脚本的 import（文件相对 backend/ → 允许的模块集合）。
-# 2026-12-29 实测：5 个文件、9 处 import（去重后 6 个模块）。
+# 2026-12-29（P2 清理 OAListCaseCandidate 的 4 处 TYPE_CHECKING 越界 import 后）实测：
+#   3 个文件、6 处 import（去重后 3 个模块 / 4 组文件-模块）。
+#   - _oa_service_contract.py 仍保留 TYPE_CHECKING 的 JtnCaseImportScript（P4 才动）；
+#   - _oa_sync_task_mixin.py 仍保留模块级/函数内运行时 JtnCaseImportScript（P4 才动）
+#     与函数内运行时 OAListCaseCandidate（models 模块，P4 才动）。
 # 只减不增：修掉一处就删一行；新增依赖不允许进入本基线。
 # ---------------------------------------------------------------------------
 FROZEN_OA_SCRIPT_IMPORTS: dict[str, set[str]] = {
     "apps/contracts/services/contract/conflict/oa_login.py": {
         "apps.oa_filing.services.oa_scripts.jtn.auth.service",
-    },
-    "apps/contracts/services/contract/integrations/_oa_field_mixin.py": {
-        "apps.oa_filing.services.oa_scripts.jtn.case_import",
-    },
-    "apps/contracts/services/contract/integrations/_oa_matching_mixin.py": {
-        "apps.oa_filing.services.oa_scripts.jtn.case_import",
     },
     "apps/contracts/services/contract/integrations/_oa_service_contract.py": {
         "apps.oa_filing.services.oa_scripts.jtn.case_import",
