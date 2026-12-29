@@ -58,7 +58,7 @@ describe('paths：项目类路径', () => {
     expect(projectList()).toBe(ROUTES.projects)
   })
 
-  it('诉讼案件 / 非诉项目两个一级入口函数与路由常量', () => {
+  it('诉讼 / 非诉两个一级入口函数与路由常量', () => {
     expect(litigationProjectList()).toBe('/projects/litigation')
     expect(nonLitigationProjectList()).toBe('/projects/nonlitigation')
     expect(ROUTES.litigationProjects).toBe('/projects/litigation')
