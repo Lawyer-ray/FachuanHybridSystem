@@ -44,6 +44,9 @@ struct BotTabView: View {
                     .onAppear { ensureSecondaryStoreIfNeeded() }
             }
         }
+        #if os(macOS)
+        .fachuanBotWindowMotion(visible: isActive && !model.isAppInactive && !model.isPrivacyShielded)
+        #endif
         .onChange(of: currentUserIdentity) { _, _ in
             if model.user == nil {
                 resetSecondaryStore()

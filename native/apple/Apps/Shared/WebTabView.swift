@@ -205,8 +205,8 @@ private struct WebContentView {
                 lifecycle?.noteDownloadsChanged(count)
             }
             lifecycle.currentPageURL = { [weak coordinator] in coordinator?.webView?.url }
-            lifecycle.onDirtyProbeRequest = { [weak coordinator, weak lifecycle] in
-                coordinator?.probeCanHibernate { can in lifecycle?.noteDirtyProbe(can) }
+            lifecycle.onDirtyProbeRequest = { [weak coordinator] reply in
+                coordinator?.probeCanHibernate(completion: reply)
             }
         }
         WebBridgeHostAdapter.shared.attach(coordinator: coordinator)

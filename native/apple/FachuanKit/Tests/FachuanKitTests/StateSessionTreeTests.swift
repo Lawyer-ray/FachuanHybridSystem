@@ -51,6 +51,23 @@ final class StateSessionTreeTests: XCTestCase {
         XCTAssertEqual(orphan?.sessions.map(\.sessionId), ["k2"])
     }
 
+    func testMixedOwnershipUsesLatestChildAndKeepsEachSessionOnce() {
+        let rows = [
+            session("new", origin: "case", caseId: 20, updatedAt: "2026-12-21"),
+            session("old", origin: "case", caseId: 20, contractId: 7, updatedAt: "2026-12-18"),
+            session("other", origin: "case", caseId: 3, contractId: 7, updatedAt: "2026-12-19"),
+            session("direct", origin: "contract", contractId: 7, updatedAt: "2026-12-17"),
+            session("orphan", origin: "case", caseId: 21, updatedAt: "2026-12-20"),
+            session("onlyChild", origin: "case", caseId: 1, contractId: 4, updatedAt: "2026-12-20"),
+        ]
+        let groups = SessionTreeBuilder.build(sessions: rows)
+        XCTAssertEqual(groups.map(\.id), ["contract:7", "case:21", "contract:4"])
+        XCTAssertEqual(groups.first?.children.map(\.id), ["case:3", "case:20"])
+        XCTAssertEqual(groups.first?.children.last?.sessions.map(\.sessionId), ["new", "old"])
+        XCTAssertEqual(groups.reduce(0) { $0 + $1.flattenedSessionCount() }, rows.count)
+        XCTAssertEqual(SessionTreeBuilder.build(sessions: rows.reversed()), groups)
+    }
+
     func testLabelsFallbackWhenScopeNameMissing() {
         let rows = [
             session("a", origin: "contract", contractId: 7),

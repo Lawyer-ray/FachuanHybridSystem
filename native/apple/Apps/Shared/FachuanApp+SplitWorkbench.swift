@@ -215,7 +215,7 @@ struct FachuanSplitWorkbench<Bot: View, Web: View>: View {
     }
 }
 
-// MARK: - 零重建三态宿主（Bot / 并排 / Web 共用稳定视图树身份，绝不销毁 WKWebView）
+// MARK: - 三态宿主（普通切换保留 WKWebView，仅休眠时卸载）
 
 struct FachuanWorkbenchHost<Bot: View, Web: View>: View {
     let mode: FachuanSplitTab
@@ -265,7 +265,7 @@ struct FachuanWorkbenchHost<Bot: View, Web: View>: View {
                     .accessibilityHidden(!botActive)
                     .disabled(!botActive)
 
-                if webMounted || mode.showsWeb {
+                if webMounted {
                     web
                         .frame(width: webW, height: totalHeight)
                         .clipped()

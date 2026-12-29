@@ -2,6 +2,27 @@ import Dispatch
 import Foundation
 import Observation
 
+/// 窗口独立保留恢复路径。共享导航请求只读，新深链和新账号优先，旧请求不重复执行。
+struct WebWindowState {
+    typealias Request = (id: UUID, path: String)
+    var mountedGeneration: Int?
+    private var savedGeneration: Int?
+    private var previousRequestID: UUID?
+    private var restoredRequest: Request?
+
+    mutating func hibernate(path: String?, requestID: UUID?) {
+        savedGeneration = mountedGeneration
+        mountedGeneration = nil
+        previousRequestID = requestID
+        restoredRequest = path.map { (UUID(), $0) }
+    }
+
+    func navigationRequest(_ shared: Request?, generation: Int) -> Request? {
+        guard savedGeneration == generation, previousRequestID == shared?.id else { return shared }
+        return restoredRequest
+    }
+}
+
 /// MAC-30：隐藏 `WKWebView` 的智能休眠 / 恢复控制器（16GB 统一内存保卫）。
 ///
 /// 休眠必须同时满足三条件：
@@ -12,9 +33,7 @@ import Observation
 ///    到点仍缺探针结论时经 `onDirtyProbeRequest` 通知壳层执行 JS，壳层回传 `noteDirtyProbe(_:)`。
 ///
 /// 休眠动作：把当前页面规整为**同源相对路径**（含 query，不含 fragment）存入 `hibernatedPath`，
-/// 再回调 `onHibernate`；壳层在回调里把 `hasOpenedWeb` 翻回 `false` 让 SwiftUI 销毁 `WKWebView`
-/// （`webDataStore` 中的内存 cookie 保留）。恢复时壳层把 `consumeHibernatedPath()` 的返回值作为
-/// `initialNavigationRequest`，并汇报 Web 可见。
+/// 再通知壳层把路径转交本窗口，卸载 WKWebView 并保留内存 cookie。再次挂载时以此路径导航。
 ///
 /// 本类型不依赖 `AppModel` / `CopilotStore` / `WebKit`：纯值 + 闭包驱动；时钟、计时器与内存压力源
 /// 全部可注入，无宿主单测用手动推进的假时钟即可覆盖全状态机。退登 / 切账号调用 `reset()` 清空休眠记录。
@@ -67,17 +86,17 @@ final class WebLifecycleController {
 
     /// 当前页面 URL（壳层指向 `coordinator.webView?.url`）；控制器只接受与 `webURL` 同源的 URL。
     @ObservationIgnored var currentPageURL: @MainActor () -> URL?
-    /// 休眠触发回调：壳层在此读取 `consumeHibernatedPath()` 并把 `hasOpenedWeb` 翻 `false`。
+    /// 休眠触发回调：壳层在此取走恢复路径并卸载页面。
     @ObservationIgnored var onHibernate: @MainActor () -> Void
-    /// 需要重新运行 JS 探针时的回调：壳层执行 `window.__fachuanCanHibernate()` 后调用 `noteDirtyProbe(_:)`。
-    @ObservationIgnored var onDirtyProbeRequest: @MainActor () -> Void
+    typealias ProbeReply = @MainActor (Bool) -> Void
+    @ObservationIgnored var onDirtyProbeRequest: @MainActor (@escaping ProbeReply) -> Void
 
     // MARK: - 内部状态
 
     @ObservationIgnored private var nonVisibleSince: TimeInterval?
     @ObservationIgnored private var activeDownloadsCount = 0
     @ObservationIgnored private var dirtyProbeState: DirtyProbeState = .unknown
-    @ObservationIgnored private var didRequestDirtyProbe = false
+    @ObservationIgnored private var pendingProbeID: UUID?
     @ObservationIgnored private var isMemoryPressureActive = false
     @ObservationIgnored private var timerToken: WebLifecycleToken?
     @ObservationIgnored private var scheduledReason: HibernationReason?
@@ -92,7 +111,7 @@ final class WebLifecycleController {
         clock: WebLifecycleClock? = nil,
         currentPageURL: @escaping @MainActor () -> URL? = { nil },
         onHibernate: @escaping @MainActor () -> Void = {},
-        onDirtyProbeRequest: @escaping @MainActor () -> Void = {}
+        onDirtyProbeRequest: @escaping @MainActor (@escaping ProbeReply) -> Void = { _ in }
     ) {
         self.webOriginURL = webURL
         self.idleTimeout = max(0, idleTimeout)
@@ -134,7 +153,7 @@ final class WebLifecycleController {
         if wasVisible || nonVisibleSince == nil {
             nonVisibleSince = clock.now()
             dirtyProbeState = .unknown
-            didRequestDirtyProbe = false
+            pendingProbeID = nil
         }
         evaluate()
     }
@@ -144,11 +163,9 @@ final class WebLifecycleController {
         let clamped = max(0, count)
         guard clamped != activeDownloadsCount else { return }
         activeDownloadsCount = clamped
-        if clamped == 0 {
-            // 下载结束可能改写了页面状态：要求重新探针确认后再决定是否休眠。
-            dirtyProbeState = .unknown
-            didRequestDirtyProbe = false
-        }
+        // 下载开始与结束都使在途判断失效。归零后必须重新确认。
+        dirtyProbeState = .unknown
+        pendingProbeID = nil
         evaluate()
     }
 
@@ -185,11 +202,15 @@ final class WebLifecycleController {
             hibernate()
         case .unknown, .dirty:
             pendingHibernationReason = reason
-            if !didRequestDirtyProbe {
-                // 本轮尚未问过壳层：发起一次 JS 探针，等 noteDirtyProbe(_:) 回传。
-                didRequestDirtyProbe = true
-                onDirtyProbeRequest()
-                guard !isHibernated else { return }
+            if pendingProbeID == nil {
+                // 快速切回、切账号或超时复探后，旧页面迟到的「干净」不能放行新页面。
+                let id = UUID()
+                pendingProbeID = id
+                onDirtyProbeRequest { [weak self] clean in
+                    guard let self, self.pendingProbeID == id else { return }
+                    self.noteDirtyProbe(clean)
+                }
+                guard pendingProbeID == id else { return }
             }
             // 未获干净确认（在途 / 刚判脏）：保持非可见态，隔 `probeRetryDelay` 再探一次。
             armPending(reason: reason, delay: probeRetryDelay)
@@ -291,14 +312,14 @@ final class WebLifecycleController {
         pendingHibernationReason = nil
         nonVisibleSince = nil
         dirtyProbeState = .unknown
-        didRequestDirtyProbe = false
+        pendingProbeID = nil
     }
 
     private func handleTimerFired() {
         timerToken = nil
         scheduledReason = nil
         // 主超时或复探计时器到点：允许本轮重新发起一次 JS 探针。
-        didRequestDirtyProbe = false
+        pendingProbeID = nil
         evaluate()
     }
 
@@ -307,7 +328,7 @@ final class WebLifecycleController {
         guard hasActiveWebSession, !isWebVisible, !isHibernated else { return }
         // 已在非 Web 可见态：阈值从 5 分钟缩到 30 秒（仍以 `nonVisibleSince` 起算），重新调度。
         dirtyProbeState = .unknown
-        didRequestDirtyProbe = false
+        pendingProbeID = nil
         evaluate()
     }
 
@@ -325,7 +346,7 @@ final class WebLifecycleController {
         hasActiveWebSession = false
         nonVisibleSince = nil
         dirtyProbeState = .unknown
-        didRequestDirtyProbe = false
+        pendingProbeID = nil
         pendingHibernationReason = nil
         onHibernate()
     }

@@ -470,17 +470,19 @@ private struct GeminiGlowBackdrop: View {
     let increaseContrast: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.botWindowMotion) private var windowMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if increaseContrast {
             Color.clear
         } else {
-            let paused = reduceMotion || scenePhase != .active
+            let paused = reduceMotion || scenePhase != .active || windowMotion != .normal
             TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: paused)) { context in
                 let t = reduceMotion ? 0.0 : context.date.timeIntervalSinceReferenceDate
                 ambientCanvas(time: t)
             }
+            .overlay { dotCanvas }
             .ignoresSafeArea()
         }
     }
@@ -496,70 +498,73 @@ private struct GeminiGlowBackdrop: View {
         let irisY = 0.42 + 0.06 * cos(t * 0.23 + 0.6)
         let breathe = 0.92 + 0.08 * sin(t * 0.28)
 
-        return ZStack {
-            Canvas { ctx, size in
-                let span = max(size.width, size.height)
-                guard span > 0 else { return }
+        return Canvas { ctx, size in
+            let span = max(size.width, size.height)
+            guard span > 0 else { return }
 
-                // 1) 静谧蓝宝石主光团
-                drawGlow(
-                    in: &ctx,
-                    center: CGPoint(x: size.width * blueX, y: size.height * blueY),
-                    radius: span * 0.46 * breathe,
-                    color: isDark
-                        ? Color(red: 0.34, green: 0.48, blue: 0.96).opacity(0.13)
-                        : Color(red: 0.34, green: 0.53, blue: 0.98).opacity(0.085)
-                )
+            // 1) 静谧蓝宝石主光团
+            drawGlow(
+                in: &ctx,
+                center: CGPoint(x: size.width * blueX, y: size.height * blueY),
+                radius: span * 0.46 * breathe,
+                color: isDark
+                    ? Color(red: 0.34, green: 0.48, blue: 0.96).opacity(0.13)
+                    : Color(red: 0.34, green: 0.53, blue: 0.98).opacity(0.085)
+            )
 
-                // 2) 温润香槟金侧光团
-                drawGlow(
-                    in: &ctx,
-                    center: CGPoint(x: size.width * warmX, y: size.height * warmY),
-                    radius: span * 0.42 * (1.0 / breathe),
-                    color: isDark
-                        ? Color(red: 0.90, green: 0.64, blue: 0.42).opacity(0.085)
-                        : Color(red: 0.96, green: 0.72, blue: 0.48).opacity(0.075)
-                )
+            // 2) 温润香槟金侧光团
+            drawGlow(
+                in: &ctx,
+                center: CGPoint(x: size.width * warmX, y: size.height * warmY),
+                radius: span * 0.42 * (1.0 / breathe),
+                color: isDark
+                    ? Color(red: 0.90, green: 0.64, blue: 0.42).opacity(0.085)
+                    : Color(red: 0.96, green: 0.72, blue: 0.48).opacity(0.075)
+            )
 
-                // 3) 淡鸢尾紫中景晕染
-                drawGlow(
-                    in: &ctx,
-                    center: CGPoint(x: size.width * irisX, y: size.height * irisY),
-                    radius: span * 0.36,
-                    color: isDark
-                        ? Color(red: 0.60, green: 0.48, blue: 0.96).opacity(0.085)
-                        : Color(red: 0.60, green: 0.50, blue: 0.94).opacity(0.055)
-                )
+            // 3) 淡鸢尾紫中景晕染
+            drawGlow(
+                in: &ctx,
+                center: CGPoint(x: size.width * irisX, y: size.height * irisY),
+                radius: span * 0.36,
+                color: isDark
+                    ? Color(red: 0.60, green: 0.48, blue: 0.96).opacity(0.085)
+                    : Color(red: 0.60, green: 0.50, blue: 0.94).opacity(0.055)
+            )
+        }
+    }
 
-                // 4) 极细建筑微点阵（仅在中心区域若隐若现，边缘完全融进画布）
-                let step: CGFloat = 28
-                let cx = size.width * 0.5
-                let cy = size.height * 0.44
-                let maxDist = min(size.width, size.height) * 0.56
-                guard maxDist > 0 else { return }
-                let dotRGB: Color = isDark ? Color.white : Color(red: 0.25, green: 0.28, blue: 0.38)
-                let baseAlpha: Double = isDark ? 0.065 : 0.048
+    /// 微点固定在原静帧相位，独立于光晕的时间线，避免每帧构造上千个椭圆。
+    private var dotCanvas: some View {
+        let isDark = colorScheme == .dark
+        return Canvas { ctx, size in
+            let step: CGFloat = 28
+            let cx = size.width * 0.5
+            let cy = size.height * 0.44
+            let maxDist = min(size.width, size.height) * 0.56
+            guard maxDist > 0 else { return }
+            let dotRGB: Color = isDark ? Color.white : Color(red: 0.25, green: 0.28, blue: 0.38)
+            let baseAlpha: Double = isDark ? 0.065 : 0.048
 
-                var y = step * 0.5
-                while y < size.height {
-                    var x = step * 0.5
-                    while x < size.width {
-                        let dx = x - cx
-                        let dy = y - cy
-                        let norm = sqrt(dx * dx + dy * dy) / maxDist
-                        if norm < 1.0 {
-                            let falloff = pow(1.0 - norm, 1.8)
-                            let shimmer = 0.85 + 0.15 * sin(t * 0.45 + Double(x + y) * 0.008)
-                            let rect = CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)
-                            ctx.fill(
-                                Path(ellipseIn: rect),
-                                with: .color(dotRGB.opacity(baseAlpha * falloff * shimmer))
-                            )
-                        }
-                        x += step
+            var y = step * 0.5
+            while y < size.height {
+                var x = step * 0.5
+                while x < size.width {
+                    let dx = x - cx
+                    let dy = y - cy
+                    let norm = sqrt(dx * dx + dy * dy) / maxDist
+                    if norm < 1.0 {
+                        let falloff = pow(1.0 - norm, 1.8)
+                        let shimmer = 0.85 + 0.15 * sin(Double(x + y) * 0.008)
+                        let rect = CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)
+                        ctx.fill(
+                            Path(ellipseIn: rect),
+                            with: .color(dotRGB.opacity(baseAlpha * falloff * shimmer))
+                        )
                     }
-                    y += step
+                    x += step
                 }
+                y += step
             }
         }
     }
@@ -568,16 +573,10 @@ private struct GeminiGlowBackdrop: View {
         let gradient = Gradient(colors: [color, color.opacity(0.35), Color.clear])
         ctx.fill(
             Path(ellipseIn: CGRect(
-                x: center.x - radius,
-                y: center.y - radius,
-                width: radius * 2,
-                height: radius * 2
+                x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2
             )),
             with: .radialGradient(
-                gradient,
-                center: center,
-                startRadius: 0,
-                endRadius: radius
+                gradient, center: center, startRadius: 0, endRadius: radius
             )
         )
     }

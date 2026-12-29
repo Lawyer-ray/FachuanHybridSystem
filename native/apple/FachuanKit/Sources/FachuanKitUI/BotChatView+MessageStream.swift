@@ -42,8 +42,12 @@ extension BotChatView {
         // 只存几何数字，不存正文；滚动钩子写盒不触发整树重绘。
         let outlineTracker = TurnOutlineScrollRegistry.shared.tracker(for: input.owner?.selection)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
-        let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
         let liveTailBuffer = messages.last(where: { $0.role == .assistant && $0.streaming }).flatMap { liveStreamBuffer?($0.id) }
+        #if os(macOS)
+        let acceptsScroll = isActive && isEnabled && !showCommandPaletteOverlay && !showFind
+        #else
+        let acceptsScroll = true
+        #endif
         return ScrollViewReader { proxy in
             ScrollView {
                 if isLoadingHistory && messages.isEmpty {
@@ -112,6 +116,18 @@ extension BotChatView {
                         .padding(.bottom, FachuanSpacing.lg)
                         .frame(maxWidth: .infinity)
                     }
+                    #if os(macOS)
+                    .background(alignment: .topLeading) {
+                        if isStreaming && acceptsScroll {
+                            // 放在滚动内容内，才能只观察消息区，避免并排 Web / 侧栏滚动暂停回答。
+                            ChatLiveScrollProbe(onChange: scrollState.setWheelInteracting)
+                                .frame(width: 1, height: 1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                                .onDisappear { scrollState.setWheelInteracting(false) }
+                        }
+                    }
+                    #endif
                 }
             }
             #if os(iOS)
@@ -124,8 +140,9 @@ extension BotChatView {
             .modifier(ChatScrollTrackingModifier(
                 key: key,
                 isCurrent: input.isCurrent,
+                acceptsScroll: acceptsScroll,
                 isStreaming: isStreaming,
-                streamTailVersion: streamTailVersion,
+                streamTailVersion: legacyTailVersion(hasLiveBuffer: liveTailBuffer != nil),
                 liveTailBuffer: liveTailBuffer,
                 readingStore: readingStore,
                 scrollState: scrollState,
@@ -231,6 +248,13 @@ extension BotChatView {
                     readingStore.setAtBottom(false, for: key)
                 }
         }
+    }
+
+    /// 仅老系统且没有实时缓冲版本时才扫描正文，避免现代系统每次刷新遍历整篇长答复。
+    private func legacyTailVersion(hasLiveBuffer: Bool) -> Int {
+        if #available(macOS 15.0, iOS 18.0, *) { return 0 }
+        guard isStreaming, !hasLiveBuffer, let last = messages.last else { return 0 }
+        return last.content.count + last.thinking.count
     }
 
     /// 宽屏 overlay（轮次大纲 / 回到底部）对齐正文列右缘的留白。

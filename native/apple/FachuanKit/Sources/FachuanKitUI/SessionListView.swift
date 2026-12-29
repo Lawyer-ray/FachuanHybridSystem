@@ -16,9 +16,11 @@ struct SessionListDerivedKey: Equatable, Sendable {
     var pendingSessionIds: Set<String>
     var runningSessionIds: Set<String>
     var query: String
+    var groupingMode: SessionGroupingMode = .byProject
+    var groupingDay: Date?
 }
 
-/// 一次派生计算的完整结果：`tree` 与 `timeGroups` 共享同一次 `SessionFilter.filter` 输出。
+/// 只计算当前可见的分组，按项目浏览时不解析整份列表的时间戳。
 struct SessionListDerivedSnapshot: Equatable, Sendable {
     var key: SessionListDerivedKey
     var filtered: [AgentSession]
@@ -36,13 +38,14 @@ struct SessionListDerivedSnapshot: Equatable, Sendable {
             pendingSessionIds: key.pendingSessionIds,
             runningSessionIds: key.runningSessionIds
         )
-        let tree = SessionTreeBuilder.filter(
+        let tree = key.groupingMode == .byProject ? SessionTreeBuilder.filter(
             SessionTreeBuilder.build(sessions: filtered, scopeOptions: key.scopeOptions),
             query: key.query
-        )
-        let timeGroups = SessionTimeGrouper.group(
-            SessionTimeGrouper.filter(filtered, scopeOptions: key.scopeOptions, query: key.query)
-        )
+        ) : []
+        let timeGroups = key.groupingMode == .byTime ? SessionTimeGrouper.group(
+            SessionTimeGrouper.filter(filtered, scopeOptions: key.scopeOptions, query: key.query),
+            now: key.groupingDay ?? .now
+        ) : []
         let archivedSessions = SessionFilter.archived(
             key.sessions,
             archivedIDs: key.archivedIDs,
@@ -62,8 +65,8 @@ struct SessionListDerivedSnapshot: Equatable, Sendable {
     }
 }
 
-/// 纯值派生缓存：同键复用上次快照；`buildCount` 供测试钉住「输入不变不重算」。
-struct SessionListDerivedCache: Equatable, Sendable {
+/// 每个视图独享的单项缓存。缓存本身不发布状态，避免首帧计算后 onChange 再做一遍。
+final class SessionListDerivedCache {
     private(set) var snapshot: SessionListDerivedSnapshot?
     private(set) var buildCount = 0
 
@@ -73,8 +76,8 @@ struct SessionListDerivedCache: Equatable, Sendable {
     }
 
     @discardableResult
-    mutating func refresh(for key: SessionListDerivedKey) -> SessionListDerivedSnapshot {
-        if let snapshot, snapshot.key == key { return snapshot }
+    func refresh(for key: SessionListDerivedKey) -> SessionListDerivedSnapshot {
+        if let snapshot = cached(for: key) { return snapshot }
         buildCount += 1
         let next = SessionListDerivedSnapshot.compute(key)
         snapshot = next
@@ -149,6 +152,7 @@ public struct SessionListView: View {
     @State var collapsed: Set<String> = []
     @State var expandedGroups: Set<String> = []
     @State var groupingMode: SessionGroupingMode = .byProject
+    @State private var groupingDay: Date?
     @State var query = ""
     @State var debouncedQuery = ""
     @State var renamingSessionId: String?
@@ -157,9 +161,7 @@ public struct SessionListView: View {
     @State var quickFilter: SessionQuickFilter = .recent
     /// 快捷筛选计数缓存：只在会话/本机偏好/待办集合变化时重算（见 `refreshQuickFilterCounts()`）。
     @State var cachedQuickFilterCounts: [SessionQuickFilter: Int] = [:]
-    /// 派生列表缓存（tree / timeGroups / archivedSessions / activeNonArchivedCount）：
-    /// 只在输入变化时由 `refreshDerived()` 重算，hover / 折叠 / 焦点变化不再重跑整棵树的筛选与排序。
-    @State var derivedCache = SessionListDerivedCache()
+    @State private var derivedCache = SessionListDerivedCache()
     @State var archivedExpanded = false
     @State var localState = SessionLocalState()
     @State var loadedAccountKey: String?
@@ -271,6 +273,7 @@ public struct SessionListView: View {
         localState = SessionLocalStore(accountKey: key).load()
         expandedGroups = SessionGroupExpansionStore(accountKey: key).load()
         groupingMode = SessionGroupingModeStore(accountKey: key).load()
+        refreshGroupingDay()
     }
 
     func updateLocalState(_ transform: (inout SessionLocalState) -> Void) {
@@ -292,7 +295,14 @@ public struct SessionListView: View {
     func toggleGroupingMode() {
         let next = groupingMode.toggled
         groupingMode = next
+        refreshGroupingDay()
         SessionGroupingModeStore(accountKey: effectiveAccountKey).save(next)
+    }
+
+    /// 只在时间分组下关注本地日界。休眠期间可能错过通知，回到前台时再核对一次。
+    private func refreshGroupingDay() {
+        let day = groupingMode == .byTime ? Calendar.current.startOfDay(for: .now) : nil
+        if day != groupingDay { groupingDay = day }
     }
 
     func markRead(_ session: AgentSession) {
@@ -338,40 +348,15 @@ public struct SessionListView: View {
             archivedIDs: localState.archivedIDs,
             pendingSessionIds: effectivePendingSessionIds,
             runningSessionIds: effectiveRunningSessionIds,
-            query: debouncedQuery
+            query: debouncedQuery,
+            groupingMode: groupingMode,
+            groupingDay: groupingDay
         )
     }
-
-    /// 派生快照：正常情况下命中 `refreshDerived()` 预热的缓存；首帧或任何尚未刷新到的输入变化
-    /// 走同步兜底（不写状态），保证界面绝不读旧值。
-    var derivedSnapshot: SessionListDerivedSnapshot {
-        let key = derivedKey
-        if let cached = derivedCache.cached(for: key) { return cached }
-        return SessionListDerivedSnapshot.compute(key)
-    }
-
-    /// 输入变化时刷新派生缓存；同键命中时直接返回，不写 `@State`、不触发额外渲染。
-    func refreshDerived() {
-        let key = derivedKey
-        guard derivedCache.cached(for: key) == nil else { return }
-        var next = derivedCache
-        next.refresh(for: key)
-        derivedCache = next
-    }
-
-    var tree: [SessionGroupNode] { derivedSnapshot.tree }
-
-    var timeGroups: [SessionTimeGroup] { derivedSnapshot.timeGroups }
-
-    var isActiveListEmpty: Bool { isActiveListEmpty(in: derivedSnapshot) }
 
     func isActiveListEmpty(in snapshot: SessionListDerivedSnapshot) -> Bool {
         groupingMode == .byProject ? snapshot.tree.isEmpty : snapshot.timeGroups.isEmpty
     }
-
-    var activeNonArchivedCount: Int { derivedSnapshot.activeNonArchivedCount }
-
-    var archivedSessions: [AgentSession] { derivedSnapshot.archivedSessions }
 
     var projectOptions: [ScopeOption] {
         scopeOptions.filter { $0.kind == "contract" }
@@ -404,7 +389,7 @@ public struct SessionListView: View {
     // MARK: - Body
 
     public var body: some View {
-        let derived = derivedSnapshot
+        let derived = derivedCache.refresh(for: derivedKey)
         VStack(spacing: 0) {
             SessionSidebarNav(
                 selectedScope: selectedScope,
@@ -468,20 +453,26 @@ public struct SessionListView: View {
             loadLocalStateForAccount()
             markCurrentSessionRead()
             refreshQuickFilterCounts()
-            refreshDerived()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshGroupingDay() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshGroupingDay()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            refreshGroupingDay()
         }
         .onChange(of: effectiveAccountKey) { _, _ in
             loadLocalStateForAccount()
             markCurrentSessionRead()
             refreshQuickFilterCounts()
-            refreshDerived()
         }
         .onChange(of: currentSessionId) { _, _ in
             markCurrentSessionRead()
         }
         .onChange(of: sessions) { oldSessions, newSessions in
             refreshQuickFilterCounts()
-            refreshDerived()
             if SessionListReadPolicy.shouldAutoMarkCurrentRead(
                 currentSessionId: currentSessionId,
                 oldSessions: oldSessions,
@@ -493,24 +484,12 @@ public struct SessionListView: View {
         }
         .onChange(of: localState) { _, _ in
             refreshQuickFilterCounts()
-            refreshDerived()
         }
         .onChange(of: effectivePendingSessionIds) { _, _ in
             refreshQuickFilterCounts()
-            refreshDerived()
         }
         .onChange(of: effectiveRunningSessionIds) { _, _ in
             refreshQuickFilterCounts()
-            refreshDerived()
-        }
-        .onChange(of: quickFilter) { _, _ in
-            refreshDerived()
-        }
-        .onChange(of: debouncedQuery) { _, _ in
-            refreshDerived()
-        }
-        .onChange(of: scopeOptions) { _, _ in
-            refreshDerived()
         }
         .task(id: query) {
             // W22-02 #5：侧栏搜索 250ms 防抖。新按键会取消旧任务，过期查询绝不回写；

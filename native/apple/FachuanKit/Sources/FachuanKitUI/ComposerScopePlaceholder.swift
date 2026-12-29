@@ -12,13 +12,11 @@ struct ComposerScopePlaceholder: View {
     var showsDisclaimerFooter: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.botWindowMotion) private var windowMotion
     /// 首 150ms 不脉冲：本地缓存命中或快速切会话时避免闪一下。
     @State private var pulsing = false
 
-    private struct PulseKey: Hashable {
-        let pending: Bool
-        let reduceMotion: Bool
-    }
+    private var shouldPulse: Bool { isPending && !reduceMotion && windowMotion == .normal }
 
     private var statusText: String {
         isPending ? "正在确认归属…" : "未确认归属，草稿已保留"
@@ -29,7 +27,7 @@ struct ComposerScopePlaceholder: View {
     }
 
     private var ghostOpacity: Double {
-        guard isPending, !reduceMotion else { return 0.85 }
+        guard shouldPulse else { return 0.85 }
         return pulsing ? 0.5 : 0.85
     }
 
@@ -52,11 +50,11 @@ struct ComposerScopePlaceholder: View {
         .padding(.horizontal, showsDisclaimerFooter ? FachuanSpacing.lg : 0)
         .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
-        .task(id: PulseKey(pending: isPending, reduceMotion: reduceMotion)) {
+        .task(id: shouldPulse) {
             pulsing = false
-            guard isPending, !reduceMotion else { return }
+            guard shouldPulse else { return }
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled, isPending, !reduceMotion else { return }
+            guard !Task.isCancelled, shouldPulse else { return }
             FachuanMotion.run(
                 reduceMotion: reduceMotion,
                 animation: .easeInOut(duration: 0.8).repeatForever(autoreverses: true)

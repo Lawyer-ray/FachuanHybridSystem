@@ -7,12 +7,19 @@ import Foundation
 public enum Transcript {
     // MARK: - Patterns
 
-    private static let sentRefPattern =
+    private static let sentRefPattern = try? NSRegularExpression(pattern:
         #"^\[已引用(文件|目录)：(.+?) \((?:attachment_id=[\w-]+, )?(contract_id|case_id)=(\d+), subpath="(.+?)"\)\]$"#
-    private static let sentQuotePattern =
+    )
+    private static let sentQuotePattern = try? NSRegularExpression(pattern:
         #"^\[已引用选段："(.+?)" \((contract_id|case_id)=(\d+), subpath="(.+?)"\)\]$"#
-    private static let pageHintPattern = #"^\[当前页面：(.+?)\]$"#
-    private static let bizHintPattern = #"^\[当前业务：(本委托|本案)“(.+?)” (contract_id|case_id)=(\d+)\]$"#
+    )
+    private static let pageHintPattern = try? NSRegularExpression(pattern: #"^\[当前页面：(.+?)\]$"#)
+    private static let bizHintPattern = try? NSRegularExpression(pattern:
+        #"^\[当前业务：(本委托|本案)“(.+?)” (contract_id|case_id)=(\d+)\]$"#
+    )
+    private static let attachmentPattern = try? NSRegularExpression(pattern:
+        #"^\[已上传附件：(.+?) \(attachment_id=([\w-]+)\)\]$"#
+    )
 
     private static let citationKinds: Set<String> = ["case", "contract", "statute", "judgment", "file"]
 
@@ -166,6 +173,10 @@ public enum Transcript {
     /// `createdAt` 默认 nil（历史调用保持旧行为）：实时发送的调用点传 `Date()`，
     /// 否则轮次大纲 popover 的 `TurnOutlineItem.at` 恒 nil、行右侧没有 HH:mm（R2-007）。
     static func userBubble(id: String, content: String, createdAt: Date? = nil) -> CopilotMessage {
+        // 所有协议块均以 ASCII 左方括号开头。普通提问无需反复拆行和裁剪空白。
+        guard content.utf8.contains(0x5B) else {
+            return CopilotMessage(id: id, role: .user, content: content, createdAt: createdAt)
+        }
         let quote = splitQuoteBlock(content)
         let page = splitPageHintLine(quote.body)
         let business = splitBizHintLine(page.body)
@@ -176,7 +187,7 @@ public enum Transcript {
         if refs.body.contains("[已上传附件：") {
             var kept: [String] = []
             for line in refs.body.components(separatedBy: "\n") {
-                if let groups = match(#"^\[已上传附件：(.+?) \(attachment_id=([\w-]+)\)\]$"#, in: line),
+                if let groups = match(attachmentPattern, in: line),
                    let name = groups[1], let attachmentId = groups[2] {
                     // attachment_id 只保留作当前会话的下载标识（后端校验归属），
                     // 不作可复用授权；附件行本身仍从正文剥离供气泡 chip 展示。
@@ -191,7 +202,8 @@ public enum Transcript {
 
     /// 历史消息 → 转录气泡。
     public static func historyToMessages(_ rows: [AgentHistoryMessage]) -> [CopilotMessage] {
-        rows.map { row in
+        var dates = HistoryDates()
+        return rows.map { row in
             let role = mapRole(row.role)
             let user = role == .user ? userBubble(id: "db-\(row.messageId)", content: row.content) : nil
             let metadata = row.metadata
@@ -232,7 +244,7 @@ public enum Transcript {
                 serverId: row.messageId,
                 role: role,
                 content: content,
-                createdAt: parseDate(row.createdAt),
+                createdAt: dates.parse(row.createdAt),
                 streaming: false,
                 failed: false,
                 truncated: truncated,
@@ -302,9 +314,8 @@ public enum Transcript {
         return narrowCitations(parsed)
     }
 
-    private static func match(_ pattern: String, in line: String) -> [String?]? {
-        guard !line.isEmpty,
-              let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func match(_ regex: NSRegularExpression?, in line: String) -> [String?]? {
+        guard line.utf8.first == 0x5B, let regex else { return nil }
         let ns = line as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
         guard let result = regex.firstMatch(in: line, options: [], range: fullRange),
@@ -356,21 +367,30 @@ public enum Transcript {
         return trimmed.hasPrefix("[已上传附件：") && trimmed.hasSuffix("]")
     }
 
-    private static func parseDate(_ raw: String) -> Date? {
-        guard !raw.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: raw) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: raw) { return date }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
+    /// 按页复用固定配置，避免逐条重建格式器或在并发加载时共享可变状态。
+    private struct HistoryDates {
+        private lazy var fractional: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return formatter
+        }()
+        private lazy var plain = ISO8601DateFormatter()
+        private lazy var legacy = ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"].map { format in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateFormat = format
-            if let date = formatter.date(from: raw) { return date }
+            return formatter
         }
-        return nil
+
+        mutating func parse(_ raw: String) -> Date? {
+            guard !raw.isEmpty else { return nil }
+            if let date = fractional.date(from: raw) ?? plain.date(from: raw) { return date }
+            for formatter in legacy {
+                if let date = formatter.date(from: raw) { return date }
+            }
+            return nil
+        }
     }
 }
 

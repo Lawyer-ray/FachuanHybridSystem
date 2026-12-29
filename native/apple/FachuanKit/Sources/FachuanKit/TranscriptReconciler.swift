@@ -56,21 +56,25 @@ enum TranscriptReconciler {
     /// 误阻断到用户重新切会话为止。这里只补 `serverId`，不改气泡稳定 ID、不插入重复行，
     /// 避免把本人都已经看到的提问折叠成「本地提问副本」。
     static func adoptUserServerIDs(_ shown: [CopilotMessage], rows: [AgentHistoryMessage]) -> [CopilotMessage] {
+        // 首次打开和已对齐的会话直接交给 merge，无需再解析一遍整页提问。
+        let pending = shown.indices.filter { shown[$0].role == .user && !shown[$0].isLocalCopy && shown[$0].serverId == nil }
+        guard !pending.isEmpty else { return shown }
         let serverUsers = rows
             .filter { $0.messageId > 0 && $0.role.lowercased() == "user" }
             .sorted { $0.messageId < $1.messageId }
-            .map { (id: $0.messageId, body: Transcript.userBubble(id: "db-\($0.messageId)", content: $0.content).content) }
+            .map {
+                let message = Transcript.userBubble(id: "db-\($0.messageId)", content: $0.content)
+                return (id: $0.messageId, body: message.content.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         guard !serverUsers.isEmpty else { return shown }
         var used = Set<Int>()
         for message in shown where message.role == .user {
             if let id = message.serverId { used.insert(id) }
         }
         var out = shown
-        for index in out.indices where out[index].role == .user && !out[index].isLocalCopy && out[index].serverId == nil {
+        for index in pending {
             let body = out[index].content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let hit = serverUsers.first(where: {
-                !used.contains($0.id) && $0.body.trimmingCharacters(in: .whitespacesAndNewlines) == body
-            }) else { continue }
+            guard let hit = serverUsers.first(where: { !used.contains($0.id) && $0.body == body }) else { continue }
             out[index].serverId = hit.id
             used.insert(hit.id)
         }

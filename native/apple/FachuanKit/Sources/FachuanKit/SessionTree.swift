@@ -86,45 +86,34 @@ public enum SessionTreeBuilder {
             chatSessions.append(session)
         }
 
-        func latest(_ list: [AgentSession]) -> String {
-            list.map(\.updatedAt).max() ?? ""
-        }
         func sortedSessions(_ list: [AgentSession]) -> [AgentSession] {
             list.sorted { $0.updatedAt > $1.updatedAt }
         }
 
         var nodes: [SessionGroupNode] = []
-        var placedCases: Set<Int> = []
-
-        // 项目（合同）组：直属合同会话 + 归属它的子项目（案件）组
-        let contractIds = Set(contractDirect.keys).union(caseContract.values)
-        for contractId in contractIds {
-            let direct = sortedSessions(contractDirect[contractId] ?? [])
-            var children: [SessionGroupNode] = []
-            for caseId in caseSessions.keys.sorted() where caseContract[caseId] == contractId {
-                placedCases.insert(caseId)
-                let caseList = sortedSessions(caseSessions[caseId] ?? [])
-                let name = (caseNames[caseId] ?? caseNameFallback[caseId]).flatMap { $0.isEmpty ? nil : $0 } ?? "案件 #\(caseId)"
-                children.append(SessionGroupNode(
-                    id: "case:\(caseId)", kind: .caseGroup, label: name, refId: caseId,
-                    sessions: caseList
-                ))
+        // 汇总完归属再分发：同案可能只有部分会话带合同 ID。所有合同共用一次案件排序。
+        var childrenByContract: [Int: [SessionGroupNode]] = [:]
+        for caseId in caseSessions.keys.sorted() {
+            let name = (caseNames[caseId] ?? caseNameFallback[caseId]).flatMap { $0.isEmpty ? nil : $0 } ?? "案件 #\(caseId)"
+            let node = SessionGroupNode(
+                id: "case:\(caseId)", kind: .caseGroup, label: name, refId: caseId,
+                sessions: sortedSessions(caseSessions[caseId] ?? [])
+            )
+            if let contractId = caseContract[caseId] {
+                childrenByContract[contractId, default: []].append(node)
+            } else {
+                nodes.append(node)
             }
+        }
+
+        for contractId in Set(contractDirect.keys).union(childrenByContract.keys) {
+            let direct = sortedSessions(contractDirect[contractId] ?? [])
             let label = contractNames[contractId]
-                ?? direct.compactMap { $0.scopeName?.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty })
+                ?? direct.lazy.compactMap { $0.scopeName?.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty })
                 ?? "合同 #\(contractId)"
             nodes.append(SessionGroupNode(
                 id: "contract:\(contractId)", kind: .contract, label: label, refId: contractId,
-                sessions: direct, children: children
-            ))
-        }
-
-        // 孤儿子项目（合同归属未知）
-        for caseId in caseSessions.keys.sorted() where !placedCases.contains(caseId) {
-            let caseList = sortedSessions(caseSessions[caseId] ?? [])
-            let name = (caseNames[caseId] ?? caseNameFallback[caseId]).flatMap { $0.isEmpty ? nil : $0 } ?? "案件 #\(caseId)"
-            nodes.append(SessionGroupNode(
-                id: "case:\(caseId)", kind: .caseGroup, label: name, refId: caseId, sessions: caseList
+                sessions: direct, children: childrenByContract[contractId] ?? []
             ))
         }
 
@@ -140,8 +129,16 @@ public enum SessionTreeBuilder {
             ))
         }
 
-        // 组间排序：按组内最新会话时间倒序（同 Web groupSessions）
-        return nodes.sorted { latest($0.sessions + $0.children.flatMap(\.sessions)) > latest($1.sessions + $1.children.flatMap(\.sessions)) }
+        // 组内已倒序，每组只需看各列表首项。相同时间按稳定 ID 排，避免轮询时行跳动。
+        let groups = nodes.map { node in
+            let latest = node.children.reduce(node.sessions.first?.updatedAt ?? "") {
+                max($0, $1.sessions.first?.updatedAt ?? "")
+            }
+            return (node: node, latest: latest)
+        }
+        return groups.sorted {
+            $0.latest == $1.latest ? $0.node.id < $1.node.id : $0.latest > $1.latest
+        }.map { $0.node }
     }
 
     /// 搜索过滤：保留命中会话、含命中子项的分组与路径上的祖先分组；组名命中时保留整组。
