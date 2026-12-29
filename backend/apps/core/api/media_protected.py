@@ -91,6 +91,16 @@ _SENSITIVE_MEDIA_PREFIXES = frozenset(
     }
 )
 
+
+def _known_sensitive_prefix(rel_path: str) -> str | None:
+    """命中敏感前缀时返回表中的**常量**值（不把用户可控路径串写日志，防 log-injection）。"""
+    raw_prefix = rel_path.split("/", 1)[0]
+    for known in _SENSITIVE_MEDIA_PREFIXES:
+        if raw_prefix == known:
+            return known
+    return None
+
+
 # 危险扩展名：命中即强制附件下载（与其 guess 出的 Content-Type 一并兜底，
 # 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）。与 folder-file / streaming
 # 共用同一张表（B-INJ-04 补齐 .xht/.svgz/.shtml/.mht/.mhtml/.hta）。
@@ -141,8 +151,8 @@ def _media_acl_allowed(*, request: HttpRequest, user: Any, rel_path: str, abs_pa
         logger.info("media_acl_denied", extra={"reason": decision.reason})
         return False
 
-    prefix = rel_path.split("/", 1)[0]
-    if prefix in _SENSITIVE_MEDIA_PREFIXES:
+    prefix = _known_sensitive_prefix(rel_path)
+    if prefix is not None:
         # 敏感媒体（客户证件/线索/工商报告）放行留痕：只记结构化元数据，
         # 不记文件名/路径正文，避免 PII 进日志。
         request_id = getattr(request, "request_id", None)
