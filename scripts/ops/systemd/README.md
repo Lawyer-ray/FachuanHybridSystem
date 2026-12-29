@@ -25,6 +25,29 @@ sudo bash scripts/ops/install_systemd.sh           # 安装到 /etc/systemd/syst
 
 部署背景见仓库根 `INSTALL.md` §3.7。**PG 宿主调优以下面的只读预览为准**，不要把旧示例的输出直接 `tee` 覆盖配置，也不要用 Docker 的整份 `postgresql.conf` 替换宿主主配置。
 
+## 备份与恢复（DB + media 成对）
+
+`fachuan-backup.service` 以 `EnvironmentFile=@REPO@/backend/.env` 加载 `.env`，所以
+`FACHUAN_DB_BACKUP_DIR` / `FACHUAN_BACKUP_KEEP` / `FACHUAN_BACKUP_REMOTE` /
+`FACHUAN_BACKUP_TO_CLOUD` / `FACHUAN_BACKUP_SKIP_MEDIA` 等文档化开关对定时任务同样生效
+（`.env` 值请写裸值，不要引号/反斜杠转义；安装脚本会在渲染时对这种行给出警告）。`--cloud`
+模式下云端同步失败或 media 归档失败/缺失都会非 0 退出，unit 状态变红；`--verify` 同时校验
+最近 `.dump` 与 `media-*.tar.gz` 可读。
+
+恢复必须 **DB 与 media 成对**（同一 `STAMP`）：
+
+```bash
+sudo systemctl stop fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp
+bash scripts/backup-db.sh --restore-db /path/to/backups/fachuan-<STAMP>.dump --yes
+bash scripts/backup-db.sh --restore-media /path/to/backups/media-<STAMP>.tar.gz --yes
+bash scripts/backup-db.sh --verify
+sudo systemctl start fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp
+```
+
+`--restore-db` 走 `pg_restore --exit-on-error`（失败打印错误摘要并非 0，不再吞错）；`--restore-media`
+先预检归档条目（拒绝绝对路径 / `..` / 符号链接与硬链接等特殊条目），解到临时目录校验后整体替换
+`MEDIA_ROOT`，原目录备份到 `<MEDIA_ROOT>.before-restore-<STAMP>-<pid>`。完整说明见 `INSTALL.md` §3.8。
+
 ## PostgreSQL：先盘点，再预演
 
 只运行生成器即可离线核算，不需要运行上面的 systemd 安装脚本。`--print` 和 `--dry-run` 都只输出到终端，不读取 `.env`、不连库、不写配置。以单机示例演算（非容量承诺）：

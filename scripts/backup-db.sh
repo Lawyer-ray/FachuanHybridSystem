@@ -11,16 +11,18 @@
 #
 # 用法：
 #   scripts/backup-db.sh              # 备份（pg_dump -Fc + media 全量 tar.gz）
-#   scripts/backup-db.sh --cloud      # 同上，但云端同步失败即非 0 退出（适合手动跑）
+#   scripts/backup-db.sh --cloud      # 同上，但云端同步或 media 备份失败即非 0 退出（适合定时任务）
+#   scripts/backup-db.sh --require-media  # 备份并要求 media 必须成功（失败非 0，适合手动严格校验）
 #   scripts/backup-db.sh --list       # 列出已有备份
-#   scripts/backup-db.sh --restore-db <file>   # 还原数据库（危险，需 --yes）
-#   scripts/backup-db.sh --verify     # 校验最近一份备份可读（pg_restore --list）
+#   scripts/backup-db.sh --verify     # 校验最近一份 .dump 与 media-*.tar.gz 可读
+#   scripts/backup-db.sh --restore-db <file> --yes       # 还原数据库（危险，--exit-on-error，失败非 0）
+#   scripts/backup-db.sh --restore-media <file> --yes    # 还原 media（危险，先预检条目再替换，失败非 0）
+#   （--restore-db 与 --restore-media 成对使用同一 STAMP 的备份：先 DB 再 media，期间停止写服务）
 #
-# 定时：launchd 任务 com.user.fachuan-backup 每天 02:30 调用
-# （deploy/launchd/com.user.fachuan-backup.plist；安装: bash deploy/install.sh），
-# 手动立刻跑一次: make backup。不需要自己写 crontab。
+# 定时：launchd 任务 com.user.fachuan-backup 每天 02:30 调用；
+# Ubuntu 生产由 fachuan-backup.timer 触发 fachuan-backup.service（带 EnvironmentFile=backend/.env）。
 #
-# 环境变量：
+# 环境变量（进程环境优先，缺失时回退读取 backend/.env，见 env_or_get；systemd/launchd/手工同口径）：
 #   FACHUAN_DB_BACKUP_DIR       备份目录（默认 ~/.fachuan-backups/db）
 #   FACHUAN_BACKUP_KEEP         保留份数（默认 14）
 #   FACHUAN_BACKUP_REMOTE       可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
@@ -30,15 +32,14 @@
 #   FACHUAN_BACKUP_SKIP_MEDIA=1 只备份数据库
 #
 # 退出码：0 成功；非 0 失败（launchd 会记进 ~/Library/Logs/fachuan-backup.log）。
+# 注意：media 归档失败始终退出非 0；media 目录缺失在 --cloud/--require-media 下也退出非 0
+#       （FACHUAN_BACKUP_SKIP_MEDIA=1 是运维显式跳过，不算失败）。
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_DIR="$REPO_ROOT/backend"
 ENV_FILE="$BACKEND_DIR/.env"
-BACKUP_DIR="${FACHUAN_DB_BACKUP_DIR:-$HOME/.fachuan-backups/db}"
-KEEP="${FACHUAN_BACKUP_KEEP:-14}"
-STAMP="$(date +%Y%m%d-%H%M%S)"
 
 die() { echo "✗ $*" >&2; exit 1; }
 info() { echo "$*"; }
@@ -49,7 +50,7 @@ ensure_dir() {
   chmod 700 "$BACKUP_DIR"
 }
 
-# ── 读取 backend/.env 里的数据库连接参数（不 source，避免执行任意代码） ──
+# ── 读取 backend/.env 里的配置（不 source，避免执行任意代码） ──
 env_get() {
   local key="$1"
   [ -f "$ENV_FILE" ] || return 0
@@ -64,6 +65,28 @@ env_get() {
     END { if (found != "") print found }
   ' "$ENV_FILE"
 }
+
+# 进程环境优先（systemd EnvironmentFile / launchd / 手工 export），
+# 进程里没有时回退读 backend/.env（与 DB_* 同口径，兼容 launchd 与手工运行）。
+env_or_get() {
+  local key="$1"
+  local val="${!key:-}"
+  if [ -z "$val" ]; then
+    val="$(env_get "$key")"
+  fi
+  printf '%s' "$val"
+}
+
+BACKUP_DIR="$(env_or_get FACHUAN_DB_BACKUP_DIR)"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/.fachuan-backups/db}"
+KEEP="$(env_or_get FACHUAN_BACKUP_KEEP)"
+KEEP="${KEEP:-14}"
+BACKUP_REMOTE="$(env_or_get FACHUAN_BACKUP_REMOTE)"
+BACKUP_TO_CLOUD="$(env_or_get FACHUAN_BACKUP_TO_CLOUD)"
+BACKUP_TO_CLOUD="${BACKUP_TO_CLOUD:-1}"
+BACKUP_SKIP_MEDIA="$(env_or_get FACHUAN_BACKUP_SKIP_MEDIA)"
+BACKUP_SKIP_MEDIA="${BACKUP_SKIP_MEDIA:-0}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
 
 DB_NAME="${DB_NAME:-$(env_get DB_NAME)}"
 DB_USER="${DB_USER:-$(env_get DB_USER)}"
@@ -103,8 +126,11 @@ list_backups() {
 
 prune_old() {
   local pattern="$1"
+  # 没有匹配文件时 ls 非 0，pipefail 下会把整个脚本带崩（media 失败/第一次备份都会踩）；
+  # 用 `|| true` 把「无旧备份可清」视为正常空集。
   # shellcheck disable=SC2012
-  ls -1t "$BACKUP_DIR"/$pattern 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
+  { ls -1t "$BACKUP_DIR"/$pattern 2>/dev/null || true; } | tail -n +$((KEEP + 1)) | while read -r old; do
+    [ -n "$old" ] || continue
     rm -f "$old" && info "  清理旧备份: $(basename "$old")"
   done
 }
@@ -116,16 +142,34 @@ verify_dump() {
 
 do_verify() {
   ensure_dir
-  local latest
+  local latest latest_media n mcount
   latest="$(ls -1t "$BACKUP_DIR"/*.dump 2>/dev/null | head -1 || true)"
   [ -n "$latest" ] || die "没有可校验的 .dump 备份"
-  info "校验: $(basename "$latest")"
+  info "校验数据库备份: $(basename "$latest")"
   if verify_dump "$latest"; then
-    local n
-    n="$(pg_restore --list "$latest" 2>/dev/null | grep -c "^[0-9]" || echo 0)"
+    n="$(pg_restore --list "$latest" 2>/dev/null | grep -c "^[0-9]" || true)"
+    n="${n:-0}"
     info "  ✅ 可读（$n 个对象条目）"
   else
-    die "备份损坏或不可读"
+    die "数据库备份损坏或不可读: $(basename "$latest")"
+  fi
+
+  # media 归档也做可读性校验：只查 .dump 会让损坏/截断的 media 包在恢复当天才暴露
+  latest_media="$(ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | head -1 || true)"
+  if [ -n "$latest_media" ]; then
+    local media_err
+    media_err="$(mktemp)"
+    info "校验 media 备份: $(basename "$latest_media")"
+    if ! mcount="$(LC_ALL=C tar -tzf "$latest_media" 2>"$media_err")"; then
+      warn "tar 报错：$(head -n 3 "$media_err" | tr '\n' ' ')"
+      rm -f "$media_err"
+      die "media 备份损坏或不可读: $(basename "$latest_media")"
+    fi
+    rm -f "$media_err"
+    mcount="$(printf '%s\n' "$mcount" | grep -c . || true)"
+    info "  ✅ 可读（${mcount:-0} 个条目）"
+  else
+    info "（未找到 media-*.tar.gz，跳过 media 校验）"
   fi
 }
 
@@ -135,7 +179,7 @@ do_backup() {
 
   # 连通性预检：连不上要明确报错，不要产出 0 字节备份
   if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" >/dev/null 2>&1; then
-    die "数据库不可达: $DB_USER@$DB_HOST:$DB_PORT/$DB_NAME（先跑 scripts/ensure_postgres.sh）"
+    die "数据库不可达: $DB_USER@$DB_HOST:$DB_PORT/${DB_NAME}（先跑 scripts/ensure_postgres.sh）"
   fi
 
   local dump_file="$BACKUP_DIR/${DB_NAME}-${STAMP}.dump"
@@ -161,28 +205,38 @@ do_backup() {
   info "  ✅ 数据库: $(du -h "$dump_file" | cut -f1)"
 
   # ── media 归档：每次整包全量 tar -czf（不是增量），文件名带时间戳 ──
+  # 失败时保留 tar 的 stderr（不再 2>/dev/null 掩盖原因），并记 media_failed：
+  # 归档失败一律在结束时非 0 退出（不再只 warn 后假装成功）；media 目录缺失在
+  # --cloud / --require-media 下同样非 0，避免定时任务把「没 media」当成功。
   local media_file=""
-  if [ "${FACHUAN_BACKUP_SKIP_MEDIA:-0}" != "1" ] && [ -d "$MEDIA_DIR" ]; then
+  local media_failed=0
+  if [ "$BACKUP_SKIP_MEDIA" = "1" ]; then
+    info "▶ 跳过 media（FACHUAN_BACKUP_SKIP_MEDIA=1，运维显式选择，不视为失败）"
+  elif [ ! -d "$MEDIA_DIR" ]; then
+    warn "media 目录不存在: ${MEDIA_DIR}，跳过 media"
+    [ "${REQUIRE_MEDIA:-0}" = "1" ] && media_failed=1
+  else
     media_file="$BACKUP_DIR/media-${STAMP}.tar.gz"
     info "▶ 备份 media $MEDIA_DIR → $(basename "$media_file")"
-    if tar -czf "$media_file" -C "$(dirname "$MEDIA_DIR")" "$(basename "$MEDIA_DIR")" 2>/dev/null; then
+    local tar_rc=0
+    tar -czf "$media_file" -C "$(dirname "$MEDIA_DIR")" "$(basename "$MEDIA_DIR")" || tar_rc=$?
+    if [ "$tar_rc" = "0" ]; then
       chmod 600 "$media_file"
       info "  ✅ media: $(du -h "$media_file" | cut -f1)"
     else
       rm -f "$media_file"; media_file=""
-      warn "media 归档失败（数据库备份已成功，不因此整体失败）"
+      media_failed=1
+      warn "media 归档失败（tar 退出码 ${tar_rc}；数据库备份已成功）"
     fi
-  else
-    info "▶ 跳过 media（目录不存在或 FACHUAN_BACKUP_SKIP_MEDIA=1）"
   fi
 
   # ── 可选异机/外置盘副本：单盘故障时数据库和备份一起没了就没意义 ──
-  if [ -n "${FACHUAN_BACKUP_REMOTE:-}" ]; then
-    if mkdir -p "$FACHUAN_BACKUP_REMOTE" 2>/dev/null; then
-      cp -f "$dump_file" "$FACHUAN_BACKUP_REMOTE/" 2>/dev/null && info "  ✅ 已拷贝到 $FACHUAN_BACKUP_REMOTE"
-      [ -n "$media_file" ] && cp -f "$media_file" "$FACHUAN_BACKUP_REMOTE/" 2>/dev/null
+  if [ -n "${BACKUP_REMOTE:-}" ]; then
+    if mkdir -p "$BACKUP_REMOTE" 2>/dev/null; then
+      cp -f "$dump_file" "$BACKUP_REMOTE/" 2>/dev/null && info "  ✅ 已拷贝到 $BACKUP_REMOTE"
+      [ -n "$media_file" ] && cp -f "$media_file" "$BACKUP_REMOTE/" 2>/dev/null
     else
-      warn "异机备份目录不可写: $FACHUAN_BACKUP_REMOTE"
+      warn "异机备份目录不可写: $BACKUP_REMOTE"
     fi
   fi
 
@@ -190,7 +244,7 @@ do_backup() {
   # 默认开启：只要 Admin「云存储账号」里勾选了「作为系统备份目标」，无需改任何配置文件即自动同步
   # （本脚本由 launchd 任务每天 02:30 调用）；设置 FACHUAN_BACKUP_TO_CLOUD=0 可显式关闭。
   local cloud_uploaded=0
-  if [ "${FACHUAN_BACKUP_TO_CLOUD:-1}" != "0" ] || [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
+  if [ "${BACKUP_TO_CLOUD:-1}" != "0" ] || [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
     local py_bin="$BACKEND_DIR/.venv/bin/python"
     if [ -x "$py_bin" ]; then
       local cloud_args=( "$BACKEND_DIR/apiSystem/manage.py" backup_to_cloud --file "$dump_file" )
@@ -199,7 +253,7 @@ do_backup() {
       if "$py_bin" "${cloud_args[@]}"; then
         cloud_uploaded=1
       else
-        warn "云存储同步失败（本地备份已保存于 $BACKUP_DIR）"
+        warn "云存储同步失败（本地备份已保存于 ${BACKUP_DIR}）"
         [ "${CLOUD_UPLOAD:-0}" = "1" ] && exit 1
       fi
     elif [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
@@ -210,8 +264,12 @@ do_backup() {
   prune_old "*.dump"
   prune_old "*.tar.gz"
 
+  if [ "$media_failed" = "1" ]; then
+    die "media 备份失败或缺失（备份不完整，不能当成功；本地数据库备份已保存于 ${BACKUP_DIR}）"
+  fi
+
   info "完成。保留最近 $KEEP 份于 $BACKUP_DIR"
-  if [ -z "${FACHUAN_BACKUP_REMOTE:-}" ] && [ "$cloud_uploaded" != "1" ]; then
+  if [ -z "${BACKUP_REMOTE:-}" ] && [ "$cloud_uploaded" != "1" ]; then
     warn "未设置 FACHUAN_BACKUP_REMOTE 且未启用云端上传：备份与本机同盘，磁盘故障仍会一起丢"
   fi
 }
@@ -220,27 +278,140 @@ do_restore() {
   local file="$1" confirm="${2:-}"
   [ -n "$file" ] || die "用法: backup-db.sh --restore-db <file> --yes"
   [ -f "$file" ] || die "文件不存在: $file"
-  [ "$confirm" = "--yes" ] || die "还原会覆盖当前数据库 $DB_NAME，确认请追加 --yes"
+  [ "$confirm" = "--yes" ] || die "还原会覆盖当前数据库 ${DB_NAME}，确认请追加 --yes"
   command -v pg_restore >/dev/null 2>&1 || die "未找到 pg_restore"
 
+  local err_tmp rc=0 total
+  err_tmp="$(mktemp)"
   info "▶ 还原 $DB_NAME ← $file"
-  info "  （--clean --if-exists：先删同名对象再重建）"
-  PGPASSWORD="${PGPASSWORD:-$(env_get DB_PASSWORD)}" pg_restore \
-    -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
-    --clean --if-exists --no-owner --no-privileges "$file" || true
-  info "还原完成；若有 'does not exist' 类告警属 --clean 正常噪声"
+  info "  （--clean --if-exists --exit-on-error：先删同名对象再重建，任何 SQL 错误立即中止）"
+  if PGPASSWORD="${PGPASSWORD:-$(env_get DB_PASSWORD)}" pg_restore \
+      -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" \
+      --clean --if-exists --exit-on-error --no-owner --no-privileges "$file" 2>"$err_tmp"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    warn "pg_restore 失败（退出码 ${rc}）"
+    if [ -s "$err_tmp" ]; then
+      echo "── pg_restore 错误摘要（前 20 行）──" >&2
+      head -n 20 "$err_tmp" >&2
+      total="$(wc -l < "$err_tmp" | tr -d ' ')"
+      if [ "$total" -gt 20 ]; then
+        echo "…（共 $total 行，已截断）" >&2
+      fi
+    fi
+    rm -f "$err_tmp"
+    die "数据库还原失败（${DB_NAME}），不要当作恢复完成；请按上面的错误修正后重试"
+  fi
+  rm -f "$err_tmp"
+  info "还原完成（--clean --if-exists 已抑制对象不存在噪声；--exit-on-error 保证真错误不会被忽略）"
+}
+
+do_restore_media() {
+  local file="$1" confirm="${2:-}"
+  [ -n "$file" ] || die "用法: backup-db.sh --restore-media <file> --yes"
+  [ -f "$file" ] || die "文件不存在: $file"
+  [ "$confirm" = "--yes" ] || die "还原 media 会替换当前 media 目录 ${MEDIA_DIR}，确认请追加 --yes"
+  command -v tar >/dev/null 2>&1 || die "未找到 tar"
+
+  info "▶ 预检 media 归档 $(basename "$file")"
+  local names entry bad="" verbose line bad_type=""
+  if ! names="$(LC_ALL=C tar -P -tzf "$file" 2>/dev/null)"; then
+    die "media 归档损坏或不可读: $file"
+  fi
+  [ -n "$names" ] || die "media 归档为空: $file"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    case "$entry" in
+      /*) bad="绝对路径条目: $entry"; break ;;
+      ..|../*|*/..|*/../*) bad="包含 .. 的路径条目: $entry"; break ;;
+    esac
+  done <<< "$names"
+  if [ -n "$bad" ]; then
+    die "拒绝解压不安全的 media 归档（${bad}）；归档未改动任何目标文件"
+  fi
+
+  if ! verbose="$(LC_ALL=C tar -P -tvzf "$file" 2>/dev/null)"; then
+    die "media 归档列表不可读: $file"
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      -*) ;;
+      d*) ;;
+      *) bad_type="$line"; break ;;
+    esac
+  done <<< "$verbose"
+  if [ -n "$bad_type" ]; then
+    die "拒绝解压含符号链接/硬链接/设备等特殊条目的 media 归档: $bad_type"
+  fi
+
+  local parent base tmp_dir src old="" p first="" count=0
+  parent="$(dirname "$MEDIA_DIR")"
+  base="$(basename "$MEDIA_DIR")"
+  mkdir -p "$parent" || die "无法创建 media 父目录: $parent"
+  tmp_dir="$(mktemp -d "$parent/.fachuan-restore-media.XXXXXX")" || die "无法创建临时解压目录"
+
+  info "▶ 还原 media $(basename "$file") → ${MEDIA_DIR}（先解到临时目录校验再替换）"
+  if ! tar -xzf "$file" -C "$tmp_dir" --no-same-owner --no-same-permissions; then
+    rm -rf "$tmp_dir"
+    die "media 归档解压失败: $file"
+  fi
+
+  src=""
+  if [ -d "$tmp_dir/$base" ]; then
+    src="$tmp_dir/$base"
+  else
+    for p in "$tmp_dir"/* "$tmp_dir"/.[!.]* "$tmp_dir"/..?*; do
+      [ -e "$p" ] || continue
+      count=$((count + 1))
+      [ -n "$first" ] || first="$p"
+    done
+    if [ "$count" = "1" ] && [ -d "$first" ]; then
+      src="$first"
+    fi
+  fi
+  if [ -z "$src" ]; then
+    rm -rf "$tmp_dir"
+    die "media 归档顶层面目与目标目录不符（期望 $base/ 或单个顶层目录）"
+  fi
+
+  if [ -e "$MEDIA_DIR" ]; then
+    old="${MEDIA_DIR}.before-restore-${STAMP}-$$"
+    if ! mv "$MEDIA_DIR" "$old"; then
+      rm -rf "$tmp_dir"
+      die "无法移开当前 media 目录: $MEDIA_DIR"
+    fi
+  fi
+  if ! mv "$src" "$MEDIA_DIR"; then
+    if [ -n "$old" ]; then
+      mv "$old" "$MEDIA_DIR" 2>/dev/null || true
+    fi
+    rm -rf "$tmp_dir"
+    die "无法放入恢复后的 media 目录: $MEDIA_DIR"
+  fi
+  rm -rf "$tmp_dir"
+  if [ -n "$old" ]; then
+    info "  ℹ 原 media 目录已移到: ${old}（核对无误后自行删除）"
+  fi
+  info "还原完成: $MEDIA_DIR"
 }
 
 main() {
   local mode="backup"
-  local restore_file="" yes_flag=""
+  local restore_file="" restore_media_file="" yes_flag=""
   CLOUD_UPLOAD="${CLOUD_UPLOAD:-0}"
+  REQUIRE_MEDIA=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      --cloud) mode="backup"; CLOUD_UPLOAD=1 ;;
+      --cloud) mode="backup"; CLOUD_UPLOAD=1; REQUIRE_MEDIA=1 ;;
+      --require-media) mode="backup"; REQUIRE_MEDIA=1 ;;
       --list) mode="list"; shift; continue ;;
       --verify) mode="verify"; shift; continue ;;
       --restore-db) mode="restore"; restore_file="${2:-}"; shift 2; continue ;;
+      --restore-media) mode="restore-media"; restore_media_file="${2:-}"; shift 2; continue ;;
       --yes) yes_flag="--yes"; shift; continue ;;
       # 打印开头的连续注释块（不再按行号窗口取，避免头部一改就漏行/漏出代码）
       -h|--help) awk 'NR > 1 && /^#/ {print; next} NR > 1 {exit}' "$0"; exit 0 ;;
@@ -253,6 +424,7 @@ main() {
     list) list_backups ;;
     verify) do_verify ;;
     restore) do_restore "$restore_file" "$yes_flag" ;;
+    restore-media) do_restore_media "$restore_media_file" "$yes_flag" ;;
     backup) do_backup ;;
   esac
 }

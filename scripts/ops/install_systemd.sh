@@ -118,6 +118,29 @@ read_env_value() {
   printf '%s' "${line#*=}" | sed -e 's/#.*$//' -e 's/[[:space:]]//g' -e 's/"//g' -e "s/'//g"
 }
 
+# EnvironmentFile=@REPO@/backend/.env 按字面读取值：systemd 不支持引号/反斜杠转义。
+# 安装/渲染时扫描 backend/.env，发现带引号或反斜杠的赋值只警告（不打印值，避免泄露密钥）。
+warn_env_quoted_values() {
+  [ -f "${ENV_FILE}" ] || return 0
+  local lineno=0 raw val
+  while IFS= read -r raw || [ -n "${raw}" ]; do
+    lineno=$((lineno + 1))
+    case "${raw}" in
+      ''|'#'*|';'*) continue ;;
+    esac
+    case "${raw}" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    val="${raw#*=}"
+    case "${val}" in
+      *\"*|*\'*|*\\*)
+        warn "backend/.env 第 ${lineno} 行含引号或反斜杠：systemd EnvironmentFile 不解析引号/转义，值会按字面传入；请改为裸值"
+        ;;
+    esac
+  done < "${ENV_FILE}"
+}
+
 # web worker 数：WEB_CONCURRENCY > UVICORN_WORKERS > 4。写进 unit 的 Environment 和 --workers，
 # 两处必须同值（否则 uvicorn 起的进程数与 WEB_CONCURRENCY 拓扑判定对不上）。
 resolve_web_workers() {
@@ -198,6 +221,7 @@ render_all_into() {
   done < <(unit_files)
 }
 
+warn_env_quoted_values
 say "仓库根: ${REPO}"
 say "运行用户: ${DEST_USER}"
 say "解释器: ${PY}"

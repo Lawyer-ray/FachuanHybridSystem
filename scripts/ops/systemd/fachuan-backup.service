@@ -6,16 +6,22 @@
 #   journalctl -u fachuan-backup.service -n 50       # 看结果
 #
 # 占位符：@REPO@ 仓库根绝对路径；@USER@ 运行用户（需能读 backend/.env 与 media/）。
-# 备份脚本自己解析 backend/.env 取数据库连接；默认备份目录是 $HOME/.fachuan-backups/db
-# （HOME 由 systemd 按 User= 的 passwd 记录设置）。要换目录/异机目标，在 .env 之外
-# 用 `sudo systemctl edit fachuan-backup.service` 追加 Environment=FACHUAN_DB_BACKUP_DIR=...
-# --cloud：云端同步失败即非 0 退出，失败会体现在 unit 状态里。
+# 备份脚本自己解析 backend/.env 取数据库连接；同时本 unit 用 EnvironmentFile
+# 加载 backend/.env，使 FACHUAN_BACKUP_REMOTE / FACHUAN_BACKUP_SKIP_MEDIA /
+# FACHUAN_DB_BACKUP_DIR / FACHUAN_BACKUP_KEEP / FACHUAN_BACKUP_TO_CLOUD 等
+# 文档化开关对定时任务也生效（与 fachuan-web.service 同口径；.env 值请写裸值，
+# 不要加引号或反斜杠转义）。
+# 覆盖优先级：EnvironmentFile 高于 Environment=，要改开关请直接改 backend/.env
+# （或删掉 .env 里的同名键后再用 `sudo systemctl edit fachuan-backup.service` 追加
+# Environment=...）。默认备份目录是 $HOME/.fachuan-backups/db（HOME 由 systemd 按
+# User= 的 passwd 记录设置）。
+# --cloud：云端同步失败、或 media 归档失败/缺失，均以非 0 退出（unit 状态变红）。
 #
 # ⚠️ 首次 bootstrap 必须先选一（否则 nightly 每天都 fail，unit 状态变 failed）：
 #   (a) 先在 Admin「云存储账号」里配一个勾了「作为系统备份目标」的账号（脚本默认
-#       FACHUAN_BACKUP_TO_CLOUD 开启，没目标就会以非 0 退出）；或
-#   (b) 暂时不上云：sudo systemctl edit fachuan-backup.service 追加
-#       [Service] / Environment=FACHUAN_BACKUP_TO_CLOUD=0
+#       FACHUAN_BACKUP_TO_CLOUD 开启，没目标 / 同步失败都会以非 0 退出）；或
+#   (b) 暂时不上云：在 backend/.env 设 FACHUAN_BACKUP_TO_CLOUD=0
+#       （unit 已加载 .env，无需再写 systemctl edit drop-in）。
 # 本地落地目录与保留份数仍照常生效，只是不做云端同步。
 
 [Unit]
@@ -27,6 +33,10 @@ Wants=network-online.target
 Type=oneshot
 User=@USER@
 WorkingDirectory=@REPO@
+# .env 由脚本自己也会读；这里再喂一份给进程环境（systemd 不支持引号/转义，值请写裸值）。
+# 其它 service 同款写法的说明见 fachuan-web.service:26-28；备份定时任务必须读 .env，
+# 否则 .env 里文档化的 FACHUAN_BACKUP_* 开关对 systemd 定时任务不生效（V3-11-3）。
+EnvironmentFile=@REPO@/backend/.env
 ExecStart=/usr/bin/env bash @REPO@/scripts/backup-db.sh --cloud
 StandardOutput=journal
 StandardError=journal

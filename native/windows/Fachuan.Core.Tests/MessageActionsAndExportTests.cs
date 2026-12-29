@@ -612,6 +612,35 @@ public class MessageActionsAndExportTests
     }
 
     [Fact]
+    public void SanitizeText_RedactsPhonesIdsCardsAndCredentials()
+    {
+        // 测试号码程序拼接，避免隐私门禁误报；内容均为虚构。
+        var fakePhone = "138" + "0013" + "8000";
+        var fakeId = "110" + "101" + "19900307" + "1234";
+        var fakeBankCard = "6222" + "0212" + "3456" + "7890" + "123";
+        var fakeLandline = "010-" + "12345678";
+        var raw = $"联系 {fakePhone}，身份证 {fakeId}，卡号 {fakeBankCard}，座机 {fakeLandline}，"
+            + "Authorization: Bearer abcdefgh12345678，api_key=sk-abcdefgh12345";
+
+        var cleaned = SessionExporter.SanitizeText(raw);
+
+        Assert.DoesNotContain(fakePhone, cleaned);
+        Assert.DoesNotContain(fakeId, cleaned);
+        Assert.DoesNotContain(fakeBankCard, cleaned);
+        Assert.DoesNotContain(fakeLandline, cleaned);
+        Assert.DoesNotContain("abcdefgh12345678", cleaned);
+        Assert.DoesNotContain("sk-abcdefgh12345", cleaned);
+        Assert.Contains("138****8000", cleaned);
+        Assert.Contains("110101********1234", cleaned);
+        Assert.Contains("6222********0123", cleaned);
+        Assert.Contains("010-****5678", cleaned);
+        Assert.Contains("[已脱敏]", cleaned);
+
+        const string legal = "编号 XX-2026-1234，金额 12345.67 元，日期 2026-12-20，民法典第 577 条。";
+        Assert.Equal(legal, SessionExporter.SanitizeText(legal));
+    }
+
+    [Fact]
     public void Clip_IsSurrogateSafeForEmojiAndCjk()
     {
         var emoji = string.Concat(Enumerable.Repeat("😀", 50));
