@@ -131,6 +131,7 @@ public struct LegalTableView: View {
 
     @State private var measuredWidth: CGFloat = 0
     @State private var contentOrigin: CGPoint = .zero
+    @State private var showFullscreen = false
     @Environment(\.fachuanPrivacyShielded) private var environmentPrivacyShielded
 
     private enum Metrics {
@@ -181,6 +182,7 @@ public struct LegalTableView: View {
                 .onAppear { measuredWidth = proxy.size.width }
                 .onChange(of: proxy.size.width) { _, width in measuredWidth = width }
         })
+        .legalTableFullscreen(header: header, rows: rows, inline: inline, isPresented: $showFullscreen)
     }
 
     // MARK: 顶部工具条
@@ -203,6 +205,9 @@ public struct LegalTableView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("复制表格 TSV")
             }
+            LegalTableToolbarActions(header: header, rows: rows,
+                privacyBlocked: environmentPrivacyShielded || FachuanFilePreviewAccess.isPrivacyShielded(),
+                showFullscreen: $showFullscreen)
             if let onExportXLSX, columnCount > 0 {
                 Button("导出 .xlsx") { onExportXLSX() }
                     .fachuanFont(.micro)
@@ -270,16 +275,18 @@ public struct LegalTableView: View {
         widths: [CGFloat]
     ) -> some View {
         let totalWidth = widths.reduce(0, +)
-        let contentHeight = Metrics.headerHeight + CGFloat(rows.count) * Metrics.rowHeight
+        let heights = MarkdownTableText.rowHeights(header: header, rows: rows, widths: widths)
+        let contentHeight = Metrics.headerHeight + heights.reduce(0, +)
         let tableHeight = min(max(contentHeight, Metrics.headerHeight), Metrics.maxTableHeight)
         let headerRow = wideRow(header, columnCount: columnCount, kinds: kinds, widths: widths,
-                                isHeader: true, background: FachuanColor.muted)
+                                rowHeight: Metrics.headerHeight, isHeader: true, background: FachuanColor.muted)
         return ZStack(alignment: .topLeading) {
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
                     headerRow
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         wideRow(row, columnCount: columnCount, kinds: kinds, widths: widths,
+                                rowHeight: heights.indices.contains(index) ? heights[index] : Metrics.rowHeight,
                                 isHeader: false, background: index % 2 == 1 ? FachuanColor.muted : FachuanColor.card)
                     }
                 }
@@ -302,7 +309,7 @@ public struct LegalTableView: View {
                 .offset(x: contentOrigin.x)
 
             // 首列冻结：固定覆盖在可视区最左侧，正文行按纵向位移对齐滚动。
-            frozenColumn(kinds: kinds, widths: widths, tableHeight: tableHeight)
+            frozenColumn(kinds: kinds, widths: widths, heights: heights, tableHeight: tableHeight)
         }
         .frame(height: tableHeight)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -320,6 +327,7 @@ public struct LegalTableView: View {
         columnCount: Int,
         kinds: [LegalTableParsing.ColumnKind],
         widths: [CGFloat],
+        rowHeight: CGFloat,
         isHeader: Bool,
         background: Color
     ) -> some View {
@@ -328,11 +336,11 @@ public struct LegalTableView: View {
                 let value = column < cells.count ? cells[column] : ""
                 let kind = column < kinds.count ? kinds[column] : .text
                 let width = column < widths.count ? widths[column] : 96
-                wideCell(value, rowCells: cells, kind: kind, width: width, isHeader: isHeader, background: background)
+                wideCell(value, rowCells: cells, kind: kind, width: width, height: rowHeight,
+                         isHeader: isHeader, background: background)
             }
         }
-        .frame(width: widths.reduce(0, +), height: isHeader ? Metrics.headerHeight : Metrics.rowHeight,
-               alignment: .leading)
+        .frame(width: widths.reduce(0, +), height: rowHeight, alignment: .leading)
         .background(background)
     }
 
@@ -341,15 +349,16 @@ public struct LegalTableView: View {
         rowCells: [String],
         kind: LegalTableParsing.ColumnKind,
         width: CGFloat,
+        height: CGFloat,
         isHeader: Bool,
         background: Color
     ) -> some View {
         let trailing = kind.isTrailingAligned
         return HStack(spacing: 0) {
-            cellText(value, kind: kind, isHeader: isHeader, lineLimit: 2)
+            cellText(value, kind: kind, isHeader: isHeader, lineLimit: nil)
                 .padding(.horizontal, FachuanSpacing.sm)
                 .frame(width: max(width - 1, 1),
-                       height: isHeader ? Metrics.headerHeight : Metrics.rowHeight,
+                       height: height,
                        alignment: trailing ? .trailing : .leading)
             Rectangle()
                 .fill(FachuanColor.border)
@@ -363,19 +372,23 @@ public struct LegalTableView: View {
     private func frozenColumn(
         kinds: [LegalTableParsing.ColumnKind],
         widths: [CGFloat],
+        heights: [CGFloat],
         tableHeight: CGFloat
     ) -> some View {
         let frozenWidth = widths.first ?? 96
         let kind = kinds.first ?? .text
         let bodyRows = VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                wideCell(row.first ?? "", rowCells: row, kind: kind, width: frozenWidth, isHeader: false,
+                wideCell(row.first ?? "", rowCells: row, kind: kind, width: frozenWidth,
+                         height: heights.indices.contains(index) ? heights[index] : Metrics.rowHeight,
+                         isHeader: false,
                          background: index % 2 == 1 ? FachuanColor.muted : FachuanColor.card)
             }
         }
         let viewportHeight = max(tableHeight - Metrics.headerHeight, 0)
         return VStack(spacing: 0) {
-            wideCell(header.first ?? "", rowCells: header, kind: kind, width: frozenWidth, isHeader: true,
+            wideCell(header.first ?? "", rowCells: header, kind: kind, width: frozenWidth,
+                     height: Metrics.headerHeight, isHeader: true,
                      background: FachuanColor.muted)
             Color.clear
                 .frame(width: frozenWidth, height: viewportHeight)
