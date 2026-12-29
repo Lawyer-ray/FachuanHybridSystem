@@ -25,6 +25,12 @@ KEYLESS_API_KEY = "fachuan-no-key"  # pragma: allowlist secret
 
 #: 100.64.0.0/10（Tailscale 等 CGNAT 地址，Python 的 ``is_private`` 不覆盖它）。
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
+#: RFC 5737 文档保留网段（TEST-NET-1/2/3）：Python 判 is_private=True，但不是真实私网。
+_DOCUMENTATION_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+)
 
 
 def _clean_host(host: str) -> str:
@@ -47,6 +53,10 @@ def is_local_or_private_url(base_url: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
+        return False
+    # 文档保留地址（TEST-NET-1/2/3，RFC 5737）在 Python 里 is_private=True；它们不指向
+    # 任何真实内网服务，应按「非本机/非私网」处理，避免被当成可信内网地址绕过明文 HTTP 检查。
+    if any(ip in network for network in _DOCUMENTATION_NETWORKS):
         return False
     return bool(
         ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified or (ip.version == 4 and ip in _CGNAT)

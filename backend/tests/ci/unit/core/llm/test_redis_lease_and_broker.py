@@ -561,7 +561,7 @@ class TestCentralKeyBrokerASGI:
     def _provider(keys: list[str], concurrency: int = 2) -> OpenAIProviderConfig:
         return OpenAIProviderConfig(
             name="law-gw",
-            base_url="http://gateway.internal:4000/v1",
+            base_url="http://gateway.local:4000/v1",
             api_keys=keys,
             default_model="kimi-2.6",
             extra_models=["kimi-2.6"],

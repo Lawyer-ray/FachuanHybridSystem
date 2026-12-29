@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING, Any, NoReturn, cast
+from urllib.parse import urlsplit
 
 import httpx2 as httpx
 import openai
@@ -15,7 +16,14 @@ import openai
 from apps.core.http.model_egress import model_origin_allowed
 from apps.core.llm import gateway_profile
 from apps.core.llm.config import LLMConfig
-from apps.core.llm.exceptions import LLMAPIError, LLMAuthenticationError, LLMError, LLMNetworkError, LLMTimeoutError
+from apps.core.llm.exceptions import (
+    LLMAPIError,
+    LLMAuthenticationError,
+    LLMBackendUnavailableError,
+    LLMError,
+    LLMNetworkError,
+    LLMTimeoutError,
+)
 from apps.core.llm.key_pool import KeyPool as _KeyPool
 from apps.core.llm.key_pool import (
     SlotLease,
@@ -25,7 +33,7 @@ from apps.core.llm.key_pool import (
     rate_limit_wait_seconds,
     shared_pool,
 )
-from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, api_key_is_placeholder
+from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, api_key_is_placeholder, is_local_or_private_url
 
 from .base import BackendConfig, ILLMBackend, LLMResponse, LLMStreamChunk, LLMUsage, OpenAIProviderConfig
 
@@ -71,22 +79,26 @@ def _usage_tokens(response: Any) -> int:
 
 
 def _pick_provider(providers: list[OpenAIProviderConfig], model: str) -> OpenAIProviderConfig | None:
-    """按模型名匹配平台；未匹配时返回优先级最高的启用平台（并记录告警）。"""
+    """按模型名匹配平台；显式模型无任何平台声明时 fail-closed 返回 ``None``。
+
+    只有未指定模型（空串/None）才取优先级最高的启用平台作为默认平台选择；
+    显式传入的模型必须出现在某个启用平台的 ``all_models`` 中，否则不再静默
+    回退到最高优先级平台（可能把案件内容发往另一家/外部网关）。
+    """
     enabled = [p for p in providers if p.enabled]
     if not enabled:
         return None
-    fallback = min(enabled, key=lambda p: (p.priority, p.name))
     used = (model or "").strip()
     if not used:
-        return fallback
+        return min(enabled, key=lambda p: (p.priority, p.name))
     for p in enabled:
         if used in p.all_models:
             return p
     logger.warning(
-        "模型未被任何平台声明支持，回退到最高优先级平台",
-        extra={"model": used, "fallback_provider": fallback.name},
+        "模型未被任何平台声明支持，拒绝路由（fail-closed）",
+        extra={"model": used},
     )
-    return fallback
+    return None
 
 
 def _pick_embedding_provider(providers: list[OpenAIProviderConfig], model: str) -> OpenAIProviderConfig | None:
@@ -99,11 +111,86 @@ def _pick_embedding_provider(providers: list[OpenAIProviderConfig], model: str) 
         for p in enabled:
             if used in p.all_models or (p.embedding_model or "").strip() == used:
                 return p
-    else:
-        with_embedding = [p for p in enabled if (p.embedding_model or "").strip()]
-        if with_embedding:
-            return min(with_embedding, key=lambda p: (p.priority, p.name))
+        logger.warning(
+            "向量模型未被任何平台声明支持，拒绝路由（fail-closed）",
+            extra={"model": used},
+        )
+        return None
+    with_embedding = [p for p in enabled if (p.embedding_model or "").strip()]
+    if with_embedding:
+        return min(with_embedding, key=lambda p: (p.priority, p.name))
     return min(enabled, key=lambda p: (p.priority, p.name))
+
+
+def _raise_model_not_declared(model: str) -> NoReturn:
+    """显式模型没有任何启用平台声明：fail-closed，不静默换平台。"""
+    logger.warning(
+        "模型未被任何 AI 平台声明，拒绝路由（fail-closed）",
+        extra={"model": model},
+    )
+    raise LLMBackendUnavailableError(
+        message=f"模型 {model} 未被任何启用的 AI 平台声明，已拒绝路由",
+        errors={"detail": "model not declared by any enabled LLMProvider", "model": model},
+    )
+
+
+def _validate_model_base_url(base_url: str) -> None:
+    """拒绝向非本机/内网主机使用明文 HTTP 发送模型请求（防密钥与案件内容明文外发）。"""
+    url = (base_url or "").strip()
+    if not url:
+        return
+    parts = urlsplit(url)
+    if parts.scheme == "http" and not is_local_or_private_url(url):
+        logger.warning(
+            "拒绝向公网 AI 平台使用明文 HTTP 发送请求",
+            extra={"base_url": url},
+        )
+        raise LLMAPIError(
+            message="禁止向非本机/内网 AI 平台使用明文 HTTP，请改用 https://",
+            code="LLM_INSECURE_BASE_URL",
+            status_code=400,
+            errors={"detail": "plain http to public model endpoint rejected"},
+        )
+
+
+def _plan_fallbacks(
+    providers: list[OpenAIProviderConfig],
+    primary_model: str,
+    candidates: list[str],
+) -> list[tuple[str, OpenAIProviderConfig | None]]:
+    """为降级候选解析实际目标平台（同平台回退优先，绝不静默跨到未声明平台）。
+
+    - 候选出现在某启用平台的 ``all_models`` → 走该平台（显式声明目标平台才允许跨平台）；
+    - 候选没有任何平台声明、但列在主平台的 ``fallback_models`` → 固定走主平台（同平台回退）；
+    - 其余候选跳过。
+    """
+    if not candidates:
+        return []
+    primary = _pick_provider(providers, primary_model)
+    primary_fallbacks: set[str] = set()
+    if primary is not None:
+        primary_fallbacks = {
+            name
+            for name in gateway_profile.fallback_chain(primary_model, primary.fallback_models)
+            if name != primary_model
+        }
+    plan: list[tuple[str, OpenAIProviderConfig | None]] = []
+    for candidate in candidates:
+        target = _pick_provider(providers, candidate)
+        if primary is not None and candidate in primary.all_models:
+            # 同平台内回退优先：主平台自己声明了该模型，不跨平台
+            plan.append((candidate, primary))
+            continue
+        if target is not None and candidate in target.all_models:
+            # 跨平台仅在目标平台显式声明该模型时允许
+            plan.append((candidate, target))
+            continue
+        if primary is not None and candidate in primary_fallbacks:
+            # 未在任何平台声明但列在主平台 fallback_models：只留在主平台
+            plan.append((candidate, primary))
+            continue
+        logger.warning("降级候选模型未被任何平台声明，跳过", extra={"model": candidate})
+    return plan
 
 
 async def _arelease_slot(pool: _KeyPool, lease: SlotLease, **kwargs: Any) -> None:
@@ -186,21 +273,37 @@ class OpenAICompatibleBackend:
             return list(self._config.providers)
         return []
 
-    def _resolve_provider(self, model: str | None) -> OpenAIProviderConfig | None:
+    def _all_providers(self) -> list[OpenAIProviderConfig]:
         providers = self._providers_from_config()
         if not providers:
             from apps.core.services.llm_provider_service import LLMProviderService
 
             providers = LLMProviderService.get_providers()
-        return _pick_provider(providers, model or "")
+        return providers
 
-    async def _aresolve_provider(self, model: str | None) -> OpenAIProviderConfig | None:
+    async def _aall_providers(self) -> list[OpenAIProviderConfig]:
         providers = self._providers_from_config()
         if not providers:
             from apps.core.services.llm_provider_service import LLMProviderService
 
             providers = await LLMProviderService.aget_providers()
-        return _pick_provider(providers, model or "")
+        return providers
+
+    def _resolve_provider(self, model: str | None) -> OpenAIProviderConfig | None:
+        used = (model or "").strip()
+        providers = self._all_providers()
+        provider = _pick_provider(providers, used)
+        if provider is None and used and any(p.enabled for p in providers):
+            _raise_model_not_declared(used)
+        return provider
+
+    async def _aresolve_provider(self, model: str | None) -> OpenAIProviderConfig | None:
+        used = (model or "").strip()
+        providers = await self._aall_providers()
+        provider = _pick_provider(providers, used)
+        if provider is None and used and any(p.enabled for p in providers):
+            _raise_model_not_declared(used)
+        return provider
 
     def _resolve_embedding_provider(self, model: str) -> OpenAIProviderConfig | None:
         providers = self._providers_from_config()
@@ -476,6 +579,7 @@ class OpenAICompatibleBackend:
 
     def _build_sync_client(self, api_key: str, base_url: str, timeout_seconds: float) -> openai.OpenAI:
         timeout_val = float(timeout_seconds)
+        _validate_model_base_url(base_url)
         if not model_origin_allowed(base_url):
             raise LLMAPIError(message="当前部署未批准此模型服务地址")
         cache_key = (api_key, base_url, timeout_val)
@@ -521,6 +625,7 @@ class OpenAICompatibleBackend:
     async def _build_async_client(self, api_key: str, base_url: str, timeout_seconds: float) -> openai.AsyncOpenAI:
         timeout_val = float(timeout_seconds)
         loop_id = id(asyncio.get_running_loop())
+        _validate_model_base_url(base_url)
         if not model_origin_allowed(base_url):
             raise LLMAPIError(message="当前部署未批准此模型服务地址")
         cache_key = (loop_id, api_key, base_url, timeout_val)
@@ -666,25 +771,22 @@ class OpenAICompatibleBackend:
 
     # ── API 方法 ─────────────────────────────────────────────────────────────
 
-    def _fallback_models_for(self, model: str | None) -> list[str]:
-        """该模型降级时可换的候选（Admin ``fallback_models`` → 去重链，排除主模型自身）。
+    def _fallback_attempts_for(self, model: str | None) -> list[tuple[str, OpenAIProviderConfig | None]]:
+        """该模型降级候选及其目标平台（只保留允许的候选）。
 
-        ``fallback_models`` 长期是「僵尸字段」：Admin 里看不到、服务层不加载、只有 pi 会
-        真的降级（审计 P1-10）。配置已能加载（v27.20.7），这里补上**运行时执行**。
-
-        链的拼装与去重由 :func:`apps.core.llm.gateway_profile.fallback_chain` 统一负责——
-        ``OpenAIProviderConfig.fallback_models`` 是 ``list[str]``（不是 DB 原串）。主模型恒在
-        链首，这里排掉它，避免「降级到自己」空转。
+        规则（V2-new-7 fail-closed）：候选若被某启用平台在 ``all_models`` 里显式声明，
+        允许路由到该平台；若没有任何平台声明但列在主平台的 ``fallback_models`` 里，
+        只允许留在**主平台**（同平台回退），不静默跨平台。
         """
         used = (model or self.default_model or "").strip()
         provider = self._resolve_provider(used)
         if provider is None:
             return []
         chain = gateway_profile.fallback_chain(used, provider.fallback_models)
-        return [name for name in chain if name != used]
+        candidates = [name for name in chain if name != used]
+        return _plan_fallbacks(self._all_providers(), used, candidates)
 
-    async def _afallback_models_for(self, model: str | None) -> list[str]:
-        """:meth:`_fallback_models_for` 的异步孪生：走 ``_aresolve_provider``，不在事件循环里同步读 ORM。"""
+    async def _afallback_attempts_for(self, model: str | None) -> list[tuple[str, OpenAIProviderConfig | None]]:
         used = (model or (self._config.default_model if self._config else "") or "").strip()
         if not used:
             used = (await LLMConfig.get_openai_compatible_model_async()).strip()
@@ -692,7 +794,16 @@ class OpenAICompatibleBackend:
         if provider is None:
             return []
         chain = gateway_profile.fallback_chain(used, provider.fallback_models)
-        return [name for name in chain if name != used]
+        candidates = [name for name in chain if name != used]
+        return _plan_fallbacks(await self._aall_providers(), used, candidates)
+
+    def _fallback_models_for(self, model: str | None) -> list[str]:
+        """该模型降级时可换的候选（已按 fail-closed 规则过滤平台声明）。"""
+        return [name for name, _provider in self._fallback_attempts_for(model)]
+
+    async def _afallback_models_for(self, model: str | None) -> list[str]:
+        """:meth:`_fallback_models_for` 的异步孪生：走 ``_aresolve_provider``，不在事件循环里同步读 ORM。"""
+        return [name for name, _provider in await self._afallback_attempts_for(model)]
 
     def chat(
         self,
@@ -715,11 +826,11 @@ class OpenAICompatibleBackend:
             # 429 只换 Key 不换模型；所有后端都不可用时再降级等于把整链重打一遍。
             if not gateway_profile.is_retryable(error):
                 raise
-            fallbacks = self._fallback_models_for(model)
-            if not fallbacks:
+            attempts = self._fallback_attempts_for(model)
+            if not attempts:
                 raise
             last_error: Exception | None = None
-            for candidate in fallbacks:
+            for candidate, target_provider in attempts:
                 logger.warning(
                     "主模型失败，按 fallback_models 重试: %s → %s（原因 %s）",
                     model or self.default_model,
@@ -727,7 +838,14 @@ class OpenAICompatibleBackend:
                     type(error).__name__,
                 )
                 try:
-                    return self._chat_primary(messages, candidate, temperature, max_tokens, **dict(kwargs))
+                    return self._chat_primary(
+                        messages,
+                        candidate,
+                        temperature,
+                        max_tokens,
+                        provider_override=target_provider,
+                        **dict(kwargs),
+                    )
                 except gateway_profile.RETRYABLE_EXCEPTIONS as candidate_error:
                     # 备选模型也按同一判定：不可重试（400 / 429 / 鉴权）立即抛，不把整条链打完。
                     if not gateway_profile.is_retryable(candidate_error):
@@ -752,7 +870,8 @@ class OpenAICompatibleBackend:
         **kwargs: Any,
     ) -> LLMResponse:
         used_model = model or self.default_model
-        provider = self._resolve_provider(used_model)
+        provider_override = kwargs.pop("provider_override", None)
+        provider = provider_override or self._resolve_provider(used_model)
         request_timeout = float(kwargs.pop("timeout_seconds", provider.timeout if provider else self.timeout))
         # 单次调用级的思考开关（None = 沿用平台配置）
         thinking_override = kwargs.pop("enable_thinking", None)
@@ -859,11 +978,11 @@ class OpenAICompatibleBackend:
         except gateway_profile.RETRYABLE_EXCEPTIONS as error:
             if not gateway_profile.is_retryable(error):
                 raise
-            fallbacks = await self._afallback_models_for(model)
-            if not fallbacks:
+            attempts = await self._afallback_attempts_for(model)
+            if not attempts:
                 raise
             last_error: Exception | None = None
-            for candidate in fallbacks:
+            for candidate, target_provider in attempts:
                 logger.warning(
                     "主模型失败，按 fallback_models 重试: %s → %s（原因 %s）",
                     model or (self._config.default_model if self._config else "") or "default",
@@ -871,7 +990,14 @@ class OpenAICompatibleBackend:
                     type(error).__name__,
                 )
                 try:
-                    return await self._achat_primary(messages, candidate, temperature, max_tokens, **dict(kwargs))
+                    return await self._achat_primary(
+                        messages,
+                        candidate,
+                        temperature,
+                        max_tokens,
+                        provider_override=target_provider,
+                        **dict(kwargs),
+                    )
                 except gateway_profile.RETRYABLE_EXCEPTIONS as candidate_error:
                     if not gateway_profile.is_retryable(candidate_error):
                         raise
@@ -896,7 +1022,8 @@ class OpenAICompatibleBackend:
         used_model = model or (
             self._config.default_model if self._config else await LLMConfig.get_openai_compatible_model_async()
         )
-        provider = await self._aresolve_provider(used_model)
+        provider_override = kwargs.pop("provider_override", None)
+        provider = provider_override or await self._aresolve_provider(used_model)
         if provider is not None:
             default_timeout = float(provider.timeout)
         elif self._config and self._config.timeout:
@@ -1206,6 +1333,8 @@ class OpenAICompatibleBackend:
             used_model = requested_model or (provider.embedding_model or "").strip()
             default_timeout = float(provider.timeout)
         else:
+            if requested_model and any(p.enabled for p in self._all_providers()):
+                _raise_model_not_declared(requested_model)
             base_url = self.base_url
             used_model = requested_model
             default_timeout = float(self.timeout)
@@ -1273,6 +1402,8 @@ class OpenAICompatibleBackend:
             used_model = requested_model or (provider.embedding_model or "").strip()
             default_timeout = float(provider.timeout)
         else:
+            if requested_model and any(p.enabled for p in await self._aall_providers()):
+                _raise_model_not_declared(requested_model)
             base_url, _ = await self._aendpoint_for(None)
             used_model = requested_model
             if self._config and self._config.timeout:

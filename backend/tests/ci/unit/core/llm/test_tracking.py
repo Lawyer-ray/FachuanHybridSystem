@@ -134,7 +134,7 @@ class TestArecordLlmCallAsyncProviderAttribution:
             patch.object(tracking, "is_tracking_enabled_async", new_callable=AsyncMock, return_value=True),
             patch("apps.core.models.LLMCallRecord.objects.acreate", new_callable=AsyncMock) as mock_create,
         ):
-            await tracking.arecord_llm_call(**_write_kwargs())
+            await tracking.arecord_llm_call(**{**_write_kwargs(), "model": "m2"})
 
         assert mock_create.call_args.kwargs["provider"] == "平台乙"
 

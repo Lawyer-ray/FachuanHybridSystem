@@ -119,7 +119,7 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedisEval:
 def _provider(keys: list[str], concurrency: int = 2) -> OpenAIProviderConfig:
     return OpenAIProviderConfig(
         name=_PROVIDER_NAME,
-        base_url="http://gateway.internal:4000/v1",
+        base_url="http://gateway.local:4000/v1",
         api_keys=keys,
         default_model="kimi-2.6",
         extra_models=["kimi-2.6"],
@@ -462,7 +462,7 @@ def test_keyless_provider_passthrough_stays_lease_free(fake_redis: _FakeRedisEva
     """无 Key 平台（本地免鉴权 vLLM）照旧直连透传，不占槽位也不带 authorization。"""
     provider = OpenAIProviderConfig(
         name=_PROVIDER_NAME,
-        base_url="http://gateway.internal:4000/v1",
+        base_url="http://gateway.local:4000/v1",
         api_keys=[],
         default_model="local-vllm",
         extra_models=["local-vllm"],
@@ -762,3 +762,64 @@ def test_multi_token_rejected_when_only_blank_entries(monkeypatch: pytest.Monkey
     assert broker.broker_auth_tokens() == ()
     with pytest.raises(RuntimeError, match=broker.BROKER_TOKEN_ENV):
         broker._ensure_safe_binding("127.0.0.1")
+
+
+# ─── 9. V2-new-7 / V2-new-8：未声明模型 fail-closed + 公网明文拒绝 ──────────────
+
+
+def test_unknown_model_rejected_with_model_not_declared(fake_redis: _FakeRedisEval) -> None:
+    """显式模型未被任何启用平台声明：503 model_not_declared，绝不回落最高优先级平台。"""
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        seen: list[str] = []
+
+        def _handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request.url.path)
+            return httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
+        async with _asgi_client(app) as client:
+            resp = await client.post("/v1/chat/completions", json={"model": "unknown-model"})
+            assert resp.status_code == 503
+            assert resp.json()["error"]["code"] == "model_not_declared"
+            assert seen == [], "未声明模型不应发往任何上游"
+            # 未指定模型（空 model）仍允许按默认平台选择
+            ok = await client.post("/v1/models", json={})
+            assert ok.status_code == 200
+            assert seen == ["/v1/models"]
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_public_http_upstream_rejected_by_broker(fake_redis: _FakeRedisEval) -> None:
+    """公网明文 HTTP base_url 不转发（provider_misconfigured）。"""
+    provider = OpenAIProviderConfig(
+        name=_PROVIDER_NAME,
+        base_url="http://198.51.100.20:8000/v1",
+        api_keys=["dummy-key"],
+        default_model="kimi-2.6",
+        extra_models=["kimi-2.6"],
+        concurrency_per_key=1,
+        timeout=60,
+        enabled=True,
+    )
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(lambda _r: pytest.fail("公网明文 HTTP 不应转发上游"))
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
+        async with _asgi_client(app) as client:
+            resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+            assert resp.status_code == 503
+            assert resp.json()["error"]["code"] == "provider_misconfigured"
+        await upstream.aclose()
+
+    asyncio.run(_run())

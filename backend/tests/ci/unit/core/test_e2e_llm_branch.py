@@ -335,11 +335,12 @@ class TestInitializeDefaultE2E:
         row = LLMProvider.objects.get()
         assert row.name == "律所 kimi"
         assert row.default_model == "kimi26"
-        assert row.base_url
+        # V2-new-8：base_url 留空且不自动启用（不再内置公网明文 HTTP 网关）
+        assert row.base_url == ""
         assert row.api_keys == ""
         assert row.concurrency_per_key == 3
         assert row.priority == 10
-        assert row.enabled is True
+        assert row.enabled is False
 
     @pytest.mark.django_db
     def test_idempotent_when_exists(self) -> None:
@@ -355,11 +356,10 @@ class TestInitializeDefaultE2E:
 
     @pytest.mark.django_db
     def test_initialize_default_then_get_providers(self) -> None:
-        """初始化后清过缓存，get_providers 应读到新创建的默认平台。"""
+        """初始化后清过缓存：未启用的默认模板平台不会进入启用列表（不会发请求）。"""
         LLMProviderService.initialize_default()
         providers = LLMProviderService.get_providers()
-        assert [p.name for p in providers] == ["律所 kimi"]
-        assert providers[0].default_model == "kimi26"
+        assert providers == []
 
 
 # ── 场景 2：ParseProviderService ──────────────────────────────────────────────

@@ -44,6 +44,7 @@ class TestIsLocalOrPrivateUrl:
             "http://152.16.10.110:4000/v1",
             "https://api.openai.com/v1",
             "http://8.8.8.8/v1",
+            "http://192.0.2.10:8000/v1",
             "",
             "   ",
             "not a url",

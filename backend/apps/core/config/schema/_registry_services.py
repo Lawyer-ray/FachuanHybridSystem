@@ -9,8 +9,8 @@ def register_service_configs(registry: dict[str, ConfigField]) -> None:
     registry["services.openai_compatible.base_url"] = ConfigField(
         name="services.openai_compatible.base_url",
         type=str,
-        # 默认网关 URL 可经 LLM_DEFAULT_BASE_URL 环境变量替换（回退值保持原网关，行为零变化）
-        default=os.environ.get("LLM_DEFAULT_BASE_URL", "http://116.196.92.175:8001/v1"),
+        # 安全（V2-new-8）：不内置公网明文 HTTP 默认网关；留空由管理员在「AI 平台」填写
+        default=os.environ.get("LLM_DEFAULT_BASE_URL", "").strip(),
         env_var="OPENAI_COMPATIBLE_BASE_URL",
         description="OpenAI-compatible API 基础 URL",
     )

@@ -201,6 +201,9 @@ class TestModelFallbackChain:
             default_model="kimi-2.6",
             fallback_models=fallback_models,
         )
+        # 降级候选需由平台显式声明才允许路由（V2-new-7 fail-closed）；
+        # 主模型要在 all_models 中可解析。
+        provider.extra_models = ["glm53", "kimi-2.6(Anthropic)", "qwen3"]
         return OpenAICompatibleBackend(config=_cfg(providers=[provider]))
 
     def _calls_until_error(self, backend: Any, error: Exception) -> list[str]:
@@ -632,14 +635,14 @@ class TestBuildSyncClient:
 
         config = _cfg(api_key="sk-test", base_url="http://test")
         backend = OpenAICompatibleBackend(config=config)
-        client = backend._build_sync_client(api_key="sk-test", base_url="http://test", timeout_seconds=30)
+        client = backend._build_sync_client(api_key="sk-test", base_url="http://127.0.0.1:9/v1", timeout_seconds=30)
         assert client is not None
 
     @patch.dict("os.environ", {"LLM_SSL_VERIFY": "true"})
     def test_ssl_verify_enabled(self):
         from apps.core.llm.backends.openai_compatible import OpenAICompatibleBackend
 
-        config = _cfg(api_key="sk-test", base_url="http://test")
+        config = _cfg(api_key="sk-test", base_url="http://127.0.0.1:9/v1")
         backend = OpenAICompatibleBackend(config=config)
-        client = backend._build_sync_client(api_key="sk-test", base_url="http://test", timeout_seconds=30)
+        client = backend._build_sync_client(api_key="sk-test", base_url="http://127.0.0.1:9/v1", timeout_seconds=30)
         assert client is not None
