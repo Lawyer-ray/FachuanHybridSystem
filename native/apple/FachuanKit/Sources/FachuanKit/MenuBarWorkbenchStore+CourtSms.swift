@@ -5,37 +5,31 @@ import Foundation
 extension MenuBarWorkbenchStore {
     // MARK: 法院短信 · 能力 / 列表
 
-    func refreshCourtSmsCount() async {
-        let gen = generation
-        guard let count = try? await api.fetchCourtSmsPendingManualCount(), gen == generation else { return }
-        courtSmsManualCount = max(0, count)
-        courtSmsCountEstablished = true
-    }
-
     public func loadCourtSmsCapability() async {
-        let gen = generation
+        let request = tabRequest
         isLoadingCourtSmsCapability = true
-        defer { if gen == generation { isLoadingCourtSmsCapability = false } }
+        defer { if request == tabRequest { isLoadingCourtSmsCapability = false } }
         do {
             let capability = try await api.fetchCourtSmsCapability()
-            guard gen == generation else { return }
+            guard request == tabRequest, !Task.isCancelled else { return }
             courtSmsCapability = capability
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard request == tabRequest, !Task.isCancelled else { return }
             // 探测失败不挡收短信：按未知处理，真正提交时后端还会再判一次。
             courtSmsCapability = nil
         }
     }
 
     public func loadCourtSms(page: Int = 1, silent: Bool = false) async {
-        let gen = generation
+        let request = UUID()
+        courtSmsListRequest = request
         if !silent {
             isLoadingCourtSms = true
         }
-        defer { if !silent, gen == generation { isLoadingCourtSms = false } }
+        defer { if !silent, request == courtSmsListRequest { isLoadingCourtSms = false } }
         do {
             let response = try await api.fetchCourtSmsList(page: page, pageSize: config.courtSmsPageSize)
-            guard gen == generation else { return }
+            guard request == courtSmsListRequest, !Task.isCancelled else { return }
             courtSmsItems = response.items
             courtSmsTotal = max(0, response.count)
             if !courtSmsCountEstablished {
@@ -44,21 +38,21 @@ extension MenuBarWorkbenchStore {
             }
             clearLoadFailure(silent: silent)
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard request == courtSmsListRequest, !Task.isCancelled else { return }
             recordLoadFailure(MenuBarErrorMessage.message(for: error), silent: silent)
         }
     }
 
     public func loadCourtSmsCaseOptions() async {
-        let gen = generation
+        let request = tabRequest
         isLoadingCourtSmsCaseOptions = true
-        defer { if gen == generation { isLoadingCourtSmsCaseOptions = false } }
+        defer { if request == tabRequest { isLoadingCourtSmsCaseOptions = false } }
         do {
             let rows = try await api.fetchCourtSmsCaseOptions()
-            guard gen == generation else { return }
+            guard request == tabRequest, !Task.isCancelled else { return }
             courtSmsCaseOptions = rows
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard request == tabRequest, !Task.isCancelled else { return }
             lastError = MenuBarErrorMessage.message(for: error)
         }
     }
@@ -430,16 +424,19 @@ extension MenuBarWorkbenchStore {
     }
 
     func refreshCourtSmsAfterTerminal() async {
-        let gen = generation
+        let request = UUID()
+        courtSmsListRequest = request
+        badgeRequests[.courtSms] = request
+        isLoadingCourtSms = false
         async let listRequest = try? api.fetchCourtSmsList(page: 1, pageSize: config.courtSmsPageSize)
         async let countRequest = try? api.fetchCourtSmsPendingManualCount()
         let (list, count) = await (listRequest, countRequest)
-        guard gen == generation else { return }
-        if let list {
+        guard !Task.isCancelled else { return }
+        if courtSmsListRequest == request, let list {
             courtSmsItems = list.items
             courtSmsTotal = max(0, list.count)
         }
-        if let count {
+        if badgeRequests[.courtSms] == request, let count {
             courtSmsManualCount = max(0, count)
             courtSmsCountEstablished = true
         }

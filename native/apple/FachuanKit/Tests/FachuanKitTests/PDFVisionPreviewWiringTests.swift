@@ -212,6 +212,120 @@ final class PDFVisionPreviewWiringTests: XCTestCase {
     // MARK: - 3. 徽标状态机 + 隐私/空态引用边界
 
     @MainActor
+    func testIncrementalSearchMatchesFullSearchAfterOutOfOrderUpdates() {
+        let model = PDFVisionOverlayModel()
+        model.reset(docSHA256: "sample", pageCount: 6)
+        model.setQuery("货 款")
+        func checkPage(_ index: Int, _ lines: [String]) {
+            let page = Self.samplePage(pageIndex: index, docSHA256: "sample", spans: lines.map { Self.sampleSpan($0) })
+            model.ingest(page)
+            let expected = PDFVisionSearchEngine.highlights(in: model.pages, query: model.query, geometries: model.geometries)
+            XCTAssertEqual(model.highlights, expected)
+            XCTAssertEqual(model.highlights(onPage: index), expected.filter { $0.pageIndex == index })
+        }
+        checkPage(4, ["货款", "货款"])
+        model.nextMatch()
+        checkPage(0, ["货", "款"])
+        checkPage(5, ["其余条款"])
+        checkPage(2, ["货款"])
+        XCTAssertEqual(model.activeHighlight?.id, "4:1")
+        XCTAssertEqual(model.activeMatchIndex, 4)
+        checkPage(0, [])
+        checkPage(4, ["其余条款", "货款"])
+        XCTAssertEqual(model.activeHighlight?.id, "4:1")
+        XCTAssertEqual(model.activeMatchIndex, 1)
+        let geometry = VisionCoordinateTransform.PageGeometry(cropBox: CGRect(x: 0, y: 0, width: 600, height: 800), rotation: 90)
+        model.attachGeometry(geometry, forPage: 4)
+        XCTAssertEqual(model.highlights, PDFVisionSearchEngine.highlights(
+            in: model.pages, query: model.query, geometries: model.geometries
+        ))
+        checkPage(4, [])
+        XCTAssertEqual(model.activeHighlight?.id, "2:0")
+        model.reset(docSHA256: "next", pageCount: 1)
+        model.ingest(Self.samplePage(pageIndex: 0, docSHA256: "sample", spans: [Self.sampleSpan("货款")]))
+        XCTAssertTrue(model.pages.isEmpty)
+        XCTAssertTrue(model.highlights.isEmpty)
+    }
+
+    @MainActor
+    func testAnnotationSyncPreservesUntouchedPagesAndUnrelatedAnnotations() throws {
+        let data = try Self.makePDFData(pageCount: 4)
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let original = PDFAnnotation(bounds: CGRect(x: 1, y: 1, width: 10, height: 10), forType: .square, withProperties: nil)
+        original.userName = PDFVisionAnnotationBuilder.author
+        page.addAnnotation(original)
+        let sync = PDFVisionAnnotationSync()
+        let model = PDFVisionOverlayModel()
+        model.reset(docSHA256: "sample", pageCount: 4)
+        model.setQuery("货款")
+        XCTAssertFalse(sync.update(model: model, document: document))
+        func add(_ index: Int, text: String = "货款") {
+            model.ingest(Self.samplePage(pageIndex: index, docSHA256: "sample", spans: [Self.sampleSpan(text)]))
+        }
+        add(0)
+        XCTAssertTrue(sync.update(model: model, document: document))
+        let first = try XCTUnwrap(page.annotations.first { $0 !== original })
+        XCTAssertFalse(sync.update(model: model, document: document))
+        add(2)
+        XCTAssertTrue(sync.update(model: model, document: document))
+        XCTAssertTrue(page.annotations.contains { $0 === first })
+        add(1)
+        add(3)
+        XCTAssertTrue(sync.update(model: model, document: document))
+        XCTAssertTrue(page.annotations.contains { $0 === first })
+        for i in 1..<4 { XCTAssertEqual(document.page(at: i)?.annotations.count, 1) }
+        let untouched = try XCTUnwrap(document.page(at: 2)?.annotations.first)
+        model.nextMatch()
+        XCTAssertTrue(sync.update(model: model, document: document))
+        XCTAssertTrue(document.page(at: 2)?.annotations.first === untouched)
+        XCTAssertEqual(model.activeHighlight?.id, "1:0")
+        add(1, text: "货款已付")
+        XCTAssertTrue(sync.update(model: model, document: document))
+        XCTAssertEqual(document.page(at: 1)?.annotations.first?.contents, "货款已付")
+        model.isPrivacyShielded = true
+        XCTAssertTrue(sync.update(model: model, document: document))
+        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertTrue(page.annotations.first === original)
+        model.isPrivacyShielded = false
+        XCTAssertTrue(sync.update(model: model, document: document))
+        let second = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertTrue(sync.update(model: model, document: second))
+        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertTrue(sync.update(model: nil, document: second))
+        XCTAssertEqual(second.page(at: 0)?.annotations.count, 0)
+    }
+
+    @MainActor
+    func testScanMetadataComputesDigestOnlyWhenAllowed() async throws {
+        let data = try Self.makePDFData(pageCount: 4)
+        let (status, count, digest) = await NativeFilePreviewView.pdfMetadata(data, allowVision: true)
+        XCTAssertEqual(status, .none)
+        XCTAssertEqual(count, 4)
+        XCTAssertEqual(digest, VisionOCRPageCache.documentDigest(of: data))
+        let (_, _, hidden) = await NativeFilePreviewView.pdfMetadata(data, allowVision: false)
+        XCTAssertNil(hidden)
+    }
+
+    @MainActor
+    func testPDFSearchAcceptsOnlyCurrentBatchesAndKeepsFinalMatches() {
+        let coordinator = NativePDFRepresentable.Coordinator()
+        let document = PDFDocument()
+        let selection = PDFSelection(document: document)
+        coordinator.generation = 4
+        coordinator.isSearching = true
+        coordinator.handleBatch(PDFMatchBatch(generation: 3, selections: [selection]))
+        coordinator.handleEnd(3)
+        XCTAssertTrue(coordinator.isSearching)
+        XCTAssertTrue(coordinator.selections.isEmpty)
+        coordinator.handleBatch(PDFMatchBatch(generation: 4, selections: [selection]))
+        coordinator.handleBatch(PDFMatchBatch(generation: 4, selections: [selection]))
+        coordinator.handleEnd(4)
+        XCTAssertFalse(coordinator.isSearching)
+        XCTAssertEqual(coordinator.selections.count, 2)
+    }
+
+    @MainActor
     func testVisionBadgeStateAndPrivacyQuoteBoundary() {
         let model = PDFVisionOverlayModel()
         XCTAssertEqual(model.badgeState, .hidden, "未检测页数时不显示徽标")
@@ -289,7 +403,7 @@ final class PDFVisionPreviewWiringTests: XCTestCase {
             preview.split(whereSeparator: \.isNewline).count, 552,
             "NativePDFPreviewView.swift 不得超过 552 行存量水位"
         )
-        XCTAssertTrue(overlay.contains("PDFVisionAnnotationBuilder.apply(boxes, to: document, activeID: activeID)"))
+        XCTAssertTrue(overlay.contains("visionAnnotations.update(model: overlay, document: document)"))
         XCTAssertTrue(overlay.contains("PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)"))
         XCTAssertTrue(overlay.contains("FachuanFilePreviewAccess.isPrivacyShielded()"))
         XCTAssertTrue(overlay.contains("Image(systemName: icon).fachuanFont(.micro).accessibilityHidden(true)"))

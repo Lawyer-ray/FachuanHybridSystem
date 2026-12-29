@@ -29,7 +29,7 @@ struct PDFMatchBatch: @unchecked Sendable {
 /// PDFKit 在后台查找线程回调；用锁缓冲 + 代际号合并到主线程，阻止旧查询的迟到批次。
 final class PDFFindDelegate: NSObject, PDFDocumentDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var buffer: [(generation: Int, selection: PDFSelection)] = []
+    private var buffer: [PDFSelection] = []
     private var generation = 0
     private var flushScheduled = false
     var onBatch: (@MainActor @Sendable (PDFMatchBatch) -> Void)?
@@ -51,10 +51,11 @@ final class PDFFindDelegate: NSObject, PDFDocumentDelegate, @unchecked Sendable 
     }
 
     func didMatchString(_ instance: PDFSelection) {
+        let arrivalGeneration = currentGeneration()
         guard let copy = instance.copy() as? PDFSelection else { return }
         lock.lock()
-        let arrivalGeneration = generation
-        buffer.append((generation: arrivalGeneration, selection: copy))
+        guard arrivalGeneration == generation else { lock.unlock(); return }
+        buffer.append(copy)
         let shouldSchedule = !flushScheduled
         flushScheduled = true
         lock.unlock()
@@ -76,15 +77,11 @@ final class PDFFindDelegate: NSObject, PDFDocumentDelegate, @unchecked Sendable 
     private func flush() {
         lock.lock()
         flushScheduled = false
-        let pending = buffer
+        // newSession 与入队共用一把锁，缓冲区内始终只有当前代的结果。
+        let batch = PDFMatchBatch(generation: generation, selections: buffer)
         buffer.removeAll()
         lock.unlock()
-        guard !pending.isEmpty else { return }
-        let grouped = Dictionary(grouping: pending, by: { $0.generation })
-        for gen in grouped.keys.sorted() {
-            guard let items = grouped[gen], !items.isEmpty else { continue }
-            onBatch?(PDFMatchBatch(generation: gen, selections: items.map(\.selection)))
-        }
+        if !batch.selections.isEmpty { onBatch?(batch) }
     }
 }
 
@@ -113,7 +110,7 @@ struct NativePDFRepresentable {
         var lastAnchorKey = ""
         var lastLocateRequest = -1
         var selections: [PDFSelection] = []
-        var pendingSelections: [PDFSelection] = []
+        let visionAnnotations = PDFVisionAnnotationSync()
         var isSearching = false
         var activeMatchIndex = 0
         var reportedMatchCount = -1
@@ -143,6 +140,7 @@ struct NativePDFRepresentable {
             debounceTask?.cancel()
             debounceTask = nil
             NotificationCenter.default.removeObserver(self)
+            visionAnnotations.clear()
             if let document = view.document {
                 document.cancelFindString()
                 document.delegate = nil
@@ -162,7 +160,7 @@ struct NativePDFRepresentable {
             }
             generation = findDelegate.newSession()
             selections = []
-            pendingSelections = []
+            visionAnnotations.clear()
             view.highlightedSelections = nil
             isSearching = false
             activeMatchIndex = 0
@@ -183,7 +181,6 @@ struct NativePDFRepresentable {
             debounceTask = nil
             pdfView.document?.cancelFindString()
             generation = findDelegate.newSession()
-            pendingSelections = []
             selections = []
             pdfView.highlightedSelections = nil
             activeMatchIndex = 0
@@ -208,7 +205,6 @@ struct NativePDFRepresentable {
             debounceTask = nil
             pdfView.document?.cancelFindString()
             generation = findDelegate.newSession()
-            pendingSelections = []
             selections = []
             pdfView.highlightedSelections = nil
             activeMatchIndex = 0
@@ -223,7 +219,6 @@ struct NativePDFRepresentable {
             document.cancelFindString()
             let session = findDelegate.newSession()
             generation = session
-            pendingSelections = []
             selections = []
             pdfView.highlightedSelections = nil
             lastNavigatedGeneration = -1
@@ -235,8 +230,7 @@ struct NativePDFRepresentable {
 
         func handleBatch(_ batch: PDFMatchBatch) {
             guard batch.generation == generation else { return }
-            pendingSelections.append(contentsOf: batch.selections)
-            selections = pendingSelections
+            selections.append(contentsOf: batch.selections)
             hostView?.highlightedSelections = selections
             reportSearchIfNeeded()
             navigateIfNeeded()
@@ -244,8 +238,6 @@ struct NativePDFRepresentable {
 
         func handleEnd(_ endedGeneration: Int) {
             guard endedGeneration == generation else { return }
-            selections = pendingSelections
-            hostView?.highlightedSelections = selections
             isSearching = false
             reportSearchIfNeeded()
             navigateIfNeeded()

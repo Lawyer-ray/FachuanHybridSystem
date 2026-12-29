@@ -169,6 +169,7 @@ public struct SessionFindSheet: View {
     @Environment(\.fachuanTextScale) private var textScale
     @FocusState private var queryFocused: Bool
     @State private var isCloseHovered = false
+    @State private var findCache = SessionFindCache()
 
     public init(
         messages: [CopilotMessage],
@@ -186,17 +187,6 @@ public struct SessionFindSheet: View {
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var hits: [SessionFindHit] {
-        let keyword = trimmedQuery
-        guard !keyword.isEmpty else { return [] }
-        var out: [SessionFindHit] = []
-        for message in messages {
-            guard let snippet = SessionFindLayout.snippet(in: message.content, keyword: keyword) else { continue }
-            out.append(SessionFindHit(id: message.id, snippet: snippet, isUser: message.role == .user))
-        }
-        return out
     }
 
     private func closeFind() {
@@ -224,8 +214,9 @@ public struct SessionFindSheet: View {
     }
 
     public var body: some View {
-        let list = hits
-        let hasKeyword = !trimmedQuery.isEmpty
+        let keyword = trimmedQuery
+        let list = findCache.hits(in: messages, keyword: keyword)
+        let hasKeyword = !keyword.isEmpty
         let dividerHeight = FachuanGeometryScale.scaled(SessionFindLayout.sectionSpacing, textScale: textScale)
         let contentPad = FachuanGeometryScale.scaled(SessionFindLayout.panelPadding, textScale: textScale)
 
@@ -471,8 +462,8 @@ public struct SessionFindSheet: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SessionFindLayout.rowSpacing) {
-                    ForEach(Array(list.enumerated()), id: \.offset) { offset, hit in
-                        resultRow(offset: offset, hit: hit)
+                    ForEach(list.indices, id: \.self) { offset in
+                        resultRow(offset: offset, hit: list[offset])
                             .id(offset)
                     }
                 }

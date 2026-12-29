@@ -44,8 +44,16 @@ public struct MenuBarRootView: View {
     @State private var activityMonitor: Any?
     /// 面板窗口是否真的在屏可见：`MenuBarExtra(.window)` 关闭时不一定触发 `onDisappear`，
     /// 由 `MenuBarPanelVisibilityObserver` 监听窗口 occlusion/close 兜底暂停与恢复轮询。
+    #if os(macOS)
+    @State private var isPanelPresented = false
+    #else
     @State private var isPanelPresented = true
-    @State private var hasStartedSession = false
+    #endif
+    @State private var sessionStore: MenuBarWorkbenchStore?
+
+    private var visibleStore: MenuBarWorkbenchStore? {
+        isPanelPresented && isLoggedIn && !isPrivacyShielded ? store : nil
+    }
 
     public init(
         preferences: Binding<MenuBarPreferences>,
@@ -122,48 +130,18 @@ public struct MenuBarRootView: View {
             }
         )
         #endif
-        .onAppear { startSession() }
-        .onDisappear { endSession() }
-        .onChange(of: isPanelPresented) { _, presented in
-            if presented {
-                startSession()
-            } else {
-                endSession()
-            }
+        // 同一可见会话只拉一次。收起、锁屏或更换账号时 SwiftUI 取消上一轮装配。
+        .task(id: visibleStore.map(ObjectIdentifier.init)) {
+            guard !Task.isCancelled else { return }
+            endSession()
+            if let store = visibleStore { await startSession(store) }
         }
+        .onDisappear { endSession() }
         .task(id: store?.lastInfo) {
             guard let info = store?.lastInfo, !info.isEmpty else { return }
             try? await Task.sleep(for: .seconds(2.4))
             guard !Task.isCancelled else { return }
             if store?.lastInfo == info { store?.clearInfo() }
-        }
-        .onChange(of: isPrivacyShielded) { _, shielded in
-            if shielded {
-                showTheatre = false
-                stopIdleTask()
-                // 隐私遮罩生效期间停掉周期静默刷新与后台轮询，解锁后 resumeAfterVisible 会重启。
-                store?.pauseForHidden()
-            } else {
-                installActivityMonitor()
-                startIdleTask()
-                if let store {
-                    if isPanelPresented { store.resumeAfterVisible() }
-                    Task { await store.loadInitial() }
-                }
-            }
-        }
-        .onChange(of: isLoggedIn) { _, loggedIn in
-            if !loggedIn {
-                showTheatre = false
-                stopIdleTask()
-            } else {
-                installActivityMonitor()
-                startIdleTask()
-                if let store {
-                    if isPanelPresented { store.resumeAfterVisible() }
-                    Task { await store.loadInitial() }
-                }
-            }
         }
         .onChange(of: preferences.idleTheatreEnabled) { _, enabled in
             if enabled {
@@ -525,25 +503,25 @@ public struct MenuBarRootView: View {
 
     // MARK: - Session / idle
 
-    private func startSession() {
-        guard isLoggedIn, !isPrivacyShielded, let store, !hasStartedSession else { return }
-        hasStartedSession = true
+    private func startSession(_ store: MenuBarWorkbenchStore) async {
+        sessionStore = store
         recordActivity()
         // 面板可见期间每 45s 静默刷新（计数 + 当前页签）：resumeAfterVisible 启动，
         // pauseForHidden 取消（隐藏/隐私遮罩），重新展开再续跑。
         store.resumeAfterVisible()
-        Task { await store.loadInitial() }
         installActivityMonitor()
         startIdleTask()
+        await store.loadInitial()
     }
 
     private func endSession() {
-        hasStartedSession = false
         stopIdleTask()
         removeActivityMonitor()
         showTheatre = false
+        previewItem = nil
         // 面板收起后停掉 store 内的 1.5s/2s 轮询与 45s 周期静默刷新（此前关闭菜单栏后仍最多继续打 6–10 分钟接口）。
-        store?.pauseForHidden()
+        sessionStore?.pauseForHidden()
+        sessionStore = nil
     }
 
     /// 只写非观察引用盒：不触发任何 SwiftUI 更新。
@@ -578,7 +556,7 @@ public struct MenuBarRootView: View {
     /// 单次计时（`MenuBarIdleController`）：睡到「最近活动 + 超时」才检查一次，不再 1 秒无限轮询。
     /// 输入框仍有焦点时仅 1 秒后复查；条件不满足（关闭/登出/遮罩/已在剧场）立刻停表。
     private func startIdleTask() {
-        guard isLoggedIn, !isPrivacyShielded, !showTheatre, preferences.idleTheatreEnabled else {
+        guard visibleStore != nil, !showTheatre, preferences.idleTheatreEnabled else {
             stopIdleTask()
             return
         }

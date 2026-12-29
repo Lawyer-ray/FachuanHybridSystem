@@ -68,7 +68,6 @@ public struct MenuBarCourtSmsPane: View {
                 .allowsHitTesting(false)
         }
         .onAppear { handleAppear() }
-        .task { await loadInitialIfNeeded() }
         .onDisappear { toastTask?.cancel() }
         .fachuanQuickLookOnSpace(
             isTextInputFocused: smsFocused || materialNoteFocused,

@@ -342,17 +342,6 @@ extension MenuBarCourtSmsPane {
         #endif
     }
 
-    func loadInitialIfNeeded() async {
-        if store.courtSmsItems.isEmpty, !store.isLoadingCourtSms {
-            await store.loadCourtSms()
-        }
-        if store.courtSmsItems.contains(where: { $0.isPendingManual }),
-           store.courtSmsCaseOptions.isEmpty,
-           !store.isLoadingCourtSmsCaseOptions {
-            await store.loadCourtSmsCaseOptions()
-        }
-    }
-
     func submitSms() {
         guard !isBusy else { return }
         // 有插件机型（capability.mode == api）不需要后四位：不读旧值、不带 digits 提交。
