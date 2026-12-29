@@ -40,6 +40,15 @@ class TestExtractJson:
     def test_invalid_json(self) -> None:
         assert extract_json("not json at all") is None
 
+    def test_invalid_json_logs_length_not_preview(self, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-1：相似度解析失败只记长度，不把 LLM 原文摘录进 extra。"""
+        raw = "结果：{当事人某：甲，标的额：五十万元}"
+        with caplog.at_level("WARNING"):
+            assert extract_json(raw) is None
+        assert raw not in caplog.text
+        assert raw not in "".join(str(vars(record)) for record in caplog.records)
+        assert any(vars(record).get("chars") == len(raw) for record in caplog.records)
+
     def test_non_dict_json(self) -> None:
         assert extract_json("[1, 2, 3]") is None
 

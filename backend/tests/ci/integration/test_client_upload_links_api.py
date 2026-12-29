@@ -575,6 +575,22 @@ def test_project_folder_link_requires_bound_folder(authenticated_client, law_fir
     assert "绑定" in payload.get("message", "")
 
 
+def test_upload_link_logs_omit_title_and_subpath(authenticated_client, law_firm, tmp_path, settings, caplog):
+    """V3-08-1：上传链接的标题与批次目录（含客户备注）只记长度，不写原文。"""
+    import logging
+
+    settings.MEDIA_ROOT = str(tmp_path)
+    with caplog.at_level(logging.INFO, logger="apps.message_hub"):
+        body, _token = _create_link(
+            authenticated_client,
+            title="张三·买卖合同纠纷·证据材料",
+            note="",
+        )
+    assert body["title"] == "张三·买卖合同纠纷·证据材料"
+    assert "张三" not in caplog.text
+    assert "title_len=" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # V3-07 / V3-新 安全加固：空文件 400、魔数校验、folder_mode 整批预检
 # ---------------------------------------------------------------------------

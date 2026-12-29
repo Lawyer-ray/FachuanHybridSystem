@@ -70,6 +70,15 @@ class TestCountPdfPages:
     def test_missing_file_returns_none(self, tmp_path: Path) -> None:
         assert count_pdf_pages(tmp_path / "ghost.pdf") is None
 
+    def test_failure_log_omits_absolute_path(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-4：数页失败只记文件名，不把 PDF 给对路径写进日志。"""
+        bad = tmp_path / "bad.pdf"
+        bad.write_bytes(b"not a pdf")
+        with caplog.at_level("WARNING", logger="apps.message_hub"):
+            assert count_pdf_pages(bad) is None
+        assert str(tmp_path) not in caplog.text
+        assert "name=bad.pdf" in caplog.text
+
 
 class TestFillPageCounts:
     def test_fills_pdf_only_and_skips_existing(self, tmp_path: Path) -> None:

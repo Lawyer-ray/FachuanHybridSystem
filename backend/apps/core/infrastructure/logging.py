@@ -142,7 +142,9 @@ class SensitiveDataFilter(logging.Filter):
     # 标记打在 record 上（下划线开头，既不会被下面的 extra 脱敏循环扫到，也不进 JSON 顶层）。
     _SCRUBBED_ATTR = "_sensitive_scrubbed"
 
-    # 需要完全遮蔽的字段名（归一化后精确匹配或后缀匹配，见 _is_sensitive_key）
+    # 需要完全遮蔽的字段名（归一化后精确匹配或后缀匹配，见 _is_sensitive_key）。
+    # PII 类键（phone / phoneValue / id_card 等）与正文类键见 ``LOG_REDACTED_KEYS`` /
+    # ``LOG_PII_KEYS``（apps.core.security.scrub），三处口径一致。
     _SENSITIVE_KEYS = frozenset(
         {
             "authorization",
@@ -165,8 +167,19 @@ class SensitiveDataFilter(logging.Filter):
             "access_key",
             "credential",
             "credentials",
+            "phone",
+            "phone_value",
+            "mobile",
+            "mobile_phone",
+            "id_card",
+            "id_number",
+            "bank_card",
+            "bank_account",
+            "name_value",
         }
     )
+    # `content` / `preview` / `body` 的整段遮蔽在 `_scrub_value` 里走
+    # `apps.core.security.scrub.is_log_redacted_key`（与 `scrub_for_log` 同源）。
     _SENSITIVE_KEY_SUFFIXES = (
         "_token",
         "_secret",
@@ -253,13 +266,34 @@ class SensitiveDataFilter(logging.Filter):
     def _scrub_value(self, key: str, value: object) -> object:
         """根据 key 决定如何脱敏 value。
 
-        - 敏感 key（含 access_token / client_secret 等）：无论值形态一律 ``***``；
+        - 正文/摘录类 key（content / preview / body）：非空值整段遮蔽为 ``[REDACTED]``；
+        - 敏感 key（含 access_token / client_secret / phoneValue / id_card 等）：无论值形态一律 ``***``；
+        - path 类 key：``local_path`` 一律遮蔽；其余仅在值像本地绝对路径时遮蔽（不误伤 ``/api/...`` 路由）；
         - dict / list / tuple：递归到叶子；
         - 普通字符串：账号类部分遮蔽；其余走 ``scrub_text`` 识别内嵌的 JSON / key=value /
-          Bearer / sk- / JWT 凭证（如 ``logger.warning("... %s", json.dumps(data))``）。
+          Bearer / sk- / JWT 凭证与 PII（手机/证件/银行卡）、本地路径
+          （如 ``logger.warning("... %s", json.dumps(data))``）。
         """
+        try:
+            from apps.core.security.scrub import is_log_path_key, is_log_redacted_key, scrub_log_path_value
+        except ImportError:  # pragma: no cover - 安全模块始终存在；保底不阻断日志
+            return self._scrub_value_fallback(key, value)
+
+        if is_log_redacted_key(key):
+            return "[REDACTED]" if value not in (None, "") else value
         if self._is_sensitive_key(key):
             return "***"
+        if is_log_path_key(key) and isinstance(value, str):
+            return scrub_log_path_value(key, value)
+        return self._scrub_value_leaf(key, value)
+
+    def _scrub_value_fallback(self, key: str, value: object) -> object:
+        """scrub 模块不可导入时的退路：只遮蔽凭据键，不抛异常打断日志。"""
+        if self._is_sensitive_key(key):
+            return "***"
+        return self._scrub_value_leaf(key, value)
+
+    def _scrub_value_leaf(self, key: str, value: object) -> object:
         if isinstance(value, dict):
             # dict 的 key 不一定是 str（日志参数里常见 int/枚举 key），统一转字符串再查敏感键
             return {k: self._scrub_value(str(k), v) for k, v in value.items()}

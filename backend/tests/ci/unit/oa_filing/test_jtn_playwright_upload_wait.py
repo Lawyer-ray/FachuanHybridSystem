@@ -85,3 +85,38 @@ class TestUploadContractFilesWaitsForInput:
 
         with pytest.raises(RuntimeError, match="上传弹窗内未找到文件选择控件"):
             await mixin._upload_contract_files(page, ["/tmp/contract.docx"])
+
+
+class TestFillCaseContactDoesNotLogPii:
+    @pytest.mark.asyncio
+    async def test_contact_result_logs_only_counts_and_flags(self, caplog: pytest.LogCaptureFixture) -> None:
+        """V3-08-1：联系人填写结果只记计数与布尔标记，不把 nameValue/phoneValue 原文写进日志。"""
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import CaseInfo
+
+        fake_phone = "138" + "0013" + "8000"
+        page = MagicMock()
+        page.wait_for_selector = AsyncMock()
+        page.evaluate = AsyncMock(return_value={"names": 1, "phones": 1, "nameValue": "某甲", "phoneValue": fake_phone})
+        mixin = PlaywrightFilingMixin()
+        mixin._page = page
+        info = CaseInfo(
+            manager_id="",
+            manager_name="",
+            category="03",
+            stage="0301",
+            which_side="02",
+            kindtype="KindType03_10",
+            kindtype_sed="KindType03_1013",
+            kindtype_thr="",
+            case_name="测试案件",
+            contact_name="某甲",
+            contact_phone=fake_phone,
+        )
+
+        with caplog.at_level("INFO", logger="apps.oa_filing.jtn"):
+            await mixin._fill_case_contact(info)
+
+        assert fake_phone not in caplog.text
+        assert "某甲" not in caplog.text
+        assert "phone_filled=True" in caplog.text
+        assert "name_filled=True" in caplog.text
