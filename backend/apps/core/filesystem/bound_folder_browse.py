@@ -15,7 +15,9 @@
   ``resolve().is_relative_to(root)``，越界即清理已复制内容并报错；
 - 新建 / 重命名的名字拒路径分隔符、``..``、隐藏前缀与 Windows 非法字符；
 - 上传文件名经 ``FolderPathValidator.sanitize_file_name`` 清洗，同名自动
-  ``_1`` 序号错开；单文件大小上限 ``MAX_UPLOAD_BYTES``。
+  ``_1`` 序号错开；单文件大小上限 ``MAX_UPLOAD_BYTES``；
+- ``save_uploads`` 入口先整批预检（扩展名白名单 + 单文件上限 + 内容/扩展名魔数），
+  全部通过才写盘——任何一项不合格都不产生半写文件（回滚不留盘）。
 """
 
 from __future__ import annotations
@@ -29,9 +31,46 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from apps.core.exceptions import ConflictError, NotFoundError, ValidationException
+from apps.core.filesystem.content_signature import ATTACHMENT_ALLOWED_EXTENSIONS, extension_of
 from apps.core.filesystem.path_validator import FolderPathValidator
 
 logger = logging.getLogger("apps.core.filesystem")
+
+
+def _ensure_upload_content_matches_extension(uploaded_file: Any, filename: str) -> None:
+    """内容/扩展名魔数校验：复用 ``storage_service`` 的同一套口径（宁放行不误杀）。
+
+    延迟导入：``bound_folder_browse`` 被 core 内多个包引用，模块级拉入
+    ``storage_service``（Django 存储 + 配置）会把重量级依赖带进纯文件系统工具。
+    """
+    from apps.core.services.storage_service import ensure_uploaded_content_matches_extension
+
+    ensure_uploaded_content_matches_extension(uploaded_file, filename)
+
+
+def ensure_bound_folder_uploads_valid(files: list[Any], *, max_bytes: int) -> None:
+    """绑定文件夹上传的整批预检：扩展名白名单 + 单文件上限 + 内容/扩展名一致。
+
+    必须在任何写盘 / 建目录之前对整个批次跑完：逐个校验逐个落盘时，第 N+1 个
+    超限会让前 N 个已经写进卷宗目录（事务回滚但磁盘残留、配额不记账）。
+    白名单与收件箱上传同源（``content_signature.ATTACHMENT_ALLOWED_EXTENSIONS``）。
+    """
+    for uploaded in files:
+        name = str(getattr(uploaded, "name", "") or "")
+        ext = extension_of(name)
+        if ext not in ATTACHMENT_ALLOWED_EXTENSIONS:
+            raise ValidationException(
+                f"不支持的附件格式: {ext or '(无扩展名)'}",
+                code="INVALID_ATTACHMENT_TYPE",
+                errors={"files": f"允许的格式: {', '.join(sorted(ATTACHMENT_ALLOWED_EXTENSIONS))}"},
+            )
+        size = int(getattr(uploaded, "size", 0) or 0)
+        if size > max_bytes:
+            raise ValidationException(
+                message=f"单个文件超过上限 {max_bytes // (1024 * 1024)}MB",
+                errors={"files": name},
+            )
+        _ensure_upload_content_matches_extension(uploaded, name)
 
 
 def _find_symlink_entry(tree: Path) -> Path | None:
@@ -248,15 +287,13 @@ class BoundFolderBrowseService:
         if not target_dir.exists() or not target_dir.is_dir():
             raise NotFoundError(message="目标文件夹不存在", code="FOLDER_NOT_FOUND")
 
+        # 整批预检再写盘：文件名清洗 + 扩展名白名单 + 大小上限 + 魔数，任何一项
+        # 不合格直接报错，此时一个字节都还没写、也不会留下半落盘文件。
+        clean_names = [self._validator.sanitize_file_name(getattr(f, "name", "") or "") for f in files]
+        ensure_bound_folder_uploads_valid(files, max_bytes=self.MAX_UPLOAD_BYTES)
+
         saved: list[dict[str, str]] = []
-        for f in files:
-            size = getattr(f, "size", 0) or 0
-            if size > self.MAX_UPLOAD_BYTES:
-                raise ValidationException(
-                    message=f"单个文件超过上限 {self.MAX_UPLOAD_BYTES // (1024 * 1024)}MB",
-                    errors={"files": getattr(f, "name", "")},
-                )
-            clean = self._validator.sanitize_file_name(getattr(f, "name", "") or "")
+        for f, clean in zip(files, clean_names, strict=True):
             dest = self._unique_destination(target_dir, clean)
             # 绑定文件夹是用户本地工作目录（非 media 仓库），流式分块直写避免大文件整读进内存
             with open(dest, "wb") as out:
