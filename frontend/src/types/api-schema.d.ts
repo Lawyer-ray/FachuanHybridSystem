@@ -12676,6 +12676,9 @@ export interface paths {
         /**
          * Trigger Client Import
          * @description 触发从OA导入客户。路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。
+         *
+         *     site_name 可选：query 参数 ?site_name=xxx，或 JSON body 里的 site_name（body 优先）；
+         *     缺省为 DEFAULT_SITE_NAME。
          */
         post: operations["apps_oa_filing_api_client_import_api_trigger_client_import"];
         delete?: never;
@@ -12740,6 +12743,8 @@ export interface paths {
          * @description 触发从OA导入案件（预览模式）。
          *
          *     接收上传的Excel文件，解析案件编号，预览匹配结果。
+         *     site_name 可选：multipart 表单字段 site_name 优先，其次 query 参数 ?site_name=xxx；
+         *     缺省为 DEFAULT_SITE_NAME。
          *     路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。
          */
         post: operations["apps_oa_filing_api_case_import_api_trigger_case_import"];
@@ -52356,7 +52361,9 @@ export interface operations {
     };
     apps_oa_filing_api_client_import_api_trigger_client_import: {
         parameters: {
-            query?: never;
+            query?: {
+                site_name?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -52418,7 +52425,9 @@ export interface operations {
     };
     apps_oa_filing_api_case_import_api_trigger_case_import: {
         parameters: {
-            query?: never;
+            query?: {
+                site_name?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -56730,4 +56739,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 6473e977b8023b37a0ee96b04eecdd66e3bf42b7b2cb31e3238f093dec9d4b5f
+// openapi-json-sha256: 998e8795281f7a0254d82e9f02ca328fde810a09f62b0c31312fbfcad33208c3

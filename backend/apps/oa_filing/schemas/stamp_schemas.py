@@ -6,10 +6,12 @@ from datetime import datetime
 
 from ninja import Schema
 
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
+
 
 class StampApplyIn(Schema):
     file_path: str
-    site_name: str = "金诚同达OA"
+    site_name: str = DEFAULT_SITE_NAME
 
 
 class StampLookupOut(Schema):
