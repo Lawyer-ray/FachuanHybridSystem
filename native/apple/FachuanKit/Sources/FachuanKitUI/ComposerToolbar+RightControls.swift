@@ -252,10 +252,17 @@ extension ComposerToolbar {
                     ZStack {
                         Circle()
                             .fill(FachuanColor.destructiveSolid)
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .accessibilityHidden(true)
+                            .opacity(isStopping ? 0.65 : 1)
+                        if isStopping {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Color.white)
+                        } else {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .frame(width: actionSize + 2, height: actionSize + 2)
                     .shadow(
@@ -266,8 +273,9 @@ extension ComposerToolbar {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("停止生成")
-                .help("停止生成（已生成部分会保留）")
+                .disabled(isStopping)
+                .accessibilityLabel(isStopping ? "正在停止…" : "停止生成")
+                .help(isStopping ? "正在停止，请稍候…" : "停止生成（已生成部分会保留）")
             }
         } else if bgMode {
             Button(action: onSubmitNormal) {
@@ -279,23 +287,23 @@ extension ComposerToolbar {
                         .fachuanFont(.meta, weight: .medium)
                         .lineLimit(1)
                 }
-                .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
+                .foregroundStyle(sendLive ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
                 .padding(.horizontal, 10)
                 .frame(height: 28)
                 .background(
-                    canSend ? FachuanColor.primary : FachuanColor.sidebarActive,
+                    sendLive ? FachuanColor.primary : FachuanColor.sidebarActive,
                     in: Capsule()
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!canSend)
+            .disabled(!sendLive)
             .accessibilityLabel("提交后台任务")
             .accessibilityIdentifier("bot.composer.send")
             .help("提交后台任务（↵ 发送，⇧↵ 换行）")
         } else {
             Button(action: onSubmitNormal) {
                 ZStack {
-                    if canSend {
+                    if sendLive {
                         Circle()
                             .fill(
                                 RadialGradient(
@@ -327,22 +335,27 @@ extension ComposerToolbar {
                     }
                     Image(systemName: "arrow.up")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
+                        .foregroundStyle(sendLive ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
                         .accessibilityHidden(true)
                 }
                 .frame(width: actionSize + 2, height: actionSize + 2)
                 .shadow(
-                    color: canSend ? Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16) : Color.clear,
+                    color: sendLive ? Color.black.opacity(colorScheme == .dark ? 0.34 : 0.16) : Color.clear,
                     radius: 4,
                     x: 0,
                     y: 2
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("发送")
+            .disabled(!sendLive)
+            .accessibilityLabel(isTapGuarded ? "刚停止，稍候再发送" : "发送")
             .accessibilityIdentifier("bot.composer.send")
             .help("发送（↵ 发送，⇧↵ 换行）")
         }
     }
+}
+
+extension ComposerToolbar {
+    /// 发送球有效态：内容可发且不在刚停止后的误触窗内。
+    var sendLive: Bool { canSend && !isTapGuarded }
 }

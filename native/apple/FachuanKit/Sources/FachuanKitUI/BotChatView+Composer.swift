@@ -160,6 +160,7 @@ extension BotChatView {
             bgMode: input.background,
             bgModeValue: input.background.wrappedValue,
             isStreaming: isStreaming,
+            isStopping: input.status?.isStopping == true,
             isEnabled: !isLoadingHistory,
             isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true,
             canSteer: canSteer,
@@ -360,7 +361,7 @@ private struct EquatableComposerContainer: View, Equatable {
     let draftText: String
     let bgMode: Binding<Bool>
     let bgModeValue: Bool
-    let isStreaming: Bool
+    let isStreaming: Bool; let isStopping: Bool
     let isEnabled: Bool
     let isSteering: Bool
     let canSteer: Bool
@@ -418,7 +419,7 @@ private struct EquatableComposerContainer: View, Equatable {
     nonisolated static func == (lhs: EquatableComposerContainer, rhs: EquatableComposerContainer) -> Bool {
         lhs.draftText == rhs.draftText
             && lhs.bgModeValue == rhs.bgModeValue
-            && lhs.isStreaming == rhs.isStreaming
+            && lhs.isStreaming == rhs.isStreaming && lhs.isStopping == rhs.isStopping
             && lhs.isEnabled == rhs.isEnabled
             && lhs.isSteering == rhs.isSteering
             && lhs.canSteer == rhs.canSteer
@@ -460,6 +461,7 @@ private struct EquatableComposerContainer: View, Equatable {
         ComposerView(
             text: text,
             isStreaming: isStreaming,
+            isStopping: isStopping,
             isEnabled: isEnabled,
             isSteering: isSteering,
             canSteer: canSteer,

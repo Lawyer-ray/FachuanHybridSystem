@@ -15,6 +15,8 @@ import UIKit
 public struct ComposerView: View {
     @Binding var text: String
     let isStreaming: Bool
+    /// store 的 `.stopping`（已请求 abort、尚未收到回执）：底栏保持 Stop 圆「停止中」。
+    let isStopping: Bool
     let isEnabled: Bool
     let isSteering: Bool
     let canSteer: Bool
@@ -94,6 +96,8 @@ public struct ComposerView: View {
     @State var editorBridge = ComposerEditorBridge()
     @State var dictation = SpeechDictationController()
     @State var sendHapticTick = 0
+    /// 停止↔发送防误触守卫（StopSendGuard 视图模型，定义见 ComposerStopSendGlue.swift）。
+    @State var stopGuardModel = ComposerStopGuardModel()
     /// 合并父视图令牌与「提交后归还焦点」的内部令牌，直接喂给 ComposerNativeEditor。
     @State var activeFocusRequest: UUID?
     #if os(iOS)
@@ -105,6 +109,7 @@ public struct ComposerView: View {
     public init(
         text: Binding<String>,
         isStreaming: Bool,
+        isStopping: Bool = false,
         isEnabled: Bool = true,
         isSteering: Bool = false,
         canSteer: Bool = true,
@@ -155,6 +160,7 @@ public struct ComposerView: View {
     ) {
         self._text = text
         self.isStreaming = isStreaming
+        self.isStopping = isStopping
         self.isEnabled = isEnabled
         self.isSteering = isSteering
         self.canSteer = canSteer
@@ -241,11 +247,13 @@ public struct ComposerView: View {
     }
 
     /// 按钮与 ⌘↩ 只表达意图。校验、快照交接和失败恢复都由同一个所有者处理。
-    private func submit() {
+    /// `byKey`: 硬件键盘回车 / ⌘↩ 不走误触守卫（主动敲键不应被吞）。
+    private func submit(byKey: Bool = false) {
         // PIT-006：IME 组词中（marked text 未上屏）不提交；按钮与 ⌘↩ 共用此入口，实时读原生状态。
         // `editorSelection.isMarked` 是视图侧兜底（`isComposing` 可能因桥接未绑定而拿不到）。
         guard !editorBridge.isComposing, !editorSelection.isMarked else { return }
         if dictation.isRecording { dictation.stop() }
+        if !byKey, stopGuardModel.isTapGuarded(active: stopRunActive) { return }
         if isStreaming {
             if canSteerNow {
                 sendHapticTick &+= 1
@@ -288,6 +296,9 @@ public struct ComposerView: View {
         .onChange(of: networkPathStatus) { _, _ in refreshMenus() }
         .onChange(of: transportFailureKind) { _, _ in refreshMenus() }
         .onChange(of: mentionDraftGeneration) { _, _ in queryGate.invalidate(); refreshMenus() }
+        .onChange(of: isStreaming) { _, _ in syncStopGuard() }
+        .onChange(of: isStopping) { _, _ in syncStopGuard() }
+        .onAppear { syncStopGuard() }
         .onChange(of: focusRequest) { _, next in
             guard let next, next != activeFocusRequest else { return }
             activeFocusRequest = next
@@ -296,6 +307,7 @@ public struct ComposerView: View {
             dictation.stop()
             mentionQueryTask?.cancel()
             queryGate.invalidate()
+            stopGuardModel.reset()
         }
         #if os(iOS)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: sendHapticTick)
@@ -448,7 +460,7 @@ public struct ComposerView: View {
         let route = ComposerCursor.routeKey(key, isMarkedText: isMarkedText, menuOpen: token != nil)
         switch route {
         case .submit:
-            submit()
+            submit(byKey: true)
             return true
         case .menuUp:
             if let token { moveSelection(in: token, step: -1) }
@@ -520,7 +532,9 @@ public struct ComposerView: View {
         #if os(iOS)
         ComposerToolbar(
             isEnabled: isEnabled,
-            isStreaming: isStreaming,
+            isStreaming: toolbarStreaming,
+            isStopping: toolbarStopping,
+            isTapGuarded: stopTapGuarded,
             isSteering: isSteering,
             canSteer: canSteer,
             canSend: canSend,
@@ -561,19 +575,21 @@ public struct ComposerView: View {
             isCompacting: isCompacting,
             onCompact: onCompact,
             onPreview: onPreview,
-            onSubmitNormal: submit,
+            onSubmitNormal: { submit() },
             onSubmitSteer: {
                 if canSteerNow, !editorBridge.isComposing { onSubmit(.steer) }
             },
             onSubmitFollowUp: {
                 if canSteerNow, !editorBridge.isComposing { onSubmit(.followUp) }
             },
-            onStop: onStop
+            onStop: { requestStop() }
         )
         #else
         ComposerToolbar(
             isEnabled: isEnabled,
-            isStreaming: isStreaming,
+            isStreaming: toolbarStreaming,
+            isStopping: toolbarStopping,
+            isTapGuarded: stopTapGuarded,
             isSteering: isSteering,
             canSteer: canSteer,
             canSend: canSend,
@@ -610,51 +626,15 @@ public struct ComposerView: View {
             isCompacting: isCompacting,
             onCompact: onCompact,
             onPreview: onPreview,
-            onSubmitNormal: submit,
+            onSubmitNormal: { submit() },
             onSubmitSteer: {
                 if canSteerNow, !editorBridge.isComposing { onSubmit(.steer) }
             },
             onSubmitFollowUp: {
                 if canSteerNow, !editorBridge.isComposing { onSubmit(.followUp) }
             },
-            onStop: onStop
+            onStop: { requestStop() }
         )
         #endif
     }
-}
-
-private struct ComposerPreview: View {
-    @State private var emptyText = ""
-    @State private var draftText = "帮我审查这份合同的违约责任条款"
-    @State private var steerText = "顺便查一下这个案子的保全期限"
-
-    var body: some View {
-        VStack(spacing: FachuanSpacing.lg) {
-            ComposerView(
-                text: $emptyText,
-                isStreaming: false,
-                onSubmit: { _ in },
-                onStop: {},
-                onPickAttachment: {},
-                skills: [
-                    SkillOut(key: "s1", name: "contract-review", title: "合同审查", enabled: true),
-                    SkillOut(key: "s2", name: "evidence-matrix", title: "证据核对", enabled: true),
-                ],
-                onManageSkills: {},
-                contextUsage: ContextUsage(used: 42000, total: 100000),
-                activeScopeTitle: "示例买卖合同纠纷案"
-            )
-            ComposerView(text: $draftText, isStreaming: false, onSubmit: { _ in }, onStop: {}, onPickAttachment: {})
-            ComposerView(
-                text: $steerText, isStreaming: true, onSubmit: { _ in }, onStop: {},
-                onPickAttachment: {}
-            )
-        }
-        .padding(.vertical)
-        .background(FachuanColor.background)
-    }
-}
-
-#Preview("Composer") {
-    ComposerPreview()
 }
