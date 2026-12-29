@@ -12,7 +12,7 @@
  *    不给一个点了没反应的假入口；
  * 5. 「N 份附件未转入」徽标只在源消息真有 `convert_skipped` 时才出来（见末尾 describe）。
  */
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const pdfMock = vi.hoisted(() => ({
@@ -126,7 +126,8 @@ describe('InboxRowItem：附件胶囊', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '预览附件' }))
 
-    expect(await screen.findByRole('dialog', { name: /附件预览：送达回证\.pdf/ })).toBeTruthy()
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '送达回证.pdf' })).toBeTruthy()
     // 预览 ≠ 读过了：收件箱未读数按消息算，看一眼附件就刷掉会让用户以为消息在消失
     expect(onSelect).not.toHaveBeenCalled()
   })
@@ -148,7 +149,8 @@ describe('InboxRowItem：附件胶囊', () => {
     expect(screen.getByText('现场照片.png')).toBeTruthy()
 
     fireEvent.click(screen.getByTitle('预览 证据清单.pdf'))
-    expect(await screen.findByRole('dialog', { name: /附件预览：证据清单\.pdf/ })).toBeTruthy()
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '证据清单.pdf' })).toBeTruthy()
   })
 
   it('点行本体打开详情（预览与详情是两个动作）', () => {

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Loader2, ZoomIn, ZoomOut } from 'lucide-react'
 
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import {
   attachmentDisplayName,
@@ -19,11 +18,14 @@ import { AttachmentViewer } from './AttachmentViewer'
 const ZOOM_STEPS = [1, 1.5, 2] as const
 
 /**
- * 附件预览弹窗（应用内，不跳页）。
+ * 附件预览（应用内，不跳页；侧栏内容区的内联视图）。
  *
  * 与「换票 + `window.open`」那条老路径的分工：这里服务**分诊**——一条条快速看
  * 过去，判断哪条要进材料预处理；真要精读/批注仍进材料预处理阅读器（那里的
  * 页面组件带 OCR、框选、切分）。所以本弹窗刻意只做四件事：看、翻页、缩放、下载。
+ *
+ * 预览不再走居中弹窗：它直接占据消息详情侧栏的内容区（外层 `h-full min-h-0`，
+ * 查看器内部自己滚动），翻页、缩放、下载与多附件切换逻辑不变。
  *
  * 三条不许违反的约束：
  * 1. **不标已读**。打开预览不等于「我看过这条消息了」——收件箱的未读是按消息
@@ -71,6 +73,12 @@ export function AttachmentPreview({
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
+      // Esc 关闭预览（原先由 Radix Dialog 提供；改成内联 section 后自己保留这条键盘语义）
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+        return
+      }
       // 左右键的语义按当前能力走：能翻页就翻页，否则（单页 / 图片）切附件
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         const delta = event.key === 'ArrowRight' ? 1 : -1
@@ -84,80 +92,73 @@ export function AttachmentPreview({
         }
       }
     },
-    [pageable, switchable, goPage, target.index, target.attachments.length, onSwitch],
+    [pageable, switchable, goPage, target.index, target.attachments.length, onSwitch, onClose],
   )
 
   return (
-    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent
-        showCloseButton={false}
-        className="flex h-[min(calc(var(--app-vh)*90),940px)] w-[min(1240px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
-        onKeyDown={onKeyDown}
-      >
-        <DialogTitle className="sr-only">附件预览：{attachment ? attachmentDisplayName(attachment) : '附件'}</DialogTitle>
-        <DialogDescription className="sr-only">
-          预览 {target.subject || '这条消息'} 的附件，可翻页、缩放与下载。
-        </DialogDescription>
+    <section
+      aria-label="附件预览"
+      className="flex h-full min-h-0 w-full min-w-0 flex-col gap-0 overflow-hidden"
+      onKeyDown={onKeyDown}
+    >
+      <PreviewHeader
+        subject={target.subject}
+        attachment={attachment}
+        onDownload={() => attachment && void opener.run(attachment.part_index, 'download')}
+        downloading={opener.pending?.kind === 'download'}
+        onClose={onClose}
+      />
 
-        <PreviewHeader
-          subject={target.subject}
-          attachment={attachment}
-          onDownload={() => attachment && void opener.run(attachment.part_index, 'download')}
-          downloading={opener.pending?.kind === 'download'}
-          onClose={onClose}
-        />
-
-        <div className="flex min-h-0 flex-1">
-          {switchable && (
-            <PreviewRail
+      <div className="flex min-h-0 flex-1">
+        {switchable && (
+          <PreviewRail
+            messageId={target.messageId}
+            attachments={target.attachments}
+            activeIndex={target.index}
+            onSelect={onSwitch}
+          />
+        )}
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+          {attachment && (
+            <AttachmentViewer
               messageId={target.messageId}
-              attachments={target.attachments}
-              activeIndex={target.index}
-              onSelect={onSwitch}
+              attachment={attachment}
+              page={page}
+              zoom={ZOOM_STEPS[zoomStep]}
+              onDocLoaded={setNumPages}
             />
           )}
-          <div className="min-w-0 flex-1">
-            {attachment && (
-              <AttachmentViewer
-                messageId={target.messageId}
-                attachment={attachment}
-                page={page}
-                zoom={ZOOM_STEPS[zoomStep]}
-                onDocLoaded={setNumPages}
-              />
-            )}
-          </div>
+        </div>
+      </div>
+
+      <footer className="flex flex-none items-center gap-3 border-t border-border px-4 py-2">
+        <div className="flex items-center gap-1">
+          <IconButton label="上一页" disabled={!pageable || page <= 1} onClick={() => goPage(-1)}>
+            <ChevronLeft className="h-4 w-4" />
+          </IconButton>
+          <span className="min-w-[68px] text-center text-meta tabular-nums text-muted-foreground">
+            {pageable ? `${page} / ${numPages}` : isPdf ? (numPages > 0 ? `共 ${numPages} 页` : '') : ''}
+          </span>
+          <IconButton label="下一页" disabled={!pageable || page >= numPages} onClick={() => goPage(1)}>
+            <ChevronRight className="h-4 w-4" />
+          </IconButton>
         </div>
 
-        <footer className="flex flex-none items-center gap-3 border-t border-border px-4 py-2">
-          <div className="flex items-center gap-1">
-            <IconButton label="上一页" disabled={!pageable || page <= 1} onClick={() => goPage(-1)}>
-              <ChevronLeft className="h-4 w-4" />
-            </IconButton>
-            <span className="min-w-[68px] text-center text-meta tabular-nums text-muted-foreground">
-              {pageable ? `${page} / ${numPages}` : isPdf ? (numPages > 0 ? `共 ${numPages} 页` : '') : ''}
-            </span>
-            <IconButton label="下一页" disabled={!pageable || page >= numPages} onClick={() => goPage(1)}>
-              <ChevronRight className="h-4 w-4" />
-            </IconButton>
-          </div>
-
-          <div className="ml-auto flex items-center gap-1">
-            <IconButton label="缩小" disabled={zoomStep === 0} onClick={() => setZoomStep((s) => Math.max(0, s - 1))}>
-              <ZoomOut className="h-4 w-4" />
-            </IconButton>
-            <span className="text-meta tabular-nums text-muted-foreground">{Math.round((ZOOM_STEPS[zoomStep] ?? 1) * 100)}%</span>
-            <IconButton
-              label="放大"
-              disabled={zoomStep >= ZOOM_STEPS.length - 1}
-              onClick={() => setZoomStep((s) => Math.min(ZOOM_STEPS.length - 1, s + 1))}
-            >
-              <ZoomIn className="h-4 w-4" />
-            </IconButton>
-          </div>
-        </footer>
-      </DialogContent>
-    </Dialog>
+        <div className="ml-auto flex items-center gap-1">
+          <IconButton label="缩小" disabled={zoomStep === 0} onClick={() => setZoomStep((s) => Math.max(0, s - 1))}>
+            <ZoomOut className="h-4 w-4" />
+          </IconButton>
+          <span className="text-meta tabular-nums text-muted-foreground">{Math.round((ZOOM_STEPS[zoomStep] ?? 1) * 100)}%</span>
+          <IconButton
+            label="放大"
+            disabled={zoomStep >= ZOOM_STEPS.length - 1}
+            onClick={() => setZoomStep((s) => Math.min(ZOOM_STEPS.length - 1, s + 1))}
+          >
+            <ZoomIn className="h-4 w-4" />
+          </IconButton>
+        </div>
+      </footer>
+    </section>
   )
 }
 
