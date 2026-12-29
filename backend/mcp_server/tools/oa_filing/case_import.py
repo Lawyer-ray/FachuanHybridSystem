@@ -8,12 +8,17 @@ from typing import Any
 from mcp_server.client import client
 
 
-def trigger_case_import(file_base64: str, filename: str) -> dict[str, Any]:
-    """上传 Excel 文件触发 OA 案件导入预览。file_base64 为 Excel 文件的 base64 编码。返回 session_id 用于查询进度。"""
+def trigger_case_import(file_base64: str, filename: str, site_name: str | None = None) -> dict[str, Any]:
+    """上传 Excel 文件触发 OA 案件导入预览。file_base64 为 Excel 文件的 base64 编码；filename 为文件名；
+    site_name 可选（指定 OA 站点，缺省走服务端默认站点）。返回 session_id 用于查询进度。"""
     file_bytes = base64.b64decode(file_base64)
+    params: dict[str, Any] = {}
+    if site_name is not None:
+        params["site_name"] = site_name
     return client.upload(  # type: ignore[no-any-return]
         "/case-import",
         files={"file": (filename, file_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data=params or None,
     )
 
 

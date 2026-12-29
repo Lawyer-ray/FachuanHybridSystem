@@ -8,11 +8,15 @@ from django.contrib.auth.views import LoginView
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 
+from apps.core.infrastructure.throttling import ip_rate_limiter_from_settings, rate_limit_exceeded_response
 from apps.organization.services.auth.auth_service import AUTO_REGISTER_BOOTSTRAP_USERNAME, AuthService
 
 from .forms import LawyerRegistrationForm
 
 _auth_service = AuthService()
+# 安全审计 V2-new-3：/admin/register/ 匿名可 POST（含 auto_register 分支），按 IP 限流；
+# AUTH 档在计数层故障时独立 fail-closed。
+_register_rate_limiter = ip_rate_limiter_from_settings("AUTH")
 
 
 class AuthLoginView(LoginView):
@@ -35,6 +39,11 @@ class AuthLoginView(LoginView):
 
 
 def register(request: HttpRequest) -> HttpResponse:
+    # 按 IP+路径（RateLimiter 默认 key 口径）独立计数，不与 admin/login 等其它 AUTH 端点共享额度。
+    allowed, limit_info = _register_rate_limiter.is_allowed(request)
+    if not allowed:
+        return rate_limit_exceeded_response(limit_info)
+
     is_first_user = _auth_service.is_first_user()
     show_auto_register = _auth_service.should_show_auto_register()
 

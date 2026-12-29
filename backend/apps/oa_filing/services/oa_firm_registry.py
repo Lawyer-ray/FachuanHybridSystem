@@ -3,6 +3,10 @@
 新增律所只需：
 1. 在 oa_scripts/<firm>/adapter.py 中实现适配器
 2. 在 _ADAPTERS 中注册 site_name → adapter class 的映射
+
+DEFAULT_SITE_NAME 是所有服务/API 的默认站点：P6 把注册表 key 改成 slug 之前，
+默认站点即注册表首个 key（当前值仍为 "金诚同达OA"）。P6 slug 化时只需改注册表，
+调用方引用这个常量即可，不要再散落写站点名字面量。
 """
 
 from __future__ import annotations
@@ -14,6 +18,9 @@ _ADAPTERS: dict[str, str] = {
 }
 
 SUPPORTED_SITES: list[str] = list(_ADAPTERS.keys())
+
+#: 默认站点（P6 slug 化前默认站点即注册表首个 key）。
+DEFAULT_SITE_NAME: str = next(iter(_ADAPTERS))
 
 
 def get_adapter_class(site_name: str) -> type:

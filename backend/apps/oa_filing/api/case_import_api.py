@@ -10,6 +10,7 @@ from django.http import HttpRequest
 from ninja import Router, UploadedFile
 
 from apps.oa_filing.schemas.case_import_schemas import CaseImportSessionOut, CasePreviewItem, CasePreviewResponse
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
 
 logger = logging.getLogger("apps.oa_filing.api.case_import")
 router = Router()
@@ -20,10 +21,12 @@ CASE_IMPORT_TASK_TIMEOUT_SECONDS = int(os.environ.get("OA_CASE_IMPORT_TASK_TIMEO
 
 
 @router.post("/case-import", response=CaseImportSessionOut)
-def trigger_case_import(request: HttpRequest) -> Any:  # pragma: no cover
+def trigger_case_import(request: HttpRequest, site_name: str = DEFAULT_SITE_NAME) -> Any:  # pragma: no cover
     """触发从OA导入案件（预览模式）。
 
     接收上传的Excel文件，解析案件编号，预览匹配结果。
+    site_name 可选：multipart 表单字段 site_name 优先，其次 query 参数 ?site_name=xxx；
+    缺省为 DEFAULT_SITE_NAME。
     路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。
     """
     from apps.core.exceptions import ValidationException
@@ -33,8 +36,13 @@ def trigger_case_import(request: HttpRequest) -> Any:  # pragma: no cover
     if lawyer_id is None:  # pragma: no cover — 路由已认证，防御性分支
         raise ValidationException("无效用户", code="INVALID_USER")
 
+    # multipart 表单里的 site_name 优先（query 参数已由 Ninja 注入到 site_name）
+    form_site_name = (request.POST.get("site_name") or "").strip()
+    if form_site_name:
+        site_name = form_site_name
+
     # 查找用户的 OA 凭证
-    credential = get_credential(lawyer_id, "金诚同达OA")
+    credential = get_credential(lawyer_id, site_name)
 
     if not credential:
         raise ValidationException("未找到OA账号凭证", code="OA_CREDENTIAL_NOT_FOUND")
