@@ -17,9 +17,16 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseBase
 
-__all__ = ["build_download_response", "content_disposition"]
+__all__ = ["apply_private_file_headers", "build_download_response", "content_disposition"]
+
+
+def apply_private_file_headers(response: HttpResponseBase) -> None:
+    """统一敏感文件响应头，不接触文件内容或改变分段下载语义。"""
+    response["Cache-Control"] = "private, no-store"
+    response["Referrer-Policy"] = "no-referrer"
+    response["X-Content-Type-Options"] = "nosniff"
 
 
 def content_disposition(filename: str, *, inline: bool = False) -> str:
