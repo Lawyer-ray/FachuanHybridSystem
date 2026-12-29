@@ -150,6 +150,7 @@ class _OAFieldMixin(_OAServiceContract):
         )
 
     def _resolve_oa_credential(self, *, lawyer_id: int | None) -> AccountCredential:
+        from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
         from apps.organization.models import AccountCredential
 
         if lawyer_id is None:
@@ -157,14 +158,14 @@ class _OAFieldMixin(_OAServiceContract):
 
         credential = (
             AccountCredential.objects.filter(
-                Q(account__icontains="jtn.com") | Q(url__icontains="jtn.com"),
+                site_name__in=SUPPORTED_SITES,
                 lawyer_id=lawyer_id,
             )
             .order_by("-last_login_success_at", "-id")
             .first()
         )
         if credential is None:
-            raise RuntimeError("未找到金诚同达OA账号，请先在账号密码中配置")  # privacy-allow OA 对接名
+            raise RuntimeError("未找到 OA 账号，请先在账号密码中配置")
         return credential
 
     def _extract_sso_login_url(self, text: str) -> str:

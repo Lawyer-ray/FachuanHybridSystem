@@ -26,8 +26,8 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from apps.contracts.models import Contract, ContractOASyncSession, ContractOASyncStatus
+    from apps.oa_filing.services.base_firm_adapter import CaseImportAdapter
     from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
-    from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
     from apps.organization.models import AccountCredential
 
     class _TZModule(Protocol):
@@ -46,6 +46,11 @@ class _OAHostGlobals(Protocol):
 
     #: 被 patch 的 django.utils.timezone 模块对象
     timezone: Any
+
+    #: 站点注册表绑定（默认站点与适配器工厂）：经宿主模块 globals 统一打桩
+    DEFAULT_SITE_NAME: str
+
+    def create_adapter(self, site_name: str, account: str, password: str) -> CaseImportAdapter: ...
 
 
 class _OAServiceContract(Protocol):
@@ -90,7 +95,7 @@ class _OAServiceContract(Protocol):
     async def _search_candidates_with_fallback_keywords(
         self,
         *,
-        script: JtnCaseImportScript,
+        script: CaseImportAdapter,
         contract_id: int,
         contract_name: str,
         limit: int,

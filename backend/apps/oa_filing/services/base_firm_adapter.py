@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
 
 
 @runtime_checkable
@@ -130,6 +133,22 @@ class CaseImportAdapter(Protocol):
         """构建 OA 案件详情页 URL。"""
         ...
 
+    async def ensure_name_search_ready(self) -> None:
+        """预热按名称查询会话（供合同 OA 同步复用同一脚本实例的 HTTP worker 池）。"""
+        ...
+
+    async def search_cases_by_name(self, *, contract_name: str, limit: int = 6) -> list[OAListCaseCandidate]:
+        """按案件名称查询 OA 列表候选项。"""
+        ...
+
+    async def search_case_candidates_via_case_guid(self, keyword: str) -> list[OAListCaseCandidate]:
+        """按名称经案件 GUID 链路查询带案号的列表候选项（按名称检索的兜底路径）。"""
+        ...
+
+    async def close(self) -> None:
+        """释放按名称查询期间创建的 HTTP 会话资源。"""
+        ...
+
 
 @runtime_checkable
 class CaseGuidLookupAdapter(Protocol):
@@ -145,6 +164,10 @@ class CaseGuidLookupAdapter(Protocol):
 
     async def lookup_case_guid_by_name(self, case_name: str, credential: Any) -> list[str]:
         """按案名查询案件 GUID，返回命中列表（仅当前账号可见的案件）。"""
+        ...
+
+    async def search_case_candidates_by_name(self, case_name: str, credential: Any) -> list[Any]:
+        """按名称搜候选（带案号/案名/链接），供按名称回填案号使用。"""
         ...
 
     async def lookup_case_guid_by_customer_name(self, customer_name: str, credential: Any) -> list[str]:

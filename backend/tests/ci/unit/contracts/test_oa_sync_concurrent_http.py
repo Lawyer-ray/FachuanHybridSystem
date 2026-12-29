@@ -15,6 +15,8 @@ import pytest
 from apps.contracts.models import ContractOASyncSession, ContractOASyncStatus
 from apps.contracts.services.contract.integrations.contract_oa_sync_service import ContractOASyncService
 from apps.core.infrastructure.async_context import allow_async_unsafe
+from apps.oa_filing.services.oa_data_models import OAListCaseCandidate
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
 from apps.testing.factories import ContractFactory
 
 
@@ -36,21 +38,26 @@ def _run_sync(
     search_side_effect: Any,
 ) -> tuple[dict[str, Any], MagicMock]:
     script = MagicMock(ensure_name_search_ready=AsyncMock(), close=AsyncMock())
+    credential = MagicMock(site_name=DEFAULT_SITE_NAME, account="acc", password="p")
     with patch.object(service, "_update_session") as update_session:
         with patch.object(
             service, "_search_candidates_with_fallback_keywords", new=AsyncMock(side_effect=search_side_effect)
         ):
-            with patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", return_value=script):
+            with patch(
+                "apps.contracts.services.contract.integrations.contract_oa_sync_service.create_adapter",
+                return_value=script,
+            ) as create_adapter:
                 with allow_async_unsafe():
                     payload = asyncio.run(
                         service._run_sync_inner(
                             session=session,
-                            credential=MagicMock(),
+                            credential=credential,
                             contracts=contracts,
                             total_count=len(contracts),
                             bot=bot,
                         )
                     )
+    create_adapter.assert_called_once_with(DEFAULT_SITE_NAME, "acc", "p")
     return payload, update_session
 
 
@@ -155,8 +162,6 @@ def test_bot_path_summary_keeps_filled_count_and_only_fills_unique_matches(lawye
 @pytest.mark.django_db
 def test_a_route_fallback_reuses_script_case_guid_session(lawyer: Any) -> None:
     """B 路 0 命中时 A 路走同一 script 的 case_guid 会话（不再新建 ScriptExecutorService/重登）。"""
-    from apps.oa_filing.services.oa_scripts.jtn.case_import.models import OAListCaseCandidate
-
     contract = ContractFactory(name="星海科技 诉 蓝湾贸易 买卖合同纠纷")  # privacy-allow
     session = ContractOASyncSession.objects.create(
         status=ContractOASyncStatus.RUNNING, started_by=lawyer, total_count=1
@@ -172,12 +177,16 @@ def test_a_route_fallback_reuses_script_case_guid_session(lawyer: Any) -> None:
     )
     script.search_case_candidates_via_case_guid = AsyncMock(return_value=[fallback_candidate])
 
-    with patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", return_value=script):
+    credential = MagicMock(site_name=DEFAULT_SITE_NAME, account="acc", password="p")
+    with patch(
+        "apps.contracts.services.contract.integrations.contract_oa_sync_service.create_adapter",
+        return_value=script,
+    ):
         with allow_async_unsafe():
             payload = asyncio.run(
                 service._run_sync_inner(
                     session=session,
-                    credential=MagicMock(),
+                    credential=credential,
                     contracts=[contract],
                     total_count=1,
                     bot=None,
