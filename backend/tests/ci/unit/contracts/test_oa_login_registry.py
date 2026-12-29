@@ -58,9 +58,9 @@ def test_run_uses_create_adapter_and_forwards_events() -> None:
     manager._site_name = "金诚同达OA"
 
     with patch(_CREATE_ADAPTER_PATH, create_adapter):
-        manager._run("user@example.test", "dummy")  # pragma: allowlist secret
+        manager._run("user@example.test", "placeholder")
 
-    create_adapter.assert_called_once_with("金诚同达OA", "user@example.test", "dummy")
+    create_adapter.assert_called_once_with("金诚同达OA", "user@example.test", "placeholder")
     assert captured["on_qr"] == manager._publish_qr
     assert captured["refresh_event"] is manager._refresh
     assert captured["abort_event"] is manager._abort
