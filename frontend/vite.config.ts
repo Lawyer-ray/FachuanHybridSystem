@@ -20,6 +20,17 @@ const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
 const DEV_LAN = ['1', 'true', 'yes', 'on'].includes((process.env.FACHUAN_DEV_LAN ?? '').toLowerCase())
 const DEV_HOST = DEV_LAN ? '0.0.0.0' : '127.0.0.1'
 
+/**
+ * 额外放行的 Host 头（逗号分隔），默认空：Vite 只放行 localhost / 回环与 IP 字面量，
+ * 拒绝非本机 Host（DNS rebinding 防护）。经 Cloudflare Tunnel 等外网入口访问开发栈时，
+ * 在启动命令或 shell 环境显式注入 `VITE_ALLOWED_HOSTS=<host1>,<host2> pnpm dev`，
+ * 不把任何环境相关域名写进仓库默认配置。
+ */
+const ALLOWED_HOSTS = (process.env.VITE_ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((host) => host.trim())
+  .filter(Boolean)
+
 export default defineConfig({
   test: {
     globals: true,
@@ -207,10 +218,9 @@ export default defineConfig({
     // 但用 VITE_PORT 显式指定端口时改成 true：端口被占要当场报错，
     // 而不是悄悄换一个——「以为开在 A、其实开在 B」是最贵的错。
     strictPort: Boolean(process.env.VITE_PORT),
-    // Cloudflare Tunnel 外网访问经 app.xlaw.top 进来，Vite 8 默认拒绝非
-    // localhost 的 Host 头（DNS rebinding 防护），显式放行隧道域名。
-    // fc.xlaw.top：默认打开前端，/api 与 /media 由本文件代理到后端（8002）。
-    allowedHosts: ["app.xlaw.top", "mac.xlaw.top", "fc.xlaw.top"],
+    // Vite 8 默认拒绝非 localhost 的 Host 头（DNS rebinding 防护）；
+    // 隧道域名由 VITE_ALLOWED_HOSTS 注入，默认空数组（仅放行本机回环）。
+    allowedHosts: ALLOWED_HOSTS,
     // 产物/覆盖率目录不参与文件监听：它们由构建与覆盖率命令写入，
     // 监听只会白耗 inotify 句柄并触发无意义的 HMR 抖动。
     // node_modules/.vite 是 vite 自己的依赖预打包缓存：pnpm install 或 optimizeDeps
