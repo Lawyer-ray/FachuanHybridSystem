@@ -12,6 +12,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from apps.core.security.scrub import redact_tool_args
 from apps.core.utils.csv_safety import csv_safe_cell
 
 from ...models import AgentApproval
@@ -139,7 +140,9 @@ def _export_cells(record: AgentApproval) -> list[str]:
         record.risk_level,
         record.status,
         getattr(record.decided_by, "username", ""),
-        _truncate(json.dumps(record.tool_args or {}, ensure_ascii=False), EXPORT_TOOL_ARGS_MAX_CHARS),
+        # 导出前再脱敏一次：旧库里可能已有明文凭据参数，CSV 是最容易扩散到
+        # 律师本地的出口。新记录写入口已脱敏，这里是幂等的第二道闸。
+        _truncate(json.dumps(redact_tool_args(record.tool_args or {}), ensure_ascii=False), EXPORT_TOOL_ARGS_MAX_CHARS),
         record.reason,
         record.decision_reason,
     ]

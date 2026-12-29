@@ -126,6 +126,15 @@ SENSITIVE_ARG_MARKERS: tuple[str, ...] = (
     "status",
     "stage",
     "state",
+    # 凭据类字段（V2-new-1 安全审查）：带密码/密钥参数的写工具必须升高危走人工审批，
+    # 不能因为 create_credential / update_credential 只是普通写前缀就静默执行。
+    # 与 approval-rules.ts 的 SENSITIVE_ARG_MARKERS 逐项一致（parity 测试守）。
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "authorization",
 )
 
 #: 「业务写」前缀：本身不算高危，但要拿参数做进一步判定（中级 = 静默放行 +

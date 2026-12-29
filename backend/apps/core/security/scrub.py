@@ -62,6 +62,7 @@ _SENSITIVE_ATTR_NAMES = {
 _SENSITIVE_TOKENS = {
     "token",
     "password",
+    "passwd",
     "secret",
     "credential",
     "credentials",
@@ -199,3 +200,67 @@ def scrub_obj(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
 
 def scrub_for_storage(value: Any) -> Any:
     return scrub_obj(value, key_hint="", depth=0)
+
+
+#: 审批台账 / 对外出参的整段遮盖值：与 ``mask_secret``（保留首尾字符）不同，
+#: 凭据类字段一旦命中就不能留原文，连首尾片段也不留。
+REDACTED_VALUE = "[REDACTED]"
+
+#: 整段遮盖的 key 关键字（大小写不敏感，子串匹配）：password / passwd / pwd /
+#: secret / token / api_key（含 apiKey / api-key / apikey）/ authorization。
+#: 与 ``is_sensitive_key_name`` 的关系：这里只圈“不能留任何片段”的凭据字段；
+#: 其余敏感 key（account / credential / generic key）沿用 ``scrub_for_storage`` 的
+#: 部分遮盖口径，避免把 ``credential_id`` 这类业务定位字段整段吞掉。
+_REDACT_KEY_PATTERN = re.compile(r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|authorization)")
+
+
+def _is_redacted_key(name: str) -> bool:
+    return bool(_REDACT_KEY_PATTERN.search(str(name or "")))
+
+
+def _redact_obj(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
+    """``redact_for_storage`` 的递归实现（带深度上限，超限 fail-closed 遮盖）。"""
+    if obj is None:
+        return None
+    if depth >= _MAX_SCRUB_DEPTH:
+        return REDACTED_VALUE
+    if key_hint and _is_redacted_key(key_hint):
+        return REDACTED_VALUE
+    if isinstance(obj, str):
+        if looks_like_token(obj):
+            return mask_secret(obj)
+        return scrub_text(obj)
+    if isinstance(obj, dict):
+        redacted: dict[Any, Any] = {}
+        for k, v in obj.items():
+            key_name = str(k) if k is not None else ""
+            if _is_redacted_key(key_name):
+                redacted[k] = REDACTED_VALUE
+            elif is_sensitive_key_name(key_name):
+                redacted[k] = mask_value_for_key(key_name, v)
+            else:
+                redacted[k] = _redact_obj(v, key_hint=key_name, depth=depth + 1)
+        return redacted
+    if isinstance(obj, (list, tuple)):
+        return [_redact_obj(v, key_hint=key_hint, depth=depth + 1) for v in obj]
+    return obj
+
+
+def redact_for_storage(value: Any) -> Any:
+    """审批台账 / 对外出参的深层脱敏（比 :func:`scrub_for_storage` 更严）。
+
+    - key 含 password / passwd / secret / token / api_key / authorization 等凭据字段 →
+      值整段替换为 ``[REDACTED]``（不留任何明文片段）；
+    - 其余敏感 key（account / credential / generic key）沿用 ``scrub_for_storage`` 的
+      部分遮盖口径（``account`` → ``al***om``，非字符串如 ``credential_id`` 保持原值）；
+    - 非敏感字符串值过 :func:`scrub_text`；疑似 token 的整串走 ``mask_secret``。
+    """
+    return _redact_obj(value, key_hint="", depth=0)
+
+
+def redact_tool_args(tool_args: Any) -> dict[str, Any]:
+    """把工具参数脱敏并归一成 dict（审批台账落库 / SSE / pending / CSV 共用）。"""
+    scrubbed = redact_for_storage(tool_args or {})
+    if isinstance(scrubbed, dict):
+        return scrubbed
+    return {"_redacted": scrubbed}
