@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChevronDown, ChevronRight, Pencil } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useReader } from '../../store'
@@ -26,6 +26,7 @@ export function ReaderTopBar({
   onReject,
   onAssign,
   onRename,
+  onReplayTrigger,
 }: {
   title: string
   subtitle: string
@@ -35,6 +36,8 @@ export function ReaderTopBar({
   onReject: () => void
   onAssign: () => void
   onRename: () => void
+  /** 隐藏彩蛋入口：在顶栏「识别：…」小字上三连击或 Option+单击 触发多机器人识别回放 */
+  onReplayTrigger?: () => void
 }) {
   return (
     <div className="flex h-[54px] flex-none items-center gap-2 border-b border-border bg-card px-2.5">
@@ -69,7 +72,7 @@ export function ReaderTopBar({
               {unclassified} 段未归类
             </span>
           )}
-          <RecognitionRun />
+          <RecognitionRun onReplayTrigger={onReplayTrigger} />
         </div>
       </div>
       {/* 工具组（桌面内联形态，≥1100 才显示；<1100 由 Reader 渲染在顶栏下方一行） */}
@@ -110,12 +113,30 @@ export function ReaderTopBar({
  *
  * 折叠状态不落盘：它只是一行显示与否，下次打开重新展开比记住一个隐藏开关更好。
  */
-function RecognitionRun() {
+function RecognitionRun({ onReplayTrigger }: { onReplayTrigger?: () => void }) {
   const jobId = useReader((s) => s.draft?.segs.find((sg) => sg.splitRef)?.splitRef?.jobId)
   const info = useRunInfo(jobId)
   const [open, setOpen] = useState(true)
+  const clicksRef = useRef<number[]>([])
   // 还没查到（或查失败）时什么都不显示：这是附加信息，不给空壳和转圈
   if (!jobId || !info) return null
+
+  const onRunTextClick = (e: React.MouseEvent) => {
+    if (!onReplayTrigger) return
+    if (e.altKey) {
+      e.preventDefault()
+      onReplayTrigger()
+      return
+    }
+    const now = Date.now()
+    const recent = clicksRef.current.filter((ts) => now - ts < 650)
+    recent.push(now)
+    clicksRef.current = recent
+    if (recent.length >= 3) {
+      clicksRef.current = []
+      onReplayTrigger()
+    }
+  }
 
   // 允许收缩（不 flex-none）：这一行很长时先截自己，不去挤标题与右侧的「不接 / 归案」
   return (
@@ -130,7 +151,11 @@ function RecognitionRun() {
       >
         {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
       </button>
-      {open && <span className="truncate">识别：{runLine(info)}</span>}
+      {open && (
+        <span className="truncate select-none" onClick={onRunTextClick}>
+          识别：{runLine(info)}
+        </span>
+      )}
     </span>
   )
 }

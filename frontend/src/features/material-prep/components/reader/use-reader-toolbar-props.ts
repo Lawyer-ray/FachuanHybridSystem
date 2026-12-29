@@ -37,6 +37,9 @@ export function useReaderToolbarProps(params: {
   /** 左栏当前选中段的下标（决定「转正」默认作用在哪一段） */
   focusedSeg: number
   autoSplit: ReturnType<typeof useAutoSplit>
+  canReplay?: boolean
+  replayActive?: boolean
+  onReplay?: () => void
 }) {
   const {
     draft,
@@ -54,6 +57,9 @@ export function useReaderToolbarProps(params: {
     onFocusSeg,
     addInput,
     autoSplit,
+    canReplay = false,
+    replayActive = false,
+    onReplay,
   } = params
 
   // 直接取 store 里的稳定动作引用（zustand action 引用恒不变），不再每个 render
@@ -141,6 +147,9 @@ export function useReaderToolbarProps(params: {
       st.setSegmentStrategy(plan.segmentStrategy)
       st.setJudgeOn(plan.judge)
     },
+    canReplay,
+    replayActive,
+    onReplay,
     handleAssign,
   }
 }

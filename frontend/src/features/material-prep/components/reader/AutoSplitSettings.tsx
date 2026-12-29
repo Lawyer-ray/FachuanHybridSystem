@@ -1,4 +1,5 @@
-import { ChevronDown } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChevronDown, Sparkles } from 'lucide-react'
 import type { LayoutMode } from '../../recognition-prefs'
 import {
   DropdownMenu,
@@ -64,6 +65,8 @@ export function AutoSplitSettings({
   judgeOn,
   onToggleJudge,
   onApplyTier,
+  canReplay = false,
+  onReplay,
 }: {
   /** 识别进行中禁用：不能改正在跑的策略 */
   disabled: boolean
@@ -82,16 +85,47 @@ export function AutoSplitSettings({
   onToggleJudge: () => void
   /** 应用一档成本预设（一次性设引擎 / 分段策略 / 判定） */
   onApplyTier: (id: SplitTierId) => void
+  /** 仅自动分段后才解锁隐藏回放项（按住 Option/Alt 打开菜单时才显形） */
+  canReplay?: boolean
+  onReplay?: () => void
 }) {
   const activeTier = tierOf({ engines: cloudSelection, segmentStrategy, judge: judgeOn })
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [altReveal, setAltReveal] = useState(false)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltReveal(true)
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') setAltReveal(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [menuOpen])
+
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={menuOpen}
+      onOpenChange={(next) => {
+        setMenuOpen(next)
+        if (!next) setAltReveal(false)
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label="自动分段设置"
           title="自动分段设置：版面策略 / 解析平台（按包记住）"
           disabled={disabled}
+          onPointerDown={(e) => {
+            if (e.altKey) setAltReveal(true)
+          }}
           className="flex w-[26px] items-center justify-center rounded-r-ctl border border-l-0 border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:w-11"
         >
           <ChevronDown className="h-3.5 w-3.5" />
@@ -238,6 +272,19 @@ export function AutoSplitSettings({
         )}
 
         <DropdownMenuSeparator />
+        {canReplay && altReveal && onReplay && (
+          <>
+            <DropdownMenuItem
+              onSelect={onReplay}
+              data-testid="secret-replay-menu-item"
+              className="gap-2 text-small font-medium text-status-purple"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden />
+              <span>回放多智能体识别过程</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem onSelect={onResetSegments} className="text-small">
           恢复初始分段
         </DropdownMenuItem>
