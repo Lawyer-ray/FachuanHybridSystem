@@ -40,6 +40,35 @@ _PATTERNS = [
     re.compile(r"(?i)(secret\s*[:=]\s*)(\S+)"),
 ]
 
+#: 本地绝对路径占位符（与原生端 ``%Path%`` 同口径，文案用中文便于日志阅读）。
+PATH_PLACEHOLDER = "[本地路径已省略]"
+
+#: PII 形态规则（先长后短；沿用 ``pydantic_ai_mcp.py`` 的 ``_REDACT_RULES`` 负向数字边界写法，
+#: 不动案号/金额/日期/法条；用负向环视替代 ``\b``，否则中文后紧跟数字如「身份证110101...」
+#: 因 CJK 属 ``\w`` 无法命中词边界）。
+_PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # 18 位身份证（末位可为 X/x），保留前 6 后 4
+    (re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)"), r"\1********\2"),
+    # 银行卡 16-19 位，保留前 4 后 4（排在身份证之后：18 位纯数字已先被身份证规则遮掉）
+    (re.compile(r"(?<!\d)(\d{4})\d{8,11}(\d{4})(?!\d)"), r"\1********\2"),
+    # 大陆手机号（可带 +86 与空格/短横分隔），保留前 3 后 4
+    (
+        re.compile(r"(?<!\d)((?:\+?86[\s\-]?)?1[3-9]\d)[\s\-]?\d{4}[\s\-]?(\d{4})(?!\d)"),
+        r"\1****\2",
+    ),
+    # 座机号：区号 + 7-8 位，保留区号与末 4 位
+    (re.compile(r"(?<!\d)(\(?0[1-9]\d{1,2}\)?[\s\-])\d{3,4}(\d{4})(?!\d)"), r"\1****\2"),
+]
+
+#: 本地路径形态（只匹配本地路径前缀，不碰 ``https://`` 等 URL）：
+#: - Unix/macOS 家目录 ``/Users/<name>/...``、``/home/<name>/...``；
+#: - Windows 盘符 ``C:\...``（``(?<![A-Za-z0-9_])`` 防止命中 URL scheme / 标识符内部）。
+_PATH_STOP = r"\s\"'<>|,;:，。；）)\]"
+_PATH_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(rf"(?i)(?<![A-Za-z0-9_])/(?:users|home)/[^{_PATH_STOP}]+"),
+    re.compile(rf"(?i)(?<![A-Za-z0-9_])[A-Za-z]:\\[^{_PATH_STOP}]*"),
+]
+
 _LIKELY_TOKEN_PATTERNS = [
     re.compile(r"^(sk-[A-Za-z0-9]{12,})$"),
     re.compile(r"^[A-Za-z0-9._\-]{24,}$"),
@@ -57,6 +86,14 @@ _SENSITIVE_ATTR_NAMES = {
     "app_secret",
     "client_secret",
     "account",
+    "phone",
+    "phone_value",
+    "mobile",
+    "mobile_phone",
+    "id_card",
+    "id_number",
+    "bank_card",
+    "bank_account",
 }
 
 _SENSITIVE_TOKENS = {
@@ -88,6 +125,41 @@ _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 # 递归上限：防止超深嵌套触发 RecursionError；超过上限时 fail-closed 遮蔽，不再原样返回。
 _MAX_SCRUB_DEPTH = 64
 
+#: 日志专用：正文/摘录类键**整段**遮蔽（不进通用 ``scrub_obj``，避免把模型上下文/存储里的
+#: ``content`` 字段也抹掉；只作用于日志与失败任务明细）。
+LOG_REDACTED_KEYS = frozenset({"content", "preview", "body"})
+#: 日志专用：PII 类键（手机/证件/银行卡/姓名值），值整体打码。
+LOG_PII_KEYS = frozenset(
+    {
+        "phone",
+        "phone_value",
+        "mobile",
+        "mobile_phone",
+        "id_card",
+        "id_number",
+        "bank_card",
+        "bank_account",
+        "name_value",
+    }
+)
+#: 路径类键：``local_path`` 一律遮蔽；其余 ``path`` 类键仅在值像本地绝对路径时遮蔽
+#: （``/api/...`` 之类的路由/URL 保留，避免误伤）。
+PATH_KEYS = frozenset(
+    {
+        "path",
+        "local_path",
+        "file_path",
+        "pdf_path",
+        "source_path",
+        "image_path",
+        "base_path",
+        "cloud_path",
+        "extract_path",
+        "folder_path",
+        "path_prefix",
+    }
+)
+
 
 def _mask_match(match: re.Match[str]) -> str:
     groups = match.groups()
@@ -98,8 +170,26 @@ def _mask_match(match: re.Match[str]) -> str:
     return mask_secret(groups[0])
 
 
+def normalize_key_name(name: str) -> str:
+    """归一化键名：camelCase → snake_case，小写、连字符转下划线。"""
+    return _CAMEL_BOUNDARY.sub(r"\1_\2", str(name or "")).lower().strip().replace("-", "_")
+
+
+def is_log_redacted_key(name: str) -> bool:
+    return normalize_key_name(name) in LOG_REDACTED_KEYS
+
+
+def is_log_pii_key(name: str) -> bool:
+    return normalize_key_name(name) in LOG_PII_KEYS
+
+
+def is_log_path_key(name: str) -> bool:
+    normalized = normalize_key_name(name)
+    return normalized in PATH_KEYS or normalized.endswith("_path")
+
+
 def is_sensitive_key_name(name: str) -> bool:
-    normalized = _CAMEL_BOUNDARY.sub(r"\1_\2", str(name or "")).lower().strip()
+    normalized = normalize_key_name(name)
     if not normalized:
         return False
     if normalized in _SENSITIVE_ATTR_NAMES:
@@ -164,7 +254,37 @@ def scrub_text(text: str) -> str:
     value = text
     for pattern in _PATTERNS:
         value = pattern.sub(_mask_match, value)
+    for pattern, replacement in _PII_PATTERNS:
+        value = pattern.sub(replacement, value)
+    for pattern in _PATH_PATTERNS:
+        value = pattern.sub(PATH_PLACEHOLDER, value)
     return value
+
+
+def is_local_path_value(value: Any) -> bool:
+    """值是否像本地绝对路径（供日志 extra 的 ``path`` 类键判断，不误伤 ``/api/...`` 路由）。"""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    if re.match(r"^[A-Za-z]:\\", text) or text.startswith("\\\\"):
+        return True
+    lowered = text.lower()
+    return lowered.startswith(
+        (
+            "/users/",
+            "/home/",
+            "/private/",
+            "/tmp/",  # nosec B108 - 路径前缀匹配，不是创建临时目录
+            "/var/",
+            "/volumes/",
+            "/mnt/",
+            "/opt/",
+            "/srv/",
+            "/data/",
+        )
+    )
 
 
 def scrub_obj(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
@@ -264,3 +384,52 @@ def redact_tool_args(tool_args: Any) -> dict[str, Any]:
     if isinstance(scrubbed, dict):
         return scrubbed
     return {"_redacted": scrubbed}
+
+
+def scrub_for_log(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
+    """日志专用递归脱敏：在 ``scrub_obj`` 基础上再加正文键整段遮蔽与 PII/路径键规则。"""
+    if obj is None:
+        return obj
+    if depth >= _MAX_SCRUB_DEPTH:
+        # 超深嵌套 fail-closed：整段常量，不做部分保留（CodeQL 不把 mask_secret 当消毒剂）。
+        return "***"
+
+    if isinstance(obj, dict):
+        out: dict[Any, Any] = {}
+        for k, v in obj.items():
+            key_name = str(k) if k is not None else ""
+            if is_log_redacted_key(key_name):
+                out[k] = "[REDACTED]" if v not in (None, "") else v
+            elif is_log_pii_key(key_name) or is_sensitive_key_name(key_name):
+                out[k] = "***" if v not in (None, "") else v
+            elif is_log_path_key(key_name) and isinstance(v, str):
+                out[k] = scrub_log_path_value(key_name, v)
+            else:
+                out[k] = scrub_for_log(v, key_hint=key_name, depth=depth + 1)
+        return out
+    if isinstance(obj, list):
+        return [scrub_for_log(v, key_hint=key_hint, depth=depth + 1) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(scrub_for_log(v, key_hint=key_hint, depth=depth + 1) for v in obj)
+    if isinstance(obj, str):
+        if is_log_redacted_key(key_hint):
+            return "[REDACTED]" if obj else obj
+        if is_log_pii_key(key_hint):
+            return "***" if obj else obj
+        if is_log_path_key(key_hint):
+            return scrub_log_path_value(key_hint, obj)
+        if looks_like_token(obj) or is_sensitive_key_name(key_hint):
+            # 日志路径整段遮蔽：不保留首尾字符（CodeQL 不认 mask_secret 为消毒剂，
+            # 返回常量才断得干净）。
+            return "***"
+        return scrub_text(obj)
+    return obj
+
+
+def scrub_log_path_value(key: str, value: str) -> str:
+    """路径类 extra 键的值：``local_path`` 一律遮蔽；其余只在值像本地绝对路径时遮蔽。"""
+    if normalize_key_name(key) == "local_path":
+        return PATH_PLACEHOLDER if value.strip() else value
+    if is_local_path_value(value):
+        return PATH_PLACEHOLDER
+    return scrub_text(value)

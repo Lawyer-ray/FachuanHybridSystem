@@ -58,6 +58,16 @@ class TestDocumentClassifier:
         doc_type, confidence = self.classifier._parse_classification_response(response)
         assert doc_type == DocumentType.OTHER
 
+    def test_unparseable_response_logs_length_not_content(self, caplog: pytest.LogCaptureFixture):
+        """V3-08-1：LLM 响应正文不落日志，只记长度。"""
+        body = "庭审笔录：原告某某陈述借款事实"
+        response = {"message": {"content": body}}
+        with caplog.at_level("WARNING", logger="apps.document_recognition"):
+            doc_type, _ = self.classifier._parse_classification_response(response)
+        assert doc_type == DocumentType.OTHER
+        assert body not in caplog.text
+        assert f"len={len(body)}" in caplog.text
+
     def test_parse_classification_response_confidence_clamped(self):
         response = {"message": {"content": '{"type": "summons", "confidence": 1.5}'}}
         doc_type, confidence = self.classifier._parse_classification_response(response)

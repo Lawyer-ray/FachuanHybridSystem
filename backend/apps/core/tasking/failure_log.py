@@ -26,9 +26,12 @@
 from __future__ import annotations
 
 import logging
+import re
+from pathlib import Path
 from typing import Any
 
 from apps.core.infrastructure.task_result_logging import is_expected_failure, summarize_failure_detail
+from apps.core.security.scrub import scrub_for_log, scrub_text
 
 logger = logging.getLogger("apps.core.tasking")
 
@@ -37,7 +40,8 @@ _FIELD_MAX = 160
 
 
 def _preview(value: Any, *, limit: int = _FIELD_MAX) -> str:
-    text = " ".join(str(value).split())
+    """脱敏后截成单行（任务入参可能带正文/手机号/本地路径，先 scrub 再截）。"""
+    text = " ".join(str(scrub_for_log(value)).split())
     return text if len(text) <= limit else f"{text[:limit]}…"
 
 
@@ -48,6 +52,23 @@ def _elapsed(task: dict[str, Any]) -> str:
         return "?"
 
 
+_ABS_FRAME = re.compile(r"^(?P<path>(?:[A-Za-z]:\\|/)[^:]+):(?P<line>\d+)(?P<func> .*)?$")
+
+
+def _safe_frame(frame: str | None) -> str | None:
+    """帧只保留 ``<文件名>:<行号> <函数>``，不把宿主机家目录/盘符路径带进日志。
+
+    仓内文件 ``_deepest_our_frame`` 已经渲染成相对路径；外部的绝对路径（测试/第三方包）
+    只留 basename 仍然够定位。
+    """
+    if not frame:
+        return frame
+    match = _ABS_FRAME.match(frame)
+    if not match:
+        return frame
+    return f"{Path(match.group('path')).name}:{match.group('line')}{match.group('func') or ''}"
+
+
 def log_failed_task(sender: Any, task: dict[str, Any], **_kwargs: Any) -> None:
     """``post_execute`` 接收者：失败任务补一行带 id / 参数 / 出错帧的明细。"""
     try:
@@ -55,20 +76,24 @@ def log_failed_task(sender: Any, task: dict[str, Any], **_kwargs: Any) -> None:
             return
 
         summary, frame = summarize_failure_detail(task.get("result") or "")
+        # 异常摘要可能夹带入参回显（正文/手机号），同样过 PII 规则；frame 只含源码路径与行号，
+        # 是定位缺陷的唯一线索，原样保留。
+        safe_summary = scrub_text(summary)
+        safe_frame = _safe_frame(frame)
         detail = f"任务失败明细: task={task.get('id') or '?'} func={task.get('func') or '?'}"
         if task.get("args"):
             detail += f" args={_preview(task['args'])}"
         if task.get("kwargs"):
             detail += f" kwargs={_preview(task['kwargs'])}"
-        detail += f" 用时={_elapsed(task)} -> {summary}"
-        if frame:
-            detail += f" @ {frame}"
+        detail += f" 用时={_elapsed(task)} -> {safe_summary}"
+        if safe_frame:
+            detail += f" @ {safe_frame}"
 
         extra = {
             "task_id": task.get("id"),
             "task_func": _preview(task.get("func"), limit=200),
-            "error": summary,
-            "error_frame": frame,
+            "error": _preview(safe_summary, limit=400),
+            "error_frame": safe_frame,
         }
         if is_expected_failure(summary):
             logger.warning(detail, extra=extra)

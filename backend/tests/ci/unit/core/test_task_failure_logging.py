@@ -308,3 +308,52 @@ class TestFailureLogSink:
 
         assert len(records) == 1
         assert "task=?" in records[0].getMessage()
+
+    def test_args_and_kwargs_pii_and_paths_scrubbed(self, caplog):
+        """V3-08-1：失败任务 args/kwargs 里的手机号/证件/正文/路径不能原样进日志。"""
+        fake_phone = "138" + "0013" + "8000"
+        fake_id = "110101" + "19900101" + "123X"
+        fake_body = "与委托人沟通：对方承认欠款五十万元"
+        fake_path = "/Users" + "/alice/案件/起诉状.docx"
+        task = dict(
+            self.TASK,
+            args=(fake_phone,),
+            kwargs={"id_card": fake_id, "local_path": fake_path, "case_id": 7, "content": fake_body},
+        )
+
+        records = self._log(caplog, task)
+
+        assert len(records) == 1
+        text = records[0].getMessage()
+        assert fake_phone not in text
+        assert fake_id not in text
+        assert fake_body not in text
+        assert "/alice/" not in text
+        assert "case_id" in text
+        assert "cleanup_tasks.py:34" in text
+
+    def test_summary_echoing_pii_is_scrubbed(self, caplog):
+        fake_phone = "138" + "0013" + "8000"
+        task = dict(self.TASK, result=f"ValueError: bad phone {fake_phone}\n")
+
+        records = self._log(caplog, task)
+
+        assert len(records) == 1
+        assert fake_phone not in records[0].getMessage()
+        assert "138****8000" in records[0].getMessage()
+        assert fake_phone not in records[0].error
+
+    def test_absolute_frame_path_reduced_to_basename(self, caplog):
+        """帧只留文件名:行号，不带宿主机家目录。"""
+        task = dict(
+            self.TASK,
+            result=(
+                'Traceback (most recent call last):\n  File "/opt/app/worker.py", line 12, in run\nValueError: boom\n'
+            ),
+        )
+        records = self._log(caplog, task)
+
+        assert len(records) == 1
+        text = records[0].getMessage()
+        assert "worker.py:12 run" in text
+        assert "/opt/app" not in text

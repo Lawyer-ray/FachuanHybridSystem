@@ -182,7 +182,7 @@ class DocumentClassifier:
             result = self._extract_json_from_response(content)
 
             if result is None:
-                logger.warning("无法从响应中提取 JSON: %s", content[:200])
+                logger.warning("无法从响应中提取 JSON: len=%d", len(content))
                 return DocumentType.OTHER, 0.0
 
             # 提取类型
@@ -196,7 +196,7 @@ class DocumentClassifier:
             # 记录判断理由
             reason = result.get("reason", "")
             if reason:
-                logger.debug("分类理由: %s", reason)
+                logger.debug("分类理由: len=%d", len(reason))
 
             return doc_type, confidence
 
