@@ -50,6 +50,8 @@ class ConflictCheckIn(Schema):
     side: str = "PRINCIPAL"
     #: 预留：带上合同 ID 时可在结论里排除该合同自身的案件（当前服务层未使用）
     contract_id: int | None = None
+    #: 可选站点名（缺省 = 在 SUPPORTED_SITES 内按最近登录选凭证）
+    site_name: str | None = None
 
 
 def _degraded(reason: str) -> dict[str, Any]:
@@ -92,6 +94,7 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
             # 「命中的同侧案子是不是你自己在办」只认发起人本人：OA 只给负责人姓名，
             # 所以这里取发起人的真实姓名（与 OA 显示名同一套写法）。
             viewer_name=getattr(user, "real_name", "") or getattr(user, "username", ""),
+            site_name=payload.site_name,
         )
     except OACookieMissingError as exc:
         return _degraded(str(exc))
@@ -137,13 +140,20 @@ def _lawyer_id_of(request: HttpRequest) -> int:
 
 
 @router.post("/conflicts/oa-login", response=OaLoginStatusOut)
-async def start_oa_login(request: HttpRequest, refresh: bool = False, restart: bool = False) -> Any:
+async def start_oa_login(
+    request: HttpRequest,
+    refresh: bool = False,
+    restart: bool = False,
+    site_name: str | None = None,
+) -> Any:
     """拉起一次 OA 扫码登录；`refresh=true` 只让等待中的会话换一张二维码。"""
     from apps.contracts.services.contract.conflict.oa_login import start_oa_login_for_lawyer
 
     lawyer_id = _lawyer_id_of(request)
     # ORM 查询与「拉起窗口」都在服务层（four-layer：API 层不得出现 Model.objects）
-    return await sync_to_async(start_oa_login_for_lawyer)(lawyer_id, refresh=refresh, restart=restart)
+    return await sync_to_async(start_oa_login_for_lawyer)(
+        lawyer_id, refresh=refresh, restart=restart, site_name=site_name
+    )
 
 
 @router.get("/conflicts/oa-login", response=OaLoginStatusOut)
