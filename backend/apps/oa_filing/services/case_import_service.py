@@ -310,9 +310,9 @@ class CaseImportService:
             )
 
             # 通过适配器获取 OA 数据
-            from apps.oa_filing.services.oa_firm_registry import create_adapter
+            from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME, create_adapter
 
-            site_name = self.credential.site_name if self.credential else "金诚同达OA"
+            site_name = self.credential.site_name if self.credential else DEFAULT_SITE_NAME
             adapter = create_adapter(
                 site_name,
                 str(self.credential.account),
@@ -629,9 +629,10 @@ class CaseImportService:
             resolved_case_type = mapped_case_type or CaseType.CIVIL
 
             # 构建OA详情页URL（通过适配器）
+            from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
             from apps.oa_filing.services.oa_firm_registry import create_adapter as _create_adapter
 
-            _site = self.credential.site_name if self.credential else "金诚同达OA"
+            _site = self.credential.site_name if self.credential else DEFAULT_SITE_NAME
             _adapter = _create_adapter(_site, str(self.credential.account), str(self.credential.password))
             oa_detail_url = _adapter.build_case_detail_url(oa_data)
 

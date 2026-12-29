@@ -10,6 +10,7 @@ from django.http import HttpRequest
 from ninja import Router
 
 from apps.oa_filing.schemas.client_import_schemas import ClientImportSessionOut
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
 
 logger = logging.getLogger("apps.oa_filing.api.client_import")
 router = Router()
@@ -20,8 +21,12 @@ CLIENT_IMPORT_TASK_TIMEOUT_SECONDS = int(os.environ.get("OA_CLIENT_IMPORT_TASK_T
 
 
 @router.post("/client-import", response=ClientImportSessionOut)
-def trigger_client_import(request: HttpRequest) -> Any:  # pragma: no cover
-    """触发从OA导入客户。路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。"""
+def trigger_client_import(request: HttpRequest, site_name: str = DEFAULT_SITE_NAME) -> Any:  # pragma: no cover
+    """触发从OA导入客户。路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。
+
+    site_name 可选：query 参数 ?site_name=xxx，或 JSON body 里的 site_name（body 优先）；
+    缺省为 DEFAULT_SITE_NAME。
+    """
     import json
 
     from apps.core.exceptions import ValidationException
@@ -50,13 +55,16 @@ def trigger_client_import(request: HttpRequest) -> Any:  # pragma: no cover
                         if parsed_limit <= 0:
                             raise ValidationException("导入数量必须是大于 0 的整数", code="INVALID_LIMIT")
                         limit = parsed_limit
+                raw_site = payload.get("site_name")
+                if isinstance(raw_site, str) and raw_site.strip():
+                    site_name = raw_site.strip()
         except json.JSONDecodeError:
             # 非 JSON 请求体时使用默认值
             headless = True
             limit = None
 
     # 查找用户的 OA 凭证
-    credential = get_credential(lawyer_id, "金诚同达OA")
+    credential = get_credential(lawyer_id, site_name)
 
     if not credential:
         raise ValidationException("未找到OA账号凭证", code="OA_CREDENTIAL_NOT_FOUND")

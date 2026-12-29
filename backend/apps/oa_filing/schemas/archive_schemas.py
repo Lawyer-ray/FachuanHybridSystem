@@ -6,26 +6,28 @@ from datetime import datetime
 
 from ninja import Schema
 
+from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
+
 
 class ArchiveApplyIn(Schema):
     file_paths: list[str]
-    site_name: str = "金诚同达OA"
+    site_name: str = DEFAULT_SITE_NAME
 
 
 class OpenOAIn(Schema):
     contract_id: int
     description: str = "详见卷宗"
-    site_name: str = "金诚同达OA"
+    site_name: str = DEFAULT_SITE_NAME
 
 
 class OpenInvoiceIn(Schema):
     contract_id: int
-    site_name: str = "金诚同达OA"
+    site_name: str = DEFAULT_SITE_NAME
 
 
 class OpenStampIn(Schema):
     case_id: int
-    site_name: str = "金诚同达OA"
+    site_name: str = DEFAULT_SITE_NAME
 
 
 class ArchiveLookupOut(Schema):

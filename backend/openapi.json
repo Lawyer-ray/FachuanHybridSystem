@@ -29641,7 +29641,18 @@
       "post": {
         "operationId": "apps_oa_filing_api_client_import_api_trigger_client_import",
         "summary": "Trigger Client Import",
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "site_name",
+            "schema": {
+              "default": "金诚同达OA",
+              "title": "Site Name",
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -29654,7 +29665,7 @@
             }
           }
         },
-        "description": "触发从OA导入客户。路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。",
+        "description": "触发从OA导入客户。路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。\n\nsite_name 可选：query 参数 ?site_name=xxx，或 JSON body 里的 site_name（body 优先）；\n缺省为 DEFAULT_SITE_NAME。",
         "tags": [
           "客户导入"
         ],
@@ -29738,7 +29749,18 @@
       "post": {
         "operationId": "apps_oa_filing_api_case_import_api_trigger_case_import",
         "summary": "Trigger Case Import",
-        "parameters": [],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "site_name",
+            "schema": {
+              "default": "金诚同达OA",
+              "title": "Site Name",
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -29751,7 +29773,7 @@
             }
           }
         },
-        "description": "触发从OA导入案件（预览模式）。\n\n接收上传的Excel文件，解析案件编号，预览匹配结果。\n路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。",
+        "description": "触发从OA导入案件（预览模式）。\n\n接收上传的Excel文件，解析案件编号，预览匹配结果。\nsite_name 可选：multipart 表单字段 site_name 优先，其次 query 参数 ?site_name=xxx；\n缺省为 DEFAULT_SITE_NAME。\n路由挂载时已带 JWTOrSessionAuth，进入本函数即已认证。",
         "tags": [
           "案件导入"
         ],
