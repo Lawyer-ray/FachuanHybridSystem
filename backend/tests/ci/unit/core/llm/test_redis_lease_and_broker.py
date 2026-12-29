@@ -30,7 +30,14 @@ from apps.agent.backends.key_scheduler import KeyScheduler
 from apps.agent.pi.model_config import build_models_json
 from apps.core.llm import broker, key_health, redis_lease
 from apps.core.llm.backends.base import OpenAIProviderConfig
-from apps.core.llm.key_pool import PROCESS_COUNT_ENV, STRICT_LIMIT_ENV, WAIT_SECONDS_ENV, KeyPool, reset_shared_pools
+from apps.core.llm.key_pool import (
+    PROCESS_COUNT_ENV,
+    STRICT_LIMIT_ENV,
+    WAIT_SECONDS_ENV,
+    KeyPool,
+    reset_shared_pools,
+    shared_pool,
+)
 
 
 class _FakeRedisEval:
@@ -681,6 +688,56 @@ class TestCentralKeyBrokerASGI:
         asyncio.run(_run())
         assert calls == 1, "400 客户端错不该换 Key 重放"
 
+    def test_broker_request_audit_log_has_caller_provider_status_without_secrets(
+        self, fake_redis: _FakeRedisEval, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """逐请求审计：含 caller/provider/status 且不含 token 明文/请求体关键词。"""
+        provider = self._provider(["sk-audit-upstream-key"])
+        caller_token = "tok-placeholder-redis-audit"
+        body_marker = "BODY-MARKER-NOT-FOR-LOGS"
+
+        async def _load() -> list[OpenAIProviderConfig]:
+            return [provider]
+
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={"usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}},
+            )
+
+        async def _run() -> None:
+            upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+            app = broker.create_broker_app(
+                provider_loader=_load,
+                http_client=upstream_client,
+                auth_identities={"redis-caller": caller_token},
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://broker.local"
+            ) as client:
+                with caplog.at_level("INFO", logger=broker.logger.name):
+                    resp = await client.post(
+                        "/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {caller_token}"},
+                        json={"model": "kimi-2.6", "messages": [{"role": "user", "content": body_marker}]},
+                    )
+                    assert resp.status_code == 200
+            await upstream_client.aclose()
+
+        asyncio.run(_run())
+        rows = [r for r in caplog.records if r.getMessage() == "broker_request"]
+        assert rows
+        row = rows[-1]
+        assert getattr(row, "caller", "") == "redis-caller"
+        assert getattr(row, "provider", "") == "law-gw"
+        assert getattr(row, "status", None) == 200
+        assert getattr(row, "tokens", None) == 3
+        dumped = " ".join(f"{r.getMessage()} {vars(r)!r}" for r in rows)
+        assert caller_token not in dumped
+        assert "sk-audit-upstream-key" not in dumped
+        assert body_marker not in dumped
+
     def test_returns_429_when_all_slots_busy(self, fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(WAIT_SECONDS_ENV, "0")
         # 光设池的 ``FACHUAN_KEY_WAIT_SECONDS`` 到不了这条路径：Broker 用**自己的**预算
@@ -758,3 +815,169 @@ class TestAgentBrokerRouting:
         fachuan = models_json["providers"]["fachuan"]
         assert fachuan["baseUrl"] == "http://127.0.0.1:8012/v1"
         assert fachuan["apiKey"] == expected_broker_tok
+
+
+class TestBrokerTokenUsage:
+    """经 Broker 的响应 usage 必须回传 KeyPool 的 60 秒窗口（V2-new-5：tpm 不再恒 0）。"""
+
+    @staticmethod
+    def _provider(keys: list[str], concurrency: int = 2) -> OpenAIProviderConfig:
+        return OpenAIProviderConfig(
+            name="law-gw",
+            base_url="http://gateway.local:4000/v1",
+            api_keys=keys,
+            default_model="kimi-2.6",
+            extra_models=["kimi-2.6"],
+            concurrency_per_key=concurrency,
+            timeout=60,
+            enabled=True,
+        )
+
+    def test_non_stream_usage_recorded_in_key_pool_window(self, fake_redis: _FakeRedisEval) -> None:
+        provider = self._provider(["sk-usage-nonstream"], concurrency=1)
+
+        async def _load() -> list[OpenAIProviderConfig]:
+            return [provider]
+
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={
+                    "id": "chatcmpl-placeholder",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+                },
+            )
+
+        async def _run() -> None:
+            upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+            app = broker.create_broker_app(
+                provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://broker.local"
+            ) as client:
+                resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+                assert resp.status_code == 200
+                status = await client.get("/broker/status")
+                assert status.status_code == 200
+                row = status.json()["providers"][0]
+                assert row["tokens_60s_total"] == 18
+                assert row["rate_snapshot"][0]["tokens_60s"] == 18
+            await upstream_client.aclose()
+
+        asyncio.run(_run())
+        pool = shared_pool("law-gw", ["sk-usage-nonstream"], 1)
+        rows = {item["index"]: item for item in pool.rate_snapshot()}
+        assert rows[1]["tokens_60s"] == 18
+
+    def test_stream_responses_usage_recorded_in_key_pool_window(self, fake_redis: _FakeRedisEval) -> None:
+        """OpenAI responses 的 SSE 终态 ``response.completed`` 带 usage（input/output_tokens）。"""
+        provider = self._provider(["sk-usage-stream"], concurrency=1)
+        sse = (
+            b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n'
+            b'data: {"type":"response.completed","response":{"usage":{"input_tokens":9,'
+            b'"output_tokens":4,"total_tokens":13}}}\n\n'
+        )
+
+        async def _load() -> list[OpenAIProviderConfig]:
+            return [provider]
+
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+        async def _run() -> None:
+            upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+            app = broker.create_broker_app(
+                provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://broker.local"
+            ) as client:
+                resp = await client.post("/v1/responses", json={"model": "kimi-2.6", "stream": True})
+                assert resp.status_code == 200
+                status = await client.get("/broker/status")
+                row = status.json()["providers"][0]
+                assert row["tokens_60s_total"] == 13
+            await upstream_client.aclose()
+
+        asyncio.run(_run())
+        pool = shared_pool("law-gw", ["sk-usage-stream"], 1)
+        rows = {item["index"]: item for item in pool.rate_snapshot()}
+        assert rows[1]["tokens_60s"] == 13
+
+    def test_anthropic_messages_usage_recorded(self, fake_redis: _FakeRedisEval) -> None:
+        """Anthropic ``/v1/messages`` 非流式 ``input_tokens/output_tokens``。"""
+        provider = self._provider(["sk-usage-anthropic"], concurrency=1)
+
+        async def _load() -> list[OpenAIProviderConfig]:
+            return [provider]
+
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={
+                    "id": "msg-placeholder",
+                    "type": "message",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "usage": {"input_tokens": 6, "output_tokens": 4},
+                },
+            )
+
+        async def _run() -> None:
+            upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+            app = broker.create_broker_app(
+                provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://broker.local"
+            ) as client:
+                resp = await client.post("/v1/messages", json={"model": "kimi-2.6", "messages": []})
+                assert resp.status_code == 200
+            await upstream_client.aclose()
+
+        asyncio.run(_run())
+        pool = shared_pool("law-gw", ["sk-usage-anthropic"], 1)
+        rows = {item["index"]: item for item in pool.rate_snapshot()}
+        assert rows[1]["tokens_60s"] == 10
+
+    def test_release_lease_receives_parsed_tokens(
+        self, fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """回归：``_RequestBudget`` 必须把解析到的 usage 透传给 ``_release_lease(tokens=...)``。"""
+        provider = self._provider(["sk-usage-kwargs"], concurrency=1)
+        captured: list[int] = []
+        original = broker._release_lease
+
+        async def _spy(pool: KeyPool, lease: Any, **kwargs: Any) -> None:
+            captured.append(int(kwargs.get("tokens", -1)))
+            await original(pool, lease, **kwargs)
+
+        monkeypatch.setattr(broker, "_release_lease", _spy)
+
+        async def _load() -> list[OpenAIProviderConfig]:
+            return [provider]
+
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={"usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}},
+            )
+
+        async def _run() -> None:
+            upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+            app = broker.create_broker_app(
+                provider_loader=_load, http_client=upstream_client, auth_token="", allow_unauth=True
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://broker.local"
+            ) as client:
+                resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+                assert resp.status_code == 200
+            await upstream_client.aclose()
+
+        asyncio.run(_run())
+        assert captured == [7]
