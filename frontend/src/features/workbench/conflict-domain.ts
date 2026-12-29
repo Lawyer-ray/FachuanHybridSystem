@@ -96,9 +96,10 @@ export function conflictAdvice(verdict: ConflictVerdict, advice?: string | null)
 /**
  * 把后端的降级原因翻成律师看得懂的一句话。
  *
- * 后端 `degraded_reason` 是**排障口径**（`JTN_OA_COOKIE_MISSING: OA 登录态已失效…`、
- * `利冲接口调用失败：ConnectError`），直接贴到界面上会出现两件坏事：
- * 1. 异常码/类名（`ConnectError`、`JTN_OA_COOKIE_MISSING`）对律师没有信息量；
+ * 后端 `degraded_reason` 是**排障口径**（`OA_COOKIE_MISSING: OA 登录态已失效…`、
+ * `利冲接口调用失败：ConnectError`；多律所 P5a 前的旧码 `JTN_OA_COOKIE_MISSING` 同形），
+ * 直接贴到界面上会出现两件坏事：
+ * 1. 异常码/类名（`ConnectError`、`OA_COOKIE_MISSING`）对律师没有信息量；
  * 2. 「没查成：…：…」双层前缀读起来像系统坏了，而真正要传达的是**下一步做什么**。
  *
  * 只翻译可识别的几类，其余原样返回（不吞掉未知原因——那就是排障线索）。

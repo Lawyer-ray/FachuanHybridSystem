@@ -70,12 +70,11 @@ def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False, restart: bo
         ValidationException: 该律师没有登记律所 OA 账号（无法扫码登录）。
     """
     from apps.core.exceptions import ValidationException
+    from apps.oa_filing.services.oa_firm_registry import DEFAULT_SITE_NAME
     from apps.organization.models.credential import AccountCredential
 
-    from .jtn import JTN_OA_SITE_NAME
-
     credential = (
-        AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
+        AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=DEFAULT_SITE_NAME)
         .order_by("-last_login_success_at", "-id")
         .first()
     )

@@ -16,6 +16,7 @@ from apps.contracts.api import conflict_api
 from apps.contracts.api.conflict_api import MAX_NAMES, ConflictCheckIn, check_contract_conflicts
 from apps.contracts.services.contract.conflict.service import ContractConflictCheckService
 from apps.contracts.services.contract.conflict.verdict import ConflictProjectRow, ConflictVerdict
+from apps.oa_filing.services.oa_scripts.jtn.conflict_check.http_client import name_variants
 
 #: 带首尾空格的原文名（假数据，不含真实主体）。
 RAW = "  某某公司  "
@@ -117,6 +118,7 @@ def test_api_path_hits_oa_row_that_only_raw_name_matches(monkeypatch: pytest.Mon
         lambda: ContractConflictCheckService(
             client_factory=lambda cookies: client,
             cookie_loader=lambda lawyer_id: {"ASP.NET_SessionId": "s1"},
+            name_variants_fn=name_variants,
         ),
     )
 
