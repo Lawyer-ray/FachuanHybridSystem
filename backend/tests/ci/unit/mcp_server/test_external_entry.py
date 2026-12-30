@@ -437,6 +437,9 @@ class TestExternalEntryEndToEnd:
     def test_bad_token_401_on_external_path(self, client: Any) -> None:
         response = self._initialize(client, self._headers(BAD_TOKEN))
         assert response.status_code == 401
+        assert "未认证" in response.text
+        assert response.headers.get("www-authenticate") == 'Bearer realm="fachuan-mcp-external"'
+        assert BAD_TOKEN not in response.text, "401 响应不得回声令牌原文"
 
     def test_no_service_account_fallback_on_internal_path(self, client: Any) -> None:
         """内部 /mcp 无 Bearer 也 401（HTTP 模式不回退服务账号）。"""
