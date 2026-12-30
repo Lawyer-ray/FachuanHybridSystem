@@ -215,6 +215,8 @@ class AgentSpec:
     model: str | None = None
     #: 本轮思考档位（如 ``high`` / ``off``）；空/None = 平台默认。
     thinking_level: str | None = None
+    #: 本栏角色说明（注入该栏系统提示）；空/None = 无角色说明（老行为）。
+    role: str | None = None
 
 
 def normalize_agents(raw: Sequence[Any] | None) -> list[AgentSpec]:
@@ -260,7 +262,12 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
     if isinstance(item, Mapping):
         kind = str(item.get("kind") or "").strip()
         model = item.get("model")
-        return AgentSpec(kind=kind, model=_clean_model(model), thinking_level=_clean_model(item.get("thinking_level")))
+        return AgentSpec(
+            kind=kind,
+            model=_clean_model(model),
+            thinking_level=_clean_model(item.get("thinking_level")),
+            role=_clean_role(item.get("role")),
+        )
     # 其它对象的自然形态（``AgentSpecIn`` 实例 / 带同名属性的 DTO）
     kind = str(getattr(item, "kind", "") or "").strip()
     if not kind:
@@ -269,6 +276,7 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
         kind=kind,
         model=_clean_model(getattr(item, "model", None)),
         thinking_level=_clean_model(getattr(item, "thinking_level", None)),
+        role=_clean_role(getattr(item, "role", None)),
     )
 
 
@@ -276,6 +284,12 @@ def _clean_model(model: Any) -> str | None:
     """模型名的规范化：空白串视同未指定（``""`` 会让 pi 的 ``--model`` 报错）。"""
     name = str(model or "").strip()
     return name or None
+
+
+def _clean_role(role: Any) -> str | None:
+    """角色说明的规范化：空串 / 空白视同未指定（不注入）。"""
+    text = str(role or "").strip()
+    return text or None
 
 
 @dataclass
@@ -512,6 +526,7 @@ async def _pump_lane(
     tool_exclude: frozenset[str] | None = None,
     subscribe_external: bool = False,
     thinking_level: str | None = None,
+    role_prompt: str | None = None,
 ) -> None:
     """**一栏**后端：帧补齐 ``agent`` / ``run_id`` 后进共享队列，结束时放哨兵。
 
@@ -575,6 +590,8 @@ async def _pump_lane(
             model=model,
             # 这一栏自己的思考档位（None = 平台默认）。
             thinking_level=thinking_level,
+            # 这一栏自己的角色说明（None = 不加角色说明，注入该栏系统提示）。
+            role_prompt=role_prompt,
             # 这一栏自己的 key（None = 后端自己轮转）：三栏抢同一把会撞上
             # 网关每 key 3 并发的限流，表现为「某一栏卡 60 秒」。
             api_key=_lease_key(lease),
@@ -782,6 +799,7 @@ async def stream_multi(
     agents = [spec.kind for spec in resolved]
     models = {spec.kind: spec.model for spec in resolved}
     levels = {spec.kind: spec.thinking_level for spec in resolved}
+    roles = {spec.kind: spec.role for spec in resolved}
 
     # 单栏：透传给 stream_chat，不经过合并逻辑。这不是优化，是**语义**——
     # 合并路径会吞掉 stream_chat 自己的 done 再补发，单栏时那样做只是多绕一圈，
@@ -800,6 +818,7 @@ async def stream_multi(
                 agent_kind=single,
                 model=models[single],
                 thinking_level=levels[single],
+                role_prompt=roles[single],
                 api_key=_lease_key(lease),
                 # 单栏也是一轮真跑：幂等键必须透传到 record_user_message
                 idempotency_key=idempotency_key,
@@ -944,6 +963,7 @@ async def stream_multi(
                     agent_kind=kind,
                     model=models[kind],
                     thinking_level=levels[kind],
+                    role_prompt=roles[kind],
                     # 一栏一把：每栏拿到的 lease 就是它自己那把 key
                     lease=leases[kind],
                     memo=memos[kind],

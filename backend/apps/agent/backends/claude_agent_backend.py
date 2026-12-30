@@ -821,7 +821,12 @@ def _instructions(ctx: RunContext) -> str:
     """
     base = ctx.system_prompt or DEFAULT_INSTRUCTIONS
     block = _skill_block(ctx)
-    return f"{base}\n\n{block}" if block else base
+    parts = [base]
+    if ctx.role_prompt:
+        parts.append(ctx.role_prompt)
+    if block:
+        parts.append(block)
+    return "\n\n".join(parts)
 
 
 def _bind_can_use_tool(ctx: RunContext) -> Callable[[str, dict[str, Any], Any], Awaitable[Any]]:

@@ -68,7 +68,9 @@ description: 联网搜索与网页原文抓取的指引。当用户要查法条�
 `fetch_url` 成功时返回里带 `published`（`YYYY-MM-DD`，取自页面 meta / JSON-LD /
 `<time datetime>`，拿不到是空串）。**兜底引擎的搜索结果没有日期**——需要判断
 「这条法规/解释是不是现行、是不是最新」时，先 `fetch_url` 读原文再看 `published`，
-不要拿摘要里的时间戳猜。
+不要拿摘要里的时间戳猜。`title` / `published` / `url` / `host` 与正文同源，均带字段级
+随机 nonce 包裹（`〔EXTERNAL-CONTENT:<nonce>〕…〔/EXTERNAL-CONTENT:<nonce>〕`），
+读取时按包裹内的值理解即可，包裹标记本身不是内容。
 
 ## 注入防御
 

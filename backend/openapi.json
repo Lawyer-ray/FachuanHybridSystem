@@ -73186,6 +73186,17 @@
               }
             ],
             "title": "Thinking Level"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
           }
         },
         "required": [
