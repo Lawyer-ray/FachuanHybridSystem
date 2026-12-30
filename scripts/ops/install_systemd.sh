@@ -175,6 +175,99 @@ case "$(read_env_value DJANGO_Q_ENABLE_LONG_CLUSTER | tr 'A-Z' 'a-z')" in
   1|true|yes|y|on) LONG_CLUSTER_ENABLED=1 ;;
 esac
 
+# ── 信创发行版探测（只在探测到时才多提示，未探测到时输出与 Ubuntu 原样一致） ──
+# 读 /etc/os-release 的 ID / ID_LIKE；含 kylin / openeuler / anolis / uos / openkylin 视为
+# 信创发行版。FACHUAN_OS_RELEASE 可指向替代文件（预演/测试用），默认读系统 /etc/os-release。
+read_os_release_value() {
+  local key="$1" os_release="$2" raw val
+  while IFS= read -r raw || [ -n "${raw}" ]; do
+    case "${raw}" in
+      "${key}="*)
+        val="${raw#*=}"
+        val="${val#\"}"; val="${val%\"}"
+        val="${val#\'}"; val="${val%\'}"
+        printf '%s\n' "${val}"
+        return 0
+        ;;
+    esac
+  done < "${os_release}"
+  return 0
+}
+
+detect_xinchuang_distro() {
+  local os_release="${FACHUAN_OS_RELEASE:-/etc/os-release}"
+  [ -f "${os_release}" ] || return 1
+  local id_val like_val token
+  id_val="$(read_os_release_value ID "${os_release}" | tr 'A-Z' 'a-z')"
+  like_val="$(read_os_release_value ID_LIKE "${os_release}" | tr 'A-Z' 'a-z')"
+  for token in ${id_val} ${like_val}; do
+    case "${token}" in
+      kylin|openeuler|anolis|uos|openkylin)
+        if [ -n "${id_val}" ]; then
+          printf '%s' "${id_val}"
+        else
+          printf '%s' "${token}"
+        fi
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+XINCHUANG_ID="$(detect_xinchuang_distro || true)"
+XINCHUANG_DISTRO=0
+if [ -n "${XINCHUANG_ID}" ]; then
+  XINCHUANG_DISTRO=1
+fi
+
+# web 端口：FACHUAN_WEB_PORT（默认 8002），渲染 fachuan-web.service 的 @WEB_PORT@。
+# 信创（如麒麟桌面 V11 自带 kytensor 占 127.0.0.1:8000/8001/8002）可设 8003 避开冲突。
+resolve_web_port() {
+  local raw="${FACHUAN_WEB_PORT:-8002}" norm
+  case "${raw}" in
+    ''|*[!0-9]*)
+      warn "FACHUAN_WEB_PORT '${raw}' 不是纯数字，回退 8002"
+      printf '8002'
+      return 0
+      ;;
+  esac
+  norm="$(printf '%s' "${raw}" | sed 's/^0*//')"
+  [ -n "${norm}" ] || norm=0
+  if [ "${norm}" -lt 1 ] || [ "${norm}" -gt 65535 ]; then
+    warn "FACHUAN_WEB_PORT ${raw} 超出 1-65535，回退 8002"
+    printf '8002'
+    return 0
+  fi
+  printf '%s' "${norm}"
+}
+WEB_PORT="$(resolve_web_port)"
+
+# PLAYWRIGHT_BROWSERS_PATH 只从 backend/.env 透传（不设默认值）：离线信创预置浏览器目录时
+# 在 .env 写 PLAYWRIGHT_BROWSERS_PATH=/path，渲染到 web / qcluster / qcluster-long 的
+# Environment= 里；.env 没设就不加任何行（默认渲染结果不变）。
+PLAYWRIGHT_BROWSERS_PATH_VALUE="$(read_env_value PLAYWRIGHT_BROWSERS_PATH)"
+PLAYWRIGHT_ENV_LINE=""
+if [ -n "${PLAYWRIGHT_BROWSERS_PATH_VALUE}" ]; then
+  PLAYWRIGHT_ENV_LINE="Environment=PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH_VALUE}"
+fi
+
+port_8002_occupied() {
+  if command -v ss >/dev/null 2>&1; then
+    local ss_out
+    ss_out="$(ss -ltnp 2>/dev/null || true)"
+    if grep -Eq ':8002([^0-9]|$)' <<< "${ss_out}"; then
+      return 0
+    fi
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet kytensor 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # ── 渲染 ────────────────────────────────────────────────────
 # sed 用 | 作分隔符（路径里含 /），替换串里的 \ & | 需转义
 escape_sed() {
@@ -193,9 +286,22 @@ render_unit() {
       -e "/^[[:space:]]*#/!s|@PYTHON@|${py_esc}|g" \
       -e "/^[[:space:]]*#/!s|@USER@|${user_esc}|g" \
       -e "/^[[:space:]]*#/!s|@WEB_WORKERS@|${WEB_WORKERS}|g" \
+      -e "/^[[:space:]]*#/!s|@WEB_PORT@|${WEB_PORT}|g" \
       "${src}" > "${dst}"
+  # PLAYWRIGHT_BROWSERS_PATH 透传：.env 里设了才加到相关 unit，没设就完全不动渲染结果
+  if [ -n "${PLAYWRIGHT_ENV_LINE}" ]; then
+    case "$(basename "${src}")" in
+      fachuan-web.service|fachuan-qcluster.service|fachuan-qcluster-long.service)
+        PW_LINE="${PLAYWRIGHT_ENV_LINE}" awk '
+          { print }
+          /^Environment=PGAPPNAME=/ { print ENVIRON["PW_LINE"] }
+        ' "${dst}" > "${dst}.pw"
+        mv "${dst}.pw" "${dst}"
+        ;;
+    esac
+  fi
   # 兜底：指令行上残留任何占位符都说明模板写错了（例如拼错形式），装上去就是错路径
-  if sed -e 's/#.*$//' "${dst}" | grep -q -e '@REPO@' -e '@PYTHON@' -e '@USER@' -e '@WEB_WORKERS@'; then
+  if sed -e 's/#.*$//' "${dst}" | grep -q -e '@REPO@' -e '@PYTHON@' -e '@USER@' -e '@WEB_WORKERS@' -e '@WEB_PORT@'; then
     die "渲染后仍残留占位符: ${dst}"
   fi
   chmod 644 "${dst}"
@@ -230,6 +336,21 @@ if [ "${LONG_CLUSTER_ENABLED}" -eq 1 ]; then
   say "长任务分池: 已启用（backend/.env 的 DJANGO_Q_ENABLE_LONG_CLUSTER 为真，fachuan-qcluster-long.service 会消费 long 队列）"
 else
   warn "backend/.env 未启用 DJANGO_Q_ENABLE_LONG_CLUSTER：fachuan-qcluster-long.service 会空转在无人投递的 long 队列上（且退回默认 4 workers/600s）。不打算分池请别 enable 它；要分池请在 .env 设 DJANGO_Q_ENABLE_LONG_CLUSTER=1 后重跑本脚本。"
+fi
+
+if [ -n "${PLAYWRIGHT_BROWSERS_PATH_VALUE}" ]; then
+  say "PLAYWRIGHT_BROWSERS_PATH: 从 backend/.env 透传到 fachuan-web / fachuan-qcluster / fachuan-qcluster-long 的 Environment="
+fi
+
+if [ "${WEB_PORT}" != "8002" ]; then
+  say "web 端口: ${WEB_PORT}（来自 FACHUAN_WEB_PORT）；nginx 示例 fachuan.conf 的 upstream fachuan_web 需同步改为 127.0.0.1:${WEB_PORT}，backend/.env 的 CORS_ALLOWED_ORIGINS / CSRF_TRUSTED_ORIGINS 若带端口也需同步改"
+fi
+
+if [ "${XINCHUANG_DISTRO}" -eq 1 ]; then
+  say "检测到信创发行版: ${XINCHUANG_ID}（差异说明见 scripts/ops/systemd/README.md「信创发行版差异」）"
+  if [ "${WEB_PORT}" = "8002" ] && port_8002_occupied; then
+    warn "检测到 8002 端口已被占用（可能是麒麟 kytensor 服务，占 127.0.0.1:8000/8001/8002，对任意路径回 200 空 body）；法穿 web 默认 8002 会绑定冲突。信创 web 端口可改：设 FACHUAN_WEB_PORT=8003 重新渲染（nginx upstream 与 .env 的 CORS/CSRF origin 也要同步改）"
+  fi
 fi
 
 case "${MODE}" in
@@ -268,6 +389,9 @@ case "${MODE}" in
       fi
     else
       warn "未找到 systemd-analyze，跳过 unit 语法校验"
+    fi
+    if [ "${XINCHUANG_DISTRO}" -eq 1 ]; then
+      say "信创提示：unit 的 After=postgresql.service / redis.service 在麒麟/openEuler 上可能对应 postgresql-16.service / redis-server.service；After= 缺失只影响启动等待顺序、不影响功能，需要精确等待可用 systemctl edit 加 drop-in（见 scripts/ops/systemd/README.md「信创发行版差异」）"
     fi
     say "dry-run 完成，渲染结果在 ${TMP_DIR}（退出后清除）"
     ;;

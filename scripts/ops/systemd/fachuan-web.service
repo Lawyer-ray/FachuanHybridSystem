@@ -13,9 +13,10 @@
 #   @WEB_WORKERS@ uvicorn worker 数；安装脚本从 backend/.env 读 WEB_CONCURRENCY，
 #                 其次 UVICORN_WORKERS，两者都缺省时用 4（改 worker 数请改 .env
 #                 后重新渲染安装，不要把数字写回本模板）
+#   @WEB_PORT@    监听端口；安装脚本取 FACHUAN_WEB_PORT，未设时默认 8002（信创若 8002 被 kytensor 占用可设 8003）
 
 [Unit]
-Description=Fachuan Web (Django ASGI via uvicorn, 127.0.0.1:8002)
+Description=Fachuan Web (Django ASGI via uvicorn, 127.0.0.1:@WEB_PORT@)
 After=network.target postgresql.service
 Wants=network-online.target
 
@@ -37,7 +38,7 @@ Environment=WEB_CONCURRENCY=@WEB_WORKERS@
 # SensitiveDataFilter。访问审计由网关层承担：nginx 用 fachuan_safe 格式只记 $uri，
 # 不记 query（见 scripts/ops/nginx/fachuan.conf.example）；如确需应用侧审计，
 # 应自定义脱敏 log config 而非打开默认 access log。
-ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers @WEB_WORKERS@ --no-access-log
+ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port @WEB_PORT@ --workers @WEB_WORKERS@ --no-access-log
 Restart=always
 RestartSec=3
 # 停服务时把整个进程组（worker 子进程）一起收掉，避免孤儿进程占着 8002

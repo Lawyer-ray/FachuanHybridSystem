@@ -1,5 +1,8 @@
 # Fachuan 生产部署 nginx 反向代理示例（Ubuntu）
 #
+# 信创：RHEL/openEuler 无 sites-available，
+#   放 /etc/nginx/conf.d/fachuan.conf；
+#   信创若 web 端口非 8002，改下面 upstream 端口。
 # 这是**示例**，不是可直接生效的配置：@REPO@ 占位符与 scripts/ops/systemd/ 相同，
 # 替换为机器上的仓库根绝对路径。
 # 复制与启用：
