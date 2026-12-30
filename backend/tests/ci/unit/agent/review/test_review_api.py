@@ -260,13 +260,19 @@ class TestJudgeModelResolution:
         session = _make_three_lane_session(user, models=("kimi-2.6", "glm53", "gpt-5.1"))
         _install_fake_judge(monkeypatch)
         monkeypatch.delenv(JUDGE_MODELS_ENV, raising=False)
+        # 第 3 条兜底改为从平台可用模型里挑，并过滤掉生产栏用过的模型（禁自审）。
+        monkeypatch.setattr(
+            review_api,
+            "_available_models",
+            lambda: ["kimi-2.6", "glm53", "judge-a", "judge-b", "judge-c"],
+        )
 
         async_to_sync(review_api.review_session)(
             _request(user), str(session.session_id), ReviewIn(turn=_TURN, agents=list(_LANES))
         )
 
-        # 本轮各栏真的跑过的模型，去重保序后**最多 2 个**（§C2 第 3 条）。
-        assert AgentReview.objects.get(session=session, turn=_TURN).judge_models == ["kimi-2.6", "glm53"]
+        # 生产模型 kimi-2.6 / glm53 被过滤，剩 judge-a/judge-b（最多 2 个）。
+        assert AgentReview.objects.get(session=session, turn=_TURN).judge_models == ["judge-a", "judge-b"]
 
     @pytest.mark.django_db(transaction=True)
     def test_no_judge_model_anywhere_is_422(self, monkeypatch: pytest.MonkeyPatch) -> None:
