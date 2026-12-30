@@ -478,6 +478,26 @@ describe('AnswerAgentMenu：每行的模型下拉（规格 4.1）', () => {
     expect(onSelectRole).toHaveBeenCalledWith('pi', '你是仲裁员')
   })
 
+  it('已勾选行显示知识域下拉，选域回调 (kind, scope)；不限制 = 空串', () => {
+    const onSelectScope = vi.fn()
+    renderMenu({ selected: ['pi'], scopes: {}, onSelectScope })
+    openMenu()
+    const select = screen.getByTestId('agent-scope-pi') as HTMLSelectElement
+    expect(screen.getByLabelText('Pi 的知识域')).toBe(select)
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      '不限制',
+      '案件卷宗',
+      '合同',
+      '法规判例',
+      '联网',
+      '文书模板',
+    ])
+    fireEvent.change(select, { target: { value: 'contracts' } })
+    expect(onSelectScope).toHaveBeenCalledWith('pi', 'contracts')
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onSelectScope).toHaveBeenCalledWith('pi', '')
+  })
+
   it('没勾选的行不渲染角色选择', () => {
     renderMenu({ onSelectRole: vi.fn() })
     openMenu()

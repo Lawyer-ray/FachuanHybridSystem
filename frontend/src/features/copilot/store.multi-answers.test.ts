@@ -187,6 +187,71 @@ describe('resolveAnswerSpecs（每栏带角色 role）', () => {
   })
 })
 
+describe('resolveAnswerSpecs（每栏带知识域 knowledge_scope）', () => {
+  it('没指定知识域时结果里完全不出现 knowledge_scope 字段（与后端 None 口径一致）', () => {
+    const specs = resolveAnswerSpecs({
+      backends: three,
+      answerAgents: ['pi', 'dsh'],
+      answerModels: {},
+      answerScopes: {},
+    })
+    expect(specs).toEqual([{ kind: 'pi' }, { kind: 'dsh' }])
+    expect('knowledge_scope' in specs[0]!).toBe(false)
+    expect('knowledge_scope' in specs[1]!).toBe(false)
+  })
+
+  it('指定了知识域的栏带上 knowledge_scope，可与 model/role 同时出现', () => {
+    expect(
+      resolveAnswerSpecs({
+        backends: three,
+        answerAgents: ['pi', 'dsh'],
+        answerModels: { dsh: 'glm53' },
+        answerRoles: { dsh: '你是**法官**' },
+        answerScopes: { pi: 'cases', dsh: 'contracts' },
+      }),
+    ).toEqual([
+      { kind: 'pi', knowledge_scope: 'cases' },
+      { kind: 'dsh', model: 'glm53', role: '你是**法官**', knowledge_scope: 'contracts' },
+    ])
+  })
+
+  it('没勾选/不可用后端的知识域不下发（只作用于本轮真的会跑的栏）', () => {
+    const backends = [option('pi'), option('dsh', false), option('oai')]
+    expect(
+      resolveAnswerSpecs({
+        backends,
+        answerAgents: ['pi', 'dsh', 'oai'],
+        answerScopes: { dsh: 'web', oai: 'documents' },
+      }),
+    ).toEqual([{ kind: 'pi' }, { kind: 'oai', knowledge_scope: 'documents' }])
+  })
+})
+
+describe('answerScopes（每栏指定的知识域）', () => {
+  it('setAnswerScope 记下知识域，空串即删键（不限制 = 不下发字段）', () => {
+    const { setAnswerScope } = useCopilot.getState()
+    setAnswerScope('pi', 'cases')
+    expect(useCopilot.getState().answerScopes).toEqual({ pi: 'cases' })
+    setAnswerScope('pi', '')
+    expect(useCopilot.getState().answerScopes).toEqual({})
+  })
+
+  it('同一个知识域重复选不写状态', () => {
+    const { setAnswerScope } = useCopilot.getState()
+    setAnswerScope('pi', 'contracts')
+    const before = useCopilot.getState().answerScopes
+    setAnswerScope('pi', 'contracts')
+    expect(useCopilot.getState().answerScopes).toBe(before)
+  })
+
+  it('登出清空知识域选择（清单本身保留）', () => {
+    useCopilot.setState({ backends: three, answerScopes: { pi: 'web' } })
+    useCopilot.getState().reset()
+    expect(useCopilot.getState().answerScopes).toEqual({})
+    expect(useCopilot.getState().backends).toHaveLength(3)
+  })
+})
+
 describe('answerRoles（每栏指定的角色）', () => {
   it('setAnswerRole 记下角色，空串即删键', () => {
     const { setAnswerRole } = useCopilot.getState()

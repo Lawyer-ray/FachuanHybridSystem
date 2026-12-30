@@ -219,6 +219,36 @@ export function storeAnswerRoles(sessionId: string | null, roles: Record<string,
   }
 }
 
+/** 会话 id → 各栏知识域的存储键（与角色同形，按会话记住） */
+function answerScopesKey(sessionId: string | null): string {
+  return `copilot:scopes:${sessionId || 'new'}`
+}
+
+export function readStoredAnswerScopes(sessionId: string | null): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(answerScopesKey(sessionId))
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, string> = {}
+    for (const [kind, scope] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof scope === 'string' && scope) out[kind] = scope
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function storeAnswerScopes(sessionId: string | null, scopes: Record<string, string>): void {
+  try {
+    if (Object.keys(scopes).length === 0) localStorage.removeItem(answerScopesKey(sessionId))
+    else localStorage.setItem(answerScopesKey(sessionId), JSON.stringify(scopes))
+  } catch {
+    /* 无 localStorage 环境忽略 */
+  }
+}
+
 /** 会话 id → 勾选后端的存储键（与模型同一套「按会话」口径） */
 function answerAgentsKey(sessionId: string | null): string {
   return `copilot:agents:${sessionId || 'new'}`
@@ -279,8 +309,8 @@ export function storeAnswerAgents(sessionId: string | null, kinds: string[]): vo
  */
 export function seedAnswerSelectionFromNew(
   sessionId: string,
-): { agents: boolean; models: boolean; roles: boolean } {
-  const moved = { agents: false, models: false, roles: false }
+): { agents: boolean; models: boolean; roles: boolean; scopes: boolean } {
+  const moved = { agents: false, models: false, roles: false, scopes: false }
   if (!sessionId) return moved
   try {
     const agents = localStorage.getItem(answerAgentsKey(null))
@@ -297,6 +327,11 @@ export function seedAnswerSelectionFromNew(
     if (roles && localStorage.getItem(answerRolesKey(sessionId)) === null) {
       localStorage.setItem(answerRolesKey(sessionId), roles)
       moved.roles = true
+    }
+    const scopes = localStorage.getItem(answerScopesKey(null))
+    if (scopes && localStorage.getItem(answerScopesKey(sessionId)) === null) {
+      localStorage.setItem(answerScopesKey(sessionId), scopes)
+      moved.scopes = true
     }
   } catch {
     /* 无 localStorage 环境忽略 */
@@ -316,6 +351,7 @@ export function clearNewAnswerSelection(): void {
     localStorage.removeItem(answerAgentsKey(null))
     localStorage.removeItem(answerModelsKey(null))
     localStorage.removeItem(answerRolesKey(null))
+    localStorage.removeItem(answerScopesKey(null))
   } catch {
     /* 无 localStorage 环境忽略 */
   }

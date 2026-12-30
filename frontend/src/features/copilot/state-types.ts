@@ -212,6 +212,10 @@ export interface CopilotState extends AgentBackendSelection {
   answerRoles: Record<string, string>
   /** 给某一栏指定角色（空串 = 取消指定，回落无角色） */
   setAnswerRole: (kind: string, role: string) => void
+  /** 本轮各栏指定的知识域（`kind → 域键`；没有键 = 不发送 `knowledge_scope` 字段） */
+  answerScopes: Record<string, string>
+  /** 给某一栏指定知识域（空串 = 不限制，不发送字段） */
+  setAnswerScope: (kind: string, scope: string) => void
   /** 拖拽/选择加入待发附件（前端预检不过的拒绝并提示） */
   addAttachmentFiles: (files: FileList | File[]) => void
   /** 移除一个待发附件 */

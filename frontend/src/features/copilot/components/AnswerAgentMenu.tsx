@@ -93,6 +93,7 @@ export function AnswerAgentMenu({
   selected,
   models,
   roles = {},
+  scopes = {},
   defaultKind,
   disabled,
   hint,
@@ -100,6 +101,7 @@ export function AnswerAgentMenu({
   onToggle,
   onSelectModel,
   onSelectRole,
+  onSelectScope,
   onRefreshBackends,
 }: {
   /** 可选后端清单（`GET /agent/backends`；没拉到时为空数组） */
@@ -110,6 +112,8 @@ export function AnswerAgentMenu({
   models: Record<string, string>
   /** 各栏指定的角色注入文本（`kind → role`；没有键 = 不发送 role 字段） */
   roles?: Record<string, string>
+  /** 各栏指定的知识域（`kind → scope`；没有键 = 不发送 knowledge_scope 字段） */
+  scopes?: Record<string, string>
   /** 会话默认后端（清单第一项；空串表示清单未到） */
   defaultKind: string
   /** 流式中 / 发送中 / 清单为空：不能改本轮参与方 */
@@ -130,6 +134,8 @@ export function AnswerAgentMenu({
   onSelectModel: (kind: string, model: string) => void
   /** 给某一栏指定角色（空串 = 取消指定）；缺省不渲染角色选择 */
   onSelectRole?: (kind: string, role: string) => void
+  /** 给某一栏指定知识域（空串 = 不限制）；缺省不渲染知识域选择 */
+  onSelectScope?: (kind: string, scope: string) => void
   /** 登录成功后重新拉一次清单（那一行从置灰变可选）；缺省 = 不刷新 */
   onRefreshBackends?: () => void
 }) {
@@ -261,9 +267,11 @@ export function AnswerAgentMenu({
               blockedByLimit={!selected.includes(option.kind) && full}
               model={models[option.kind] ?? ''}
               role={roles[option.kind] ?? ''}
+              scope={scopes[option.kind] ?? ''}
               onToggle={onToggle}
               onSelectModel={onSelectModel}
               onSelectRole={onSelectRole}
+              onSelectScope={onSelectScope}
               onLogin={(kind) => {
                 // 先收起菜单：弹窗要占屏，菜单还浮在上面会盖住授权按钮
                 setOpen(false)

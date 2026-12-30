@@ -70,6 +70,18 @@ const ANSWER_ROLE_PRESETS = [
 
 const CUSTOM_ROLE = '__custom__'
 
+/** 5 个知识域（空串 = 不限制，不发送 knowledge_scope 字段） */
+const ANSWER_SCOPE_PRESETS = [
+  { id: 'cases', label: '案件卷宗' },
+  { id: 'contracts', label: '合同' },
+  { id: 'legal_research', label: '法规判例' },
+  { id: 'web', label: '联网' },
+  { id: 'documents', label: '文书模板' },
+] as const
+
+const SCOPE_TRIGGER_CLASS =
+  'flex h-6 max-w-[96px] flex-none items-center gap-0.5 rounded-ctl border border-border bg-transparent px-1 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground'
+
 const ROLE_TRIGGER_CLASS =
   'flex h-6 max-w-[84px] flex-none items-center gap-0.5 rounded-ctl border border-border bg-transparent px-1 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground'
 
@@ -149,9 +161,11 @@ export function AgentRow({
   blockedByLimit,
   model,
   role = '',
+  scope = '',
   onToggle,
   onSelectModel,
   onSelectRole,
+  onSelectScope,
   onLogin,
   onRegisterPlatform,
 }: {
@@ -166,10 +180,14 @@ export function AgentRow({
   model: string
   /** 这一行已指定的角色注入文本（空串 = 未指定） */
   role?: string
+  /** 这一行已指定的知识域（空串 = 不限制） */
+  scope?: string
   onToggle: (kind: string) => void
   onSelectModel: (kind: string, model: string) => void
   /** 给这一栏指定角色（空串 = 取消指定）；缺省不渲染角色选择（兼容只读/旧调用方） */
   onSelectRole?: (kind: string, role: string) => void
+  /** 给这一栏指定知识域（空串 = 不限制）；缺省不渲染知识域选择 */
+  onSelectScope?: (kind: string, scope: string) => void
   /** 这一行需要登录时（`option.action === 'login'`）点「登录」的回调 */
   onLogin?: (kind: string) => void
   /** 模型列表底部的「接入我的模型」（目前只有 qoder 用得到） */
@@ -267,6 +285,24 @@ export function AgentRow({
           disabledHint={option.reason || '该后端当前不可用'}
           onChange={(next) => onSelectRole(option.kind, next)}
         />
+      )}
+      {picked && onSelectScope && (
+        <select
+          aria-label={`${option.label} 的知识域`}
+          className={`${SCOPE_TRIGGER_CLASS} ${!option.available ? 'cursor-not-allowed opacity-55' : ''}`}
+          disabled={!option.available}
+          title={!option.available ? option.reason || '该后端当前不可用' : `指定 ${option.label} 本轮的知识域`}
+          data-testid={`agent-scope-${option.kind}`}
+          value={scope}
+          onChange={(e) => onSelectScope(option.kind, e.target.value)}
+        >
+          <option value="">不限制</option>
+          {ANSWER_SCOPE_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
       )}
     </div>
   )
