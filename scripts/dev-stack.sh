@@ -177,6 +177,24 @@ preflight() {
     pg_isready -h 127.0.0.1 >/dev/null 2>&1 || die "PostgreSQL 仍不可用"
   fi
   ok "PostgreSQL 可连接"
+  # Playwright Chromium 预检 + 自愈：浏览器固定装在仓库内 backend/.playwright-browsers
+  # （默认用户缓存目录会被 CleanMyMac 等清缓存工具清掉，playwright 升级后旧 revision 也会失效）。
+  # 缺浏览器只影响浏览器类爬虫（纯 API 文书下载不依赖），所以安装失败只 warn、不阻断启动。
+  local pw_dir="${BACKEND}/.playwright-browsers"
+  if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+    pw_dir="${PLAYWRIGHT_BROWSERS_PATH}"
+  fi
+  if ( cd "${BACKEND}/apiSystem" && PLAYWRIGHT_BROWSERS_PATH="${pw_dir}" "${PY}" manage.py ensure_browser >/dev/null 2>&1 ); then
+    ok "Playwright Chromium 就绪（${pw_dir}）"
+  else
+    say "Playwright Chromium 未安装，自动安装到 ${pw_dir}（首次约 150MB，可能需要几分钟）"
+    if ( cd "${BACKEND}" && PLAYWRIGHT_BROWSERS_PATH="${pw_dir}" "${PY}" -m playwright install chromium >/dev/null 2>&1 ) \
+      && ( cd "${BACKEND}/apiSystem" && PLAYWRIGHT_BROWSERS_PATH="${pw_dir}" "${PY}" manage.py ensure_browser >/dev/null 2>&1 ); then
+      ok "Playwright Chromium 已装好（${pw_dir}）"
+    else
+      warn "Playwright Chromium 自动安装失败；纯 API 文书下载不受影响，浏览器类爬虫会报未安装（可稍后手动跑 make browsers）"
+    fi
+  fi
   if [ "${DEV_LAN_ENABLED}" -eq 1 ]; then
     warn "FACHUAN_DEV_LAN=1：后端/前端绑定 0.0.0.0，局域网可访问（开发栈默认无认证，仅限可信网络）"
   fi

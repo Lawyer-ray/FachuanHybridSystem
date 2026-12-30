@@ -189,7 +189,10 @@ wechat-helper-logs: ## 跟随微信投递 helper 日志（tail -f）
 	@tail -f $(HOME)/Library/Logs/fachuan-wechat-helper.log
 
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
-	cd backend && env -u PYTHONHOME -u PYTHONPATH DB_NAME=fachuan_dev .venv/bin/python ../scripts/e2e/ui_action_smoke.py --require
+	cd backend && env -u PYTHONHOME -u PYTHONPATH DB_NAME=fachuan_dev PLAYWRIGHT_BROWSERS_PATH=$$PWD/.playwright-browsers .venv/bin/python ../scripts/e2e/ui_action_smoke.py --require
+
+browsers: ## 安装 Playwright Chromium 到仓库固定目录 backend/.playwright-browsers（升级/清缓存后重跑一次即可）
+	cd backend && PLAYWRIGHT_BROWSERS_PATH=$$PWD/.playwright-browsers .venv/bin/python -m playwright install chromium
 
 q: ## 启动 Django-Q 任务队列（文件变化自动重启）
 	cd backend && $(MAKE) qcluster-dev
@@ -297,7 +300,7 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
+.PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action browsers guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
 
 # ── 性能基准（Phase 0；macOS / Linux，见 scripts/perf/README.md）──
 perf-smoke: ## 性能基准冒烟（秒级）

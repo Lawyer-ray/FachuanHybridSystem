@@ -924,6 +924,7 @@ jobs:
           DB_PASSWORD: "postgres"  # pragma: allowlist secret
           DB_HOST: "127.0.0.1"
           DB_PORT: "5432"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/backend/.playwright-browsers
           PYTHONPATH: "apiSystem:."
         run: |
           uv run python apiSystem/manage.py smoke_check \
@@ -931,6 +932,10 @@ jobs:
             --skip-q
 
       - name: Install Playwright browsers
+        # 浏览器目录与 launcher 默认值保持一致：仓库内 backend/.playwright-browsers
+        # （tests/e2e 与后端代码共用同一目录，不再落到 runner 的 ~/.cache/ms-playwright）
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/backend/.playwright-browsers
         run: uv run playwright install --with-deps chromium
 
       - name: E2E (Django Admin via Playwright live_server)
@@ -941,6 +946,7 @@ jobs:
           DB_ENGINE: "sqlite"
           DATABASE_PATH: "tests/e2e/e2e_ci.sqlite3"
           DJANGO_ALLOW_ASYNC_UNSAFE: "true"
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/backend/.playwright-browsers
           PYTHONPATH: "apiSystem:."
         run: |
           uv run pytest -c pytest.ini \
