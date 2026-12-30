@@ -33948,6 +33948,8 @@ export interface components {
             model?: string | null;
             /** Thinking Level */
             thinking_level?: string | null;
+            /** Role */
+            role?: string | null;
         };
         /**
          * MessageIn
@@ -58011,4 +58013,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 3250748ffda4c906c0de6fb65d3cff641b3570bf66d6a346c660865c3795e1cb
+// openapi-json-sha256: 9eb81fe871e09cb0193d31795ae3b90f37b8da83fc81a99d13ec9c2010f825d7
