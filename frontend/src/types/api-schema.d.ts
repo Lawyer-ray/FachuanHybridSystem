@@ -34083,6 +34083,8 @@ export interface components {
             thinking_level?: string | null;
             /** Role */
             role?: string | null;
+            /** Knowledge Scope */
+            knowledge_scope?: string | null;
         };
         /**
          * MessageIn
@@ -58236,4 +58238,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: b28a0ed51cf86941a66df8d22c65f0c7c8d06fb8597b52945d86aade05cdb572
+// openapi-json-sha256: 62940a4ac344874fb3972c96ffa83fadcc5f629bce8b55c5868bf669fdef4cae
