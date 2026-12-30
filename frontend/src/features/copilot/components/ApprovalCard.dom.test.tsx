@@ -350,6 +350,142 @@ describe('ApprovalCard：技能写工具（delete / submit）展示 key 与后�
 })
 
 
+describe('ApprovalCard：高危写工具完整参数与已读解锁（227-fe-copilot-1）', () => {
+  it('rewrite_folder_file：replacement 超过 160 字也一字不截，未勾「已阅读」时「同意」不可点', () => {
+    const replacement = `甲方应在本协议签署后按约定付款；${'若逾期则按日万分之五计违约金。'.repeat(8)}最终条款：违约金不低于合同总额的百分之十【改写结尾】`
+    const { container } = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'mcp__fachuan__rewrite_folder_file',
+          toolArgs: {
+            subpath: '1-合同/example.docx',
+            original: '违约金不超过合同总额的百分之十',
+            replacement,
+            contract_id: 7,
+          },
+        })}
+      />,
+    )
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(replacement.length).toBeGreaterThan(160)
+    expect(full?.textContent).toContain('【改写结尾】')
+    expect(full?.textContent).toContain('不低于合同总额的百分之十')
+    // JSON 完整：包含尾部字段，且不以 160 字省略号结尾
+    expect(full?.textContent).toMatch(/"contract_id": 7/)
+    expect(full?.textContent).not.toContain('…')
+
+    expect(approveButton().disabled).toBe(true)
+    fireEvent.click(approveButton())
+    expect(storeMock.decide).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByLabelText('已阅读上述参数全文'))
+    expect(approveButton().disabled).toBe(false)
+    fireEvent.click(approveButton())
+    expect(storeMock.decide).toHaveBeenCalledWith('a1', true)
+    container.remove()
+  })
+
+  it('apply_document_revisions / add_document_comments：多条 patches/comments 全部出现在 DOM', () => {
+    const patches = Array.from({ length: 4 }, (_, i) => ({
+      selection: `原文条款第 ${i + 1} 条`,
+      suggested: `改写后的条款第 ${i + 1} 条（尾部标记）`,
+    }))
+    const { container } = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'mcp__fachuan__apply_document_revisions',
+          toolArgs: { subpath: 'doc.docx', patches, case_id: 12 },
+        })}
+      />,
+    )
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(full?.textContent).toContain('改写后的条款第 4 条（尾部标记）')
+    expect(full?.textContent).toContain('原文条款第 1 条')
+    expect(approveButton().disabled).toBe(true)
+    container.remove()
+
+    const comments = [{ selection: '第一条', text: '违约金无上限，需人工判断' }]
+    const second = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'mcp__fachuan__add_document_comments',
+          toolArgs: { subpath: 'doc.docx', comments, contract_id: 3 },
+        })}
+      />,
+    )
+    expect(second.container.querySelector('[data-testid="approval-args-full"]')?.textContent).toContain(
+      '违约金无上限，需人工判断',
+    )
+    expect(second.container.textContent).toContain('已阅读上述参数全文')
+  })
+
+  it('create_folder_file：markdown 正文完整展示', () => {
+    const markdown = `# 标题\n\n${'正文段落。'.repeat(40)}\n\n【markdown 结尾】`
+    const { container } = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'create_folder_file',
+          toolArgs: { name: '新文书', contract_id: 5, paragraphs: ['第一段'], markdown },
+        })}
+      />,
+    )
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(full?.textContent).toContain('【markdown 结尾】')
+    expect(full?.textContent).toContain('第一段')
+    expect(approveButton().disabled).toBe(true)
+  })
+
+  it('execute_court_filing：extra 尾部字段可见，漏看即同意被拦住', () => {
+    const { container } = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'mcp__fachuan__execute_court_filing',
+          toolArgs: { case_id: 99, extra: { remark: '尾部字段：递交法院', amount: '100000' } },
+        })}
+      />,
+    )
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(full?.textContent).toContain('尾部字段：递交法院')
+    expect(full?.textContent).toContain('100000')
+    expect(approveButton().disabled).toBe(true)
+  })
+
+  it('upload_contract_for_review：base64 默认折成字节摘要，展开后显示原文；未勾选不可同意', () => {
+    const b64 = 'A'.repeat(200)
+    const { container } = render(
+      <ApprovalCard
+        approval={approval({
+          toolName: 'mcp__fachuan__upload_contract_for_review',
+          toolArgs: { filename: '合同.pdf', file_content_base64: b64 },
+        })}
+      />,
+    )
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(full?.textContent).toContain('合同.pdf')
+    expect(full?.textContent).toContain('[base64 150 字节]')
+    expect(full?.textContent).not.toContain(b64)
+    expect(approveButton().disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开完整参数（含 base64 原文）' }))
+    expect(container.querySelector('[data-testid="approval-args-full"]')?.textContent).toContain(b64)
+
+    fireEvent.click(screen.getByLabelText('已阅读上述参数全文'))
+    expect(approveButton().disabled).toBe(false)
+  })
+
+  it('非不可逆写工具（delete_file）也展示完整参数，但保持原有不锁定语义', () => {
+    const longPath = `${'层/'.repeat(120)}file.pdf`
+    const { container } = render(<ApprovalCard approval={approval({ toolArgs: { path: longPath } })} />)
+    const full = container.querySelector('[data-testid="approval-args-full"]')
+    expect(full?.textContent).toContain(longPath)
+    expect(full?.textContent).not.toContain('…')
+    expect(screen.queryByLabelText('已阅读上述参数全文')).toBeNull()
+    expect(approveButton().disabled).toBe(false)
+    fireEvent.click(approveButton())
+    expect(storeMock.decide).toHaveBeenCalledWith('a1', true)
+    container.remove()
+  })
+})
+
 describe('ApprovalCard：记忆/项目笔记写工具（B-INJ-10）全文展示与已读解锁', () => {
   const longNote = `对方已同意分三期支付，底线 80 万；${'补充理由。'.repeat(30)}【结尾】`
 
