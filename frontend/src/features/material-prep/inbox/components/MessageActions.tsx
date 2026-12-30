@@ -20,7 +20,7 @@ import {
   type MessageContentRow,
   type ReturnedFiling,
 } from '../types'
-import { ConfirmCaseDialog } from './ConfirmCaseDialog'
+import { ConfirmCasePanel } from './ConfirmCaseDialog'
 
 const PRIMARY_BUTTON =
   'flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45'
@@ -75,8 +75,8 @@ export function MessageActions({
   // 只认属于这条消息的台账：抽屉换消息时组件不重挂，传错条目会把别人的案件名/状态
   // 贴到当前这封邮件上，界面上完全看不出来。
   const filing = returnedFiling?.inbox_message_id === row.id ? returnedFiling : undefined
-  // 用台账 id 而不是布尔记「哪个弹窗开着」：抽屉里换一条消息时组件不重挂，
-  // 布尔值会把上一个弹窗带到新消息上；比对 id 自然就关了。
+  // 用台账 id 而不是布尔记「选择面板给哪条台账展开」：抽屉里换一条消息时组件不重挂，
+  // 布尔值会把上一封邮件的面板带到新消息上；比对 id 自然就收起了。
   const [confirmFilingId, setConfirmFilingId] = useState<number | null>(null)
   const confirmTarget =
     filing?.status === 'needs_confirm' && filing.id === confirmFilingId ? filing : undefined
@@ -112,6 +112,8 @@ export function MessageActions({
           <button
             type="button"
             onClick={() => setConfirmFilingId(filing.id)}
+            aria-expanded={confirmTarget != null}
+            aria-controls={confirmTarget ? 'inbox-confirm-case-panel' : undefined}
             className={PRIMARY_BUTTON}
           >
             <FolderInput className="h-3 w-3" aria-hidden />
@@ -228,7 +230,11 @@ export function MessageActions({
       {showPendingText && <p className="text-meta text-muted-foreground">{showPendingText}</p>}
 
       {confirmTarget && (
-        <ConfirmCaseDialog filing={confirmTarget} onClose={() => setConfirmFilingId(null)} />
+        <ConfirmCasePanel
+          id="inbox-confirm-case-panel"
+          filing={confirmTarget}
+          onClose={() => setConfirmFilingId(null)}
+        />
       )}
     </div>
   )
