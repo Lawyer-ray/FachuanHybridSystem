@@ -19922,6 +19922,11 @@ export interface components {
         /**
          * ContractPartyCreateIn
          * @description 合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。
+         *
+         *     合同/判决书识别抽出的当事人要素随请求透传：``id_number``（身份证/统一社会信用代码）、
+         *     ``address``（住所地）、``legal_representative``（法定代表人）与主体类型
+         *     （``client_type``，兼容识别草稿的 ``entity_type``；都缺省时按名称推断）。
+         *     字段全部可选，只给 ``client_id`` 或 ``client_name``+``role`` 的旧请求保持兼容。
          */
         ContractPartyCreateIn: {
             /** Client Id */
@@ -19936,6 +19941,31 @@ export interface components {
              * @default PRINCIPAL
              */
             role: string;
+            /**
+             * Client Type
+             * @default
+             */
+            client_type: string;
+            /**
+             * Entity Type
+             * @default
+             */
+            entity_type: string;
+            /**
+             * Id Number
+             * @default
+             */
+            id_number: string;
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Legal Representative
+             * @default
+             */
+            legal_representative: string;
         };
         /** ContractPaymentIn */
         ContractPaymentIn: {
@@ -56742,4 +56772,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 1fea7d01d15fc77f79821f5fc1572d9424530dec0dcf8c8215170359be52d9c5
+// openapi-json-sha256: c628bf6ccfb22b33c176b6b3357603c9329887fee6d9a94a2e75dfc28faedd77
