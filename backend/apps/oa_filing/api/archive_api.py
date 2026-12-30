@@ -129,10 +129,7 @@ def _start_invoice_takeover_session(user_id: int, prep: Any, contract_id: int) -
     from playwright.async_api import Error as _PWError
 
     from apps.core.services.browser.takeover import get_takeover_manager
-    from apps.oa_filing.services.oa_scripts.jtn.invoice.playwright_invoice import (
-        InvoicePrepareError,
-        OASessionMissingError,
-    )
+    from apps.oa_filing.services.invoice_prefill import InvoicePrepareError, OASessionMissingError
 
     try:
         return get_takeover_manager().start_for_user(

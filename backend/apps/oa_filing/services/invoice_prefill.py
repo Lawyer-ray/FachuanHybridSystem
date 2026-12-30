@@ -10,7 +10,25 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from apps.core.exceptions import ValidationException
+
 logger = logging.getLogger("apps.oa_filing")
+
+OA_SESSION_MISSING_MESSAGE = "OA 登录态失效，请先扫码登录 OA 后再试"
+
+
+class InvoicePrepareError(ValidationException):
+    """开票接管预填阶段的可读业务失败（HTTP 400，前端直接展示文案）。"""
+
+    def __init__(self, message: str = "无法自动进入 OA 开票申请页，请稍后重试") -> None:
+        super().__init__(message=message, code="INVOICE_PREPARE_FAILED")
+
+
+class OASessionMissingError(ValidationException):
+    """OA 登录态缺失/失效：不在无头会话里阻塞等扫码，直接让前端提示先扫码。"""
+
+    def __init__(self, message: str = OA_SESSION_MISSING_MESSAGE) -> None:
+        super().__init__(message=message, code="OA_SESSION_MISSING")
 
 
 @dataclass(frozen=True)
@@ -79,4 +97,11 @@ class InvoiceTakeoverPrep:
     prepare: Any
 
 
-__all__ = ["InvoicePrefill", "InvoiceTakeoverPrep", "build_invoice_prefill"]
+__all__ = [
+    "OA_SESSION_MISSING_MESSAGE",
+    "InvoicePrefill",
+    "InvoicePrepareError",
+    "InvoiceTakeoverPrep",
+    "OASessionMissingError",
+    "build_invoice_prefill",
+]

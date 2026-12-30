@@ -9,8 +9,12 @@ from urllib.parse import quote
 
 from playwright.async_api import Page
 
-from apps.core.exceptions import ValidationException
 from apps.core.services.browser import BrowserSessionHandle, close_browser_session, create_browser_async_manual
+from apps.oa_filing.services.invoice_prefill import (
+    OA_SESSION_MISSING_MESSAGE,
+    InvoicePrepareError,
+    OASessionMissingError,
+)
 
 from ..auth.service import JtnAuthService, inject_to_context
 
@@ -78,23 +82,6 @@ def _fapiao_form_url(project_id: str) -> str:
 def _should_prefill(amount: str | None, memo: str, project_id: str) -> bool:
     """是否需要预填：只有带新参数（直达或显式金额/备注）才跑 evaluate，旧调用行为不变。"""
     return bool(project_id or amount or memo)
-
-
-OA_SESSION_MISSING_MESSAGE = "OA 登录态失效，请先扫码登录 OA 后再试"
-
-
-class InvoicePrepareError(ValidationException):
-    """开票接管预填阶段的可读业务失败（HTTP 400，前端直接展示文案）。"""
-
-    def __init__(self, message: str = "无法自动进入 OA 开票申请页，请稍后重试") -> None:
-        super().__init__(message=message, code="INVOICE_PREPARE_FAILED")
-
-
-class OASessionMissingError(ValidationException):
-    """OA 登录态缺失/失效：不在无头会话里阻塞等扫码，直接让前端提示先扫码。"""
-
-    def __init__(self, message: str = OA_SESSION_MISSING_MESSAGE) -> None:
-        super().__init__(message=message, code="OA_SESSION_MISSING")
 
 
 class PlaywrightInvoiceMixin:
