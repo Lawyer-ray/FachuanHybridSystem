@@ -16,13 +16,13 @@ class TestResolveFields:
             is_our_client=True,
             client_type="legal",
             id_number="91440101MA59TEST11",
-            address="某省某市某区某路11号",
+            address="虚构地址甲11号",
             legal_representative="王某某",
         )
         assert resolved is not None and resolved.created is True
         client = Client.objects.get(pk=resolved.client_id)
         assert client.id_number == "91440101MA59TEST11"
-        assert client.address == "某省某市某区某路11号"
+        assert client.address == "虚构地址甲11号"
         assert client.legal_representative == "王某某"
         assert client.client_type == "legal"
 
@@ -37,14 +37,14 @@ class TestResolveFields:
             name="某虚构既有公司",
             is_our_client=True,
             id_number="91440101MA59TEST12",
-            address="新地址某路12号",
+            address="虚构地址乙12号",
             legal_representative="新代表",
             promote_our_client=False,
         )
         assert resolved is not None and resolved.created is False
         existing.refresh_from_db()
         assert existing.id_number == "91440101MA59TEST12"
-        assert existing.address == "新地址某路12号"
+        assert existing.address == "虚构地址乙12号"
         assert existing.legal_representative == "原代表"
         assert existing.is_our_client is False
 
@@ -72,9 +72,9 @@ class TestResolveFields:
         fields = ClientPartyResolveService().fill_missing_for_client(
             client_id=existing.pk,
             id_number="91440101MA59TEST14",
-            address="某路14号",
+            address="虚构地址丙14号",
         )
         assert fields == ["address", "id_number"]
         existing.refresh_from_db()
         assert existing.id_number == "91440101MA59TEST14"
-        assert existing.address == "某路14号"
+        assert existing.address == "虚构地址丙14号"

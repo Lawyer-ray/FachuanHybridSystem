@@ -48,12 +48,12 @@ class TestPartyschema:
             role="PRINCIPAL",
             entity_type="legal",
             id_number="91440101MA59TEST00",
-            address="广东省广州市某区某路1号",
+            address="虚构地址甲路1号",
             legal_representative="张某某",
         )
         assert party.entity_type == "legal"
         assert party.id_number == "91440101MA59TEST00"
-        assert party.address == "广东省广州市某区某路1号"
+        assert party.address == "虚构地址甲路1号"
         assert party.legal_representative == "张某某"
 
 
@@ -69,7 +69,7 @@ class TestPartyFieldPassthrough:
                     "role": "PRINCIPAL",
                     "entity_type": "legal",
                     "id_number": "91440101MA59TEST01",
-                    "address": "广东省某市某区某路1号",
+                    "address": "虚构地址乙路1号",
                     "legal_representative": "张某某",
                 }
             ],
@@ -78,7 +78,7 @@ class TestPartyFieldPassthrough:
         client = Client.objects.get(name="某虚构委托人有限公司")
         assert client.client_type == "legal"
         assert client.id_number == "91440101MA59TEST01"
-        assert client.address == "广东省某市某区某路1号"
+        assert client.address == "虚构地址乙路1号"
         assert client.legal_representative == "张某某"
         assert client.is_our_client is True
 
@@ -118,7 +118,7 @@ class TestPartyFieldPassthrough:
             name="某既有虚构公司",
             client_type=Client.LEGAL,
             legal_representative="原有代表",
-            address="原地址某区",
+            address="原虚构地址号",
             is_our_client=False,
         )
         data = {
@@ -130,7 +130,7 @@ class TestPartyFieldPassthrough:
                     "role": "PRINCIPAL",
                     "entity_type": "legal",
                     "id_number": "91440101MA59TEST02",
-                    "address": "新地址某区",
+                    "address": "新虚构地址号",
                     "legal_representative": "新代表",
                 }
             ],
@@ -140,7 +140,7 @@ class TestPartyFieldPassthrough:
         # 空字段补上
         assert existing.id_number == "91440101MA59TEST02"
         # 非空字段不覆盖
-        assert existing.address == "原地址某区"
+        assert existing.address == "原虚构地址号"
         assert existing.legal_representative == "原有代表"
         # 不改 is_our_client，不做 promote
         assert existing.is_our_client is False
@@ -160,7 +160,7 @@ class TestPartyFieldPassthrough:
                     "client_id": existing.pk,
                     "role": "OPPOSING",
                     "id_number": "91440101MA59TEST03",
-                    "address": "某省某市某区某路3号",
+                    "address": "虚构地址丙路3号",
                     "legal_representative": "代表乙",
                 }
             ],
@@ -168,7 +168,7 @@ class TestPartyFieldPassthrough:
         mutation_service.create_contract(data)
         existing.refresh_from_db()
         assert existing.id_number == "91440101MA59TEST03"
-        assert existing.address == "某省某市某区某路3号"
+        assert existing.address == "虚构地址丙路3号"
         assert existing.legal_representative == "代表甲"
         assert existing.is_our_client is True
 
