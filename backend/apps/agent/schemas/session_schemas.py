@@ -88,6 +88,9 @@ class AgentSpecIn(Schema):
     thinking_level: str | None = None
     #: 本栏的角色说明（一段文本，注入该栏系统提示）；空/``None`` = 不加角色说明。
     role: str | None = None
+    #: 本栏的知识域（收窄该栏可用工具面）；空/``None`` / 未识别值 = 全量工具面。
+    #: 合法取值见 ``services/chat/knowledge_scope.SCOPES``。
+    knowledge_scope: str | None = None
 
 
 class MessageIn(Schema):

@@ -150,6 +150,7 @@ from ...sse_types import FinishReason
 from ..approval.policy import MULTI_LANE_WRITE_TOOLS, clear_multi_lane_session, mark_multi_lane_session
 from ..event_bus import EventBus, get_bus
 from . import budget, persist, profile
+from .knowledge_scope import scope_tool_selection
 from .stream import (
     ContextPrep,
     is_duplicate_user_message,
@@ -217,6 +218,8 @@ class AgentSpec:
     thinking_level: str | None = None
     #: 本栏角色说明（注入该栏系统提示）；空/None = 无角色说明（老行为）。
     role: str | None = None
+    #: 本栏知识域（收窄该栏工具面）；空/None / 未识别值 = 原样全量工具面。
+    knowledge_scope: str | None = None
 
 
 def normalize_agents(raw: Sequence[Any] | None) -> list[AgentSpec]:
@@ -267,6 +270,7 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
             model=_clean_model(model),
             thinking_level=_clean_model(item.get("thinking_level")),
             role=_clean_role(item.get("role")),
+            knowledge_scope=_clean_scope(item.get("knowledge_scope")),
         )
     # 其它对象的自然形态（``AgentSpecIn`` 实例 / 带同名属性的 DTO）
     kind = str(getattr(item, "kind", "") or "").strip()
@@ -277,6 +281,7 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
         model=_clean_model(getattr(item, "model", None)),
         thinking_level=_clean_model(getattr(item, "thinking_level", None)),
         role=_clean_role(getattr(item, "role", None)),
+        knowledge_scope=_clean_scope(getattr(item, "knowledge_scope", None)),
     )
 
 
@@ -289,6 +294,12 @@ def _clean_model(model: Any) -> str | None:
 def _clean_role(role: Any) -> str | None:
     """角色说明的规范化：空串 / 空白视同未指定（不注入）。"""
     text = str(role or "").strip()
+    return text or None
+
+
+def _clean_scope(scope: Any) -> str | None:
+    """知识域规范化：空串 / 空白视同未指定（全量工具面）。"""
+    text = str(scope or "").strip()
     return text or None
 
 
@@ -800,6 +811,9 @@ async def stream_multi(
     models = {spec.kind: spec.model for spec in resolved}
     levels = {spec.kind: spec.thinking_level for spec in resolved}
     roles = {spec.kind: spec.role for spec in resolved}
+    # 逐栏工具面：有知识域的栏收窄为该域工具 + tool_search；无 scope 的栏仍是
+    # 原样 ``tool_selection``（逐字不变）。
+    selections = {spec.kind: scope_tool_selection(tool_selection, spec.knowledge_scope) for spec in resolved}
 
     # 单栏：透传给 stream_chat，不经过合并逻辑。这不是优化，是**语义**——
     # 合并路径会吞掉 stream_chat 自己的 done 再补发，单栏时那样做只是多绕一圈，
@@ -814,7 +828,7 @@ async def stream_multi(
                 session=session,
                 user_message=user_message,
                 user_id=user_id,
-                tool_selection=tool_selection,
+                tool_selection=selections[single],
                 agent_kind=single,
                 model=models[single],
                 thinking_level=levels[single],
@@ -959,7 +973,7 @@ async def stream_multi(
                     session=session,
                     user_message=user_message,
                     user_id=user_id,
-                    tool_selection=tool_selection,
+                    tool_selection=selections[kind],
                     agent_kind=kind,
                     model=models[kind],
                     thinking_level=levels[kind],
