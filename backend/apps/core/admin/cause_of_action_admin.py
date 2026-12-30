@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.contrib import admin, messages
 from django.db.models import Count, Q, QuerySet
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect
 from django.urls import URLPattern, path, reverse
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
@@ -204,8 +204,13 @@ class CauseOfActionAdmin(admin.ModelAdmin):  # pragma: no cover
         ② 原实现 `with ThreadPoolExecutor(...) as executor: future.result(timeout=300)` ——
            `__exit__` 会 `shutdown(wait=True)`，把超时语义整个抵消（请求照样阻塞到下完为止）。
            改成显式 shutdown(wait=False)，超时就真的返回。
+
+        安全（096-be-core-1）：仅接受 POST，避免 GET 导航触发跨站请求伪造（CSRF）写操作。
         """
         import concurrent.futures
+
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
 
         if not self.has_change_permission(request):
             from django.core.exceptions import PermissionDenied

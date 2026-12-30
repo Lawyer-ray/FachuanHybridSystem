@@ -232,9 +232,7 @@ class TestOpenPagePrefill:
 
         assert session.page is factory.page
         assert factory.page.goto.await_count == 2
-        factory.page.goto.assert_any_await(
-            pi_mod._fapiao_form_url(guid), wait_until="domcontentloaded", timeout=60_000
-        )
+        factory.page.goto.assert_any_await(pi_mod._fapiao_form_url(guid), wait_until="domcontentloaded", timeout=60_000)
         direct_calls = [c.args[0] for c in factory.page.goto.await_args_list if c.args]
         assert any(f"FapiaoRequestReg.aspx?ProjectID={guid}&FirstModel=FINANCE" in u for u in direct_calls)
         factory.page.wait_for_load_state.assert_awaited_once_with("domcontentloaded", timeout=15_000)
@@ -299,3 +297,125 @@ class TestOpenPageErrorPath:
             await script._open_page("OA-1")
 
         closes["close"].assert_awaited_once()
+
+
+class TestPrepareInvoicePageForTakeover:
+    """外部传入 page/context 的接管预填：不建浏览器、不点保存、登录态缺失不 hang。"""
+
+    def _make(
+        self, monkeypatch: pytest.MonkeyPatch, page_url: str = _INVOICE_PAGE_URL, counts: Any = None
+    ) -> tuple[Any, _PageFactory]:
+        factory = _PageFactory(page_url, counts=counts)
+        script = PlaywrightInvoiceMixin()
+        script._account = "acc"
+        script._password = "p"
+        auth = MagicMock()
+        auth.load_cookies = MagicMock(return_value=None)
+        script._auth = auth
+        return script, factory
+
+    @pytest.mark.asyncio
+    async def test_injects_then_direct_goto_and_prefills_without_save(
+        self, no_sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script, factory = self._make(monkeypatch)
+        inject = AsyncMock()
+        guid = "e2871487-5c3f-463f-98c8-876f3e11c995"
+
+        await script.prepare_invoice_page(
+            factory.page,
+            factory.context,
+            oa_case_number="OA-1",
+            amount="10000.00",
+            memo="OA-1-张某",
+            project_id=guid,
+            inject_cookies=inject,
+        )
+
+        inject.assert_awaited_once_with(factory.context)
+        factory.page.goto.assert_awaited_once_with(
+            pi_mod._fapiao_form_url(guid), wait_until="domcontentloaded", timeout=60_000
+        )
+        factory.page.wait_for_load_state.assert_awaited_once_with("domcontentloaded", timeout=15_000)
+        script_arg, kwargs = factory.page.evaluate.await_args.args
+        assert script_arg is pi_mod._FILL_FAPIAO_JS
+        assert kwargs == {"typeVal": "1", "amt": "10000.00", "memo": "OA-1-张某"}
+        assert factory.selectors == []
+        assert all("btnSave" not in s for s in factory.selectors)
+
+    @pytest.mark.asyncio
+    async def test_search_path_when_no_project_id(self, no_sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        script, factory = self._make(monkeypatch)
+        inject = AsyncMock()
+
+        await script.prepare_invoice_page(
+            factory.page,
+            factory.context,
+            oa_case_number="OA-2026-001",
+            amount="500.00",
+            memo="OA-2026-001-某案",
+            project_id="",
+            inject_cookies=inject,
+        )
+
+        assert factory.page.evaluate.await_count == 2
+        first = factory.page.evaluate.await_args_list[0]
+        assert first.args[1] == {
+            "inputId": "ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_project_no",
+            "value": "OA-2026-001",
+        }
+        second = factory.page.evaluate.await_args_list[1]
+        assert second.args[1] == {"typeVal": "1", "amt": "500.00", "memo": "OA-2026-001-某案"}
+        assert all("btnSave" not in s for s in factory.selectors)
+
+    @pytest.mark.asyncio
+    async def test_login_page_raises_readable_error_without_wait(
+        self, no_sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script, factory = self._make(monkeypatch, page_url=_LOGIN_PAGE_URL)
+        factory.page.goto = AsyncMock(side_effect=lambda *a, **k: None)
+
+        with pytest.raises(pi_mod.OASessionMissingError) as exc_info:
+            await script.prepare_invoice_page(
+                factory.page,
+                factory.context,
+                oa_case_number="OA-1",
+                project_id="g-1",
+                inject_cookies=AsyncMock(),
+            )
+        assert exc_info.value.code == "OA_SESSION_MISSING"
+        assert "扫码" in exc_info.value.message
+        factory.page.wait_for_url.assert_not_awaited()
+        factory.page.evaluate.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_row_not_found_raises_prepare_error_not_silent(
+        self, no_sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row_selector = 'xpath=//tr[contains(., "OA-MISSING")]'
+        script, factory = self._make(monkeypatch, counts={row_selector: 0})
+
+        with pytest.raises(pi_mod.InvoicePrepareError) as exc_info:
+            await script.prepare_invoice_page(
+                factory.page,
+                factory.context,
+                oa_case_number="OA-MISSING",
+                inject_cookies=AsyncMock(),
+            )
+        assert "OA-MISSING" in exc_info.value.message
+        assert all("btnSave" not in s for s in factory.selectors)
+
+    @pytest.mark.asyncio
+    async def test_inject_cookies_raising_oa_session_missing_propagates(
+        self, no_sleep: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script, factory = self._make(monkeypatch)
+
+        async def bad_inject(_ctx: Any) -> None:
+            raise pi_mod.OASessionMissingError()
+
+        with pytest.raises(pi_mod.OASessionMissingError):
+            await script.prepare_invoice_page(
+                factory.page, factory.context, oa_case_number="OA-1", project_id="g-1", inject_cookies=bad_inject
+            )
+        factory.page.goto.assert_not_awaited()

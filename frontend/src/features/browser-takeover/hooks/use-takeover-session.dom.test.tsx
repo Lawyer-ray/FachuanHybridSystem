@@ -360,3 +360,49 @@ describe('useTakeoverSession：边界分支', () => {
     unmount()
   })
 })
+
+
+describe('useTakeoverSession：sessionId 模式（接已存在的后端会话）', () => {
+  it('传入 sessionId 时不调 startTakeoverSession，直接 pollTakeoverFrame 渲染帧', async () => {
+    const { result } = renderHook(() =>
+      useTakeoverSession({ open: true, url: '', sessionId: SESSION_ID, pollIntervalMs: -1 }),
+    )
+    await waitFor(() => expect(result.current.state).toBe('running'))
+    await waitFor(() => expect(result.current.frameSrc).toBe('data:image/jpeg;base64,AAAA'))
+    expect(result.current.sessionId).toBe(SESSION_ID)
+    expect(apiMock.startTakeoverSession).not.toHaveBeenCalled()
+    expect(apiMock.pollTakeoverFrame).toHaveBeenCalledWith(SESSION_ID, 0)
+  })
+
+  it('sessionId 优先于 url（两者都给也不新建会话）', async () => {
+    renderHook(() =>
+      useTakeoverSession({ open: true, url: URL_UNDER_TEST, sessionId: SESSION_ID, pollIntervalMs: -1 }),
+    )
+    await waitFor(() => expect(apiMock.pollTakeoverFrame).toHaveBeenCalledWith(SESSION_ID, 0))
+    expect(apiMock.startTakeoverSession).not.toHaveBeenCalled()
+  })
+
+  it('关闭 / open→false 时调 closeTakeoverSession(sessionId)', async () => {
+    const { result, rerender } = renderHook(
+      ({ open }) =>
+        useTakeoverSession({ open, url: '', sessionId: SESSION_ID, pollIntervalMs: -1 }),
+      { initialProps: { open: true } },
+    )
+    await waitFor(() => expect(result.current.state).toBe('running'))
+
+    rerender({ open: false })
+    await waitFor(() => expect(apiMock.closeTakeoverSession).toHaveBeenCalledWith(SESSION_ID))
+    expect(result.current.sessionId).toBeNull()
+  })
+
+  it('sessionId 模式 sendInput 直接发到该会话', async () => {
+    const { result } = renderHook(() =>
+      useTakeoverSession({ open: true, url: '', sessionId: SESSION_ID, pollIntervalMs: -1 }),
+    )
+    await waitFor(() => expect(result.current.state).toBe('running'))
+    await act(async () => {
+      await result.current.sendInput({ action: 'key', key: 'Enter' })
+    })
+    expect(apiMock.sendTakeoverInput).toHaveBeenCalledWith(SESSION_ID, { action: 'key', key: 'Enter' })
+  })
+})
