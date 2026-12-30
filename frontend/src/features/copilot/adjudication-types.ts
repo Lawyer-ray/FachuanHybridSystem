@@ -27,7 +27,13 @@ export type CriteriaMet = boolean | null
  * 判定"没结论"的原因闭集，与后端 `CRITERIA_UNSCORED_REASONS` 逐字对应。
  * `criteria_met === null` 时才有值。
  */
-export type UnscoredReason = 'parse_failed' | 'protocol_deviation' | 'timeout' | 'judge_error' | 'empty_response'
+export type UnscoredReason =
+  | 'parse_failed'
+  | 'protocol_deviation'
+  | 'timeout'
+  | 'judge_error'
+  | 'empty_response'
+  | 'fabricated_quote'
 
 /** 一条 rubric 对一栏的一次判定 */
 export interface CriteriaVerdict {
