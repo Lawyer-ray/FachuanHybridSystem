@@ -614,7 +614,7 @@ _ORG_CUSTOMER_TYPE_BY_CREDIT_PREFIX: dict[str, str] = {
     "93": "01",
 }
 
-# 先排除的中介机构：“律师事务所 / 会计师事务所”等名称带「所」，不能被裸「所」误判成机关。
+# 先排除的中介机构：律所 / 会所类名称带「所」，不能被裸「所」误判成机关。
 _INTERMEDIARY_FIRM_KEYWORDS: tuple[str, ...] = (
     "律师事务所",
     "会计师事务所",
@@ -675,7 +675,7 @@ def map_conflict_customer_type(client: Any) -> str:
     """本地 client → OA 利冲「客户类型」码（01/02/03/04/05/11）。
 
     判定顺序：自然人以 client_type 判 11；其余先看 18 位统一社会信用代码前两位；
-    无信用代码或前缀未登记时走名称启发式（先排除律师事务所 / 会计师事务所等中介机构，
+    无信用代码或前缀未登记时走名称启发式（先排除律所 / 会所类中介机构，
     再依次判机关 → 事业单位 → 社会团体 → 单字机关后缀）；其余兜底 01 企业。
     """
     client_type = str(getattr(client, "client_type", "") or "").strip()
