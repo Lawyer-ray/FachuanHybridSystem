@@ -2937,6 +2937,134 @@
         ]
       }
     },
+    "/api/v1/client/clients/{client_id}/gsxt-report": {
+      "post": {
+        "operationId": "apps_client_api_client_gsxt_api_submit_gsxt_report",
+        "summary": "Submit Gsxt Report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GsxtReportSubmitOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "提交企业信用报告（GSXT）获取任务。\n\n要求登录且具备 ``client.change_client``；仅法人（``legal``）当事人可提交。\n创建任务后非阻塞启动登录流程（与 admin 视图共用端口），立即返回任务 id 与当前状态；\n不返回任何凭证/账号信息。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/clients/{client_id}/gsxt-reports": {
+      "get": {
+        "operationId": "apps_client_api_client_gsxt_api_list_gsxt_reports",
+        "summary": "List Gsxt Reports",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/GsxtReportTaskOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "查询当事人最近的企业信用报告任务（最新在前）。\n\n要求 ``client.view_client``；响应只含状态与受保护媒体 URL（``report_url``），\n不含磁盘路径、凭证、邮箱或错误详情。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/gsxt-reports/{task_id}": {
+      "get": {
+        "operationId": "apps_client_api_client_gsxt_api_get_gsxt_report",
+        "summary": "Get Gsxt Report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GsxtReportTaskOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "查询单个企业信用报告任务摘要（要求 ``client.view_client`` 与客户对象级访问）。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/client/identity-doc/recognize": {
       "post": {
         "operationId": "apps_client_api_clientidentitydoc_api_recognize_identity_doc",
@@ -40319,6 +40447,77 @@
           "name"
         ],
         "title": "EnterpriseDuplicateClientOut",
+        "type": "object"
+      },
+      "GsxtReportSubmitOut": {
+        "description": "企业信用报告任务提交结果。\n\n只回任务 id 与当前状态代码，凭证/账号信息不进出参。",
+        "properties": {
+          "task_id": {
+            "title": "Task Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "title": "GsxtReportSubmitOut",
+        "type": "object"
+      },
+      "GsxtReportTaskOut": {
+        "description": "企业信用报告任务摘要。\n\n``report_url`` 是受保护媒体 URL（``/media/...``，仍由 media_acl 鉴权），\n``has_report`` 表示是否已有报告文件；不回磁盘路径、凭证或错误详情。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_display": {
+            "title": "Status Display",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "has_report": {
+            "title": "Has Report",
+            "type": "boolean"
+          },
+          "report_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Url"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "status_display",
+          "created_at",
+          "updated_at",
+          "has_report"
+        ],
+        "title": "GsxtReportTaskOut",
         "type": "object"
       },
       "IdentityRecognizeOut": {
