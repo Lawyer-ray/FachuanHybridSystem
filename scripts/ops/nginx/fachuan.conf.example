@@ -11,6 +11,9 @@
 #   sudo sed -i "s|@REPO@|${REPO}|g" /etc/nginx/sites-available/fachuan.conf
 #   sudo ln -sf /etc/nginx/sites-available/fachuan.conf /etc/nginx/sites-enabled/fachuan.conf
 #   sudo nginx -t && sudo systemctl reload nginx
+# RPM 系（麒麟服务器 / openEuler / RHEL）：放 /etc/nginx/conf.d/fachuan.conf，把 listen 80 改
+#   `listen 80 default_server;`（并注释 /etc/nginx/nginx.conf 的出厂 server 块）；root 指
+#   /var/www/<app>/dist 而不是 /root/...（nginx 用户读不到 /root，550 只读时得 setfacl -m u:nginx:x /root）。
 #
 # 前置：后端由 fachuan-web.service 起在 127.0.0.1:8002（systemd unit 里只绑本地回环，
 # 所以**必须**有这层反代对外），且已跑过 `python manage.py collectstatic --noinput`。

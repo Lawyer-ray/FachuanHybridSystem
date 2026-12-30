@@ -172,9 +172,13 @@ sudo setstatus -f exectl off           # 放开未签名可执行文件（uv / p
    ```
 
    实测：`-A -f` 后 `kysec_get` 从 `unknown` 变 `verified`、`exec -L -f` 显示「可执行」；`-D` 后显示「不可执行」/ `unknown`。`-A -P <pkg>` 可按已安装包整包登记。
-3. 建议的稳态（**组合方案本身未做重启后端到端验证**）：系统保持默认 `exec control: warning` / `net control: warning`，只对法穿用到的路径加白——`/usr/bin/redis-cli`、`/usr/bin/psql`、`/opt/fachuan/backend/.venv/bin`（整目录）、Playwright 的 `chromium` / `headless_shell`、LibreOffice 的 `soffice.bin`（如被拦）、`/opt/fachuan` 下需要执行的脚本（若开 `exec script on`）。白名单写在 `/usr/etc/kysec/db/whlist.db` 等持久文件里，**应**跨重启保留，但本轮 VM 未重启复验，标「未验证」。
-4. **`-p` 持久化开关实测不可靠**：`setstatus -f netctl off -p` 返回 0，但 `/usr/etc/kysec/kysec.conf` 的 mtime 与内容都不变（`kysec_netctl` 仍是 2=warning），重启后是否保持 off「未验证」→ 不要依赖 `setstatus -f ... -p` 做长期配置；`getstatus --help` 也不存在（无参数就是打印状态）。
+3. 建议的稳态：系统保持默认 `exec control: warning` / `net control: warning`，只对法穿用到的路径加白——`/usr/bin/redis-cli`、`/usr/bin/psql`、`/opt/fachuan/backend/.venv/bin`（整目录）、Playwright 的 `chromium` / `headless_shell`、LibreOffice 的 `soffice.bin`（如被拦）、`/opt/fachuan` 下需要执行的脚本（若开 `exec script on`）。**跨重启保留已实测**（2026-12-30：`virsh reset` 硬重启后默认 warning/warning 下 `kysec_policy net -L` 仍见 `redis-tools` / `postgresql-client-common`，`redis-cli ping` 立即 `PONG`（0s））。
+   - **持久化落点更正**：长期白名单（net）实际写 `/etc/ksaf/policy/ksc-defender.json.policy`（`netctl_not_alarm_package_list` / strlist 字段，`setstatus` 也写它）；`/usr/etc/kysec/db/whlist.db`、`netctl/netctl.xml`、`netctl_pkg.xml`、`kyexectl/db/exectl.db` 等是镜像构建产物（mtime 恒 `2026-02-12 11:54:50`），不随加白变化；`whlist.db` 里 grep 到 `redis-tools` 只是包清单表 `t_kid_app`，不是白名单。
+   - **粒度警告**：`kysec_policy net -A -f <path>` 生效是**所属软件包**粒度（`redis-tools` / `postgresql-client-common`），不是单路径；`kysec_policy net -L` 分「软件包」「应用程序」两段显示。
+   - **结论：仅 net 白名单不够**——默认 warning/warning 下 exectl 以 `203/EXEC Operation not permitted` 拦 `fachuan-web-test`（`.venv/bin/python` 与 `_brotli`/`_psutil_linux` 等 `.so`）和 `vmagent.service`（`/usr/bin/python3.12` 未签名不在 db）→ 8003 拒连、服务重启 45 次，仅 nginx 200；要 warning 稳态需 `kysec_policy exec -A -f /usr/bin/python3.12`（或 `-P python3.12-minimal`）+ venv python/`.so` 加白，或 `setstatus -f exectl off`。
+4. **`-p` 持久化开关实测不可靠**：`setstatus -f netctl off -p` 返回 0，但 `/usr/etc/kysec/kysec.conf` 的 mtime 与内容都不变（`kysec_netctl` 仍是 2=warning），实测硬重启后回到 2/2 = `warning/warning` → 不要依赖 `setstatus -f ... -p` 做长期配置；`getstatus --help` 也不存在（无参数就是打印状态）。
 5. 不建议：`setstatus disable -p` / `kysec_policy disable` 全局关闭（把整机 KySec 一起关掉）；以及每次重启都要重做的临时 `setstatus -f netctl off` / `setstatus -f exectl off`（部署期临时放开可以，装完应改回 warning + 白名单）。
+6. **运维提示（2026-12-30 实测）**：`virsh reboot` 只发 ACPI 关机请求，被桌面「关机可能导致…」确认弹窗挡住无效 → 硬重启用 `virsh reset`；重启后默认 warning 态会拦 `vmagent.service`（`/usr/bin/python3`，systemd 重启 38 次全 203/EXEC）→ `vmr.sh` 通道死，需 VNC 登录桌面跑 `setstatus -f exectl off`（或事先给 python3.12 加 exec 白名单）才恢复自动通道。
 
 ## 预检脚本实跑记录（麒麟 V11 VM，2026-12-30）
 
@@ -258,6 +262,7 @@ python -m playwright install chromium   # 2m37s，724MB → ~/.cache/ms-playwrig
 - ostree 不可变与麒麟维护模式是麒麟桌面 V11 特有；openEuler 服务器默认 `/usr` 可写，
   无需维护模式，但需按常规检查防火墙（firewalld）与 SELinux 策略。
 - 无 kytensor 8002 冲突（麒麟桌面 V11 特有）；无 KySec（openEuler 用 SELinux）。
+- nginx / SPA / LibreOffice 已补齐，见下方「RPM 系 nginx + SPA + LibreOffice（2026-12-30 两台服务器实测）」。
 
 ### openEuler 24.03 x86_64 后端完整部署实测（2026-12-30）
 
@@ -274,7 +279,31 @@ openEuler 24.03-LTS-SP3 x86_64 对照 VM（4 vCPU / 8 GiB，glibc 2.38，kernel 
 | uvicorn / health | **必须在 `backend/apiSystem` 目录起**（从 `backend` 直接起报 `Could not import module "apiSystem.asgi"`）：`../.venv/bin/python -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8003`；`/api/v1/health/live` 200 ok、`/api/v1/health/ready` 的 `database` / `cache` / `llm_config` 全 `healthy` |
 | Playwright Chromium | `playwright install chromium` rc=0 **91s** → Chromium **161.0.8219.4**（722MB）；补 6 库后 `chrome --version` / headless 启动 OK，`manage.py ensure_browser` **rc=0** |
 | PGDG el9 `postgresql16` RPM | **不可直接装**（`dnf --assumeno` 只读检验）：`pgdg-redhat-repo` 需要 `/etc/redhat-release`；绕过 repo 后 `postgresql16-server` 缺 `libicudata.so.67` / `libicui18n.so.67` / `libicuuc.so.67`，`postgresql16-contrib` 缺 `libpython3.9.so.1.0` / `libperl.so.5.32` / `libcrypto.so.3(OPENSSL_3.4.0)`，`postgresql16-plperl` 缺 `libperl.so.5.32` → 用 EPOL **PG17.7**（本实测已验证全流程）或源码编 PG16 |
-| 仍缺 / 未做 | 无 `python3.12` / `libreoffice` / `chromium` / `valkey` / `webkitgtk-6.0`（与 aarch64 同缺，只有 podman 4.9.4 无 docker.io）；本轮**未做 nginx 前端 SPA、LibreOffice、OnlyOffice、qcluster/mcp/systemd 单元、firewalld/SELinux 基线**（只做到后端 + health） |
+| 仍缺 / 未做 | 无 `python3.12` / `chromium` / `valkey` / `webkitgtk-6.0`（与 aarch64 同缺，只有 podman 4.9.4 无 docker.io）；2026-12-30 已补测 nginx 前端 SPA + LibreOffice（见下方「RPM 系 nginx + SPA + LibreOffice」）；未做 OnlyOffice 容器 / qcluster / TLS（mcp/systemd 单元、firewalld/SELinux 基线也未做） |
+
+### RPM 系 nginx + SPA + LibreOffice（2026-12-30 两台服务器实测）
+
+麒麟高级服务器 V11 (Swan25)（192.168.122.98）与 openEuler 24.03-LTS-SP3（192.168.122.96）两台 x86_64 服务器都补了 nginx 反代 + 前端 SPA + LibreOffice 25.8.7.3 + Noto CJK，验收逐项一致（`/` 200 含「法穿SI Copilot」、`/login` cmp 与 index.html 字节一致、`/settings` `/clients` 200、`/nonexistent-route` 404、`/api/v1/health/ready` 三组件全 healthy、`/static/.../favicon.ico` 200、`/protected_media/x` 404、`/media/x` 403；中文 docx→PDF 25605 字节 1.6s / `contract-cn-th.docx` →PDF 148253 字节 0.8s、`pdftotext` 中文正确、`pdffonts` 嵌入 `NotoSerifCJKsc-Regular`）。未做：OnlyOffice 容器、qcluster、TLS、真浏览器回归。
+
+- **前端 SPA**：dist 放 `/var/www/fachuan/dist`（9.1MB / 247 文件，`install -d -m755` + `chmod -R a+rX`），**不要放 `/root/fachuan/frontend/dist`**——两台 `/root` 都是 `dr-xr-x---`（root:root 550 且只读），nginx 用户（`nginx`）无法穿过。`MEDIA_ROOT`（`/root/fachuan/backend/apiSystem/media`）原不存在需预建。
+- **`/etc/nginx/conf.d/fachuan.conf` 4 处改动**（从 `scripts/ops/nginx/fachuan.conf.example` 生成，非手抄）：
+  1. `upstream fachuan_web` 8002→**127.0.0.1:8003**；
+  2. SPA 块取消注释（`root /var/www/fachuan/dist;`、`/assets/` `try_files =404; expires 1y;`、`/pdfjs/`、`/demo-materials/`、`= /index.html expires -1`、`= / {rewrite ^ /index.html last;}`、白名单 `~ ^/(login|social-callback|u|inbox|material-prep|projects|bot|settings|assistant|demo|clients)(/|$)`）；brotli 内层注释保留（两台均无 brotli 模块）；
+  3. `root` / `alias` 改绝对路径（`alias .../staticfiles/` 与 `.../media/`；`client_max_body_size 200m`、`/api/v1/agent/` 关缓冲、`log_format fachuan_safe` 原样保留）；
+  4. `listen 80 default_server; listen [::]:80 default_server;` + **注释 `/etc/nginx/nginx.conf` 的出厂 `server` 块**（`root /usr/share/nginx/html; include default.d/*.conf;`，备份 `nginx.conf.fachuan-bak`，标记 `# [fachuan] disabled default server`；`include /etc/nginx/conf.d/*.conf;` 在第 35 行、出厂 server 在第 38 行，加 `default_server` 即抢到默认站，注释是双保险；两台 `/etc/nginx/default.d/` 都是空的）。
+- **`/root` 550 坑**：`alias /root/...` 需要 nginx 用户对每级父目录有 `--x` → `setfacl -m u:nginx:x /root`（只给穿过，不改 550 权限位、不给读/列目录；回滚 `setfacl -x u:nginx /root`），或把 dist/staticfiles 都拷到 `/var/www`。若客户机 `/root` 是 700 同理；若开 SELinux 还需 `chcon`/`setsebool httpd_read_user_content`（本轮两台 `SELinux=disabled`）。
+- **LibreOffice rpm tarball 安装配方**（两台同，`rpm -q libreoffice25.8` → `libreoffice25.8-25.8.7.3-3.x86_64`）：
+
+  ```bash
+  curl -o /tmp/lo.tar.gz https://mirrors.tuna.tsinghua.edu.cn/libreoffice/libreoffice/stable/25.8.7/rpm/x86_64/LibreOffice_25.8.7_Linux_x86-64_rpm.tar.gz   # 234MB，约 1.5–2.5 分钟
+  mkdir -p /opt/lo-unpack && tar xzf /tmp/lo.tar.gz -C /opt/lo-unpack
+  dnf install -y /opt/lo-unpack/*/RPMS/*.rpm   # 42 个 rpm，约 43s–2min，Total 235M / Installed 681M，rc=0，无缺依赖、无 --nodeps
+  ```
+
+  官方 RPM 自带把程序装进 `/opt/libreoffice25.8`（目录名即 `libreoffice25.8`，无需改名/软链），`/opt/lo-unpack` 与 `/tmp/lo.tar.gz` 可删；`soffice --version` → `LibreOffice 25.8.7.3 30742500f2d3eb4366ac312fa33d3dcabdb3eba5`。`find_libreoffice()` 命中 `/opt/libreoffice25.8/program/soffice`（glob `/opt/libreoffice*/program/soffice`）。
+- **中文字体**：麒麟 `dnf install -y google-noto-cjk-fonts`、openEuler `dnf install -y google-noto-sans-cjk-ttc-fonts`（均带起 serif 包，装在 `/usr/share/fonts/google-noto-cjk/`），装完 `fc-list :lang=zh | wc -l` = **64**（原 0）。
+- **`find_libreoffice()` 自测**需先 `DJANGO_SETTINGS_MODULE=apiSystem.settings` + `django.setup()`，否则 `ImproperlyConfigured: Requested setting INSTALLED_APPS`（`apps.core` 导入链触发 settings）。转换用 `soffice --headless -env:UserInstallation=file:///tmp/lo-prof --convert-to pdf`（与 `run_soffice_convert` 同参）；无害告警 `Could not find platform dependent libraries <prefix>/<exec_prefix>` 不影响产出；`pdftotext` 需 `dnf install -y poppler-utils`。
+- 小提示：`dist/pdfjs/` 只有 2 个 wasm、无 `viewer.html`（404 正常）；`/demo-materials/` 目录无索引（404 正常），指定 pdf 200；`/media/x` 403 属预期（未设 `MEDIA_X_ACCEL_PREFIX=/protected_media/`，同桌面版）。
 
 ### openEuler 24.03 aarch64 整机实测（qemu-system-aarch64 TCG）
 
@@ -299,7 +328,7 @@ VM：`virsh -c qemu:///system` 域 `kylin-server-v11`（4 vCPU / 7.2 GiB，x86_6
 - **PostgreSQL 只有 15.20**（无 16/17）：`pg_trgm 1.6`（在 `/usr/share/pgsql/extension`，不在 `/usr/share/postgresql`）；`postgresql-setup --initdb` 初始化到 `/var/lib/pgsql/data`；默认 `pg_hba.conf` 的 `127.0.0.1/32` 与 `::1/128` 是 **`ident`**，须改 `scram-sha-256` 再 `systemctl reload postgresql`（否则报 `Ident authentication failed`；与 openEuler 同坑）。
 - **redis 服务名 `redis.service`**（包名是 `redis` 不是 `redis-server`；无 valkey），7.2.16；nginx 1.24.0。
 - **系统 Python 只有 3.11.6**（无 3.12/3.13）：靠 `uv python install 3.12`（4.6s 得 cpython-3.12.16）+ `uv venv --python 3.12 .venv`；`uv sync --frozen --no-dev` 226s / 254 包；`migrate --noinput` 137s / 563 迁移（含 13 个 `gin_trgm_ops` 索引，PG15 上无 PG16 专有语法报错）。
-- **无桌面栈**：无 libreoffice / firefox / chromium / webkitgtk-6.0（只有 webkit2gtk3/4.1/5.0 2.38.2、gtk4 4.10.5），无 `python3.12` / `docker-ce`；容器有 **moby 24.0.9（含 dockerd + docker.service，未装）+ docker-cli 24.0.9 + podman 4.9.4**。
+- **无桌面栈**：无 firefox / chromium / webkitgtk-6.0（只有 webkit2gtk3/4.1/5.0 2.38.2、gtk4 4.10.5），无 `python3.12` / `docker-ce`；libreoffice 已通过官方 rpm tarball 补装 25.8.7.3（见下方全栈补测）；容器有 **moby 24.0.9（含 dockerd + docker.service，未装）+ docker-cli 24.0.9 + podman 4.9.4**。
 - **无 ostree / KySec / kytensor**：普通 rootfs，`/usr` 无独立挂载，无 `getstatus`/`setstatus`/`/etc/kysec`，无 `ostree-pkgs-guard`，8000–8009 全空闲（8002 不冲突）；SELinux disabled、firewalld disabled。`preflight.sh` 对无 `getstatus` 的系统输出「KySec 不适用」且不产生 warning（JSON `kysec={"applicable": false}`）。
 - **uvicorn 必须在 `backend/apiSystem` 目录起**：`cd backend/apiSystem && ../.venv/bin/python -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8003`；`manage.py` 可从 `backend` 用 `apiSystem/manage.py` 跑。
 - **Playwright Chromium 需补 14 个系统库**：`libatomic nspr nss nss-util alsa-lib mesa-libgbm`（6 包，先修 bundled node 缺 `libatomic.so.1`）+ `atk at-spi2-atk at-spi2-core cups-libs libXcomposite libXdamage libXfixes libXrandr`（8 包）；下载 107s 得 Chrome for Testing 161.0.8219.4（警告回落 ubuntu24.04-x64 build，正常），headless `LAUNCH_OK`。
