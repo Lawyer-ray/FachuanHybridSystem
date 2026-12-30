@@ -440,6 +440,7 @@ _ORG_SUFFIXES: tuple[str, ...] = (
 #: 排到「委托人名称」前面就会把快递袋子上的厂家当成当事人。
 _PARTY_LABELS: tuple[str, ...] = (
     "委托人名称",
+    "委托人姓名",
     "委托人",
     "甲方",
     "当事人",
@@ -452,6 +453,61 @@ _PARTY_LABELS: tuple[str, ...] = (
 
 #: 地址行里的机构名不是当事人（真机抽到过「地址：某市某路5号某国际中心」这种楼宇名）。
 _ADDRESS_LINE_TOKENS: tuple[str, ...] = ("地址", "住所", "住址", "层", "楼层", "室")
+
+#: 投递面单 / 银行账户行里的噪声：这些行里的机构名不是当事人
+#: （真机：快递封套的「制造单位：某某纸业有限公司」、回款条款的「开户行：某某银行股份有限公司」）。
+_DELIVERY_LINE_NOISE: tuple[str, ...] = (
+    "制造单位",
+    "生产日期",
+    "制造日期",
+    "数量",
+    "工号",
+    "运单",
+    "快递单",
+    "面单",
+    "收件人",
+    "寄件人",
+    "开户行",
+    "开户银行",
+    "帐号",
+    "账号",
+    "帐户名称",
+    "开户",
+)
+
+#: 信封 / 快递面单页的识别信号；命中 >=2 个且没有任何法律文书信号时，整页都不当候选来源。
+_ENVELOPE_PAGE_SIGNALS: tuple[str, ...] = (
+    "运单",
+    "快递",
+    "制造单位",
+    "收件人",
+    "寄件人",
+    "面单",
+    "物流",
+    "签收",
+)
+
+#: 法律文书信号：面单页里偶尔会印「合同」等字样，但不会有成段的甲方/委托人条款。
+_LEGAL_DOC_SIGNALS: tuple[str, ...] = (
+    "甲方",
+    "乙方",
+    "委托人",
+    "合同",
+    "原告",
+    "被告",
+    "第三人",
+    "当事人",
+    "申请人",
+    "被申请人",
+    "律师事务所",
+    "法院",
+    "判决",
+    "起诉",
+    "授权委托书",
+    "协议书",
+    "律师函",
+    "合同编号",
+)
 
 #: 机构名内部可能出现的「非正文字符」：半角 / 全角 / 不间断空格、阿拉伯数字。
 #:
@@ -511,6 +567,20 @@ def _strip_org_lead_noise(name: str) -> str:
     return current if len(current) >= 4 else name
 
 
+def _is_envelope_page(text: str) -> bool:
+    """这一页像不像快递面单 / 信封（而不是法律文书）。
+
+    面单页上的「制造单位」「寄件人」「收件人」是物流信息，不是当事人。
+    只有同时命中至少两个物流信号、且没有任何法律文书信号时才判为面单页，
+    避免把合同正文里偶然出现的「快递」一词误伤。
+    """
+    content = text or ""
+    if any(token in content for token in _LEGAL_DOC_SIGNALS):
+        return False
+    signals = sum(1 for token in _ENVELOPE_PAGE_SIGNALS if token in content)
+    return signals >= 2
+
+
 def _party_candidates(page_texts: list[str], limit: int = 5) -> list[str]:
     """从逐页文本里抽「这批材料的主体」候选（有字段位置的优先，其次按出现次数）。
 
@@ -523,7 +593,13 @@ def _party_candidates(page_texts: list[str], limit: int = 5) -> list[str]:
 
     counts: dict[str, int] = {}
     for text in page_texts:
+        # 整页像快递面单/信封时，整页的机构名都不是当事人（真机：顺丰封套的制造单位）。
+        if _is_envelope_page(text):
+            continue
         for line in (text or "").splitlines():
+            # 制造单位 / 运单 / 开户行 / 账号这类字段里的机构名不是当事人。
+            if any(token in line for token in _DELIVERY_LINE_NOISE):
+                continue
             if any(token in line for token in _ADDRESS_LINE_TOKENS) and not any(
                 label in line for label in _PARTY_LABELS
             ):
@@ -556,12 +632,173 @@ _PARTY_NOISE_TOKENS: tuple[str, ...] = (
     "签署",
 )
 
+#: 字段位置上的自然人姓名形态：2–6 个汉字，允许少数民族姓名里的间隔号。
+_LABELED_PERSON_RE = re.compile(r"^[\u4e00-\u9fff·]{2,6}$")
+
+#: 标签位上其实是标签词 / 套话 / 动作词，不能当自然人姓名。
+_LABELED_PERSON_NOISE: tuple[str, ...] = (
+    "甲方",
+    "乙方",
+    "丙方",
+    "委托人",
+    "委托人名称",
+    "当事人",
+    "申请人",
+    "被申请人",
+    "原告",
+    "被告",
+    "第三人",
+    "本人",
+    "姓名",
+    "名称",
+    "名字",
+    "签名",
+    "签署",
+    "签字",
+    "盖章",
+    "签章",
+    "双方",
+    "各方",
+    "一方",
+    "对方",
+    "答辩",
+    "上诉",
+    "应诉",
+    "起诉",
+    "辩称",
+    "诉称",
+    "承担",
+    "履行",
+    "负责",
+    "同意",
+    "确认",
+    "承诺",
+    "保证",
+    "支付",
+    "收取",
+    "签订",
+    "违约",
+    "赔偿",
+    "提供",
+    "配合",
+    "协助",
+    "应当",
+    "不得",
+    "有权",
+    "按照",
+    "依照",
+    "根据",
+    "依法",
+    "共同",
+    "自行",
+    "及时",
+    "如实",
+    "全面",
+    "委托",
+    "代理",
+    "授权",
+    "律师",
+    "合同",
+    "协议",
+    "条款",
+    "约定",
+    "材料",
+    "证据",
+    "意见",
+    "声明",
+    "通知",
+    "日期",
+    "地址",
+    "电话",
+    "本院",
+    "法定代表人",
+    "负责人",
+    "委托代理人",
+    "代理人",
+    "受托人",
+    "联系人",
+    "身份证",
+    "证件",
+    "住址",
+    "住所",
+    "单位",
+    "职务",
+    "性别",
+    "民族",
+    "出生",
+    "编号",
+    "案号",
+    "案由",
+    "诉讼",
+    "请求",
+    "事实",
+    "理由",
+    "依据",
+    "法律",
+    "此致",
+    "具状",
+)
+
+#: `甲方（委托人）：张三` / `乙方（广州）律师事务所` 这种带括号的写法：开头的括号标签要剥掉，
+#: 但括号后面紧跟机构后缀的整段是机构名，不能让括号前的字被当成自然人。
+_LABEL_PAREN_PREFIX_RE = re.compile(r"^[（(【\[]([^）)】\]]{0,12})[）)】\]]\s*[：:]?\s*")
+
+#: 自然人分支也要拒掉机构字样：机构名必须走 ``_normalize_party``，不在这里重复计数。
+_PERSON_ORG_TOKENS: tuple[str, ...] = (
+    *_ORG_SUFFIXES,
+    "公司",
+    "企业",
+    "有限",
+    "股份",
+    "责任",
+    "中心",
+    "律所",
+    "事务所",
+    "银行",
+    "法院",
+    "检察院",
+    "委员会",
+    "政府",
+    "医院",
+    "学校",
+    "集团",
+)
+
+
+def _normalize_labeled_person(value: str) -> str:
+    """把字段位置上的自然人姓名收成可用的名字；不合格返回空串。
+
+    只收纯中文姓名（可含少数民族间隔号），排除标签词、条款噪声、我方与机构字样。
+    机构名走 ``_normalize_party``，不在这里处理。
+    """
+    name = _collapse_org_whitespace((value or "").strip().strip("（）()【】[]「」『』：:，,。；;、\"'“”‘’"))
+    if not name or not _LABELED_PERSON_RE.fullmatch(name):
+        return ""
+    # 至少两个汉字：挡住「··」「张·」这类只剩间隔号的残片。
+    if sum(1 for char in name if "\u4e00" <= char <= "\u9fff") < 2:
+        return ""
+    if name.startswith("·") or name.endswith("·"):
+        return ""
+    if any(token in name for token in _OWN_FIRM_TOKENS):
+        return ""
+    if any(token in name for token in _PARTY_NOISE_TOKENS):
+        return ""
+    if any(token in name for token in _LABELED_PERSON_NOISE):
+        return ""
+    if any(token in name for token in _PERSON_ORG_TOKENS):
+        return ""
+    return name
+
 
 def _labeled_party_names(page_texts: list[str]) -> list[str]:
     """只认「字段位置」的当事人（委托人名称/甲方/当事人…），按标签优先级返回。
 
     早退闸门用它而不是 ``_party_candidates``：全篇扫出来的机构名（比如面单上的制造单位）
     在只有两页时就会出现，拿它当早退条件会让真正写着「委托人名称」的那一页被跳过。
+
+    标签位置先按机构名清洗（``_normalize_party``），不是机构时再按自然人规则收：
+    自然人当事人（委托代理合同、律师函的甲方/委托人）本来就没有机构后缀，
+    只走机构分支会全被拒掉，候选恒为空。
     """
     names: list[str] = []
     for label in _PARTY_LABELS:
@@ -574,12 +811,26 @@ def _labeled_party_names(page_texts: list[str]) -> list[str]:
                 found = pattern.search(line)
                 if found is None:
                     continue
-                value = line[found.end() :].lstrip("名称:： \t")
-                value = re.split(r"[（(，,；;\s]", value, maxsplit=1)[0].strip(" ：:）)")
-                # 名字本身被 OCR 断开时（`…制品有限 公司`），按拆前的原样判不过，
-                # 再去掉内部空白试一次——两个写法指向同一个主体，不能只认得出其中一种。
-                for candidate in (value, _collapse_org_whitespace(value)):
+                remainder = line[found.end() :].lstrip("名称:： \t\u3000")
+                # `委托人姓名：张三` 被更短的 `委托人` 命中时，后面会剩下 `姓名 张三`。
+                remainder = re.sub(r"^(?:姓名|名称|名字)[\s:：\t\u3000]*", "", remainder)
+                # `甲方（委托人）：张三` → 先剥掉开头的括号标签，再取名字。
+                remainder = _LABEL_PAREN_PREFIX_RE.sub("", remainder, count=1)
+                # 首段按空白/逗号/顿号/括号分句；括号必须保留整段给机构分支（`某某（广州）律师事务所`）。
+                full = re.split(r"[\s，,；;、]", remainder, maxsplit=1)[0].strip(" ：:）)")
+                bare = re.split(r"[（(]", full, maxsplit=1)[0].strip(" ：:）)")
+                # 候选顺序：完整首段（机构优先）→ 去空白（OCR 断字）→ 括号前的人名段。
+                candidates: list[str] = []
+                for extra in (full, _collapse_org_whitespace(full), bare, _collapse_org_whitespace(bare)):
+                    if extra and extra not in candidates:
+                        candidates.append(extra)
+                # 完整首段里带机构字样（`某某（广州）律师事务所` / `某某（广州）科技有限公司`）：
+                # 整段是机构名，绝不能让括号前那几个字被当成自然人姓名。
+                org_head = any(token in full for token in (*_ORG_SUFFIXES, *_PERSON_ORG_TOKENS))
+                for candidate in candidates:
                     cleaned = _normalize_party(candidate)
+                    if not cleaned and not org_head:
+                        cleaned = _normalize_labeled_person(candidate)
                     if cleaned:
                         if cleaned not in names:
                             names.append(cleaned)
@@ -921,7 +1172,11 @@ class InboxArchiveService:
             try:
                 pages = [item.path.read_bytes()] if kind == "image" else _render_pdf_pages(item.path)
                 for page in pages:
-                    parts.append(_ocr_page_text(page))
+                    page_text = _ocr_page_text(page)
+                    # 快递面单 / 信封页整页不是法律文书内容：不拼进给模型的正文，也不当候选来源。
+                    if _is_envelope_page(page_text):
+                        continue
+                    parts.append(page_text)
                     # 早退：前几页里已经读到「委托人名称/甲方」这种字段，就没必要把整本 OCR 完
                     # （真机：14 页扫描件第 3 页就有委托人，读完 8 页纯属浪费 ~15 秒）
                     if len(parts) >= 2 and _labeled_party_names(parts):
@@ -1031,7 +1286,7 @@ def _build_user_prompt(
     if candidates:
         blocks += [
             "",
-            "从正文里抽取的机构名（按可信度排序，已剔除我方律所；括号里是它出现的字段/次数）：",
+            "从正文里抽取的主体名（按可信度排序，已剔除我方律所；括号里是它出现的字段/次数）：",
             "\n".join(f"- {name}" for name in candidates),
             "命名时优先用排在第一位、且与材料性质相符的那个主体；**不要**选我方律所、快递公司或地址。",
         ]
