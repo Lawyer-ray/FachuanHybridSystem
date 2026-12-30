@@ -14,8 +14,8 @@ import subprocess
 import zipfile
 from typing import Callable
 
-from lxml import etree
 from docx.opc.exceptions import PackageNotFoundError
+from lxml import etree
 
 from apps.core.exceptions.base import BusinessException
 from apps.doc_convert.constants import MBID_DEFINITIONS
