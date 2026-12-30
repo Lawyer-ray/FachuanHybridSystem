@@ -7,11 +7,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from apps.core.utils.outbound_guard import (
-    ALLOWED_HTTP_PORTS,
-    OutboundTargetError,
-    validate_outbound_url,
-)
+from apps.core.utils.outbound_guard import ALLOWED_HTTP_PORTS, OutboundTargetError, validate_outbound_url
 
 from .errors import McpServerInvalid
 
