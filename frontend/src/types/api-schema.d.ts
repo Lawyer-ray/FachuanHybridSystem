@@ -9899,7 +9899,51 @@ export interface paths {
          */
         get: operations["apps_express_query_api_list_tasks"];
         put?: never;
+        /**
+         * Create Task
+         * @description 手动输入运单号建快递查询任务（要求登录态 active 且 storage_state 已落盘）。
+         */
+        post: operations["apps_express_query_api_create_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/express-query/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Sessions
+         * @description 当前用户在顺丰/EMS 两个承运商下的登录态摘要。
+         */
+        get: operations["apps_express_query_api_list_sessions"];
+        put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/express-query/login-takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Login Takeover
+         * @description 为当前用户启动无头扫码登录接管会话（律师在 5090 弹窗内完成扫码）。
+         */
+        post: operations["apps_express_query_api_login_takeover"];
         delete?: never;
         options?: never;
         head?: never;
@@ -28900,6 +28944,8 @@ export interface components {
         ExpressQueryTaskOut: {
             /** Id */
             id: number;
+            /** Task Id */
+            task_id?: number | null;
             /** Title */
             title: string;
             /** Status */
@@ -28910,10 +28956,56 @@ export interface components {
             tracking_number: string;
             /** Result Pdf */
             result_pdf?: string | null;
+            /** Result Url */
+            result_url?: string | null;
+            /**
+             * Error Message
+             * @default
+             */
+            error_message: string;
             /** Created At */
             created_at?: string | null;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /** ExpressTaskCreateIn */
+        ExpressTaskCreateIn: {
+            /** Carrier Type */
+            carrier_type: string;
+            /** Tracking Number */
+            tracking_number: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
+        /** ExpressSessionOut */
+        ExpressSessionOut: {
+            /** Carrier Type */
+            carrier_type: string;
+            /** Status */
+            status: string;
+            /** Status Display */
+            status_display: string;
+            /** Has Storage State */
+            has_storage_state: boolean;
+            /** Last Login At */
+            last_login_at?: string | null;
+        };
+        /** ExpressLoginTakeoverOut */
+        ExpressLoginTakeoverOut: {
+            /** Session Id */
+            session_id: string;
+            /** Url */
+            url: string;
+            /** Carrier Type */
+            carrier_type: string;
+        };
+        /** ExpressLoginTakeoverIn */
+        ExpressLoginTakeoverIn: {
+            /** Carrier Type */
+            carrier_type: string;
         };
         /** QueuedTaskOut */
         QueuedTaskOut: {
@@ -49757,6 +49849,74 @@ export interface operations {
             };
         };
     };
+    apps_express_query_api_create_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpressTaskCreateIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpressQueryTaskOut"];
+                };
+            };
+        };
+    };
+    apps_express_query_api_list_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpressSessionOut"][];
+                };
+            };
+        };
+    };
+    apps_express_query_api_login_takeover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpressLoginTakeoverIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpressLoginTakeoverOut"];
+                };
+            };
+        };
+    };
     apps_core_api_task_queue_api_list_queued: {
         parameters: {
             query?: never;
@@ -58073,4 +58233,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 71eebdec19a3476fcc0634f30da836c1a87b7241e2302259e65841681f5d1fa2
+// openapi-json-sha256: a04b94cbc860b16bfbbbaf9eca4d4dc0362ce7b9cf7df1b4b8f1a14f12c95c72

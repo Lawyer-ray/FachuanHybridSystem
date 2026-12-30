@@ -6,11 +6,19 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+import re
+from typing import Any, Final
 
+from apps.core.exceptions import ValidationException
 from apps.core.security.admin_access import is_admin_user
 from apps.core.tasking import submit_task
-from apps.express_query.models import ExpressQueryTask, ExpressQueryTaskStatus
+from apps.express_query.models import (
+    ExpressCarrierType,
+    ExpressQueryTask,
+    ExpressQueryTaskStatus,
+    ExpressSession,
+    ExpressSessionStatus,
+)
 
 logger = logging.getLogger("apps.express_query")
 
@@ -22,6 +30,44 @@ MANUAL_INPUT_ENTRYPOINT = "apps.express_query.tasks.execute_manual_express_query
 
 #: 上传运单文件的入口（先 OCR 识别运单号再查浏览器）
 UPLOAD_ENTRYPOINT = "apps.express_query.tasks.execute_express_query_task"
+
+
+#: 运单号正则（与 ExpressQueryTaskAdmin / TrackingExtractionService 同口径）
+SF_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<![A-Z0-9])SF\d{10,20}(?![A-Z0-9])", re.IGNORECASE)
+EMS_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\d)\d{13}(?!\d)")
+
+
+def validate_tracking_number(carrier_type: str, tracking_number: str) -> str:
+    """校验承运商与运单号格式，返回规范化后的单号（大写去空格）。
+
+    不合法直接抛 ValidationException（400，可读文案）。
+    """
+    if carrier_type not in {ExpressCarrierType.SF, ExpressCarrierType.EMS}:
+        raise ValidationException(
+            message="不支持的承运商，仅支持顺丰(sf)与 EMS(ems)",
+            code="EXPRESS_INVALID_CARRIER",
+            errors={"carrier_type": "仅支持 sf / ems"},
+        )
+    normalized = str(tracking_number or "").strip().upper()
+    if not normalized:
+        raise ValidationException(
+            message="请填写运单号",
+            code="EXPRESS_INVALID_TRACKING_NUMBER",
+            errors={"tracking_number": "不能为空"},
+        )
+    if carrier_type == ExpressCarrierType.SF and not SF_PATTERN.match(normalized):
+        raise ValidationException(
+            message="顺丰单号格式错误：应为 SF 开头 + 10~20 位数字（如 SF1569188465678）",
+            code="EXPRESS_INVALID_TRACKING_NUMBER",
+            errors={"tracking_number": "SF 单号格式错误"},
+        )
+    if carrier_type == ExpressCarrierType.EMS and not EMS_PATTERN.match(normalized):
+        raise ValidationException(
+            message="EMS 单号格式错误：应为 13 位纯数字（如 1313351023914）",
+            code="EXPRESS_INVALID_TRACKING_NUMBER",
+            errors={"tracking_number": "EMS 单号格式错误"},
+        )
+    return normalized
 
 
 def list_visible_tasks(user: Any) -> Any:
@@ -84,6 +130,55 @@ def create_and_enqueue_upload(
 
     _enqueue(task, UPLOAD_ENTRYPOINT, extra={"source": "upload"})
     return task
+
+
+def list_session_summaries(user: Any) -> list[dict[str, Any]]:
+    """当前用户两个承运商（sf/ems）的会话摘要，固定顺序。"""
+    from apps.express_query.services.session_service import load_session_storage_state_exists
+
+    user_id = getattr(user, "id", None)
+    rows = {
+        s.carrier_type: s
+        for s in ExpressSession.objects.filter(lawyer_id=user_id, carrier_type__in=["sf", "ems"])
+    }
+    summaries: list[dict[str, Any]] = []
+    for carrier in (ExpressCarrierType.SF, ExpressCarrierType.EMS):
+        session = rows.get(carrier)
+        status = session.status if session is not None else ExpressSessionStatus.EMPTY
+        status_display = (
+            session.get_status_display() if session is not None else ExpressSessionStatus.EMPTY.label
+        )
+        profile_key = f"{carrier}_{user_id}"
+        summaries.append(
+            {
+                "carrier_type": carrier,
+                "status": status,
+                "status_display": status_display,
+                "has_storage_state": load_session_storage_state_exists(profile_key),
+                "last_login_at": session.last_login_at if session is not None else None,
+            }
+        )
+    return summaries
+
+
+def ensure_express_login_ready(user: Any, carrier_type: str) -> None:
+    """校验当前用户对应承运商的会话已 active 且 storage_state 已落盘。"""
+    from apps.express_query.services.session_service import load_session_storage_state_exists
+
+    user_id = getattr(user, "id", None)
+    session = ExpressSession.objects.filter(lawyer_id=user_id, carrier_type=carrier_type).first()
+    profile_key = f"{carrier_type}_{user_id}"
+    if (
+        session is None
+        or session.status != ExpressSessionStatus.ACTIVE
+        or not load_session_storage_state_exists(profile_key)
+    ):
+        carrier_label = "顺丰" if carrier_type == ExpressCarrierType.SF else "EMS"
+        raise ValidationException(
+            message=f"请先扫码登录{carrier_label}",
+            code="EXPRESS_LOGIN_REQUIRED",
+            errors={"carrier_type": "未登录"},
+        )
 
 
 def _enqueue(task: ExpressQueryTask, entrypoint: str, *, extra: dict[str, Any] | None = None) -> None:
