@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # build-offline-bundle.sh —— 在联网 Linux 机构建信创离线资产包。
 #
-# 目标平台：麒麟 V11 / x86_64（glibc 2.38，Python 3.12）
+# 目标平台：麒麟 V11 / x86_64（glibc 2.38，Python 3.12）；--arch aarch64 时为 openEuler 24.03 aarch64（同代 glibc 2.38）
 # 产出目录包含：
 #   requirements.txt    backend 锁定依赖（uv export --frozen --no-dev）
-#   wheelhouse/         cp312 / manylinux_2_28_x86_64 预下载 wheel
+#   wheelhouse/         cp312 / manylinux_2_<多版本>_<arch> 预下载 wheel（arch 由 --arch 决定，默认 x86_64）
 #   ms-playwright.tar.gz Playwright 浏览器（本机存在时才打包）
 #   manifest.json       机器可读组件清单（schema/generated_at/git_rev/components[name,role,version,arch,glibc_min,sha256,source_url]）
 #   MANIFEST.txt        产出目录内所有文件的 sha256
@@ -17,8 +17,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-OUT_DIR="$REPO_ROOT/dist-offline/xinchuang-x86_64"
+OUT_DIR=""
 OUT_DIR_SET=0
+ARCH="x86_64"
+DRY_RUN=0
 LIBREOFFICE_TAR=""
 ONLYOFFICE_TAR=""
 FONTS_DIR=""
@@ -27,29 +29,44 @@ usage() {
   cat <<'EOF'
 Usage: build-offline-bundle.sh [options] [<output-dir>]
 
-在联网 Linux 机构建信创（麒麟 V11 / x86_64 / Python 3.12）离线资产包。
+在联网 Linux 机构建信创（麒麟 V11 / x86_64 / Python 3.12）离线资产包；
+--arch aarch64 时为 openEuler 24.03 aarch64（同代 glibc 2.38）。
 
 Arguments:
-  <output-dir>              输出目录（默认：<repo>/dist-offline/xinchuang-x86_64）
+  <output-dir>              输出目录（默认：<repo>/dist-offline/xinchuang-<arch>，
+                            即不传 --arch 时 <repo>/dist-offline/xinchuang-x86_64）
 
 Options:
+  --arch ARCH               目标 CPU 架构：x86_64（默认）或 aarch64；
+                            决定 pip download 的 --platform 平台展开与 manifest.json 的 arch
   --libreoffice-tar FILE    把 LibreOffice 离线安装 tar 复制进 <output-dir>/
   --fonts-dir DIR           把字体目录复制进 <output-dir>/fonts/
   --onlyoffice-tar FILE     把 OnlyOffice 离线镜像 tar 复制进 <output-dir>/
+  --dry-run                 只打印将要执行的 pip download 参数与输出目录，不下载任何东西
   -h, --help                显示本帮助
 
 依赖：uv（导出锁定依赖）、pip（下载 wheel；缺失时回退到 `uv tool run --from pip pip`）、
       tar、sha256sum、git。
 
 环境变量：
-  TARGET_MAX_GLIBC_MINOR    目标机 glibc 次版本上限（默认 38 = 麒麟 V11 glibc 2.38）；
-                            会下载所有 manylinux_2_5..manylinux_2_<上限>_x86_64 及
-                            manylinux2014/2010/1_x86_64 的 wheel。
+  TARGET_MAX_GLIBC_MINOR    目标机 glibc 次版本上限（默认 38 = 麒麟 V11 / openEuler 24.03 glibc 2.38）；
+                            会下载所有 manylinux_2_5..manylinux_2_<上限>_<arch> 及
+                            legacy 别名（x86_64: manylinux2014/2010/1；aarch64: manylinux2014）的 wheel。
+
+示例：
+  build-offline-bundle.sh                          # 默认 x86_64 -> dist-offline/xinchuang-x86_64
+  build-offline-bundle.sh --arch aarch64           # aarch64 -> dist-offline/xinchuang-aarch64
+  build-offline-bundle.sh --arch aarch64 --dry-run # 只打印平台列表，不下载
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --arch)
+      [[ $# -ge 2 ]] || { echo "error: --arch 需要一个参数（x86_64|aarch64）" >&2; exit 1; }
+      ARCH="$2"; shift 2 ;;
+    --dry-run)
+      DRY_RUN=1; shift ;;
     --libreoffice-tar)
       [[ $# -ge 2 ]] || { echo "error: --libreoffice-tar 需要一个 FILE 参数" >&2; exit 1; }
       LIBREOFFICE_TAR="$2"; shift 2 ;;
@@ -70,6 +87,47 @@ while [[ $# -gt 0 ]]; do
       OUT_DIR="$1"; OUT_DIR_SET=1; shift ;;
   esac
 done
+
+case "$ARCH" in
+  x86_64|aarch64) ;;
+  *)
+    echo "error: --arch 只支持 x86_64 或 aarch64（收到：$ARCH）" >&2
+    exit 1 ;;
+esac
+
+if [[ -z "$OUT_DIR" ]]; then
+  OUT_DIR="$REPO_ROOT/dist-offline/xinchuang-${ARCH}"
+fi
+
+# ---- 平台展开（按目标 arch） --------------------------------------------------
+# pip 的 --platform 是精确 tag 匹配（除了 manylinux2014/2010/1 之间的别名展开），
+# 只写 manylinux_2_28_<arch> 会漏掉仅带 manylinux2014/2_17（如 brotli）或
+# manylinux_2_34（如 caio）tag 的 wheel。目标机 glibc 2.38 向下兼容所有
+# manylinux_2_X（X<=38）与 legacy 别名，因此统一展开成显式平台列表。
+#
+# x86_64：manylinux_2_5..2_38_x86_64 + manylinux2014/2010/1_x86_64（与改前逐字一致）
+# aarch64：manylinux_2_5..2_38_aarch64 + manylinux2014_aarch64
+#          （arm 只有 manylinux2014 这个 legacy 别名；2010/1 是 x86 专属，无对应 tag）
+TARGET_MAX_GLIBC_MINOR="${TARGET_MAX_GLIBC_MINOR:-38}"
+PLATFORM_ARGS=()
+for minor in $(seq "$TARGET_MAX_GLIBC_MINOR" -1 5); do
+  PLATFORM_ARGS+=(--platform "manylinux_2_${minor}_${ARCH}")
+done
+if [[ "$ARCH" == "aarch64" ]]; then
+  PLATFORM_ARGS+=(--platform manylinux2014_aarch64)
+else
+  PLATFORM_ARGS+=(--platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64)
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "dry-run: arch=${ARCH}"
+  echo "dry-run: out_dir=${OUT_DIR}"
+  echo "dry-run: target_max_glibc_minor=${TARGET_MAX_GLIBC_MINOR}"
+  printf 'dry-run: pip download -r %s/requirements.txt -d %s/wheelhouse --only-binary=:all: --no-deps --require-hashes' "$OUT_DIR" "$OUT_DIR"
+  printf ' %s' "${PLATFORM_ARGS[@]}"
+  printf ' --python-version 3.12 --abi cp312\n'
+  exit 0
+fi
 
 # ---- 依赖检查 ----------------------------------------------------------------
 
@@ -122,22 +180,11 @@ echo "[1/5] 导出 backend 锁定依赖（uv export --frozen --no-dev）..."
   uv export --frozen --no-dev --format requirements-txt -o "$OUT_DIR/requirements.txt"
 )
 
-# ---- 2. 下载 cp312 / manylinux_2_28_x86_64 wheel -----------------------------
+# ---- 2. 下载 cp312 / manylinux_*_<arch> wheel ---------------------------------
 
-echo "[2/5] 下载 wheel 到 wheelhouse/ ..."
+echo "[2/5] 下载 ${ARCH} wheel 到 wheelhouse/ ..."
 rm -rf "$OUT_DIR/wheelhouse"
 mkdir -p "$OUT_DIR/wheelhouse"
-
-# pip 的 --platform 是精确 tag 匹配（除了 manylinux2014/2010/1 之间的别名展开），
-# 只写 manylinux_2_28_x86_64 会漏掉仅带 manylinux2014/2_17（如 brotli）或
-# manylinux_2_34（如 caio）tag 的 wheel。目标机 glibc 2.38 向下兼容所有
-# manylinux_2_X（X<=38）与 legacy 别名，因此统一展开成显式平台列表。
-TARGET_MAX_GLIBC_MINOR="${TARGET_MAX_GLIBC_MINOR:-38}"
-PLATFORM_ARGS=()
-for minor in $(seq "$TARGET_MAX_GLIBC_MINOR" -1 5); do
-  PLATFORM_ARGS+=(--platform "manylinux_2_${minor}_x86_64")
-done
-PLATFORM_ARGS+=(--platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64)
 
 # --no-deps + --require-hashes：requirements.txt 已是 uv 导出的完整闭包，
 # 不能再让 pip 重新解依赖——backend/pyproject.toml 的 [tool.uv] overrides
@@ -197,7 +244,9 @@ GIT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || ech
 
 {
   echo "build_date=$(date -Iseconds)"
+  echo "target_arch=${ARCH}"
   echo "host_arch=$(uname -m)"
+  echo "target_max_glibc_minor=${TARGET_MAX_GLIBC_MINOR}"
   echo "glibc=${GLIBC_VERSION:-unknown}"
   echo "python=${PYTHON_VERSION:-unknown}"
   echo "uv=${UV_VERSION:-unknown}"
@@ -213,7 +262,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "error: 生成 manifest.json 需要 python3" >&2
   exit 1
 fi
-python3 - "$OUT_DIR" "$GIT_REV" "$HOST_ARCH" "$TARGET_MAX_GLIBC_MINOR" "$LIBREOFFICE_TAR" "$ONLYOFFICE_TAR" "$FONTS_DIR" <<'PY'
+python3 - "$OUT_DIR" "$GIT_REV" "$HOST_ARCH" "$TARGET_MAX_GLIBC_MINOR" "$LIBREOFFICE_TAR" "$ONLYOFFICE_TAR" "$FONTS_DIR" "$ARCH" <<'PY'
 import datetime
 import hashlib
 import json
@@ -221,7 +270,7 @@ import os
 import re
 import sys
 
-out_dir, git_rev, host_arch, max_glibc, lo_tar, oo_tar, fonts_dir = sys.argv[1:8]
+out_dir, git_rev, host_arch, max_glibc, lo_tar, oo_tar, fonts_dir, target_arch = sys.argv[1:9]
 
 
 def sha256_file(path):
@@ -268,7 +317,8 @@ req = os.path.join(out_dir, "requirements.txt")
 if os.path.isfile(req):
     components.append({
         "name": "requirements.txt", "role": "required", "version": "uv-lock",
-        "arch": host_arch, "glibc_min": "", "sha256": sha256_file(req),
+        # requirements.txt 内容跨架构一致，但它是给 --arch 目标机用的 → 记所选 arch
+        "arch": target_arch, "glibc_min": "", "sha256": sha256_file(req),
         "source_url": "backend/uv.lock",
     })
 
@@ -278,7 +328,7 @@ if os.path.isdir(wh):
     digest, _ = sha256_dir(wh)
     components.append({
         "name": "wheelhouse", "role": "required", "version": f"cp312-{count}pkgs",
-        "arch": "x86_64", "glibc_min": wheelhouse_glibc_min(wh), "sha256": digest,
+        "arch": target_arch, "glibc_min": wheelhouse_glibc_min(wh), "sha256": digest,
         "source_url": "https://pypi.org/simple/",
     })
 

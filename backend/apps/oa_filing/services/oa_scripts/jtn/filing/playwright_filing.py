@@ -399,6 +399,12 @@ class PlaywrightFilingMixin:  # pragma: no cover
         is_emergency = info.is_emergency or "0"
         await self._set_select(page, f"{_p}is_emergency", is_emergency)
         await self._set_field(page, f"{_p}urgentmemo", info.urgentmemo if is_emergency == "1" else "")
+        # 特殊案件：is_teshu 选「是」时 OA 前端 ChangeTeshu 才显示 trTeshuReason（原因 textarea），
+        # 所以必须先设 is_teshu（_set_select 会 dispatch change 触发 ChangeTeshu）再填 special_reason；
+        # 非特殊案件原因强制留空。
+        is_special = info.is_special or "0"
+        await self._set_select(page, f"{_p}is_teshu", is_special)
+        await self._set_field(page, f"{_p}special_reason", info.special_reason if is_special == "1" else "")
         await self._set_select(page, f"{_p}isunion", info.isunion)
         await self._set_select(page, f"{_p}isforeigncoop", info.isforeigncoop)
 

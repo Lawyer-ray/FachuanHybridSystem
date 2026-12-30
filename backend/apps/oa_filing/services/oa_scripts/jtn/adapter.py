@@ -582,6 +582,128 @@ def map_case_contact(clients: list[Any]) -> tuple[str, str]:
     return (contact_name or "/", str(first.phone or "") or "/")
 
 
+def resolve_special_case_defaults(category: str) -> tuple[str, str]:
+    """OA 立案「特殊案件」取值：仅行政案件（OA 项目类型 category == "04"）选「是」+「涉及行政机关」。
+
+    owner 2026-12-30 明确：触发条件是「行政案件」，不是「再审 / 案件阶段」。
+    行政再审只是恰巧是行政案件；其余项目类型一律「否」+ 空原因。
+    """
+    if str(category or "") == "04":
+        # 延迟导入（filing 包 __init__ 会连带加载 playwright 相关模块，与 _resolve_emergency_defaults 同口径）
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import SPECIAL_REASON_ADMINISTRATIVE
+
+        return "1", SPECIAL_REASON_ADMINISTRATIVE
+    return "0", ""
+
+
+# ── 利冲「客户类型」识别 ───────────────────────────────────────
+# OA 页面内嵌 jsonCustType：01=企业 02=机关 03=事业单位 04=社会团体 05=其他组织机构 11=自然人。
+# 本地 Client.client_type 只有 natural / legal / non_legal_org，没有「机关」枚举，因此
+# legal / non_legal_org 需要按统一社会信用代码前缀 + 名称启发式细化（不能全当 01 企业）。
+
+# 统一社会信用代码（18 位）前两位：登记管理部门代码 + 机构类别代码
+# 11 机关 / 12 事业单位 / 51 社会团体 / 52 民办非企业单位 / 53 基金会 / 91-93 企业。
+_ORG_CUSTOMER_TYPE_BY_CREDIT_PREFIX: dict[str, str] = {
+    "11": "02",
+    "12": "03",
+    "51": "04",
+    "52": "04",  # 民办非企业单位（社会服务机构）
+    "53": "04",  # 基金会
+    "91": "01",
+    "92": "01",
+    "93": "01",
+}
+
+# 先排除的中介机构：律所 / 会所类名称带「所」，不能被裸「所」误判成机关。
+_INTERMEDIARY_FIRM_KEYWORDS: tuple[str, ...] = (
+    "律师事务所",
+    "会计师事务所",
+    "评估事务所",
+    "税务师事务所",
+)
+
+# 机关名称关键词（多字具体词优先，税务局 / 税务所都是行政机关）。
+_GOVERNMENT_NAME_KEYWORDS: tuple[str, ...] = (
+    "税务局",
+    "税务所",
+    "人民政府",
+    "政府",
+    "公安局",
+    "公安",
+    "司法局",
+    "司法",
+    "财政局",
+    "财政",
+    "市场监督管理局",
+    "市场监督",
+    "法院",
+    "检察院",
+    "委员会",
+    "管理局",
+    "派出所",
+    "街道办",
+    "办事处",
+)
+
+# 事业单位名称关键词（须在单字机关后缀「所 / 中心」之前判定，避免研究院 / 中心被错判）。
+_PUBLIC_INSTITUTION_KEYWORDS: tuple[str, ...] = (
+    "大学",
+    "学院",
+    "医院",
+    "学校",
+    "研究院",
+    "研究所",
+    "中心",
+    "科学院",
+)
+
+# 社会团体名称关键词。
+_SOCIAL_ORG_KEYWORDS: tuple[str, ...] = (
+    "协会",
+    "学会",
+    "商会",
+    "基金会",
+    "联合会",
+    "促进会",
+)
+
+# 单字机关后缀：厅 / 局 / 署 / 办 / 处 / 所（中介机构已先排除，研究院已先归事业单位）。
+_GOVERNMENT_SUFFIX_KEYWORDS: tuple[str, ...] = ("厅", "局", "署", "办", "处", "所")
+
+
+def map_conflict_customer_type(client: Any) -> str:
+    """本地 client → OA 利冲「客户类型」码（01/02/03/04/05/11）。
+
+    判定顺序：自然人以 client_type 判 11；其余先看 18 位统一社会信用代码前两位；
+    无信用代码或前缀未登记时走名称启发式（先排除律所 / 会所类中介机构，
+    再依次判机关 → 事业单位 → 社会团体 → 单字机关后缀）；其余兜底 01 企业。
+    """
+    client_type = str(getattr(client, "client_type", "") or "").strip()
+    if client_type == "natural":
+        return "11"
+
+    credit_code = str(getattr(client, "id_number", "") or "").strip().upper()
+    if len(credit_code) == 18:
+        mapped = _ORG_CUSTOMER_TYPE_BY_CREDIT_PREFIX.get(credit_code[:2])
+        if mapped:
+            return mapped
+
+    name = str(getattr(client, "name", "") or "")
+    if any(keyword in name for keyword in _INTERMEDIARY_FIRM_KEYWORDS):
+        return "01"
+    if "公证处" in name:
+        return "05"
+    if any(keyword in name for keyword in _GOVERNMENT_NAME_KEYWORDS):
+        return "02"
+    if any(keyword in name for keyword in _PUBLIC_INSTITUTION_KEYWORDS):
+        return "03"
+    if any(keyword in name for keyword in _SOCIAL_ORG_KEYWORDS):
+        return "04"
+    if any(keyword in name for keyword in _GOVERNMENT_SUFFIX_KEYWORDS):
+        return "02"
+    return "01"
+
+
 # 民事（category=03）案由关键词 → 业务种类 KindType03_xx。
 # 选项清单取自 OA 立案草稿页服务端渲染的 kindtype 下拉（2026-10-11 实测，
 # 共 10 类：01人格权 02婚姻家庭继承 03物权 04合同无因管理不当得利 05知产竞争
@@ -1091,6 +1213,7 @@ class JTNAdapter(
             )
         contact_name, contact_phone = map_case_contact(clients)
         is_emergency, urgentmemo = await self._resolve_emergency_defaults()
+        is_special, special_reason = resolve_special_case_defaults(category)
 
         case_info = CaseInfo(
             manager_id="",
@@ -1108,6 +1231,8 @@ class JTNAdapter(
             contact_phone=contact_phone,
             is_emergency=is_emergency,
             urgentmemo=urgentmemo,
+            is_special=is_special,
+            special_reason=special_reason,
             criminal_party_name=criminal_party_name,
             criminal_client_relation=criminal_client_relation,
         )
@@ -1120,7 +1245,7 @@ class JTNAdapter(
                 ConflictPartyInfo(
                     name=c.name,
                     legal_position=await self._async_map_legal_position(party, case),
-                    customer_type="11" if c.client_type == "natural" else "01",
+                    customer_type=map_conflict_customer_type(c),
                     id_number=c.id_number,
                 )
             )

@@ -1,0 +1,85 @@
+name: aarch64-ci
+
+on:
+  pull_request:
+    paths:
+      - 'backend/pyproject.toml'
+      - 'backend/uv.lock'
+      - '.github/workflows/aarch64-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'backend/pyproject.toml'
+      - 'backend/uv.lock'
+      - '.github/workflows/aarch64-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: aarch64-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # aarch64（鲲鹏/飞腾）二期：生产闭包在 aarch64-manylinux_2_34 上必须全部有 wheel。
+  # 跑在 GitHub 公开仓免费的 arm64 runner（ubuntu-24.04-arm，4 vCPU/16GB），
+  # 原生 arm64 执行——不用 QEMU / cross。
+  wheel-smoke:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      # 为什么不直接 `uv sync --frozen --no-dev`：它在 arm runner 上要装全部 254 个
+      # 生产包（~1GB，含若干大二进制轮子），容易把 job 拖到超时边缘且失败面很大。
+      # 改成两步更快、更聚焦，同样能证明「aarch64 轮子可用」：
+      #   (a) 解析检查：uv export 的生产闭包在 aarch64-manylinux_2_34 上全部解析到 wheel；
+      #   (b) 轮子冒烟：历史上最容易缺 arm 轮子的重二进制包在 arm64 上真装、真 import。
+      - name: Resolve production closure for aarch64 (no install)
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          uv export --frozen --no-dev --format requirements-txt -o /tmp/req-aarch64.txt
+          # --no-deps 必须加：requirements.txt 已是 uv 导出的完整闭包，而 backend/pyproject.toml
+          # 的 [tool.uv] override-dependencies（mcp>=2.2.0）只有 uv 认；让 uv 重新解依赖会被
+          # qoder-agent-sdk 声明的 mcp<2.0.0 判无解（ResolutionImpossible）。
+          uv pip compile /tmp/req-aarch64.txt \
+            --python-platform aarch64-manylinux_2_34 \
+            --python-version 3.12 \
+            --only-binary :all: \
+            --no-deps \
+            -o /tmp/req-aarch64-resolved.txt
+          n="$(grep -c '==' /tmp/req-aarch64-resolved.txt || true)"
+          echo "aarch64 resolved packages: ${n}"
+          test "${n}" -ge 200
+          # 关键包必须落在解析结果里（缺任何一个都会在下面 import 冒烟前就红，便于定位）。
+          for pkg in caio onnxruntime opencv-python-headless pymupdf psycopg-binary cryptography numpy; do
+            grep -q "^${pkg}==" /tmp/req-aarch64-resolved.txt || {
+              echo "::error::aarch64 解析结果缺少 ${pkg}"
+              exit 1
+            }
+          done
+
+      - name: Install heavy binary wheels on arm64 + import smoke
+        run: |
+          set -euo pipefail
+          uv venv /tmp/arm-smoke --python 3.12
+          # 版本跟 aarch64 解析结果保持一致（-c），--only-binary=:all: 禁止回退源码编译。
+          # psycopg-binary 单独装不 import 得到 psycopg，必须连 psycopg 本体一起装。
+          # caio 只有 manylinux_2_34 的 aarch64 轮子（经 fastmcp-slim -> aiofile 进入生产闭包）。
+          uv pip install --python /tmp/arm-smoke/bin/python --only-binary=:all: \
+            -c /tmp/req-aarch64-resolved.txt \
+            onnxruntime opencv-python-headless pymupdf psycopg psycopg-binary cryptography numpy caio
+          /tmp/arm-smoke/bin/python -c "import onnxruntime, cv2, fitz, psycopg, cryptography, numpy, caio; print('aarch64 wheels ok', onnxruntime.__version__, cv2.__version__, numpy.__version__)"
