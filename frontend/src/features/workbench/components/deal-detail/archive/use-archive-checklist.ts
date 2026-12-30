@@ -13,7 +13,6 @@ import {
   getArchiveSession,
   learnArchiveRules,
   moveArchiveMaterial,
-  openArchiveInOA,
   reorderArchiveMaterials,
   detectSupervisionCard,
   exportArchiveRulesCode,
@@ -29,6 +28,7 @@ import {
 } from '../../../api'
 import { readArchiveProducts, type ArchiveArtifacts } from './archive-artifacts'
 import { useArchiveA4Report, archiveA4Key } from './use-a4-report'
+import { useArchiveOATakeover } from './use-archive-oa-takeover'
 
 /**
  * 归档检查清单的数据层：一个只读查询 + 一组写动作。
@@ -159,6 +159,8 @@ export function useArchiveActions(contractId: number) {
     const onDisk = readArchiveProducts(products.data)
     return generateWarnings.length > 0 ? { ...onDisk, warnings: generateWarnings } : onDisk
   }, [products.data, generateWarnings])
+
+  const oaTakeover = useArchiveOATakeover(contractId, busy, setBusy)
 
   /** 统一的「跑一个动作 → 重拉清单 → 报告结果」外壳 */
   async function run(key: string, fn: () => Promise<string>, failText: string) {
@@ -436,15 +438,7 @@ export function useArchiveActions(contractId: number) {
       setOa((prev) => ({ ...prev, phase: 'timeout' }))
     },
 
-    /** 在服务端浏览器里打开该项目的 OA 归档页（半自动：登录 + 搜案 + 预填小结） */
-    openOA: () =>
-      run(
-        'open-oa',
-        async () => {
-          const r = await openArchiveInOA(contractId)
-          return r.message || '已在服务端浏览器打开 OA 归档页'
-        },
-        '打开 OA 失败',
-      ),
+    /** 归档页远程接管：会话状态 + openOA（见 use-archive-oa-takeover.ts） */
+    ...oaTakeover,
   }
 }
