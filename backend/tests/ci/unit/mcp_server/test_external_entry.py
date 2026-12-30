@@ -318,8 +318,8 @@ class TestExternalToolPolicy:
 
     def test_destructive_pattern_denied_even_if_risk_low(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """名字命中 DIRECT_PATTERNS（bulk_delete*）的破坏性工具一律拒，即使分级被误判成 LOW。"""
-        import mcp_server.external_entry as _ee
         import apps.agent.services.approval as approval_mod
+        import mcp_server.external_entry as _ee
         from apps.agent.services.approval import RiskLevel
 
         # 模拟分级被误判为 LOW：destructive pattern 分支仍必须拦下
