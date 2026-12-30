@@ -1,5 +1,7 @@
 import { useEffect } from 'react'
+import { Link } from 'react-router'
 
+import { tools } from '@/app/paths'
 import { PANEL } from '../ui'
 import { CourtSmsCard } from './tools/CourtSmsCard'
 import { DocParseCard } from './tools/DocParseCard'
@@ -15,8 +17,16 @@ import { RenewalCard } from './tools/RenewalCard'
  *
  * 文档解析卡接的是后台「文档解析工作台」同一套能力（MinerU / TextinParse / 本地），
  * 把原本只能进 admin 的上传解析搬到首页，律师不必为解析一份文书去登后台。
+ *
+ * 首页（日历下方）与 /tools 页共用本组件；`showAllLink` 仅首页传 true，在标题行
+ * 右侧给出「全部工具 →」入口跳 /tools（/tools 页自身不重复显示自跳转）。
  */
-export function ToolDock() {
+export interface ToolDockProps {
+  /** 在标题行右侧显示「全部工具 →」入口（仅首页传 true） */
+  showAllLink?: boolean
+}
+
+export function ToolDock({ showAllLink = false }: ToolDockProps) {
   // 全局拦截文件拖放的浏览器默认行为：不接卡的角落拖文件会整页跳到文件预览
   // （表现即「屏幕闪一下」）；卡片各自接管自己范围内的 drop
   useEffect(() => {
@@ -36,6 +46,14 @@ export function ToolDock() {
       <div className="flex items-center gap-2.5 py-[13px]">
         <b className="text-body font-semibold">快捷工具</b>
         <span className="text-meta text-muted-foreground">收案 · 文书 · 解析，不用进后台</span>
+        {showAllLink && (
+          <Link
+            to={tools()}
+            className="ml-auto flex-none text-meta text-secondary-foreground underline underline-offset-2"
+          >
+            全部工具 →
+          </Link>
+        )}
       </div>
       {/* 列数按本栏容器净宽（外层左栏 @container）。平板横屏 1138×615 双栏后左栏净宽
           770（右栏已收窄到 280，见 HomePage），旧三档（620 两列 / 920 三列 / 1180 四列）
