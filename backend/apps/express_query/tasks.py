@@ -230,6 +230,11 @@ def _handle_session_unavailable(task: ExpressQueryTask, session: object, reason:
 def _handle_login_required(task: ExpressQueryTask, session: object, reason: str) -> None:
     """查询中发现未登录：把会话标记失效，任务转「等待登录」。"""
     if session is not None:
+        from apps.express_query.services.session_service import delete_session_storage_state
+
+        profile_key = getattr(session, "profile_key", "")
+        if profile_key:
+            delete_session_storage_state(str(profile_key))
         mark_login_expired(session, reason)  # type: ignore[arg-type]
 
     task.status = ExpressQueryTaskStatus.WAITING_LOGIN

@@ -6,7 +6,8 @@
  * - 企业信息查询：共享 `CompanyLookupPanel`（企查查 / 天眼查）；
  * - 身份证正反面合并：自动找边 + 临时图失败提示 + 归档到当事人；
  * - 利冲检查：`conflicts/check` + OA 扫码登录态失效处理；
- * - 企业信用报告（GSXT）：`client_gsxt_api` 任务列表 + 提交（选中当事人后拉取）。
+ * - 企业信用报告（GSXT）：`client_gsxt_api` 任务列表 + 提交（选中当事人后拉取）；
+ * - 快递查询（EMS/顺丰）：`express_query` 登录态 + 远程接管扫码 + 手动单号查询。
  *
  * 宽屏两列（快捷工具占整行、其下三块两列 / 单列自适应），手机单列滚动。
  */
@@ -15,6 +16,7 @@ import { Wrench } from 'lucide-react'
 
 import { CompanyLookupBlock } from './CompanyLookupBlock'
 import { ConflictCheckBlock } from './ConflictCheckBlock'
+import { ExpressQueryBlock } from './ExpressQueryBlock'
 import { GsxtReportBlock } from './GsxtReportBlock'
 import { IdentityMergeBlock } from './IdentityMergeBlock'
 import { LprInterestBlock } from './LprInterestBlock'
@@ -31,7 +33,7 @@ export function ToolsPage() {
           <div className="min-w-0">
             <h1 className="text-display leading-[1.25] font-bold tracking-[-0.02em]">小工具</h1>
             <p className="mt-0.5 text-small text-muted-foreground">
-              法院短信 · 文书转换 · 文档解析 · 续封申请书 · LPR 利息计算器 · 查企业 · 身份证合并 · 利冲检查
+              法院短信 · 文书转换 · 文档解析 · 续封申请书 · LPR 利息计算器 · 查企业 · 身份证合并 · 利冲检查 · 快递查询
             </p>
           </div>
         </div>
@@ -50,6 +52,7 @@ export function ToolsPage() {
           <div className="flex flex-col gap-5">
             <ConflictCheckBlock />
             <GsxtReportBlock />
+            <ExpressQueryBlock />
           </div>
         </div>
       </div>

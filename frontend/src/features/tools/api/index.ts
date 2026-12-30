@@ -82,6 +82,20 @@ export {
 } from './gsxt'
 export type { GsxtReportSubmit, GsxtReportTask, GsxtTakeoverSubmit } from './gsxt'
 
+export {
+  expressQueryApi,
+  listExpressTasks,
+  listExpressSessions,
+  startExpressLoginTakeover,
+  createExpressTask,
+} from './express'
+export type {
+  ExpressCarrier,
+  ExpressTask,
+  ExpressSessionStatus,
+  ExpressLoginTakeover,
+} from './express'
+
 export { lprApi, getLatestLprRate, calculateInterest } from './lpr'
 export type {
   LprRate,
