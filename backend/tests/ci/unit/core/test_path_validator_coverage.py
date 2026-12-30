@@ -209,3 +209,59 @@ class TestFolderPathValidator:
         v = self._make()
         with pytest.raises(ValidationException):
             v.mkdirs("not_a_path_object")
+
+
+class TestDoubleSlashBindGuard:
+    """安全审计 093-be-core-1：POSIX 前导 `//` 不得当网络路径跳过绑定允许根校验。"""
+
+    def _make(self):
+        return FolderPathValidator()
+
+    def test_is_smb_or_unc_only_remote(self):
+        v = self._make()
+        assert v.is_smb_or_unc_path("smb://server/share") is True
+        assert v.is_smb_or_unc_path("\\\\server\\share") is True
+        # POSIX 前导 // 不是远程路径：Path('//tmp').resolve() == /tmp
+        assert v.is_smb_or_unc_path("//tmp") is False
+        assert v.is_smb_or_unc_path("//host/share") is False
+        assert v.is_smb_or_unc_path("/tmp") is False
+        assert v.is_smb_or_unc_path("") is False
+
+    def test_is_posix_double_slash_path(self):
+        v = self._make()
+        assert v.is_posix_double_slash_path("//tmp") is True
+        assert v.is_posix_double_slash_path("  //host/share/sub  ") is True
+        assert v.is_posix_double_slash_path("/tmp") is False
+        assert v.is_posix_double_slash_path("\\\\server\\share") is False
+        assert v.is_posix_double_slash_path("smb://server/share") is False
+        assert v.is_posix_double_slash_path("") is False
+        assert v.is_posix_double_slash_path(None) is False  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("raw", ["//tmp", "//etc/passwd", "  //host/share  "])
+    def test_validate_folder_path_rejects_posix_double_slash(self, raw):
+        v = self._make()
+        ok, msg = v.validate_folder_path(raw)
+        assert ok is False
+        assert msg == "不允许 POSIX 双斜杠绝对路径"
+
+    def test_validate_folder_path_still_allows_single_slash_and_network(self):
+        v = self._make()
+        assert v.validate_folder_path("/home/user/docs") == (True, None)
+        assert v.validate_folder_path("smb://server/share") == (True, None)
+        assert v.validate_folder_path("\\\\server\\share") == (True, None)
+
+    def test_ensure_not_posix_double_slash_raises(self):
+        v = self._make()
+        with pytest.raises(ValidationException) as excinfo:
+            v.ensure_not_posix_double_slash("//tmp")
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+        assert v.ensure_not_posix_double_slash("/tmp") is None
+        assert v.ensure_not_posix_double_slash("smb://server/share") is None
+
+    def test_is_network_path_browse_semantics_preserved(self):
+        """B-INJ-23 浏览拒绝口径不变：smb:// / UNC / //host/share 仍属网络路径。"""
+        v = self._make()
+        assert v.is_network_path("//host/share") is True
+        assert v.is_network_path("smb://server/share") is True
+        assert v.is_network_path("\\\\server\\share") is True
+        assert v.is_network_path("/host/share") is False

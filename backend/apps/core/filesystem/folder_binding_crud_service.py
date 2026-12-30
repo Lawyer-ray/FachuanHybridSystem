@@ -70,6 +70,13 @@ class FolderBindingCrudService(BaseFolderBindingService):
         folder_path = getattr(binding, "folder_path", None)
         if not isinstance(folder_path, str):
             return resolved_path
+        # 安全审计 093-be-core-1（纵深防御，兼容历史已落库的 `//` 绑定）：
+        # POSIX 前导 `//` 会被 Path.resolve() 折成单斜杠本地路径；既不是 smb:// 也不是 UNC，
+        # 写入前必须拒掉，否则历史脏绑定仍可写任意本地目录。
+        self.path_validator.ensure_not_posix_double_slash(folder_path)
+        self.path_validator.ensure_not_posix_double_slash(
+            str(getattr(binding, "resolved_folder_path", None) or folder_path)
+        )
         accessible, _ = self.check_and_repair_path(binding)
         if not accessible:
             raise ValidationException(
@@ -156,11 +163,20 @@ class FolderBindingCrudService(BaseFolderBindingService):
                 )
             # 安全审计 B-08：本地绑定路径必须在配置的浏览根内——绑定后扫描/写
             # 接口会以该目录为基座，任意绝对路径等于任意目录读写原语。
-            # （网络路径 smb://、UNC 按既有语义允许直绑，不在本限制内。）
+            # 安全审计 093-be-core-1（P0）：只有 smb:// 与 UNC (`\\host\share`)
+            # 按既有语义允许直绑；POSIX 前导 `//` 不是网络路径（Path('//tmp').resolve()
+            # 等于 /tmp），不能用来跳过允许根校验——直接拒。
             policy = self.browse_policy
-            if not policy.validator.is_network_path(folder_path.strip()):
+            raw_path = folder_path.strip()
+            if not policy.validator.is_smb_or_unc_path(raw_path):
+                if policy.validator.is_posix_double_slash_path(raw_path):
+                    raise ValidationException(
+                        message="绑定目录越界",
+                        code="BINDING_ROOT_FORBIDDEN",
+                        errors={"folder_path": "不允许 POSIX 双斜杠绝对路径"},
+                    )
                 try:
-                    policy.resolve_under_allowed_roots(folder_path.strip())
+                    policy.resolve_under_allowed_roots(raw_path)
                 except Exception as exc:
                     raise ValidationException(
                         message="绑定目录越界",

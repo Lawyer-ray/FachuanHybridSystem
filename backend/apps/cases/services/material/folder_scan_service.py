@@ -21,6 +21,7 @@ from apps.cases.services.log.caselog_service import CaseLogService
 from apps.cases.utils import validate_case_log_attachment
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.filesystem.path_validator import FolderPathValidator
 from apps.core.services.bound_folder_scan_service import BoundFolderScanService
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,11 @@ def _get_accessible_binding(case_id: int) -> CaseFolderBinding:
 
     storage_type = getattr(binding, "storage_type", "local")
     if storage_type == "local":
+        # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve()
+        # 折成单斜杠本地目录，历史脏绑定可能靠它扫描允许根之外；读取入口直接拒。
+        FolderPathValidator().ensure_not_posix_double_slash(
+            str(binding.resolved_folder_path or ""), message="绑定目录越界"
+        )
         folder = Path(binding.resolved_folder_path)
         if not folder.exists() or not folder.is_dir():
             # 文件夹不可访问，尝试自动修复合同路径后再检查
@@ -441,6 +447,9 @@ class CaseFolderScanService:
                         provider="云存储",
                     ) from e
             else:
+                # 安全审计 093-be-core-1（纵深防御）：历史扫描会话的候选可能来自 `//` 脏绑定，
+                # 暂存阶段读文件前同样拒 POSIX 双斜杠绝对路径。
+                FolderPathValidator().ensure_not_posix_double_slash(source_path, message="源文件路径越界")
                 file_path = Path(source_path)
                 if not file_path.exists() or not file_path.is_file():
                     raise ValidationException(message="源文件不存在", errors={"source_path": source_path})

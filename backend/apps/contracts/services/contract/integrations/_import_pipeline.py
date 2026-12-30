@@ -18,6 +18,7 @@ from apps.contracts.models import (
     MaterialCategory,
 )
 from apps.core.exceptions import ValidationException
+from apps.core.filesystem.path_validator import FolderPathValidator
 
 from .file_hash_utils import compute_file_hash_from_bytes
 from .material_service import MaterialService
@@ -125,6 +126,9 @@ class ImportPipeline:
                     ) from e
                 file_name = PurePosixPath(source_path).name
             else:
+                # 安全审计 093-be-core-1（纵深防御）：历史扫描会话的候选可能来自 `//` 脏绑定，
+                # 导入阶段读文件前同样拒 POSIX 双斜杠绝对路径。
+                FolderPathValidator().ensure_not_posix_double_slash(source_path, message="源文件路径越界")
                 file_path = Path(source_path)
                 if not file_path.exists() or not file_path.is_file():
                     raise ValidationException(message="源文件不存在", errors={"source_path": source_path})
