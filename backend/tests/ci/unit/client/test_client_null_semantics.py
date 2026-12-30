@@ -18,7 +18,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError
 
 from apps.client.admin.client_admin import ClientIdentityDocInline
-from apps.client.models import Client, ClientIdentityDoc, PropertyClue
+from apps.client.models import Client, ClientIdentityDoc, PropertyClue, PropertyClueAttachment
 from apps.client.services.client_resolve_service import ClientResolveService
 from apps.testing.factories import ClientFactory
 
@@ -83,6 +83,81 @@ class TestResolvePropertyClueContentDedup:
         from apps.client.models import ClientIdentityDoc
 
         assert ClientIdentityDoc.objects.filter(client=client).count() == 1
+
+
+@pytest.mark.django_db
+class TestResolveImportPathNormalization:
+    """安全审计 096-be-core-2：导入 JSON 的证件/附件路径拒绝绝对路径与 .. 穿越。"""
+
+    def _base(self, **extra: Any) -> dict[str, Any]:
+        return {
+            "name": "路径收敛客户",
+            "client_type": "legal",
+            "legal_representative": "代表",
+            "id_number": "91330100TESTPATH01X",
+            **extra,
+        }
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        [
+            "/etc/passwd",
+            "//etc/passwd",
+            "C:\\placeholder\\file.pdf",
+            "client_docs/../../outside.txt",
+            "client_docs\\..\\..\\outside.txt",
+        ],
+    )
+    def test_malicious_identity_doc_path_not_persisted(self, bad_path: str) -> None:
+        data = self._base(
+            identity_docs=[{"doc_type": "business_license", "file_path": bad_path}],
+        )
+        client = ClientResolveService().resolve_with_attachments(data)
+        assert not ClientIdentityDoc.objects.filter(client=client, file_path=bad_path).exists()
+        assert not ClientIdentityDoc.objects.filter(client=client).exists()
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        [
+            "/etc/passwd",
+            "../escape.pdf",
+            "clue_docs/../../escape.pdf",
+            "clue_docs\\..\\escape.pdf",
+        ],
+    )
+    def test_malicious_clue_attachment_path_not_persisted(self, bad_path: str) -> None:
+        data = self._base(
+            property_clues=[
+                {
+                    "clue_type": "bank",
+                    "content": "占位账户",
+                    "attachments": [{"file_path": bad_path, "file_name": "placeholder.pdf"}],
+                }
+            ]
+        )
+        client = ClientResolveService().resolve_with_attachments(data)
+        assert PropertyClue.objects.filter(client=client).count() == 1
+        assert not PropertyClueAttachment.objects.filter(file_path=bad_path).exists()
+        assert not PropertyClueAttachment.objects.exists()
+
+    def test_valid_relative_paths_still_created_and_normalized(self) -> None:
+        data = self._base(
+            identity_docs=[{"doc_type": "business_license", "file_path": "identity_docs\\a.pdf"}],
+            property_clues=[
+                {
+                    "clue_type": "bank",
+                    "content": "占位账户",
+                    "attachments": [{"file_path": "clue_docs\\b.pdf", "file_name": "b.pdf"}],
+                }
+            ],
+        )
+        svc = ClientResolveService()
+        client = svc.resolve_with_attachments(dict(data))
+        svc.resolve_with_attachments(dict(data))
+        assert list(ClientIdentityDoc.objects.filter(client=client).values_list("file_path", flat=True)) == [
+            "identity_docs/a.pdf"
+        ]
+        assert list(PropertyClueAttachment.objects.values_list("file_path", flat=True)) == ["clue_docs/b.pdf"]
 
 
 def _make_admin_request() -> Any:

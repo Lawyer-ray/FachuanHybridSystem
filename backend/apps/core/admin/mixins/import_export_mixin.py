@@ -246,15 +246,31 @@ class AdminImportExportMixin:  # pragma: no cover
 
             if file_paths:
                 media_root = _get_media_root()
-                root = Path(media_root) if media_root else None
-                for rel_path in file_paths:
-                    if not rel_path:
-                        continue
-                    abs_path = (root / rel_path) if root else Path(rel_path)
-                    if abs_path.exists():
-                        zf.write(abs_path, f"files/{rel_path}")
-                    else:
-                        logger.warning("导出时文件不存在，跳过", extra={"path": str(abs_path)})
+                if not media_root:
+                    # 安全审计 096-be-core-2：MEDIA_ROOT 为空时不得回退到 Path(rel_path)
+                    # 按进程 cwd 解析，否则可把任意本地文件打进 ZIP。
+                    logger.warning("MEDIA_ROOT 未配置，跳过导出文件打包", extra={"count": len(file_paths)})
+                else:
+                    root = Path(media_root).resolve()
+                    for rel_path in file_paths:
+                        if not rel_path:
+                            continue
+                        normalized_rel = str(rel_path).replace("\\", "/")
+                        if ".." in Path(normalized_rel).parts:
+                            logger.warning("导出路径越界，跳过", extra={"path": normalized_rel})
+                            continue
+                        try:
+                            # 安全审计 096-be-core-2：绝对路径、.. 穿越、符号链接逃逸
+                            # 统一 resolve 后校验必须落在 MEDIA_ROOT 内，越界 fail-closed 跳过。
+                            abs_path = (root / normalized_rel).resolve()
+                            rel_safe = abs_path.relative_to(root)
+                        except (ValueError, OSError, RuntimeError):
+                            logger.warning("导出路径越界，跳过", extra={"path": normalized_rel})
+                            continue
+                        if not abs_path.is_file():
+                            logger.warning("导出时文件不存在，跳过", extra={"path": str(abs_path)})
+                            continue
+                        zf.write(abs_path, f"files/{rel_safe.as_posix()}")
 
         buf.seek(0)
         response = HttpResponse(buf.read(), content_type="application/zip")
