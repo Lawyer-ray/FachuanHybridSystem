@@ -555,3 +555,89 @@ class TestRealHeadlessSmoke:
         finally:
             session.close()
         assert session.status == "closed"
+
+
+# ── start_for_user：cookie_injector / prepare 钩子顺序 ──────────
+
+
+class TestTakeoverHooksOrder:
+    def test_cookie_injector_runs_before_goto_and_prepare_after(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, pw = _make_session(monkeypatch)
+        events: list[tuple[str, Any]] = []
+        context = pw.browser.context
+        page = context.page
+
+        async def injector(ctx: Any) -> None:
+            events.append(("inject", ctx))
+            # 注入时必须尚未 goto（否则会被重定向到登录页）
+            assert page.goto_calls == []
+
+        async def prepare(p: Any, ctx: Any) -> None:
+            events.append(("prepare", (p, ctx)))
+            assert len(page.goto_calls) == 1
+
+        # 重新构造带钩子的 session（同一 fake playwright）
+        session2 = TakeoverSession(user_id=7, url="https://ims.jtn.com/", cookie_injector=injector, prepare=prepare)
+        try:
+            session2.start("https://ims.jtn.com/")
+            assert session2.status == "running"
+            assert events[0][0] == "inject"
+            assert events[0][1] is context
+            assert events[1][0] == "prepare"
+            assert events[1][1] == (page, context)
+            assert "Page.screencastFrame" in context.cdp.handlers
+            assert session2.url == "https://ims.jtn.com/"
+        finally:
+            session2.close()
+
+    def test_default_none_behaves_as_before(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, pw = _make_session(monkeypatch)
+        try:
+            session.start("https://ims.jtn.com/")
+            assert session.status == "running"
+            assert len(pw.browser.context.page.goto_calls) == 1
+        finally:
+            session.close()
+
+    def test_manager_forwards_hooks_to_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: dict[str, Any] = {}
+
+        class _RecordingSession:
+            def __init__(
+                self,
+                user_id: int,
+                url: str,
+                *,
+                session_id: str | None = None,
+                cookie_injector: Any = None,
+                prepare: Any = None,
+            ) -> None:
+                captured.update(user_id=user_id, url=url, cookie_injector=cookie_injector, prepare=prepare)
+                self.session_id = "s-x"
+                self.status = "starting"
+                self.url = url
+                self.last_activity_at = time.monotonic()
+
+            def start(self, url: str | None = None) -> None:
+                self.status = "running"
+
+            def close(self) -> None:
+                self.status = "closed"
+
+        monkeypatch.setattr(manager_mod, "TakeoverSession", _RecordingSession)
+        injector = object()
+        prepare = object()
+        manager = TakeoverManager()
+        s = manager.start_for_user(1, "https://ims.jtn.com/", cookie_injector=injector, prepare=prepare)
+        assert s.status == "running"
+        assert captured == {
+            "user_id": 1,
+            "url": "https://ims.jtn.com/",
+            "cookie_injector": injector,
+            "prepare": prepare,
+        }
+
+    def test_manager_rejects_disallowed_url(self) -> None:
+        manager = TakeoverManager()
+        with pytest.raises(ValueError):
+            manager.start_for_user(1, "http://evil.com/")
