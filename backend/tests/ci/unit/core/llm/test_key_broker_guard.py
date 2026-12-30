@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import time
 from types import SimpleNamespace
@@ -739,6 +740,92 @@ def test_check_auth_returns_caller_name_and_none_when_unauthenticated() -> None:
     # 单个字符串 / 裸令牌集合仍兼容（名字按 default / unnamed 归一）
     assert broker._check_auth({"authorization": "Bearer tok-single"}, "tok-single") == "default"
     assert broker._check_auth({"authorization": "Bearer tok-a"}, ["tok-a", "tok-b"]) == "unnamed"
+
+
+def test_check_auth_non_ascii_token_is_rejected_without_type_error() -> None:
+    """非 ASCII 令牌（含 ASGI 头经 latin-1 解码的 obs-text）返回 ``None``，不抛 ``TypeError``。"""
+    identities = {"pi": "tok-placeholder-pi", "dsh": "tok-placeholder-dsh"}
+    for headers in (
+        {"authorization": "Bearer \u00e9"},
+        {"authorization": "Bearer \u00c3\u00a9"},
+        {"authorization": "Bearer \u00ff\u0080"},
+        {"x-api-key": "\u00ff\u0080"},
+        {"x-api-key": "\u4e2d\u6587\u4ee4\u724c"},
+        # 代理码位：surrogateescape 会抛 UnicodeEncodeError，surrogatepass 恒可编码
+        {"authorization": "Bearer \ud800"},
+    ):
+        assert broker._check_auth(headers, identities) is None
+    assert broker._check_auth({"authorization": "Bearer \u00e9"}, "tok-placeholder-pi") is None
+    # 合法 ASCII 令牌不受影响
+    assert broker._check_auth({"authorization": "Bearer tok-placeholder-pi"}, identities) == "pi"
+
+
+def test_check_auth_non_ascii_token_still_compares_every_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非 ASCII 令牌也走完全部候选的常数时间比较，不提前 return。"""
+    calls: list[tuple[Any, Any]] = []
+    real_compare_digest = hmac.compare_digest
+
+    def _counting_compare_digest(a: Any, b: Any) -> bool:
+        calls.append((a, b))
+        return real_compare_digest(a, b)
+
+    monkeypatch.setattr(broker, "hmac", SimpleNamespace(compare_digest=_counting_compare_digest))
+    identities = {"pi": "tok-placeholder-pi", "dsh": "tok-placeholder-dsh", "ops": "tok-placeholder-ops"}
+
+    assert broker._check_auth({"authorization": "Bearer \u00e9"}, identities) is None
+    assert len(calls) == len(identities)
+    assert all(isinstance(a, bytes) and isinstance(b, bytes) for a, b in calls)
+
+    calls.clear()
+    assert broker._check_auth({"authorization": "Bearer tok-placeholder-pi"}, identities) == "pi"
+    assert len(calls) == len(identities)
+
+
+def test_non_ascii_auth_headers_return_401_not_500(fake_redis: _FakeRedisEval) -> None:
+    """ASGI 级：非 ASCII Authorization / x-api-key 返回 401（修复前为 500 / 未捕获 TypeError）。"""
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(lambda _r: pytest.fail("非 ASCII 令牌不应发往上游"))
+        app = broker.create_broker_app(
+            provider_loader=_load,
+            http_client=upstream,
+            auth_identities={"pi": "tok-placeholder-pi", "dsh": "tok-placeholder-dsh"},
+        )
+        async with _asgi_client(app) as client:
+            # 原始 ASGI header bytes：utf-8 的 é 与 obs-text 字节，Starlette 按 latin-1 解码成非 ASCII str
+            status = await client.get("/broker/status", headers=[(b"authorization", b"Bearer \xc3\xa9")])
+            assert status.status_code == 401
+            assert status.json()["error"]["code"] == "authentication_error"
+
+            proxied = await client.post(
+                "/v1/models",
+                headers=[(b"authorization", b"Bearer \xc3\xa9")],
+                json={"model": "kimi-2.6"},
+            )
+            assert proxied.status_code == 401
+            assert proxied.json()["error"]["code"] == "authentication_error"
+
+            bad_key = await client.post(
+                "/v1/models",
+                headers=[(b"x-api-key", b"\xff\x80")],
+                json={"model": "kimi-2.6"},
+            )
+            assert bad_key.status_code == 401
+            assert bad_key.json()["error"]["code"] == "authentication_error"
+
+            # 合法 ASCII 令牌与 /healthz 不受影响
+            ok = await client.get("/broker/status", headers={"Authorization": "Bearer tok-placeholder-pi"})
+            assert ok.status_code == 200
+            assert (await client.get("/healthz")).status_code == 200
+        await upstream.aclose()
+
+    asyncio.run(_run())
 
 
 def test_multi_token_app_accepts_any_expected_token_and_rejects_others(
