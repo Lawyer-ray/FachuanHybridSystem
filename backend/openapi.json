@@ -30486,6 +30486,82 @@
         ]
       }
     },
+    "/api/v1/oa-archive/archive-takeover": {
+      "post": {
+        "operationId": "apps_oa_filing_api_archive_api_archive_takeover",
+        "summary": "Archive Takeover",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveTakeoverOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "为「打开 OA 归档页」启动无头接管会话：注入登录态 → 直达/案号搜索 → 填小结（不保存）。\n\n与旧 `open-oa`（有头窗口）并行保留；纯网页端拿 `session_id` 后打开\n`BrowserTakeoverDialog` 让律师在页面内核对/补附件并自己保存。登录态缺失/失效不在\n无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。",
+        "tags": [
+          "OA归档"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveTakeoverIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/oa-archive/stamp-takeover": {
+      "post": {
+        "operationId": "apps_oa_filing_api_archive_api_stamp_takeover",
+        "summary": "Stamp Takeover",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StampTakeoverOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "为「申请所函盖章」启动无头接管会话：注入登录态 → 进用印页 → 搜案 → 填表（不保存）。\n\n表单口径与旧 `open-stamp` 一致（所函 / 公章+电子公章 / 默认份数），不点保存、不上传，\n留给律师在接管页内核对/补附件并保存。登录态缺失/失效直接可读 400。",
+        "tags": [
+          "OA归档"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenStampIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/oa-archive/open-stamp": {
       "post": {
         "operationId": "apps_oa_filing_api_archive_api_open_stamp_page",
@@ -69822,6 +69898,100 @@
           "contract_id"
         ],
         "title": "InvoiceTakeoverIn",
+        "type": "object"
+      },
+      "ArchiveTakeoverOut": {
+        "description": "归档页远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "url"
+        ],
+        "title": "ArchiveTakeoverOut",
+        "type": "object"
+      },
+      "ArchiveTakeoverIn": {
+        "description": "归档页远程接管会话准备入参（与 OpenOAIn 同口径）。",
+        "properties": {
+          "contract_id": {
+            "title": "Contract Id",
+            "type": "integer"
+          },
+          "description": {
+            "default": "详见卷宗",
+            "title": "Description",
+            "type": "string"
+          },
+          "site_name": {
+            "default": "金诚同达OA",
+            "title": "Site Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "contract_id"
+        ],
+        "title": "ArchiveTakeoverIn",
+        "type": "object"
+      },
+      "StampTakeoverOut": {
+        "description": "用印远程接管会话句柄（空白表单已在无头页内预填，律师核对后自己保存）。",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "url"
+        ],
+        "title": "StampTakeoverOut",
         "type": "object"
       },
       "OpenStampIn": {

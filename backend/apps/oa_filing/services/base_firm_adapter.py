@@ -38,6 +38,20 @@ class StampAdapter(Protocol):
         """执行盖章申请。从 session 中读取凭证和表单数据。"""
         ...
 
+    def build_stamp_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+    ) -> tuple[Any, Any]:
+        """构造用印远程接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        无头接管会话由 core 管理（不认识业务）；业务层通过本方法把「注入 OA 登录态」与
+        「进用印页 + 搜案 + 填表（不点保存）」交给会话启动流程。登录态缺失/失效须抛
+        可读 400 异常（OASessionMissingError），绝不在无头会话里阻塞等扫码。
+        """
+        ...
+
 
 @runtime_checkable
 class ArchiveAdapter(Protocol):
@@ -91,6 +105,23 @@ class ArchiveAdapter(Protocol):
 
         无头接管会话由 core 管理（不认识业务）；业务层通过本方法把「注入 OA 登录态」与
         「直达/搜案 + 预填（不点保存）」交给会话启动流程。登录态缺失/失效须抛
+        可读 400 异常（OASessionMissingError），绝不在无头会话里阻塞等扫码。
+        """
+        ...
+
+    def build_archive_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+        description: str = "详见卷宗",
+        file_paths: list[str] | None = None,
+        project_id: str = "",
+    ) -> tuple[Any, Any]:
+        """构造归档远程接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        无头接管会话由 core 管理（不认识业务）；业务层通过本方法把「注入 OA 登录态」与
+        「直达/搜案 + 填小结 + 尝试上传（不点保存）」交给会话启动流程。登录态缺失/失效须抛
         可读 400 异常（OASessionMissingError），绝不在无头会话里阻塞等扫码。
         """
         ...

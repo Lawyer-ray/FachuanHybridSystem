@@ -3,7 +3,7 @@ import { Building2, Globe, ReceiptText, RefreshCw } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 
-import { openArchiveInOA, openExternalTab } from '../../api'
+import { startArchiveTakeover } from '../../api'
 import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { ActionGroup, ActionRow } from './ActionRow'
 import { openInvoiceRequest, resolveOaGuid } from './invoice-oa-open'
@@ -74,14 +74,12 @@ export function ProjectOaGroup({
   }
 
   const openArchivePage = async () => {
-    if (oaUrl && openExternalTab(oaUrl)) {
-      setArchiveRun({ text: '已在新标签页打开 OA 归档页', running: false })
-      return
-    }
-    setArchiveRun({ text: '正在让服务端打开 OA 归档页…', running: true })
+    // 无头预填 + 远程接管：后端定位案件并填好小结（不保存），弹窗里律师核对/补附件后自己保存
+    setArchiveRun({ text: '正在让服务端无头浏览器准备 OA 归档页并预填…', running: true })
     try {
-      const r = await openArchiveInOA(contractId)
-      setArchiveRun({ text: r.message || '已在服务端浏览器打开归档页', running: false })
+      const r = await startArchiveTakeover(contractId)
+      setArchiveRun({ text: '已准备好 OA 归档页，请在本页核对后保存', running: false })
+      if (r.session_id) setTakeover({ sessionId: r.session_id, url: r.url })
     } catch (e) {
       setArchiveRun({ text: errMessage(e, '打开 OA 归档页失败'), running: false })
     }
@@ -149,13 +147,9 @@ export function ProjectOaGroup({
       <ActionRow
         icon={<Globe className="size-[14px]" />}
         title="打开 OA 归档页"
-        meta={
-          oaUrl
-            ? '本机直开：律所 OA 里这个案件的详情 / 归档页'
-            : '合同上没有 OA 链接：改走服务端自动化定位'
-        }
-        action={oaUrl ? '打开 OA' : '服务端打开'}
-        actionTitle={oaUrl ? '在本机浏览器打开律所 OA 的案件详情页' : '由服务端浏览器定位案件后打开'}
+        meta="无头定位案件并预填小结（不保存），本页接管核对/补附件后保存"
+        action="打开 OA"
+        actionTitle="由服务端无头浏览器定位案件并预填 OA 归档页（小结），在本页远程接管核对后保存"
         disabled={archiveRun?.running === true}
         run={archiveRun}
         onAction={() => void openArchivePage()}

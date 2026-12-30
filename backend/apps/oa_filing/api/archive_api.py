@@ -14,11 +14,14 @@ from apps.oa_filing.schemas.archive_schemas import (
     ArchiveApplyIn,
     ArchiveLookupOut,
     ArchiveSessionOut,
+    ArchiveTakeoverIn,
+    ArchiveTakeoverOut,
     InvoiceTakeoverIn,
     InvoiceTakeoverOut,
     OpenInvoiceIn,
     OpenOAIn,
     OpenStampIn,
+    StampTakeoverOut,
 )
 
 logger = logging.getLogger("apps.oa_filing.api.archive")
@@ -118,10 +121,17 @@ START_URL = (
     "https://ims.jtn.com/invoice/ProjectFapiaoRequest.aspx"
     "?FirstModel=FINANCE&SecondModel=FINANCE002&ThirdModel=FINANCE002-04"
 )
+# 归档结案申请列表页（与 oa_scripts/jtn/archive/constants.py 的 ARCHIVE_PAGE_URL 同值；
+# 结构护栏禁止 api 层 import 具体所脚本，故此处字面量声明）
+ARCHIVE_TAKEOVER_START_URL = (
+    "https://ims.jtn.com/projclose/projcloseapp.aspx?&FML=PROJECT&SML=PROJECT008&TML=PROJECT008-01"
+)
+# 盖章文书管理页（与 oa_scripts/jtn/stamp/constants.py 的 STAMP_PAGE_URL 同值，同上）
+STAMP_TAKEOVER_START_URL = "https://ims.jtn.com/projdoc/officedocreg.aspx?&FirstModel=PROJECT&SecondModel=PROJECT005"
 
 
-def _start_invoice_takeover_session(user_id: int, prep: Any, contract_id: int) -> Any:
-    """在非请求线程（thread_sensitive=False）启动无头接管会话。
+def _start_takeover_session(user_id: int, prep: Any, kind: str, ref_id: int, start_url: str) -> Any:
+    """在非请求线程（thread_sensitive=False）启动无头接管会话（开票 / 归档 / 用印共用）。
 
     为什么在这里：浏览器启动 + cookie 注入 + 预填（goto/搜案/写表单）阻塞几十秒，
     不能挤占主事件循环；本函数不触 ORM（预填载荷在请求线程已算好）。
@@ -134,7 +144,7 @@ def _start_invoice_takeover_session(user_id: int, prep: Any, contract_id: int) -
     try:
         return get_takeover_manager().start_for_user(
             user_id,
-            START_URL,
+            start_url,
             cookie_injector=prep.cookie_injector,
             prepare=prep.prepare,
         )
@@ -145,7 +155,7 @@ def _start_invoice_takeover_session(user_id: int, prep: Any, contract_id: int) -
     except (OSError, TimeoutError, RuntimeError, _PWError) as exc:
         from apps.core.exceptions import ServiceUnavailableError
 
-        logger.warning("invoice_takeover_start_failed contract_id=%s user_id=%s", contract_id, user_id)
+        logger.warning("takeover_start_failed kind=%s ref_id=%s user_id=%s", kind, ref_id, user_id)
         raise ServiceUnavailableError(
             message="浏览器启动失败，请稍后重试或检查服务端 Chromium 安装",
             code="BROWSER_TAKEOVER_START_FAILED",
@@ -179,8 +189,8 @@ async def invoice_takeover(request: HttpRequest, payload: InvoiceTakeoverIn) -> 
         payload.site_name,
     )
     # 浏览器启动 + 预填阻塞几十秒：thread_sensitive=False（_ALLOWED_CALLS 已登记，不触库）
-    session = await sync_to_async(_start_invoice_takeover_session, thread_sensitive=False)(
-        int(user_id), prep, payload.contract_id
+    session = await sync_to_async(_start_takeover_session, thread_sensitive=False)(
+        int(user_id), prep, "invoice", payload.contract_id, START_URL
     )
     logger.info(
         "invoice_takeover_started session_id=%s user_id=%s contract_id=%s",
@@ -193,6 +203,86 @@ async def invoice_takeover(request: HttpRequest, payload: InvoiceTakeoverIn) -> 
         status=session.status,
         url=session.url,
         contract_id=payload.contract_id,
+    )
+
+
+@router.post("/archive-takeover", response=ArchiveTakeoverOut)
+async def archive_takeover(request: HttpRequest, payload: ArchiveTakeoverIn) -> Any:
+    """为「打开 OA 归档页」启动无头接管会话：注入登录态 → 直达/案号搜索 → 填小结（不保存）。
+
+    与旧 `open-oa`（有头窗口）并行保留；纯网页端拿 `session_id` 后打开
+    `BrowserTakeoverDialog` 让律师在页面内核对/补附件并自己保存。登录态缺失/失效不在
+    无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。
+    """
+    from apps.core.security.admin_access import get_request_user
+
+    user = get_request_user(request)
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        from ninja.errors import HttpError
+
+        raise HttpError(401, "未登录")
+
+    service = _get_task_executor_service()
+    prep: Any = await sync_to_async(service.prepare_archive_takeover)(
+        payload.contract_id,
+        user,
+        payload.description,
+        payload.site_name,
+    )
+    session = await sync_to_async(_start_takeover_session, thread_sensitive=False)(
+        int(user_id), prep, "archive", payload.contract_id, ARCHIVE_TAKEOVER_START_URL
+    )
+    logger.info(
+        "archive_takeover_started session_id=%s user_id=%s contract_id=%s",
+        session.session_id,
+        user_id,
+        payload.contract_id,
+    )
+    return ArchiveTakeoverOut(
+        session_id=session.session_id,
+        status=session.status,
+        url=session.url,
+        contract_id=payload.contract_id,
+    )
+
+
+@router.post("/stamp-takeover", response=StampTakeoverOut)
+async def stamp_takeover(request: HttpRequest, payload: OpenStampIn) -> Any:
+    """为「申请所函盖章」启动无头接管会话：注入登录态 → 进用印页 → 搜案 → 填表（不保存）。
+
+    表单口径与旧 `open-stamp` 一致（所函 / 公章+电子公章 / 默认份数），不点保存、不上传，
+    留给律师在接管页内核对/补附件并保存。登录态缺失/失效直接可读 400。
+    """
+    from apps.core.security.admin_access import get_request_user
+
+    user = get_request_user(request)
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        from ninja.errors import HttpError
+
+        raise HttpError(401, "未登录")
+
+    service = _get_task_executor_service()
+    prep: Any = await sync_to_async(service.prepare_stamp_takeover)(
+        payload.case_id,
+        user,
+        payload.site_name,
+    )
+    session = await sync_to_async(_start_takeover_session, thread_sensitive=False)(
+        int(user_id), prep, "stamp", payload.case_id, STAMP_TAKEOVER_START_URL
+    )
+    logger.info(
+        "stamp_takeover_started session_id=%s user_id=%s case_id=%s",
+        session.session_id,
+        user_id,
+        payload.case_id,
+    )
+    return StampTakeoverOut(
+        session_id=session.session_id,
+        status=session.status,
+        url=session.url,
+        case_id=payload.case_id,
     )
 
 
