@@ -364,26 +364,30 @@ describe('InboxView', () => {
     vi.unstubAllGlobals()
   })
 
-  it('应用内预览：在消息详情侧栏内联渲染，不换票、不开新标签', async () => {
+  it('应用内预览：打开消息详情就自动在侧栏内联渲染，不换票、不开新标签、不跳二级页', async () => {
     const openSpy = vi.fn()
     vi.stubGlobal('open', openSpy)
     apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: true })])
     wrap()
     await clickRow(/执保XXXX号/)
     const drawer = await screen.findByRole('dialog', { name: '消息详情' })
-    fireEvent.click(await screen.findByRole('button', { name: '预览附件' }))
 
-    // 预览内容在侧栏（消息详情 aside）内原位渲染，不再额外弹居中 Dialog
+    // 不点眼睛：消息详情加载完自动在侧栏（消息详情 aside）内原位渲染，不额外弹居中 Dialog
     const region = await within(drawer).findByRole('region', { name: '附件预览' })
     expect(within(region).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    // 应用内预览不该换票（票据是给「新窗口/下载」用的），也不该开新标签
+    // 正文仍同屏（不再整块替换消息内容）
+    expect(within(drawer).getByText('请于本通知送达后三日内提交材料。')).toBeTruthy()
+    // 自动预览不换票（票据是给「新窗口/下载」用的）、不开新标签、也不跳到材料预处理页
     expect(dlMock.withDownloadTicket).not.toHaveBeenCalled()
     expect(openSpy).not.toHaveBeenCalled()
+    expect(screen.queryByText('材料预处理页')).toBeNull()
+    // 打开抽屉只标一次已读（来自点开行），自动预览不额外触发
+    await waitFor(() => expect(apiMock.setReadState).toHaveBeenCalledTimes(1))
     vi.unstubAllGlobals()
   })
 
-  it('侧栏内联预览可翻页：页码 1 / 24 → 点下一页变 2 / 24', async () => {
+  it('侧栏内联预览可翻页：自动出现后页码 1 / 24 → 点下一页变 2 / 24', async () => {
     pdfMock.loadPdfDocument.mockResolvedValueOnce({ numPages: 24 })
     apiMock.getInboxMessage.mockResolvedValue({
       id: 1,
@@ -398,13 +402,43 @@ describe('InboxView', () => {
     wrap()
     await clickRow(/执保XXXX号/)
     const drawer = await screen.findByRole('dialog', { name: '消息详情' })
-    fireEvent.click(await within(drawer).findByRole('button', { name: '预览附件' }))
 
+    // 不再需要先点「预览附件」：自动预览直接出现在抽屉里
     expect(await within(drawer).findByText('1 / 24')).toBeTruthy()
     fireEvent.click(within(drawer).getByRole('button', { name: '下一页' }))
     expect(await within(drawer).findByText('2 / 24')).toBeTruthy()
     // 真正把页码交给渲染器（不只是改 UI 数字）
     await waitFor(() => expect(pdfMock.renderPdfPage.mock.calls.at(-1)?.[1]).toBe(2))
+  })
+
+  it('抽屉多附件：自动预览第一份 PDF；点清单第二份切到第二份，不新增 dialog', async () => {
+    apiMock.getInboxMessage.mockResolvedValue({
+      id: 1,
+      subject: '（20XX）粤0606执保XXXX号 - 告知书',
+      body_text: '请于本通知送达后三日内提交材料。',
+      body_html: '',
+      attachments: [
+        { filename: '裁定书.pdf', original_filename: '裁定书.pdf', size: 100, content_type: 'application/pdf', part_index: 0 },
+        { filename: '证据清单.pdf', original_filename: '证据清单.pdf', size: 100, content_type: 'application/pdf', part_index: 1 },
+      ],
+    })
+    apiMock.listInbox.mockResolvedValue([
+      row({ id: 1, has_attachments: true, attachment_count: 2 }),
+    ])
+    wrap()
+    await clickRow(/执保XXXX号/)
+    const drawer = await screen.findByRole('dialog', { name: '消息详情' })
+    const region = await within(drawer).findByRole('region', { name: '附件预览' })
+    expect(within(region).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
+
+    const list = await within(drawer).findByRole('list', { name: '附件清单' })
+    fireEvent.click(within(list).getByRole('button', { name: /证据清单\.pdf/ }))
+
+    await waitFor(() =>
+      expect(within(region).getByRole('heading', { name: '证据清单.pdf' })).toBeTruthy(),
+    )
+    await waitFor(() => expect(bytesMock.fetchAttachmentBytes).toHaveBeenCalledWith(1, 1))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
   it('下载附件：先换下载票据，再以带 ticket 的 URL 触发下载', async () => {

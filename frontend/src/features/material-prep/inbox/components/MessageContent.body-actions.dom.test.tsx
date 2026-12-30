@@ -19,7 +19,7 @@
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,6 +30,8 @@ const apiMock = vi.hoisted(() => ({
   archiveInboxMessage: vi.fn(),
   submitMessageToSms: vi.fn(),
   fetchAttachmentThumbnail: vi.fn(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' })),
+  fetchAttachmentBytes: vi.fn(async () => new ArrayBuffer(16)),
+  setReadState: vi.fn(async () => ({ ok: true, message_id: 0, is_read: true, read_at: '' })),
   getContractMatch: vi.fn(),
 }))
 
@@ -43,17 +45,25 @@ vi.mock('../api', async (importOriginal) => {
     archiveInboxMessage: apiMock.archiveInboxMessage,
     submitMessageToSms: apiMock.submitMessageToSms,
     fetchAttachmentThumbnail: apiMock.fetchAttachmentThumbnail,
+    fetchAttachmentBytes: apiMock.fetchAttachmentBytes,
+    setReadState: apiMock.setReadState,
     getContractMatch: apiMock.getContractMatch,
   }
+})
+
+vi.mock('../../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api')>()
+  return { ...actual, fetchAttachmentBytes: apiMock.fetchAttachmentBytes }
 })
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
 // 预览弹窗与查看器静态依赖 pdf.js（worker/wasm 初始化），jsdom 里必须打桩
-vi.mock('@/lib/pdf', () => ({
-  loadPdfDocument: vi.fn(async () => ({ numPages: 1 })),
-  renderPdfPage: vi.fn(async () => document.createElement('canvas')),
+const pdfMock = vi.hoisted(() => ({
+  loadPdfDocument: vi.fn(async () => ({ numPages: 3 })),
+  renderPdfPage: vi.fn(async (_doc: unknown, _page: number) => document.createElement('canvas')),
 }))
+vi.mock('@/lib/pdf', () => pdfMock)
 
 import { MessageContent, type MessageContentRow } from './MessageContent'
 import type { InboxAttachment, ReturnedFiling } from '../types'
@@ -121,6 +131,10 @@ function returnedFiling(over: Partial<ReturnedFiling> & { inbox_message_id: numb
   }
 }
 
+function RouteProbe() {
+  return <span data-testid="route-path">{useLocation().pathname}</span>
+}
+
 function renderContent(
   data: MessageContentRow,
   props: {
@@ -134,8 +148,9 @@ function renderContent(
   return render(
     <QueryClientProvider client={qc}>
       {/* imap 消息会渲染「可能关联的在办项目」面板，那里用 useNavigate */}
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/inbox']}>
         <MessageContent row={data} {...props} />
+        <RouteProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -146,6 +161,11 @@ const never = () => new Promise<never>(() => undefined)
 
 beforeEach(() => {
   vi.clearAllMocks()
+  if (!('createObjectURL' in URL)) {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: () => 'blob:preview' })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: () => undefined })
+  }
+  apiMock.fetchAttachmentBytes.mockResolvedValue(new ArrayBuffer(16))
   apiMock.getContractMatch.mockResolvedValue({
     status: 'none',
     candidates: [],
@@ -222,6 +242,7 @@ describe('MessageContent：正文三态', () => {
 
     await screen.findByText('正文在此')
     expect(screen.queryByText('附件')).toBeNull()
+    expect(screen.queryByRole('region', { name: '附件预览' })).toBeNull()
   })
 })
 
@@ -344,7 +365,9 @@ describe('MessageContent：动作结果反馈', () => {
 })
 
 describe('MessageContent：附件清单', () => {
-  it('点附件名打开应用内预览（不换票、不跳页）', async () => {
+  it('详情加载后自动内联预览第一份可预览附件：不点按钮就出现，正文与动作仍同屏', async () => {
+    const openSpy = vi.fn()
+    vi.stubGlobal('open', openSpy)
     apiMock.getInboxMessage.mockResolvedValue(
       detail({
         id: 91,
@@ -356,14 +379,179 @@ describe('MessageContent：附件清单', () => {
     )
     renderContent(row({ id: 91 }))
 
-    const list = await screen.findByRole('list')
-    fireEvent.click(within(list).getByRole('button', { name: /回证\.pdf/ }))
-
-    // 预览改在侧栏内容区原位渲染（section 而不是居中 Dialog）
+    // 预览改在侧栏内容流里原位渲染（section 而不是居中 Dialog），不点任何按钮就出现
     const root = await screen.findByRole('region', { name: '附件预览' })
     expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
-    // 同层不再同时显示正文/附件清单
-    expect(screen.queryByText('正文')).toBeNull()
+    // 正文、附件清单与底部动作都还在同一层（不再整块替换消息内容）
+    expect(screen.getByRole('heading', { name: '正文' })).toBeTruthy()
+    expect(screen.getAllByText('正文').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: /提交短信流程/ })).toBeTruthy()
+    // 嵌入容器有明确高度，保证 viewer 的 h-full 有约束、不会塌成 0
+    expect(screen.getByTestId('inline-attachment-preview').className).toContain(
+      'h-[min(calc(var(--app-vh)*60),560px)]',
+    )
+    // 自动预览只加载选中的那一份，不开新窗口、也不跳二级页面
+    await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(91, 0))
+    expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledTimes(1)
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('route-path').textContent).toBe('/inbox')
+    // 自动预览 ≠ 看过消息：预览本身不触发已读
+    expect(apiMock.setReadState).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('多附件：自动预览第一份 PDF（只取第一份字节）；点第二份切过去且页码归零', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 92,
+        subject: '送达回证',
+        body_text: '正文',
+        attachments: [
+          attachment({ filename: '回证.pdf', original_filename: '回证.pdf', part_index: 0 }),
+          attachment({ filename: '证据清单.pdf', original_filename: '证据清单.pdf', part_index: 1 }),
+        ],
+      }),
+    )
+    renderContent(row({ id: 92 }))
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(92, 0))
+    // 只预取当前选中那一份，不预取第二份
+    expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledTimes(1)
+
+    // 先翻到第 2 页，证明切换附件确实把页码归零
+    await screen.findByText('1 / 3')
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByText('2 / 3')
+
+    const list = screen.getByRole('list', { name: '附件清单' })
+    fireEvent.click(within(list).getByRole('button', { name: /证据清单\.pdf/ }))
+
+    await waitFor(() =>
+      expect(within(root).getByRole('heading', { name: '证据清单.pdf' })).toBeTruthy(),
+    )
+    await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(92, 1))
+    expect(await screen.findByText('1 / 3')).toBeTruthy()
+  })
+
+  it('第一份是 other、第二份是 PDF：自动选中第一份可预览的 PDF', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 93,
+        subject: '送达回证',
+        body_text: '正文',
+        attachments: [
+          attachment({
+            filename: '情况说明.docx',
+            original_filename: '情况说明.docx',
+            content_type: 'application/msword',
+            part_index: 0,
+            page_count: null,
+          }),
+          attachment({ filename: '回证.pdf', original_filename: '回证.pdf', part_index: 1 }),
+        ],
+      }),
+    )
+    renderContent(row({ id: 93 }))
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(93, 1))
+  })
+
+  it('图片附件：自动内联显示图片，不走 pdf.js', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 94,
+        subject: '现场照片',
+        body_text: '正文',
+        attachments: [
+          attachment({
+            filename: '现场照片.png',
+            original_filename: '现场照片.png',
+            content_type: 'image/png',
+            part_index: 0,
+            page_count: null,
+          }),
+        ],
+      }),
+    )
+    renderContent(row({ id: 94 }))
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(await within(root).findByAltText('现场照片.png')).toBeTruthy()
+    expect(pdfMock.loadPdfDocument).not.toHaveBeenCalled()
+  })
+
+  it('全部是 other（如 .docx）：不自动预览、不报错，只保留附件清单与下载', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 95,
+        subject: '情况说明',
+        body_text: '正文',
+        attachments: [
+          attachment({
+            filename: '情况说明.docx',
+            original_filename: '情况说明.docx',
+            content_type: 'application/msword',
+            part_index: 0,
+            page_count: null,
+          }),
+        ],
+      }),
+    )
+    renderContent(row({ id: 95 }))
+
+    await screen.findByRole('heading', { name: '正文' })
+    expect(screen.queryByRole('region', { name: '附件预览' })).toBeNull()
+    expect(screen.getByRole('list', { name: '附件清单' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '下载附件' })).toBeTruthy()
+    expect(apiMock.fetchAttachmentBytes).not.toHaveBeenCalled()
+  })
+
+  it('自动预览不替换整块内容：无正文提示、合同匹配、回传件提示与底部动作仍同屏', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 97,
+        subject: '送达回证',
+        body_text: '',
+        attachments: [attachment({ filename: '回证.pdf', original_filename: '回证.pdf' })],
+      }),
+    )
+    renderContent(row({ id: 97, source_type: 'imap' }), {
+      returnedFiling: returnedFiling({ id: 901, inbox_message_id: 97 }),
+    })
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    expect(screen.getByText('这条消息没有正文内容')).toBeTruthy()
+    expect(await screen.findByText('未找到匹配的在办项目，等待人工关联。')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /选案件并存入卷宗/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /存到文件夹/ })).toBeTruthy()
+  })
+
+  it('收起内联预览只隐藏预览块；再点附件名重新展开', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 96,
+        subject: '送达回证',
+        body_text: '正文',
+        attachments: [attachment({ filename: '回证.pdf', original_filename: '回证.pdf' })],
+      }),
+    )
+    renderContent(row({ id: 96 }))
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    fireEvent.click(within(root).getByRole('button', { name: '关闭预览' }))
+
+    await waitFor(() => expect(screen.queryByRole('region', { name: '附件预览' })).toBeNull())
+    expect(screen.getByRole('heading', { name: '正文' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /提交短信流程/ })).toBeTruthy()
+
+    const list = screen.getByRole('list', { name: '附件清单' })
+    fireEvent.click(within(list).getByRole('button', { name: /回证\.pdf/ }))
+    expect(await screen.findByRole('region', { name: '附件预览' })).toBeTruthy()
   })
 
   it('没有附件也没有材料包：直说「无可拆分材料」，不留一排空按钮', async () => {
@@ -372,6 +560,7 @@ describe('MessageContent：附件清单', () => {
     renderContent(row({ id: 92, source_type: 'imap', has_attachments: false }))
 
     expect(await screen.findByText('这条消息没有附件，无可拆分材料。')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '附件预览' })).toBeNull()
   })
 
   it('一张网无附件通知：说明是法院通知无附件，不套「无可拆分材料」', async () => {
@@ -381,5 +570,6 @@ describe('MessageContent：附件清单', () => {
 
     expect(await screen.findByText('这是一条法院通知，无附件。')).toBeTruthy()
     expect(screen.queryByText('这条消息没有附件，无可拆分材料。')).toBeNull()
+    expect(screen.queryByRole('region', { name: '附件预览' })).toBeNull()
   })
 })
