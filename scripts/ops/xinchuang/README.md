@@ -259,6 +259,23 @@ python -m playwright install chromium   # 2m37s，724MB → ~/.cache/ms-playwrig
   无需维护模式，但需按常规检查防火墙（firewalld）与 SELinux 策略。
 - 无 kytensor 8002 冲突（麒麟桌面 V11 特有）；无 KySec（openEuler 用 SELinux）。
 
+### openEuler 24.03 x86_64 后端完整部署实测（2026-12-30）
+
+openEuler 24.03-LTS-SP3 x86_64 对照 VM（4 vCPU / 8 GiB，glibc 2.38，kernel 6.6.0-132）从零部署法穿后端到 `/api/v1/health/ready` 全 healthy（仓库 `main` @ `2b6186a93`，未改仓库）：
+
+| 步骤 | 实测结果 |
+|:--|:--|
+| 系统前置 | 最小镜像**没有 `tar`（也没有 gcc/make）**，uv 安装脚本报 `need 'tar'` → 先 `dnf install tar`；Playwright 需补 `libatomic` + `nspr nss nss-util alsa-lib mesa-libgbm`（共 6 包） |
+| Python / uv | `uv 0.14.0`（与 `backend/docker/requirements-uv.txt` 一致）+ `uv python install 3.12` → **cpython-3.12.16-linux-x86_64-gnu**（GLIBC 2.17 符号峰，VM glibc 2.38 可直接跑），`uv venv --python 3.12 .venv` |
+| `uv sync` | `UV_HTTP_TIMEOUT=120 uv sync --frozen --no-dev` **220s / 254 包**（Prepared 254 packages in 3m39s） |
+| PostgreSQL | EPOL **17.7**（`/usr/bin`）+ **pg_trgm 1.6**；建库 `fachuan` + 角色 `fachuan`；**默认 `pg_hba.conf` 对 `127.0.0.1/32`、`::1/128` 是 `ident`** → TCP 密码连报 `Ident authentication failed`，改 `scram-sha-256` 后 `systemctl reload postgresql` 即通（改前备份 `pg_hba.conf.bak-fachuan`） |
+| `manage.py check` / `migrate` | `check` 无问题；`migrate --noinput` **135s、563 个迁移全过**（0 pending；216 表、13 个 `gin_trgm_ops` 索引） |
+| `collectstatic` | 5.4s，300 个静态文件（rc=0） |
+| uvicorn / health | **必须在 `backend/apiSystem` 目录起**（从 `backend` 直接起报 `Could not import module "apiSystem.asgi"`）：`../.venv/bin/python -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8003`；`/api/v1/health/live` 200 ok、`/api/v1/health/ready` 的 `database` / `cache` / `llm_config` 全 `healthy` |
+| Playwright Chromium | `playwright install chromium` rc=0 **91s** → Chromium **161.0.8219.4**（722MB）；补 6 库后 `chrome --version` / headless 启动 OK，`manage.py ensure_browser` **rc=0** |
+| PGDG el9 `postgresql16` RPM | **不可直接装**（`dnf --assumeno` 只读检验）：`pgdg-redhat-repo` 需要 `/etc/redhat-release`；绕过 repo 后 `postgresql16-server` 缺 `libicudata.so.67` / `libicui18n.so.67` / `libicuuc.so.67`，`postgresql16-contrib` 缺 `libpython3.9.so.1.0` / `libperl.so.5.32` / `libcrypto.so.3(OPENSSL_3.4.0)`，`postgresql16-plperl` 缺 `libperl.so.5.32` → 用 EPOL **PG17.7**（本实测已验证全流程）或源码编 PG16 |
+| 仍缺 / 未做 | 无 `python3.12` / `libreoffice` / `chromium` / `valkey` / `webkitgtk-6.0`（与 aarch64 同缺，只有 podman 4.9.4 无 docker.io）；本轮**未做 nginx 前端 SPA、LibreOffice、OnlyOffice、qcluster/mcp/systemd 单元、firewalld/SELinux 基线**（只做到后端 + health） |
+
 ### openEuler 24.03 aarch64 整机实测（qemu-system-aarch64 TCG）
 
 openEuler 24.03-LTS-SP3 aarch64 整机 VM（`qemu-system-aarch64` TCG 无 KVM，4 vCPU / 8 GiB，UEFI AAVMF + GICv3；2026-12-30 实测）：
@@ -311,4 +328,4 @@ PostgreSQL 大版本，需要补装与 `postgresql-16`/`postgresql-server` 匹�
   `scripts/ops/systemd/fachuan-web.service` 差异只有端口 8002→8003、workers 与可选的 hardening 项；不要为此改模板默认值，信创环境用端口覆盖。
 - 无 valkey 的发行版按 `redis-server` 部署即可（协议兼容），不要为了 valkey 去装非官方源。
 - 源内没有 chromium 时不要硬装 snap/flatpak；浏览器侧验收使用 `firefox`，爬虫用 Playwright 自带的 Chromium。
-- 旧 Chromium 内核（105–118）打开 PDF：`frontend/src/lib/pdf/pdfjs.ts` 已改引 `pdfjs-dist/legacy/build/pdf.mjs`（自带 core-js polyfill，但不含 `Promise.withResolvers`），worker 走自有入口 `frontend/src/lib/pdf/pdf.worker.entry.ts`（先注入 `polyfills.ts` 再引 legacy worker bundle，覆盖 worker 独立上下文）；已用 Playwright Chromium 删掉现代 API 模拟旧内核跑通 `loadPdfDocument`（真机旧内核未验证）。
+- 旧 Chromium 内核（105–118）打开 PDF：`frontend/src/lib/pdf/pdfjs.ts` 已改引 `pdfjs-dist/legacy/build/pdf.mjs`（自带 core-js polyfill，但不含 `Promise.withResolvers`），worker 走自有入口 `frontend/src/lib/pdf/pdf.worker.entry.ts`（先注入 `polyfills.ts` 再引 legacy worker bundle，覆盖 worker 独立上下文）；已用 Playwright Chromium 删掉现代 API 模拟旧内核跑通 `loadPdfDocument`；**已在真机 Chromium 105.0.5195.0 / 111.0.5563.0 / 118.0.5993.0（chromium-browser-snapshots）验证通过**：三版本 /login 渲染无 pageerror，主线程与 worker 内 5 个 polyfill 探针全 function，pdf.js legacy `loadPdfDocument` 加载 9 页 PDF 渲染 canvas；对照组（删 polyfill）加载 PDF 立刻 TypeError。
