@@ -102,14 +102,14 @@ async def open_oa_page(request: HttpRequest, payload: OpenOAIn) -> dict[str, Any
 
 @router.post("/open-invoice")
 async def open_invoice_page(request: HttpRequest, payload: OpenInvoiceIn) -> dict[str, Any]:
-    """打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。"""
+    """打开 OA 开票申请页并预填 普票/金额/备注（不提交），保持浏览器打开。"""
     service = _get_task_executor_service()
     await sync_to_async(service.open_invoice_page)(
         payload.contract_id,
         request.user,
         payload.site_name,
     )
-    return {"success": True, "message": "浏览器已打开，请查看"}
+    return {"success": True, "message": "浏览器已打开并已预填（发票类型/金额/备注），请核对后提交"}
 
 
 @router.post("/open-stamp")

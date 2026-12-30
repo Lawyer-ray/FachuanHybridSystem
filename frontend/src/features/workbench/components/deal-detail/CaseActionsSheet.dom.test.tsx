@@ -353,8 +353,9 @@ describe('项目级（从页头打开）', () => {
     expect(screen.getByRole('button', { name: /归档工作台/ })).toBeTruthy()
   })
 
-  it('合同有律所ID（oaUrl 带 keyid）：开票与归档页都走本机直开，不打服务端', async () => {
+  it('合同有律所ID（oaUrl 带 keyid）：开票走服务端预填，归档页仍本机直开', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    api.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
     const GUID = 'e2871487-7f6f-4d31-9a9b-1c2d3e4f5a6b'
     wrap(
       <CaseActionsSheet
@@ -372,14 +373,10 @@ describe('项目级（从页头打开）', () => {
     fireEvent.click(screen.getByRole('button', { name: /按需办理/ }))
 
     fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
-    expect(openSpy).toHaveBeenCalledWith(
-      expect.stringContaining(`FapiaoRequestReg.aspx?ProjectID=${GUID}`),
-      '_blank',
-      'noopener,noreferrer',
-    )
-    expect(api.openInvoiceInOA).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
+    expect(openSpy).not.toHaveBeenCalled()
 
-    // OA 归档页也是直开（同一份 oaUrl）
+    // OA 归档页仍是本机直开（同一份 oaUrl）
     fireEvent.click(screen.getByRole('button', { name: '打开 OA' }))
     expect(openSpy).toHaveBeenCalledWith(expect.stringContaining(`keyid=${GUID}`), '_blank', 'noopener,noreferrer')
     expect(api.openArchiveInOA).not.toHaveBeenCalled()
@@ -393,16 +390,19 @@ describe('项目级（从页头打开）', () => {
     await screen.findByText('建议下一步')
     fireEvent.click(screen.getByRole('button', { name: /按需办理/ }))
 
-    // 两个降级按钮都叫「服务端打开」：第一个是开票、第二个是归档页
-    const fallbacks = await screen.findAllByRole('button', { name: '服务端打开' })
-    expect(fallbacks).toHaveLength(2)
-    fireEvent.click(fallbacks[0]!)
+    // 开票统一叫「打开 OA 开票」（服务端预填）；归档页无 oaUrl 时叫「服务端打开」
+    fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
     await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
     expect(screen.getByText(/合同上没有律所ID/)).toBeTruthy()
+    const fallbacks = await screen.findAllByRole('button', { name: '服务端打开' })
+    expect(fallbacks).toHaveLength(1)
+    fireEvent.click(fallbacks[0]!)
+    await waitFor(() => expect(api.openArchiveInOA).toHaveBeenCalledWith(448))
   })
 
-  it('只有律所ID、没有 oaUrl 的老合同：照样本机直开（这是新增契约字段换来的）', async () => {
+  it('只有律所ID、没有 oaUrl 的老合同：开票同样走服务端 prefill，不 window.open', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    api.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
     const GUID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
     wrap(
       <CaseActionsSheet
@@ -421,12 +421,8 @@ describe('项目级（从页头打开）', () => {
     fireEvent.click(screen.getByRole('button', { name: /按需办理/ }))
 
     fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
-    expect(openSpy).toHaveBeenCalledWith(
-      expect.stringContaining(`FapiaoRequestReg.aspx?ProjectID=${GUID}`),
-      '_blank',
-      'noopener,noreferrer',
-    )
-    expect(api.openInvoiceInOA).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
+    expect(openSpy).not.toHaveBeenCalled()
     openSpy.mockRestore()
   })
 })

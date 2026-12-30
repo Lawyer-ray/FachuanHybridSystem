@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import quote
 
 from playwright.async_api import Page
 
@@ -18,12 +19,64 @@ _INVOICE_URL = (
     "https://ims.jtn.com/invoice/ProjectFapiaoRequest.aspx"
     "?FirstModel=FINANCE&SecondModel=FINANCE002&ThirdModel=FINANCE002-04"
 )
+# 开票申请页（ProjectID=律所ID/GUID 直达，跳过列表页搜案号）；表单元素 id 带页面前缀，
+# 统一用 `[id$="_<后缀>"]` 后缀选择器定位，不依赖前缀变化。
+_FAPIAO_FORM_URL = (
+    "https://ims.jtn.com/invoice/FapiaoRequestReg.aspx?ProjectID={project_id}"
+    "&FirstModel=FINANCE&SecondModel=FINANCE002&ThirdModel=FINANCE002-04"
+)
+# 发票类型：1=普票（第三方开票可能移除 0/4，1 实测始终在；找不到 1 取首个非空 option）。
+_INVOICE_TYPE_GENERAL = "1"
+# 预填脚本：页面是 jQuery + 内联 onchange（getbillamt 重算律师费/税金/大写），必须走
+# 原生 value setter 并派发 input/change 事件，否则 onchange 不触发。顺序固定为
+# 发票类型 → 金额 → 备注（类型为空时 getbillamt 会 alert 并把金额重置 0）。
+# 只预填，绝对不点保存/不提交表单，留给律师核对后自己提交。
+_FILL_FAPIAO_JS = """({typeVal, amt, memo}) => {
+    const q = s => document.querySelector(`[id$="_${s}"]`);
+    const setVal = (el, v) => {
+        const proto = el.tagName === 'TEXTAREA'
+            ? HTMLTextAreaElement.prototype
+            : (el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype);
+        const d = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (d && d.set) d.set.call(el, v);
+        else el.value = v;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const sel = q('fp_Addtype');
+    if (sel) {
+        const opts = Array.from(sel.options).filter(o => o.value);
+        const t = opts.find(o => o.value === typeVal) || opts[0];
+        if (t) setVal(sel, t.value);
+    }
+    const a = q('fp_sum_amt1');
+    if (a && amt) setVal(a, amt);
+    const m = q('fp_memo1');
+    if (m && memo) setVal(m, memo);
+    return {
+        type: sel ? sel.value : null,
+        amt: a ? a.value : null,
+        memo: m ? m.value : null,
+        fee: q('fp_amount1') ? q('fp_amount1').value : null,
+        tax: q('fp_tax_amt1') ? q('fp_tax_amt1').value : null,
+    };
+}"""
 _CASE_NO_INPUT = "#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_project_no"
 _SEARCH_BTN_XP = '//*[@id="wrap"]/div[1]/div[2]/div/div[4]/div[2]/table/tbody/tr[5]/td[3]/div/a'
 
 # 查找后轮询目标案件行的步数与次数（0.25s × 48 ≈ 12s，行出现即停）
 _ROW_POLL_INTERVAL = 0.25
 _ROW_POLL_ATTEMPTS = 48
+
+
+def _fapiao_form_url(project_id: str) -> str:
+    """开票申请页直达 URL（ProjectID 为合同上的律所 OA 案件 GUID）。"""
+    return _FAPIAO_FORM_URL.format(project_id=quote(project_id, safe=""))
+
+
+def _should_prefill(amount: str | None, memo: str, project_id: str) -> bool:
+    """是否需要预填：只有带新参数（直达或显式金额/备注）才跑 evaluate，旧调用行为不变。"""
+    return bool(project_id or amount or memo)
 
 
 class PlaywrightInvoiceMixin:
@@ -33,8 +86,19 @@ class PlaywrightInvoiceMixin:
     _password: str
     _auth: JtnAuthService
 
-    async def _open_page(self: Any, oa_case_number: str) -> BrowserSessionHandle:
-        """打开发票页面，输入案件编号→搜索→点击申请对外开票，返回浏览器会话句柄（长生命周期）。"""
+    async def _open_page(
+        self: Any,
+        oa_case_number: str,
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
+    ) -> BrowserSessionHandle:
+        """打开开票申请页并预填 普票/金额/备注，返回浏览器会话句柄（长生命周期，留给律师核对提交）。
+
+        project_id（律所ID/GUID）非空时登录后直达 `FapiaoRequestReg.aspx?ProjectID=...`；
+        为空时沿用「输入案件编号→搜索→行级定位→点申请入口」的备用链路。不点保存/不提交。
+        """
+        project_id = str(project_id or "").strip()
         session = await create_browser_async_manual("jtn")
         page, context = session.page, session.context
         # 浏览器关闭后的回收由 adapter.wait_open_browsers_closed 负责（调度器压住
@@ -91,6 +155,16 @@ class PlaywrightInvoiceMixin:
 
             logger.info("已进入发票管理页面: %s", page.url)
 
+            # ── 直达开票申请页（有律所ID/GUID 时跳过列表页搜索） ──
+            if project_id:
+                await page.goto(_fapiao_form_url(project_id), wait_until="domcontentloaded", timeout=60_000)
+                if "login" in page.url.lower():
+                    logger.warning("直达开票申请页仍在登录页，等待 SSO 扫码...")
+                    await page.wait_for_url("**/ims.jtn.com/invoice/**", timeout=180_000)
+                await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+                await self._prefill_fapiao(page, amount, memo)
+                return session
+
             # ── 输入案件编号 ──
             if oa_case_number:
                 logger.info("输入案件编号: %s", oa_case_number)
@@ -146,6 +220,8 @@ class PlaywrightInvoiceMixin:
                         # 等开票申请页加载完成（替代固定 sleep(2)）
                         await page.wait_for_load_state("domcontentloaded", timeout=15_000)
                         logger.info("已跳转到开票页面: %s", page.url)
+                        if _should_prefill(amount, memo, project_id):
+                            await self._prefill_fapiao(page, amount, memo)
 
             logger.info("开票页面已打开")
             return session
@@ -153,3 +229,16 @@ class PlaywrightInvoiceMixin:
         except Exception:
             await close_browser_session(session)
             raise
+
+    async def _prefill_fapiao(self: Any, page: Page, amount: str | None, memo: str) -> None:
+        """预填开票申请页：发票类型=普票，金额/备注按参数填（不点保存/不提交）。"""
+        await page.evaluate(
+            _FILL_FAPIAO_JS,
+            {"typeVal": _INVOICE_TYPE_GENERAL, "amt": amount or "", "memo": memo or ""},
+        )
+        # 日志不记录 memo 内容（含案件名称），只记布尔摘要
+        logger.info(
+            "开票申请页已打开并预填（类型=普票，金额已填=%s，备注已填=%s）",
+            bool(amount),
+            bool(memo),
+        )

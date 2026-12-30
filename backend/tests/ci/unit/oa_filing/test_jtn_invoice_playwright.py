@@ -215,6 +215,78 @@ class TestOpenPageCaseNumberInput:
         assert session is not None
 
 
+class TestOpenPagePrefill:
+    @pytest.mark.asyncio
+    async def test_project_id_direct_goto_and_prefill(self, no_sleep, monkeypatch):
+        factory = _PageFactory(_INVOICE_PAGE_URL)
+        factory.apply_to(monkeypatch)
+        script, _ = _make_script(monkeypatch, cached_cookies=[{"name": "sid"}])
+        guid = "e2871487-5c3f-463f-98c8-876f3e11c995"
+
+        session = await script._open_page(
+            "OA-2026-TEST-1",
+            amount="10000.00",
+            memo="OA-2026-TEST-1-张某诉某公司合同纠纷",
+            project_id=guid,
+        )
+
+        assert session.page is factory.page
+        assert factory.page.goto.await_count == 2
+        factory.page.goto.assert_any_await(
+            pi_mod._fapiao_form_url(guid), wait_until="domcontentloaded", timeout=60_000
+        )
+        direct_calls = [c.args[0] for c in factory.page.goto.await_args_list if c.args]
+        assert any(f"FapiaoRequestReg.aspx?ProjectID={guid}&FirstModel=FINANCE" in u for u in direct_calls)
+        factory.page.wait_for_load_state.assert_awaited_once_with("domcontentloaded", timeout=15_000)
+        factory.page.evaluate.assert_awaited_once()
+        script_arg, kwargs = factory.page.evaluate.await_args.args
+        for token in ("fp_Addtype", "fp_sum_amt1", "fp_memo1", "change"):
+            assert token in script_arg
+        assert kwargs == {
+            "typeVal": "1",
+            "amt": "10000.00",
+            "memo": "OA-2026-TEST-1-张某诉某公司合同纠纷",
+        }
+        # 直达路径不搜案号、不点保存
+        assert factory.selectors == []
+        assert all("btnSave" not in s for s in factory.selectors)
+
+    @pytest.mark.asyncio
+    async def test_case_search_path_prefills_after_apply_click(self, no_sleep, monkeypatch):
+        factory = _PageFactory(_INVOICE_PAGE_URL)
+        factory.apply_to(monkeypatch)
+        script, _ = _make_script(monkeypatch, cached_cookies=[{"name": "sid"}])
+
+        await script._open_page(
+            "OA-2026-TEST-1",
+            amount="10000.00",
+            memo="OA-2026-TEST-1-张某诉某公司合同纠纷",
+        )
+
+        # 第一次 evaluate 填案号，第二次 evaluate 才是预填
+        assert factory.page.evaluate.await_count == 2
+        first = factory.page.evaluate.await_args_list[0]
+        assert first.args[1]["value"] == "OA-2026-TEST-1"
+        second = factory.page.evaluate.await_args_list[1]
+        assert second.args[1] == {
+            "typeVal": "1",
+            "amt": "10000.00",
+            "memo": "OA-2026-TEST-1-张某诉某公司合同纠纷",
+        }
+        assert all("btnSave" not in s for s in factory.selectors)
+
+    @pytest.mark.asyncio
+    async def test_legacy_call_without_new_args_skips_prefill(self, no_sleep, monkeypatch):
+        factory = _PageFactory(_INVOICE_PAGE_URL)
+        factory.apply_to(monkeypatch)
+        script, _ = _make_script(monkeypatch, cached_cookies=[{"name": "sid"}])
+
+        await script._open_page("OA-2026-001")
+
+        # 旧调用只有填案号那一次 evaluate，不新增预填
+        assert factory.page.evaluate.await_count == 1
+
+
 class TestOpenPageErrorPath:
     @pytest.mark.asyncio
     async def test_exception_reclaims_session_and_reraises(self, no_sleep, monkeypatch):

@@ -91,11 +91,7 @@ export function InvoiceIntakeRow({
   // 这里只报结果，不改缓存也不刷列表。
   const openOa = async () => {
     if (contractId == null || !oaGuid) return
-    const r = await openInvoiceRequest({
-      id: contractId,
-      oaGuid: oaQuery.data?.law_firm_oa_guid ?? null,
-      oaUrl: oaQuery.data?.law_firm_oa_url ?? null,
-    })
+    const r = await openInvoiceRequest({ id: contractId })
     if (r.ok) toast.success(r.message)
     else toast.error(r.message)
   }
@@ -200,7 +196,7 @@ export function InvoiceIntakeRow({
             disabled={busy || oaBlockedReason !== ''}
             onClick={() => void openOa()}
             className={ROW_BTN}
-            title={oaBlockedReason || '在新标签页打开律所 OA 的开票申请页（律所ID 直达，秒开）'}
+            title={oaBlockedReason || '由服务端浏览器打开 OA 开票申请页，自动预填 普票/金额/备注（较慢，需等浏览器弹出）'}
             aria-label="去开票"
           >
             <ReceiptText className="h-3 w-3" aria-hidden />

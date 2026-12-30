@@ -67,8 +67,15 @@ class ArchiveAdapter(Protocol):
         self,
         credential: Any,
         oa_case_number: str,
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
     ) -> None:
-        """打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。"""
+        """打开 OA 开票申请页并预填 普票/金额/备注，保持浏览器打开。
+
+        amount 为两位小数字符串（未开票金额优先，其次固定律师费）；memo 为「案号-案件名称」；
+        project_id（律所ID/GUID）非空时直达 FapiaoRequestReg.aspx，为空时按案号搜索。
+        """
         ...
 
     async def open_stamp_page(

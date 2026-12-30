@@ -1,8 +1,9 @@
-"""合同详情页「申请开票」直开注入测试。
+"""合同详情页「申请开票」链路口径测试。
 
-律所ID（law_firm_oa_guid）机制下的申请开票：有律所ID → 前端直接拼接
-OA 开票页 URL 新标签打开（用户浏览器自带网关会话）；无律所ID → 回退
-服务端 Playwright 备用链路。本文件验证 detail 页模板按合同状态正确注入。
+申请开票统一走服务端 Playwright 半自动链路（`POST /api/v1/oa-archive/open-invoice`）：
+服务端浏览器登录 OA 并进入开票申请页，自动预填 发票类型=普票 / 金额 / 备注，留给律师核对提交。
+模板不再按合同是否有律所ID 做本机直开（`window.open` + FapiaoRequestReg 直拼），
+也不得在页面里暴露律所ID。本文件验证 detail 页模板恒走 fetch 且无 GUID 注入。
 """
 
 from __future__ import annotations
@@ -53,27 +54,29 @@ def _render_detail(contract: Contract, user: Lawyer) -> str:
 
 @pytest.mark.django_db
 class TestInvoiceDirectInjection:
-    def test_detail_with_guid_injects_direct_url(self):
-        """有律所ID：detail 页注入直开 URL（ProjectID=GUID + FINANCE 参数）。"""
+    def test_detail_with_guid_always_uses_server_fetch(self):
+        """有律所ID：模板仍走服务端 fetch，不注入 GUID 直开 URL、不暴露律所ID。"""
         contract = Contract.objects.create(
             name="开票直开合同", case_type="civil", law_firm_oa_case_number="2026TEST0001", law_firm_oa_guid=_GUID
         )
         staff = _make_admin("inv_direct_admin")
         html = _render_detail(contract, staff)
 
-        assert "FapiaoRequestReg.aspx?ProjectID=" in html
-        # escapejs 将连字符转义为 \u002D（JS 解析后等价），断言前缀与转义形态
-        assert "e2871487" in html
-        assert "\\u002D" in html
-        assert "FirstModel=FINANCE" in html
+        assert "oa-archive/open-invoice" in html
         assert "openInvoicePage" in html
+        assert "LAW_FIRM_GUID" not in html
+        assert "OA_INVOICE_DIRECT_URL" not in html
+        assert "FapiaoRequestReg.aspx?ProjectID=" not in html
+        assert _GUID not in html
+        # 开票函数体内不得出现 window.open
+        assert "window.open(OA_INVOICE" not in html
 
     def test_detail_without_guid_keeps_fallback(self):
-        """无律所ID：不注入 GUID URL，保留备用链路 fetch 调用。"""
+        """无律所ID：同样走服务端 fetch，无 GUID 直开残留。"""
         contract = Contract.objects.create(name="无律所ID合同", case_type="civil")
         staff = _make_admin("inv_fallback_admin")
         html = _render_detail(contract, staff)
 
-        assert "FapiaoRequestReg.aspx?ProjectID=" in html  # URL 模板恒在，由空 GUID 令其失效
-        assert "oa-archive/open-invoice" in html  # 备用链路保留
+        assert "oa-archive/open-invoice" in html
         assert _GUID not in html
+        assert "FapiaoRequestReg.aspx?ProjectID=" not in html
