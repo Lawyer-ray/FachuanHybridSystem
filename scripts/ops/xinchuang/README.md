@@ -2,7 +2,7 @@
 
 本目录放信创环境的只读预检与实测记录，覆盖麒麟桌面 V11 2603（apt 系 + ostree 不可变）
 与 openEuler 24.03（RPM/dnf 系）。
-OS × 架构 × 实测状态一页总览见 [`SUPPORT_MATRIX.md`](SUPPORT_MATRIX.md)；升级/回滚三态语义与健康校验 runbook 见 [`UPGRADE-ROLLBACK.md`](UPGRADE-ROLLBACK.md)。
+OS × 架构 × 实测状态一页总览见 [`SUPPORT_MATRIX.md`](SUPPORT_MATRIX.md)；升级/回滚三态语义与健康校验 runbook 见 [`UPGRADE-ROLLBACK.md`](UPGRADE-ROLLBACK.md)，其可执行落地为 [`upgrade.sh`](upgrade.sh)（`--dry-run` 预演，自动回滚 / `migrate` 不可回退）。
 部署步骤本身与 `INSTALL.md` §3 相同，差异只在：
 系统不可变、包名/版本、没有 `pg_lsclusters` 时的 PostgreSQL 启动指引，以及麒麟 V11
 特有的端口冲突与 KySec 策略（见下）。
