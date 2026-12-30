@@ -464,6 +464,11 @@ def _check_auth(
 
     防时序：先对**全部**候选各做一次常数时间比较，再按首个命中确定调用方名，绝不提前
     return；未命中的请求也走完同样次数的比较。
+
+    ``hmac.compare_digest`` 比较 ``str`` 时只接受 ASCII，遇到非 ASCII 会抛 ``TypeError``；
+    HTTP 头经 Starlette 按 latin-1 解码后可带 U+0080–U+00FF（obs-text 字节），未鉴权即可把
+    401 变成 500。这里统一先转 bytes 再比：``surrogatepass`` 对任意 ``str``（含代理码位）
+    恒可编码且保持双射，不会因请求头内容抛异常，也保持「对全部候选都做一次比较」的语义。
     """
     candidates = _normalize_auth_identities(expected_tokens)
     if not candidates:
@@ -471,7 +476,11 @@ def _check_auth(
     provided = _extract_client_token(headers)
     if not provided:
         return None
-    matches = [hmac.compare_digest(provided, candidate) for _name, candidate in candidates]
+    provided_bytes = provided.encode("utf-8", "surrogatepass")
+    matches = [
+        hmac.compare_digest(provided_bytes, candidate.encode("utf-8", "surrogatepass"))
+        for _name, candidate in candidates
+    ]
     if not any(matches):
         return None
     return candidates[matches.index(True)][0]
