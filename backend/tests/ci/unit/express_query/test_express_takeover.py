@@ -327,9 +327,7 @@ class TestExpressApiEndpoints:
         from apps.express_query import api as api_mod
 
         with pytest.raises(HttpError) as exc_info:
-            asyncio.run(
-                api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="dhl"))
-            )
+            asyncio.run(api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="dhl")))
         assert exc_info.value.status_code == 400
 
     def test_login_takeover_success(self) -> None:
@@ -342,33 +340,25 @@ class TestExpressApiEndpoints:
             patch.object(api_mod, "get_or_create_session", return_value=fake_session),
             patch.object(api_mod, "start_express_login_takeover", return_value=takeover) as start_mock,
         ):
-            out = asyncio.run(
-                api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="sf"))
-            )
+            out = asyncio.run(api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="sf")))
         assert out.session_id == "sess-1"
         assert out.carrier_type == "sf"
         assert out.url == "https://www.sf-express.com/"
-        start_mock.assert_called_once_with(
-            user_id=7, carrier_type="sf", profile_key="sf_7", express_session_id=21
-        )
+        start_mock.assert_called_once_with(user_id=7, carrier_type="sf", profile_key="sf_7", express_session_id=21)
 
     def test_login_takeover_disabled_503(self) -> None:
         from apps.express_query import api as api_mod
 
         with patch.object(api_mod, "get_browser_capabilities", return_value={"takeover_available": False}):
             with pytest.raises(HttpError) as exc_info:
-                asyncio.run(
-                    api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="sf"))
-                )
+                asyncio.run(api_mod.login_takeover(_request(), api_mod.ExpressLoginTakeoverIn(carrier_type="sf")))
         assert exc_info.value.status_code == 503
 
     def test_create_task_bad_tracking_number_400(self) -> None:
         from apps.express_query import api as api_mod
 
         with pytest.raises(ValidationException) as exc_info:
-            api_mod.create_task(
-                _request(), api_mod.ExpressTaskCreateIn(carrier_type="sf", tracking_number="12345")
-            )
+            api_mod.create_task(_request(), api_mod.ExpressTaskCreateIn(carrier_type="sf", tracking_number="12345"))
         assert exc_info.value.code == "EXPRESS_INVALID_TRACKING_NUMBER"
 
     def test_create_task_login_required_400(self) -> None:

@@ -137,17 +137,12 @@ def list_session_summaries(user: Any) -> list[dict[str, Any]]:
     from apps.express_query.services.session_service import load_session_storage_state_exists
 
     user_id = getattr(user, "id", None)
-    rows = {
-        s.carrier_type: s
-        for s in ExpressSession.objects.filter(lawyer_id=user_id, carrier_type__in=["sf", "ems"])
-    }
+    rows = {s.carrier_type: s for s in ExpressSession.objects.filter(lawyer_id=user_id, carrier_type__in=["sf", "ems"])}
     summaries: list[dict[str, Any]] = []
     for carrier in (ExpressCarrierType.SF, ExpressCarrierType.EMS):
         session = rows.get(carrier)
         status = session.status if session is not None else ExpressSessionStatus.EMPTY
-        status_display = (
-            session.get_status_display() if session is not None else ExpressSessionStatus.EMPTY.label
-        )
+        status_display = session.get_status_display() if session is not None else ExpressSessionStatus.EMPTY.label
         profile_key = f"{carrier}_{user_id}"
         summaries.append(
             {
