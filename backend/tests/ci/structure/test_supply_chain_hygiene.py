@@ -63,7 +63,8 @@ def _non_comment_lines(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-_TODAY = date(2026, 12, 29)
+# 真实清单的添加/复评日期是动态的，固定日期会让之后新增的每个豁免批次都必红（添加日晚于今天）；统一取运行当天。
+_TODAY = date.today()
 _GOOD_PIP_ROW = "CVE-2026-000001 | demo-package@1.2.3 | Medium | 2026-12-01 | 2027-02-01 | active | 演示理由 | security"
 
 
