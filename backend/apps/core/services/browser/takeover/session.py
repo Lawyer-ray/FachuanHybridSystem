@@ -162,6 +162,10 @@ class TakeoverSession:
         self._context: Any = None
         self._page: Any = None
         self._cdp: Any = None
+        # 业务层挂到会话 loop 上的后台协程（如 GSXT 推进循环）；close 时统一取消。
+        self._background: set[asyncio.Task[Any]] = set()
+        # context 新开 page 时自动切推流/输入的任务集合（如 GSXT 详情页新标签）。
+        self._page_tasks: set[asyncio.Task[Any]] = set()
 
         self._state_lock = threading.Lock()
         self._close_lock = threading.Lock()
@@ -174,6 +178,69 @@ class TakeoverSession:
         self._closed = False
 
     # ── loop 线程 ────────────────────────────────────────────────
+    def _discard_task(self, tasks: set[asyncio.Task[Any]], task: asyncio.Task[Any]) -> None:
+        with self._state_lock:
+            tasks.discard(task)
+
+    def add_background(self, coro: Any) -> asyncio.Task[Any]:
+        """把协程挂到会话专属 loop 上作为后台任务运行（close 时自动取消）。
+
+        只允许在会话启动后调用；可在会话 loop 内（如 prepare / 另一个后台任务）或
+        外部线程调用。返回 loop 上的 ``asyncio.Task``。
+        """
+        loop = self._loop
+        if loop is None or not loop.is_running() or self._closed:
+            close = getattr(coro, "close", None)
+            if close is not None:
+                close()
+            raise RuntimeError("接管会话已关闭")
+        try:
+            running: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            task = loop.create_task(coro)
+        else:
+            # 外部线程：不能直接 loop.create_task（非线程安全），先切进 loop 再建任务
+            async def _spawn() -> asyncio.Task[Any]:
+                return asyncio.create_task(coro)
+
+            future = asyncio.run_coroutine_threadsafe(_spawn(), loop)
+            try:
+                task = future.result(timeout=5.0)
+            except concurrent.futures.TimeoutError as exc:
+                future.cancel()
+                raise TimeoutError("挂载后台任务超时") from exc
+        with self._state_lock:
+            self._background.add(task)
+        task.add_done_callback(self._on_background_done)
+        return task
+
+    def _on_background_done(self, task: asyncio.Task[Any]) -> None:
+        self._discard_task(self._background, task)
+        if task.cancelled():
+            return
+        try:
+            exc = task.exception()
+        except concurrent.futures.CancelledError:
+            return
+        if exc is not None:
+            logger.warning(
+                "browser_takeover_background_error session_id=%s error=%s",
+                self.session_id,
+                type(exc).__name__,
+                exc_info=exc,
+            )
+
+    def current_page(self) -> Any:
+        """返回当前接管页面（多页自动跟随；供同 loop 的后台协程使用）。"""
+        return self._page
+
+    @property
+    def context(self) -> Any:
+        """返回接管会话的 BrowserContext（供同 loop 的后台协程使用）。"""
+        return self._context
+
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         existing: asyncio.AbstractEventLoop | None = None
         with self._state_lock:
@@ -255,6 +322,11 @@ class TakeoverSession:
         if self._cookie_injector is not None:
             await self._cookie_injector(self._context)
         self._page = await self._context.new_page()
+        # 业务页若新开标签页（如 GSXT 搜索→详情 target=_blank），自动把推流与输入
+        # 切换到新 page，否则接管者看不到新页也点不了。
+        register_on = getattr(self._context, "on", None)
+        if callable(register_on):
+            register_on("page", self._on_context_page)
         await self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
         self._url = str(getattr(self._page, "url", "") or url)
         try:
@@ -271,9 +343,13 @@ class TakeoverSession:
                 self._title = str(title or "")
             except (_PWError, RuntimeError, OSError, ValueError, AttributeError):
                 pass
-        self._cdp = await self._context.new_cdp_session(self._page)
-        self._cdp.on("Page.screencastFrame", self._on_screencast_frame)
-        await self._cdp.send(
+        self._cdp = await self._start_screencast(self._page)
+
+    async def _start_screencast(self, page: Any) -> Any:
+        cdp = await self._context.new_cdp_session(page)
+        # 回调绑定到具体 cdp：切页后旧页残留帧仍 ack 回旧 cdp
+        cdp.on("Page.screencastFrame", lambda params, c=cdp: self._on_screencast_frame(params, cdp=c))
+        await cdp.send(
             "Page.startScreencast",
             {
                 "format": "jpeg",
@@ -283,8 +359,69 @@ class TakeoverSession:
                 "everyNthFrame": 1,
             },
         )
+        return cdp
 
-    def _on_screencast_frame(self, params: dict[str, Any]) -> None:
+    def _on_context_page(self, new_page: Any) -> None:
+        """context 出现新 page（新标签页）时，把推流与输入自动跟到新页。"""
+        if self._closed or new_page is None or new_page is self._page:
+            return
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return
+        try:
+            # 不依赖回调所在线程：call_soon_threadsafe 在 loop 线程内 create_task
+            loop.call_soon_threadsafe(self._spawn_switch_page, new_page)
+        except RuntimeError:
+            return
+
+    def _spawn_switch_page(self, new_page: Any) -> None:
+        if self._closed or new_page is None or new_page is self._page:
+            return
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            return
+        try:
+            task = loop.create_task(self._switch_page_coro(new_page))
+        except RuntimeError:
+            return
+        with self._state_lock:
+            self._page_tasks.add(task)
+        task.add_done_callback(lambda t: self._discard_task(self._page_tasks, t))
+
+    async def _switch_page_coro(self, new_page: Any) -> None:
+        old_cdp = self._cdp
+        if old_cdp is not None:
+            try:
+                await old_cdp.send("Page.stopScreencast")
+            except (_PWError, RuntimeError, OSError, ValueError):
+                logger.debug("browser_takeover_old_stop_screencast_failed session_id=%s", self.session_id)
+            try:
+                await old_cdp.detach()
+            except (_PWError, RuntimeError, OSError, ValueError):
+                logger.debug("browser_takeover_old_detach_failed session_id=%s", self.session_id)
+        wait_load = getattr(new_page, "wait_for_load_state", None)
+        if callable(wait_load):
+            try:
+                await wait_load("domcontentloaded", timeout=30000)
+            except (_PWError, RuntimeError, OSError, ValueError, TimeoutError):
+                logger.debug("browser_takeover_switch_page_load_timeout session_id=%s", self.session_id)
+        self._page = new_page
+        self._url = str(getattr(new_page, "url", "") or self._url)
+        try:
+            title = await new_page.title()
+            self._title = str(title or "")
+        except (_PWError, RuntimeError, OSError, ValueError, AttributeError):
+            pass
+        try:
+            self._cdp = await self._start_screencast(new_page)
+        except (_PWError, RuntimeError, OSError, ValueError):
+            logger.warning("browser_takeover_switch_screencast_failed session_id=%s", self.session_id)
+            return
+        with self._frame_condition:
+            self.updated_at = _iso_now()
+            self._frame_condition.notify_all()
+
+    def _on_screencast_frame(self, params: dict[str, Any], *, cdp: Any = None) -> None:
         if self._closed:
             return
         try:
@@ -306,9 +443,10 @@ class TakeoverSession:
             self.updated_at = _iso_now()
             self._frame_condition.notify_all()
 
-        if session_id is not None and self._cdp is not None and self._loop is not None:
+        ack_cdp = cdp if cdp is not None else self._cdp
+        if session_id is not None and ack_cdp is not None and self._loop is not None:
             try:
-                future = asyncio.run_coroutine_threadsafe(self._ack_frame(session_id), self._loop)
+                future = asyncio.run_coroutine_threadsafe(self._ack_frame(session_id, ack_cdp), self._loop)
                 future.add_done_callback(self._consume_ack_future)
             except RuntimeError:
                 logger.debug("browser_takeover_ack_schedule_failed session_id=%s", self.session_id)
@@ -317,10 +455,11 @@ class TakeoverSession:
         if not future.cancelled():
             future.exception()
 
-    async def _ack_frame(self, session_id: Any) -> None:
+    async def _ack_frame(self, session_id: Any, cdp: Any = None) -> None:
+        target = cdp if cdp is not None else self._cdp
         try:
-            if self._cdp is not None:
-                await self._cdp.send("Page.screencastFrameAck", {"sessionId": session_id})
+            if target is not None:
+                await target.send("Page.screencastFrameAck", {"sessionId": session_id})
         except (_PWError, RuntimeError, OSError, ValueError):
             logger.debug("browser_takeover_ack_failed session_id=%s", self.session_id)
 
@@ -438,7 +577,18 @@ class TakeoverSession:
             self._closed = True
             self.status = "closed"
         loop = self._loop
+        in_loop_thread = self._thread is not None and threading.current_thread() is self._thread
         if loop is not None and loop.is_running():
+            if in_loop_thread:
+                # 在会话 loop 线程内调用（如后台协程收尾）：阻塞等待自身会死锁，
+                # 改为调度一次异步 shutdown 后停 loop；线程退出由 _run_loop 收尾。
+                try:
+                    loop.create_task(self._shutdown_and_stop())
+                except RuntimeError:
+                    pass
+                with self._frame_condition:
+                    self._frame_condition.notify_all()
+                return
             try:
                 self._run(self._shutdown_coro(), timeout=10.0)
             except (
@@ -462,7 +612,28 @@ class TakeoverSession:
         with self._frame_condition:
             self._frame_condition.notify_all()
 
+    async def _shutdown_and_stop(self) -> None:
+        try:
+            await self._shutdown_coro()
+        finally:
+            loop = self._loop
+            if loop is not None:
+                try:
+                    loop.call_soon(loop.stop)
+                except RuntimeError:
+                    pass
+
     async def _shutdown_coro(self) -> None:
+        # 取消业务后台协程与切页任务（排除当前正在执行 shutdown 的任务）
+        current = asyncio.current_task()
+        with self._state_lock:
+            pending = [t for t in list(self._background) + list(self._page_tasks) if t is not current]
+            self._background.clear()
+            self._page_tasks.clear()
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         cdp = self._cdp
         if cdp is not None:
             try:

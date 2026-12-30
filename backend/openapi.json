@@ -3013,6 +3013,44 @@
         ]
       }
     },
+    "/api/v1/client/clients/{client_id}/gsxt-takeover": {
+      "post": {
+        "operationId": "apps_client_api_client_gsxt_api_submit_gsxt_takeover",
+        "summary": "Submit Gsxt Takeover",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GsxtTakeoverSubmitOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "提交企业信用报告（GSXT）获取任务并启动无头浏览器远程接管会话。\n\n权限、主体类型与凭证校验口径同 ``submit_gsxt_report``；不调旧 ``start_login``，\n直接返回任务 id 与接管会话 ``session_id``，前端拿它在弹窗内完成验证码/发送报告。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/client/clients/{client_id}/gsxt-reports": {
       "get": {
         "operationId": "apps_client_api_client_gsxt_api_list_gsxt_reports",
@@ -41123,6 +41161,35 @@
           "status"
         ],
         "title": "GsxtReportSubmitOut",
+        "type": "object"
+      },
+      "GsxtTakeoverSubmitOut": {
+        "description": "企业信用报告远程接管提交结果。\n\n返回任务 id、接管会话 id 与初始会话状态 / 起始 URL，前端拿 ``session_id``\n直接打开 ``BrowserTakeoverDialog(sessionId)``；不回任何凭证/账号信息。",
+        "properties": {
+          "task_id": {
+            "title": "Task Id",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "session_id",
+          "status",
+          "url"
+        ],
+        "title": "GsxtTakeoverSubmitOut",
         "type": "object"
       },
       "GsxtReportTaskOut": {

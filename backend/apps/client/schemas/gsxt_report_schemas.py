@@ -17,6 +17,19 @@ class GsxtReportSubmitOut(Schema):
     status: str
 
 
+class GsxtTakeoverSubmitOut(Schema):
+    """企业信用报告远程接管提交结果。
+
+    返回任务 id、接管会话 id 与初始会话状态 / 起始 URL，前端拿 ``session_id``
+    直接打开 ``BrowserTakeoverDialog(sessionId)``；不回任何凭证/账号信息。
+    """
+
+    task_id: int
+    session_id: str
+    status: str
+    url: str
+
+
 class GsxtReportTaskOut(Schema):
     """企业信用报告任务摘要。
 

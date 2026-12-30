@@ -6,8 +6,8 @@
  * 的 `listParties`，`@/lib/download-ticket` 的 `withDownloadTicket`。钉住：
  * 1. 搜当事人 → 选中后才拉列表（enabled 语义），每行渲染 status_display + 时间，
  *    有报告时「查看报告」链接存在、点击时换票后新窗口打开；
- * 2. 点「获取企业信用报告」→ 调 POST（client_id 正确）→ 刷新列表 + toast；
- * 3. 提交 400（GSXT_CREDENTIAL_MISSING）→ 页面展示后端 message；
+ * 2. 点「获取企业信用报告」→ 调 startGsxtTakeover（client_id 正确）→ 弹窗 BrowserTakeoverDialog 出现 + toast；
+ * 3. 启动接管 400（GSXT_CREDENTIAL_MISSING）→ 页面展示后端 message；
  * 4. 非 legal（自然人 / 非法人组织）→ 按钮禁用 + 提示文案；
  * 5. 列表加载失败 → ErrorBlock 可见且可重试。
  */
@@ -19,8 +19,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const apiMock = vi.hoisted(() => ({
   listParties: vi.fn(),
   listGsxtReports: vi.fn(),
-  submitGsxtReport: vi.fn(),
+  startGsxtTakeover: vi.fn(),
 }))
+const takeoverMock = vi.hoisted(() => ({ dialog: vi.fn() }))
 const dlMock = vi.hoisted(() => ({ withDownloadTicket: vi.fn() }))
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
 
@@ -34,11 +35,24 @@ vi.mock('@/features/party', async (importOriginal) => {
 
 vi.mock('../api/gsxt', () => ({
   listGsxtReports: apiMock.listGsxtReports,
-  submitGsxtReport: apiMock.submitGsxtReport,
+  startGsxtTakeover: apiMock.startGsxtTakeover,
 }))
 
 vi.mock('@/lib/download-ticket', () => ({
   withDownloadTicket: dlMock.withDownloadTicket,
+}))
+
+vi.mock('@/features/browser-takeover', () => ({
+  BrowserTakeoverDialog: (props: { open: boolean; url: string; sessionId?: string | null; onClose: () => void }) => {
+    takeoverMock.dialog(props)
+    return props.open ? (
+      <div data-testid="takeover-dialog" data-session={props.sessionId ?? ''} data-url={props.url}>
+        <button type="button" onClick={props.onClose}>
+          关闭接管
+        </button>
+      </div>
+    ) : null
+  },
 }))
 
 vi.mock('sonner', () => ({ toast: toastMock }))
@@ -111,7 +125,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   apiMock.listParties.mockResolvedValue(LEGAL_PAGE)
   apiMock.listGsxtReports.mockResolvedValue(TASKS)
-  apiMock.submitGsxtReport.mockResolvedValue({ task_id: 103, status: 'waiting_captcha' })
+  apiMock.startGsxtTakeover.mockResolvedValue({
+    task_id: 103,
+    session_id: 'sess-gsxt-1',
+    status: 'running',
+    url: 'https://shiming.gsxt.gov.cn/socialuser-use-rllogin.html',
+  })
   dlMock.withDownloadTicket.mockImplementation(async (url: string) => `${url}?ticket=TK`)
   vi.spyOn(window, 'open').mockImplementation(() => null)
 })
@@ -183,28 +202,35 @@ describe('GsxtReportBlock 选人与任务列表', () => {
 })
 
 describe('GsxtReportBlock 提交', () => {
-  it('点「获取企业信用报告」→ 调 POST（client_id）→ 刷新列表 + toast', async () => {
+  it('点「获取企业信用报告」→ 调 startGsxtTakeover → 弹窗出现（sessionId 透传）→ 刷新列表 + toast', async () => {
     setup()
     await pickParty()
     await waitFor(() => expect(apiMock.listGsxtReports).toHaveBeenCalledTimes(1))
 
     fireEvent.click(screen.getByRole('button', { name: '获取企业信用报告' }))
 
-    await waitFor(() => expect(apiMock.submitGsxtReport).toHaveBeenCalledWith(11))
+    await waitFor(() => expect(apiMock.startGsxtTakeover).toHaveBeenCalledWith(11))
+    const dialog = await screen.findByTestId('takeover-dialog')
+    expect(dialog.getAttribute('data-session')).toBe('sess-gsxt-1')
+    expect(dialog.getAttribute('data-url')).toBe('https://shiming.gsxt.gov.cn/socialuser-use-rllogin.html')
     await waitFor(() => expect(apiMock.listGsxtReports).toHaveBeenCalledTimes(2))
     await waitFor(() =>
-      expect(toastMock.success).toHaveBeenCalledWith(expect.stringContaining('已提交企业信用报告任务')),
+      expect(toastMock.success).toHaveBeenCalledWith(expect.stringContaining('已打开远程接管')),
     )
+    // 关闭弹窗 → 再刷新列表
+    fireEvent.click(screen.getByRole('button', { name: '关闭接管' }))
+    await waitFor(() => expect(apiMock.listGsxtReports).toHaveBeenCalledTimes(3))
+    expect(screen.queryByTestId('takeover-dialog')).toBeNull()
   })
 
-  it('提交 400（GSXT_CREDENTIAL_MISSING）：页面展示后端 message，不弹成功 toast', async () => {
+  it('启动接管 400（GSXT_CREDENTIAL_MISSING）：页面展示后端 message，不弹成功 toast', async () => {
     const err = Object.assign(new Error('Request failed with status code 400'), {
       data: {
         code: 'GSXT_CREDENTIAL_MISSING',
         message: '未找到国家企业信用信息公示系统账号，请先在账号密码管理中添加',
       },
     })
-    apiMock.submitGsxtReport.mockRejectedValue(err)
+    apiMock.startGsxtTakeover.mockRejectedValue(err)
     setup()
     await pickParty()
     fireEvent.click(screen.getByRole('button', { name: '获取企业信用报告' }))
@@ -214,10 +240,11 @@ describe('GsxtReportBlock 提交', () => {
     expect(toastMock.error).toHaveBeenCalledWith(
       '未找到国家企业信用信息公示系统账号，请先在账号密码管理中添加',
     )
+    expect(screen.queryByTestId('takeover-dialog')).toBeNull()
   })
 
-  it('提交抛普通错误：errMessage 兜底文案', async () => {
-    apiMock.submitGsxtReport.mockRejectedValue(new Error('网络断了'))
+  it('启动接管抛普通错误：errMessage 兜底文案', async () => {
+    apiMock.startGsxtTakeover.mockRejectedValue(new Error('网络断了'))
     setup()
     await pickParty()
     fireEvent.click(screen.getByRole('button', { name: '获取企业信用报告' }))
@@ -236,7 +263,7 @@ describe('GsxtReportBlock 主体类型限制', () => {
     expect(screen.getByText('仅法人/非法人组织当事人支持获取企业信用报告')).toBeTruthy()
 
     fireEvent.click(btn)
-    expect(apiMock.submitGsxtReport).not.toHaveBeenCalled()
+    expect(apiMock.startGsxtTakeover).not.toHaveBeenCalled()
   })
 
   it('法人当事人：按钮可用且无禁用提示', async () => {

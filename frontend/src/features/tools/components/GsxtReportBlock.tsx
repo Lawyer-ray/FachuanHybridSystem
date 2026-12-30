@@ -4,7 +4,9 @@
  * 链路（对接 `apps/client/api/client_gsxt_api.py`，PR #1135）：
  *   选当事人（复用 IdentityMergeBlock 同款列表检索 listParties + 防抖）
  *   → 列出该当事人最近的 GSXT 任务（GET clients/{id}/gsxt-reports，选中才发）
- *   → 「获取企业信用报告」提交 POST clients/{id}/gsxt-report（非阻塞），成功后刷新列表 + toast；
+ *   → 「获取企业信用报告」提交 POST clients/{id}/gsxt-takeover（无头远程接管），
+ *   成功后打开 BrowserTakeoverDialog(sessionId) 让律师在网页内过极验/点发送报告，
+ *   后端在同一条无头会话里自动推进到 WAITING_EMAIL；关闭弹窗后刷新列表 + toast；
  *   错误用 errMessage 透出后端可读 message（如 400 GSXT_CREDENTIAL_MISSING 的
  *   「未找到国家企业信用信息公示系统账号，请先在账号密码管理中添加」）。
  *
@@ -22,6 +24,7 @@ import { clientDetail } from '@/app/paths'
 import { Button } from '@/components/ui/button'
 import { ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { StatusBadge, type Tone } from '@/components/shared/StatusBadge'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import {
   EMPTY_FILTER,
   listParties,
@@ -30,7 +33,7 @@ import {
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { errMessage } from '@/lib/errors'
-import { listGsxtReports, submitGsxtReport, type GsxtReportTask } from '../api/gsxt'
+import { listGsxtReports, startGsxtTakeover, type GsxtReportTask } from '../api/gsxt'
 import { PANEL } from '../ui'
 
 const SEARCH_DEBOUNCE_MS = 250
@@ -113,6 +116,7 @@ export function GsxtReportBlock() {
   const debouncedKeyword = useDebouncedValue(keyword.trim(), SEARCH_DEBOUNCE_MS)
   const [party, setParty] = useState<PartyListItem | null>(null)
   const [submitError, setSubmitError] = useState('')
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
 
   const searchQuery = useQuery({
     queryKey: ['tools-gsxt-party-search', debouncedKeyword],
@@ -127,17 +131,25 @@ export function GsxtReportBlock() {
     queryFn: () => listGsxtReports(party!.id),
     enabled: party !== null,
     staleTime: 15_000,
+    // 存在等待中/等待收件任务时每 5s 续拉，接管弹窗关闭后能尽快看到状态变化
+    refetchInterval: (query) => {
+      const rows = query.state.data ?? []
+      return rows.some((t) => t.status === 'waiting_captcha' || t.status === 'waiting_email' || t.status === 'pending')
+        ? 5_000
+        : false
+    },
   })
 
   const submit = useMutation({
-    mutationFn: (clientId: number) => submitGsxtReport(clientId),
+    mutationFn: (clientId: number) => startGsxtTakeover(clientId),
     onSuccess: (res) => {
       setSubmitError('')
-      toast.success(`已提交企业信用报告任务（#${res.task_id}，${res.status}）`)
+      setTakeover({ sessionId: res.session_id, url: res.url })
+      toast.success('已打开远程接管，请在弹窗内完成验证码/点击发送')
       void queryClient.invalidateQueries({ queryKey: ['tools-gsxt-reports', party?.id] })
     },
     onError: (e) => {
-      const message = errMessage(e, '提交失败，请稍后重试')
+      const message = errMessage(e, '启动远程接管失败，请稍后重试')
       setSubmitError(message)
       toast.error(message)
     },
@@ -295,6 +307,17 @@ export function GsxtReportBlock() {
           </p>
         )}
       </div>
+      {takeover ? (
+        <BrowserTakeoverDialog
+          open
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => {
+            setTakeover(null)
+            void queryClient.invalidateQueries({ queryKey: ['tools-gsxt-reports', party?.id] })
+          }}
+        />
+      ) : null}
     </section>
   )
 }
