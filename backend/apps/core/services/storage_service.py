@@ -335,6 +335,32 @@ def normalize_to_media_rel(file_path: str) -> str:
     return rel.replace("\\", "/")
 
 
+def normalize_import_media_path(file_path: object) -> str | None:
+    """把导入数据里的媒体路径收敛为安全的 MEDIA_ROOT 相对路径；非法值返回 None。
+
+    安全审计 096-be-core-2：导入 JSON/ZIP 的 ``file_path`` 可能携带绝对路径或
+    ``..`` 穿越，原样入库后会在 Admin 导出 ZIP 时被拼成任意文件读取。导入侧
+    统一 fail-closed：绝对路径（含 Windows 盘符 / UNC）、含 ``..`` 路径段、
+    空值或归一化异常均返回 ``None``，由调用方跳过该条；干净相对路径统一转成
+    正斜杠形式。
+    """
+    if not isinstance(file_path, str):
+        return None
+    raw = file_path.strip()
+    if not raw or "\x00" in raw:
+        return None
+
+    normalized = raw.replace("\\", "/")
+    if is_absolute_path(normalized) or Path(normalized).is_absolute():
+        return None
+    if ".." in Path(normalized).parts:
+        return None
+    try:
+        return normalize_to_media_rel(normalized)
+    except ValidationException:
+        return None
+
+
 def ensure_uploaded_content_matches_extension(uploaded_file: Any, filename: str) -> None:
     """公开化的内容/扩展名一致性校验（B-INJ-15：非 `save_uploaded_file` 通道的上传也能复用同一套魔数规则）。"""
     _ensure_content_matches_extension(uploaded_file, filename)
@@ -465,6 +491,7 @@ __all__ = [
     "ALLOWED_MIME_TYPES",
     "delete_media_file",
     "is_absolute_path",
+    "normalize_import_media_path",
     "normalize_to_media_rel",
     "resolve_media_path",
     "ensure_uploaded_content_matches_extension",

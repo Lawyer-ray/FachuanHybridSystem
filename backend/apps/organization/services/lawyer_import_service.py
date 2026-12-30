@@ -6,6 +6,7 @@ from typing import Any, cast
 
 from django.db import IntegrityError, transaction
 
+from apps.core.services.storage_service import normalize_import_media_path
 from apps.organization.models import AccountCredential, LawFirm, Lawyer, Team
 from apps.organization.models.team import TeamType
 
@@ -71,8 +72,14 @@ class LawyerImportService:
                 update_fields.append(field)
 
         if not existing.license_pdf and item.get("license_pdf"):
-            existing.license_pdf = item["license_pdf"]
-            update_fields.append("license_pdf")
+            # 安全审计 096-be-core-2：拒绝绝对路径/.. 并归一化为 media 相对路径；
+            # 非法值跳过该字段（不污染导出 sink），不打断整条律师导入。
+            license_pdf = normalize_import_media_path(item.get("license_pdf"))
+            if license_pdf:
+                existing.license_pdf = license_pdf
+                update_fields.append("license_pdf")
+            else:
+                logger.warning("导入律师跳过非法 license_pdf: username=%s", existing.username)
 
         if not existing.law_firm and item.get("law_firm"):
             existing.law_firm, _ = get_or_create_law_firm(item["law_firm"])
@@ -108,8 +115,12 @@ class LawyerImportService:
         )
 
         if item.get("license_pdf"):
-            lawyer.license_pdf = item["license_pdf"]
-            lawyer.save(update_fields=["license_pdf"])
+            license_pdf = normalize_import_media_path(item.get("license_pdf"))
+            if license_pdf:
+                lawyer.license_pdf = license_pdf
+                lawyer.save(update_fields=["license_pdf"])
+            else:
+                logger.warning("导入律师跳过非法 license_pdf: username=%s", lawyer.username)
 
         self._attach_lawyer_teams(lawyer=lawyer, item=item, law_firm=law_firm)
         self._attach_biz_teams(lawyer=lawyer, item=item, law_firm=law_firm)

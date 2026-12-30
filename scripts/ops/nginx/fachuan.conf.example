@@ -110,6 +110,16 @@ server {
     # location = /index.html {
     #     expires -1;                 # 每次复验，避免引用上一版的 chunk
     #     # brotli_static on;
+    #     # 安全审计 215-fe-auth-1：SPA 入口必须带 CSP。所有 SPA 路由 rewrite ... last
+    #     # 后都由本 location 出响应，所以加在这里即可覆盖全部页面（不要加到 server 级：
+    #     # /admin/、/api/、/media/ 会继承成同一份，拦坏 Django admin 与媒体预览）。
+    #     # 取舍与外部网关照抄说明见 frontend/README.md「生产静态资源」节；内联主题脚本
+    #     # 的 sha256 必须与 frontend/index.html 构建产物逐字节一致，
+    #     # backend/tests/ci/structure/test_frontend_script_sri_csp.py 会核对。
+    #     # script-src 的 'wasm-unsafe-eval' 是 pdf.js 6.x（jbig2/openjpeg WASM 解码）
+    #     # 必需；https://lf-package-cn.feishucdn.com 是飞书扫码 SDK（已带 SRI，见
+    #     # SocialQrPanel）；frame-src 的 passport.feishu.cn 是飞书二维码 iframe 的源。
+    #     add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-+duru/ObvpUEaX8/g9gn/7GE0KHxKhY8F/gtVwZKr6M=' https://lf-package-cn.feishucdn.com 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://passport.feishu.cn; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
     # }
     # location = / { rewrite ^ /index.html last; }
     # 只对白名单内的 SPA 路由兜底（同步 frontend/src/app/paths.ts），
