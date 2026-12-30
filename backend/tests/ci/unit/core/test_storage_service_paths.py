@@ -20,7 +20,12 @@ import pytest
 from django.test import override_settings
 
 from apps.core.exceptions import ValidationException
-from apps.core.services.storage_service import delete_media_file, normalize_to_media_rel, to_media_abs
+from apps.core.services.storage_service import (
+    delete_media_file,
+    normalize_import_media_path,
+    normalize_to_media_rel,
+    to_media_abs,
+)
 
 
 @pytest.fixture
@@ -207,3 +212,37 @@ class TestDeleteMediaFile:
     def test_empty_path_returns_false(self, media_root: Path) -> None:
         with _settings(media_root):
             assert delete_media_file("") is False
+
+
+# ── 6. normalize_import_media_path 导入路径收敛 ────────────────────────────
+
+
+class TestNormalizeImportMediaPath:
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "/etc/passwd",
+            "//etc/passwd",
+            "C:\\placeholder\\file.pdf",
+            "C:/placeholder/file.pdf",
+            "\\\\server\\share\\file.pdf",
+            "../../outside.txt",
+            "client_docs/../../outside.txt",
+            "client_docs\\..\\..\\outside.txt",
+            None,
+            "",
+            "   ",
+            "has\x00nul.pdf",
+        ],
+    )
+    def test_rejects_absolute_and_traversal(self, raw: object) -> None:
+        assert normalize_import_media_path(raw) is None
+
+    def test_clean_relative_path_preserved(self) -> None:
+        assert normalize_import_media_path("client_docs/ok.pdf") == "client_docs/ok.pdf"
+
+    def test_backslash_normalized(self) -> None:
+        assert normalize_import_media_path("client_docs\\ok.pdf") == "client_docs/ok.pdf"
+
+    def test_leading_dot_segment_without_traversal_allowed(self) -> None:
+        assert normalize_import_media_path("./client_docs/ok.pdf") == "./client_docs/ok.pdf"

@@ -5,9 +5,13 @@ import {
   APPROVAL_OFFLINE_WINDOW_S,
   APPROVAL_WINDOW_S,
   approvalWindowSec,
+  base64DecodedBytes,
+  formatApprovalArgs,
   isExpiredOfflineItem,
+  isIrreversibleWriteTool,
   pendingItemToApproval,
   previewToolArgs,
+  requiresFullReadAck,
   taskBadge,
 } from './approval'
 
@@ -83,6 +87,61 @@ describe('展示归一', () => {
     expect(previewToolArgs(undefined)).toBe('')
     expect(previewToolArgs({ a: 1 })).toBe('{"a":1}')
     expect(previewToolArgs({ k: 'x'.repeat(200) }, 50).endsWith('…')).toBe(true)
+  })
+
+  it('formatApprovalArgs 不截断文本字段（超过 160 字也完整保留）', () => {
+    const replacement = `${'甲方应按期支付。'.repeat(30)}【改写结尾】`
+    const result = formatApprovalArgs({ subpath: 'a.docx', original: '不超过', replacement })
+    expect(replacement.length).toBeGreaterThan(160)
+    expect(result.display).toBe(JSON.stringify({ subpath: 'a.docx', original: '不超过', replacement }, null, 2))
+    expect(result.display).toContain('【改写结尾】')
+    expect(result.hasBase64).toBe(false)
+  })
+
+  it('formatApprovalArgs 只把超长 base64 折成字节摘要，可展开原文', () => {
+    const rawBase64 = 'A'.repeat(200)
+    const result = formatApprovalArgs({
+      filename: 'a.pdf',
+      file_content_base64: rawBase64,
+      files: [{ filename: 'b.pdf', base64: rawBase64 }],
+    })
+    expect(result.hasBase64).toBe(true)
+    expect(result.display).toContain('[base64 150 字节]')
+    expect(result.display).not.toContain(rawBase64)
+    expect(result.raw).toContain(rawBase64)
+    // 大小写/短值/非 base64 键均不折叠
+    const short = formatApprovalArgs({ base64: 'QUJD' })
+    expect(short.hasBase64).toBe(false)
+  })
+
+  it('base64DecodedBytes 非法串返回 null，合法串按 RFC 4648 估算字节数', () => {
+    expect(base64DecodedBytes('QUJD')).toBe(3)
+    expect(base64DecodedBytes('QUJDRA==')).toBe(4)
+    expect(base64DecodedBytes('A')).toBeNull()
+    expect(base64DecodedBytes('not base64!')).toBeNull()
+  })
+
+  it('不可逆写工具与技能/记忆写工具要求勾选已读全文', () => {
+    for (const name of [
+      'rewrite_folder_file',
+      'apply_document_revisions',
+      'add_document_comments',
+      'create_folder_file',
+      'upload_contract_for_review',
+      'upload_invoices',
+      'execute_court_filing',
+      'batch_create_cases',
+      'confirm_project_fact',
+    ]) {
+      expect(isIrreversibleWriteTool(name)).toBe(true)
+      expect(requiresFullReadAck(name)).toBe(true)
+    }
+    for (const name of ['delete_file', 'list_cases', 'save_user_skill', 'remember', 'restore_memory']) {
+      expect(isIrreversibleWriteTool(name)).toBe(false)
+    }
+    expect(requiresFullReadAck('save_user_skill')).toBe(true)
+    expect(requiresFullReadAck('remember')).toBe(true)
+    expect(requiresFullReadAck('restore_memory')).toBe(false)
   })
 
   it('taskBadge：任务态映射到 label + 语义色档，非任务态为 null', () => {
