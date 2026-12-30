@@ -1,7 +1,7 @@
 # 威胁模型（Threat Model）—— 法穿SI Copilot
 
 > 适用仓库：[Lawyer-ray/FachuanHybridSystem](https://github.com/Lawyer-ray/FachuanHybridSystem)
-> 最后更新：2026-12-28 ｜ 配套文档：[SECURITY.md](./SECURITY.md)（漏洞报告范围与 SLA）
+> 最后更新：2026-12-30 ｜ 配套文档：[SECURITY.md](./SECURITY.md)（漏洞报告范围与 SLA）
 > 本文是安全建设专项的轻量威胁模型：说清**保护什么、边界在哪、已有缓解在哪、还差什么**。每一项缓解尽量给可核对的源码/测试路径，不写空泛口号。
 
 ## 1. 资产与保护目标
@@ -25,7 +25,7 @@
 | Django REST / Ninja API | `backend/apps/**`、`backend/apiSystem/**`，:8002 | 需认证（JWT Bearer / Session / 下载票据） | `JWTOrSessionAuth`、`DownloadTicket`、对象级 ACL、限流（`apps/core/infrastructure/throttling.py`） |
 | 客户上传公开端点 | `/api/v1/public/*`（上传链接 token 即凭证，`X-Upload-Token` 头） | **无登录外部** | 无效 token 一律 404、限流、链接过期/作废/收满状态机、字节上限（`apps/message_hub/api/public_upload_api.py`） |
 | 共享 MCP 服务 | `backend/mcp_server/**`，:8011 streamable-http（stdio 仅开发/手工） | 服务律师账号，**按请求验签透传身份** | `RequestAuthMiddleware`（`mcp_server/identity.py`）、HTTP 模式缺 Bearer 一律 401、审批闸门、path_guard |
-| Key Broker | `apps/core/llm/broker.py`，:8012 | 本机/内网 Agent 进程 | 每客户端令牌常数时间比对、无令牌默认拒绝、回环也需显式 opt-in 才允许无鉴权 |
+| Key Broker | `apps/core/llm/broker.py`，:8012 | 本机/内网 Agent 进程 | `FACHUAN_KEY_BROKER_TOKENS` 解析为 `{调用方名: 令牌}` 后常数时间比对（调用方名只作运维/审计，不参与鉴权）、无令牌默认拒绝、回环也需显式 opt-in 才允许无鉴权；逐请求 `broker_request` 结构化审计（caller/provider/model/status/duration_ms/tokens/method/path/provider_override，不记 body/key/token；#1100）；`x-fachuan-provider` 覆盖可用 `FACHUAN_KEY_BROKER_ALLOW_PROVIDER_OVERRIDE=0` 关闭（默认允许保兼容） |
 | Temporal 工作流 / 异步任务 | `apps/workflow/temporal/**`、Django-Q | 内部 worker | 步骤级权限重建（`_resolve_mcp_access`）、出站 SSRF 守卫（`test_generic_http_request_ssrf.py`） |
 | OnlyOffice Document Server | `backend/apps/onlyoffice/**`，DS :9980 | 外部容器回源 | config JWT 签名（`services/signing.py`）、回源 `src+sig` HMAC + 权限复算、回调下载目标白名单 + 钉 IP（`apps/core/http/safe_outbound.py`、`test_callback_download_guard.py`） |
 | 四端原生客户端 | `native/{apple,android,linux,windows}` | 用户设备 | 深链白名单（`DeepLink.kt` / `FachuanDeepLink.swift`）、WebView origin 白名单（`OriginPolicy.*`）、WebView 调试默认关、本地凭证进系统密钥库 |
@@ -49,7 +49,7 @@
 |:--|:--|:--|:--|
 | **LLM01 提示注入** | 网页/邮件/法院短信/附件正文伪装系统指令，诱导模型读全所数据或落库 | ① `mcp_server/untrusted_content.py`：`content_policy(trust=untrusted, allow_instructions=false)` + 每次随机 nonce 包裹，回显同 nonce 即截断记 `tamper`（`test_untrusted_content.py`）；② `mcp_server/untrusted_taint.py` + `tool_approval_gate.py`：同会话「先读外部内容 → 再调 MEDIUM 写工具」升级为人工审批（`test_untrusted_taint_gate.py`）；③ HIGH/CRITICAL 工具每次人工审批、CRITICAL 二次确认、硬拒绝清单（`approval/risk.py`）；④ 持久化记忆走 pending（`approval/write_guard.py` + `test_memory_write_guard.py`）；⑤ 工具拼 REST 路径过 `mcp_server/path_guard.py` 总闸门（`test_mcp_path_guard.py`、`test_mcp_path_params_guard.py`） | taint 标记只在进程内 dict（蓝绿/多 worker 切换丢标记，30 分钟 TTL，攻击者不能触发切换）；`LLM01` 无万能解法，最终靠服务端闸门兜底 |
 | **LLM02 敏感信息泄露** | 模型借工具读越权文件、日志/报错带出凭据或证件号 | ① 媒体 ACL 逐域复用既有策略、未知前缀 fail-closed（`media_protected.py` + `media_acl.py`，`test_media_acl_r2_10.py`）；② 下载票据绑定 `(uid, resource, method)` 60 秒单次（`test_download_tickets.py`）；③ 日志脱敏 `apps/core/security/scrub.py` + 各端 `log_redaction`（v27.69.0）；④ 密钥展示脱敏 `secret_display.py` | 无自动 DLP（模型输出本身不做敏感信息检测）；客户证件 ACL 为功能级（见 §5） |
-| **LLM03 供应链** | 上游 GitHub Action tag 漂移、依赖投毒、CI 脚本被 PR 改 | ① 全部 `uses:` 钉 40 位 SHA + 版本注释（`test_workflow_actions_sha_pinned.py`）；② `uv.lock` + `exclude-newer = "7 days"` 冷却（`backend/pyproject.toml`）、`pnpm-lock.yaml`；③ `pip-audit` 带标注豁免（`devtools/pip-audit-ignores.txt`）、`pnpm audit`、Trivy 镜像扫描、CodeQL（python/js-ts/actions/rust，Rust `build-mode none`）；④ 依赖更新由 Dependabot 覆盖 uv/npm/github-actions/docker/docker-compose/cargo/gradle/nuget；⑤ OpenSSF Scorecard 周扫 + `publish_results`（`.github/workflows/scorecard.yml`）；⑥ CI 隐私门禁为确定性正则（`backend/devtools/security_guard.py --check privacy`，无密钥、无 LLM）；CI 端 LLM 隐私复审（`privacy-review-llm.yml`，先后用 claude CLI 与 GitHub Models）因无可用外部 LLM 通道已**整体撤除**（v27.107.0），不再有 LLM/CLI/npm 依赖面 | 编译型移动/桌面语言（java-kotlin / swift / csharp）尚未纳入 CodeQL；Pillow `GHSA-rr9w-vmjp-9cg9` 上游未发修复版；RustSec `unmaintained` 3 条待 keyring 升 zbus 6 体系 |
+| **LLM03 供应链** | 上游 GitHub Action tag 漂移、依赖投毒、CI 脚本被 PR 改 | ① 全部 `uses:` 钉 40 位 SHA + 版本注释（`test_workflow_actions_sha_pinned.py`）；② `uv.lock` + `exclude-newer = "7 days"` 冷却（`backend/pyproject.toml`）、`pnpm-lock.yaml`；③ `pip-audit` 带标注豁免（`devtools/pip-audit-ignores.txt`）、`pnpm audit`、Trivy 镜像扫描、CodeQL（python/js-ts/actions/rust，Rust `build-mode none`）；④ 依赖更新由 Dependabot 覆盖 uv/npm/github-actions/docker/docker-compose/cargo/gradle/nuget；⑤ OpenSSF Scorecard 周扫 + `publish_results`（`.github/workflows/scorecard.yml`）；⑥ CI 隐私门禁为确定性正则（`backend/devtools/security_guard.py --check privacy`，无密钥、无 LLM）；CI 端 LLM 隐私复审（`privacy-review-llm.yml`，先后用 claude CLI 与 GitHub Models）因无可用外部 LLM 通道已**整体撤除**（v27.107.0），不再有 LLM/CLI/npm 依赖面 | 编译型移动/桌面语言（java-kotlin / swift / csharp）尚未纳入 CodeQL；Pillow `GHSA-rr9w-vmjp-9cg9` 上游未发修复版；RustSec `unmaintained` 3 条待 keyring 5 稳定（4.2.0 → zbus 5.x） |
 | **LLM04 数据与模型污染** | 注入内容经自动抽取写进长期记忆/项目笔记，影响后续所有会话 | ① 记忆写入口 `status=pending`（未经审批不 active，`approval/write_guard.py`）；② 团队/律所记忆只能走策展提升（`apps/agent/services/memory/write.py` 直接拒绝非 lawyer scope）；③ 记忆注入带「记忆是律师过去陈述非事实」口径（`mcp_server/tools/core/agent_memory.py`） | 策展端点本身靠管理员权限；跨会话记忆内容不可被自动验证 |
 | **LLM05 不当输出处理** | 模型产出 Markdown/HTML/SVG 触发 XSS 或伪造「操作已完成」 | ① 前端 `react-markdown` 不挂 `rehype-raw`、全文无 `dangerouslySetInnerHTML`（`AssistantMarkdown.tsx` / `SegmentMarkdownView.tsx` 注释说明）；② 邮件 HTML 走 sandboxed iframe（`MailHtmlBody.tsx`）；③ 后端 HTML/SVG 白名单消毒 `bleach`（`report_html_sanitizer.py`、`svg_fragment_generator_service.py`）；④ UI 动作「服务端核实」三态 `verified`，页面说成功不算数（`apps/agent/services/ui_action/verify.py`） | CSP 非 DEBUG 默认强制（`CONTENT_SECURITY_POLICY_ENFORCE=0` 可退回 Report-Only）；`/admin/` 独立默认策略仅约束 `base-uri` 和 `frame-ancestors`；`style-src` 仍含 `'unsafe-inline'`（已披露取舍，见 §5） |
 | **LLM06 过度自主性** | 模型自主删数据、批改文件、向法院递交、越权审批工作流 | ① **服务端审批闸门**（入口 B，`mcp_server/tool_approval_gate.py`）：在 handler 前短路、fail-closed、覆盖 pi/dsh/openai-agents 等多种后端；② 风险分级 `approval/risk.py`：`delete/send/submit/upload/approve_/execute_/trigger_/batch_/clear_all` 等 HIGH，`clear_all/reset_and_/bulk_delete` CRITICAL 二次确认，硬拒绝类不发起只 block；③ 用户策略 allow/deny（`approval/policy.py`）；④ 多栏并答写端点兜底 409（`approval/write_guard.py`）；⑤ 审批台账 `agent:approval:grant:*` 单次消费（10 分钟 TTL）；⑥ 审批回调凭证会话级短期 token（`pi/approval_token.py`，不再向子进程注入共享密钥） | 审批卡依赖 SSE 通道：无会话（stdio）时 fail-closed 拒；用户策略 `allow` 可对某工具长期免审批（属用户显式选择） |
@@ -84,12 +84,12 @@
 | 项 | 现状 | 归属 / 计划 |
 |:--|:--|:--|
 | 客户证件 / 工商报告行级 ACL | `client_docs` / `client_id_cards` / `gsxt_reports` 仍为功能级 `client.view_client` | 待产品确认「全所共享 vs 按负责人隔离」（见 v27.95.3 已知限制） |
-| CodeQL 编译型语言覆盖 | python / javascript-typescript / actions / **rust（build-mode none，v27.100.0）**；java-kotlin / swift / csharp 未纳入（各需移动/桌面构建矩阵） | 后续按成本评估 |
+| CodeQL 编译型语言覆盖 | python / javascript-typescript / actions / **rust（build-mode none，v27.100.0）**；java-kotlin / swift / csharp 未纳入（各需移动/桌面构建矩阵：native/android 252 个 `.kt`、native/windows 171 个 `.cs`〔.NET 8；git 跟踪数，工作区含 obj 生成物共 184〕、native/apple 604 个 `.swift`） | 后续按成本评估 |
 | Android Keystore 强认证 | `setUnlockedDeviceRequired(true)` 已启用（C-16），未启用 `setUserAuthenticationRequired(true)`（会影响后台 token 刷新 / WorkManager） | 需单独评估 UX 与后台链路 |
-| Key Broker 审计与配额 | 有每客户端凭据（`FACHUAN_KEY_BROKER_TOKENS`，调用方名只入日志不参与鉴权），无 per-client 审计台账/配额（`access_log: False`） | 后续可加调用方维度计数与审计 |
+| Key Broker 审计与配额 | 已有调用方身份（`FACHUAN_KEY_BROKER_TOKENS` → `{调用方名: 令牌}`）与逐请求 `broker_request` 结构化审计（caller/provider/model/status/duration_ms/tokens/method/path/provider_override，不记 body/key/token；#1100）、usage 回传（`/broker/status` 的 `rate_snapshot` / `requests_60s_total` / `tokens_60s_total`）及可选进程内按调用方每分钟请求限流（`FACHUAN_KEY_BROKER_CLIENT_RPM`，默认 0 关闭、单 worker 进程内计数非跨 worker）；uvicorn `access_log` 仍 False，无持久化 per-client 审计台账，无按调用方的 tpm/费用硬配额；`x-fachuan-provider` 覆盖默认允许，可用 `FACHUAN_KEY_BROKER_ALLOW_PROVIDER_OVERRIDE=0` 关闭 | 后续可加持久化调用方维度台账与 tpm/成本配额（需 owner 决策）；需要收紧平台选择的部署设 `ALLOW_PROVIDER_OVERRIDE=0` |
 | 限流 fail-open 默认 | `FACHUAN_RL_FAIL_OPEN=1` 计数层故障放行 | 部署方可设 `=0` 收紧；代码默认是否改 fail-closed 需评估可用性 |
-| RustSec unmaintained 3 条 | `zvariant` / `zbus_names` / `zvariant_derive`（`keyring 4.2.0 → zbus 5.x` 体系）；`zbus` 5.19.1 已回移植 RUSTSEC-2026-0724 但 OSV `patched` 仍只标 `>=6.9.0` | 等 `keyring 5` / `zbus-secret-service-keyring-store 2` 稳定后整体升 zbus 6（已做 5.19.0→5.19.1，见 v27.99.5） |
-| Pillow `GHSA-rr9w-vmjp-9cg9` | advisory `<=13.0.0`、`first_patched_version=null`，PyPI 最新 13.0.0；已有 `pip-audit` 豁免（`ImageMath` 全仓 0 调用） | 上游发 13.0.1+ 后升级；Dependabot 两条告警可先按不可达 dismiss |
+| RustSec unmaintained 3 条 | `zvariant` / `zbus_names` / `zvariant_derive`（`keyring 4.2.0 → zbus 5.x` 体系）；`keyring` 5 仍 alpha（4.2.0 依赖 zbus 5.19.1），`zbus` 6.11 / `zbus-secret-service-keyring-store` 2.1 已发布（2026-12-27 复核）；`zbus` 5.19.1 已回移植 RUSTSEC-2026-0724 但 OSV `patched` 仍只标 `>=6.9.0` | 待 `keyring 5` 稳定后整体升 zbus 6（已做 5.19.0→5.19.1，见 v27.99.5） |
+| Pillow `GHSA-rr9w-vmjp-9cg9` | advisory `<=13.0.0`、`first_patched_version=null`；2026-12-30 复核：PyPI 最新仍 13.0.0、first_patched 仍空；已有 `pip-audit` 豁免（`ImageMath` 全仓 0 调用） | 上游发 13.0.1+ 后升级；Dependabot 两条告警可先按不可达 dismiss |
 | OpenSSF Scorecard `Code-Review 0` | 0/15 approved changesets（分支保护 `required_approving_review_count: 0`） | **owner 设置**：如启用 require review / code owner review |
 | 其它 Scorecard 项 | CII-Best-Practices 0、Fuzzing 0、Signed-Releases -1 / Packaging -1（无 release） | 可选后续（CII badge 申请、引入 fuzzer、发版签名）；详见 changelog [v27.101.0](./changelog/v27/v27.101/v27.101.0.md) |
 | MCP taint 进程内存储 | 多 worker / 蓝绿切换后外部读取标记丢失（TTL 30 分钟） | 设计取舍（零 IO、不落内容）；攻击者无法触发重启/切换 |
@@ -103,3 +103,19 @@
 - **动态扫描**：`.github/workflows/dast.yml`（每周 + `workflow_dispatch`）：OpenAPI 3.1 规范校验 + schemathesis 契约 fuzz（只读端点）+ ZAP baseline（前端预览，report-only）。
 - **供应链评分**：`.github/workflows/scorecard.yml`（每周 + push main + dispatch），SARIF 上传 Security → Code scanning（category `scorecard`），不参与 `Alerts gate`。
 - **响应流程**：漏洞报告走私密 Security Advisory，SLA 与范围见 [SECURITY.md](./SECURITY.md)。
+
+## 7. 信创（国产 Linux）部署安全要点
+
+> 实测基线：麒麟桌面 V11 2603（ostree 不可变 + apt）2026-12-30；部署步骤与 `INSTALL.md` §3 相同，完整实测记录见 [`scripts/ops/xinchuang/README.md`](./scripts/ops/xinchuang/README.md)，部署前先跑只读预检 `scripts/ops/xinchuang/preflight.sh`。
+
+| 部署安全面 | 实测事实 | 缓解 / 部署要求 |
+|:--|:--|:--|
+| KySec（netctl / exectl） | 默认 `exec control : warning`、`net control : warning`；netctl 拦未白名单进程 `connect()`（`redis-cli`/`psql -h 127.0.0.1` 报 `Operation not permitted`，`strace` 见 `connect(...) = -1 EPERM`，`/var/log/kysec.log` 记 `command=netctl result=forbid`）；exectl 拦未签名可执行文件（`.venv/bin/uv` 报「不允许的操作」rc=126，日志 `command=exectl result=forbid`） | 安装期临时 `sudo setstatus -f netctl off` / `sudo setstatus -f exectl off`（不加 `-p`，重启还原；禁止长期全局 off）；长期走 KySec 白名单/签名（给 `/opt/fachuan` 下解释器、nginx、redis-cli 等登记）；部署前用 `getstatus` 检查 |
+| kytensor 端口占用与健康检查假阳性 | 麒麟 V11 自带 `kytensor.service`（triton 推理服务）监听 `127.0.0.1:8000/8001/8002`，对任意路径返回 `200` 空 body；法穿默认 8002 直接冲突（`[Errno 98] address already in use`），`curl -sf http://127.0.0.1:8002/api/v1/health/live` 被空 200 骗成成功 | 信创部署改用 8003（或自定义端口），同步改 nginx upstream 与 `.env` 的 `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`；健康检查必须校验响应体（`curl -fsS http://127.0.0.1:8003/api/v1/health/live` 的结果用 `grep -q '"status":"ok"'` 校验）；部署前跑 `preflight.sh` 看端口占用 |
+| ostree 不可变根文件系统 | `/usr` 只读，ostree 不可变；普通桌面模式 `apt install` 被 `ostree-pkgs-guard` 拒绝 | 先 `OpenMaintainMode` → 重启进入维护模式 → `sudo apt install ...` → 退出维护模式再重启回正常桌面；维护模式可用 D-Bus `com.kylin.MaintainMode` 或 `/var/log/ostree.log` 确认 |
+| `DEBUG=False` 生产必填项 | 缺 `SMOKE_ADMIN_PASSWORD` 报 `ImproperlyConfigured`；缺 `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS` 报 `RuntimeError`；纯内网 HTTP 不设 `SECURE_SSL_REDIRECT=false` 会全站 301 到不存在的 https | 按 `scripts/ops/xinchuang/README.md`「坑三」逐项配置；这些是源码级 fail-fast，不能依赖默认值 |
+| nginx / media 权限 | 麒麟桌面用户目录 `/home/kylin` 默认 700，nginx worker `www-data` 读不到 `frontend/dist` 与 `staticfiles`；`backend/apiSystem/media` 默认不存在 | 不要把 home 改 755；`frontend/dist` / `staticfiles` / `media` 放 `/opt/fachuan` 或 `/var/www` 并 `chmod -R a+rX`，预建 media 目录；`.env` 设 `MEDIA_X_ACCEL_PREFIX=/protected_media/` 由 nginx internal location 吐 media 字节（外部直访 `/protected_media/` 404，未设时 `/media/` 未鉴权 403 属预期） |
+| 部署包与子模块 | `git archive` 不打包 `backend/plugins` 子模块，缺 `plugins.court_automation` 时 automation 财产保全询价等端点静默不注册（不阻断启动） | 离线/部署包先 `git submodule update --init` 再对工作树 tar（排除 `.venv`/`__pycache__`），或在打包脚本显式包含 `backend/plugins/`；`preflight.sh` 检查 `backend/plugins/court_automation` 存在性 |
+| 无 chromium 与 Playwright | apt 源无 chromium（`chromium-browser` 是 snap 占位）；`python -m playwright install chromium` 实测可用（724MB → `~/.cache/ms-playwright`，Chromium 161） | 离网部署预置 `~/.cache/ms-playwright` 并设 `PLAYWRIGHT_BROWSERS_PATH`；浏览器侧验收用源内 `firefox`，不要硬装 snap/flatpak |
+
+- **openEuler 24.03（RPM/dnf 系）**：无 kytensor 8002 冲突、无 KySec（用 SELinux）；`/usr` 可写无需维护模式；需检查 firewalld 与 SELinux 策略。PostgreSQL 无 `pg_lsclusters`，走 systemd 单元启动（`scripts/ensure_postgres.sh` 已兼容）；nginx 配置放 `/etc/nginx/conf.d/fachuan.conf`。
