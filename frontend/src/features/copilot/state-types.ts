@@ -208,6 +208,10 @@ export interface CopilotState extends AgentBackendSelection {
   answerAgents: string[]
   /** 切换本轮参与的 agent（只影响下一轮，不重跑已发出的提问） */
   toggleAnswerAgent: (kind: string) => void
+  /** 本轮各栏指定的角色（`kind → 注入文本`；没有键 = 不发送 `role` 字段） */
+  answerRoles: Record<string, string>
+  /** 给某一栏指定角色（空串 = 取消指定，回落无角色） */
+  setAnswerRole: (kind: string, role: string) => void
   /** 拖拽/选择加入待发附件（前端预检不过的拒绝并提示） */
   addAttachmentFiles: (files: FileList | File[]) => void
   /** 移除一个待发附件 */

@@ -453,6 +453,37 @@ describe('AnswerAgentMenu：每行的模型下拉（规格 4.1）', () => {
     expect(screen.getByText(quota(2))).toBeTruthy()
   })
 
+  it('已勾选行显示角色选择，选预设回调 (kind, 角色注入文本)', () => {
+    const onSelectRole = vi.fn()
+    renderMenu({ selected: ['pi'], onSelectRole })
+    openMenu()
+    const select = screen.getByLabelText('Pi 的角色') as HTMLSelectElement
+    // 4 个内置预设都在选项里（角色名 → 注入文本）
+    expect(Array.from(select.options).map((o) => o.textContent)).toContain('我方律师')
+    expect(Array.from(select.options).map((o) => o.textContent)).toContain('法官视角')
+    fireEvent.change(select, { target: { value: 'judge' } })
+    expect(onSelectRole).toHaveBeenCalledWith(
+      'pi',
+      '你是**审理本案的法官**：中立审慎，按证据与法律要件逐项分析，指出双方主张哪一方更可能被采纳及理由。',
+    )
+  })
+
+  it('选「自定义…」出现输入框，输入的角色文本实时回调', () => {
+    const onSelectRole = vi.fn()
+    renderMenu({ selected: ['pi'], onSelectRole })
+    openMenu()
+    fireEvent.change(screen.getByLabelText('Pi 的角色'), { target: { value: '__custom__' } })
+    const input = screen.getByLabelText('Pi 的自定义角色') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '你是仲裁员' } })
+    expect(onSelectRole).toHaveBeenCalledWith('pi', '你是仲裁员')
+  })
+
+  it('没勾选的行不渲染角色选择', () => {
+    renderMenu({ onSelectRole: vi.fn() })
+    openMenu()
+    expect(screen.queryByLabelText('Pi 的角色')).toBeNull()
+  })
+
   it('可用行只渲染名字，不再拖一行产品介绍', () => {
     renderMenu({ selected: [] })
     openMenu()
