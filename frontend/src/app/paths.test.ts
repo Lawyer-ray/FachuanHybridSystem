@@ -27,6 +27,7 @@ import {
   registerPath,
   ROUTES,
   settings,
+  tools,
 } from './paths'
 
 describe('paths：项目类路径', () => {
@@ -108,6 +109,11 @@ describe('paths：材料预处理与公开入口', () => {
   it('登录页与设置页', () => {
     expect(loginPath()).toBe('/login')
     expect(settings()).toBe('/settings')
+  })
+
+  it('小工具页：ROUTES.tools 与 tools() 同源（/tools）', () => {
+    expect(ROUTES.tools).toBe('/tools')
+    expect(tools()).toBe('/tools')
   })
 
   it('注册页（登录页「立即注册」入口）', () => {

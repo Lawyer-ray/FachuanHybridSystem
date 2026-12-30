@@ -259,6 +259,21 @@ python -m playwright install chromium   # 2m37s，724MB → ~/.cache/ms-playwrig
   无需维护模式，但需按常规检查防火墙（firewalld）与 SELinux 策略。
 - 无 kytensor 8002 冲突（麒麟桌面 V11 特有）；无 KySec（openEuler 用 SELinux）。
 
+### openEuler 24.03 aarch64 整机实测（qemu-system-aarch64 TCG）
+
+openEuler 24.03-LTS-SP3 aarch64 整机 VM（`qemu-system-aarch64` TCG 无 KVM，4 vCPU / 8 GiB，UEFI AAVMF + GICv3；2026-12-30 实测）：
+
+| 项目 | 实测结果 |
+|:--|:--|
+| 系统 | `uname -m` = `aarch64`，内核 6.6.0-132，**glibc 2.38**，**Python 3.11.6**（唯一系统 python，无 3.12） |
+| **CPU 型号坑** | libvirt 必须 `<cpu mode='custom' match='exact'><model>neoverse-n1</model>`；`<cpu mode='maximum'>`（=`-cpu max`）**卡死在 UEFI**（VNC 只显示 "Display output is not active."、串口 0 字节、19 分钟无 DHCP 租约）；`neoverse-n1` / `cortex-a72` / `cortex-a57` 均 ~4s 进内核。libvirt 只认 `maximum`（不接受 `max`）。只影响 QEMU 验证环境，不影响真机 |
+| 包可得性 | 与 x86_64 **同缺** python3.12 / libreoffice / chromium / valkey / webkitgtk6.0 / noto-cjk；**同有** PostgreSQL 15.20 + 17.7、redis 7.2.16、nginx 1.24（实装 `curl -sI` 200）、nodejs 20.18.2（< 项目 >=22.13） |
+| aarch64 轮子 | venv（cp311，`--only-binary=:all:`）实装 `cryptography 51.0.1`、`onnxruntime 1.32.0`（CPUExecutionProvider；MatMul opset 13 推理输出与 numpy `@` 一致）、`psycopg 3.3.11`（`psycopg.pq.__impl__ == 'binary'`）均装得上、import 得动、算得对；cp312 轮需二期复核 |
+| TCG 慢多少 | **慢 10–88×**：boot 2m53.8s（x86_64 KVM 秒级）、`sum(range(10**7))` 3.54s vs 0.14s（~25×）、sh 300k 循环 40.8s vs 0.46s（~88×）；是模拟器慢，不是 aarch64 本身慢 |
+
+- **未做整机法穿部署**：未跑「装系统包 → venv 离线安装 → 启服务 → 浏览器回归」全链路（TCG 慢 10–88×，未据此上 full-stack）。要测可照 x86_64 流程（`preflight.sh` 只读预检无 x86 硬门槛、dnf 命令、systemd unit 行为同 x86）+ 离线包 `--arch aarch64`（见 `scripts/ops/offline/README.md`）。
+- 待解卡点：Playwright 官方 aarch64 Chromium 只认 ubuntu*/debian* arm64（未实测 `playwright install`）、nodejs 20.18.2 < >=22.13、libreoffice/chromium 无 dnf 包。
+
 ## pg_trgm 校验
 
 后端依赖 `pg_trgm`（模糊匹配/相似度检索）。建库并跑完迁移后，用下面命令确认扩展与版本：
