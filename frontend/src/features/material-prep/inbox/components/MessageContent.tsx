@@ -1,12 +1,13 @@
+import { useEffect, useRef } from 'react'
 import { Download, Eye, ExternalLink, Loader2 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { errMessage } from '@/lib/errors'
 import { getInboxMessage } from '../api'
-import { attachmentDisplayName, attachmentMetaLabel } from '../domain'
+import { attachmentDisplayName, attachmentMetaLabel, firstPreviewableAttachmentIndex } from '../domain'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
-import { useAttachmentPreview } from '../hooks/use-attachment-preview'
+import { useAttachmentPreview, type AttachmentPreviewTarget } from '../hooks/use-attachment-preview'
 import type { InboxDetail, MessageContentRow, ReturnedFiling } from '../types'
 import { AttachmentThumb } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
@@ -71,17 +72,32 @@ export function MessageContent({
     // 由列表失效负责，详情不必反复重拉
     staleTime: 5 * 60_000,
   })
-  const preview = useAttachmentPreview()
+  const {
+    target: previewTarget,
+    open: openPreview,
+    close: closePreview,
+    select: selectPreview,
+  } = useAttachmentPreview()
+  const detailData = detail.data
+  // 每条消息只自动挑一次默认预览：用户手动收起预览（close → target=null）后
+  // 详情重渲染 / 父级重绘不能再把它顶回来，否则「关闭」会变成点不动。
+  const autoPreviewedMessageRef = useRef<number | null>(null)
 
-  // 附件预览直接占据侧栏内容区（不再弹居中 Dialog）：同层不再同时显示正文/操作按钮，
-  // 外层 h-full min-h-0 把高度约束交给侧栏，预览内部 viewer 自己滚动。
-  if (preview.target) {
-    return (
-      <div className="h-full min-h-0 min-w-0 overflow-hidden">
-        <AttachmentPreview target={preview.target} onClose={preview.close} onSwitch={preview.select} />
-      </div>
-    )
-  }
+  // 消息详情加载完成就自动内联预览第一份可预览附件（PDF / 图片），
+  // 不再要求先点眼睛。只挑一次、只让 AttachmentViewer 加载当前那一份，
+  // 不预取全部附件字节，也不标已读、不跳二级页面。
+  useEffect(() => {
+    if (!detailData) return
+    if (autoPreviewedMessageRef.current === detailData.id) return
+    const attachments = detailData.attachments ?? []
+    const index = firstPreviewableAttachmentIndex(attachments)
+    if (index < 0) return
+    autoPreviewedMessageRef.current = detailData.id
+    // 同一条消息已有选中项（例如用户已手动切换附件）不覆盖；
+    // 但不同消息的旧 target 必须让位，否则新消息会显示上一条的附件。
+    if (previewTarget?.messageId === detailData.id) return
+    openPreview({ messageId: detailData.id, subject: detailData.subject, attachments, index })
+  }, [detailData, previewTarget, openPreview])
 
   return (
     <div className="space-y-3">
@@ -91,7 +107,15 @@ export function MessageContent({
       {detail.isError && (
         <ErrorBlock error={detail.error} fallback={errMessage(detail.error, '正文加载失败')} />
       )}
-      {detail.data && <MessageBody detail={detail.data} onPreview={preview.open} />}
+      {detailData && (
+        <MessageBody
+          detail={detailData}
+          onPreview={openPreview}
+          previewTarget={previewTarget}
+          onClosePreview={closePreview}
+          onSwitchPreview={selectPreview}
+        />
+      )}
 
       {/* 邮件才做合同匹配：一张网/短信是法院送达，与「我方在办项目」没有对应关系；
           材料包本身就是项目的产物，反向匹配没有意义。 */}
@@ -113,21 +137,34 @@ export function MessageContent({
 function MessageBody({
   detail,
   onPreview,
+  previewTarget,
+  onClosePreview,
+  onSwitchPreview,
 }: {
   detail: InboxDetail
   onPreview: ReturnType<typeof useAttachmentPreview>['open']
+  previewTarget: AttachmentPreviewTarget | null
+  onClosePreview: () => void
+  onSwitchPreview: (index: number) => void
 }) {
   const hasText = Boolean(detail.body_text?.trim())
   const hasHtml = Boolean(detail.body_html?.trim())
   const attachments = detail.attachments ?? []
   const open = useAttachmentOpener(detail.id)
+  const activePreview = previewTarget?.messageId === detail.id ? previewTarget : null
+  // 附件名 / 眼睛按钮统一语义：预览已在该消息上就切换当前附件，否则重新展开。
+  // 关闭按钮只收起预览块；点任一份附件可从收起态再打开。
+  const selectOrOpenPreview = (index: number) => {
+    if (activePreview) onSwitchPreview(index)
+    else onPreview({ messageId: detail.id, subject: detail.subject, attachments, index })
+  }
 
   return (
     <div className="space-y-3">
       {attachments.length > 0 && (
         <section>
           <h3 className="mb-1.5 text-meta font-semibold text-muted-foreground">附件</h3>
-          <ul className="space-y-1">
+          <ul className="space-y-1" aria-label="附件清单">
             {attachments.map((att, index) => (
               <li
                 key={att.part_index}
@@ -137,7 +174,7 @@ function MessageBody({
                 <AttachmentThumb messageId={detail.id} attachment={att} className="h-9 w-7" />
                 <button
                   type="button"
-                  onClick={() => onPreview({ messageId: detail.id, subject: detail.subject, attachments, index })}
+                  onClick={() => selectOrOpenPreview(index)}
                   className="min-w-0 flex-1 text-left"
                   title={`预览 ${attachmentDisplayName(att)}`}
                 >
@@ -148,7 +185,7 @@ function MessageBody({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onPreview({ messageId: detail.id, subject: detail.subject, attachments, index })}
+                  onClick={() => selectOrOpenPreview(index)}
                   className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
                   aria-label="预览附件"
                   title="预览（应用内）"
@@ -187,6 +224,20 @@ function MessageBody({
             ))}
           </ul>
         </section>
+      )}
+
+      {activePreview && (
+        <div
+          data-testid="inline-attachment-preview"
+          className="h-[min(calc(var(--app-vh)*60),560px)] min-h-[240px] w-full min-w-0 overflow-hidden rounded-card border border-border bg-card"
+        >
+          <AttachmentPreview
+            target={activePreview}
+            onClose={onClosePreview}
+            onSwitch={onSwitchPreview}
+            embedded
+          />
+        </div>
       )}
 
       {hasText ? (

@@ -24,8 +24,9 @@ const ZOOM_STEPS = [1, 1.5, 2] as const
  * 过去，判断哪条要进材料预处理；真要精读/批注仍进材料预处理阅读器（那里的
  * 页面组件带 OCR、框选、切分）。所以本弹窗刻意只做四件事：看、翻页、缩放、下载。
  *
- * 预览不再走居中弹窗：它直接占据消息详情侧栏的内容区（外层 `h-full min-h-0`，
- * 查看器内部自己滚动），翻页、缩放、下载与多附件切换逻辑不变。
+ * 预览不再走居中弹窗：消息详情里通过 `embedded` 嵌在内容流的卡片中（外层给定
+ * 明确高度，查看器内部自己滚动），列表行/卡片墙的独立调用方保持原样。翻页、
+ * 缩放、下载与多附件切换逻辑不变。
  *
  * 三条不许违反的约束：
  * 1. **不标已读**。打开预览不等于「我看过这条消息了」——收件箱的未读是按消息
@@ -37,11 +38,14 @@ export function AttachmentPreview({
   target,
   onClose,
   onSwitch,
+  embedded = false,
 }: {
   target: AttachmentPreviewTarget
   onClose: () => void
   /** 切到第 index 份附件（多附件时的左侧栏 / 左右方向键） */
   onSwitch: (index: number) => void
+  /** 嵌在消息详情内容流里：外框/高度由外层卡片给，头部不再重复主题行 */
+  embedded?: boolean
 }) {
   const attachment = target.attachments[target.index]
   const [page, setPage] = useState(1)
@@ -98,11 +102,14 @@ export function AttachmentPreview({
   return (
     <section
       aria-label="附件预览"
-      className="flex h-full min-h-0 w-full min-w-0 flex-col gap-0 overflow-hidden"
+      className={cn(
+        'flex h-full min-h-0 w-full min-w-0 flex-col gap-0 overflow-hidden',
+        embedded && 'bg-card',
+      )}
       onKeyDown={onKeyDown}
     >
       <PreviewHeader
-        subject={target.subject}
+        subject={embedded ? '' : target.subject}
         attachment={attachment}
         onDownload={() => attachment && void opener.run(attachment.part_index, 'download')}
         downloading={opener.pending?.kind === 'download'}
@@ -131,12 +138,12 @@ export function AttachmentPreview({
         </div>
       </div>
 
-      <footer className="flex flex-none items-center gap-3 border-t border-border px-4 py-2">
+      <footer className="flex flex-none items-center gap-3 border-t border-border px-4 py-2 max-[480px]:gap-1 max-[480px]:px-2">
         <div className="flex items-center gap-1">
           <IconButton label="上一页" disabled={!pageable || page <= 1} onClick={() => goPage(-1)}>
             <ChevronLeft className="h-4 w-4" />
           </IconButton>
-          <span className="min-w-[68px] text-center text-meta tabular-nums text-muted-foreground">
+          <span className="min-w-[68px] text-center text-meta tabular-nums text-muted-foreground max-[480px]:min-w-[48px]">
             {pageable ? `${page} / ${numPages}` : isPdf ? (numPages > 0 ? `共 ${numPages} 页` : '') : ''}
           </span>
           <IconButton label="下一页" disabled={!pageable || page >= numPages} onClick={() => goPage(1)}>
@@ -223,7 +230,7 @@ function PreviewRail({
   onSelect: (index: number) => void
 }) {
   return (
-    <aside className="w-[188px] flex-none overflow-y-auto border-r border-border bg-secondary/20 p-2">
+    <aside className="w-[188px] flex-none overflow-y-auto border-r border-border bg-secondary/20 p-2 max-[480px]:w-[112px]">
       <p className="px-1 pb-1.5 text-micro font-semibold text-muted-foreground">{attachments.length} 个附件</p>
       <ul className="space-y-1">
         {attachments.map((att, index) => (
