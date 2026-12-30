@@ -519,6 +519,10 @@ class RunContext:
     #: 只注 override，不叠加 ``skill_block``：试跑要验证的正是「只装这一条会怎样」。
     skill_block_override: str | None = None
 
+    #: 每栏角色说明，仅在后端支持 per-turn 系统提示追加时注入（如 pi /
+    #: claude-agent）；空串 = 不加角色说明（与引入本字段前行为逐字一致）。
+    role_prompt: str = ""
+
     #: 是否为后台低优先级运行（如常驻观察者 / 影子对照）。
     #: ``True`` 时 ``pydantic-ai`` 走独立的后台并发槽池（``get_background_run_slots``），
     #: 绝不挤占前台 ``/bot`` 交互对话的并发执行位。常规对话恒为 ``False``。

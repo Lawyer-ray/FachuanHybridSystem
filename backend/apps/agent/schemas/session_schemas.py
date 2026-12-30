@@ -86,6 +86,8 @@ class AgentSpecIn(Schema):
     #: ``xhigh`` / ``max``）；空/``None`` = 平台默认（与引入本字段前的行为一致）。
     #: 各 harness 的合法档位见 ``GET /agent/backends`` 的 ``thinking_levels``。
     thinking_level: str | None = None
+    #: 本栏的角色说明（一段文本，注入该栏系统提示）；空/``None`` = 不加角色说明。
+    role: str | None = None
 
 
 class MessageIn(Schema):
