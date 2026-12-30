@@ -282,3 +282,4 @@ PostgreSQL 大版本，需要补装与 `postgresql-16`/`postgresql-server` 匹�
   `scripts/ops/systemd/fachuan-web.service` 差异只有端口 8002→8003、workers 与可选的 hardening 项；不要为此改模板默认值，信创环境用端口覆盖。
 - 无 valkey 的发行版按 `redis-server` 部署即可（协议兼容），不要为了 valkey 去装非官方源。
 - 源内没有 chromium 时不要硬装 snap/flatpak；浏览器侧验收使用 `firefox`，爬虫用 Playwright 自带的 Chromium。
+- 旧 Chromium 内核（105–118）打开 PDF：`frontend/src/lib/pdf/pdfjs.ts` 已改引 `pdfjs-dist/legacy/build/pdf.mjs`（自带 core-js polyfill，但不含 `Promise.withResolvers`），worker 走自有入口 `frontend/src/lib/pdf/pdf.worker.entry.ts`（先注入 `polyfills.ts` 再引 legacy worker bundle，覆盖 worker 独立上下文）；已用 Playwright Chromium 删掉现代 API 模拟旧内核跑通 `loadPdfDocument`（真机旧内核未验证）。

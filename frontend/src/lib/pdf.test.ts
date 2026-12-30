@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// mock pdfjs-dist：单测只关心 pdf.ts 对 getDocument 的调用契约（副本传参 / wasmUrl / 缓存语义），
+// mock pdfjs-dist legacy build：单测只关心 pdf.ts 对 getDocument 的调用契约（副本传参 / wasmUrl / 缓存语义），
 // 不渲染真实 PDF。
-vi.mock('pdfjs-dist', () => ({
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
   getDocument: vi.fn(),
 }))
 
-import { getDocument } from 'pdfjs-dist'
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import {
   PDF_RENDER_MAX_WIDTH,
   PDF_RENDER_WIDTH,
