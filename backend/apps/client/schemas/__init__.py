@@ -30,6 +30,11 @@ from .enterprise_schemas import (
     EnterpriseCompanyProfileOut,
     EnterpriseCompanySearchOut,
     EnterpriseDuplicateClientOut,
+    EnterprisePartyEnrichCandidateOut,
+    EnterprisePartyEnrichIn,
+    EnterprisePartyEnrichItemOut,
+    EnterprisePartyEnrichOut,
+    EnterprisePartyEnrichPartyIn,
 )
 from .gsxt_report_schemas import GsxtReportSubmitOut, GsxtReportTaskOut
 from .identity_doc_schemas import (
@@ -67,6 +72,11 @@ __all__ = [
     "EnterpriseCompanyProfileOut",
     "EnterpriseCompanySearchOut",
     "EnterpriseDuplicateClientOut",
+    "EnterprisePartyEnrichCandidateOut",
+    "EnterprisePartyEnrichIn",
+    "EnterprisePartyEnrichItemOut",
+    "EnterprisePartyEnrichOut",
+    "EnterprisePartyEnrichPartyIn",
     "GsxtReportSubmitOut",
     "GsxtReportTaskOut",
     "IdCardValidateIn",
