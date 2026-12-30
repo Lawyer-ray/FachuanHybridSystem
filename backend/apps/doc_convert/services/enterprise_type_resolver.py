@@ -121,7 +121,7 @@ def _parse_markdown_type(text: str) -> str:
     return ""
 
 
-def _resolve_with_provider(service: Any, company_name: str, provider: str) -> str:
+def _resolve_with_provider(service: Any, company_name: str, provider: str | None) -> str:
     try:
         search = service.search_companies(keyword=company_name, provider=provider, include_raw=False)
     except _NARROW_EXCEPTIONS as exc:
