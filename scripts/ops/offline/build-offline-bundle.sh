@@ -37,7 +37,13 @@ Options:
   --onlyoffice-tar FILE     把 OnlyOffice 离线镜像 tar 复制进 <output-dir>/
   -h, --help                显示本帮助
 
-依赖：uv（导出锁定依赖）、pip（下载 wheel）、tar、sha256sum、git。
+依赖：uv（导出锁定依赖）、pip（下载 wheel；缺失时回退到 `uv tool run --from pip pip`）、
+      tar、sha256sum、git。
+
+环境变量：
+  TARGET_MAX_GLIBC_MINOR    目标机 glibc 次版本上限（默认 38 = 麒麟 V11 glibc 2.38）；
+                            会下载所有 manylinux_2_5..manylinux_2_<上限>_x86_64 及
+                            manylinux2014/2010/1_x86_64 的 wheel。
 EOF
 }
 
@@ -71,6 +77,8 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
+# pip：优先系统 pip，其次仓库自带的 backend/.venv/bin/pip，最后用 uv 起的临时 pip
+# （`uv tool run --from pip pip`，只下 pip 本体，不需要 root/apt）。
 PIP_CMD=()
 if command -v pip3 >/dev/null 2>&1; then
   PIP_CMD=(pip3)
@@ -78,9 +86,11 @@ elif command -v pip >/dev/null 2>&1; then
   PIP_CMD=(pip)
 elif command -v python3 >/dev/null 2>&1 && python3 -m pip --version >/dev/null 2>&1; then
   PIP_CMD=(python3 -m pip)
+elif [[ -x "$REPO_ROOT/backend/.venv/bin/pip" ]]; then
+  PIP_CMD=("$REPO_ROOT/backend/.venv/bin/pip")
 else
-  echo "error: 未找到 pip。请先安装：sudo apt-get install python3-pip（或 python3 -m ensurepip --upgrade）" >&2
-  exit 1
+  echo "    未找到系统 pip，回退到 uv 托管的 pip（uv tool run --python 3.12 --from pip pip）"
+  PIP_CMD=(uv tool run --python 3.12 --from pip pip)
 fi
 
 if [[ ! -f "$REPO_ROOT/backend/uv.lock" ]]; then
@@ -116,11 +126,29 @@ echo "[1/5] 导出 backend 锁定依赖（uv export --frozen --no-dev）..."
 echo "[2/5] 下载 wheel 到 wheelhouse/ ..."
 rm -rf "$OUT_DIR/wheelhouse"
 mkdir -p "$OUT_DIR/wheelhouse"
+
+# pip 的 --platform 是精确 tag 匹配（除了 manylinux2014/2010/1 之间的别名展开），
+# 只写 manylinux_2_28_x86_64 会漏掉仅带 manylinux2014/2_17（如 brotli）或
+# manylinux_2_34（如 caio）tag 的 wheel。目标机 glibc 2.38 向下兼容所有
+# manylinux_2_X（X<=38）与 legacy 别名，因此统一展开成显式平台列表。
+TARGET_MAX_GLIBC_MINOR="${TARGET_MAX_GLIBC_MINOR:-38}"
+PLATFORM_ARGS=()
+for minor in $(seq "$TARGET_MAX_GLIBC_MINOR" -1 5); do
+  PLATFORM_ARGS+=(--platform "manylinux_2_${minor}_x86_64")
+done
+PLATFORM_ARGS+=(--platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64)
+
+# --no-deps + --require-hashes：requirements.txt 已是 uv 导出的完整闭包，
+# 不能再让 pip 重新解依赖——backend/pyproject.toml 的 [tool.uv] overrides
+# （如 mcp>=2.2.0）只被 uv 认，pip 会因其它包声明的 mcp<2.0 判 ResolutionImpossible。
+# --require-hashes 继续校验 uv 写入的 sha256。
 "${PIP_CMD[@]}" download \
   -r "$OUT_DIR/requirements.txt" \
   -d "$OUT_DIR/wheelhouse" \
   --only-binary=:all: \
-  --platform manylinux_2_28_x86_64 \
+  --no-deps \
+  --require-hashes \
+  "${PLATFORM_ARGS[@]}" \
   --python-version 3.12 \
   --abi cp312
 
