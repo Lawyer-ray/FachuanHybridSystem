@@ -8,15 +8,17 @@
 #   ③ migrate 一旦提交 → 不可回退：之后失败只提示按 UPGRADE-ROLLBACK.md 从 dump 恢复，退出 2
 #
 # 用法：
-#   upgrade.sh [--repo <path>] [--web-port <port>] [--dry-run] [--skip-backup] [--yes] [--force] [--help]
+#   upgrade.sh [--repo <path>] [--web-port <port>] [--unit-suffix <suffix>] [--dry-run] [--skip-backup] [--yes] [--force] [--help]
 #
-#   --repo <path>    仓库根目录（默认：脚本上溯 3 层）
-#   --web-port <p>   法穿 web 端口（信创默认 8003，避开麒麟 kytensor 占用的 8002）
-#   --dry-run        只做只读检查并打印行动计划：不写任何文件、不执行任何变更；退出码 0/1
-#   --skip-backup    跳过阶段 1 备份（磁盘余量门槛从 2× backend 放宽为 1×）；不写备份就不自动回滚
-#   --yes            非交互确认「即将执行 migrate（提交后不可回退）」
-#   --force          忽略运行中的 qcluster 任务（默认发现运行中任务是 FAIL）
-#   -h, --help       打印本帮助
+#   --repo <path>           仓库根目录（默认：脚本上溯 3 层）
+#   --web-port <p>          法穿 web 端口（信创默认 8003，避开麒麟 kytensor 占用的 8002）
+#   --unit-suffix <suffix>  法穿 systemd 单元后缀（默认空；如 -test → fachuan-web-test）
+#   --dry-run               只做只读检查并打印行动计划：不写任何文件、不执行任何变更；退出码 0/1
+#                           （非 git 仓库时 FAIL 退出 1：真跑会在阶段 2 中止；--force 可跳过此检查）
+#   --skip-backup           跳过阶段 1 备份（磁盘余量门槛从 2× backend 放宽为 1×）；不写备份就不自动回滚
+#   --yes                   非交互确认「即将执行 migrate（提交后不可回退）」
+#   --force                 忽略运行中的 qcluster 任务（默认发现运行中任务是 FAIL）；并跳过 --dry-run 的非 git 仓库检查
+#   -h, --help              打印本帮助
 #
 # 退出码：
 #   0  成功（或 --dry-run 检查全部通过）
@@ -37,6 +39,7 @@ SKIP_BACKUP=0
 ASSUME_YES=0
 FORCE_RUNNING_TASKS=0
 WEB_PORT=8003
+UNIT_SUFFIX=""
 REPO_ROOT_EXPLICIT=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
@@ -54,6 +57,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --repo) [ $# -ge 2 ] || die "--repo 需要参数"; REPO_ROOT="$2"; REPO_ROOT_EXPLICIT=1; shift 2 ;;
     --web-port) [ $# -ge 2 ] || die "--web-port 需要参数"; WEB_PORT="$2"; shift 2 ;;
+    --unit-suffix) [ $# -ge 2 ] || die "--unit-suffix 需要参数"; UNIT_SUFFIX="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-backup) SKIP_BACKUP=1; shift ;;
     --yes) ASSUME_YES=1; shift ;;
@@ -72,7 +76,13 @@ fi
 REPO_ROOT="$(cd "${REPO_ROOT}" && pwd)"
 BACKEND_DIR="${REPO_ROOT}/backend"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP_BASE="${FACHUAN_UPGRADE_BACKUP_DIR:-${REPO_ROOT}/../upgrade-backups}"
+# 路径归一：默认 ${REPO_ROOT}/../upgrade-backups 会打印成 .../fachuan/../upgrade-backups，先 cd+pwd -P 消掉 ..
+BACKUP_BASE_RAW="${FACHUAN_UPGRADE_BACKUP_DIR:-${REPO_ROOT}/../upgrade-backups}"
+if BACKUP_BASE_PARENT="$(cd "$(dirname "${BACKUP_BASE_RAW}")" 2>/dev/null && pwd -P)"; then
+  BACKUP_BASE="${BACKUP_BASE_PARENT}/$(basename "${BACKUP_BASE_RAW}")"
+else
+  BACKUP_BASE="${BACKUP_BASE_RAW}"
+fi
 BACKUP_DIR="${BACKUP_BASE}/${STAMP}"
 
 declare -a FAIL_ITEMS=()
@@ -82,11 +92,18 @@ add_fail() { FAIL_ITEMS+=("$*"); echo "FAIL: $*"; }
 add_warn() { WARN_ITEMS+=("$*"); warn "$*"; }
 plan() { PLAN+=("$*"); }
 
+systemd_state() {
+  systemctl is-system-running 2>/dev/null || true
+}
+
 systemd_available() {
   command -v systemctl >/dev/null 2>&1 || return 1
-  # 容器 / WSL 里 systemctl 存在但连不上 bus：is-system-running 非 0
-  systemctl is-system-running >/dev/null 2>&1 || return 1
-  return 0
+  # 麒麟 V11 真机常见 degraded（如 motd-news failed，is-system-running 返回非 0）但仍可用；
+  # 只有 offline / stopping / unknown 等才判不可用，避免静默跳过全部服务检查。
+  case "$(systemd_state)" in
+    running|degraded|starting|initializing|maintenance) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # ============================================================
@@ -101,6 +118,8 @@ CURRENT_REV=""
 if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
   CURRENT_REV="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || true)"
   echo "当前 git rev: ${CURRENT_REV:-<unknown>}"
+elif [ "${DRY_RUN}" = "1" ] && [ "${FORCE_RUNNING_TASKS}" != "1" ]; then
+  add_fail "非 git 仓库，真跑会在阶段 2 中止：${REPO_ROOT} 不是 git 仓库（git fetch origin 必败）；先 git init/clone，或加 --force 跳过此检查"
 else
   add_warn "repo 不是 git 仓库或未找到 git：跳过 rev 记录（阶段 2 的 git pull 将失败）"
 fi
@@ -130,7 +149,7 @@ if pgrep -f '[m]anage.py qcluster' >/dev/null 2>&1; then
   if [ "${FORCE_RUNNING_TASKS}" = "1" ]; then
     add_warn "检测到运行中 qcluster（pids: ${QPIDS}），--force 已放行；请先确认队列无 running 任务"
   else
-    add_fail "检测到运行中 qcluster 任务（pids: ${QPIDS}）：先等它结束，或 systemctl stop fachuan-qcluster fachuan-qcluster-long，或确认后加 --force"
+    add_fail "检测到运行中 qcluster 任务（pids: ${QPIDS}）：先等它结束，或 systemctl stop fachuan-qcluster${UNIT_SUFFIX} fachuan-qcluster-long${UNIT_SUFFIX}，或确认后加 --force"
   fi
 else
   echo "运行中 qcluster: 无"
@@ -139,7 +158,10 @@ fi
 # 0.4 systemd 服务状态（无 systemd → WARN 跳过；记录但不阻断，服务本来可能就是停的）
 if systemd_available; then
   echo "systemd: 可用"
-  for unit in fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp fachuan-key-broker nginx postgresql redis-server; do
+  if [ "$(systemd_state)" = "degraded" ]; then
+    add_warn "systemd 状态 degraded（部分单元 failed），继续但请注意"
+  fi
+  for unit in "fachuan-web${UNIT_SUFFIX}" "fachuan-qcluster${UNIT_SUFFIX}" "fachuan-qcluster-long${UNIT_SUFFIX}" "fachuan-mcp${UNIT_SUFFIX}" "fachuan-key-broker${UNIT_SUFFIX}" nginx postgresql redis-server; do
     st="$(systemctl is-active "${unit}" 2>/dev/null || true)"
     echo "  is-active ${unit}: ${st:-unknown}"
   done
@@ -205,15 +227,15 @@ plan "${UV_BIN:-uv} sync --frozen --no-dev（cwd=${BACKEND_DIR}）"
 plan "${MANAGE_PY:-manage.py} migrate --plan（只读，存 ${BACKUP_DIR}/migrate-plan.txt）"
 plan "打印「即将执行 migrate（提交后不可回退）」并要求 --yes 或交互确认"
 plan "${MANAGE_PY:-manage.py} migrate --noinput（提交点，之后不可回退）"
-plan "systemctl restart fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp fachuan-key-broker"
+plan "systemctl restart fachuan-web${UNIT_SUFFIX} fachuan-qcluster${UNIT_SUFFIX} fachuan-qcluster-long${UNIT_SUFFIX} fachuan-mcp${UNIT_SUFFIX} fachuan-key-broker${UNIT_SUFFIX}"
 
 # ============================================================
 # 阶段 3：升级后验证
 # ============================================================
 echo
 echo "== 阶段 3：升级后验证 =="
-plan "bash ${REPO_ROOT}/scripts/ops/xinchuang/post-install-check.sh --port ${WEB_PORT}"
-plan "systemctl is-active fachuan-web 等关键单元，失败 → exit 2（migrate 已提交，按 UPGRADE-ROLLBACK.md §③ 从 dump 恢复）"
+plan "bash ${REPO_ROOT}/scripts/ops/xinchuang/post-install-check.sh --port ${WEB_PORT} --unit fachuan-web${UNIT_SUFFIX}"
+plan "systemctl is-active fachuan-web${UNIT_SUFFIX} 等关键单元，失败 → exit 2（migrate 已提交，按 UPGRADE-ROLLBACK.md §③ 从 dump 恢复）"
 plan "打印「升级完成」"
 
 if [ "${DRY_RUN}" = "1" ]; then
@@ -294,7 +316,7 @@ restore_services() {
     warn "systemd 不可用：跳过服务恢复"
     return 0
   fi
-  local units="fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp fachuan-key-broker"
+  local units="fachuan-web${UNIT_SUFFIX} fachuan-qcluster${UNIT_SUFFIX} fachuan-qcluster-long${UNIT_SUFFIX} fachuan-mcp${UNIT_SUFFIX} fachuan-key-broker${UNIT_SUFFIX}"
   local started=""
   for u in ${units}; do
     if systemctl list-unit-files "${u}.service" >/dev/null 2>&1 && systemctl is-enabled "${u}" >/dev/null 2>&1; then
@@ -353,7 +375,7 @@ fi
 # ── 阶段 2：停服务 → git → uv sync → migrate --plan → migrate ──
 # 停服务（失败不算致命，systemd 不存在时跳过）
 if systemd_available; then
-  systemctl stop fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp fachuan-key-broker 2>/dev/null || \
+  systemctl stop "fachuan-web${UNIT_SUFFIX}" "fachuan-qcluster${UNIT_SUFFIX}" "fachuan-qcluster-long${UNIT_SUFFIX}" "fachuan-mcp${UNIT_SUFFIX}" "fachuan-key-broker${UNIT_SUFFIX}" 2>/dev/null || \
     warn "停止 fachuan-* 服务时有失败（可能部分未安装）；继续"
 fi
 
@@ -435,7 +457,7 @@ echo
 echo "== 阶段 3：升级后验证 =="
 if systemd_available; then
   echo "▶ systemctl start/restart fachuan-* 服务"
-  for u in fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-mcp fachuan-key-broker; do
+  for u in "fachuan-web${UNIT_SUFFIX}" "fachuan-qcluster${UNIT_SUFFIX}" "fachuan-qcluster-long${UNIT_SUFFIX}" "fachuan-mcp${UNIT_SUFFIX}" "fachuan-key-broker${UNIT_SUFFIX}"; do
     if systemctl list-unit-files "${u}.service" >/dev/null 2>&1 && systemctl is-enabled "${u}" >/dev/null 2>&1; then
       systemctl restart "${u}" 2>/dev/null || warn "重启 ${u} 失败"
     fi
@@ -444,7 +466,7 @@ fi
 
 POST_CHECK="${REPO_ROOT}/scripts/ops/xinchuang/post-install-check.sh"
 if [ -f "${POST_CHECK}" ]; then
-  if ! bash "${POST_CHECK}" --port "${WEB_PORT}"; then
+  if ! bash "${POST_CHECK}" --port "${WEB_PORT}" --unit "fachuan-web${UNIT_SUFFIX}"; then
     echo "FAIL: post-install-check.sh 未通过（migrate 已提交，不可自动回滚）" >&2
     echo "请按 UPGRADE-ROLLBACK.md §④ 逐项排查；如需回到升级前版本按 §③ 从 dump 恢复：" >&2
     if [ "${BACKUP_OK}" = "1" ]; then
@@ -457,10 +479,13 @@ else
 fi
 
 if systemd_available; then
-  for u in fachuan-web nginx postgresql redis-server; do
+  for u in "fachuan-web${UNIT_SUFFIX}" nginx postgresql redis-server; do
     if ! systemctl is-active --quiet "${u}" 2>/dev/null; then
       warn "systemctl is-active ${u} 非 active"
-      [ "${u}" = "fachuan-web" ] && { echo "FAIL: fachuan-web 未 active（migrate 已提交，不可自动回滚）" >&2; exit 2; }
+      if [ "${u}" = "fachuan-web${UNIT_SUFFIX}" ]; then
+        echo "FAIL: fachuan-web${UNIT_SUFFIX} 未 active（migrate 已提交，不可自动回滚）" >&2
+        exit 2
+      fi
     fi
   done
 fi
