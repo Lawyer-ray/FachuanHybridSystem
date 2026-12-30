@@ -20,6 +20,7 @@ from asgiref.sync import sync_to_async
 
 from ..services.approval import RiskLevel, classify_risk
 from ..services.mcp_servers import RuntimeExternalMcpSpec, resolve_runtime_servers
+from ..services.mcp_servers.pinned_transport import build_pinned_fastmcp_transport
 from .base import RunContext
 from .pydantic_ai_mcp import guard_tool_result
 
@@ -121,51 +122,23 @@ class PreparedExternalMcp:
 
 
 def _build_external_toolset(spec: RuntimeExternalMcpSpec) -> Any:
-    import httpx2
     from fastmcp.client import Client as FastMCPClient
-    from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     from pydantic_ai.mcp import MCPToolset
 
-    def _client_factory(
-        headers: dict[str, str] | None = None,
-        timeout: httpx2.Timeout | None = None,
-        auth: httpx2.Auth | None = None,
-    ) -> httpx2.AsyncClient:
-        del timeout
-        merged_headers = {**(headers or {}), **spec.headers}
-        return httpx2.AsyncClient(
-            headers=merged_headers,
-            timeout=httpx2.Timeout(EXTERNAL_MCP_READ_TIMEOUT_SECONDS),
-            auth=auth,
-            trust_env=False,
-            follow_redirects=False,
-        )
-
-    transport: Any
-    if spec.transport == "sse":
-        transport = SSETransport(
-            url=spec.url,
-            headers=spec.headers,
-            sse_read_timeout=EXTERNAL_MCP_READ_TIMEOUT_SECONDS,
-            httpx_client_factory=_client_factory,
-        )
-    else:
-        transport = StreamableHttpTransport(
-            url=spec.url,
-            headers=spec.headers,
-            httpx_client_factory=_client_factory,
-        )
+    transport = build_pinned_fastmcp_transport(spec, default_timeout=EXTERNAL_MCP_READ_TIMEOUT_SECONDS)
 
     client = FastMCPClient(
         transport,
         timeout=EXTERNAL_MCP_READ_TIMEOUT_SECONDS,
         init_timeout=EXTERNAL_MCP_INIT_TIMEOUT_SECONDS,
     )
+    # ``client`` 已经带好 timeout/init_timeout；pydantic-ai v2 不允许对预建 FastMCPClient
+    # 再传 init_timeout/read_timeout（会直接 ValueError），超时只在 client 上配置一次。
+    # 另：外置 _client_factory 修好了 fastmcp 4.2.5 传 follow_redirects 的签名 bug，
+    # streamable_http 与 sse 两条分支因此都能走钉 IP 传输（此前 streamable_http 直接 TypeError）。
     return MCPToolset(
         client,
         id=spec.runtime_key,
-        init_timeout=EXTERNAL_MCP_INIT_TIMEOUT_SECONDS,
-        read_timeout=EXTERNAL_MCP_READ_TIMEOUT_SECONDS,
         process_tool_call=_guarded_external_process_tool_call,
         cache_tools=True,
     )
