@@ -93,14 +93,14 @@
 | OpenSSF Scorecard `Code-Review 0` | 0/15 approved changesets（分支保护 `required_approving_review_count: 0`） | **owner 设置**：如启用 require review / code owner review |
 | 其它 Scorecard 项 | CII-Best-Practices 0、Fuzzing 0、Signed-Releases -1 / Packaging -1（无 release） | 可选后续（CII badge 申请、引入 fuzzer、发版签名）；详见 changelog [v27.101.0](./changelog/v27/v27.101/v27.101.0.md) |
 | MCP taint 存储 | Redis 优先 + 进程内 fallback（多 worker 共享；无 Redis 时退回进程内） | 无 Redis 的单进程部署仍退回进程内 dict（多 worker / 蓝绿切换会丢标记，TTL 30 分钟，与改造前相同，v27.117.0） |
-| DAST 覆盖面 | 首轮仅 5 个只读无认证端点 + 前端静态预览；ZAP 告警是静态预览基线（无生产反代安全头） | 后续可扩需认证端点（需夹具账号）与生产反代模板 |
+| DAST 覆盖面 | 5 个只读无认证端点 + **3 个需认证只读端点**（`/api/v1/organization/me`、`/api/v1/dashboard/stats`、`/api/v1/reminders/types`，临时 sqlite 内随机口令夹具账号 `dast-fixture` 走 `/api/v1/token/pair` 拿 JWT，只跑 fuzzing 阶段）+ 前端静态预览；ZAP 告警是静态预览基线（无生产反代安全头） | 仍需认证写端点、带路径/查询参数的端点与生产反代模板未覆盖 |
 
 > 已闭环（原 backlog 项已收敛）：CSP 强制灰度——#1003（`b31f84af9`，v27.100.1）非 DEBUG 默认强制 `CONTENT_SECURITY_POLICY` / `CONTENT_SECURITY_POLICY_API`（`CONTENT_SECURITY_POLICY_ENFORCE=0` 可退回 Report-Only），旧落地页 `/index/` 内联脚本已改 nonce、`onclick=` 已改 `addEventListener`；残留现状：`/admin/` 独立默认策略仅约束 `base-uri` 和 `frame-ancestors`，`style-src` 仍含 `'unsafe-inline'`。MCP taint 标记改 Redis 共享存储（`untrusted_taint.py` 裸键 `SETEX`，多 worker 共享；Redis 不可用/异常时 fail-open 回进程内 dict，`test_untrusted_taint_gate.py`）。
 
 ## 6. 验证与运维实践
 
 - **自动化门禁**：CodeQL（4 语言）+ `Alerts gate`（error/warning open=0、PR 差集口径）；`backend-security-guard` / `privacy-review`（确定性正则，PR 必经）；`pip-audit` 豁免带复评日期棘轮；`bandit` MEDIUM+；Trivy 镜像扫描；`pre-commit`（`security_guard.py` 敏感/隐私正则 + detect-secrets 只读基线；本地 `llm-privacy-guard` 走后端 LLM 池、不属 CI）。
-- **动态扫描**：`.github/workflows/dast.yml`（每周 + `workflow_dispatch`）：OpenAPI 3.1 规范校验 + schemathesis 契约 fuzz（只读端点）+ ZAP baseline（前端预览，report-only）。
+- **动态扫描**：`.github/workflows/dast.yml`（每周 + `workflow_dispatch`）：OpenAPI 3.1 规范校验 + schemathesis 契约 fuzz（5 个公开只读端点 + 3 个需认证只读端点 `/api/v1/organization/me`、`/api/v1/dashboard/stats`、`/api/v1/reminders/types`，后者用夹具账号 JWT）+ ZAP baseline（前端预览，report-only）。
 - **供应链评分**：`.github/workflows/scorecard.yml`（每周 + push main + dispatch），SARIF 上传 Security → Code scanning（category `scorecard`），不参与 `Alerts gate`。
 - **响应流程**：漏洞报告走私密 Security Advisory，SLA 与范围见 [SECURITY.md](./SECURITY.md)。
 
