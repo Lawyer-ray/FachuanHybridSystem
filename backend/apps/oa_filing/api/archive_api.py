@@ -123,7 +123,9 @@ START_URL = (
 )
 # 归档结案申请列表页（与 oa_scripts/jtn/archive/constants.py 的 ARCHIVE_PAGE_URL 同值；
 # 结构护栏禁止 api 层 import 具体所脚本，故此处字面量声明）
-ARCHIVE_TAKEOVER_START_URL = "https://ims.jtn.com/projclose/projcloseapp.aspx?&FML=PROJECT&SML=PROJECT008&TML=PROJECT008-01"
+ARCHIVE_TAKEOVER_START_URL = (
+    "https://ims.jtn.com/projclose/projcloseapp.aspx?&FML=PROJECT&SML=PROJECT008&TML=PROJECT008-01"
+)
 # 盖章文书管理页（与 oa_scripts/jtn/stamp/constants.py 的 STAMP_PAGE_URL 同值，同上）
 STAMP_TAKEOVER_START_URL = "https://ims.jtn.com/projdoc/officedocreg.aspx?&FirstModel=PROJECT&SecondModel=PROJECT005"
 

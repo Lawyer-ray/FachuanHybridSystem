@@ -365,9 +365,7 @@ class PlaywrightArchiveMixin:  # pragma: no cover
                 # 纯 HTTP 预解析案号 → GUID，唯一命中即与显式传入 project_id 同路直达
                 project_id_value = str(await self._resolve_project_id(oa_case_number) or "")
             target_url = (
-                PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id_value)
-                if project_id_value
-                else ARCHIVE_PAGE_URL
+                PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id_value) if project_id_value else ARCHIVE_PAGE_URL
             )
             await page.goto(target_url, wait_until="domcontentloaded", timeout=30_000)
             if "login" in str(getattr(page, "url", "") or "").lower():

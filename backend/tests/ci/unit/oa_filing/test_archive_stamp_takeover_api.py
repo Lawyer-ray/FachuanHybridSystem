@@ -124,17 +124,13 @@ class TestPrepareArchiveTakeover:
                 return_value={"takeover_available": True},
             ),
             patch("apps.contracts.models.Contract") as contract_model,
-            patch(
-                "apps.contracts.services.archive.generation.service.ArchiveGenerationService"
-            ) as archive_gen_cls,
+            patch("apps.contracts.services.archive.generation.service.ArchiveGenerationService") as archive_gen_cls,
             patch.object(svc_mod, "create_adapter") as adapter_factory,
         ):
             contract_model.objects.filter.return_value.first.return_value = contract
             archive_gen_cls.return_value.resolve_latest_final_archive_file.return_value = "/tmp/5-Final.pdf"
             adapter_factory.return_value.build_archive_takeover_hooks.return_value = (injector, prepare)
-            prep = svc_mod.ScriptExecutorService().prepare_archive_takeover(
-                3, MagicMock(), "判决已生效", "金诚同达OA"
-            )
+            prep = svc_mod.ScriptExecutorService().prepare_archive_takeover(3, MagicMock(), "判决已生效", "金诚同达OA")
 
         assert isinstance(prep, TakeoverPrep)
         assert prep.cookie_injector is injector
@@ -159,9 +155,7 @@ class TestPrepareArchiveTakeover:
                 return_value={"takeover_available": True},
             ),
             patch("apps.contracts.models.Contract") as contract_model,
-            patch(
-                "apps.contracts.services.archive.generation.service.ArchiveGenerationService"
-            ) as archive_gen_cls,
+            patch("apps.contracts.services.archive.generation.service.ArchiveGenerationService") as archive_gen_cls,
             patch.object(svc_mod, "create_adapter") as adapter_factory,
         ):
             contract_model.objects.filter.return_value.first.return_value = contract
@@ -278,9 +272,7 @@ class _FakeService:
         self.archive_calls: list[tuple[int, Any, str, str]] = []
         self.stamp_calls: list[tuple[int, Any, str]] = []
 
-    def prepare_archive_takeover(
-        self, contract_id: int, user: Any, description: str, site_name: str
-    ) -> Any:
+    def prepare_archive_takeover(self, contract_id: int, user: Any, description: str, site_name: str) -> Any:
         self.archive_calls.append((contract_id, user, description, site_name))
         if self.error is not None:
             raise self.error
