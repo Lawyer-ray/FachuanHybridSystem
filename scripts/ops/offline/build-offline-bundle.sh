@@ -6,6 +6,7 @@
 #   requirements.txt    backend 锁定依赖（uv export --frozen --no-dev）
 #   wheelhouse/         cp312 / manylinux_2_28_x86_64 预下载 wheel
 #   ms-playwright.tar.gz Playwright 浏览器（本机存在时才打包）
+#   manifest.json       机器可读组件清单（schema/generated_at/git_rev/components[name,role,version,arch,glibc_min,sha256,source_url]）
 #   MANIFEST.txt        产出目录内所有文件的 sha256
 #   build-info.txt      构建日期 / glibc / python / git rev
 #   （可选）libreoffice.tar、fonts/、onlyoffice-ds.tar
@@ -183,9 +184,9 @@ if [[ -n "$FONTS_DIR" ]]; then
   echo "    fonts: $FONTS_DIR -> $OUT_DIR/fonts/"
 fi
 
-# ---- 5. build-info.txt + MANIFEST.txt ----------------------------------------
+# ---- 5. build-info.txt + manifest.json + MANIFEST.txt ------------------------
 
-echo "[5/5] 生成 build-info.txt 与 MANIFEST.txt ..."
+echo "[5/5] 生成 build-info.txt、manifest.json 与 MANIFEST.txt ..."
 
 GLIBC_VERSION="$( (ldd --version 2>/dev/null || true) | head -n 1 | awk '{print $NF}' )"
 PYTHON_VERSION="$( (command -v python3 >/dev/null 2>&1 && python3 --version 2>&1) || echo unknown )"
@@ -205,6 +206,137 @@ GIT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || ech
   echo "git_branch=${GIT_BRANCH}"
 } > "$OUT_DIR/build-info.txt"
 
+# manifest.json：机器可读组件清单（verify-offline-bundle.sh 按 role 分级校验）。
+# 在 MANIFEST.txt 之前生成，因此自身也进 MANIFEST.txt 的 sha256 校验。
+HOST_ARCH="$(uname -m)"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: 生成 manifest.json 需要 python3" >&2
+  exit 1
+fi
+python3 - "$OUT_DIR" "$GIT_REV" "$HOST_ARCH" "$TARGET_MAX_GLIBC_MINOR" "$LIBREOFFICE_TAR" "$ONLYOFFICE_TAR" "$FONTS_DIR" <<'PY'
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+
+out_dir, git_rev, host_arch, max_glibc, lo_tar, oo_tar, fonts_dir = sys.argv[1:8]
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_dir(path):
+    # 目录的聚合 sha256 = 对「相对路径 sha256」按 C locale 排序后的 sha256sum 再哈希一次。
+    h = hashlib.sha256()
+    rels = []
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            full = os.path.join(root, name)
+            rels.append(os.path.relpath(full, path))
+    for rel in sorted(rels):
+        h.update((sha256_file(os.path.join(path, rel)) + "  " + rel + "\n").encode())
+    return h.hexdigest(), len(rels)
+
+
+def wheelhouse_glibc_min(wheel_dir):
+    # 从 wheel 文件名里的 manylinux tag 推最低 glibc 要求（legacy 别名换算：2014=2.17/2010=2.12/1=2.5）。
+    mins = []
+    pat = re.compile(r"manylinux_2_(\d+)_")
+    for name in os.listdir(wheel_dir):
+        m = pat.search(name)
+        if m:
+            mins.append(int(m.group(1)))
+        elif "manylinux2014" in name:
+            mins.append(17)
+        elif "manylinux2010" in name:
+            mins.append(12)
+        elif "manylinux1_" in name:
+            mins.append(5)
+    return f"2.{min(mins)}" if mins else "unknown"
+
+
+components = []
+
+req = os.path.join(out_dir, "requirements.txt")
+if os.path.isfile(req):
+    components.append({
+        "name": "requirements.txt", "role": "required", "version": "uv-lock",
+        "arch": host_arch, "glibc_min": "", "sha256": sha256_file(req),
+        "source_url": "backend/uv.lock",
+    })
+
+wh = os.path.join(out_dir, "wheelhouse")
+if os.path.isdir(wh):
+    count = len([n for n in os.listdir(wh) if n.endswith((".whl", ".tar.gz", ".zip"))])
+    digest, _ = sha256_dir(wh)
+    components.append({
+        "name": "wheelhouse", "role": "required", "version": f"cp312-{count}pkgs",
+        "arch": "x86_64", "glibc_min": wheelhouse_glibc_min(wh), "sha256": digest,
+        "source_url": "https://pypi.org/simple/",
+    })
+
+pw = os.path.join(out_dir, "ms-playwright.tar.gz")
+if os.path.isfile(pw):
+    components.append({
+        "name": "ms-playwright.tar.gz", "role": "optional", "version": "playwright-chromium",
+        "arch": host_arch, "glibc_min": "2.28", "sha256": sha256_file(pw),
+        "source_url": "https://playwright.azureedge.net",
+    })
+
+if lo_tar and os.path.isfile(os.path.join(out_dir, os.path.basename(lo_tar))):
+    base = os.path.basename(lo_tar)
+    components.append({
+        "name": base, "role": "optional", "version": "libreoffice-offline",
+        "arch": host_arch, "glibc_min": "", "sha256": sha256_file(os.path.join(out_dir, base)),
+        "source_url": "offline-supplied (--libreoffice-tar)",
+    })
+
+oo = os.path.join(out_dir, "onlyoffice-ds.tar")
+if os.path.isfile(oo):
+    components.append({
+        "name": "onlyoffice-ds.tar", "role": "optional", "version": "10.0.0.1",
+        "arch": host_arch, "glibc_min": "", "sha256": sha256_file(oo),
+        "source_url": "docker.io/onlyoffice/documentserver:10.0.0.1",
+    })
+
+fonts = os.path.join(out_dir, "fonts")
+if os.path.isdir(fonts):
+    digest, _ = sha256_dir(fonts)
+    components.append({
+        "name": "fonts", "role": "optional", "version": "fonts",
+        "arch": "any", "glibc_min": "", "sha256": digest,
+        "source_url": "offline-supplied (--fonts-dir)",
+    })
+
+bi = os.path.join(out_dir, "build-info.txt")
+if os.path.isfile(bi):
+    components.append({
+        "name": "build-info.txt", "role": "optional", "version": "build-info",
+        "arch": host_arch, "glibc_min": "", "sha256": sha256_file(bi),
+        "source_url": "generated",
+    })
+
+manifest = {
+    "schema": 1,
+    "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    "git_rev": git_rev,
+    "components": components,
+}
+tmp = os.path.join(out_dir, ".manifest.json.tmp")
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(manifest, fh, ensure_ascii=False, indent=2)
+    fh.write("\n")
+os.replace(tmp, os.path.join(out_dir, "manifest.json"))
+print(f"    manifest.json: {len(components)} 个组件（required {sum(1 for c in components if c['role'] == 'required')} / optional {sum(1 for c in components if c['role'] == 'optional')}）")
+PY
+
 (
   cd "$OUT_DIR"
   rm -f MANIFEST.txt
@@ -213,7 +345,7 @@ GIT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || ech
 
 echo ""
 echo "离线包已生成：$OUT_DIR"
-echo "文件数：$(wc -l < "$OUT_DIR/MANIFEST.txt")（不含 MANIFEST.txt 本身）"
+echo "文件数：$(wc -l < "$OUT_DIR/MANIFEST.txt")（不含 MANIFEST.txt 本身；含 manifest.json）"
 echo ""
 echo "OnlyOffice 离线镜像请在联网机执行："
 echo "  docker save onlyoffice/documentserver:10.0.0.1 -o onlyoffice-ds.tar"

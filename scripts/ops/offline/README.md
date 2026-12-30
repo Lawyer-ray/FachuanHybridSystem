@@ -48,7 +48,7 @@ cd <repo-root>
    - **`--platform` 要展开成列表**：pip 的 `--platform` 是精确 tag 匹配，只写 `manylinux_2_28_x86_64` 会漏掉只带 `manylinux2014/2_17`（如 `brotli`）或 `manylinux_2_34`（如 `caio`）tag 的 wheel；默认展开 `manylinux_2_38` 向下到 `manylinux_2_5` + legacy 别名（目标机 glibc 2.38 向下兼容），可用 `TARGET_MAX_GLIBC_MINOR` 覆盖；
 3. 若 `${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}` 存在，tar 打包为 `<out>/ms-playwright.tar.gz`；
 4. 复制可选参数传入的 `--libreoffice-tar FILE`、`--fonts-dir DIR`（到 `<out>/fonts/`）、`--onlyoffice-tar FILE`；
-5. 生成 `<out>/build-info.txt`（日期、glibc、python、git rev 等）与 `<out>/MANIFEST.txt`（`find <out> -type f | sort | xargs sha256sum`，不含 MANIFEST.txt 自身）。
+5. 生成 `<out>/build-info.txt`（日期、glibc、python、git rev 等）、`<out>/manifest.json`（机器可读组件清单，见下节）与 `<out>/MANIFEST.txt`（`find <out> -type f | sort | xargs sha256sum`，不含 MANIFEST.txt 自身，但**含** manifest.json）。
 
 **不拉取 Docker 镜像。** 脚本在 stdout 末尾提示 OnlyOffice 镜像在联网机的处理方式：
 
@@ -86,11 +86,66 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 
 - `MANIFEST.txt` 存在且所有文件通过 `sha256sum -c`；
 - 目录内**无未登记文件**（实际文件集合与 `MANIFEST.txt` 清单一致；清单有但缺失的文件也会列出）；
+- 若存在 `manifest.json`，按 `components[].role` 分级：**required 缺失 → FAIL（exit 1）**；**optional 缺失 → WARN**（不计失败，且该组件在 `MANIFEST.txt` 里的条目会被排除、不报 sha256 FAILED）；
+- 没有 `manifest.json` 时退回原行为：只认 `MANIFEST.txt` + 必需项（`requirements.txt`、`wheelhouse/`）；
 - `requirements.txt` 存在且非空；
 - `wheelhouse/` 存在且非空（至少包含 `.whl`/`.tar.gz`/`.zip`）；
 - 打印离线部署建议环境变量（见下节）。
 
-退出码 `0` 表示通过，`1` 表示失败（缺项或校验不通过）。
+退出码 `0` 表示通过（含仅有 optional WARN），`1` 表示失败（required 缺失或 sha256/未登记文件不符）。
+
+### `manifest.json` 字段说明
+
+```json
+{
+  "schema": 1,
+  "generated_at": "2026-12-30T12:00:00+08:00",
+  "git_rev": "<构建时的 git rev>",
+  "components": [
+    {
+      "name": "wheelhouse",
+      "role": "required",
+      "version": "cp312-254pkgs",
+      "arch": "x86_64",
+      "glibc_min": "2.28",
+      "sha256": "<目录聚合 sha256>",
+      "source_url": "https://pypi.org/simple/"
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `schema` | 固定 `1`（verify 遇到其它值判 manifest 解析失败） |
+| `generated_at` | 构建时间（ISO8601，带时区） |
+| `git_rev` | 构建机的 `git rev-parse HEAD`（或 `unknown`） |
+| `components[].name` | 相对离线包目录的组件路径（文件或目录：`requirements.txt` / `wheelhouse` / `ms-playwright.tar.gz` / `fonts` / `onlyoffice-ds.tar` / `build-info.txt` / 传入的 libreoffice tar 名） |
+| `components[].role` | 只允许 `required` 或 `optional`；build 脚本目前把 `requirements.txt`、`wheelhouse` 标 `required`，其余标 `optional` |
+| `components[].version` | 组件版本/标签（如 `uv-lock`、`cp312-254pkgs`、`10.0.0.1`） |
+| `components[].arch` | 目标架构（`x86_64` / `any`） |
+| `components[].glibc_min` | 最低 glibc（wheelhouse 由 wheel 文件名的 manylinux tag 推得；其它组件多为空或固定 2.28） |
+| `components[].sha256` | 文件的 sha256；目录用「相对路径 sha256 行排序后再哈希一次」的聚合 sha256（build 与 verify 不重算，仅作清单留档） |
+| `components[].source_url` | 来源（PyPI、Docker tag、或 offline-supplied 标记） |
+
+### `verify --json` 与分级示例
+
+```bash
+# 人读输出（原行为）
+bash scripts/ops/offline/verify-offline-bundle.sh /opt/xinchuang-x86_64
+# 机器可读：stdout 只输出 JSON
+bash scripts/ops/offline/verify-offline-bundle.sh --json /opt/xinchuang-x86_64
+# → {"ok":true,"errors":[],"warnings":[]}
+```
+
+分级行为（实测，2026-12-30 宿主机假包）：
+
+| 场景 | 退出码 | 输出要点 |
+| --- | --- | --- |
+| 正例（全齐） | `0` | `PASSED`；`--json` → `{"ok":true,"errors":[],"warnings":[]}` |
+| 缺 required（移走 `wheelhouse/`） | `1` | `FAIL : required 组件缺失：wheelhouse` + sha256/文件集合 FAIL；`--json` → `ok:false`，errors 含缺组件与校验失败 |
+| 缺 optional（移走 `ms-playwright.tar.gz`、删 `fonts/`） | `0` | `WARN : optional 组件缺失：...（跳过，不计失败）`，`PASSED`；`--json` → `ok:true`，warnings 含两条 |
+| 无 `manifest.json` | 按原行为 | 只跑 `MANIFEST.txt` + 必需项检查 |
 
 > 若在联网机构建后又在离线包目录里手工补了文件（例如后放入 `onlyoffice-ds.tar`），需重新执行 `build-offline-bundle.sh` 或手工更新 `MANIFEST.txt`，否则 `verify-offline-bundle.sh` 会因多出未登记文件而报错。
 
@@ -181,4 +236,5 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 - **Playwright 浏览器版本耦合**：`ms-playwright.tar.gz` 必须与 `backend` 锁定的 `playwright` Python 包版本匹配，否则 Playwright 会报找不到可执行文件。请在联网机用与 `requirements.txt` 相同版本的 Playwright 安装浏览器后再打包。
 - **OnlyOffice 镜像未拉取**：脚本只提示 `docker save`，不验证 `onlyoffice/documentserver:10.0.0.1` 是否可拉取、镜像是否与信创机 CPU/内核兼容。
 - **LibreOffice tar 格式未约定**：`--libreoffice-tar` 只负责原样复制，具体解压/安装方式取决于传入的 tar 内容。
-- **`MANIFEST.txt` 不含自身**：校验时若离线包目录里出现清单外的文件（例如后补的 tar），`sha256sum -c` 不会报错，但手工新增文件不会被校验；请在补文件后重建清单。
+- **`MANIFEST.txt` 不含自身**：校验时若离线包目录里出现清单外的文件（例如后补的 tar），`sha256sum -c` 不会报错，但手工新增文件不会被校验；请在补文件后重建清单（`manifest.json` 已包含在 `MANIFEST.txt` 里，重建清单或重跑 build 脚本都会同步）。
+- **optional 组件从清单删掉后**：若从 `MANIFEST.txt` 删了条目但 `manifest.json` 仍声明该 optional 组件，`verify` 会先 WARN 缺失、再因文件集合不一致报未登记/缺失；建议重跑 `build-offline-bundle.sh` 或同时更新 `manifest.json` 与 `MANIFEST.txt`。
