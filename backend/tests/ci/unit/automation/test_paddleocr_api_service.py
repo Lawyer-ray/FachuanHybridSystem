@@ -722,7 +722,7 @@ class TestHttpxClientWiring:
             engine = PaddleOCRApiEngine(model="pp_ocrv5")
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda key, default="": (
-            "https://job.example/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
+            "https://93.184.216.34/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
         )
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键，
         # 否则一处 token 进冷却会把后续用例全带挂。
@@ -748,7 +748,7 @@ class TestHttpxClientWiring:
             client.kwargs = kwargs
             client.post.return_value = self._response(200, {"data": {"jobId": "job-1"}})
             client.get.side_effect = [
-                self._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}}),
+                self._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}}),
                 self._response(200, text='{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'),
             ]
             created.append(client)
@@ -778,7 +778,7 @@ class TestHttpxClientWiring:
         client.post.return_value = self._response(200, {"data": {"jobId": "job-1"}})
         client.get.side_effect = [
             self._response(502),
-            self._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}}),
+            self._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}}),
             self._response(200, text='{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'),
         ]
 
@@ -855,7 +855,7 @@ class TestExtractProgress:
             engine = PaddleOCRApiEngine(model="pp_ocrv5")
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda key, default="": (
-            "https://job.example/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
+            "https://93.184.216.34/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
         )
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键，
         # 否则一处 token 进冷却会把后续用例全带挂。
@@ -890,7 +890,7 @@ class TestExtractProgress:
             ),
             MagicMock(
                 status_code=200,
-                json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}},
+                json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}},
             ),
             MagicMock(status_code=200, text='{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'),
         ]
@@ -917,7 +917,7 @@ class TestExtractProgress:
             ),
             MagicMock(
                 status_code=200,
-                json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}},
+                json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}},
             ),
             MagicMock(status_code=200, text='{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'),
         ]
@@ -942,7 +942,7 @@ class TestAsyncTransportWiring:
             engine = PaddleOCRApiEngine(model="pp_ocrv5")
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda key, default="": (
-            "https://job.example/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
+            "https://93.184.216.34/api" if key == "PADDLEOCR_JOB_API_URL" else "tok"
         )
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键，
         # 否则一处 token 进冷却会把后续用例全带挂。
@@ -969,7 +969,7 @@ class TestAsyncTransportWiring:
                     _get.calls += 1
                     return MagicMock(
                         status_code=200,
-                        json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}},
+                        json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}},
                     )
                 return MagicMock(
                     status_code=200, text='{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'
@@ -1390,7 +1390,7 @@ class TestMultiTokenPool:
         engine = PaddleOCRApiEngine(model="paddleocr_vl_1_6")
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda k, d="": {
-            "PADDLEOCR_JOB_API_URL": "https://job.test/api/v2/ocr/jobs",
+            "PADDLEOCR_JOB_API_URL": "https://93.184.216.34/api/v2/ocr/jobs",
             "PADDLEOCR_API_TOKEN": "\n".join(tokens),
         }.get(k, d)
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键，
@@ -1451,7 +1451,7 @@ class TestMultiTokenRequestBinding:
         engine = PaddleOCRApiEngine(model="paddleocr_vl_1_6", timeout=30.0)
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda k, d="": {
-            "PADDLEOCR_JOB_API_URL": "https://job.test/api/v2/ocr/jobs",
+            "PADDLEOCR_JOB_API_URL": "https://93.184.216.34/api/v2/ocr/jobs",
             "PADDLEOCR_API_TOKEN": "\n".join(tokens),
         }.get(k, d)
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键，
@@ -1491,8 +1491,8 @@ class TestMultiTokenRequestBinding:
                 auth = (kw.get("headers") or {}).get("Authorization")
                 if auth:
                     seen_auth.append(auth)
-                if url.endswith("job-1"):
-                    return _Resp({"data": {"state": "done", "resultUrl": {"jsonUrl": "https://cdn.test/r.json"}}})
+                if str(url).endswith("job-1"):
+                    return _Resp({"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/r.json"}}})
                 return _Resp(
                     {"logId": "x", "result": {"layoutParsingResults": [{"markdown": {"text": "正文", "images": {}}}]}}
                 )
@@ -1535,8 +1535,8 @@ class TestMultiTokenRequestBinding:
                 return _Resp({"code": 0, "data": {"jobId": "j"}})
 
             def get(self, url, **kw):
-                if url.endswith("/j"):
-                    return _Resp({"data": {"state": "done", "resultUrl": {"jsonUrl": "https://cdn.test/r.json"}}})
+                if str(url).endswith("/j"):
+                    return _Resp({"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/r.json"}}})
                 return _Resp(
                     {"logId": "x", "result": {"layoutParsingResults": [{"markdown": {"text": "ok", "images": {}}}]}}
                 )
@@ -1583,7 +1583,7 @@ class TestPageOrientation:
             engine = svc.PaddleOCRApiEngine(model=model)
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda key, default="": (
-            "https://job.example/api" if key == svc._UNIFIED_JOB_API_URL_KEY else "tok"
+            "https://93.184.216.34/api" if key == svc._UNIFIED_JOB_API_URL_KEY else "tok"
         )
         # 隔离凭证池：全局注册表按 pool_key 共享，测试间必须用唯一键
         engine._pool_key = f"test-orient-{id(engine)}"
@@ -1794,7 +1794,7 @@ class TestPdfPageAccounting:
             engine = svc.PaddleOCRApiEngine(model="pp_ocrv5")
         engine._config_service = MagicMock()
         engine._config_service.get_value.side_effect = lambda key, default="": (
-            "https://job.example/api" if key == svc._UNIFIED_JOB_API_URL_KEY else "tok"
+            "https://93.184.216.34/api" if key == svc._UNIFIED_JOB_API_URL_KEY else "tok"
         )
         engine._pool_key = f"test-pages-{id(engine)}"  # 隔离凭证池，避免跨用例污染
         return engine
@@ -1810,7 +1810,7 @@ class TestPdfPageAccounting:
         client.__enter__.return_value = client
         client.post.return_value = _resp(200, {"data": {"jobId": "job-1"}})
         client.get.side_effect = [
-            _resp(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}}),
+            _resp(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://93.184.216.34/x"}}}),
             _resp(200, text=result_text),
         ]
         with (
@@ -1827,3 +1827,303 @@ class TestPdfPageAccounting:
     def test_jsonl_响应逐行累加页数(self) -> None:
         line = json.dumps({"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["x"]}}] * 2}})
         assert self._used_pages("\n".join([line, line])) == 4
+
+
+class TestOutboundGuardWiring:
+    """028-be-automation-2：API URL / 结果下载 URL 走出站校验、钉 IP 且禁重定向（同步+异步）。
+
+    复审缺口（2026-12-30）：提交/轮询/下载共用的 Client 之前是 ``follow_redirects=True``
+    且 ``jsonUrl`` 未过 ``outbound_guard``，上游 3xx 或内网 URL 会被直接发请求/跟随。
+    这里钉住同步与异步两条链路：被拒 URL 不发请求、Client 禁重定向/不读环境代理、
+    URL 钉到已校验 IP（Host/SNI 保留原域名）、公网 https 正常放行。
+    """
+
+    PUBLIC_BASE = "https://93.184.216.34/api/v2/ocr/jobs"
+    PUBLIC_RESULT = "https://93.184.216.34/result.jsonl"
+    OK_TEXT = '{"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["ok"]}}]}}'
+
+    def _engine(self, api_url: str = PUBLIC_BASE) -> Any:
+        from apps.automation.services.ocr.paddleocr_api_service import PaddleOCRApiEngine
+
+        with patch("apps.automation.services.ocr.paddleocr_api_service.SystemConfigService"):
+            engine = PaddleOCRApiEngine(model="pp_ocrv5", timeout=30.0)
+        engine._config_service = MagicMock()
+        engine._config_service.get_value.side_effect = lambda key, default="": (
+            api_url if key == "PADDLEOCR_JOB_API_URL" else "tok"
+        )
+        engine._pool_key = f"test-outbound-{id(engine)}"
+        return engine
+
+    @staticmethod
+    def _response(status_code: int, payload: dict[str, Any] | None = None, text: str = "") -> Any:
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.text = text
+        resp.json.return_value = payload or {}
+        return resp
+
+    @staticmethod
+    def _sync_client(json_url: str, captured: dict[str, Any]) -> Any:
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.post.return_value = TestOutboundGuardWiring._response(200, {"data": {"jobId": "job-1"}})
+        client.get.side_effect = [
+            TestOutboundGuardWiring._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": json_url}}}),
+            TestOutboundGuardWiring._response(200, text=TestOutboundGuardWiring.OK_TEXT),
+        ]
+
+        def _factory(**kwargs: Any) -> Any:
+            captured["client_kwargs"] = kwargs
+            return client
+
+        return _factory, client
+
+    @pytest.mark.parametrize(
+        "bad_url",
+        [
+            "http://169.254.169.254/latest/meta-data/",  # 云元数据 + 明文 http
+            "https://127.0.0.1/x",
+            "https://10.0.0.1/x",
+            "https://[64:ff9b::7f00:1]/x",  # NAT64 内嵌 127.0.0.1
+            "https://93.184.216.34:8443/x",  # 非 443
+            "http://93.184.216.34/x",  # 非 https
+            "https://user:pw@93.184.216.34/x",  # userinfo
+        ],
+    )
+    def test_sync_result_url_rejected_before_request(self, bad_url: str):
+        captured: dict[str, Any] = {}
+        factory, client = self._sync_client(bad_url, captured)
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", side_effect=factory),
+            patch("time.sleep"),
+        ):
+            with pytest.raises(RuntimeError, match="结果下载 URL 未通过出站安全校验"):
+                self._engine().recognize_bytes(b"img")
+        # 只发过轮询 GET（jobId），结果 URL 的 GET 从未发出
+        assert client.get.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("bad_api_url", "match"),
+        [
+            ("http://93.184.216.34/api/v2/ocr/jobs", "API URL 未通过出站安全校验"),
+            ("https://10.0.0.5/api/v2/ocr/jobs", "API URL 未通过出站安全校验"),
+            ("https://127.0.0.1/api/v2/ocr/jobs", "API URL 未通过出站安全校验"),
+            ("https://169.254.169.254/latest/meta-data/", "API URL 未通过出站安全校验"),
+            ("https://93.184.216.34:8443/api/v2/ocr/jobs", "API URL 未通过出站安全校验"),
+        ],
+    )
+    def test_sync_api_url_rejected_before_any_request(self, bad_api_url: str, match: str):
+        created: list[Any] = []
+        with patch(
+            "apps.automation.services.ocr.paddleocr_api_service.httpx.Client",
+            side_effect=lambda **kw: created.append(kw) or MagicMock(),
+        ):
+            with pytest.raises(RuntimeError, match=match):
+                self._engine(api_url=bad_api_url).recognize_bytes(b"img")
+        assert created == [], "API URL 未通过出站校验时不得创建 Client / 发出请求"
+
+    def test_sync_https_public_url_allowed_and_pinned(self):
+        captured: dict[str, Any] = {}
+        factory, client = self._sync_client(self.PUBLIC_RESULT, captured)
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", side_effect=factory),
+            patch("time.sleep"),
+        ):
+            result = self._engine().recognize_bytes(b"img")
+
+        assert result.text == "ok"
+        # Client 禁重定向、不读环境代理
+        assert captured["client_kwargs"]["follow_redirects"] is False
+        assert captured["client_kwargs"]["trust_env"] is False
+        # 提交/轮询/下载均钉到已校验 IP，Host 保留原域名，SNI 带原域名
+        post_kwargs = client.post.call_args.kwargs
+        assert str(client.post.call_args.args[0]) == "https://93.184.216.34/api/v2/ocr/jobs"
+        assert post_kwargs["headers"]["Host"] == "93.184.216.34"
+        assert post_kwargs["extensions"]["sni_hostname"] == "93.184.216.34"
+        assert post_kwargs["headers"]["Authorization"] == "bearer tok"
+        result_kwargs = client.get.call_args_list[1].kwargs
+        assert str(client.get.call_args_list[1].args[0]) == "https://93.184.216.34/result.jsonl"
+        assert result_kwargs["headers"]["Host"] == "93.184.216.34"
+
+    def test_sync_domain_url_pinned_to_validated_ip(self):
+        """域名 api_url/结果 URL 解析出的公网 IP 被钉在连接上（Host/SNI 仍是原域名）。"""
+        captured: dict[str, Any] = {}
+        factory, client = self._sync_client("https://cdn.example.com/result.jsonl", captured)
+        dns = [(None, None, None, "", ("93.184.216.34", 0))]
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", side_effect=factory),
+            patch("time.sleep"),
+            patch("apps.core.utils.outbound_guard.socket.getaddrinfo", return_value=dns),
+        ):
+            result = self._engine(api_url="https://job.example.com/api/v2/ocr/jobs").recognize_bytes(b"img")
+
+        assert result.text == "ok"
+        assert str(client.post.call_args.args[0]) == "https://93.184.216.34/api/v2/ocr/jobs"
+        assert client.post.call_args.kwargs["headers"]["Host"] == "job.example.com"
+        assert client.post.call_args.kwargs["extensions"]["sni_hostname"] == "job.example.com"
+        assert str(client.get.call_args_list[1].args[0]) == "https://93.184.216.34/result.jsonl"
+        assert client.get.call_args_list[1].kwargs["headers"]["Host"] == "cdn.example.com"
+
+    def test_sync_redirect_on_result_download_is_rejected(self):
+        """结果下载返回 302 时不得跟随（Client 已 follow_redirects=False），按下载失败抛 RuntimeError。"""
+        captured: dict[str, Any] = {}
+        factory, client = self._sync_client(self.PUBLIC_RESULT, captured)
+        client.get.side_effect = [
+            self._response(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": self.PUBLIC_RESULT}}}),
+            self._response(302, text=""),
+        ]
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", side_effect=factory),
+            patch("time.sleep"),
+        ):
+            with pytest.raises(RuntimeError, match="结果下载失败: HTTP 302"):
+                self._engine().recognize_bytes(b"img")
+        assert captured["client_kwargs"]["follow_redirects"] is False
+
+    def test_sync_redirect_on_submit_is_rejected(self):
+        """提交返回 302 时不被跟随（否则整份上传材料会被 307/308 带去重定向目标）。"""
+        captured: dict[str, Any] = {}
+        factory, client = self._sync_client(self.PUBLIC_RESULT, captured)
+        client.post.return_value = self._response(302, text="")
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", side_effect=factory),
+            patch("time.sleep"),
+        ):
+            with pytest.raises(RuntimeError, match="PaddleOCR API 返回错误: HTTP 302"):
+                self._engine().recognize_bytes(b"img")
+        client.get.assert_not_called()
+
+    def test_async_result_url_rejected_before_request(self):
+        import asyncio
+
+        seen_urls: list[str] = []
+        created: list[dict[str, Any]] = []
+
+        def _factory(**kwargs: Any) -> Any:
+            client = MagicMock()
+            client.__aenter__ = _async_return(client)
+            client.__aexit__ = _async_return(False)
+            client.kwargs = kwargs
+            created.append(kwargs)
+
+            async def _post(url, **kw):
+                seen_urls.append(str(url))
+                return MagicMock(status_code=200, json=lambda: {"data": {"jobId": "job-1"}})
+
+            async def _get(url, **kw):
+                seen_urls.append(str(url))
+                if len(seen_urls) == 2:
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "data": {
+                                "state": "done",
+                                "resultUrl": {"jsonUrl": "http://169.254.169.254/latest/meta-data/"},
+                            }
+                        },
+                    )
+                return MagicMock(status_code=200, text=self.OK_TEXT)
+
+            client.post = _post
+            client.get = _get
+            return client
+
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.AsyncClient", side_effect=_factory),
+            patch("asyncio.sleep", _async_return(None)),
+        ):
+            with pytest.raises(RuntimeError, match="结果下载 URL 未通过出站安全校验"):
+                asyncio.run(self._engine().arecognize_bytes(b"img"))
+
+        # 只发出 POST 与轮询 GET，内网 jsonUrl 的 GET 从未发出
+        assert len(seen_urls) == 2, seen_urls
+        assert created[0]["follow_redirects"] is False
+        assert created[0]["trust_env"] is False
+
+    def test_async_api_url_rejected_before_any_request(self):
+        import asyncio
+
+        created: list[dict[str, Any]] = []
+        with patch(
+            "apps.automation.services.ocr.paddleocr_api_service.httpx.AsyncClient",
+            side_effect=lambda **kw: created.append(kw) or MagicMock(),
+        ):
+            with pytest.raises(RuntimeError, match="API URL 未通过出站安全校验"):
+                asyncio.run(self._engine(api_url="http://10.0.0.5/api").arecognize_bytes(b"img"))
+        assert created == []
+
+    def test_async_https_public_url_allowed_and_pinned(self):
+        import asyncio
+
+        seen: list[dict[str, Any]] = []
+        created: list[dict[str, Any]] = []
+
+        def _factory(**kwargs: Any) -> Any:
+            client = MagicMock()
+            client.__aenter__ = _async_return(client)
+            client.__aexit__ = _async_return(False)
+            client.kwargs = kwargs
+            created.append(kwargs)
+
+            async def _post(url, **kw):
+                seen.append({"kind": "post", "url": str(url), **kw})
+                return MagicMock(status_code=200, json=lambda: {"data": {"jobId": "job-1"}})
+
+            async def _get(url, **kw):
+                seen.append({"kind": "get", "url": str(url), **kw})
+                if len(seen) == 2:
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": self.PUBLIC_RESULT}}},
+                    )
+                return MagicMock(status_code=200, text=self.OK_TEXT)
+
+            client.post = _post
+            client.get = _get
+            return client
+
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.AsyncClient", side_effect=_factory),
+            patch("asyncio.sleep", _async_return(None)),
+        ):
+            result = asyncio.run(self._engine().arecognize_bytes(b"img"))
+
+        assert result.text == "ok"
+        assert created[0]["follow_redirects"] is False
+        assert created[0]["trust_env"] is False
+        assert seen[0]["url"] == "https://93.184.216.34/api/v2/ocr/jobs"
+        assert seen[0]["headers"]["Host"] == "93.184.216.34"
+        assert seen[0]["extensions"]["sni_hostname"] == "93.184.216.34"
+        assert seen[2]["url"] == "https://93.184.216.34/result.jsonl"
+
+    def test_async_redirect_on_result_download_is_rejected(self):
+        import asyncio
+
+        def _factory(**kwargs: Any) -> Any:
+            client = MagicMock()
+            client.__aenter__ = _async_return(client)
+            client.__aexit__ = _async_return(False)
+            client.kwargs = kwargs
+
+            async def _post(url, **kw):
+                return MagicMock(status_code=200, json=lambda: {"data": {"jobId": "job-1"}})
+
+            async def _get(url, **kw):
+                if str(url).endswith("job-1"):
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {"data": {"state": "done", "resultUrl": {"jsonUrl": self.PUBLIC_RESULT}}},
+                    )
+                return MagicMock(status_code=302, text="")
+
+            client.post = _post
+            client.get = _get
+            return client
+
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.AsyncClient", side_effect=_factory),
+            patch("asyncio.sleep", _async_return(None)),
+        ):
+            with pytest.raises(RuntimeError, match="结果下载失败: HTTP 302"):
+                asyncio.run(self._engine().arecognize_bytes(b"img"))
