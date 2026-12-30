@@ -234,6 +234,7 @@ def main() -> None:
     if transport in {"streamable-http", "http"}:
         import uvicorn
 
+        from mcp_server.external_entry import build_http_app
         from mcp_server.identity import RequestAuthMiddleware
         from mcp_server.server import mcp  # http 模式 stdout 不是协议通道,无需改道窗口
         from mcp_server.tool_approval_gate import install_tool_approval_gate
@@ -256,7 +257,9 @@ def main() -> None:
             port = int(os.environ.get("FACHUAN_MCP_HTTP_PORT", "8011"))
         except ValueError:
             port = 8011
-        app = RequestAuthMiddleware(mcp.streamable_http_app())
+        # 对外统一 MCP 入口（WorkBuddy/Trae 等）：默认关闭；打开后同一进程/同一注册表
+        # 在 /mcp/external 多挂一条带外部令牌鉴权的路径，内部 /mcp 行为不变。
+        app = build_http_app(mcp, main_app=RequestAuthMiddleware(mcp.streamable_http_app()))
         graceful_timeout = _graceful_timeout()
         side_port = _side_port()
         thread_limit = _resolve_thread_limit()

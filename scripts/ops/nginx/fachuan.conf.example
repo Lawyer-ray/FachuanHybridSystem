@@ -66,6 +66,14 @@ upstream fachuan_web {
     keepalive_timeout 4s;
 }
 
+# 共享 MCP（对外统一入口 /mcp/external 用）：fachuan-mcp.service 监听 127.0.0.1:8011。
+# 只有打开 FACHUAN_MCP_EXTERNAL_ENABLED=1 时 /mcp/external 才存在（默认关闭）。
+upstream fachuan_mcp {
+    server 127.0.0.1:8011;
+    keepalive 16;
+    keepalive_timeout 4s;
+}
+
 server {
     listen 80;
     server_name _;                     # 生产环境换成你的域名
@@ -117,6 +125,33 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         access_log off;
+    }
+
+    # 对外统一 MCP 入口（WorkBuddy / Trae 等外部客户端）：只在 FACHUAN_MCP_EXTERNAL_ENABLED=1 时可用。
+    # 安全要点：
+    #   - 凭证只走 Authorization: Bearer <外部令牌> 请求头；**禁止**把令牌放 query（?token=），
+    #     日志/浏览器历史/中间代理都会落盘（fachuan_safe 日志只记 $uri 不记 query）。
+    #   - 对外暴露前请按来源 IP 白名单收窄（下面 allow/deny 是占位示例，按实际出口改）。
+    #   - 与 /api/v1/agent/ 同理关缓冲，避免 MCP 流式响应被 nginx 攒成一坨。
+    #   - 请求体上限沿用 200m 过大，MCP 默认 4MiB 由 SDK 自己限制，这里可另设 8m。
+    location /mcp/external {
+        # allow 203.0.113.10;          # 示例：WorkBuddy/Trae 出口 IP
+        # deny all;                    # 收窄后取消注释
+        proxy_pass http://fachuan_mcp;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        client_max_body_size 8m;
+        access_log /var/log/nginx/fachuan.access.log fachuan_safe;
     }
 
     # agent 流式接口（SSE / 长流）：必须关缓冲，否则逐字输出变成整段超时后一次性返回
