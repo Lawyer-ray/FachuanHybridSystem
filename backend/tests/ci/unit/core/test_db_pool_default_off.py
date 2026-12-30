@@ -23,6 +23,10 @@ _ALLOWED_CALLS = {
     "agent/services/chat/pool.py": ["ensure_shared_server"],
     "agent/services/chat/stream.py": ["_next_turn_sync"],
     "agent/services/session_service.py": ["clear_session_history"],
+    "core/api/browser_capabilities_api.py": ["get_browser_capabilities"],
+    # 远程接管：能力探测与浏览器启动都是阻塞调用（后者 1~3 秒），不能挤占主事件循环；
+    # 能力探测仅走 SystemConfig 缓存，启动路径不触库（Playwright 线程）。
+    "core/api/browser_takeover_api.py": ["get_browser_capabilities", "get_takeover_manager().start_for_user"],
     "core/infrastructure/db_workers.py": ["db_worker(fn)"],
     "finance_doc_sorting/services/classifier.py": ["self._detect_orientation_and_text"],
     "litigation_ai/api/mock_trial_api.py": ["Path(file_path).read_bytes"],
