@@ -545,8 +545,8 @@ def _load_pipeline_prebinding(
     """读取法院短信已完成的绑定（案件+日志），作为识别任务的预绑定。
 
     短信不存在时 NotFoundError 由全局异常处理器转为 404。
-    传入 user 时按案件 ACL 校验（安全审计第4轮：防止借管线模式读取
-    无权案件的短信绑定信息）。
+    传入 user 时按案件 ACL 校验（安全审计第4轮 + 2026-12-30 收紧：防止借管线模式
+    读取无权案件的短信绑定信息；未绑案仅管理员或创建人本人可读）。
     """
     from apps.core.interfaces import ServiceLocator
 
@@ -768,9 +768,9 @@ async def list_pending_tasks(request: Any, limit: int = 10) -> list[PendingTaskO
 async def _load_sms_date_capture_source(request: Any, sms_id: int) -> Any:
     """从法院短信取日期捕获上下文（案件/日志/已归档文书路径）。
 
-    读端点口径与法院短信一致：按 CaseAccessPolicy 校验短信所绑案件的访问权
-    （docs/harness 安全审计第4轮口径），未绑案件的公共短信全员可读。
-    短信不存在 / 无权访问 → NotFoundError → 404。
+    读端点口径与法院短信一致：绑案按 CaseAccessPolicy 校验案件访问权；
+    未绑案短信仅管理员或创建人本人可读（无主历史行仅管理员可见）。
+    短信不存在 / 无权访问 → 403/404。
     """
     from apps.core.dependencies.business import resolve_request_org_access
     from apps.core.interfaces import ServiceLocator

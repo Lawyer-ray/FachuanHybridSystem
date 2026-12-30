@@ -141,14 +141,20 @@ def search_court_sms(
     from apps.automation.models import CourtSMS
     from apps.cases.models import Case
     from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+    from apps.core.security.admin_access import is_admin_user
+
+    # 未认证调用方默认拒绝（fail-closed）。
+    if user is None or not getattr(user, "is_authenticated", False):
+        return []
 
     qs: QuerySet = CourtSMS.objects.filter(Q(content__icontains=q) | Q(case__name__icontains=q)).select_related("case")
-    # 归属过滤：绑定了案件的短信按案件 ACL 过滤；未绑案件的公共短信保持全员可见。
-    # 管理员短路（避免 case_id IN 全表子查询）。
-    policy = CaseAccessPolicy()
-    if not policy.is_superuser(user):
+    # 归属过滤：绑案按案件 ACL；未绑案仅创建人本人可见（管理员全量，无主行仅管理员）。
+    if not is_admin_user(user):
+        policy = CaseAccessPolicy()
         accessible_case_ids = policy.filter_queryset(Case.objects.all(), user, org_access).values("id")
-        qs = qs.filter(Q(case__isnull=True) | Q(case_id__in=accessible_case_ids))
+        user_id = getattr(user, "id", None)
+        unbound_own = Q(case__isnull=True, created_by_id=user_id) if user_id is not None else Q(pk__in=[])
+        qs = qs.filter(unbound_own | Q(case_id__in=accessible_case_ids))
     qs = qs.order_by("-received_at")[:limit]
     results: list[SearchResultItem] = []
     for sms in qs:

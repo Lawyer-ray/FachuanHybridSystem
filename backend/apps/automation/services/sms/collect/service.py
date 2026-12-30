@@ -149,6 +149,7 @@ class CourtSmsCollectService:
         *,
         mode: CollectMode | None = None,
         on_stage: Callable[[str], None] | None = None,
+        user_id: int | None = None,
     ) -> CollectOutcome:
         """核验后四位并把这条送达的文书收回来。
 
@@ -201,12 +202,16 @@ class CourtSmsCollectService:
                 )
             )
 
+        from django.contrib.auth import get_user_model
+
+        creator = get_user_model().objects.filter(pk=user_id).first() if user_id is not None else None
         sms = self._get_sms_service().submit_sms(
             content=text,
             materials=uploads,
             source_channel=CourtSMSSource.COURT_COLLECT,
             sender=_extract_court(text)[:64],
             materials_label="送达文书",
+            created_by=creator,
         )
         self._tag_delivery_event(sms.id, key.sdbh)
         logger.info("后四位代收入库：sms=%s sdbh=%s 文书=%s", sms.id, key.sdbh, len(uploads))

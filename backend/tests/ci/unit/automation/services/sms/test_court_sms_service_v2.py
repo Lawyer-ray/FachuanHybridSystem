@@ -207,7 +207,7 @@ class TestGetSmsDetail:
         svc = CourtSMSService()
         sms_obj = _make_sms()
         MockCourtSMS.objects.select_related.return_value.prefetch_related.return_value.get.return_value = sms_obj
-        result = svc.get_sms_detail(1)
+        result = svc.get_sms_detail(1, internal=True)
         assert result is sms_obj
 
     @patch(f"{_MOD}.CourtSMS")
@@ -222,7 +222,7 @@ class TestGetSmsDetail:
             MockCourtSMS.DoesNotExist()
         )
         with pytest.raises(NotFoundError):
-            svc.get_sms_detail(999)
+            svc.get_sms_detail(999, internal=True)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -240,7 +240,7 @@ class TestListSms:
         svc = CourtSMSService()
         qs = MagicMock()
         MockCourtSMS.objects.all.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
-        result = svc.list_sms()
+        result = svc.list_sms(internal=True)
         assert result is qs
 
     @patch(f"{_MOD}.CourtSMS")
@@ -253,7 +253,7 @@ class TestListSms:
         qs = MagicMock()
         MockCourtSMS.objects.all.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
         qs.filter.return_value = qs
-        svc.list_sms(status="pending")
+        svc.list_sms(status="pending", internal=True)
         qs.filter.assert_any_call(status="pending")
 
     @patch(f"{_MOD}.CourtSMS")
@@ -266,7 +266,7 @@ class TestListSms:
         qs = MagicMock()
         MockCourtSMS.objects.all.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
         qs.filter.return_value = qs
-        svc.list_sms(has_case=True)
+        svc.list_sms(has_case=True, internal=True)
         qs.filter.assert_any_call(case__isnull=False)
 
     @patch(f"{_MOD}.CourtSMS")
@@ -279,7 +279,7 @@ class TestListSms:
         qs = MagicMock()
         MockCourtSMS.objects.all.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
         qs.filter.return_value = qs
-        svc.list_sms(has_case=False)
+        svc.list_sms(has_case=False, internal=True)
         qs.filter.assert_any_call(case__isnull=True)
 
     @patch(f"{_MOD}.CourtSMS")
@@ -294,7 +294,7 @@ class TestListSms:
         qs.filter.return_value = qs
         d_from = datetime(2025, 1, 1)
         d_to = datetime(2025, 12, 31)
-        svc.list_sms(date_from=d_from, date_to=d_to)
+        svc.list_sms(date_from=d_from, date_to=d_to, internal=True)
         qs.filter.assert_any_call(received_at__gte=d_from)
         qs.filter.assert_any_call(received_at__lte=d_to)
 

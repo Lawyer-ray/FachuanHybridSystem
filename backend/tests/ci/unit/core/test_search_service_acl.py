@@ -3,7 +3,7 @@
 覆盖：
 1. search_cases / search_contracts 按 CaseAccessPolicy / ContractAccessPolicy 过滤
 2. search_clients 按 client.view_client 功能级权限过滤；电话原样出参（2026-10 撤除打码）+ 我方/对方 side
-3. search_court_sms 按案件 ACL 过滤，公共短信全员可见
+3. search_court_sms 按案件 ACL 过滤，未绑案短信按创建人/管理员收敛
 4. search_contacts 非管理员返回空
 5. search_inbox 复核 inbox_access 口径：手动上传归上传人、外部拉取归凭证属主、
    无凭证无上传人仅管理员可见（A-07）
@@ -87,13 +87,14 @@ def _make_inbox_message(
     )
 
 
-def _make_sms(case: Any = None, content: str = "【法院】短信内容") -> CourtSMS:
+def _make_sms(case: Any = None, content: str = "【法院】短信内容", created_by: Any = None) -> CourtSMS:
     return CourtSMS.objects.create(
         content=content,
         received_at=timezone.now(),
         status=CourtSMSStatus.PENDING,
         document_file_paths=[],
         case=case,
+        created_by=created_by,
     )
 
 
@@ -219,27 +220,30 @@ class TestCourtSmsSearchAcl:
         assert search_court_sms("开庭通知", 10, user=lawyer_a, org_access=None) == []
 
     @pytest.mark.django_db
-    def test_public_sms_visible_and_bound_sms_for_assigned(self) -> None:
+    def test_unbound_sms_visible_to_owner_and_admin_only(self) -> None:
         lawyer_b = LawyerFactory()
+        lawyer_a = LawyerFactory()
         case = _make_case_with_assignment(lawyer_b, "自己案件")
         bound = _make_sms(case=case, content="缴费通知内容")
-        public = _make_sms(case=None, content="缴费通知公共")
+        owned_by_b = _make_sms(case=None, content="缴费通知B上传", created_by=lawyer_b)
+        unowned = _make_sms(case=None, content="缴费通知无主")
         admin = LawyerFactory(is_admin=True)
 
         results_b = search_court_sms("缴费通知", 10, user=lawyer_b, org_access=None)
+        results_a = search_court_sms("缴费通知", 10, user=lawyer_a, org_access=None)
         results_admin = search_court_sms("缴费通知", 10, user=admin, org_access=None)
-        assert {r.id for r in results_b} == {bound.id, public.id}
-        assert {bound.id, public.id} <= {r.id for r in results_admin}
+        assert {r.id for r in results_b} == {bound.id, owned_by_b.id}
+        assert results_a == []
+        assert {bound.id, owned_by_b.id, unowned.id} <= {r.id for r in results_admin}
 
     @pytest.mark.django_db
-    def test_anonymous_sees_public_only(self) -> None:
+    def test_anonymous_sees_nothing(self) -> None:
         lawyer_b = LawyerFactory()
         case = _make_case_with_assignment(lawyer_b, "匿名不可见案件")
         _make_sms(case=case, content="鉴定通知内容")
-        public = _make_sms(case=None, content="鉴定通知公共")
+        _make_sms(case=None, content="鉴定通知无主", created_by=None)
 
-        results = search_court_sms("鉴定通知", 10, user=None, org_access=None)
-        assert [r.id for r in results] == [public.id]
+        assert search_court_sms("鉴定通知", 10, user=None, org_access=None) == []
 
 
 class TestInboxSearchDelegatesToAccessPolicy:

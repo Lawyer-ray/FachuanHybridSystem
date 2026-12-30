@@ -4,7 +4,9 @@
 - 法律检索结果 PDF：取消「同所即读他人结果」，按 created_by / credential owner / superuser 收敛；
 - 客户证件 / 工商报告仍为功能级 ``client.view_client``（产品口径未定，代码注释明确登记为遗留）；
 - 客户证件目录（``client_docs`` / ``client_identity_docs``）只认 DB 登记归属
-  （``ClientIdentityDoc.file_path``），取消按路径里的客户 id 放行。
+  （``ClientIdentityDoc.file_path``），取消按路径里的客户 id 放行；
+- 未绑案法院短信（``automation/uploads`` / ``court_sms/entry``）仅管理员或
+  ``CourtSMS.created_by`` 本人可读，无主历史行仅管理员可见。
 """
 
 from __future__ import annotations
@@ -206,3 +208,68 @@ class TestClientDocsDbAttribution:
         decision = _decision(user, rel)
         assert decision.allowed is False
         assert decision.reason == "client_docs_perm_denied"
+
+
+@pytest.mark.django_db
+class TestCourtSmsUnboundOwnership:
+    """未绑案法院短信媒体：仅管理员或创建人本人可读（旁路同步收紧）。"""
+
+    @staticmethod
+    def _make_sms(rel: str, *, created_by: Any = None) -> Any:
+        from django.utils import timezone
+
+        from apps.automation.models import CourtSMS, CourtSMSStatus
+
+        return CourtSMS.objects.create(
+            content="【法院】送达通知",
+            received_at=timezone.now(),
+            status=CourtSMSStatus.PENDING,
+            document_file_paths=[rel],
+            case=None,
+            created_by=created_by,
+        )
+
+    def test_unbound_sms_document_owner_and_admin_allowed_other_denied(self) -> None:
+        firm = LawFirm.objects.create(name="ACL-COURT-SMS-律所-1")
+        owner = _media_user(firm, "acl_court_sms_owner")
+        other = _media_user(firm, "acl_court_sms_other")
+        admin = _media_user(firm, "acl_court_sms_admin")
+        admin.is_admin = True
+        admin.save(update_fields=["is_admin"])
+        rel = "automation/uploads/court-sms-owned.pdf"
+        self._make_sms(rel, created_by=owner)
+
+        assert _decision(owner, rel).allowed is True
+        assert _decision(owner, rel).reason == "court_sms_owner"
+        assert _decision(admin, rel).allowed is True
+        denied = _decision(other, rel)
+        assert denied.allowed is False
+        assert denied.reason == "court_sms_document_denied"
+
+    def test_unbound_unowned_sms_document_admin_only(self) -> None:
+        firm = LawFirm.objects.create(name="ACL-COURT-SMS-律所-2")
+        user = _media_user(firm, "acl_court_sms_user")
+        admin = _media_user(firm, "acl_court_sms_admin2")
+        admin.is_admin = True
+        admin.save(update_fields=["is_admin"])
+        rel = "automation/uploads/court-sms-unowned.pdf"
+        self._make_sms(rel, created_by=None)
+
+        assert _decision(user, rel).allowed is False
+        assert _decision(admin, rel).allowed is True
+
+    def test_court_sms_entry_unbound_owner_and_admin_only(self) -> None:
+        firm = LawFirm.objects.create(name="ACL-COURT-SMS-律所-3")
+        owner = _media_user(firm, "acl_court_sms_entry_owner")
+        other = _media_user(firm, "acl_court_sms_entry_other")
+        admin = _media_user(firm, "acl_court_sms_entry_admin")
+        admin.is_admin = True
+        admin.save(update_fields=["is_admin"])
+        sms = self._make_sms("automation/uploads/court-sms-entry.pdf", created_by=owner)
+        rel = f"court_sms/entry/{sms.pk}/document.pdf"
+
+        assert _decision(owner, rel).allowed is True
+        assert _decision(admin, rel).allowed is True
+        denied = _decision(other, rel)
+        assert denied.allowed is False
+        assert denied.reason == "court_sms_entry_denied"

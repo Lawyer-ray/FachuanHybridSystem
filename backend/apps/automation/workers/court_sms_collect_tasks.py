@@ -34,6 +34,7 @@ def run_collect_job(job_id: str) -> None:
             job.digits,
             mode=CollectMode(job.mode),
             on_stage=lambda stage: mark_stage(job_id, stage),
+            user_id=job.user_id,
         )
     except (BusinessException, DatabaseError, httpx.HTTPError, OSError, RuntimeError) as exc:
         # 业务失败（后四位不对 / 链接不完整 / 法院接口或浏览器取不到）是律师能看到、

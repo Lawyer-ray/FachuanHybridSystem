@@ -18,8 +18,9 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.automation.models import CourtSMS, CourtSMSSource, CourtSMSStatus
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import ForbiddenError, NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import CASE_ASSIGNMENT_FAILED, SMS_RETRY_FAILED, SMS_SUBMIT_FAILED
+from apps.core.security.admin_access import is_admin_user
 from apps.core.tasking import submit_task
 
 from ._sms_case_binding_mixin import SMSCaseBindingMixin
@@ -205,13 +206,23 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             self._notification = SMSNotificationService()
         return self._notification
 
-    def get_sms_detail(self, sms_id: int, *, user: Any = None, org_access: dict[str, Any] | None = None) -> CourtSMS:
+    def get_sms_detail(
+        self,
+        sms_id: int,
+        *,
+        user: Any = None,
+        org_access: dict[str, Any] | None = None,
+        internal: bool = False,
+    ) -> CourtSMS:
         """获取短信处理详情
 
-        传入 user 时执行归属校验（安全审计第4轮）：绑定了案件的短信按
-        CaseAccessPolicy 校验案件访问权；未绑案件的公共短信保持全员可见。
-        user 为 None 视为内部可信调用（worker / 管线），不做校验。
+        传入 user 时执行归属校验：绑定了案件的短信按 CaseAccessPolicy 校验案件
+        访问权；未绑案件短信仅管理员或创建人本人可读（无主行仅管理员可见）。
+        user 为 None 仅允许显式 ``internal=True`` 的内部可信调用（worker / 管线），
+        否则 fail-closed 抛 ForbiddenError。
         """
+        if user is None and not internal:
+            raise ForbiddenError("未认证用户无权访问法院短信")
         try:
             sms = (
                 CourtSMS.objects.select_related("case", "scraper_task", "case_log")
@@ -225,9 +236,14 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         return sms
 
     def ensure_sms_case_access(self, sms: CourtSMS, *, user: Any, org_access: dict[str, Any] | None = None) -> None:
-        """短信归属校验：绑定了案件的短信按案件 ACL；未绑案件的公共短信放行。"""
+        """短信归属校验：绑案按案件 ACL；未绑案仅管理员或创建人本人放行（无主仅管理员）。"""
         if sms.case_id is None:
-            return
+            if is_admin_user(user):
+                return
+            created_by_id = getattr(sms, "created_by_id", None)
+            if created_by_id is not None and created_by_id == getattr(user, "id", None):
+                return
+            raise ForbiddenError("无权限访问该法院短信")
         from apps.cases.services.case.case_access_policy import CaseAccessPolicy
 
         CaseAccessPolicy().ensure_access(
@@ -249,6 +265,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         date_to: Any = None,
         user: Any = None,
         org_access: dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> Any:  # pragma: no cover
         """查询短信列表
 
@@ -256,10 +273,12 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         needs_action = 待人工分配 / 处理失败 / 下载失败（点开即可继续处理的），
         completed = 已完成。与单 status 互斥使用时 group 优先。
 
-        传入 user 时执行归属过滤（安全审计第4轮）：绑定了案件的短信仅保留
-        用户可访问的案件；未绑案件的公共短信保持全员可见。user 为 None 视为
-        内部可信调用，不过滤。
+        传入 user 时执行归属过滤：绑定了案件的短信仅保留用户可访问的案件；
+        未绑案件短信仅创建人本人可见（管理员不受限，无主行仅管理员可见）。
+        user 为 None 仅允许显式 ``internal=True`` 的内部可信调用，否则 fail-closed。
         """
+        if user is None and not internal:
+            raise ForbiddenError("未认证用户无权查询法院短信")
         qs = (
             CourtSMS.objects.all()
             .select_related("case", "scraper_task", "case_log")
@@ -290,7 +309,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
     def _filter_by_case_access(
         self, qs: Any, *, user: Any, org_access: dict[str, Any] | None
     ) -> Any:  # pragma: no cover
-        """绑定案件的短信按案件 ACL 过滤；公共短信（未绑案件）保持可见。"""
+        """绑案按案件 ACL 过滤；未绑案仅创建人本人可见（管理员全量，无主行仅管理员）。"""
         from apps.cases.models import Case
         from apps.cases.services.case.case_access_policy import CaseAccessPolicy
 
@@ -298,7 +317,9 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         if policy.is_superuser(user):
             return qs
         accessible_case_ids = policy.filter_queryset(Case.objects.all(), user, org_access).values("id")
-        return qs.filter(Q(case__isnull=True) | Q(case_id__in=accessible_case_ids))
+        user_id = getattr(user, "id", None)
+        unbound_own = Q(case__isnull=True, created_by_id=user_id) if user_id is not None else Q(pk__in=[])
+        return qs.filter(unbound_own | Q(case_id__in=accessible_case_ids))
 
     def submit_sms(
         self,
@@ -310,6 +331,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         device_mark: str = "",
         materials_label: str = "客户转交材料",
         process_options: dict[str, Any] | None = None,
+        created_by: Any = None,
     ) -> CourtSMS:  # pragma: no cover
         """提交短信/客户转交材料，创建记录并触发异步处理
 
@@ -404,6 +426,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 source_channel=source_channel or CourtSMSSource.COURT_SMS,
                 sender=(sender or "").strip()[:64],
                 device_mark=(device_mark or "").strip()[:64],
+                created_by=created_by,
             )
 
             logger.info("创建短信记录成功: ID=%s, 长度=%s", sms.id, len(normalized_content))

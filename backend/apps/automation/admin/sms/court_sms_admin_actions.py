@@ -88,7 +88,7 @@ class CourtSMSAdminActions:  # pragma: no cover
                         delivery_event_key__in=build_lookup_keys(content, effective_received_at)
                     ).exists()
 
-                    sms = service.submit_sms(content, parsed_received_at)
+                    sms = service.submit_sms(content, parsed_received_at, created_by=request.user)
                     if is_duplicate:
                         messages.success(request, f"相同短信已存在，未重复提交，记录ID: {sms.id}")
                     else:
@@ -334,6 +334,8 @@ class CourtSMSAdminActions:  # pragma: no cover
                 from django.utils import timezone
 
                 obj.received_at = timezone.now()
+            if obj.created_by_id is None:
+                obj.created_by = request.user
 
             raw_tail6 = str(form.cleaned_data.get("sfdw_phone_tail6", "") or "").strip()
             sfdw_phone_tail6 = "".join(ch for ch in raw_tail6 if ch.isdigit())[-6:]
