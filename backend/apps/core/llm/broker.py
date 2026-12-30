@@ -54,8 +54,10 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from django.core.exceptions import ImproperlyConfigured
 
 from apps.core.http.model_egress import model_origin_allowed
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.llm.backends.base import OpenAIProviderConfig
 from apps.core.llm.key_pool import KeyPool, SlotLease, cooldown_hint, is_key_fault, key_lease_ttl_seconds, shared_pool
 from apps.core.llm.redis_lease import redis_leases_available
@@ -132,6 +134,14 @@ _MAX_KEEPALIVE_CONNECTIONS = 256
 _HEARTBEAT_RATIO = 0.35
 #: 请求体大小硬上限（32 MiB，防畸形大包打爆代理内存；足够多模态/长上下文）。
 _MAX_BODY_BYTES = 32 * 1024 * 1024
+
+#: per-caller 60s 窗口计数键前缀（Redis 跨 worker 共享；同窗口内按调用方名计数）。
+_CALLER_RPM_KEY_PREFIX = "broker:caller:rpm:"
+_CALLER_TOKENS_KEY_PREFIX = "broker:caller:tokens:"
+#: 窗口计数键 TTL（秒）：两倍窗口，保证跨分钟边界时上一窗口的键自然过期。
+_CALLER_COUNTER_TTL_SECONDS = 120
+#: per-caller Redis 计数要吞掉的预期失败（显式具名元组：mypy 不接受 except 里展开 *tuple）。
+_CALLER_COUNT_ERRORS: tuple[type[BaseException], ...] = (TypeError, ValueError, ImproperlyConfigured, *CACHE_ERRORS)
 
 
 def broker_url() -> str:
@@ -398,6 +408,44 @@ def _normalize_auth_identities(
         name = "unnamed" if unnamed == 1 else f"unnamed-{unnamed}"
         out.append((name, value))
     return tuple(out)
+
+
+def _caller_redis_client() -> Any | None:
+    """取**原生** Redis 客户端用于 per-caller 计数；不可用/未就绪时返回 ``None``（不抛）。
+
+    取法沿用 ``backend/mcp_server/cancellation.py::_redis_client``：Django
+    ``CACHES['default'].BACKEND`` 含 ``redis`` 时，经 ``cache._cache.get_client(None, write=True)``
+    或 ``django-redis`` 的 ``cache.client.get_client(write=True)`` 拿底层客户端（绕过 Django
+    cache 的键加工，直接写裸键 ``broker:caller:...``）。Broker 可能在未初始化 Django
+    settings 的进程里跑（如 ``create_broker_app`` 单测），取不到一律返回 ``None``，
+    由调用方回退进程内 ``_client_counts``。
+    """
+    try:
+        from django.conf import settings
+    except ImportError:
+        return None
+    try:
+        if not settings.configured:
+            return None
+        backend = str(((getattr(settings, "CACHES", None) or {}).get("default") or {}).get("BACKEND", ""))
+        if "redis" not in backend.lower():
+            return None
+        from django.core.cache import cache
+
+        inner = getattr(cache, "_cache", None)
+        get_client = getattr(inner, "get_client", None)
+        if callable(get_client):
+            client = get_client(None, write=True)
+            if client is not None and hasattr(client, "incr"):
+                return client
+        legacy = getattr(cache, "client", None)
+        if legacy is not None and hasattr(legacy, "get_client"):
+            client = legacy.get_client(write=True)
+            if client is not None and hasattr(client, "incr"):
+                return client
+    except _CALLER_COUNT_ERRORS:
+        logger.debug("Key Broker 取 Redis 客户端失败，per-caller 计数回退进程内", exc_info=True)
+    return None
 
 
 def _check_auth(
@@ -901,26 +949,102 @@ class KeyBrokerApp:
         self._client_rpm = _env_int(BROKER_CLIENT_RPM_ENV, 0, 0, 1_000_000)
         self._client_window = -1
         self._client_counts: dict[str, int] = {}
+        #: 当前窗口内每 caller 的 tokens 累计（Redis 不可用时的进程内兜底/状态快照）。
+        self._caller_tokens: dict[str, int] = {}
+        #: 见过的调用方名（只记名字，绝不记原始令牌），供 /broker/status 输出。
+        self._seen_callers: set[str] = set(self._auth_identities)
 
-    def _client_retry_after(self, headers: Any, *, caller: str | None = None) -> int:
-        """鉴权成功后按调用方计数。仅在当前事件循环使用，不记录令牌或请求内容。"""
-        if not self._client_rpm:
-            return 0
-        window, elapsed = divmod(int(time.monotonic()), 60)
+    def _caller_retry_after_redis(self, caller: str, window: int, elapsed: int) -> int | None:
+        """Redis 共享窗口计数：返回 retry-after；Redis 不可用/异常返回 ``None`` 回退进程内。"""
+        redis_client = _caller_redis_client()
+        if redis_client is None:
+            return None
+        key = f"{_CALLER_RPM_KEY_PREFIX}{caller}:{window}"
+        try:
+            count = int(redis_client.incr(key))
+        except _CALLER_COUNT_ERRORS:
+            logger.warning("Key Broker per-caller Redis 计数失败，回退进程内", exc_info=True)
+            return None
+        if count == 1:
+            with contextlib.suppress(*_CALLER_COUNT_ERRORS):
+                redis_client.expire(key, _CALLER_COUNTER_TTL_SECONDS)
+        if count > self._client_rpm:
+            return 60 - elapsed
+        return 0
+
+    def _record_caller_tokens(self, caller: str, tokens: int) -> None:
+        """累加 per-caller 60s tokens（Redis 优先跨 worker 共享，失败只记进程内，绝不抛）。"""
+        amount = _nonneg_int(tokens)
+        if not caller or amount <= 0:
+            return
+        window = int(time.monotonic()) // 60
         if window != self._client_window:
             self._client_counts.clear()
+            self._caller_tokens.clear()
             self._client_window = window
+        self._seen_callers.add(caller)
+        self._caller_tokens[caller] = self._caller_tokens.get(caller, 0) + amount
+        redis_client = _caller_redis_client()
+        if redis_client is None:
+            return
+        key = f"{_CALLER_TOKENS_KEY_PREFIX}{caller}:{window}"
+        try:
+            redis_client.incrby(key, amount)
+            redis_client.expire(key, _CALLER_COUNTER_TTL_SECONDS)
+        except _CALLER_COUNT_ERRORS:
+            logger.warning("Key Broker per-caller Redis tokens 统计失败，仅记进程内")
+
+    def _client_retry_after(self, headers: Any, *, caller: str | None = None) -> int:
+        """鉴权成功后按调用方计数（Redis 优先跨 worker 共享，无 Redis/异常回退进程内）。
+
+        ``FACHUAN_KEY_BROKER_CLIENT_RPM`` 为 0/未设时完全不计数不拦。窗口按
+        ``int(time.monotonic()) // 60`` 对齐，多 worker 共享同一 Redis 键
+        ``broker:caller:rpm:{caller}:{window}``；Redis 抛错时降级到本进程
+        ``_client_counts``，保持原有单进程限流不失效。
+        """
         # 显式匿名模式共享一个桶。正常模式下键的数量受已配置凭据/调用方数限制；
         # 计数键用调用方名而不是原始令牌，避免把令牌明文留在进程字典里。
         if caller is not None:
             client = caller
         else:
             client = _extract_client_token(headers) if self._auth_tokens else ""
+        self._seen_callers.add(client)
+        if not self._client_rpm:
+            return 0
+        window, elapsed = divmod(int(time.monotonic()), 60)
+        redis_retry = self._caller_retry_after_redis(client, window, elapsed)
+        if redis_retry is not None:
+            return redis_retry
+        if window != self._client_window:
+            self._client_counts.clear()
+            self._caller_tokens.clear()
+            self._client_window = window
         count = self._client_counts.get(client, 0)
         if count >= self._client_rpm:
             return 60 - elapsed
         self._client_counts[client] = count + 1
         return 0
+
+    def _caller_counts_snapshot(self, names: list[str], window: int) -> dict[str, dict[str, int]]:
+        """每 caller 当前窗口的 rpm/tokens 快照（Redis 优先，读不到用进程内状态）。"""
+        fresh = self._client_window == window
+        redis_client = _caller_redis_client()
+        rows: dict[str, dict[str, int]] = {}
+        for name in names:
+            rpm = self._client_counts.get(name, 0) if fresh else 0
+            tokens = self._caller_tokens.get(name, 0) if fresh else 0
+            if redis_client is not None:
+                try:
+                    raw_rpm = redis_client.get(f"{_CALLER_RPM_KEY_PREFIX}{name}:{window}")
+                    raw_tokens = redis_client.get(f"{_CALLER_TOKENS_KEY_PREFIX}{name}:{window}")
+                    if raw_rpm is not None:
+                        rpm = int(raw_rpm)
+                    if raw_tokens is not None:
+                        tokens = int(raw_tokens)
+                except _CALLER_COUNT_ERRORS:
+                    logger.debug("读取 caller 计数快照失败")
+            rows[name] = {"window": window, "rpm": rpm, "tokens": tokens}
+        return rows
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -989,11 +1113,15 @@ class KeyBrokerApp:
                     "tokens_60s_total": sum(int(item.get("tokens_60s") or 0) for item in rate),
                 }
             )
+        caller_names = sorted(self._seen_callers)
+        window = int(time.monotonic()) // 60
+        callers = await asyncio.to_thread(self._caller_counts_snapshot, caller_names, window)
         return JSONResponse(
             {
                 "ok": True,
                 "redis_available": redis_leases_available(),
                 "providers": rows,
+                "callers": callers,
             }
         )
 
@@ -1024,7 +1152,8 @@ class KeyBrokerApp:
                 return _json_error(403, f"path not allowed: {request.url.path}", code="forbidden_path")
             audit.path = proxy_path
 
-            retry_after = self._client_retry_after(request.headers, caller=caller)
+            # Redis INCR 是同步 RTT：挪出事件循环，避免单个计数请求卡住所有在飞 SSE。
+            retry_after = await asyncio.to_thread(self._client_retry_after, request.headers, caller=caller)
             if retry_after:
                 audit.status = 429
                 return _json_error(
@@ -1228,12 +1357,17 @@ class KeyBrokerApp:
             usage_parser = _ResponseUsageParser(content_type=upstream_resp.headers.get("content-type", ""))
             tokens_collected = False
 
-            def _collect_usage() -> None:
+            async def _collect_usage() -> None:
                 nonlocal tokens_collected
                 if tokens_collected:
                     return
                 tokens_collected = True
-                budget.add_tokens(usage_parser.finish())
+                delta = usage_parser.finish()
+                budget.add_tokens(delta)
+                token_caller = audit.caller if audit is not None else ""
+                if delta > 0 and token_caller:
+                    # per-caller tokens 统计走 Redis INCRBY：同步 RTT 挪进线程池，不堵事件循环。
+                    await asyncio.to_thread(self._record_caller_tokens, token_caller, delta)
 
             if audit is not None:
                 audit.status = int(upstream_resp.status_code)
@@ -1255,7 +1389,7 @@ class KeyBrokerApp:
                 finally:
                     # 先解析 usage 再归还租约：tokens 必须随 release_lease 回传 KeyPool 的
                     # 60 秒滑窗，否则经 Broker 的 tpm 恒为 0。
-                    _collect_usage()
+                    await _collect_usage()
                     try:
                         await budget.finish(success=ok, error=None if ok else stream_exc)
                     finally:
@@ -1268,7 +1402,7 @@ class KeyBrokerApp:
             async def _on_stream_finish() -> None:
                 # 生成器已正常跑完时本钩子只兜底幂等；客户端在响应开始前断开（生成器一次
                 # 都没迭代）时，这里负责归还租约并落审计（usage 为 0）。
-                _collect_usage()
+                await _collect_usage()
                 try:
                     await finish_hook()
                 finally:
