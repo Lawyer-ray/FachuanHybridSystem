@@ -23,12 +23,16 @@ from typing import Any
 import pytest
 
 from mcp_server import tool_approval_gate as gate_module
+from mcp_server import untrusted_taint
 from mcp_server.untrusted_content import result_has_untrusted_content
 from mcp_server.untrusted_taint import (
+    TAINT_KEY_PREFIX,
+    UNTRUSTED_TAINT_TTL_SECONDS,
     clear_untrusted_taint,
     is_untrusted_tainted,
     mark_untrusted_read,
     reset_for_tests,
+    taint_key,
     taint_scope,
 )
 
@@ -99,6 +103,9 @@ def _run_chain(
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Any:
+    # 单测不许连真 Redis：把原生客户端取法钉成 None（未配 Redis → 进程内 dict）。
+    # Redis 路径用例自己在用例体内 monkeypatch 注入 fake client。
+    monkeypatch.setattr(untrusted_taint, "_redis_client", lambda: None)
     reset_for_tests()
     monkeypatch.delenv(gate_module.GATE_ENV, raising=False)
     monkeypatch.delenv(gate_module.UNTRUSTED_TAINT_ENV, raising=False)
@@ -334,3 +341,149 @@ class TestTaintEscalation:
         _run_chain(LOW_TOOL, {}, called=called, result_payload={"content": [{"type": "text", "text": "ok"}]})
         assert not is_untrusted_tainted(scope=taint_scope(session_id="sess-1", user_id=7))
         assert not is_untrusted_tainted(scope="stdio")
+
+
+# ─── 4. Redis 优先 + 进程内 fallback ────────────────────────────────────────
+
+
+class _FakeRedis:
+    """``redis.Redis`` 的最小替身：只需要 ``setex`` / ``get`` / ``delete`` / ``keys``。"""
+
+    def __init__(self) -> None:
+        self.store: dict[str, bytes] = {}
+        self.setex_calls: list[tuple[str, int, Any]] = []
+        self.deleted: list[str] = []
+        self.raise_on: str = ""
+
+    def setex(self, key: str, ttl: int, value: Any) -> bool:
+        if self.raise_on == "setex":
+            raise OSError("redis 断了")
+        self.setex_calls.append((key, ttl, value))
+        self.store[key] = value.encode("utf-8") if isinstance(value, str) else value
+        return True
+
+    def get(self, key: str) -> bytes | None:
+        if self.raise_on == "get":
+            raise OSError("redis 断了")
+        return self.store.get(key)
+
+    def delete(self, key: str | bytes) -> int:
+        if self.raise_on == "delete":
+            raise OSError("redis 断了")
+        if isinstance(key, bytes):
+            key = key.decode("utf-8")
+        self.deleted.append(key)
+        return 1 if self.store.pop(key, None) is not None else 0
+
+    def keys(self, pattern: str) -> list[bytes]:
+        prefix = pattern.rstrip("*")
+        return [k.encode("utf-8") for k in self.store if k.startswith(prefix)]
+
+
+@pytest.fixture()
+def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
+    """把 ``untrusted_taint._redis_client`` 换成本进程假客户端。"""
+    fake = _FakeRedis()
+    monkeypatch.setattr(untrusted_taint, "_redis_client", lambda: fake)
+    return fake
+
+
+class TestRedisTaintStore:
+    def test_mark_writes_bare_key_with_ttl_and_string_one(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+
+        assert len(fake_redis.setex_calls) == 1
+        key, ttl, value = fake_redis.setex_calls[0]
+        assert key == taint_key(scope) == f"{TAINT_KEY_PREFIX}u:7:s:s1", "必须是裸键（绕过 Django cache 键加工）"
+        assert ttl == UNTRUSTED_TAINT_TTL_SECONDS == 1800
+        assert value == "1", "只写布尔事实，不落任何外部内容"
+
+    def test_mark_then_is_hits_redis(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        assert is_untrusted_tainted(scope=scope) is False
+        mark_untrusted_read(scope=scope)
+        assert is_untrusted_tainted(scope=scope) is True
+        # 另一个 worker 视角：只有 Redis 里有这个键（本地影子被清掉也能命中）
+        untrusted_taint._LOCAL_TAINT.clear()
+        assert is_untrusted_tainted(scope=scope) is True
+
+    def test_clear_deletes_redis_key(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+        clear_untrusted_taint(scope=scope)
+        assert fake_redis.deleted == [taint_key(scope)]
+        assert is_untrusted_tainted(scope=scope) is False
+
+    def test_clear_all_scans_and_deletes_matching_keys(self, fake_redis: _FakeRedis) -> None:
+        mark_untrusted_read(scope="s:s1")
+        mark_untrusted_read(scope="s:s2")
+        fake_redis.store["other:key"] = b"1"
+        clear_untrusted_taint(scope=None)
+        assert sorted(fake_redis.deleted) == [taint_key("s:s1"), taint_key("s:s2")]
+        assert "other:key" in fake_redis.store, "不能误删别人的键"
+
+    def test_redis_hit_works_without_local_shadow(self, fake_redis: _FakeRedis) -> None:
+        """另一个 worker 写入的 Redis 标记（本地无影子）也必须命中。"""
+        scope = taint_scope(session_id="s1", user_id=7)
+        fake_redis.store[taint_key(scope)] = b"1"
+        assert untrusted_taint._LOCAL_TAINT == {}
+        assert is_untrusted_tainted(scope=scope) is True
+
+    def test_redis_setex_error_falls_back_to_local(self, fake_redis: _FakeRedis) -> None:
+        fake_redis.raise_on = "setex"
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+        assert fake_redis.setex_calls == []
+        assert is_untrusted_tainted(scope=scope) is True, "Redis 写失败必须 fail-open 到原进程内行为"
+
+    def test_redis_get_error_falls_back_to_local(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+        fake_redis.raise_on = "get"
+        assert is_untrusted_tainted(scope=scope) is True
+
+    def test_redis_delete_error_does_not_raise(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+        fake_redis.raise_on = "delete"
+        clear_untrusted_taint(scope=scope)
+        # 本地已清；Redis 删失败只 warning，不抛
+        assert is_untrusted_tainted(scope=scope) is True
+
+    def test_no_redis_uses_process_local_dict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(untrusted_taint, "_redis_client", lambda: None)
+        scope = taint_scope(session_id="s1", user_id=7)
+        assert is_untrusted_tainted(scope=scope) is False
+        mark_untrusted_read(scope=scope)
+        assert taint_key(scope) in untrusted_taint._LOCAL_TAINT
+        assert is_untrusted_tainted(scope=scope) is True
+        clear_untrusted_taint(scope=scope)
+        assert is_untrusted_tainted(scope=scope) is False
+
+    def test_reset_for_tests_clears_both_local_and_redis(self, fake_redis: _FakeRedis) -> None:
+        scope = taint_scope(session_id="s1", user_id=7)
+        mark_untrusted_read(scope=scope)
+        assert fake_redis.store
+        reset_for_tests()
+        assert untrusted_taint._LOCAL_TAINT == {}
+        assert fake_redis.store == {}
+        assert is_untrusted_tainted(scope=scope) is False
+
+    def test_redis_path_still_escalates_medium_tool(
+        self, fake_redis: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """端到端：Redis 标记（另一 worker 写入）→ 本 worker MEDIUM 写工具仍升级审批。"""
+        _install_session(monkeypatch)
+        recorder = _Recorder(approved=False)
+        monkeypatch.setattr(gate_module, "request_approval", recorder)
+        scope = taint_scope(session_id="sess-1", user_id=7)
+        fake_redis.store[taint_key(scope)] = b"1"
+        called: list[str] = []
+
+        result = _run_chain(MEDIUM_TOOL, {"case_id": 1}, called=called)
+
+        assert called == []
+        assert result.get("isError") is True
+        assert len(recorder.calls) == 1 and recorder.calls[0]["force_ask"] is True
+        assert recorder.calls[0]["reason"] == gate_module.TAINTED_APPROVAL_REASON
