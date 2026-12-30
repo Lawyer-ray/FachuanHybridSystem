@@ -109,7 +109,15 @@ class CaseSearchService:
         # 搜索走专用预取（剔掉 CaseOut 不读的死预取，见 get_case_search_queryset）。
         qs = get_case_search_queryset()
 
-        search_conditions = Q()
+        # 关键词的命中面：案件名、案号表、建档编号、案件当事人、关联项目的名称与项目当事人。
+        # 后两项是「案件当事人表里没有行、当事人只挂在项目上」的兜底：非诉专项与部分
+        # 诉讼案件只在合同（项目）上登记当事人，只查 parties__client 会搜不到。
+        # 跨表 OR 会复制行，末尾必须 distinct。
+        search_conditions = Q(name__icontains=query_value)
+        search_conditions |= Q(filing_number__icontains=query_value)
+        search_conditions |= Q(parties__client__name__icontains=query_value)
+        search_conditions |= Q(contract__name__icontains=query_value)
+        search_conditions |= Q(contract__contract_parties__client__name__icontains=query_value)
 
         normalized_query = normalize_case_number(query_value)
         if normalized_query:
@@ -118,9 +126,6 @@ class CaseSearchService:
                 "case_id", flat=True
             )
             search_conditions |= Q(id__in=case_ids_by_number)
-
-        search_conditions |= Q(name__icontains=query_value)
-        search_conditions |= Q(parties__client__name__icontains=query_value)
 
         # order_by("-id") 必须在：带 distinct 的查询不指定排序时，行序由 DB 自己定，
         # offset 翻页会在页与页之间漏/重行（MCP search_cases 就靠 offset 续取）。
