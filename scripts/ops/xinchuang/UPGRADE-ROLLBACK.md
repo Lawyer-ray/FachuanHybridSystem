@@ -9,9 +9,15 @@
 > bash scripts/ops/xinchuang/upgrade.sh --repo /opt/fachuan --web-port 8003   # 交互确认 migrate
 > bash scripts/ops/xinchuang/upgrade.sh --yes                     # 非交互确认 migrate（提交后不可回退）
 > bash scripts/ops/xinchuang/upgrade.sh --skip-backup --force     # 跳过备份（余量门槛放宽为 1×）/ 忽略运行中 qcluster
+> bash scripts/ops/xinchuang/upgrade.sh --unit-suffix -test --dry-run  # 单元名带后缀（fachuan-web-test 等，如 VM 上的 *-test 部署）
 > ```
 >
 > 退出码：`0` 成功；`1` 阶段 ① preflight 失败（未做修改）或阶段 ② 失败已自动回滚；`2` `migrate` 已提交后失败（按 §③ 从 dump 恢复）。
+>
+> - `--unit-suffix <suffix>`：把脚本内所有 `fachuan-web` / `fachuan-qcluster` / `fachuan-qcluster-long` / `fachuan-mcp` / `fachuan-key-broker` 拼成 `fachuan-*${suffix}`（默认空），同时传给 `post-install-check.sh --unit fachuan-web${suffix}`；`nginx` / `postgresql` / `redis-server` 不受影响。
+> - `systemctl is-system-running` 为 `degraded`（麒麟 V11 常见，如 motd-news 失败，RC=1）时**不再判 systemd 不可用**：打印 `WARN: systemd 状态 degraded（部分单元 failed），继续但请注意` 后照常做服务/定时器检查；只有 `offline` / `stopping` / `unknown` 等才跳过。
+> - `--dry-run` 下若仓库目录不是 git 仓库（`git rev-parse --git-dir` 失败）→ `FAIL: 非 git 仓库，真跑会在阶段 2 中止` 并退出 1（`--force` 可跳过此检查）。
+> - 备份路径先规整：默认 `${REPO_ROOT}/../upgrade-backups` 打印时已消除 `..`（`cd ... && pwd -P`）。
 
 ## 0. 术语与前置
 
