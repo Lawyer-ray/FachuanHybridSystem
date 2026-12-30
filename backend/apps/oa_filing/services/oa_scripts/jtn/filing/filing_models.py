@@ -37,7 +37,8 @@ class ConflictPartyInfo:
     name: str
     category: str = "11"  # 11=对方当事人
     legal_position: str = "02"  # 01=原告 02=被告 09=第三人（对方诉讼地位）
-    customer_type: str = "01"  # 01=企业 11=自然人
+    # OA 利冲「客户类型」码：01=企业 02=机关 03=事业单位 04=社会团体 05=其他组织机构 11=自然人
+    customer_type: str = "01"
     is_payer: str = "0"  # 0=否 1=是
     id_number: str | None = None
     contact_name: str | None = None
@@ -47,6 +48,10 @@ class ConflictPartyInfo:
 # 立案「加急理由」的默认文案（律所现行做法：立案一律走加急，理由就这一句）。
 # 可由 SystemConfig `OA_FILING_DEFAULT_URGENT_MEMO` 覆盖；见 adapter._resolve_emergency_defaults。
 URGENT_MEMO_DEFAULT = "着急将合同盖章拿给客户付款"
+
+# 行政案件（OA 项目类型 category == "04"）在 OA 立案页「特殊案件」要选「是」，
+# 原因填这一句（owner 2026-12-30 确认：触发条件是「行政案件」，不是「再审案件」）。
+SPECIAL_REASON_ADMINISTRATIVE = "涉及行政机关"
 
 
 @dataclass
@@ -82,6 +87,12 @@ class CaseInfo:
     # 调用方也能按案件覆盖——不再是一句埋在脚本里的伪造文案。
     is_emergency: str = "1"
     urgentmemo: str = URGENT_MEMO_DEFAULT
+    # 是否特殊案件 / 特殊案件原因：对应 OA 立案页 project_is_teshu（0=否 1=是，
+    # 带 data-type="ChangeTeshu"，选「是」后前端才显示 trTeshuReason）与
+    # project_special_reason（textarea，必填）。行政案件（category == "04"）在 adapter
+    # 里固定置为 "1" + SPECIAL_REASON_ADMINISTRATIVE，其余类型 "0" + 空串。
+    is_special: str = "0"
+    special_reason: str = ""
     # 刑事案件专属字段（category == "05" 时 OA 显示 #xsTypeId 行）：
     # project_fzxyr（姓 名：犯罪嫌疑人/被告人/受益人姓名）与
     # project_wtr_relation（与委托人关系，如「父亲」「配偶」「本人」）。
