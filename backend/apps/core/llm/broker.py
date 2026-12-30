@@ -507,10 +507,22 @@ def _read_pool_status(pool: KeyPool) -> tuple[list[int], list[dict[str, Any]], l
     return active, pool.snapshot(), pool.rate_snapshot()
 
 
-def _json_error(status_code: int, message: str, *, code: str, retry_after: int | None = None) -> Any:
+def _json_error(
+    status_code: int,
+    message: str,
+    *,
+    code: str,
+    retry_after: int | None = None,
+    close_connection: bool = False,
+) -> Any:
     from starlette.responses import JSONResponse
 
-    headers = {"retry-after": str(retry_after)} if retry_after is not None else None
+    headers: dict[str, str] = {}
+    if retry_after is not None:
+        headers["retry-after"] = str(retry_after)
+    if close_connection:
+        # 请求体没读完就拒（413）：显式关连接，别让 keep-alive 上残留的大包继续占读循环。
+        headers["connection"] = "close"
     return JSONResponse(
         {"error": {"message": message, "type": code, "code": code}},
         status_code=status_code,
@@ -1163,12 +1175,25 @@ class KeyBrokerApp:
             content_length = request.headers.get("content-length")
             if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
                 audit.status = 413
-                return _json_error(413, "request body too large", code="payload_too_large")
+                return _json_error(413, "request body too large", code="payload_too_large", close_connection=True)
 
-            body = await request.body()
-            if len(body) > _MAX_BODY_BYTES:
-                audit.status = 413
-                return _json_error(413, "request body too large", code="payload_too_large")
+            # 增量读请求体并累计字节：超限立刻 413 并停止消费，绝不把整个大包读进内存后
+            # 才比较（chunked / 无 Content-Length / 伪小 CL 都能绕过上面的 headers 预检）。
+            chunks: list[bytes] = []
+            total = 0
+            async with contextlib.aclosing(request.stream()) as body_stream:
+                async for chunk in body_stream:
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > _MAX_BODY_BYTES:
+                        audit.status = 413
+                        return _json_error(
+                            413, "request body too large", code="payload_too_large", close_connection=True
+                        )
+                    chunks.append(chunk)
+            # 循环内已保证 total <= _MAX_BODY_BYTES，这里汇总即可（不再有「先读完整包才校验」的路径）。
+            body = b"".join(chunks)
 
             model = _extract_model(body, request.query_params.get("model", ""))
             audit.model = model or "*"

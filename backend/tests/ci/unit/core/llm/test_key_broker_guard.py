@@ -145,8 +145,26 @@ def _asgi_client(app: Any, *, timeout: float = 30.0) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker.local", timeout=timeout)
 
 
-def _scope(path: str, body: bytes, *, method: str = "POST") -> dict[str, Any]:
-    """手工构造 ASGI scope（直接调 app 时用，便于完全控制 ``receive``）。"""
+def _scope(
+    path: str,
+    body: bytes,
+    *,
+    method: str = "POST",
+    content_length: bytes | bool | None = True,
+) -> dict[str, Any]:
+    """手工构造 ASGI scope（直接调 app 时用，便于完全控制 ``receive``）。
+
+    ``content_length`` 默认按 ``len(body)`` 写；传 ``None`` 表示要模拟 chunked
+    （不带 content-length 头）；传 ``bytes`` 表示要伪造一个与实拉字节不符的 CL 头。
+    """
+    headers: list[tuple[bytes, bytes]] = [
+        (b"host", b"broker.local"),
+        (b"content-type", b"application/json"),
+    ]
+    if content_length is True:
+        headers.append((b"content-length", str(len(body)).encode()))
+    elif isinstance(content_length, bytes):
+        headers.append((b"content-length", content_length))
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.0"},
@@ -157,11 +175,7 @@ def _scope(path: str, body: bytes, *, method: str = "POST") -> dict[str, Any]:
         "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
-        "headers": [
-            (b"host", b"broker.local"),
-            (b"content-type", b"application/json"),
-            (b"content-length", str(len(body)).encode()),
-        ],
+        "headers": headers,
         "server": ("broker.local", 80),
         "client": ("127.0.0.1", 40000),
     }
@@ -992,6 +1006,7 @@ def test_broker_request_audit_survives_sensitive_data_filter() -> None:
     assert record.path == "/v1/chat/completions"
     assert record.provider_override is True
 
+
 # ─── 9. per-caller RPM 跨 worker 共享（Redis 优先，回退进程内）──────────────────
 
 
@@ -1073,6 +1088,7 @@ def test_caller_rpm_zero_disables_counting_even_with_redis(monkeypatch: pytest.M
     assert fake.counters == {}
     assert app._client_counts == {}
 
+
 def test_caller_tokens_and_status_callers_via_redis(
     fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1114,3 +1130,209 @@ def test_caller_tokens_and_status_callers_via_redis(
     window = int(time.monotonic()) // 60
     assert fake.counters[f"broker:caller:tokens:pi:{window}"] == 15
     assert fake.expires[f"broker:caller:tokens:pi:{window}"] == 120
+
+
+# ─── 11. 请求体上限前置：stream 增量读，超限即停（087-be-core-2）──────────────────
+
+
+def _run_proxy_asgi(
+    app: Any,
+    *,
+    scope: dict[str, Any],
+    chunks: list[bytes],
+) -> tuple[list[dict[str, Any]], int]:
+    """直接调 ASGI app：手工喂多个 ``http.request`` 分片，返回（发出的 ASGI 消息, receive 次数）。"""
+    sent: list[dict[str, Any]] = []
+    receive_calls = 0
+    response_complete = asyncio.Event()
+
+    async def _receive() -> dict[str, Any]:
+        nonlocal receive_calls
+        idx = receive_calls
+        receive_calls += 1
+        if idx < len(chunks):
+            return {"type": "http.request", "body": chunks[idx], "more_body": idx + 1 < len(chunks)}
+        if idx == len(chunks) and chunks:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        # 与真实服务器 / httpx.ASGITransport 一致：请求体交完后，流式响应的
+        # listen_for_disconnect 会再调 receive；等响应完成才返 http.disconnect。
+        await response_complete.wait()
+        return {"type": "http.disconnect"}
+
+    async def _send(message: dict[str, Any]) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            response_complete.set()
+
+    asyncio.run(app(scope, _receive, _send))
+    return sent, receive_calls
+
+
+def _response_of(sent: list[dict[str, Any]]) -> tuple[int, dict[str, str], bytes]:
+    status = int(sent[0]["status"])
+    headers = {k.decode().lower(): v.decode() for k, v in sent[0]["headers"]}
+    body = b"".join(m.get("body", b"") for m in sent[1:] if m["type"] == "http.response.body")
+    return status, headers, body
+
+
+def test_chunked_body_over_limit_rejected_early_with_413(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """无 Content-Length（chunked）大包：增量读累计到超限就 413，不再消费剩余分片。
+
+    修复前 ``await request.body()`` 会先把所有分片读进内存，再比较长度 → 即使最终也是 413，
+    ``receive`` 已被全部读完，超限时早已吃下整包。这里用 ``receive_calls < 分片总数`` 锁住
+    「超限即停」这一修复点（修复前该断言必失败）。
+    """
+    monkeypatch.setattr(broker, "_MAX_BODY_BYTES", 1024)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        pytest.fail("413 路径不应加载 provider")
+
+    app = broker.create_broker_app(
+        provider_loader=_load,
+        http_client=_upstream_client(lambda _r: pytest.fail("413 路径不应发往上游")),
+        auth_token="",
+        allow_unauth=True,
+    )
+    chunk = b"x" * 400  # 每片 400B；3 片（1200B）就超过 1024 上限
+    chunks = [chunk] * 10
+    scope = _scope("/v1/chat/completions", b"", content_length=None)  # chunked：无 CL 头
+
+    with caplog.at_level("INFO", logger=broker.logger.name):
+        sent, receive_calls = _run_proxy_asgi(app, scope=scope, chunks=chunks)
+
+    status, headers, body = _response_of(sent)
+    assert status == 413
+    assert json.loads(body)["error"]["code"] == "payload_too_large"
+    assert receive_calls == 3, f"超限后不应继续消费分片（共 10 片，实际 receive {receive_calls} 次）"
+    assert headers.get("connection") == "close", "没读完请求体就拒，必须带 connection: close"
+    audits = [r for r in caplog.records if r.getMessage() == "broker_request"]
+    assert audits and getattr(audits[-1], "status", None) == 413, "413 也必须落 broker_request 审计"
+
+
+def test_lying_content_length_still_caught_by_incremental_read(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """伪小 Content-Length（谎报 10 字节）绕过头部预检：增量读仍能超限即停、413。"""
+    monkeypatch.setattr(broker, "_MAX_BODY_BYTES", 1024)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        pytest.fail("413 路径不应加载 provider")
+
+    app = broker.create_broker_app(
+        provider_loader=_load,
+        http_client=_upstream_client(lambda _r: pytest.fail("413 路径不应发往上游")),
+        auth_token="",
+        allow_unauth=True,
+    )
+    chunks = [b"y" * 400] * 10
+    scope = _scope("/v1/chat/completions", b"", content_length=b"10")
+
+    sent, receive_calls = _run_proxy_asgi(app, scope=scope, chunks=chunks)
+
+    status, _, body = _response_of(sent)
+    assert status == 413
+    assert json.loads(body)["error"]["code"] == "payload_too_large"
+    assert receive_calls == 3, "伪小 CL 也必须走增量读并在超限处停下，不能读完整包再判"
+
+
+def test_honest_content_length_over_limit_rejected_without_reading_body(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """诚实 Content-Length 超限：保留头部预检，不读 body 即 413。"""
+    monkeypatch.setattr(broker, "_MAX_BODY_BYTES", 1024)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        pytest.fail("413 路径不应加载 provider")
+
+    app = broker.create_broker_app(
+        provider_loader=_load,
+        http_client=_upstream_client(lambda _r: pytest.fail("413 路径不应发往上游")),
+        auth_token="",
+        allow_unauth=True,
+    )
+    # CL 诚实声明 1025（> 1024）；stream 不提供任何分片，若去读就会被卡住/读到空
+    scope = _scope("/v1/chat/completions", b"", content_length=b"1025")
+
+    sent, receive_calls = _run_proxy_asgi(app, scope=scope, chunks=[])
+
+    status, headers, body = _response_of(sent)
+    assert status == 413
+    assert json.loads(body)["error"]["code"] == "payload_too_large"
+    assert headers.get("connection") == "close"
+    assert receive_calls == 0, "头部预检命中时不应读取任何 body 分片"
+
+
+def test_chunked_body_at_limit_forwards_intact(fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
+    """边界不回归：chunked 多分片、总量恰好 = 上限时正常转发，body 原样送到上游。"""
+    monkeypatch.setattr(broker, "_MAX_BODY_BYTES", 1024)
+    provider = _provider(["sk-body-limit-2"], concurrency=1)
+    payload = json.dumps({"model": "kimi-2.6", "messages": [{"role": "user", "content": "hi"}]}).encode()
+    assert len(payload) <= 1024
+    seen_bodies: list[bytes] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(request.content)
+        return httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    app = broker.create_broker_app(
+        provider_loader=_load,
+        http_client=_upstream_client(_handler),
+        auth_token="",
+        allow_unauth=True,
+    )
+    # 5 个分片（含空分片）拼起来就是完整 payload，无 content-length 头
+    chunks = [payload[:10], b"", payload[10:50], payload[50:90], payload[90:]]
+    scope = _scope("/v1/chat/completions", b"", content_length=None)
+
+    sent, _ = _run_proxy_asgi(app, scope=scope, chunks=chunks)
+
+    status, _, _ = _response_of(sent)
+    assert status == 200
+    assert len(seen_bodies) == 1
+    assert seen_bodies[0] == payload, "增量读汇总后的 body 必须与原请求逐字节一致"
+
+
+def test_body_at_exact_limit_boundary(fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
+    """边界：恰好等于上限（诚实 CL）放行转发，上限 +1 回 413；两种都走完整代理链路。"""
+    monkeypatch.setattr(broker, "_MAX_BODY_BYTES", 256)
+    provider = _provider(["sk-body-limit-3"], concurrency=1)
+
+    def _body_of_size(size: int) -> bytes:
+        prefix = b'{"model":"kimi-2.6","pad":"'
+        suffix = b'"}'
+        pad_len = size - len(prefix) - len(suffix)
+        return prefix + b"a" * pad_len + suffix
+
+    assert len(_body_of_size(256)) == 256
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(
+            lambda _r: httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+        )
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="", allow_unauth=True)
+        async with _asgi_client(app) as client:
+            ok = await client.post(
+                "/v1/chat/completions",
+                headers={"content-type": "application/json"},
+                content=_body_of_size(256),
+            )
+            assert ok.status_code == 200, f"恰好 256 字节应放行，实际 {ok.status_code}: {ok.text}"
+            too_big = await client.post(
+                "/v1/chat/completions",
+                headers={"content-type": "application/json"},
+                content=_body_of_size(257),
+            )
+            assert too_big.status_code == 413
+            assert too_big.json()["error"]["code"] == "payload_too_large"
+        await upstream.aclose()
+
+    asyncio.run(_run())
+    assert _pool(["sk-body-limit-3"], 1).active_counts == [0]
