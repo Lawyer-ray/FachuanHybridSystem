@@ -916,8 +916,8 @@ def test_case_folder_binding_delete_local_kept_for_non_admin(law_firm, tmp_path)
 @pytest.mark.django_db
 def test_case_folder_scan_cloud_binding_requires_admin(law_firm, monkeypatch):
     """093-be-core-2 下游读取面：云绑定案件的所有 folder-scan 端点普通律师 403。"""
-    from uuid import uuid4
     from unittest.mock import MagicMock
+    from uuid import uuid4
 
     from django.test import Client
 
