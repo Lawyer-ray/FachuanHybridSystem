@@ -8,6 +8,7 @@ import { PANEL } from '@/components/shared/panel-styles'
 import { errMessage } from '@/lib/errors'
 import { useConfirmIntake, usePendingIntakes } from '../hooks/use-pending-intakes'
 import type { Intake } from '../types'
+import { ConfirmedIntakeRow, type ConfirmedIntakeRowData } from './ConfirmedIntakeRow'
 import { IntakeRow } from './IntakeRow'
 import { ProjectPicker } from './ProjectPicker'
 
@@ -29,6 +30,14 @@ import { ProjectPicker } from './ProjectPicker'
  *   所以项目选择弹窗保留（它不是"确认"，是"改判"）。
  * - **详情**：跳到收件箱里那封原始邮件并展开，看银行备注全文。
  *
+ * ## 认领完的那一行为什么还要留着
+ *
+ * 认领后最想做的下一件事通常是**给这个项目申请开票**（与待认领发票侧
+ * `ConfirmedInvoiceRow` 同一个成熟模式）。所以认领成功后这一笔不直接消失，而是
+ * 换成 `ConfirmedIntakeRow` 留在列表下方，带一颗「申请开票」按钮走既有
+ * `openInvoiceRequest` 链路——**只在组件内存里**，刷新页面即清（绝不能靠数据库
+ * 状态承载，那会让「待认领」永久堆着已处理项）。
+ *
  * 系统**不替人做决定**：只有金额吻合的候选不会预选建议，卡片明确提示需要核对。
  */
 export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
@@ -37,6 +46,14 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
   const confirm = useConfirmIntake()
 
   const [pickerFor, setPickerFor] = useState<Intake | null>(null)
+
+  // 刚认领完、本次浏览期间仍要留着的行（供立刻点「申请开票」）。
+  // **只存内存**：刷新页面即清空 -> 首页只剩真正待办的。
+  const [justConfirmed, setJustConfirmed] = useState<ConfirmedIntakeRowData[]>([])
+  const pushConfirmed = (row: ConfirmedIntakeRowData) => {
+    // 同一笔只留一行（重复认领 / 失败后重试都不叠加）
+    setJustConfirmed((prev) => [...prev.filter((r) => r.intakeId !== row.intakeId), row])
+  }
 
   const count = data.length
   const subtitle = useMemo(() => (isError ? '' : count ? `${count} 笔` : ''), [count, isError])
@@ -80,12 +97,34 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
                 intake={intake}
                 busy={confirm.isPending}
                 // 采纳系统建议：直接写入，不再二次确认
-                onConfirm={() => confirm.mutate({ id: intake.id })}
+                onConfirm={() => {
+                  const contractId = intake.suggested_contract_id
+                  if (contractId == null) return
+                  confirm.mutate(
+                    { id: intake.id },
+                    {
+                      onSuccess: () =>
+                        pushConfirmed({
+                          intakeId: intake.id,
+                          contractId,
+                          contractName: intake.suggested_contract_name ?? '',
+                          amount: intake.amount,
+                        }),
+                    },
+                  )
+                }}
                 onChange={() => setPickerFor(intake)}
                 onDetail={() => void navigate(`${materialPrep()}?message=${intake.inbox_message_id}`)}
               />
             </div>
           ))}
+
+        {/* 刚认领完的行：留在原地供立刻申请开票，刷新页面即消失 */}
+        {justConfirmed.map((row) => (
+          <div key={`done-${row.intakeId}`} className="mt-1.5">
+            <ConfirmedIntakeRow row={row} />
+          </div>
+        ))}
       </div>
 
       <ProjectPicker
@@ -93,12 +132,23 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
         onOpenChange={(open) => !open && setPickerFor(null)}
         initialKeyword=""
         busy={confirm.isPending}
-        onPick={(contractId) => {
+        onPick={(contract) => {
           const intake = pickerFor
           if (!intake) return
           setPickerFor(null)
           // 改判已由人在弹窗里选定项目，这里同样直接写入
-          confirm.mutate({ id: intake.id, contractId })
+          confirm.mutate(
+            { id: intake.id, contractId: contract.id },
+            {
+              onSuccess: () =>
+                pushConfirmed({
+                  intakeId: intake.id,
+                  contractId: contract.id,
+                  contractName: contract.name,
+                  amount: intake.amount,
+                }),
+            },
+          )
         }}
       />
     </>

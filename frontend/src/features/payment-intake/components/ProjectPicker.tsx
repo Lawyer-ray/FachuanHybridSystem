@@ -3,6 +3,7 @@ import { Search } from 'lucide-react'
 
 import { contractHint } from '../domain'
 import { useSelectableContracts } from '../hooks/use-selectable-contracts'
+import type { SelectableContract } from '../types'
 import { BTN_PRIMARY } from '@/components/shared/panel-styles'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -27,7 +28,8 @@ export function ProjectPicker({
   open: boolean
   onOpenChange: (open: boolean) => void
   initialKeyword?: string
-  onPick: (contractId: number) => void
+  /** 回传选中的整行：调用方要拿到合同名，好在「刚认领」那行上展示 */
+  onPick: (contract: SelectableContract) => void
   busy: boolean
 }) {
   const [keyword, setKeyword] = useState(initialKeyword)
@@ -113,7 +115,10 @@ export function ProjectPicker({
           <button
             type="button"
             disabled={picked == null || busy}
-            onClick={() => picked != null && onPick(picked)}
+            onClick={() => {
+              const target = data.find((c) => c.id === picked)
+              if (target) onPick(target)
+            }}
             className={BTN_PRIMARY}
           >
             确认归属到该项目
