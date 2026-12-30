@@ -80,7 +80,7 @@ class ClientListItemOut(Schema):
         """列表批量出参只给脱敏证件号；复用 ``IdCardUtils.mask_id_number`` 并跳过已掩码值。"""
         value = ClientListItemOut._read_field(obj, "id_number")
         if not value:
-            return value
+            return None
         text = str(value)
         if "*" in text:
             return text
