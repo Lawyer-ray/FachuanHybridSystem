@@ -10,7 +10,7 @@ usage() {
 Usage: verify-offline-bundle.sh <bundle-dir>
 
 校验信创离线资产包：
-  1. 依据 MANIFEST.txt 执行 sha256sum -c；
+  1. 依据 MANIFEST.txt 执行 sha256sum -c，并检查目录内无未登记文件；
   2. 检查必需项 requirements.txt 存在且非空、wheelhouse/ 存在且非空；
   3. 打印离线部署建议环境变量。
 退出码：0 = 通过；1 = 失败。
@@ -47,6 +47,19 @@ else
     ok "MANIFEST.txt 校验通过（$(wc -l < "$BUNDLE/MANIFEST.txt") 个文件）"
   else
     fail "MANIFEST.txt 校验失败（文件缺失或被改动）"
+  fi
+
+  # 清单外文件：sha256sum -c 只验清单里列出的文件，后补进目录的文件不会被发现，
+  # 这里对比实际文件集合与清单集合，有未登记文件即失败。
+  MANIFEST_PATHS="$(sed -E 's/^[0-9a-f]{64} [ *]//' "$BUNDLE/MANIFEST.txt" | LC_ALL=C sort)"
+  ACTUAL_PATHS="$(cd "$BUNDLE" && find . -type f ! -name MANIFEST.txt | LC_ALL=C sort)"
+  if [[ "$MANIFEST_PATHS" == "$ACTUAL_PATHS" ]]; then
+    ok "目录文件集合与 MANIFEST.txt 一致（无未登记文件）"
+  else
+    fail "目录内存在未登记在 MANIFEST.txt 的文件（或清单条目与目录不一致）"
+    # `|| true` 防 pipefail：head 提前关管道会让 comm 吃 SIGPIPE，不该因此中断脚本。
+    { comm -13 <(printf '%s\n' "$MANIFEST_PATHS") <(printf '%s\n' "$ACTUAL_PATHS") | head -20 | sed 's/^/       未登记: /' >&2; } || true
+    { comm -23 <(printf '%s\n' "$MANIFEST_PATHS") <(printf '%s\n' "$ACTUAL_PATHS") | head -20 | sed 's/^/       清单有但缺失: /' >&2; } || true
   fi
 fi
 
