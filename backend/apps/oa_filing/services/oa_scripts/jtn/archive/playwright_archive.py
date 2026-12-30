@@ -17,6 +17,7 @@ from apps.core.services.browser import (
     create_browser_async,
     create_browser_async_manual,
 )
+from apps.oa_filing.services.invoice_prefill import OASessionMissingError
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
 from ..auth.service import JtnAuthService
@@ -334,6 +335,59 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         await asyncio.sleep(MEDIUM_WAIT)
         logger.info("删除按钮已点击")
 
+    async def prepare_archive_page(
+        self: Any,
+        page: Any,
+        context: Any,
+        *,
+        oa_case_number: str = "",
+        description: str = "详见卷宗",
+        file_paths: list[str] | None = None,
+        project_id: str | None = None,
+        already_on_target: bool = False,
+    ) -> None:
+        """在外部传入的 page/context 上完成：直达/搜案 → 填小结 → （尝试）上传（不点保存）。
+
+        供无头接管会话使用，也被 ``_open_page`` 复用（同一套填充口径，避免两套漂移）。
+        绝不在这里弹有头窗口或阻塞等 180s 扫码：登录态失效直接抛
+        ``OASessionMissingError``，前端提示先扫码登录 OA 后重试。
+
+        ``already_on_target=True`` 表示调用方（``_open_page`` 的 ``_login``）已把页面
+        导航到目标页，这里不再重复 goto。
+        """
+        project_id_value = str(project_id or "").strip()
+        file_list = list(file_paths or [])
+
+        if not already_on_target:
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+            if not project_id_value and oa_case_number:
+                # 纯 HTTP 预解析案号 → GUID，唯一命中即与显式传入 project_id 同路直达
+                project_id_value = str(await self._resolve_project_id(oa_case_number) or "")
+            target_url = (
+                PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id_value) if project_id_value else ARCHIVE_PAGE_URL
+            )
+            await page.goto(target_url, wait_until="domcontentloaded", timeout=30_000)
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+
+        if not project_id_value and oa_case_number:
+            await self._search_and_select_case(page, oa_case_number)
+        elif not project_id_value and not oa_case_number:
+            logger.info("未提供案件编号与律所ID，仅打开归档页面")
+
+        await self._fill_description(page, description)
+        await self._click_delete_button(page)
+
+        if file_list:
+            try:
+                await self._upload_files(page, file_list)
+            except (RuntimeError, OSError, TimeoutError, ValueError):
+                # 接管模式下上传失败不阻塞：页面已填好，律师可在接管里手补附件后保存
+                logger.warning("归档小结已填但自动上传归档材料失败（留给律师在页面内手补）", exc_info=True)
+
+        logger.info("归档页面已就绪并填写完成")
+
     async def _open_page(
         self: Any,
         oa_case_number: str,
@@ -363,16 +417,15 @@ class PlaywrightArchiveMixin:  # pragma: no cover
             if not already_on_target:
                 await self._navigate(page, project_id=project_id)
 
-            if not project_id and oa_case_number:
-                await self._search_and_select_case(page, oa_case_number)
-            elif not project_id and not oa_case_number:
-                logger.info("未提供案件编号与律所ID，仅打开归档页面")
-
-            await self._fill_description(page, description)
-            await self._click_delete_button(page)
-
-            if file_paths:
-                await self._upload_files(page, file_paths)
+            await self.prepare_archive_page(
+                page,
+                session.context,
+                oa_case_number=oa_case_number,
+                description=description,
+                file_paths=file_paths,
+                project_id=project_id,
+                already_on_target=True,
+            )
 
             logger.info("归档页面已打开并填写完成")
             return session

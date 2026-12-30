@@ -4,7 +4,8 @@ import { FileSignature, Stamp } from 'lucide-react'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { errMessage } from '@/lib/errors'
 
-import { authorityLetterUrl, OA_STAMP_URL, openExternalTab } from '../../api'
+import { authorityLetterUrl, startStampTakeover } from '../../api'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { ActionGroup, ActionRow } from './ActionRow'
 import type { ActionRun } from './use-action-session'
 
@@ -31,6 +32,8 @@ import type { ActionRun } from './use-action-session'
  */
 export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; caseLabel?: string }) {
   const [runs, setRuns] = useState<Record<string, ActionRun>>({})
+  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
   const setRun = (key: string, run: ActionRun | null) =>
     setRuns((prev) => {
       if (!run) {
@@ -54,14 +57,17 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
     }
   }
 
-  /** 本机直开：OA 用印登记页是**无参数**的通用页（服务端脚本打开的也是同一页），
-   *  进去后自己搜本案案号。省掉「等服务端登录 + 搜案」的几十秒。 */
-  const openStampLocal = () => {
-    const ok = openExternalTab(OA_STAMP_URL)
-    setRun('stamp', {
-      text: ok ? '已在新标签页打开用印登记页，进去后搜本案案号' : '用印页地址无效，已阻止打开',
-      running: false,
-    })
+  /** 无头预填 + 远程接管：后端进用印页 → 搜本案案号 → 填好所函表单（不保存），
+   *  弹窗里律师核对/补附件后自己保存。 */
+  const openStamp = async () => {
+    setRun('stamp', { text: '正在让服务端无头浏览器准备 OA 用印页并预填…', running: true })
+    try {
+      const r = await startStampTakeover(caseId)
+      setRun('stamp', { text: '已准备好 OA 用印页，请在本页核对后保存', running: false })
+      if (r.session_id) setTakeover({ sessionId: r.session_id, url: r.url })
+    } catch (e) {
+      setRun('stamp', { text: errMessage(e, '打开 OA 用印页失败'), running: false })
+    }
   }
 
   return (
@@ -83,10 +89,19 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
         icon={<Stamp className="size-[14px]" />}
         title="申请所函盖章"
         action="打开用印页"
-        actionTitle="在本机浏览器打开 OA 用印登记页（无参数通用页，秒开；进去后按本案案号搜）"
+        actionTitle="由服务端无头浏览器搜案并预填 OA 用印登记页（所函/公章+电子公章），在本页远程接管核对后保存"
+        disabled={busy('stamp')}
         run={runs.stamp ?? null}
-        onAction={openStampLocal}
+        onAction={() => void openStamp()}
       />
+      {takeover && (
+        <BrowserTakeoverDialog
+          open={!!takeover}
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => setTakeover(null)}
+        />
+      )}
     </ActionGroup>
   )
 }

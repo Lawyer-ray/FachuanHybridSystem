@@ -13143,6 +13143,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/oa-archive/archive-takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Takeover
+         * @description 为「打开 OA 归档页」启动无头接管会话：注入登录态 → 直达/案号搜索 → 填小结（不保存）。
+         *
+         *     与旧 `open-oa`（有头窗口）并行保留；纯网页端拿 `session_id` 后打开
+         *     `BrowserTakeoverDialog` 让律师在页面内核对/补附件并自己保存。登录态缺失/失效不在
+         *     无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。
+         */
+        post: operations["apps_oa_filing_api_archive_api_archive_takeover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oa-archive/stamp-takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stamp Takeover
+         * @description 为「申请所函盖章」启动无头接管会话：注入登录态 → 进用印页 → 搜案 → 填表（不保存）。
+         *
+         *     表单口径与旧 `open-stamp` 一致（所函 / 公章+电子公章 / 默认份数），不点保存、不上传，
+         *     留给律师在接管页内核对/补附件并保存。登录态缺失/失效直接可读 400。
+         */
+        post: operations["apps_oa_filing_api_archive_api_stamp_takeover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oa-archive/open-stamp": {
         parameters: {
             query?: never;
@@ -32275,6 +32322,52 @@ export interface components {
              * @default 金诚同达OA
              */
             site_name: string;
+        };
+        /**
+         * ArchiveTakeoverOut
+         * @description 归档页远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。
+         */
+        ArchiveTakeoverOut: {
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+            /** Contract Id */
+            contract_id?: number | null;
+        };
+        /**
+         * ArchiveTakeoverIn
+         * @description 归档页远程接管会话准备入参（与 OpenOAIn 同口径）。
+         */
+        ArchiveTakeoverIn: {
+            /** Contract Id */
+            contract_id: number;
+            /**
+             * Description
+             * @default 详见卷宗
+             */
+            description: string;
+            /**
+             * Site Name
+             * @default 金诚同达OA
+             */
+            site_name: string;
+        };
+        /**
+         * StampTakeoverOut
+         * @description 用印远程接管会话句柄（空白表单已在无头页内预填，律师核对后自己保存）。
+         */
+        StampTakeoverOut: {
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+            /** Case Id */
+            case_id?: number | null;
         };
         /** OpenStampIn */
         OpenStampIn: {
@@ -53688,6 +53781,54 @@ export interface operations {
             };
         };
     };
+    apps_oa_filing_api_archive_api_archive_takeover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveTakeoverIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveTakeoverOut"];
+                };
+            };
+        };
+    };
+    apps_oa_filing_api_archive_api_stamp_takeover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenStampIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StampTakeoverOut"];
+                };
+            };
+        };
+    };
     apps_oa_filing_api_archive_api_open_stamp_page: {
         parameters: {
             query?: never;
@@ -57870,4 +58011,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 91e530b03e64a8c521a25c4aebd1b3292acfcd2a621c2cb23e6638d2a680bf6f
+// openapi-json-sha256: 3250748ffda4c906c0de6fb65d3cff641b3570bf66d6a346c660865c3795e1cb
