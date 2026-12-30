@@ -5,7 +5,7 @@ const oaArchiveApi = createApiClient({ prefix: '/api/v1/oa-archive' })
 
 /** 与 archive.ts 的 ARCHIVE_LONG_ACTION_TIMEOUT_MS 同口径（无头启动 + 预填是几十秒级） */
 const TAKEOVER_TIMEOUT_MS = 180_000
-const DEFAULT_SITE = '金诚同达OA' // privacy-allow OA 对接名
+const DEFAULT_SITE = '金诚同达OA'
 
 /** 归档页（远程接管版）：后端无头填小结（不保存）→ 返回 session_id 给 BrowserTakeoverDialog 接管。 */
 export async function startArchiveTakeover(
