@@ -8,70 +8,19 @@
  *   - 新建安排       = POST /reminders/create
  *   - 删除安排       = POST /reminders/delete     （批量；仅创建人 / 管理员，按事件 can_delete 显隐）
  *   - 待处理流入     = GET  /inbox/messages        （收件箱，按收到时间倒序）
- *   - 收法院短信     = POST /automation/court-sms
- *   - 提交客户材料   = POST /automation/court-sms/upload （multipart：files[]，与短信共用后续流程）
- *   - 要素式转换     = POST /doc-convert/convert   （multipart：file + mbid）
- *     模板列表       = GET  /doc-convert/mbid-list
- *   - DOC 转 DOCX   = POST /doc-converter/jobs     （multipart：files[]）
- *   - 文档解析      = POST /document-parsing/parse  （multipart：file + 表单字段）
- *     查任务        = GET  /document-parsing/task/{task_id}
  *
- * 按资源拆为 reminders / inbox / tools / document-parsing 四个子模块，本文件只做
- * barrel re-export，消费方继续 `from '../api'` / `from '../../api'` 不变。
+ * 按资源拆为 reminders / inbox / pending-sync 子模块，本文件只做 barrel re-export，
+ * 消费方继续 `from '../api'` / `from '../../api'` 不变。
+ *
+ * 工具卡端点（法院短信 / 要素式转换 / DOC 转 DOCX / 文档解析）已迁到
+ * `features/tools/api`（工具卡与首页解耦，不能再钉进首页 chunk）。
  */
 
 export { remindersApi, fetchCalendarMonth, setRemindersCompleted, deleteReminders, calendarKeys, REMINDER_TYPES_KEY, searchTargetOptions, listReminderTypes, parseReminder, createReminder, updateReminder } from './reminders'
 export type { CalendarEvent, CalendarStats, CalendarMonth, TargetType, TargetOption, ReminderTypeOption, ParsedReminder, CreateReminderIn, UpdateReminderIn } from './reminders'
 
-export { inboxApi, listInbox } from './inbox'
+export { inboxApi, listInbox, HOME_INBOX_KEY } from './inbox'
 export type { InboxMessageOut } from './inbox'
-
-export { automationApi, docConvertApi, docConverterApi } from './tools'
-export { submitCourtSms, listConvertTemplates, convertDocument, createConverterJob, getConverterJob, converterDownloadUrl, converterItemDownloadUrl, copyConverterItemsToClipboard, listConverterJobs, listConvertRecords, convertRecordDownloadUrl, deleteConvertRecord, DOC_CONVERT_TIMEOUT_MS, CONVERT_TEMPLATES_KEY, converterHistoryKeys, convertHistoryKeys, parseHistoryKeys, courtSmsHistoryKeys } from './tools'
-export { HOME_INBOX_KEY } from './inbox'
-export type { ConvertTemplateGroup, ConvertResult, ConverterJob, ConverterItem, ConverterJobItem, ConvertRecordItem } from './tools'
-
-export {
-  getCourtSmsDetail,
-  listCourtSms,
-  assignCourtSmsCase,
-  retryCourtSms,
-  deleteCourtSms,
-  abortCourtSmsTask,
-  courtSmsDocDownloadUrl,
-  fetchCourtSmsDocBlob,
-  courtSmsDownloadAllUrl,
-  copyCourtSmsDocsToClipboard,
-  uploadCourtSmsMaterials,
-  getCourtSmsCollectCapability,
-  startCourtSmsCollect,
-  getCourtSmsCollectStatus,
-} from './court-sms'
-export type {
-  CourtSmsDetail,
-  CourtSmsListItem,
-  CourtSmsGroup,
-  CourtSmsMaterialIntake,
-  CourtSmsCollectCapability,
-  CourtSmsCollectImported,
-  CourtSmsCollectStatus,
-} from './court-sms'
-export { withAuthToken, triggerDownload, API_BASE_URL } from './download'
-
-export {
-  documentParsingApi,
-  parseDocument,
-  getParseTaskTask,
-  listParseRecords,
-  getParseRecord,
-  PARSE_BACKENDS,
-  failedOutcome,
-  DOC_PARSE_TIMEOUT_MS,
-  DOC_PARSE_POLL_MS,
-  DOC_PARSE_MAX_POLLS,
-} from './document-parsing'
-export type { ParseBackend, ParseDocumentIn, ParseSubmit, ParseTaskStatus, ParseOutcome, ParseBlock, ParseCoverage, ParseRecordItem, ParseRecordDetail } from './document-parsing'
-
 
 export { pendingSyncApi, syncPendingIntakes } from './pending-sync'
 export type { PendingSyncResult } from './pending-sync'

@@ -20,6 +20,7 @@ import {
   ProjectDetailPageLazy,
   ReviewWorkbenchPageLazy,
   SettingsPageLazy,
+  ToolsPageLazy,
   WorkbenchPageLazy,
 } from './preload'
 import { ROUTES, botSession, settings } from './paths'
@@ -161,8 +162,10 @@ export function AppRouter() {
             </RequireAuth>
           }
         >
-          {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}
+          {/* 首页 · 今日工作台（home 域懒加载拆出首屏包；快捷工具已移到 /tools） */}
           <Route path={ROUTES.home} element={<HomePageLazy />} />
+          {/* 小工具页：法院短信 / 文书转换 / 文档解析 / 续封申请书 + 查企业 / 身份证合并 / 利冲检查 */}
+          <Route path={ROUTES.tools} element={<ToolsPageLazy />} />
           {/* 收件箱已并入预处理页的「收件箱」阶段（流水线第一段）。旧路径保留
               前转：收件箱正是该页的默认阶段，故不需要透传 query 也不会落错。 */}
           <Route path={ROUTES.inbox} element={<LegacyInboxRedirect />} />
