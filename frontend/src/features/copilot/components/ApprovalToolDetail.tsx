@@ -1,18 +1,29 @@
 /**
  * 审批卡里的工具参数详情：按 `shortToolName(approval.toolName)` 分发到特化渲染。
  *
- * 为什么必须特化：后端全链路（`AgentApproval.tool_args` → SSE `approval_request` →
+ * 为什么必须展示全文：后端全链路（`AgentApproval.tool_args` → SSE `approval_request` →
  * 离线 `/approvals/pending`）都**不截断**参数，唯一截断点是
  * `domain/approval.previewToolArgs`（默认 160 字）。`save_user_skill` 的正文动辄几 KB，
- * 律师若只看到 160 字预览就点「同意」，等于批准一段自己没看过的指令——审批卡存在的
- * 意义就没了。所以这里读**原始** `toolArgs` 渲染全文，只有兜底分支才用预览串。
+ * `rewrite_folder_file` 的 `replacement` / `apply_document_revisions` 的 `patches`
+ * 通常也在 160 字之外——律师若只看到 160 字预览就点「同意」，等于批准一段自己没看过的
+ * 指令，审批卡存在的意义就没了。所以这里读**原始** `toolArgs` 渲染全文：
+ * 技能/记忆类保留人话特化，其余工具统一在滚动区展示完整脱敏 JSON（超长 base64
+ * 折成字节摘要，可展开原文），不可逆写工具再要求勾「已阅读上述参数全文」才解锁同意。
  *
  * 行数约束：`ApprovalCard` 贴着 200 行量级，特化渲染全部放这里，卡片只做分发调用。
  */
 
+import { useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 
-import { MEMORY_WRITE_TOOLS, SAVE_USER_SKILL_TOOL, previewToolArgs, shortToolName } from '../domain'
+import {
+  MEMORY_WRITE_TOOLS,
+  SAVE_USER_SKILL_TOOL,
+  formatApprovalArgs,
+  isIrreversibleWriteTool,
+  requiresFullReadAck,
+  shortToolName,
+} from '../domain'
 
 const DELETE_USER_SKILL_TOOL = 'delete_user_skill'
 const SUBMIT_SKILL_REVIEW_TOOL = 'submit_skill_for_review'
@@ -28,7 +39,7 @@ export interface ApprovalToolDetailProps {
   toolName: string
   /** `approval.toolArgs` 原始对象——**不是** `previewToolArgs` 的截断串 */
   toolArgs: Record<string, unknown>
-  /** 仅 `save_user_skill` 用：全文已读勾选（受控，卡片据此解锁「同意」） */
+  /** 全文已读勾选（受控，卡片据此解锁「同意」；用于技能 / 记忆 / 不可逆写工具） */
   acknowledged?: boolean
   onAcknowledgedChange?: (acknowledged: boolean) => void
 }
@@ -162,10 +173,57 @@ function MemoryWriteDetail({
   )
 }
 
-function ArgsPreview({ args }: { args: Record<string, unknown> }) {
-  const preview = previewToolArgs(args)
-  if (!preview) return null
-  return <p className="mt-1 font-mono text-meta break-all text-muted-foreground">{preview}</p>
+/**
+ * 兜底详情（227-fe-copilot-1）：所有非特化工具都展示完整脱敏 JSON，不再截成 160 字。
+ * 唯一折叠的是上传类工具的 base64 大字段（`[base64 N 字节]`），可一键展开原文；
+ * `replacement` / `patches` / `markdown` / `paragraphs` / `content` / `extra` 等
+ * 决定后果的文本字段一字不截。
+ */
+function FullArgsDetail({
+  name,
+  args,
+  acknowledged,
+  onAcknowledgedChange,
+}: {
+  name: string
+  args: Record<string, unknown>
+  acknowledged: boolean
+  onAcknowledgedChange?: (acknowledged: boolean) => void
+}) {
+  const [showRawBase64, setShowRawBase64] = useState(false)
+  const { display, raw, hasBase64 } = formatApprovalArgs(args)
+  if (!display) return null
+  return (
+    <div className="mt-1.5 space-y-1">
+      {isIrreversibleWriteTool(name) ? (
+        <p className="flex items-start gap-1 text-meta leading-relaxed text-destructive">
+          <ShieldAlert className="mt-px h-3 w-3 flex-none" aria-hidden />
+          同意后该操作会真实写入/改动文件或对外提交，请核对下方完整参数
+        </p>
+      ) : null}
+      <pre
+        data-testid="approval-args-full"
+        className="max-h-[calc(var(--app-vh)*40)] overflow-auto whitespace-pre-wrap break-all rounded-ctl border border-border bg-background px-2 py-1.5 font-mono text-meta leading-relaxed text-foreground"
+      >
+        {showRawBase64 ? raw : display}
+      </pre>
+      {hasBase64 ? (
+        <button
+          type="button"
+          className="rounded-tag px-1.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
+          onClick={() => setShowRawBase64((v) => !v)}
+        >
+          {showRawBase64 ? '收起 base64 原文' : '展开完整参数（含 base64 原文）'}
+        </button>
+      ) : null}
+      {requiresFullReadAck(name) ? (
+        <label className="flex cursor-pointer items-center gap-1.5 text-meta text-foreground">
+          <input type="checkbox" checked={acknowledged} onChange={(e) => onAcknowledgedChange?.(e.target.checked)} />
+          已阅读上述参数全文
+        </label>
+      ) : null}
+    </div>
+  )
 }
 
 export function ApprovalToolDetail({ toolName, toolArgs, acknowledged = false, onAcknowledgedChange }: ApprovalToolDetailProps) {
@@ -183,5 +241,12 @@ export function ApprovalToolDetail({ toolName, toolArgs, acknowledged = false, o
       <MemoryWriteDetail action={name} args={toolArgs} acknowledged={acknowledged} onAcknowledgedChange={onAcknowledgedChange} />
     )
   }
-  return <ArgsPreview args={toolArgs} />
+  return (
+    <FullArgsDetail
+      name={name}
+      args={toolArgs}
+      acknowledged={acknowledged}
+      onAcknowledgedChange={onAcknowledgedChange}
+    />
+  )
 }
