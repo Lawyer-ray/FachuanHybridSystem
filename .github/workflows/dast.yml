@@ -15,8 +15,14 @@ name: dast
 #    invoiced_amount 的 default 类型错配、stream_recording 的 GET/HEAD 共用 operationId；
 #    另修复 ApiTrailingSlashMiddleware 把 /api/v1/ 去尾斜杠导致 api_root 404）。
 # 2. `contract-fuzz`：schemathesis 4.7.2 对本地起的 Django（sqlite + 迁移）跑契约 fuzz，
-#    只选 5 个**只读、无需认证、无副作用**的端点（/api/v1/、health、health/live、
-#    health/ready、social/providers）；不跑写接口，不需要真实业务数据。
+#    两次 run：
+#    - 公开只读 5 个端点（/api/v1/、health、health/live、health/ready、social/providers），
+#      不带认证；
+#    - 需认证只读 3 个端点（organization/me、dashboard/stats、reminders/types），
+#      用临时 sqlite 里 seed 的夹具账号走 /api/v1/token/pair 拿 JWT（夹具口令每次随机，
+#      只存在于本次 runner），带 Authorization 头只跑 fuzzing 阶段（coverage 阶段会故意
+#      去掉 auth 探未声明的 401，本仓 OpenAPI 只声明 200）。
+#    两次都不跑写接口，不需要真实业务数据。
 # 3. `zap-baseline`：frontend 生产构建 + `vite preview` 静态预览，ZAP baseline 被动扫描。
 #    `fail_action: false` / `allow_issue_writing: false`：只出报告 artifact，不建 issue、
 #    不把告警当失败（静态预览没有生产反代的安全头，首轮告警是基线而非阻断）。
@@ -87,6 +93,39 @@ jobs:
       - name: Prepare sqlite database (migrate)
         run: uv run python apiSystem/manage.py migrate --no-input
 
+      - name: Seed DAST fixture account (ephemeral sqlite)
+        # 公开夹具账号 dast-fixture，只存在于本次 runner 的 /tmp/dast.sqlite3；口令每次随机
+        # 生成并经 set_password 写入哈希（不写死明文、不上传任何产物）。放在 migrate 之后、
+        # uvicorn 之前：后续 /api/v1/token/pair 才能为它签发带 pwd_ver claim 的 JWT
+        # （jwt_password_binding.py 要求 refresh 带 pwd_ver，access token 自动继承）。
+        run: |
+          set -euo pipefail
+          DAST_FIXTURE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          export DAST_FIXTURE_PASSWORD
+          export DAST_FIXTURE_USERNAME="dast-fixture"
+          echo "::add-mask::${DAST_FIXTURE_PASSWORD}"
+          echo "DAST_FIXTURE_PASSWORD=${DAST_FIXTURE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "DAST_FIXTURE_USERNAME=${DAST_FIXTURE_USERNAME}" >> "$GITHUB_ENV"
+          uv run python - <<'PY'
+          import os
+
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apiSystem.settings")
+          import django
+
+          django.setup()
+          from django.contrib.auth import get_user_model
+
+          User = get_user_model()
+          user, created = User.objects.get_or_create(
+              username=os.environ["DAST_FIXTURE_USERNAME"],
+              defaults={"real_name": "DAST fixture", "is_active": True},
+          )
+          user.set_password(os.environ["DAST_FIXTURE_PASSWORD"])
+          user.is_active = True
+          user.save()
+          print(f"dast fixture account {'created' if created else 'updated'} pk={user.pk}")
+          PY
+
       - name: Start local Django (uvicorn) and wait for liveness
         run: |
           set -euo pipefail
@@ -105,6 +144,24 @@ jobs:
           tail -60 /tmp/dast-uvicorn.log || true
           exit 1
 
+      - name: Obtain JWT for DAST fixture account
+        # 走 HTTP /api/v1/token/pair 而不是直接造 token：签发时 jwt_password_binding.py
+        # 会写入 pwd_ver claim，与真实用户登录路径完全一致（限速/口令校验中间件也真实经过）。
+        run: |
+          set -euo pipefail
+          payload="$(python3 -c 'import json, os; print(json.dumps({"username": os.environ["DAST_FIXTURE_USERNAME"], "password": os.environ["DAST_FIXTURE_PASSWORD"]}))')"
+          body="$(curl -sS -X POST http://127.0.0.1:18080/api/v1/token/pair \
+            -H 'Content-Type: application/json' -d "${payload}")"
+          token="$(printf '%s' "${body}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["access"])')"
+          if [ -z "${token}" ]; then
+            echo "::error title=DAST::/api/v1/token/pair 未返回 access token"
+            exit 1
+          fi
+          echo "::add-mask::${token}"
+          echo "DAST_ACCESS_TOKEN=${token}" >> "$GITHUB_ENV"
+          printf '%s' "${token}" > /tmp/dast-token.txt
+          echo "DAST fixture JWT acquired (len=${#token})"
+
       - name: Schemathesis contract fuzz (read-only smoke endpoints)
         # 只选只读、无需认证、无副作用的 5 个端点；写接口不跑（缺真实数据且会改库）。
         # `--checks` 用契约一致性四项；`--max-failures` 防玩命跑；`--workers 1` 防打挂本地库。
@@ -114,6 +171,24 @@ jobs:
           uvx --from schemathesis==4.7.2 schemathesis run openapi.json \
             -u http://127.0.0.1:18080 \
             --include-path-regex '^/api/v1/(|health|health/live|health/ready|social/providers)$' \
+            --checks status_code_conformance,content_type_conformance,response_schema_conformance,not_a_server_error \
+            --max-failures 10 --workers 1 --request-timeout 10 \
+            --report junit --report-dir ../dast-reports
+
+      - name: Schemathesis contract fuzz (authenticated read-only endpoints)
+        # 需认证只读 3 个端点（带夹具账号 JWT）：GET、无参数（避免负向 fuzz 触发未声明的 422）、
+        # 空库安全 200——本地 sqlite + 夹具账号逐个 curl 实测过，详见 PR 正文。
+        # 只跑 `--phases fuzzing`：默认的 coverage 阶段会故意发不带 Authorization 的请求探测
+        # 未文档化的 401（schemathesis `ignored_auth` 语义），而本仓 OpenAPI 只声明 200，
+        # 会把 401 报成 Undocumented HTTP status code（本地已复现，非端点缺陷）。
+        # 写接口、带路径参数或查询参数的端点仍未覆盖。
+        run: |
+          set -euo pipefail
+          uvx --from schemathesis==4.7.2 schemathesis run openapi.json \
+            -u http://127.0.0.1:18080 \
+            --include-path-regex '^/api/v1/(organization/me|dashboard/stats|reminders/types)$' \
+            -H "Authorization: Bearer ${DAST_ACCESS_TOKEN}" \
+            --phases fuzzing \
             --checks status_code_conformance,content_type_conformance,response_schema_conformance,not_a_server_error \
             --max-failures 10 --workers 1 --request-timeout 10 \
             --report junit --report-dir ../dast-reports
