@@ -98,6 +98,21 @@ export function legalStatusGroups(c: DealCase): PartyGroup[] {
   return [...groups].sort((a, b) => rank(a.status) - rank(b.status))
 }
 
+/**
+ * 案件名是否已经写全了全部当事人姓名（项目页紧凑卡据此决定要不要再补一行当事人）。
+ *
+ * 保守判断：只做 `c.name.includes(p.name)` 的字面包含，不猜简称 / 别名；
+ * 只要有一个非空当事人姓名没出现在案件名里就返回 false，渲染层照旧把当事人行露出来，
+ * 免得标题信息不全时律师要再点进案件页才看得见谁诉谁。
+ * 无当事人（或全是空名）视为已覆盖（true）：不凭空画一行「当事人」。
+ *
+ * 案件详情页 CaseSection 仍用 `legalStatusGroups` 全量展示地位行，不走这个判据。
+ */
+export function titleCoversParties(c: DealCase): boolean {
+  const names = c.parties.map((p) => p.name).filter(Boolean)
+  return names.every((name) => c.name.includes(name))
+}
+
 export interface TimelineEntry {
   key: string
   date: string

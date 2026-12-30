@@ -360,15 +360,22 @@ describe('DealDetailPage 项目工作台 hero 与案件清单', () => {
     expect(within(hero).getByText(/收案/).textContent).toContain('2025年3月17日')
   })
 
-  it('项下案件紧凑卡：每案一卡（案号/机构/阶段/状态/标的/最近更新），案件名链接指向 /projects/:id/cases/:caseId', async () => {
+  it('项下案件紧凑卡：每案一卡（案号·机构·案由一行，程序/状态/标的/最近更新一行），案件名链接指向 /projects/:id/cases/:caseId', async () => {
     setupUi()
     await screen.findByText('（2026）粤06民终887号') // privacy-allow 虚构案号
     const row2 = document.getElementById('case-2')!
+    // 第二行元数据收敛：案号 · 机构 · 案由 · 收案，全部在同一行元数据里
     expect(within(row2).getByText('（2026）粤06民终887号')).toBeTruthy()
     expect(within(row2).getByText('佛山市中级人民法院')).toBeTruthy()
+    expect(within(row2).getByText('金融借款合同纠纷')).toBeTruthy()
+    expect(within(row2).getByText('收案')).toBeTruthy()
+    expect(within(row2).getByText('2026-03-05')).toBeTruthy()
+    // 标题「某公司与某银行…」已含全部当事人姓名 → 不再重复渲染当事人行
+    expect(within(row2).queryByText('被上诉人')).toBeNull()
+    expect(within(row2).queryByText('上诉人')).toBeNull()
+    // 状态行：程序类型 + 状态徽标 + 最近更新
     expect(within(row2).getByText('二审')).toBeTruthy()
-    expect(within(row2).getByText('被上诉人')).toBeTruthy()
-    expect(within(row2).getByText('上诉人')).toBeTruthy()
+    expect(within(row2).getByText('在办')).toBeTruthy()
     expect(within(row2).getByText('最近更新 2026-03-05')).toBeTruthy()
     // 案件名是真锚点，指向规范案件详情地址（不是旧的 /cases/:id）
     const nameLink = within(row2).getByRole('link', { name: '某公司与某银行金融借款合同纠纷二审' })
@@ -378,12 +385,39 @@ describe('DealDetailPage 项目工作台 hero 与案件清单', () => {
     expect(cta.getAttribute('href')).toBe('/projects/7/cases/2')
     const row1 = document.getElementById('case-1')!
     expect(within(row1).getByText('已结案')).toBeTruthy()
-    // 标的额在紧凑卡出现两次：meta 行（caseMetaParts：标的 + 保全）与底部摘要行
-    expect(within(row1).getAllByText('¥3,200,000').length).toBeGreaterThanOrEqual(1)
-    expect(within(row1).getByText('¥1,600,000')).toBeTruthy()
+    // 标的额只在状态行出现一次（不再在 meta 行重复）；保全紧跟在状态行
+    expect(within(row1).getAllByText('¥3,200,000')).toHaveLength(1)
+    expect(within(row1).getByText('保全 ¥1,600,000')).toBeTruthy()
+    // 行 1 标题「某银行诉某公司…」也包含当事人姓名 → 不画当事人行
+    expect(within(row1).queryByText('原告')).toBeNull()
     // 点 CTA 进入案件详情页路由（stub 渲染；页面卸载后行节点不再是当前页）
     fireEvent.click(cta)
     expect(await screen.findByText('case-detail-stub')).toBeTruthy()
+  })
+
+  it('项下案件紧凑卡：标题未包含当事人姓名（泛称）时才补一行紧凑当事人行', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({
+        id: 3,
+        name: '买卖合同纠纷一审',
+        case_numbers: [],
+        parties: [
+          { id: 5, case: 3, client: 1, legal_status: '原告', client_detail: clientBrief(1, '某银行', true) },
+          { id: 6, case: 3, client: 2, legal_status: '被告', client_detail: clientBrief(2, '某公司', false) },
+        ],
+      }),
+    ])
+    setupUi()
+    await screen.findByText('买卖合同纠纷一审')
+    const row = document.getElementById('case-3')!
+    // 标题不含当事人名 → 当事人行出现，且以「地位 + 姓名」紧凑展示
+    expect(within(row).getByText('原告')).toBeTruthy()
+    expect(within(row).getByText('某银行')).toBeTruthy()
+    expect(within(row).getByText('被告')).toBeTruthy()
+    expect(within(row).getByText('某公司')).toBeTruthy()
+    // 无案号时元数据行仍保留机构/案由
+    expect(within(row).getByText('佛山市南海区人民法院')).toBeTruthy()
+    expect(within(row).getByText('金融借款合同纠纷')).toBeTruthy()
   })
 
   it('项目页不再内嵌 CaseSection 完整操作面板（无 tab、无内嵌记日志按钮；日志在案件详情页）', async () => {
