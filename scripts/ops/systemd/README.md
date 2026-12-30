@@ -9,7 +9,7 @@
 | `fachuan-qcluster.service` | Django-Q 集群（`manage.py qcluster`），异步任务/OCR |
 | `fachuan-qcluster-long.service` | 长任务池；独立进程树，另计 PG 连接和内存 |
 | `fachuan-key-broker.service` | 中央 LLM Key Broker（`python -m apps.core.llm.broker`） |
-| `fachuan-mcp.service` | 共享 MCP（`FACHUAN_MCP_TRANSPORT=streamable-http`） |
+| `fachuan-mcp.service` | 共享 MCP（`FACHUAN_MCP_TRANSPORT=streamable-http`；含对外统一入口 `/mcp/external`，由 `backend/.env` 的 `FACHUAN_MCP_EXTERNAL_ENABLED=1` 打开，见 `backend/mcp_server/README.md`「外部统一入口」） |
 | `fachuan-backup.service` | 一次性备份（`scripts/backup-db.sh --cloud`） |
 | `fachuan-backup.timer` | 每天 02:30 触发备份，`Persistent=true` |
 
