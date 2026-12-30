@@ -1,0 +1,61 @@
+name: xinchuang-ci
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ops/xinchuang/**'
+      - 'scripts/ops/offline/**'
+      - '.github/workflows/xinchuang-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/ops/xinchuang/**'
+      - 'scripts/ops/offline/**'
+      - '.github/workflows/xinchuang-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: preflight (xinchuang)
+    # openEuler 容器矩阵留待后续：本机无 docker 验证不了容器内是否有 python3，
+    # 先在 ubuntu-latest 上跑 syntax + JSON 契约，再用非致命的 docker 步骤做 openEuler 冒烟。
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bash -n
+        run: bash -n scripts/ops/xinchuang/preflight.sh scripts/ops/xinchuang/post-install-check.sh
+      - name: preflight --json is valid JSON
+        run: |
+          out="$(bash scripts/ops/xinchuang/preflight.sh --json || true)"
+          printf '%s' "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); print('ok=', d['ok'], 'blocking=', d['blocking']); assert 'packages' in d and 'warnings' in d"
+      - name: preflight normal mode still readable
+        run: |
+          bash scripts/ops/xinchuang/preflight.sh | tail -5 || true
+      - name: post-install-check --json is valid JSON
+        run: |
+          out="$(bash scripts/ops/xinchuang/post-install-check.sh --port 8003 --json || true)"
+          printf '%s' "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); print('ok=', d['ok'], 'checks=', len(d['checks'])); assert len(d['checks']) > 0"
+      - name: openEuler container smoke (non-blocking)
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w openeuler/openeuler:24.03-lts-sp3 \
+            sh -c 'bash -n scripts/ops/xinchuang/preflight.sh && echo openEuler-container-bash-n-ok' \
+            || echo "container-skip"
+
+  offline-verify:
+    name: offline bundle scripts syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bash -n offline scripts
+        run: bash -n scripts/ops/offline/build-offline-bundle.sh scripts/ops/offline/verify-offline-bundle.sh
