@@ -688,6 +688,126 @@ class ScriptExecutorService:
         )
         return InvoiceTakeoverPrep(cookie_injector=cookie_injector, prepare=prepare)
 
+    def prepare_archive_takeover(
+        self,
+        contract_id: int,
+        user: Any,
+        description: str = "详见卷宗",
+        site_name: str = DEFAULT_SITE_NAME,
+    ) -> Any:
+        """请求线程里完成「归档页」接管会话的前置：权限/凭证/能力/载荷 + 钩子构造。
+
+        不启动浏览器（启动在 Playwright 线程）；返回 ``TakeoverPrep`` 供 API 交给
+        ``get_takeover_manager().start_for_user``。缺凭证 / 合同不存在 / 既无 OA 案号
+        也无律所ID（GUID）→ 可读 400；接管关闭 → 503。
+        """
+        from apps.contracts.models import Contract
+        from apps.contracts.services.archive.generation.service import ArchiveGenerationService
+        from apps.core.exceptions import NotFoundError, ServiceUnavailableError
+        from apps.core.services.browser.capabilities import get_browser_capabilities
+        from apps.oa_filing.services.exceptions import OACredentialMissingError
+        from apps.oa_filing.services.invoice_prefill import TakeoverPrep
+        from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
+        from apps.oa_filing.services.stamp_lookup_service import OACaseNumberMissingError
+
+        _ensure_contract_access(contract_id, user)
+
+        if site_name not in SUPPORTED_SITES:
+            raise ServiceUnavailableError(
+                message=f"OA 插件缺失或未注册（站点：{site_name}），请联系管理员",
+                code="OA_PLUGIN_UNAVAILABLE",
+                service_name="oa_filing",
+            )
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            raise OACredentialMissingError()
+
+        caps = get_browser_capabilities()
+        if not caps.get("takeover_available"):
+            raise ServiceUnavailableError(
+                message="远程浏览器接管已关闭（BROWSER_TAKEOVER_ENABLED=false）",
+                code="BROWSER_TAKEOVER_DISABLED",
+                service_name="oa_filing",
+            )
+
+        contract = Contract.objects.filter(pk=contract_id).first()
+        if contract is None:
+            raise NotFoundError(message="合同不存在", code="CONTRACT_NOT_FOUND")
+        oa_case_number = str(contract.law_firm_oa_case_number or "").strip()
+        project_id = str(contract.law_firm_oa_guid or "").strip()
+        if not oa_case_number and not project_id:
+            raise OACaseNumberMissingError()
+
+        final_file = ArchiveGenerationService().resolve_latest_final_archive_file(contract)
+        file_paths = [str(final_file)] if final_file is not None else []
+
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        cookie_injector, prepare = adapter.build_archive_takeover_hooks(
+            credential,
+            oa_case_number=oa_case_number,
+            description=description,
+            file_paths=file_paths,
+            project_id=project_id,
+        )
+        logger.info(
+            "准备归档接管会话: contract=%s, 有案号=%s, 有律所ID=%s, 附件数=%d",
+            contract_id,
+            bool(oa_case_number),
+            bool(project_id),
+            len(file_paths),
+        )
+        return TakeoverPrep(cookie_injector=cookie_injector, prepare=prepare)
+
+    def prepare_stamp_takeover(
+        self,
+        case_id: int,
+        user: Any,
+        site_name: str = DEFAULT_SITE_NAME,
+    ) -> Any:
+        """请求线程里完成「所函盖章」接管会话的前置：权限/凭证/能力/案号 + 钩子构造。
+
+        不启动浏览器；返回 ``TakeoverPrep``。缺凭证 → 400；缺律所 OA 案号 → 400
+        （OACaseNumberMissingError）；接管关闭 → 503。
+        """
+        from apps.cases.models import Case
+        from apps.core.exceptions import ServiceUnavailableError
+        from apps.core.services.browser.capabilities import get_browser_capabilities
+        from apps.oa_filing.services.exceptions import OACredentialMissingError
+        from apps.oa_filing.services.invoice_prefill import TakeoverPrep
+        from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
+        from apps.oa_filing.services.stamp_lookup_service import OACaseNumberMissingError
+
+        _ensure_case_access(case_id, user)
+
+        if site_name not in SUPPORTED_SITES:
+            raise ServiceUnavailableError(
+                message=f"OA 插件缺失或未注册（站点：{site_name}），请联系管理员",
+                code="OA_PLUGIN_UNAVAILABLE",
+                service_name="oa_filing",
+            )
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            raise OACredentialMissingError()
+
+        caps = get_browser_capabilities()
+        if not caps.get("takeover_available"):
+            raise ServiceUnavailableError(
+                message="远程浏览器接管已关闭（BROWSER_TAKEOVER_ENABLED=false）",
+                code="BROWSER_TAKEOVER_DISABLED",
+                service_name="oa_filing",
+            )
+
+        case = Case.objects.filter(pk=case_id).first()
+        contract = getattr(case, "contract", None) if case is not None else None
+        oa_case_number = str(getattr(contract, "law_firm_oa_case_number", None) or "").strip()
+        if not oa_case_number:
+            raise OACaseNumberMissingError(message="案件所属合同缺少律所 OA 案号，请先同步 OA 案号")
+
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        cookie_injector, prepare = adapter.build_stamp_takeover_hooks(credential, oa_case_number=oa_case_number)
+        logger.info("准备用印接管会话: case=%s, 有案号=%s", case_id, bool(oa_case_number))
+        return TakeoverPrep(cookie_injector=cookie_injector, prepare=prepare)
+
     # ------------------------------------------------------------------
     # 申请所函盖章
     # ------------------------------------------------------------------

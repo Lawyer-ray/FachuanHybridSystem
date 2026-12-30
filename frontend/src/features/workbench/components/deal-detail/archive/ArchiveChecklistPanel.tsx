@@ -30,6 +30,7 @@ import { ArchiveMatchMapDialog } from './ArchiveMatchMapDialog'
 import { ArchiveOASubmit } from './ArchiveOASubmit'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { ArchiveToolbar } from './ArchiveToolbar'
+import { ArchiveTakeoverMount } from './ArchiveTakeoverMount'
 import { useArchiveActions, useArchiveChecklist } from './use-archive-checklist'
 
 /**
@@ -366,6 +367,7 @@ export function ArchiveChecklistPanel({
         )}
       </div>
 
+      <ArchiveTakeoverMount takeover={a.archiveTakeover} onClose={a.dismissArchiveTakeover} />
       <ArchiveConfirmDialog
         open={askArchive}
         onOpenChange={setAskArchive}

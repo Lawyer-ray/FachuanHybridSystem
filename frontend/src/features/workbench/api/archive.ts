@@ -343,13 +343,7 @@ export async function clearAllArchiveMaterials(contractId: number): Promise<{ de
  * 非管理员会拿到 403（后端 `ensure_admin_request`）。不要在前端猜权限、也不要把
  * 按钮藏起来：藏起来会让人以为「这功能不存在」，点了报 403 才知道是权限问题。
  */
-export async function learnArchiveRules(): Promise<{
-  success: boolean
-  learned: number
-  updated: number
-  skipped: number
-  message: string
-}> {
+export async function learnArchiveRules(): Promise<{ success: boolean; learned: number; updated: number; skipped: number; message: string }> {
   return contractFolderApi.post('archive/learn-rules').json<{
     success: boolean
     learned: number
@@ -382,7 +376,6 @@ export async function openArchiveInOA(
 }
 
 /* ============ 全自动提交归档到 OA（apply + 轮询 session） ============ */
-
 /**
  * 归档会话：`ArchiveSessionOut`。
  *
@@ -448,3 +441,5 @@ export async function startInvoiceTakeover(
     })
     .json<{ session_id: string; status: string; url: string; contract_id?: number | null }>()
 }
+
+export { startArchiveTakeover, startStampTakeover } from './oa-takeover'
