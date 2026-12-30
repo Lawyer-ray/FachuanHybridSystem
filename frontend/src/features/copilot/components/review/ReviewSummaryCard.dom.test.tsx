@@ -40,6 +40,7 @@ vi.mock('../../review-api', async () => {
 import type { CriteriaVerdict, LaneReview, Review } from '../../adjudication-types'
 import { toReviewView, type ReviewAdoptionWire } from '../../domain'
 import type { ChatMessage } from '../../types'
+import { COPILOT_PREFILL_EVENT } from '../../launch'
 import { MultiAnswers } from '../MultiAnswers'
 import { ReviewSummaryCard } from './ReviewSummaryCard'
 import { agentLabel } from '../../domain/dual'
@@ -487,5 +488,112 @@ describe('MultiAnswers：无评审数据整块不渲染', () => {
     expect(screen.getByTestId('multi-answers')).toBeTruthy()
     expect(await screen.findByRole('button', { name: '生成综合结论' })).toBeTruthy()
     expect(jobSpies.startSynthesisJob).not.toHaveBeenCalled()
+  })
+})
+
+describe('ReviewSummaryCard：打回重写（按评审意见填输入框）', () => {
+  /** 捕 COPILOT_PREFILL_EVENT 的假 Composer：读到 text 才算送达（与真实监听同判据） */
+  function listenPrefill(): { texts: string[]; off: () => void } {
+    const texts: string[] = []
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail
+      const text = detail?.text
+      if (text) texts.push(text)
+    }
+    window.addEventListener(COPILOT_PREFILL_EVENT, handler)
+    return { texts, off: () => window.removeEventListener(COPILOT_PREFILL_EVENT, handler) }
+  }
+
+  it('只有该栏有未通过条目才出现按钮；全部通过 / 判不了都不出现', () => {
+    const passing = render(
+      <ReviewSummaryCard
+        review={toReviewView(
+          reviewWire({
+            verdicts: [
+              verdict({ rubric_id: 'r1', lane: 'pi', criteria_met: true }),
+              verdict({ rubric_id: 'r2', lane: 'dsh', criteria_met: null, unscored_reason: 'timeout' }),
+            ],
+          }),
+        )}
+      />,
+    )
+    expect(screen.queryByTestId('rework-pi')).toBeNull()
+    expect(screen.queryByTestId('rework-dsh')).toBeNull()
+    passing.unmount()
+
+    render(
+      <ReviewSummaryCard
+        review={toReviewView(
+          reviewWire({
+            verdicts: [
+              verdict({ rubric_id: 'r1', lane: 'pi', criteria_met: true }),
+              verdict({ rubric_id: 'r2', lane: 'dsh', criteria_met: false, explanation: '未引用法条' }),
+            ],
+          }),
+        )}
+      />,
+    )
+    // 只有 dsh 有未通过条目：pi 栏不能跟着出现按钮
+    expect(screen.queryByTestId('rework-pi')).toBeNull()
+    expect(screen.getByTestId('rework-dsh')).toBeTruthy()
+  })
+
+  it('点按钮：把该栏未通过条目的 [rubric_id] explanation 拼进预填事件，不带别栏内容与判不了条目', async () => {
+    const prefill = listenPrefill()
+    try {
+      render(
+        <ReviewSummaryCard
+          review={toReviewView(
+            reviewWire({
+              verdicts: [
+                verdict({
+                  rubric_id: 'r2',
+                  lane: 'dsh',
+                  criteria_met: false,
+                  explanation: '未引用法条依据',
+                  evidence_quote: '内部证据引文不该进重写要求',
+                }),
+                verdict({ rubric_id: 'r5', lane: 'dsh', criteria_met: false, explanation: '结论前后矛盾' }),
+                // 判不了（unscored_reason 非空）= 不算未通过，跳过
+                verdict({ rubric_id: 'r9', lane: 'dsh', criteria_met: null, unscored_reason: 'timeout' }),
+                // 别栏的未通过条目不能混进来
+                verdict({ rubric_id: 'r7', lane: 'pi', criteria_met: false, explanation: 'PI 栏自己的问题' }),
+              ],
+            }),
+          )}
+        />,
+      )
+      fireEvent.click(screen.getByTestId('rework-dsh'))
+      await waitFor(() => expect(prefill.texts.length).toBe(1))
+      const prompt = prefill.texts[0]
+      expect(prompt.split('\n')[0]).toBe('上轮评审未通过以下要点，请按这些意见重写本栏回答：')
+      expect(prompt).toContain('[r2] 未引用法条依据')
+      expect(prompt).toContain('[r5] 结论前后矛盾')
+      expect(prompt).not.toContain('r9')
+      expect(prompt).not.toContain('r7')
+      expect(prompt).not.toContain('内部证据引文不该进重写要求')
+      expect(prompt).not.toContain('PI 栏自己的问题')
+      // 落到了本栏的成功回显；不改 Review 快照：不重取评审
+      expect(await screen.findByTestId('rework-done-dsh')).toBeTruthy()
+      expect(apiSpies.fetchReview).not.toHaveBeenCalled()
+    } finally {
+      prefill.off()
+    }
+  })
+
+  it('输入框没挂载（没人消费预填）→ 给出可见失败提示，不静默吞', async () => {
+    render(
+      <ReviewSummaryCard
+        review={toReviewView(
+          reviewWire({
+            verdicts: [verdict({ lane: 'dsh', criteria_met: false, explanation: '未引用法条' })],
+          }),
+        )}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('rework-dsh'))
+    expect((await screen.findByTestId('rework-error-dsh')).textContent).toContain('输入框还没准备好')
+    expect(screen.getByRole('alert').textContent).toContain('打回重写失败')
+    expect(screen.queryByTestId('rework-done-dsh')).toBeNull()
   })
 })
