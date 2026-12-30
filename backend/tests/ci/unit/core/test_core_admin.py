@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory
+from django.urls import reverse
 
 from apps.core.admin.cause_of_action_admin import CauseOfActionAdmin
 from apps.core.admin.court_admin import CourtAdmin
@@ -205,6 +207,58 @@ class TestCauseOfActionAdmin:
         admin_obj = CauseOfActionAdmin(CauseOfAction, AdminSite())
         result = admin_obj.status_display(coa)
         assert "已废弃" in result
+
+
+@pytest.mark.django_db
+class TestCauseOfActionInitializeMethodGuard:
+    """安全（096-be-core-1）：初始化写视图只接受 POST，GET 返回 405 且不触发服务。"""
+
+    def _service_mock(self) -> MagicMock:
+        service = MagicMock()
+        service.initialize_causes = AsyncMock(
+            return_value=MagicMock(
+                success=True, created=0, updated=0, deprecated=0, deleted=0, failed=0, warnings=[], errors=[]
+            )
+        )
+        return service
+
+    def test_get_returns_405_without_calling_service(self, client: Any) -> None:
+        """GET 是已确认的攻击路径：修复前会触发初始化，修复后必须 405。"""
+        superuser = User.objects.create_superuser(username="audit_096_super", password="x", email=None)
+        client.force_login(superuser)
+        service = self._service_mock()
+
+        with patch("apps.core.admin.cause_of_action_admin._get_initialization_service", return_value=service):
+            response = client.get(reverse("admin:core_causeofaction_initialize"))
+
+        assert response.status_code == 405
+        assert response["Allow"] == "POST"
+        service.initialize_causes.assert_not_called()
+
+    def test_post_with_change_permission_runs_service_and_redirects(self, client: Any) -> None:
+        """有 POST + change 权限时仍正常初始化并重定向回 changelist。"""
+        superuser = User.objects.create_superuser(username="audit_096_super_post", password="x", email=None)
+        client.force_login(superuser)
+        service = self._service_mock()
+
+        with patch("apps.core.admin.cause_of_action_admin._get_initialization_service", return_value=service):
+            response = client.post(reverse("admin:core_causeofaction_initialize"))
+
+        assert response.status_code == 302
+        assert response.url == reverse("admin:core_causeofaction_changelist")
+        service.initialize_causes.assert_awaited_once_with(lawyer_id=superuser.id)
+
+    def test_post_without_change_permission_returns_403(self, client: Any) -> None:
+        """无 change 权限的 staff 仍被拒绝（权限门槛未被方法约束削弱）。"""
+        staff = User.objects.create_user(username="audit_096_staff", password="x", is_staff=True)
+        client.force_login(staff)
+        service = self._service_mock()
+
+        with patch("apps.core.admin.cause_of_action_admin._get_initialization_service", return_value=service):
+            response = client.post(reverse("admin:core_causeofaction_initialize"))
+
+        assert response.status_code == 403
+        service.initialize_causes.assert_not_called()
 
 
 @pytest.mark.django_db
