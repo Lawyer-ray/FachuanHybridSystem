@@ -12614,6 +12614,60 @@
         ]
       }
     },
+    "/api/v1/contracts/intake/analyze-parties": {
+      "post": {
+        "operationId": "apps_contracts_api_intake_api_intake_analyze_parties_view",
+        "summary": "Intake Analyze Parties View",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakePartyAnalyzeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "多当事人文书（判决书图片/扫描 PDF/起诉状/合同）→ 当事人结构化抽取（不落库）。\n\n只解析：不创建 Client/Case/Contract，不决定我方/对方（律师在前端手动选择）。\n返回每个当事人的地位、主体类型、证照/住所/法代/代理人、库内精确匹配结果。",
+        "tags": [
+          "AI导入合同"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "title": "File",
+                    "type": "string"
+                  },
+                  "model": {
+                    "default": "",
+                    "title": "Model",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "title": "MultiPartBodyParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/intake/options": {
       "get": {
         "operationId": "apps_contracts_api_intake_api_intake_options_view",
@@ -50552,6 +50606,257 @@
           }
         },
         "title": "OaBackfillBotRunOut",
+        "type": "object"
+      },
+      "IntakePartyAgentOut": {
+        "description": "响应里的代理人。",
+        "properties": {
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "default": "",
+            "title": "Role",
+            "type": "string"
+          },
+          "firm": {
+            "default": "",
+            "title": "Firm",
+            "type": "string"
+          },
+          "is_lawyer": {
+            "default": false,
+            "title": "Is Lawyer",
+            "type": "boolean"
+          }
+        },
+        "title": "IntakePartyAgentOut",
+        "type": "object"
+      },
+      "IntakePartyAnalyzeOut": {
+        "description": "``POST /api/v1/contracts/intake/analyze-parties`` 的响应。",
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/IntakePartyExtractionOut"
+          },
+          "document": {
+            "$ref": "#/components/schemas/IntakePartyDocumentOut"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "document"
+        ],
+        "title": "IntakePartyAnalyzeOut",
+        "type": "object"
+      },
+      "IntakePartyDocumentOut": {
+        "description": "文档提取元信息。",
+        "properties": {
+          "filename": {
+            "default": "",
+            "title": "Filename",
+            "type": "string"
+          },
+          "extraction_method": {
+            "default": "",
+            "title": "Extraction Method",
+            "type": "string"
+          },
+          "char_count": {
+            "default": 0,
+            "title": "Char Count",
+            "type": "integer"
+          },
+          "review_flags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Review Flags",
+            "type": "array"
+          },
+          "analyzed_at": {
+            "default": "",
+            "title": "Analyzed At",
+            "type": "string"
+          }
+        },
+        "title": "IntakePartyDocumentOut",
+        "type": "object"
+      },
+      "IntakePartyExtractionOut": {
+        "description": "归一化后的多当事人抽取结果。",
+        "properties": {
+          "document_kind": {
+            "default": "other",
+            "enum": [
+              "judgment",
+              "ruling",
+              "mediation",
+              "complaint",
+              "contract",
+              "arbitration",
+              "other"
+            ],
+            "title": "Document Kind",
+            "type": "string"
+          },
+          "court_name": {
+            "default": "",
+            "title": "Court Name",
+            "type": "string"
+          },
+          "case_number": {
+            "default": "",
+            "title": "Case Number",
+            "type": "string"
+          },
+          "case_type_hint": {
+            "default": "",
+            "title": "Case Type Hint",
+            "type": "string"
+          },
+          "trial_level_hint": {
+            "default": "",
+            "title": "Trial Level Hint",
+            "type": "string"
+          },
+          "parties": {
+            "items": {
+              "$ref": "#/components/schemas/IntakePartyOut"
+            },
+            "title": "Parties",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "IntakePartyExtractionOut",
+        "type": "object"
+      },
+      "IntakePartyOut": {
+        "description": "响应里的当事人（含归一化结果与库内客户匹配，不写库）。",
+        "properties": {
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "raw_status": {
+            "default": "",
+            "title": "Raw Status",
+            "type": "string"
+          },
+          "legal_status": {
+            "default": "",
+            "title": "Legal Status",
+            "type": "string"
+          },
+          "orig_legal_status": {
+            "default": "",
+            "title": "Orig Legal Status",
+            "type": "string"
+          },
+          "kind": {
+            "default": "unknown",
+            "enum": [
+              "natural",
+              "legal",
+              "non_legal_org",
+              "unknown"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "credit_code": {
+            "default": "",
+            "title": "Credit Code",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "title": "Address",
+            "type": "string"
+          },
+          "legal_representative": {
+            "default": "",
+            "title": "Legal Representative",
+            "type": "string"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/IntakePartyAgentOut"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "suggested_side": {
+            "default": "unknown",
+            "enum": [
+              "principal",
+              "opposing",
+              "unknown"
+            ],
+            "title": "Suggested Side",
+            "type": "string"
+          },
+          "source_quote": {
+            "default": "",
+            "title": "Source Quote",
+            "type": "string"
+          },
+          "confidence": {
+            "default": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "match_kind": {
+            "default": "none",
+            "enum": [
+              "exact_id",
+              "exact_name",
+              "none"
+            ],
+            "title": "Match Kind",
+            "type": "string"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_label": {
+            "default": "",
+            "title": "Client Label",
+            "type": "string"
+          }
+        },
+        "title": "IntakePartyOut",
         "type": "object"
       },
       "IntakeOptionsOut": {

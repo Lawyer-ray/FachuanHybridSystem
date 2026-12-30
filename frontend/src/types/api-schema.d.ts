@@ -4959,6 +4959,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/intake/analyze-parties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Intake Analyze Parties View
+         * @description 多当事人文书（判决书图片/扫描 PDF/起诉状/合同）→ 当事人结构化抽取（不落库）。
+         *
+         *     只解析：不创建 Client/Case/Contract，不决定我方/对方（律师在前端手动选择）。
+         *     返回每个当事人的地位、主体类型、证照/住所/法代/代理人、库内精确匹配结果。
+         */
+        post: operations["apps_contracts_api_intake_api_intake_analyze_parties_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/intake/options": {
         parameters: {
             query?: never;
@@ -22214,6 +22237,189 @@ export interface components {
              * @default
              */
             message: string;
+        };
+        /**
+         * IntakePartyAgentOut
+         * @description 响应里的代理人。
+         */
+        IntakePartyAgentOut: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Role
+             * @default
+             */
+            role: string;
+            /**
+             * Firm
+             * @default
+             */
+            firm: string;
+            /**
+             * Is Lawyer
+             * @default false
+             */
+            is_lawyer: boolean;
+        };
+        /**
+         * IntakePartyAnalyzeOut
+         * @description ``POST /api/v1/contracts/intake/analyze-parties`` 的响应。
+         */
+        IntakePartyAnalyzeOut: {
+            verdict: components["schemas"]["IntakePartyExtractionOut"];
+            document: components["schemas"]["IntakePartyDocumentOut"];
+            /** Warnings */
+            warnings?: string[];
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+        };
+        /**
+         * IntakePartyDocumentOut
+         * @description 文档提取元信息。
+         */
+        IntakePartyDocumentOut: {
+            /**
+             * Filename
+             * @default
+             */
+            filename: string;
+            /**
+             * Extraction Method
+             * @default
+             */
+            extraction_method: string;
+            /**
+             * Char Count
+             * @default 0
+             */
+            char_count: number;
+            /** Review Flags */
+            review_flags?: string[];
+            /**
+             * Analyzed At
+             * @default
+             */
+            analyzed_at: string;
+        };
+        /**
+         * IntakePartyExtractionOut
+         * @description 归一化后的多当事人抽取结果。
+         */
+        IntakePartyExtractionOut: {
+            /**
+             * Document Kind
+             * @default other
+             * @enum {string}
+             */
+            document_kind: "judgment" | "ruling" | "mediation" | "complaint" | "contract" | "arbitration" | "other";
+            /**
+             * Court Name
+             * @default
+             */
+            court_name: string;
+            /**
+             * Case Number
+             * @default
+             */
+            case_number: string;
+            /**
+             * Case Type Hint
+             * @default
+             */
+            case_type_hint: string;
+            /**
+             * Trial Level Hint
+             * @default
+             */
+            trial_level_hint: string;
+            /** Parties */
+            parties?: components["schemas"]["IntakePartyOut"][];
+            /** Warnings */
+            warnings?: string[];
+        };
+        /**
+         * IntakePartyOut
+         * @description 响应里的当事人（含归一化结果与库内客户匹配，不写库）。
+         */
+        IntakePartyOut: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Raw Status
+             * @default
+             */
+            raw_status: string;
+            /**
+             * Legal Status
+             * @default
+             */
+            legal_status: string;
+            /**
+             * Orig Legal Status
+             * @default
+             */
+            orig_legal_status: string;
+            /**
+             * Kind
+             * @default unknown
+             * @enum {string}
+             */
+            kind: "natural" | "legal" | "non_legal_org" | "unknown";
+            /**
+             * Credit Code
+             * @default
+             */
+            credit_code: string;
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Legal Representative
+             * @default
+             */
+            legal_representative: string;
+            /** Agents */
+            agents?: components["schemas"]["IntakePartyAgentOut"][];
+            /**
+             * Suggested Side
+             * @default unknown
+             * @enum {string}
+             */
+            suggested_side: "principal" | "opposing" | "unknown";
+            /**
+             * Source Quote
+             * @default
+             */
+            source_quote: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /**
+             * Match Kind
+             * @default none
+             * @enum {string}
+             */
+            match_kind: "exact_id" | "exact_name" | "none";
+            /** Client Id */
+            client_id?: number | null;
+            /**
+             * Client Label
+             * @default
+             */
+            client_label: string;
         };
         /** IntakeOptionsOut */
         IntakeOptionsOut: {
@@ -42911,6 +43117,41 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_intake_api_intake_analyze_parties_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * File
+                     * Format: binary
+                     */
+                    file: string;
+                    /**
+                     * Model
+                     * @default
+                     */
+                    model?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakePartyAnalyzeOut"];
+                };
+            };
+        };
+    };
     apps_contracts_api_intake_api_intake_options_view: {
         parameters: {
             query?: never;
@@ -56772,4 +57013,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: c628bf6ccfb22b33c176b6b3357603c9329887fee6d9a94a2e75dfc28faedd77
+// openapi-json-sha256: 7a5813ce49c0f048b54545af6086aa97249dcae9d4db6d7c9912202b50b29d43
