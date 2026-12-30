@@ -19,6 +19,7 @@ import {
   attachmentSizeLabel,
   countUnread,
   filterRows,
+  firstPreviewableAttachmentIndex,
   groupByTime,
 } from './domain'
 import { canConvert, isPackSource, packIdOf, type InboxAttachment, type InboxRow } from './types'
@@ -226,6 +227,22 @@ describe('attachmentKind', () => {
   it('Office / 压缩包 / 未知类型一律 other（只能下载）', () => {
     expect(attachmentKind(att({ content_type: 'application/msword', filename: 'a.docx' }))).toBe('other')
     expect(attachmentKind(att({ content_type: 'application/zip', filename: 'a.zip' }))).toBe('other')
+  })
+})
+
+describe('firstPreviewableAttachmentIndex', () => {
+  it('取第一份 PDF / 图片；前面有 Word 等 other 时跳过它们', () => {
+    const list = [
+      att({ content_type: 'application/msword', filename: 'a.docx' }),
+      att({ content_type: 'image/png', filename: 'b.png' }),
+      att({ content_type: 'application/pdf', filename: 'c.pdf' }),
+    ]
+    expect(firstPreviewableAttachmentIndex(list)).toBe(1)
+  })
+
+  it('全部是 other 或空列表时返回 -1（不自动预览）', () => {
+    expect(firstPreviewableAttachmentIndex([att({ content_type: 'application/zip', filename: 'a.zip' })])).toBe(-1)
+    expect(firstPreviewableAttachmentIndex([])).toBe(-1)
   })
 })
 
