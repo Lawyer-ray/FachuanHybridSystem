@@ -13,6 +13,7 @@ import {
 } from '@/features/workbench/lazy'
 import { ReviewWorkbenchPageLazy } from '@/features/contract-review/lazy'
 import { SettingsPageLazy } from '@/features/settings'
+import { preloadToolsPage, ToolsPageLazy } from '@/features/tools/lazy'
 
 import { ROUTES } from './paths'
 
@@ -85,6 +86,7 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   // 所以这张表里没有它的悬停预取来源，实际收益是下面 preloadAllRoutes 的登录后
   // 空闲预载：它是检索与业务页链接的高频落点，冷启动点开会有肉眼可见的等待。
   [ROUTES.clients]: preloadPartyPages,
+  [ROUTES.tools]: preloadToolsPage,
 }
 
 // 其余页面沿用各 feature 的 lazy 出口（chunk 加载器与预取共用同一个 import()）。
@@ -96,6 +98,7 @@ export {
   ProjectDetailPageLazy,
   ReviewWorkbenchPageLazy,
   SettingsPageLazy,
+  ToolsPageLazy,
   WorkbenchPageLazy,
 }
 

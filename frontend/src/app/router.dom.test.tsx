@@ -65,6 +65,7 @@ vi.mock('./preload', () => ({
   CaseDetailPageLazy: () => <CaseDetailParams />,
   WorkbenchPageLazy: () => <div data-testid="workbench">工作台</div>,
   SettingsPageLazy: () => <LocationTag testid="settings" />,
+  ToolsPageLazy: () => <div data-testid="tools">工具页</div>,
   ReviewWorkbenchPageLazy: () => <div data-testid="review">复审台</div>,
   PartyListPageLazy: () => <div data-testid="party-list">当事人库</div>,
   PartyDetailPageLazy: () => <div data-testid="party-detail">当事人</div>,
@@ -291,6 +292,14 @@ describe('RegisterEntryRoute：/register 的未登录入口', () => {
 
     expect(screen.getByTestId('home')).toBeTruthy()
     expect(screen.queryByTestId('register')).toBeNull()
+  })
+})
+
+describe('小工具页路由', () => {
+  it('ROUTES.tools 在 AppShell 里渲染小工具页', () => {
+    renderAt(ROUTES.tools)
+    expect(screen.getByTestId('tools')).toBeTruthy()
+    expect(screen.getByTestId('shell')).toBeTruthy()
   })
 })
 

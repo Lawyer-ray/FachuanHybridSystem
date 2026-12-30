@@ -1,7 +1,7 @@
 import { startTransition, Suspense, useEffect, useOptimistic, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LogOut, Search, Sparkles, User } from 'lucide-react'
+import { LogOut, Search, Sparkles, User, Wrench } from 'lucide-react'
 
 import {
   litigationProjectList,
@@ -10,6 +10,7 @@ import {
   nonLitigationProjectList,
   ROUTES,
   settings,
+  tools,
 } from '@/app/paths'
 import { preloadPartyPages } from '@/app/preload'
 import { useAuth, type User as AuthUser } from '@/features/auth'
@@ -241,6 +242,20 @@ export function AppNavbar({
           </button>
         )}
 
+        {/* 小工具页：右侧动作区固定入口（首页不再堆工具卡），悬停 / 聚焦预取页面 chunk */}
+        <Link
+          to={tools()}
+          aria-label="工具"
+          title="小工具"
+          onMouseEnter={() => onPrefetch?.(tools())}
+          onFocus={() => onPrefetch?.(tools())}
+          onTouchStart={() => onPrefetch?.(tools())}
+          className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
+        >
+          <Wrench className="h-[13px] w-[13px]" />
+          <span>工具</span>
+        </Link>
+
         {/* 全局检索：手机上同样要能开——入口在「…」菜单里（⌘K 在触屏上不存在） */}
         <button
           type="button"
@@ -297,6 +312,7 @@ export function AppNavbar({
         {/* 手机端动作与账户溢出菜单（导航入口已直接平铺在顶栏，无需再塞进浮层） */}
         <NavbarMobileMenu
           onOpenSearch={() => onSearchOpenChange(true)}
+          onOpenTools={() => { void navigate(tools()) }}
           onOpenNewProject={() => setNewProjectOpen(true)}
           onOpenNewParty={() => setNewPartyOpen(true)}
           onOpenSettings={() => { void navigate(settings()) }}

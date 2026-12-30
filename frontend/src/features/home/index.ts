@@ -14,3 +14,10 @@ export const preloadHomePage = () => import('./components/HomePage')
 
 /** 首页 · 今日工作台（懒加载组件，消费方需包 Suspense） */
 export const HomePageLazy = lazy(() => preloadHomePage().then((m) => ({ default: m.HomePage })))
+
+/**
+ * 日历 / 收件箱 query key：批量工具卡（法院短信处理完成）要按前缀失效首页查询，
+ * 共享同一份常量而不是手写字面量（`features/tools` 经本桶出口取）。
+ */
+export { calendarKeys } from './api/reminders'
+export { HOME_INBOX_KEY } from './api/inbox'
