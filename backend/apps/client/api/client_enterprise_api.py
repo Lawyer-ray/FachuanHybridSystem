@@ -7,7 +7,12 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from ninja import Router
 
-from apps.client.schemas import EnterpriseClientPrefillOut, EnterpriseCompanySearchOut
+from apps.client.schemas import (
+    EnterpriseClientPrefillOut,
+    EnterpriseCompanySearchOut,
+    EnterprisePartyEnrichIn,
+    EnterprisePartyEnrichOut,
+)
 from apps.client.services.client_enterprise_prefill_service import ClientEnterprisePrefillService
 from apps.core.exceptions import ValidationException
 
@@ -48,3 +53,18 @@ async def get_enterprise_prefill(  # pragma: no cover
         company_id=company_id, provider=provider, user=get_request_user(request)
     )
     return EnterpriseClientPrefillOut(**payload)
+
+
+@router.post("/clients/enterprise/enrich-parties", response=EnterprisePartyEnrichOut)
+async def enrich_enterprise_parties(request: Any, payload: EnterprisePartyEnrichIn) -> EnterprisePartyEnrichOut:
+    """多当事人预览阶段批量补全（只读，不写库，不建 Client）。
+
+    供合同识别与判决书识别前端在预览时调用：每条先查库内已有 Client，命中直接
+    返回 ``matched_existing``（不调企业信息 provider）；未命中的机构才查企业信息，
+    仅精确名称匹配采用；自然人跳过；provider 未配置/失败降级为 ``not_found``，
+    整请求仍为 200。请求内同名去重，上限 10 项。
+    """
+    service = _get_prefill_service()
+    parties = [party.model_dump() for party in payload.parties]
+    result = await sync_to_async(service.enrich_parties)(parties=parties, provider=payload.provider)
+    return EnterprisePartyEnrichOut(**result)

@@ -1123,6 +1123,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/client/clients/enterprise/enrich-parties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enrich Enterprise Parties
+         * @description 多当事人预览阶段批量补全（只读，不写库，不建 Client）。
+         *
+         *     供合同识别与判决书识别前端在预览时调用：每条先查库内已有 Client，命中直接
+         *     返回 ``matched_existing``（不调企业信息 provider）；未命中的机构才查企业信息，
+         *     仅精确名称匹配采用；自然人跳过；provider 未配置/失败降级为 ``not_found``，
+         *     整请求仍为 200。请求内同名去重，上限 10 项。
+         */
+        post: operations["apps_client_api_client_enterprise_api_enrich_enterprise_parties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/client/identity-doc/recognize": {
         parameters: {
             query?: never;
@@ -17658,6 +17683,11 @@ export interface components {
              * @default
              */
             phone: string;
+            /**
+             * Enterprise Type
+             * @default
+             */
+            enterprise_type: string;
         };
         /**
          * EnterpriseDuplicateClientOut
@@ -17668,6 +17698,191 @@ export interface components {
             id: number;
             /** Name */
             name: string;
+        };
+        /**
+         * EnterprisePartyEnrichCandidateOut
+         * @description 未精确命中时返回的候选（仅名称/法人/状态，不猜）。
+         */
+        EnterprisePartyEnrichCandidateOut: {
+            /**
+             * Company Id
+             * @default
+             */
+            company_id: string;
+            /**
+             * Company Name
+             * @default
+             */
+            company_name: string;
+            /**
+             * Legal Person
+             * @default
+             */
+            legal_person: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+        };
+        /**
+         * EnterprisePartyEnrichItemOut
+         * @description 单个当事人的补全结果。
+         *
+         *     ``outcome`` 四条路：``matched_existing``（库里已有档案，未调 provider）/
+         *     ``enriched``（provider 精确命中补全）/
+         *     ``not_found``（未命中/多候选/降级，看 ``reason``）/ ``natural_skipped``（自然人跳过）。
+         *     ``matched`` 等价于 ``enriched``，保留给只看布尔位的调用方。
+         */
+        EnterprisePartyEnrichItemOut: {
+            /** Name */
+            name: string;
+            /**
+             * Entity Type
+             * @default
+             */
+            entity_type: string;
+            /**
+             * Outcome
+             * @default not_found
+             */
+            outcome: string;
+            /**
+             * Matched
+             * @default false
+             */
+            matched: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Matched Existing
+             * @default false
+             */
+            matched_existing: boolean;
+            /**
+             * Match Kind
+             * @default
+             */
+            match_kind: string;
+            /** Client Id */
+            client_id?: number | null;
+            /**
+             * Client Label
+             * @default
+             */
+            client_label: string;
+            existing?: components["schemas"]["EnterpriseClientPrefillDataOut"] | null;
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /**
+             * Company Id
+             * @default
+             */
+            company_id: string;
+            /**
+             * Company Name
+             * @default
+             */
+            company_name: string;
+            /**
+             * Credit Code
+             * @default
+             */
+            credit_code: string;
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Legal Representative
+             * @default
+             */
+            legal_representative: string;
+            /**
+             * Enterprise Type
+             * @default
+             */
+            enterprise_type: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            prefill?: components["schemas"]["EnterpriseClientPrefillDataOut"] | null;
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["EnterprisePartyEnrichCandidateOut"][];
+            /**
+             * Source Indexes
+             * @default []
+             */
+            source_indexes: number[];
+        };
+        /**
+         * EnterprisePartyEnrichOut
+         * @description 批量补全结果：整请求始终 200，单项失败只体现在 outcome/reason。
+         */
+        EnterprisePartyEnrichOut: {
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /** Items */
+            items: components["schemas"]["EnterprisePartyEnrichItemOut"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
+        /**
+         * EnterprisePartyEnrichIn
+         * @description 批量补全请求：单次最多 10 项，重复项自动去重。
+         */
+        EnterprisePartyEnrichIn: {
+            /**
+             * Parties
+             * @default []
+             */
+            parties: components["schemas"]["EnterprisePartyEnrichPartyIn"][];
+            /** Provider */
+            provider?: string | null;
+        };
+        /**
+         * EnterprisePartyEnrichPartyIn
+         * @description 待补全的当事人（与合同/判决书结构无关，只靠名称 + 主体类型 + 可选信用代码）。
+         */
+        EnterprisePartyEnrichPartyIn: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Entity Type
+             * @default
+             */
+            entity_type: string;
+            /**
+             * Client Type
+             * @default
+             */
+            client_type: string;
+            /**
+             * Credit Code
+             * @default
+             */
+            credit_code: string;
         };
         /**
          * IdentityRecognizeOut
@@ -38038,6 +38253,30 @@ export interface operations {
             };
         };
     };
+    apps_client_api_client_enterprise_api_enrich_enterprise_parties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnterprisePartyEnrichIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnterprisePartyEnrichOut"];
+                };
+            };
+        };
+    };
     apps_client_api_clientidentitydoc_api_recognize_identity_doc: {
         parameters: {
             query?: {
@@ -57013,4 +57252,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 7a5813ce49c0f048b54545af6086aa97249dcae9d4db6d7c9912202b50b29d43
+// openapi-json-sha256: 35840186df42c25bbeea8ba4d45cfba7eaa9be0ff3f8b9b936406502082c6841

@@ -2937,6 +2937,44 @@
         ]
       }
     },
+    "/api/v1/client/clients/enterprise/enrich-parties": {
+      "post": {
+        "operationId": "apps_client_api_client_enterprise_api_enrich_enterprise_parties",
+        "summary": "Enrich Enterprise Parties",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnterprisePartyEnrichOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "多当事人预览阶段批量补全（只读，不写库，不建 Client）。\n\n供合同识别与判决书识别前端在预览时调用：每条先查库内已有 Client，命中直接\n返回 ``matched_existing``（不调企业信息 provider）；未命中的机构才查企业信息，\n仅精确名称匹配采用；自然人跳过；provider 未配置/失败降级为 ``not_found``，\n整请求仍为 200。请求内同名去重，上限 10 项。",
+        "tags": [
+          "客户管理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnterprisePartyEnrichIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/client/identity-doc/recognize": {
       "post": {
         "operationId": "apps_client_api_clientidentitydoc_api_recognize_identity_doc",
@@ -40294,6 +40332,11 @@
             "default": "",
             "title": "Phone",
             "type": "string"
+          },
+          "enterprise_type": {
+            "default": "",
+            "title": "Enterprise Type",
+            "type": "string"
           }
         },
         "required": [
@@ -40319,6 +40362,249 @@
           "name"
         ],
         "title": "EnterpriseDuplicateClientOut",
+        "type": "object"
+      },
+      "EnterprisePartyEnrichCandidateOut": {
+        "description": "未精确命中时返回的候选（仅名称/法人/状态，不猜）。",
+        "properties": {
+          "company_id": {
+            "default": "",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "company_name": {
+            "default": "",
+            "title": "Company Name",
+            "type": "string"
+          },
+          "legal_person": {
+            "default": "",
+            "title": "Legal Person",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "EnterprisePartyEnrichCandidateOut",
+        "type": "object"
+      },
+      "EnterprisePartyEnrichItemOut": {
+        "description": "单个当事人的补全结果。\n\n``outcome`` 四条路：``matched_existing``（库里已有档案，未调 provider）/\n``enriched``（provider 精确命中补全）/\n``not_found``（未命中/多候选/降级，看 ``reason``）/ ``natural_skipped``（自然人跳过）。\n``matched`` 等价于 ``enriched``，保留给只看布尔位的调用方。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "entity_type": {
+            "default": "",
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "outcome": {
+            "default": "not_found",
+            "title": "Outcome",
+            "type": "string"
+          },
+          "matched": {
+            "default": false,
+            "title": "Matched",
+            "type": "boolean"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "matched_existing": {
+            "default": false,
+            "title": "Matched Existing",
+            "type": "boolean"
+          },
+          "match_kind": {
+            "default": "",
+            "title": "Match Kind",
+            "type": "string"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_label": {
+            "default": "",
+            "title": "Client Label",
+            "type": "string"
+          },
+          "existing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnterpriseClientPrefillDataOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider": {
+            "default": "",
+            "title": "Provider",
+            "type": "string"
+          },
+          "company_id": {
+            "default": "",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "company_name": {
+            "default": "",
+            "title": "Company Name",
+            "type": "string"
+          },
+          "credit_code": {
+            "default": "",
+            "title": "Credit Code",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "title": "Address",
+            "type": "string"
+          },
+          "legal_representative": {
+            "default": "",
+            "title": "Legal Representative",
+            "type": "string"
+          },
+          "enterprise_type": {
+            "default": "",
+            "title": "Enterprise Type",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "prefill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnterpriseClientPrefillDataOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EnterprisePartyEnrichCandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "source_indexes": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Source Indexes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "EnterprisePartyEnrichItemOut",
+        "type": "object"
+      },
+      "EnterprisePartyEnrichOut": {
+        "description": "批量补全结果：整请求始终 200，单项失败只体现在 outcome/reason。",
+        "properties": {
+          "provider": {
+            "default": "",
+            "title": "Provider",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EnterprisePartyEnrichItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EnterprisePartyEnrichOut",
+        "type": "object"
+      },
+      "EnterprisePartyEnrichIn": {
+        "description": "批量补全请求：单次最多 10 项，重复项自动去重。",
+        "properties": {
+          "parties": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EnterprisePartyEnrichPartyIn"
+            },
+            "title": "Parties",
+            "type": "array"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "title": "EnterprisePartyEnrichIn",
+        "type": "object"
+      },
+      "EnterprisePartyEnrichPartyIn": {
+        "description": "待补全的当事人（与合同/判决书结构无关，只靠名称 + 主体类型 + 可选信用代码）。",
+        "properties": {
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "entity_type": {
+            "default": "",
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "client_type": {
+            "default": "",
+            "title": "Client Type",
+            "type": "string"
+          },
+          "credit_code": {
+            "default": "",
+            "title": "Credit Code",
+            "type": "string"
+          }
+        },
+        "title": "EnterprisePartyEnrichPartyIn",
         "type": "object"
       },
       "IdentityRecognizeOut": {
