@@ -62,6 +62,7 @@ from apps.cases.services.material.scan_archive_naming import (
 )
 from apps.cases.services.template.folder_binding_service import CaseFolderBindingService
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.filesystem.path_validator import FolderPathValidator
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,9 @@ class CaseMaterialArchiveService:
         （案件走 `archive()`，合同由调用方拿 `FolderBindingService` 取到 `resolved_folder_path`
         后传进来）。`owner_name` 只用于文件名里的案名/项目名。
         """
+        # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve()
+        # 折成单斜杠本地目录，历史脏绑定可能靠它指向允许根之外；写入入口再复核一次。
+        FolderPathValidator().ensure_not_posix_double_slash(folder_path, message="案件文件夹不可写")
         # resolve() 之后所有派生路径都在同一个坐标系里，`relative_to(root)` 才可靠
         root = Path(folder_path).expanduser().resolve()
         material_dir = self._locate_material_dir(root)

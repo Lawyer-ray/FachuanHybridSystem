@@ -42,6 +42,11 @@ class _BindingMixin(_ScanServiceContract):
 
         storage_type = getattr(binding, "storage_type", "local")
         if storage_type == "local":
+            # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve()
+            # 折成单斜杠本地目录；历史脏绑定可能是扫描入口绕过允许根的路径。
+            from apps.core.filesystem.path_validator import FolderPathValidator
+
+            FolderPathValidator().ensure_not_posix_double_slash(str(binding.folder_path or ""), message="绑定目录越界")
             folder = self._host.Path(binding.folder_path)
             if not folder.exists() or not folder.is_dir():
                 raise ValidationException(message="绑定文件夹不可访问", errors={"folder_path": binding.folder_path})

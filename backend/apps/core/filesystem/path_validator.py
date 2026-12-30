@@ -8,21 +8,57 @@ from apps.core.utils.path import Path
 
 
 class FolderPathValidator:
+    def is_smb_or_unc_path(self, path: str) -> bool:
+        """是否为真正的远程路径：``smb://`` 或 UNC ``\\\\host\\share``。
+
+        注意不含 POSIX 前导 ``//``：它在 POSIX 上只是本地路径的写法，
+        ``Path('//tmp').resolve() == Path('/tmp')``。把它当网络路径放行会绕过
+        浏览根校验（安全审计 093-be-core-1，P0），因此只有 ``smb://`` / UNC
+        才享有「可直绑但不支持在线浏览」的语义。
+        """
+        value = path.strip() if isinstance(path, str) else ""
+        return value.lower().startswith("smb://") or value.startswith("\\\\")
+
+    def is_posix_double_slash_path(self, path: str) -> bool:
+        """是否为 POSIX 前导双斜杠绝对路径（``//host/share`` / ``//tmp``）。
+
+        与 Windows UNC（反斜杠）区分开：POSIX 前导 ``//`` 会被 ``Path.resolve()``
+        折成单斜杠本地路径，绝不能按网络路径放行。
+        """
+        value = path.strip() if isinstance(path, str) else ""
+        return value.startswith("//")
+
     def is_network_path(self, path: str) -> bool:
         """是否为网络路径（smb:// / UNC `\\\\host\\share` / POSIX 双斜杠 `//host/share`）。
 
         B-INJ-23：`//host/share` 在 POSIX 上 `Path(...).resolve()` 会折成
         `/host/share`（可能恰好是本地合法目录），不识别就会被当作本地路径绑定/浏览。
         因此统一把前导 `//` 也归为网络路径。正常绝对路径只有一个前导 `/`，不受影响。
+
+        安全审计 093-be-core-1：这个更宽的判定只用于「拒绝在线浏览」；绑定时的
+        「是否放行跳过允许根校验」必须用更窄的 :meth:`is_smb_or_unc_path`。
         """
-        value = (path or "").strip()
-        return value.lower().startswith("smb://") or value.startswith("\\\\") or value.startswith("//")
+        return self.is_smb_or_unc_path(path) or self.is_posix_double_slash_path(path)
+
+    def ensure_not_posix_double_slash(self, path: str, *, message: str = "绑定目录越界") -> None:
+        """拒绝 POSIX 前导双斜杠路径（纵深防御，防历史脏绑定绕过允许根）。"""
+        if self.is_posix_double_slash_path(path):
+            raise ValidationException(
+                message=message,
+                code="BINDING_ROOT_FORBIDDEN",
+                errors={"folder_path": "不允许 POSIX 双斜杠绝对路径"},
+            )
 
     def validate_folder_path(self, path: str) -> tuple[bool, str | None]:
         if not path or not path.strip():
             return False, "请输入文件夹路径"
 
         value = path.strip()
+
+        if value.startswith("//"):
+            # 安全审计 093-be-core-1（P0）：POSIX 前导 `//` 会被 Path.resolve() 折成
+            # 单斜杠真实路径，既不是 smb:// 也不是 UNC；放行会绕过绑定允许根校验。
+            return False, "不允许 POSIX 双斜杠绝对路径"
 
         if value.startswith("/"):
             if re.search(r'[<>:"|?*]', value):

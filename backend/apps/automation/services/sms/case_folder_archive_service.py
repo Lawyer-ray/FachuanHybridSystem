@@ -96,6 +96,13 @@ class CaseFolderArchiveService:
             logger.warning("案件 %s 绑定为云存储(%s)，法院短信案件目录归档暂不支持，已跳过", case_id, storage_type)
             return None
 
+        # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve() 折成
+        # 单斜杠本地目录；历史脏绑定不得作为短信文书归档的写入根。
+        from apps.core.filesystem.path_validator import FolderPathValidator
+
+        if FolderPathValidator().is_posix_double_slash_path(str(binding.resolved_folder_path or "")):
+            logger.warning("案件 %s 绑定目录为双斜杠绝对路径，跳过短信归档", case_id)
+            return None
         root = Path(binding.resolved_folder_path).expanduser()
         if not root.exists() or not root.is_dir():
             logger.warning("案件 %s 绑定目录不可访问: %s", case_id, root)
