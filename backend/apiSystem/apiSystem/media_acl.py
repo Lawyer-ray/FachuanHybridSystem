@@ -96,7 +96,9 @@ def authorize_media_access(
         is_admin=is_admin_user(user),
     )
     try:
-        return _apply_client_media_scope(ctx, _dispatch(ctx))
+        decision = _dispatch(ctx)
+        decision = _apply_client_media_owner_scope(ctx, decision)
+        return _apply_client_media_scope(ctx, decision)
     except (ObjectDoesNotExist, DatabaseError, ValueError, TypeError, IndexError, KeyError):
         # 解析失败一律 fail-closed；日志只记固定文案（不记用户可控路径，防 py/log-injection）
         logger.warning("media_acl_resolution_error", exc_info=True)
@@ -205,6 +207,37 @@ def _client_has_visible_case(ctx: _AclContext, client_id: int) -> bool:
 
     cases = Case.objects.filter(parties__client_id=client_id)
     return CaseAccessPolicy().filter_queryset(cases, ctx.user, ctx.org_access).exists()
+
+
+def _apply_client_media_owner_scope(ctx: _AclContext, decision: MediaAccessDecision) -> MediaAccessDecision:
+    """客户媒体按负责人（``Client.owner``）做行级收紧（2026-12-30 owner 决定）。
+
+    规则：
+    - 功能权限 ``client.view_client`` 已由各 resolver 前置校验，本函数不改变其拒绝分支；
+    - 无法唯一解析客户（无 DB 归属 / 歧义）或存量客户 ``owner`` 为空 → 保持原决策；
+    - 管理员（``is_admin`` / ``is_superuser``）→ 保持原决策（放行）；
+    - 负责人本人 → 放行（``client_media_owner``）；
+    - 其他仍持有权限的用户 → 拒绝（``client_media_not_owner``）。
+    """
+    if not decision.allowed or ctx.parts[0] not in _CLIENT_MEDIA_ROOTS:
+        return decision
+    owners = _client_media_owners(ctx)
+    if len(owners) != 1:
+        return decision
+    client_id = next(iter(owners))
+    if client_id is None:
+        return decision
+
+    from apps.client.models import Client
+
+    owner_id = Client.objects.filter(pk=client_id).values_list("owner_id", flat=True).first()
+    if owner_id is None:
+        return decision
+    if ctx.is_admin or _is_superuser(ctx):
+        return decision
+    if owner_id == getattr(ctx.user, "id", None):
+        return _allow("client_media_owner")
+    return _deny("client_media_not_owner")
 
 
 def _apply_client_media_scope(ctx: _AclContext, decision: MediaAccessDecision) -> MediaAccessDecision:

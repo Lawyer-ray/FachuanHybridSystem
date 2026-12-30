@@ -73,6 +73,7 @@ class ClientIdentityDocService:
                 code="CLIENT_NOT_FOUND",
                 errors={"client_id": "ID 为 %(id)s 的当事人不存在" % {"id": client_id}},
             )
+        self._ensure_doc_row_access(user, client, "无权限添加客户证件")
         self._ensure_doc_type_not_taken(client_id, doc_type)
 
         # 创建证件记录
@@ -159,10 +160,19 @@ class ClientIdentityDocService:
             except Exception:
                 logger.exception("文件重命名失败", extra={"raw_path": raw_path, "new_path": str(new_abs_path)})
 
+    def _ensure_doc_row_access(self, user: Any, client: Any, message: str) -> None:
+        """按 ``Client.owner`` 校验行级访问；``user=None`` 为内部上下文跳过。"""
+        if user is None:
+            return
+        from apps.client.services.client_access_policy import ClientAccessPolicy
+
+        ClientAccessPolicy().ensure_can_view_client(user, client, message)
+
     def get_identity_doc(self, doc_id: int, user: Any = None) -> ClientIdentityDoc:
         """获取证件文档，不存在则抛出 NotFoundError。
 
-        传入 user 时校验客户查看权限（安全审计 B-14：file_path/media_url 属敏感出参）。
+        传入 user 时校验客户查看权限（安全审计 B-14：file_path/media_url 属敏感出参）
+        及负责人行级权限（2026-12-30 owner 决定）。
         """
         if user is not None:
             from apps.client.services.client_access_policy import ClientAccessPolicy
@@ -175,6 +185,7 @@ class ClientIdentityDocService:
                 code="IDENTITY_DOC_NOT_FOUND",
                 errors={"doc_id": "ID 为 %(id)s 的证件文档不存在" % {"id": doc_id}},
             )
+        self._ensure_doc_row_access(user, doc.client, "无权限查看客户证件")
         return doc
 
     def update_expiry_date(self, doc_id: int, expiry_date: date, user: Any = None) -> None:
@@ -187,6 +198,7 @@ class ClientIdentityDocService:
 
             ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限修改客户证件")
         doc = self.get_identity_doc(doc_id)
+        self._ensure_doc_row_access(user, doc.client, "无权限修改客户证件")
         doc.expiry_date = expiry_date
         doc.save(update_fields=["expiry_date"])
 
@@ -217,6 +229,7 @@ class ClientIdentityDocService:
             ClientAccessPolicy().ensure_has_perm(user, "client.delete_client", "无权限删除客户证件")
 
         doc = self.get_identity_doc(doc_id)
+        self._ensure_doc_row_access(user, doc.client, "无权限删除客户证件")
         file_path = doc.file_path
         doc.delete()
 
@@ -245,12 +258,15 @@ class ClientIdentityDocService:
             from apps.client.services.client_access_policy import ClientAccessPolicy
 
             ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限添加客户证件")
-        if not Client.objects.filter(id=client_id).exists():
+        target_client = Client.objects.filter(id=client_id).first()
+        if not target_client:
             raise NotFoundError(
                 message="当事人不存在",
                 code="CLIENT_NOT_FOUND",
                 errors={"client_id": "ID 为 %(id)s 的当事人不存在" % {"id": client_id}},
             )
+        # 负责人行级校验必须在落盘前完成，否则被拒仍会在磁盘留下孤儿文件
+        self._ensure_doc_row_access(user, target_client, "无权限添加客户证件")
         # 先查重再落盘：否则重复上传会先写出文件、再撞唯一约束，留下无 DB 记录的孤儿文件
         self._ensure_doc_type_not_taken(client_id, doc_type)
         saved_path: Path = self.file_upload_port.save_file(
