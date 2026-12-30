@@ -81,6 +81,14 @@ export {
 } from './gsxt'
 export type { GsxtReportSubmit, GsxtReportTask } from './gsxt'
 
+export { lprApi, getLatestLprRate, calculateInterest } from './lpr'
+export type {
+  LprRate,
+  InterestCalculateRequest,
+  InterestCalculateResponse,
+  CalculationPeriod,
+} from './lpr'
+
 export {
   documentParsingApi,
   parseDocument,

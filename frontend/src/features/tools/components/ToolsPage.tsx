@@ -17,6 +17,7 @@ import { CompanyLookupBlock } from './CompanyLookupBlock'
 import { ConflictCheckBlock } from './ConflictCheckBlock'
 import { GsxtReportBlock } from './GsxtReportBlock'
 import { IdentityMergeBlock } from './IdentityMergeBlock'
+import { LprInterestBlock } from './LprInterestBlock'
 import { ToolDock } from './ToolDock'
 
 export function ToolsPage() {
@@ -30,7 +31,7 @@ export function ToolsPage() {
           <div className="min-w-0">
             <h1 className="text-display leading-[1.25] font-bold tracking-[-0.02em]">小工具</h1>
             <p className="mt-0.5 text-small text-muted-foreground">
-              法院短信 · 文书转换 · 文档解析 · 续封申请书 · 查企业 · 身份证合并 · 利冲检查
+              法院短信 · 文书转换 · 文档解析 · 续封申请书 · LPR 利息计算器 · 查企业 · 身份证合并 · 利冲检查
             </p>
           </div>
         </div>
@@ -39,6 +40,9 @@ export function ToolsPage() {
       <div className="flex flex-col gap-5">
         {/* 快捷工具：原首页 ToolDock 四张卡（法院短信 / 文书转换 / 文档解析 / 续封申请书） */}
         <ToolDock />
+
+        {/* LPR 利息计算器：整行卡片（表单较宽） */}
+        <LprInterestBlock />
 
         <div className="grid grid-cols-1 items-start gap-5 @min-[980px]:grid-cols-2">
           <CompanyLookupBlock />
