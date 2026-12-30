@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
+
+from apps.cases.models.material import CaseFolderStorageType
 
 from .base import CaseFolderBinding, Schema, SchemaMixin, field_validator
 
 
 class CaseFolderBindingCreateSchema(Schema):
     folder_path: str
-    storage_type: str = "local"
+    # 安全审计 093-be-core-2：storage_type 收窄为模型枚举，非法值入参阶段 422，
+    # 不给任意字符串落库/探测云账号的空间。
+    storage_type: Literal[
+        CaseFolderStorageType.LOCAL,
+        CaseFolderStorageType.WEBDAV,
+        CaseFolderStorageType.ONEDRIVE,
+        CaseFolderStorageType.S3,
+        CaseFolderStorageType.GOOGLE_DRIVE,
+        CaseFolderStorageType.DROPBOX,
+    ] = CaseFolderStorageType.LOCAL
     storage_account_id: int | None = None
 
     @field_validator("folder_path")

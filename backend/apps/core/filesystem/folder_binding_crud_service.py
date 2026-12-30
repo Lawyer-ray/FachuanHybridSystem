@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
+from apps.core.security.admin_access import is_admin_user
 
 from .folder_binding_base import BaseFolderBindingService
 
@@ -133,11 +134,16 @@ class FolderBindingCrudService(BaseFolderBindingService):
         if not self.owner_rel_field:
             raise RuntimeError("FolderBindingCrudService.owner_rel_field 未配置")
 
-        owner = self._require_owner(owner_id=owner_id, **kwargs)
-
         # ── Resolve storage_type and storage_account from kwargs ──
         storage_type = kwargs.pop("storage_type", "local")
         storage_account = kwargs.pop("storage_account", None)
+        # 安全审计 093-be-core-2：云存储绑定属管理员配置面，服务层纵深校验；
+        # 调用方带 user 时非管理员直接 403，防未来新入口绕过 HTTP 门禁。
+        user = kwargs.get("user")
+        if storage_type != "local" and user is not None and not is_admin_user(user):
+            raise PermissionDenied(message="需要管理员权限", code="PERMISSION_DENIED")
+
+        owner = self._require_owner(owner_id=owner_id, **kwargs)
 
         # Cloud storage paths don't need local path format validation
         if storage_type == "local":

@@ -16,6 +16,7 @@ from apps.core.filesystem import (
     FolderFilesystemService,
     FolderPathValidator,
 )
+from apps.core.security.admin_access import is_admin_user
 
 if TYPE_CHECKING:
     from apps.core.interfaces import ICaseService, IDocumentService
@@ -182,13 +183,23 @@ class CaseFolderBindingService(FolderBindingCrudService):
             logger.exception("resolve_subdir_path_failed", extra={"case_type": owner_type, "subdir_key": subdir_key})
             raise
 
-    def resolve_storage_account(self, storage_account_id: int | str, storage_type: str) -> Any:
+    def _ensure_admin_for_cloud_storage(self, *, storage_type: str, user: Any | None) -> None:
+        """安全审计 093-be-core-2：非 local 绑定的服务层管理员纵深校验。"""
+        if storage_type == "local":
+            return
+        if not is_admin_user(user):
+            raise PermissionDenied(message="需要管理员权限", code="PERMISSION_DENIED")
+
+    def resolve_storage_account(
+        self, storage_account_id: int | str, storage_type: str, *, user: Any | None = None
+    ) -> Any:
         """按 ID + 存储类型解析启用的云存储账号；不存在时抛 ValidationException。"""
         from apps.cloud_storage.account_service import get_storage_account_by_type
         from apps.core.exceptions import ValidationException
 
         if storage_type == "local":
             return None
+        self._ensure_admin_for_cloud_storage(storage_type=storage_type, user=user)
         try:
             account_id = int(storage_account_id)
         except (TypeError, ValueError):
@@ -213,6 +224,7 @@ class CaseFolderBindingService(FolderBindingCrudService):
         storage_type: str = "local",
         storage_account: Any = None,
     ) -> CaseFolderBinding:
+        self._ensure_admin_for_cloud_storage(storage_type=storage_type, user=user)
         return cast(
             CaseFolderBinding,
             super().create_binding(
@@ -291,6 +303,13 @@ class CaseFolderBindingService(FolderBindingCrudService):
 
             是否删除成功
         """
+        # 安全审计 093-be-core-2：删除云存储绑定同样属管理员配置面（服务层纵深）
+        existing = CaseFolderBinding.objects.filter(case_id=case_id).only("storage_type").first()
+        if existing is not None:
+            self._ensure_admin_for_cloud_storage(
+                storage_type=str(getattr(existing, "storage_type", "local") or "local"),
+                user=user,
+            )
         return super().delete_binding(
             owner_id=case_id,
             user=user,

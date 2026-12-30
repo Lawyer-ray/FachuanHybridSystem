@@ -69,6 +69,12 @@ async def create_folder_binding(
     request: HttpRequest, case_id: int, data: CaseFolderBindingCreateSchema
 ) -> Any:  # pragma: no cover
     """创建或更新案件文件夹绑定"""
+    # 安全审计 093-be-core-2：云存储账号属全局管理员配置资源，非 local 绑定
+    # 必须管理员（与同文件 browse_folders 云分支、合同侧 POST 同口径）；
+    # local 绑定保持仅案件行级 ACL（普通律师仍可在案件卡绑定本地文件夹）。
+    if data.storage_type != "local":
+        _require_admin(request)
+
     service = _get_folder_binding_service()
     ctx = get_request_access_context(request)
 
@@ -76,7 +82,7 @@ async def create_folder_binding(
     storage_account = None
     if data.storage_account_id and data.storage_type != "local":
         storage_account = await sync_to_async(service.resolve_storage_account)(
-            data.storage_account_id, data.storage_type
+            data.storage_account_id, data.storage_type, user=ctx.user
         )
 
     binding = await sync_to_async(service.create_binding_ctx)(
@@ -153,6 +159,11 @@ async def delete_folder_binding(request: HttpRequest, case_id: int) -> dict[str,
     """删除案件文件夹绑定"""
     service = _get_folder_binding_service()
     ctx = get_request_access_context(request)
+
+    # 安全审计 093-be-core-2：删除云存储绑定属管理员配置面（本地绑定保持案件 ACL）
+    existing = await sync_to_async(service.get_binding_ctx)(case_id=case_id, ctx=ctx)
+    if existing is not None and str(getattr(existing, "storage_type", "local") or "local") != "local":
+        _require_admin(request)
 
     success: bool = await sync_to_async(service.delete_binding_ctx)(case_id=case_id, ctx=ctx)
 
