@@ -803,13 +803,21 @@ class TestPreservationAmountService:
     def test_no_case_returns_blank(self):
         assert self._svc().generate({})["财产保全申请书保全金额"] == ""
 
-    def test_amount_trailing_zeros_stripped(self):
+    def test_amount_keeps_two_decimals(self):
         case = SimpleNamespace(id=1, preservation_amount="100000.00")
-        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "100000"
+        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "100000.00"
 
     def test_integer_amount_kept(self):
         case = SimpleNamespace(id=1, preservation_amount=50000)
-        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "50000"
+        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "50000.00"
+
+    def test_decimal_amount_keeps_trailing_zero(self):
+        case = SimpleNamespace(id=1, preservation_amount="466885.5")
+        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "466885.50"
+
+    def test_zero_amount_formatted(self):
+        case = SimpleNamespace(id=1, preservation_amount=0)
+        assert self._svc().generate({"case": case})["财产保全申请书保全金额"] == "0.00"
 
     def test_missing_amount_returns_blank(self):
         case = SimpleNamespace(id=1)

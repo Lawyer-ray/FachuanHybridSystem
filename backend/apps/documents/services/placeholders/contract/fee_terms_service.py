@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 from apps.documents.services.placeholders.base import BasePlaceholderService
 from apps.documents.services.placeholders.registry import PlaceholderRegistry
+from apps.documents.utils.formatters import format_money
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ class FeeTermsService(BasePlaceholderService):
         fixed_amount = getattr(contract, "fixed_amount", None)
 
         if fixed_amount:
-            fixed_amount_1 = str(float(fixed_amount))
+            fixed_amount_1 = format_money(fixed_amount)
             fixed_amount_2 = self._number_to_chinese(fixed_amount)
             return (
                 f"本合同签订之日起5日内，甲方向乙方一次性支付律师费{fixed_amount_1}元（大写：人民币{fixed_amount_2}）。"
@@ -143,7 +144,7 @@ class FeeTermsService(BasePlaceholderService):
         fixed_amount = getattr(contract, "fixed_amount", None)
         risk_rate = getattr(contract, "risk_rate", None)
 
-        fixed_amount_1 = str(fixed_amount) if fixed_amount else "       "
+        fixed_amount_1 = format_money(fixed_amount) if fixed_amount else "       "
         fixed_amount_2 = self._number_to_chinese(fixed_amount) if fixed_amount else "      "
         # S19-09（2026-11-23 二轮审计）：原实现缺 risk_rate 时写死「12」%，会把空比例变成一份
         # 写明 12% 风险律师费的合同；全风险分支同样缺值时写「[风险比例待定]」，现与它统一。
