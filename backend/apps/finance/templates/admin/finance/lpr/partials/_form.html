@@ -1,6 +1,19 @@
 {% load i18n %}
 
 <div class="lpr-calc__input">
+    <!-- 智能粘贴识别 -->
+    <div class="lpr-calc__section" style="border-bottom: 1px solid var(--fc-border); padding-bottom: 16px;">
+        <div class="lpr-calc__section-title">{% trans "智能粘贴识别" %}</div>
+        <textarea x-model="smartPasteText" rows="3" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--fc-border); border-radius: 8px; font-size: 13px; font-family: inherit;" placeholder="{% trans '粘贴诉状里的利息请求，例如：以100,000.00元为基数，自2025年1月1日起至2025年12月31日止，按一年期LPR的1.5倍计算' %}"></textarea>
+        <div style="margin-top: 8px; display: flex; align-items: center; gap: 12px;">
+            <button type="button" class="lpr-calc__btn lpr-calc__btn--secondary" @click="applySmartPaste" style="font-size: 12px; padding: 6px 14px; height: auto;">{% trans "识别并填入" %}</button>
+            <span x-show="smartPasteSummary" x-text="smartPasteSummary" style="font-size: 12px; color: var(--fc-text-secondary);"></span>
+        </div>
+        <div x-show="smartPasteWarnings.length > 0" style="margin-top: 6px; font-size: 12px; color: var(--fc-warning);">
+            <template x-for="(w, i) in smartPasteWarnings" :key="i"><div x-text="'· ' + w"></div></template>
+        </div>
+    </div>
+
     <!-- 模式切换 -->
     <div class="lpr-calc__mode">
         <button type="button" class="lpr-calc__mode-btn" :class="{active: !useChanges}" @click="useChanges = false">
