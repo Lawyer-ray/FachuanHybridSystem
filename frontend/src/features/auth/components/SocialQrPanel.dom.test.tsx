@@ -2,16 +2,20 @@
 /**
  * SocialQrPanel 测试（jsdom）。
  *
- * 本文件重点锁定安全要点（模块头注释列的三条缺一不可）：
+ * 本文件重点锁定安全要点（模块头注释列的四条缺一不可）：
  * 1. postMessage 必须同时通过 matchOrigin 与 matchData，任一不过即丢弃
  * 2. SDK 校验方法本身抛异常时同样视为不可信
  * 3. tmp_code 必须 encodeURIComponent 后拼到 goto 上跳转，不当授权码使用
+ * 4. 动态注入的飞书 SDK（第三方 CDN）必须带 integrity（SRI）+ crossOrigin=anonymous
+ *    且 URL 固定版本号（防 CDN 被投毒后执行任意 JS 偷 localStorage 里的 JWT）
  *
  * 另覆盖：session 申请失败 / SDK 加载失败的错误态与「重新加载」入口、
  * 加载失败后清空全局 promise 缓存（否则重试永远失败）。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { FEISHU_QR_SDK_SRI, FEISHU_QR_SDK_URL } from '../constants'
 
 const createSessionMock = vi.hoisted(() => vi.fn())
 
@@ -277,6 +281,29 @@ describe('SocialQrPanel：SDK 动态加载', () => {
     // rejected promise 不得永久挂载（否则重试永远拿到同一个 rejected promise）
     await waitFor(() => expect((window as unknown as { __feishuQrSdkLoading?: unknown }).__feishuQrSdkLoading).toBeUndefined())
     container.remove()
+  })
+
+  it('注入的 script 固定版本号并带 SRI + crossOrigin=anonymous（防 CDN 投毒）', async () => {
+    const { getScript } = spyScripts()
+    const { container } = render(<SocialQrPanel provider={provider()} />)
+    await waitFor(() => expect(getScript()).toBeTruthy())
+
+    const s = getScript()!
+    // 版本号钉死在 URL 里（不是 latest / 无版本路径）
+    expect(s.src).toBe(FEISHU_QR_SDK_URL)
+    expect(s.src).toMatch(/LarkSSOSDKWebQRCode-\d+\.\d+\.\d+\.js$/)
+    // 没有 integrity 或 crossOrigin，SRI 校验不会发生（浏览器只在 CORS 模式校验）
+    expect(s.integrity).toBe(FEISHU_QR_SDK_SRI)
+    expect(s.integrity).toMatch(/^sha384-[A-Za-z0-9+/=]{64}$/)
+    expect(s.crossOrigin).toBe('anonymous')
+    container.remove()
+  })
+
+  it('SRI 常量是核对过的 sha384 摘要', () => {
+    // 飞书若原地替换 1.0.3 文件会 fail-closed（加载失败可重试）；升级 SDK 必须同步改 URL+SRI。
+    expect(FEISHU_QR_SDK_SRI).toBe(
+      'sha384-cgHU8YSTJ/hj6owBq6pQekwkgTa+beNFQ7I5zWqs61hLt37lo743p3fzuKnn/nJ3',
+    )
   })
 
   it('onload 但 QRLogin 仍未挂上：视为加载失败', async () => {
