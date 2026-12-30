@@ -4,7 +4,9 @@
 #
 # 只读：不改系统、不 sudo、不写任何文件。
 # 输出：系统身份（os-release / glibc / 架构）、/usr 是否只读（ostree 不可变）、
-#       维护模式状态、关键依赖包可得性、缺失项提示。
+#       维护模式状态、端口占用（kytensor 8000-8002 / 8003 空闲）、KySec 状态
+#       （exec/net control）、plugins 子模块存在性、关键依赖包可得性、缺失项提示。
+# 说明：端口占用 / KySec / 子模块只提示，不影响退出码（仍只有必需依赖缺失才会 1）。
 #
 # 退出码：
 #   0 = 无阻断缺失（可继续部署；可选组件缺失只在输出里提示）
@@ -120,6 +122,78 @@ else
   else
     echo "  （无 /var/log/ostree.log 或不可读）"
   fi
+fi
+
+# ── 端口占用（麒麟 V11 自带 kytensor 占 8000/8001/8002 且对任意路径回 200 空 body） ──
+section "端口占用（kytensor / 8002 冲突）"
+port_listeners() {
+  ss -ltnp 2>/dev/null | grep -E ":$1([[:space:]]|$)" || true
+}
+port_owner() {
+  printf '%s\n' "$1" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1
+}
+kysec_pid=$(systemctl show -p MainPID kytensor 2>/dev/null | cut -d= -f2 || true)
+kysec_comm=""
+if [[ -n "${kysec_pid}" && "${kysec_pid}" != "0" ]]; then
+  kysec_comm=$(cat "/proc/${kysec_pid}/comm" 2>/dev/null || true)
+fi
+for port in 8000 8001 8002; do
+  lines=$(port_listeners "${port}")
+  if [[ -z "${lines}" ]]; then
+    echo "✓ ${port} 空闲"
+  else
+    owner=$(port_owner "${lines}")
+    echo "⚠ ${port} 已被占用「${owner:-未知进程}」：$(printf '%s\n' "${lines}" | head -1)"
+    if [[ "${port}" == "8002" ]]; then
+      if [[ "${owner}" == "kytensor" || "${kysec_comm}" == "kytensor" ]]; then
+        echo "  ✗ 法穿默认 8002 被 kytensor 占用（${kysec_comm:-kytensor}，同时占 8000/8001/8002，对任意路径回 200 空 body）"
+      else
+        echo "  ⚠ 法穿默认 8002 已被其他进程占用"
+      fi
+      echo "  → 改用 8003 或自定义端口（nginx upstream 与 CORS_ALLOWED_ORIGINS/CSRF_TRUSTED_ORIGINS 同步改）"
+      echo "  → 健康检查必须校验 body：curl -fsS http://127.0.0.1:<port>/api/v1/health/live | grep -q '\"status\":\"ok\"'（curl -sf 对空 200 会假阳性）"
+    fi
+  fi
+done
+line8003=$(port_listeners 8003)
+if [[ -z "${line8003}" ]]; then
+  echo "✓ 8003 空闲（信创推荐端口）"
+else
+  echo "⚠ 8003 已被占用：「$(port_owner "${line8003}")」：$(printf '%s\n' "${line8003}" | head -1)（请另选自定义端口）"
+fi
+
+# ── KySec 状态（仅提示；麒麟 V11 默认 exec/net control 为 warning，会拦 connect/exec） ──
+section "KySec 状态"
+if command -v getstatus >/dev/null 2>&1; then
+  kysec_out=$(getstatus 2>&1 || true)
+  printf '%s\n' "${kysec_out}" | sed 's/^/  /'
+  exec_ctl=$(printf '%s\n' "${kysec_out}" | awk -F: '/exec control/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')
+  net_ctl=$(printf '%s\n' "${kysec_out}" | awk -F: '/net control/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')
+  if [[ "${exec_ctl}" == "off" && "${net_ctl}" == "off" ]]; then
+    echo "✓ KySec exec control / net control 均为 off（安装期 uv/pip 可执行，redis-cli/psql 可连）"
+  else
+    echo "⚠ KySec exec control=${exec_ctl:-未知}、net control=${net_ctl:-未知}（非 off）："
+    echo "  安装期需：sudo setstatus -f netctl off && sudo setstatus -f exectl off（临时，重启还原）"
+    echo "  否则 redis-cli/psql 报 Operation not permitted（netctl 拦 connect EPERM），uv/pip 报「不允许的操作」（exectl）"
+    echo "  长期方案：走 KySec 白名单/签名，不要长期全局 off"
+  fi
+else
+  echo "未找到 getstatus（非麒麟或未启用 KySec），跳过"
+fi
+
+# ── 仓库 plugins 子模块（git archive 不打包子模块，缺 court_automation 时部分路由不注册） ──
+section "仓库 plugins 子模块"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+if [[ -d "${REPO_ROOT}/backend" ]]; then
+  if [[ -d "${REPO_ROOT}/backend/plugins/court_automation" ]]; then
+    echo "✓ ${REPO_ROOT}/backend/plugins/court_automation 存在"
+  else
+    echo "⚠ 缺少 backend/plugins/court_automation（git archive 不含子模块）："
+    echo "  automation 部分路由（如财产保全询价）不会注册；部署包请先 git submodule update --init 再对工作树打包"
+  fi
+else
+  echo "（未在仓库内运行：${REPO_ROOT}/backend 不存在，跳过）"
 fi
 
 # ── 依赖可得性 ───────────────────────────────────────────────
