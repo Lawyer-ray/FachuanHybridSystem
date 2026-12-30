@@ -139,6 +139,28 @@ describe("createClient", () => {
   });
 });
 
+describe("enrichParties", () => {
+  it("POST clients/enterprise/enrich-parties：body 带 parties，超时 60s、retry 0", async () => {
+    h.setPayload({ provider: "qichacha", items: [], total: 0 });
+    await mod.enrichParties([{ name: "测试企业", entity_type: "legal", credit_code: "TESTCODE" }]);
+
+    expect(req()).toMatchObject({ method: "POST", path: "clients/enterprise/enrich-parties" });
+    const opts = req().opts as { json?: unknown; retry?: number; timeout?: number };
+    expect(opts.json).toEqual({ parties: [{ name: "测试企业", entity_type: "legal", credit_code: "TESTCODE" }] });
+    expect(opts.retry).toBe(0);
+    expect(opts.timeout).toBe(60_000);
+  });
+
+  it("传了 provider 才放进 body", async () => {
+    h.setPayload({ provider: "tianyancha", items: [], total: 0 });
+    await mod.enrichParties([{ name: "测试企业" }], { provider: "tianyancha" });
+    expect((req().opts as { json?: unknown }).json).toEqual({
+      parties: [{ name: "测试企业" }],
+      provider: "tianyancha",
+    });
+  });
+});
+
 describe("约定表", () => {
   it("默认 provider 必须在白名单里（否则界面上选了也没人认）", () => {
     const values = mod.ENTERPRISE_PROVIDERS.map((p) => p.value) as string[];

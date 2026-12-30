@@ -13,12 +13,14 @@ import { draftFeeClause } from '../../api/fee-clause'
 import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
 import { listLawyers } from '../../api/contract'
 import { createProject, currentLawyerId } from '../../api/project'
-import { analyzeContractIntake } from '../../api/intake'
+import { analyzeContractIntake, analyzePartiesIntake } from '../../api/intake'
+import { enrichParties } from '@/lib/enterprise-lookup'
 import { linkContractToOa, lookupOaGuids, previewOaProject } from '../../api/oa-link'
 import { toAmount } from './dialog-helpers'
 import type { CreateClientInput } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
-import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
+import { NewProjectDialog } from './NewProjectDialog'
+import type { NewProjectPayload, NewProjectPrefill } from './new-project-types'
 
 /**
  * 新建项目对话框的**接线层**：把纯展示的 `NewProjectDialog` 接到真实接口上。
@@ -113,11 +115,18 @@ export function NewProjectDialogContainer({
         lawyerIds: s.lawyerIds,
       }))
       // 已建档的传 clientId；未建档的带名称下去，由后端在立项事务里按名自动建档并挂上合同
-      const parties = payload.parties.map((p) =>
-        p.clientId != null
-          ? { clientId: Number(p.clientId), role: p.role }
-          : { clientId: null, name: p.name, role: p.role },
-      )
+      const parties = payload.parties.map((p) => {
+        // 文书识别透传的主体信息：已建档与新建两条路都带（后端命中既有档案只补空字段）
+        const extra = {
+          ...(p.entityType ? { entityType: p.entityType } : {}),
+          ...(p.idNumber ? { idNumber: p.idNumber } : {}),
+          ...(p.address ? { address: p.address } : {}),
+          ...(p.legalRepresentative ? { legalRepresentative: p.legalRepresentative } : {}),
+        }
+        return p.clientId != null
+          ? { clientId: Number(p.clientId), role: p.role, ...extra }
+          : { clientId: null, name: p.name, role: p.role, ...extra }
+      })
 
       toast.loading('正在建项目…', { id: 'newproj' })
       const { contractId, caseId, failures } = await createProject({
@@ -194,6 +203,12 @@ export function NewProjectDialogContainer({
    */
   const handleAnalyzeContract = useCallback((file: File) => analyzeContractIntake(file), [])
 
+  /** 多当事人文书（判决书图片 / 扫描 PDF）解析：只读不落库，结果进可编辑多方预览 */
+  const handleAnalyzeParties = useCallback((file: File) => analyzePartiesIntake(file), [])
+
+  /** 预览阶段批量查企业信息：只读不写库；失败由 hook 吞掉不阻塞预览 */
+  const handleEnrichParties = useCallback((parties: Parameters<typeof enrichParties>[0]) => enrichParties(parties), [])
+
   /**
    * 「从 OA 案号带出」的两个只读端点。
    *
@@ -262,6 +277,8 @@ export function NewProjectDialogContainer({
       onCreateClient={handleCreateClient}
       onSearchPartyClients={handleSearchPartyClients}
       onAnalyzeContract={handleAnalyzeContract}
+      onAnalyzeParties={handleAnalyzeParties}
+      onEnrichParties={handleEnrichParties}
       onLookupOa={handleLookupOa}
       onPreviewOa={handlePreviewOa}
       prefill={prefill}

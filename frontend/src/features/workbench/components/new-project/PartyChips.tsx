@@ -36,6 +36,11 @@ export interface ProjectPartyDraft {
   name: string
   clientId: number | null
   role: PartyRole
+  /** 文书识别透传的主体信息（可空；提交时随 parties 下发，后端新建建档 / 命中只补空） */
+  entityType?: 'natural' | 'legal' | 'non_legal_org'
+  idNumber?: string
+  address?: string
+  legalRepresentative?: string
 }
 
 const ROWS: ReadonlyArray<{ side: 'PRINCIPAL' | 'OPPOSING'; label: string }> = [

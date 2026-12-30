@@ -21,7 +21,14 @@ import type { PartyRole } from './NewClientPanel'
  * 它的 id 由调用方拿「精确同名」的结果回填（见 `use-new-project-parties`）。
  */
 
-export interface RosterParty {
+export interface PartyExtraFields {
+  entityType?: 'natural' | 'legal' | 'non_legal_org'
+  idNumber?: string
+  address?: string
+  legalRepresentative?: string
+}
+
+export interface RosterParty extends PartyExtraFields {
   name: string
   /** 手动加的行必然有；自动行恒 null，展示前由上层的客户库回查结果补齐 */
   clientId: number | null
@@ -60,21 +67,31 @@ export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
     })
   }, [parsedSlots])
 
-  const addParty = useCallback((input: { name: string; clientId: number | null; role: PartyRole }) => {
-    const name = input.name.trim()
-    if (!name) return
-    // 律师亲手指定的这一方，删过一次也要能再加回来
-    dismissed.current.delete(name)
-    setParties((prev) => {
-      const index = prev.findIndex((p) => p.name === name)
-      if (index < 0) return [...prev, { name, clientId: input.clientId, role: input.role, auto: false }]
-      // 同名已在表里（项目名也认出来了）：补 id、改身份，不再多挂一行
-      const next = [...prev]
-      const current = next[index]!
-      next[index] = { ...current, clientId: input.clientId ?? current.clientId, role: input.role }
-      return next
-    })
-  }, [])
+  const addParty = useCallback(
+    (input: { name: string; clientId: number | null; role: PartyRole } & PartyExtraFields) => {
+      const name = input.name.trim()
+      if (!name) return
+      // 律师亲手指定的这一方，删过一次也要能再加回来
+      dismissed.current.delete(name)
+      const extra: PartyExtraFields = {}
+      if (input.entityType) extra.entityType = input.entityType
+      if (input.idNumber) extra.idNumber = input.idNumber
+      if (input.address) extra.address = input.address
+      if (input.legalRepresentative) extra.legalRepresentative = input.legalRepresentative
+      setParties((prev) => {
+        const index = prev.findIndex((p) => p.name === name)
+        if (index < 0) {
+          return [...prev, { name, clientId: input.clientId, role: input.role, auto: false, ...extra }]
+        }
+        // 同名已在表里（项目名也认出来了）：补 id、改身份，不再多挂一行
+        const next = [...prev]
+        const current = next[index]!
+        next[index] = { ...current, ...extra, clientId: input.clientId ?? current.clientId, role: input.role }
+        return next
+      })
+    },
+    [],
+  )
 
   const removeParty = useCallback((name: string) => {
     dismissed.current.add(name)

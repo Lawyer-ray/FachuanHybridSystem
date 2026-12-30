@@ -186,6 +186,49 @@ describe('createProject：当事人字段名与自动建档口径', () => {
   })
 })
 
+describe('createProject：当事人识别透传字段', () => {
+  it('entityType/idNumber/address/legalRepresentative 转成 client_type/id_number/address/legal_representative，两条路都带', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [{ id: 901, contract_id: 900 }]
+    await createProject({
+      name: '某甲诉某乙纠纷',
+      caseType: 'civil',
+      feeMode: 'FIXED',
+      lawyerId: 7,
+      parties: [
+        {
+          clientId: 31,
+          role: 'PRINCIPAL',
+          entityType: 'legal',
+          idNumber: 'TESTCODE0001',
+          address: '测试地址',
+          legalRepresentative: '测试代表人',
+        },
+        {
+          clientId: null,
+          name: '某乙公司',
+          role: 'OPPOSING',
+          entityType: 'legal',
+          idNumber: 'TESTCODE0002',
+        },
+      ],
+    })
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body.parties).toEqual([
+      {
+        client_id: 31,
+        role: 'PRINCIPAL',
+        client_type: 'legal',
+        id_number: 'TESTCODE0001',
+        address: '测试地址',
+        legal_representative: '测试代表人',
+      },
+      { client_name: '某乙公司', role: 'OPPOSING', client_type: 'legal', id_number: 'TESTCODE0002' },
+    ])
+  })
+})
+
 describe('createProject：日期字段', () => {
   it('服务期起止与签约日原样下发；没给签约日才落今天', async () => {
     h.responses['contracts:contracts/full'] = { id: 900 }

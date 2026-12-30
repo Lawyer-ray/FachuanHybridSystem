@@ -154,6 +154,83 @@ export function prefillCompany(
     .json<CompanyPrefillResult>()
 }
 
+/** 批量补全请求里的单个当事人（后端 `EnterprisePartyEnrichPartyIn`） */
+export interface EnrichPartyInput {
+  name: string
+  entity_type?: string
+  client_type?: string
+  credit_code?: string
+}
+
+/** 后端 `EnterprisePartyEnrichItemOut`：四条 outcome 路 */
+export interface EnrichPartyItem {
+  name: string
+  entity_type: string
+  outcome: string
+  matched: boolean
+  reason: string
+  matched_existing: boolean
+  match_kind: string
+  client_id: number | null
+  client_label: string
+  existing: {
+    client_type: string
+    name: string
+    id_number: string
+    legal_representative: string
+    address: string
+    phone: string
+  } | null
+  provider: string
+  company_id: string
+  company_name: string
+  credit_code: string
+  address: string
+  legal_representative: string
+  enterprise_type: string
+  status: string
+  prefill: {
+    client_type: string
+    name: string
+    id_number: string
+    legal_representative: string
+    address: string
+    phone: string
+  } | null
+  candidates: { company_id: string; company_name: string; legal_person: string; status: string }[]
+  source_indexes: number[]
+}
+
+export interface EnrichPartiesResult {
+  provider: string
+  items: EnrichPartyItem[]
+  total: number
+}
+
+const ENRICH_PARTIES_TIMEOUT_MS = 60_000
+
+/**
+ * 多当事人预览阶段的一次性企业信息补全（只读不写库）。
+ *
+ * 库里已有 Client 命中直接 `matched_existing`（不调 provider）；未命中机构才查企业信息，
+ * 仅精确名匹配 `enriched`；自然人 `natural_skipped`；provider 异常降级 `not_found`。
+ * 后端单次最多 10 项，同名自动去重后用 `source_indexes` 回指原下标。
+ * 超时 60s、`retry: 0`：一次失败不能让律师等三个 60 秒，也不阻塞预览。
+ */
+export function enrichParties(
+  parties: EnrichPartyInput[],
+  opts: { provider?: string; signal?: AbortSignal } = {},
+): Promise<EnrichPartiesResult> {
+  return clientApi
+    .post('clients/enterprise/enrich-parties', {
+      json: { parties, ...(opts.provider ? { provider: opts.provider } : {}) },
+      signal: opts.signal,
+      retry: 0,
+      timeout: ENRICH_PARTIES_TIMEOUT_MS,
+    })
+    .json<EnrichPartiesResult>()
+}
+
 /** 建客户档案（成功返回 id，用于随后挂到项目当事人上） */
 export function createClient(input: CreateClientInput): Promise<{ id: number; name: string }> {
   return clientApi.post('clients', { json: input }).json<{ id: number; name: string }>()

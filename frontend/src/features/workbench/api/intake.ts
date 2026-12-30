@@ -93,8 +93,78 @@ export interface IntakeAnalyzeResult {
   model: string
 }
 
+export type IntakePartyKind = 'natural' | 'legal' | 'non_legal_org' | 'unknown'
+export type IntakeSuggestedSide = 'principal' | 'opposing' | 'unknown'
+export type IntakeDocumentKind = 'judgment' | 'ruling' | 'mediation' | 'complaint' | 'contract' | 'arbitration' | 'other'
+
+export interface IntakeDocumentPartyAgent {
+  name: string
+  role: string
+  firm: string
+  is_lawyer: boolean
+}
+
+/** 多当事人文书解析出的单个当事人（后端 `IntakePartyOut`，只读不落库） */
+export interface IntakeDocumentParty {
+  name: string
+  raw_status: string
+  legal_status: string
+  orig_legal_status: string
+  kind: IntakePartyKind
+  credit_code: string
+  address: string
+  legal_representative: string
+  agents: IntakeDocumentPartyAgent[]
+  suggested_side: IntakeSuggestedSide
+  source_quote: string
+  confidence: number
+  match_kind: 'exact_id' | 'exact_name' | 'none'
+  client_id: number | null
+  client_label: string
+}
+
+export interface IntakePartyExtraction {
+  document_kind: IntakeDocumentKind
+  court_name: string
+  case_number: string
+  case_type_hint: string
+  trial_level_hint: string
+  parties: IntakeDocumentParty[]
+  warnings: string[]
+}
+
+export interface IntakePartyDocument {
+  filename: string
+  extraction_method: string
+  char_count: number
+  review_flags: string[]
+  analyzed_at: string
+}
+
+export interface IntakePartyAnalyzeResult {
+  verdict: IntakePartyExtraction
+  document: IntakePartyDocument
+  warnings: string[]
+  model: string
+}
+
 export async function intakeOptions(): Promise<IntakeOptions> {
   return contractsApi.get('intake/options').json<IntakeOptions>()
+}
+
+/**
+ * 多当事人文书（判决书图片 / 扫描 PDF / 合同）→ 当事人结构化抽取。
+ *
+ * 与 `analyzeContractIntake` 不同，这里只抽当事人（不抽项目名/收费/日期），
+ * 结果进可编辑的多方预览面板由律师手选我方/对方。只解析不落库。
+ */
+export async function analyzePartiesIntake(file: File, modelId = ''): Promise<IntakePartyAnalyzeResult> {
+  const form = new FormData()
+  form.append('file', file)
+  if (modelId) form.append('model', modelId)
+  return contractsApi
+    .post('intake/analyze-parties', { body: form, timeout: UPLOAD_TIMEOUT_MS })
+    .json<IntakePartyAnalyzeResult>()
 }
 
 /** 上传一份合同并解析（multipart：`file` + 可选 `model`） */
