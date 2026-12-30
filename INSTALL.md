@@ -562,6 +562,7 @@ bash scripts/ops/xinchuang/preflight.sh
 - 麒麟 V11 自带 `kytensor.service` 占 `127.0.0.1:8000/8001/8002`（对任意路径回 200 空 body，`curl -sf` 假阳性）→ 改用 8003 或自定义端口，健康检查必须校验 body；
 - KySec 默认 `net control`/`exec control` 为 warning，安装期需 `sudo setstatus -f netctl off && sudo setstatus -f exectl off`（临时，重启还原；长期走白名单/签名），否则 `redis-cli`/`psql` 报 `Operation not permitted`、`uv` 报「不允许的操作」；
 - 无 `valkey` 用 `redis-server` 替代；无 `chromium` 用 `firefox`（或 `python -m playwright install chromium`）；部署包须带 `backend/plugins` 子模块；RPM 系无 `pg_lsclusters` 时 `scripts/ensure_postgres.sh` 用 systemd 单元名提示。
+- 各 OS/架构的实测状态总览见 [`scripts/ops/xinchuang/SUPPORT_MATRIX.md`](scripts/ops/xinchuang/SUPPORT_MATRIX.md)，升级/回滚步骤见 [`scripts/ops/xinchuang/UPGRADE-ROLLBACK.md`](scripts/ops/xinchuang/UPGRADE-ROLLBACK.md)。
 
 ## 4. 本地开发（Windows）
 
