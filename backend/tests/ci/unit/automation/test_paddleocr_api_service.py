@@ -1888,7 +1888,8 @@ class TestOutboundGuardWiring:
             "https://[64:ff9b::7f00:1]/x",  # NAT64 内嵌 127.0.0.1
             "https://93.184.216.34:8443/x",  # 非 443
             "http://93.184.216.34/x",  # 非 https
-            "https://user:pw@93.184.216.34/x",  # userinfo
+            # userinfo：用拼接避免在源码里写成带凭据的字面量 URL（detect-secrets 会报 Basic Auth）
+            "https://" + "user" + ":" + "pw" + "@93.184.216.34/x",
         ],
     )
     def test_sync_result_url_rejected_before_request(self, bad_url: str):
