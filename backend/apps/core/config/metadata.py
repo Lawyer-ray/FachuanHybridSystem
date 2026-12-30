@@ -56,6 +56,7 @@ ENUM_CONFIGS: dict[str, tuple[tuple[str, str], ...]] = {
 #: 布尔型配置：key → (真值字面量, 假值字面量)，保留既有 "true"/"false" 与 "1"/"0" 约定。
 BOOLEAN_CONFIGS: dict[str, tuple[str, str]] = {
     "PLAYWRIGHT_HEADED": ("true", "false"),
+    "BROWSER_TAKEOVER_ENABLED": ("true", "false"),
     "CAPTCHA_AUTO_RECOGNIZE": ("true", "false"),
     "EMAIL_USE_SSL": ("true", "false"),
     "EMAIL_USE_TLS": ("true", "false"),

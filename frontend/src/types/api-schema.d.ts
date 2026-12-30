@@ -13110,7 +13110,7 @@ export interface paths {
         put?: never;
         /**
          * Open Invoice Page
-         * @description 打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。
+         * @description 打开 OA 开票申请页并预填 普票/金额/备注（不提交），保持浏览器打开。
          */
         post: operations["apps_oa_filing_api_archive_api_open_invoice_page"];
         delete?: never;
@@ -16508,6 +16508,130 @@ export interface paths {
          * @description 复制工作流模板（仅管理员，安全审计 A-01）
          */
         post: operations["apps_workflow_api_workflow_api_duplicate_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Browser Capabilities Endpoint
+         * @description 探测本机是否支持有头浏览器、Chromium 是否安装、远程接管是否开启。
+         */
+        get: operations["apps_core_api_browser_capabilities_api_get_browser_capabilities_endpoint"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-takeover/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Takeover Sessions
+         * @description 列出当前用户的活跃接管会话（不含帧数据）。
+         */
+        get: operations["apps_core_api_browser_takeover_api_list_takeover_sessions"];
+        put?: never;
+        /**
+         * Start Takeover Session
+         * @description 为当前用户启动无头 Chromium 接管会话；已有旧会话会先关闭。
+         */
+        post: operations["apps_core_api_browser_takeover_api_start_takeover_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-takeover/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Takeover Session
+         * @description 获取会话当前快照（含最新 JPEG 帧）。
+         */
+        get: operations["apps_core_api_browser_takeover_api_get_takeover_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-takeover/sessions/{session_id}/frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Poll Takeover Frame
+         * @description 长轮询等待下一帧；超时返回空帧（frame_jpeg_base64=null 且 seq 不变）。
+         */
+        get: operations["apps_core_api_browser_takeover_api_poll_takeover_frame"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-takeover/sessions/{session_id}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Takeover Input
+         * @description 向接管会话注入鼠标/键盘输入。
+         */
+        post: operations["apps_core_api_browser_takeover_api_send_takeover_input"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/browser-takeover/sessions/{session_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close Takeover Session
+         * @description 关闭当前用户的接管会话（幂等）。
+         */
+        post: operations["apps_core_api_browser_takeover_api_close_takeover_session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -36669,6 +36793,93 @@ export interface components {
             steps?: components["schemas"]["StepConfigIn"][] | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /** BrowserCapabilitiesOut */
+        BrowserCapabilitiesOut: {
+            /** Headed Available */
+            headed_available: boolean;
+            /** Headless Only */
+            headless_only: boolean;
+            /** Browser Installed */
+            browser_installed: boolean;
+            /** Playwright Headed Config */
+            playwright_headed_config: string;
+            /** Takeover Available */
+            takeover_available: boolean;
+            /** Platform */
+            platform: string;
+        };
+        /** BrowserTakeoverStartOut */
+        BrowserTakeoverStartOut: {
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+        };
+        /** BrowserTakeoverStartIn */
+        BrowserTakeoverStartIn: {
+            /** Url */
+            url: string;
+        };
+        /** BrowserTakeoverListOut */
+        BrowserTakeoverListOut: {
+            /** Sessions */
+            sessions: components["schemas"]["BrowserTakeoverSessionOut"][];
+        };
+        /** BrowserTakeoverSessionOut */
+        BrowserTakeoverSessionOut: {
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Frame Seq
+             * @default 0
+             */
+            frame_seq: number;
+            /** Frame Jpeg Base64 */
+            frame_jpeg_base64?: string | null;
+            /** Width */
+            width?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** BrowserTakeoverInputOut */
+        BrowserTakeoverInputOut: {
+            /** Ok */
+            ok: boolean;
+            /** Frame Seq */
+            frame_seq: number;
+        };
+        /** BrowserTakeoverInputIn */
+        BrowserTakeoverInputIn: {
+            /** Action */
+            action: string;
+            /** X */
+            x?: number | null;
+            /** Y */
+            y?: number | null;
+            /** Button */
+            button?: string | null;
+            /** Delta Y */
+            delta_y?: number | null;
+            /** Key */
+            key?: string | null;
+            /** Text */
+            text?: string | null;
         };
         /** TokenObtainPairOutputSchema */
         TokenObtainPairOutputSchema: {
@@ -57354,6 +57565,162 @@ export interface operations {
             };
         };
     };
+    apps_core_api_browser_capabilities_api_get_browser_capabilities_endpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserCapabilitiesOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_list_takeover_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTakeoverListOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_start_takeover_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserTakeoverStartIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTakeoverStartOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_get_takeover_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTakeoverSessionOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_poll_takeover_frame: {
+        parameters: {
+            query?: {
+                after?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTakeoverSessionOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_send_takeover_input: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserTakeoverInputIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserTakeoverInputOut"];
+                };
+            };
+        };
+    };
+    apps_core_api_browser_takeover_api_close_takeover_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     token_obtain_pair: {
         parameters: {
             query?: never;
@@ -57428,4 +57795,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 121d6deb018d8326bc8480ef1191fa3b5b407c650bd69d60e4ba348773509992
+// openapi-json-sha256: af827c3fb6e45cc8c92752d4ddbe29f3e9c9bd71418ca9d0ebbb4f603a22f0dc

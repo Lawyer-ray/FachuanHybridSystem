@@ -31,6 +31,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import TYPE_CHECKING, Any
 
 from .anti_detection import AntiDetection, anti_detection
+from .capabilities import detect_display_available, get_browser_capabilities
 from .chrome_process import is_cdp_ready, kill_chrome, launch_chrome
 from .launcher import BrowserInstallError, browser_binary_available, ensure_browser_binary
 from .manual_session import BrowserSessionHandle, close_browser_session, create_browser_async_manual
@@ -310,4 +311,7 @@ __all__ = [
     # 反检测
     "AntiDetection",
     "anti_detection",
+    # 能力探测
+    "detect_display_available",
+    "get_browser_capabilities",
 ]
