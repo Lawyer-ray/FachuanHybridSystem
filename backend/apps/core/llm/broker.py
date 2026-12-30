@@ -464,6 +464,11 @@ def _check_auth(
 
     防时序：先对**全部**候选各做一次常数时间比较，再按首个命中确定调用方名，绝不提前
     return；未命中的请求也走完同样次数的比较。
+
+    ``hmac.compare_digest`` 比较 ``str`` 时只接受 ASCII，遇到非 ASCII 会抛 ``TypeError``；
+    HTTP 头经 Starlette 按 latin-1 解码后可带 U+0080–U+00FF（obs-text 字节），未鉴权即可把
+    401 变成 500。这里统一先转 bytes 再比：``surrogatepass`` 对任意 ``str``（含代理码位）
+    恒可编码且保持双射，不会因请求头内容抛异常，也保持「对全部候选都做一次比较」的语义。
     """
     candidates = _normalize_auth_identities(expected_tokens)
     if not candidates:
@@ -471,7 +476,11 @@ def _check_auth(
     provided = _extract_client_token(headers)
     if not provided:
         return None
-    matches = [hmac.compare_digest(provided, candidate) for _name, candidate in candidates]
+    provided_bytes = provided.encode("utf-8", "surrogatepass")
+    matches = [
+        hmac.compare_digest(provided_bytes, candidate.encode("utf-8", "surrogatepass"))
+        for _name, candidate in candidates
+    ]
     if not any(matches):
         return None
     return candidates[matches.index(True)][0]
@@ -507,10 +516,22 @@ def _read_pool_status(pool: KeyPool) -> tuple[list[int], list[dict[str, Any]], l
     return active, pool.snapshot(), pool.rate_snapshot()
 
 
-def _json_error(status_code: int, message: str, *, code: str, retry_after: int | None = None) -> Any:
+def _json_error(
+    status_code: int,
+    message: str,
+    *,
+    code: str,
+    retry_after: int | None = None,
+    close_connection: bool = False,
+) -> Any:
     from starlette.responses import JSONResponse
 
-    headers = {"retry-after": str(retry_after)} if retry_after is not None else None
+    headers: dict[str, str] = {}
+    if retry_after is not None:
+        headers["retry-after"] = str(retry_after)
+    if close_connection:
+        # 请求体没读完就拒（413）：显式关连接，别让 keep-alive 上残留的大包继续占读循环。
+        headers["connection"] = "close"
     return JSONResponse(
         {"error": {"message": message, "type": code, "code": code}},
         status_code=status_code,
@@ -1163,12 +1184,25 @@ class KeyBrokerApp:
             content_length = request.headers.get("content-length")
             if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
                 audit.status = 413
-                return _json_error(413, "request body too large", code="payload_too_large")
+                return _json_error(413, "request body too large", code="payload_too_large", close_connection=True)
 
-            body = await request.body()
-            if len(body) > _MAX_BODY_BYTES:
-                audit.status = 413
-                return _json_error(413, "request body too large", code="payload_too_large")
+            # 增量读请求体并累计字节：超限立刻 413 并停止消费，绝不把整个大包读进内存后
+            # 才比较（chunked / 无 Content-Length / 伪小 CL 都能绕过上面的 headers 预检）。
+            chunks: list[bytes] = []
+            total = 0
+            async with contextlib.aclosing(request.stream()) as body_stream:
+                async for chunk in body_stream:
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > _MAX_BODY_BYTES:
+                        audit.status = 413
+                        return _json_error(
+                            413, "request body too large", code="payload_too_large", close_connection=True
+                        )
+                    chunks.append(chunk)
+            # 循环内已保证 total <= _MAX_BODY_BYTES，这里汇总即可（不再有「先读完整包才校验」的路径）。
+            body = b"".join(chunks)
 
             model = _extract_model(body, request.query_params.get("model", ""))
             audit.model = model or "*"
