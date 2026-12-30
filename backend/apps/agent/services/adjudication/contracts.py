@@ -57,6 +57,7 @@ CRITERIA_UNSCORED_REASONS: frozenset[str] = frozenset(
         "timeout",  # 请求超时
         "judge_error",  # judge 侧 4xx/5xx、配额
         "empty_response",  # 空正文
+        "fabricated_quote",  # 引文不在候选原文中（子串证据闸降级）
     }
 )
 
