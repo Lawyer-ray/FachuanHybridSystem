@@ -1,3 +1,6 @@
+// 旧 Chromium 内核 polyfill 必须是第一条 import：ESM 按 import 顺序求值，
+// 本模块在 react / ky / pdf.js 等业务依赖的模块顶层执行前先把缺失的全局 API 补齐。
+import './lib/polyfills'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router'

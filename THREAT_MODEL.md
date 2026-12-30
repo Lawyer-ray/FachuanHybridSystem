@@ -123,3 +123,4 @@
 | 无 chromium 与 Playwright | apt 源无 chromium（`chromium-browser` 是 snap 占位）；`python -m playwright install chromium` 实测可用（724MB → `~/.cache/ms-playwright`，Chromium 161） | 离网部署预置 `~/.cache/ms-playwright` 并设 `PLAYWRIGHT_BROWSERS_PATH`；浏览器侧验收用源内 `firefox`，不要硬装 snap/flatpak |
 
 - **openEuler 24.03（RPM/dnf 系）**：无 kytensor 8002 冲突、无 KySec（用 SELinux）；`/usr` 可写无需维护模式；需检查 firewalld 与 SELinux 策略。PostgreSQL 无 `pg_lsclusters`，走 systemd 单元启动（`scripts/ensure_postgres.sh` 已兼容）；nginx 配置放 `/etc/nginx/conf.d/fachuan.conf`。
+- **旧 Chromium 105–118**：`frontend/src/main.tsx` 首行 import 的 `frontend/src/lib/polyfills.ts` 手写 polyfill 覆盖 `Promise.withResolvers` / `Promise.try` / `Uint8Array.fromBase64` / `AbortSignal.any` / `Iterator.prototype.join`（Node 单测模拟缺 API 验证，真机旧内核未验证；pdf.js worker 为独立上下文未覆盖）；<111 Tailwind v4 CSS（`@container` 等）需另评估。
