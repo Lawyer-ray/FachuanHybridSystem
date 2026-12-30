@@ -39,7 +39,7 @@ def firm(db: None) -> LawFirm:
 def plain_lawyer(db: None, firm: LawFirm) -> Lawyer:
     return Lawyer.objects.create_user(
         username="authz_plain_lawyer",
-        password="testpass123",  # pragma: allowlist secret
+        password="x",
         law_firm=firm,
     )
 
@@ -140,7 +140,7 @@ class TestCaseFolderBindingServiceCloudAuthz:
         case = CaseFactory()
         admin = Lawyer.objects.create_user(
             username="authz_admin_lawyer",
-            password="testpass123",  # pragma: allowlist secret
+            password="x",
             is_admin=True,
             law_firm=firm,
         )
@@ -197,7 +197,7 @@ class TestCaseFolderBindingServiceCloudAuthz:
         case = CaseFactory()
         admin = Lawyer.objects.create_user(
             username="authz_del_admin",
-            password="testpass123",  # pragma: allowlist secret
+            password="x",
             is_admin=True,
             law_firm=firm,
         )

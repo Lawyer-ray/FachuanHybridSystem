@@ -771,7 +771,7 @@ def test_case_folder_binding_cloud_admin_allowed(law_firm, monkeypatch):
     case = _make_case()
     admin = Lawyer.objects.create_user(
         username="cloud_bind_admin",
-        password="testpass123",  # pragma: allowlist secret
+        password="x",
         is_admin=True,
         law_firm=law_firm,
     )
@@ -881,7 +881,7 @@ def test_case_folder_binding_delete_cloud_requires_admin(law_firm):
 
     admin = Lawyer.objects.create_user(
         username="cloud_del_admin",
-        password="testpass123",  # pragma: allowlist secret
+        password="x",
         is_admin=True,
         law_firm=law_firm,
     )
@@ -976,7 +976,7 @@ def test_case_folder_scan_cloud_binding_admin_allowed(law_firm, monkeypatch):
     case = _make_case()
     admin = Lawyer.objects.create_user(
         username="scan_cloud_admin",
-        password="testpass123",  # pragma: allowlist secret
+        password="x",
         is_admin=True,
         law_firm=law_firm,
     )
