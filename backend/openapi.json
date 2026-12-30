@@ -23518,6 +23518,112 @@
             "JWTOrSessionAuth": []
           }
         ]
+      },
+      "post": {
+        "operationId": "apps_express_query_api_create_task",
+        "summary": "Create Task",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpressQueryTaskOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "手动输入运单号建快递查询任务（要求登录态 active 且 storage_state 已落盘）。",
+        "tags": [
+          "快递查询"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpressTaskCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/express-query/sessions": {
+      "get": {
+        "operationId": "apps_express_query_api_list_sessions",
+        "summary": "List Sessions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ExpressSessionOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "当前用户在顺丰/EMS 两个承运商下的登录态摘要。",
+        "tags": [
+          "快递查询"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/express-query/login-takeover": {
+      "post": {
+        "operationId": "apps_express_query_api_login_takeover",
+        "summary": "Login Takeover",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpressLoginTakeoverOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "为当前用户启动无头扫码登录接管会话（律师在 5090 弹窗内完成扫码）。",
+        "tags": [
+          "快递查询"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpressLoginTakeoverIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
       }
     },
     "/api/v1/task-queue/queued": {
@@ -63087,6 +63193,17 @@
             "title": "Id",
             "type": "integer"
           },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -63113,6 +63230,22 @@
               }
             ],
             "title": "Result Pdf"
+          },
+          "result_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Url"
+          },
+          "error_message": {
+            "default": "",
+            "title": "Error Message",
+            "type": "string"
           },
           "created_at": {
             "anyOf": [
@@ -63147,6 +63280,105 @@
           "tracking_number"
         ],
         "title": "ExpressQueryTaskOut",
+        "type": "object"
+      },
+      "ExpressTaskCreateIn": {
+        "properties": {
+          "carrier_type": {
+            "title": "Carrier Type",
+            "type": "string"
+          },
+          "tracking_number": {
+            "title": "Tracking Number",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "carrier_type",
+          "tracking_number"
+        ],
+        "title": "ExpressTaskCreateIn",
+        "type": "object"
+      },
+      "ExpressSessionOut": {
+        "properties": {
+          "carrier_type": {
+            "title": "Carrier Type",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_display": {
+            "title": "Status Display",
+            "type": "string"
+          },
+          "has_storage_state": {
+            "title": "Has Storage State",
+            "type": "boolean"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At"
+          }
+        },
+        "required": [
+          "carrier_type",
+          "status",
+          "status_display",
+          "has_storage_state"
+        ],
+        "title": "ExpressSessionOut",
+        "type": "object"
+      },
+      "ExpressLoginTakeoverOut": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "carrier_type": {
+            "title": "Carrier Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "url",
+          "carrier_type"
+        ],
+        "title": "ExpressLoginTakeoverOut",
+        "type": "object"
+      },
+      "ExpressLoginTakeoverIn": {
+        "properties": {
+          "carrier_type": {
+            "title": "Carrier Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "carrier_type"
+        ],
+        "title": "ExpressLoginTakeoverIn",
         "type": "object"
       },
       "QueuedTaskOut": {

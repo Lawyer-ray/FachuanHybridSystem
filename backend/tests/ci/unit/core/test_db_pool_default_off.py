@@ -28,6 +28,9 @@ _ALLOWED_CALLS = {
     # 能力探测仅走 SystemConfig 缓存，启动路径不触库（Playwright 线程）。
     "core/api/browser_takeover_api.py": ["get_browser_capabilities", "get_takeover_manager().start_for_user"],
     "core/infrastructure/db_workers.py": ["db_worker(fn)"],
+    # 快递扫码登录接管：能力探测仅走 SystemConfig 缓存；浏览器启动阻塞 1~3 秒，
+    # 不能挤占主事件循环；会话对象与 profile_key 已在请求线程备好，本调用不触库（Playwright 线程）。
+    "express_query/api.py": ["get_browser_capabilities", "start_express_login_takeover"],
     "finance_doc_sorting/services/classifier.py": ["self._detect_orientation_and_text"],
     "litigation_ai/api/mock_trial_api.py": ["Path(file_path).read_bytes"],
     # 开票/归档/用印接管：浏览器启动 + cookie 注入 + 预填阻塞几十秒，不能挤主事件循环；

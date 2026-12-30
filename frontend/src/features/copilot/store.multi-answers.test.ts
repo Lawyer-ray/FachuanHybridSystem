@@ -153,6 +153,65 @@ describe('resolveAnswerSpecs（每栏带模型）', () => {
   })
 })
 
+describe('resolveAnswerSpecs（每栏带角色 role）', () => {
+  it('没指定角色时结果里完全不出现 role 字段（与后端 None 口径一致）', () => {
+    const specs = resolveAnswerSpecs({ backends: three, answerAgents: ['pi', 'dsh'], answerModels: {}, answerRoles: {} })
+    expect(specs).toEqual([{ kind: 'pi' }, { kind: 'dsh' }])
+    expect('role' in specs[0]!).toBe(false)
+    expect('role' in specs[1]!).toBe(false)
+  })
+
+  it('指定了角色的栏带上 role 文本，可与 model 同时出现', () => {
+    expect(
+      resolveAnswerSpecs({
+        backends: three,
+        answerAgents: ['pi', 'dsh'],
+        answerModels: { dsh: 'glm53' },
+        answerRoles: { pi: '你是**我方代理律师**', dsh: '你是**法官**' },
+      }),
+    ).toEqual([
+      { kind: 'pi', role: '你是**我方代理律师**' },
+      { kind: 'dsh', model: 'glm53', role: '你是**法官**' },
+    ])
+  })
+
+  it('没勾选/不可用后端的角色不下发（只作用于本轮真的会跑的栏）', () => {
+    const backends = [option('pi'), option('dsh', false), option('oai')]
+    expect(
+      resolveAnswerSpecs({
+        backends,
+        answerAgents: ['pi', 'dsh', 'oai'],
+        answerRoles: { dsh: 'X', oai: 'Y' },
+      }),
+    ).toEqual([{ kind: 'pi' }, { kind: 'oai', role: 'Y' }])
+  })
+})
+
+describe('answerRoles（每栏指定的角色）', () => {
+  it('setAnswerRole 记下角色，空串即删键', () => {
+    const { setAnswerRole } = useCopilot.getState()
+    setAnswerRole('pi', '你是**法官**')
+    expect(useCopilot.getState().answerRoles).toEqual({ pi: '你是**法官**' })
+    setAnswerRole('pi', '')
+    expect(useCopilot.getState().answerRoles).toEqual({})
+  })
+
+  it('同一个角色重复选不写状态', () => {
+    const { setAnswerRole } = useCopilot.getState()
+    setAnswerRole('pi', '你是**法官**')
+    const before = useCopilot.getState().answerRoles
+    setAnswerRole('pi', '你是**法官**')
+    expect(useCopilot.getState().answerRoles).toBe(before)
+  })
+
+  it('登出清空角色选择（清单本身保留）', () => {
+    useCopilot.setState({ backends: three, answerRoles: { pi: '你是**法官**' } })
+    useCopilot.getState().reset()
+    expect(useCopilot.getState().answerRoles).toEqual({})
+    expect(useCopilot.getState().backends).toHaveLength(3)
+  })
+})
+
 describe('answerModels（每栏指指定的模型）', () => {
   it('setAnswerModel 记下指定，空串即删键（不留两种「用默认」的写法）', () => {
     const { setAnswerModel } = useCopilot.getState()
