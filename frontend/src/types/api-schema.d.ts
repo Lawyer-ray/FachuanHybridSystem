@@ -1148,6 +1148,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/client/clients/{client_id}/gsxt-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Gsxt Report
+         * @description 提交企业信用报告（GSXT）获取任务。
+         *
+         *     要求登录且具备 ``client.change_client``；仅法人（``legal``）当事人可提交。
+         *     创建任务后非阻塞启动登录流程（与 admin 视图共用端口），立即返回任务 id 与当前状态；
+         *     不返回任何凭证/账号信息。
+         */
+        post: operations["apps_client_api_client_gsxt_api_submit_gsxt_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/clients/{client_id}/gsxt-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Gsxt Reports
+         * @description 查询当事人最近的企业信用报告任务（最新在前）。
+         *
+         *     要求 ``client.view_client``；响应只含状态与受保护媒体 URL（``report_url``），
+         *     不含磁盘路径、凭证、邮箱或错误详情。
+         */
+        get: operations["apps_client_api_client_gsxt_api_list_gsxt_reports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/gsxt-reports/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Gsxt Report
+         * @description 查询单个企业信用报告任务摘要（要求 ``client.view_client`` 与客户对象级访问）。
+         */
+        get: operations["apps_client_api_client_gsxt_api_get_gsxt_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/client/identity-doc/recognize": {
         parameters: {
             query?: never;
@@ -17883,6 +17950,47 @@ export interface components {
              * @default
              */
             credit_code: string;
+        };
+        /**
+         * GsxtReportSubmitOut
+         * @description 企业信用报告任务提交结果。
+         *
+         *     只回任务 id 与当前状态代码，凭证/账号信息不进出参。
+         */
+        GsxtReportSubmitOut: {
+            /** Task Id */
+            task_id: number;
+            /** Status */
+            status: string;
+        };
+        /**
+         * GsxtReportTaskOut
+         * @description 企业信用报告任务摘要。
+         *
+         *     ``report_url`` 是受保护媒体 URL（``/media/...``，仍由 media_acl 鉴权），
+         *     ``has_report`` 表示是否已有报告文件；不回磁盘路径、凭证或错误详情。
+         */
+        GsxtReportTaskOut: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+            /** Status Display */
+            status_display: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Has Report */
+            has_report: boolean;
+            /** Report Url */
+            report_url?: string | null;
         };
         /**
          * IdentityRecognizeOut
@@ -38277,6 +38385,74 @@ export interface operations {
             };
         };
     };
+    apps_client_api_client_gsxt_api_submit_gsxt_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GsxtReportSubmitOut"];
+                };
+            };
+        };
+    };
+    apps_client_api_client_gsxt_api_list_gsxt_reports: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GsxtReportTaskOut"][];
+                };
+            };
+        };
+    };
+    apps_client_api_client_gsxt_api_get_gsxt_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GsxtReportTaskOut"];
+                };
+            };
+        };
+    };
     apps_client_api_clientidentitydoc_api_recognize_identity_doc: {
         parameters: {
             query?: {
@@ -57252,4 +57428,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 35840186df42c25bbeea8ba4d45cfba7eaa9be0ff3f8b9b936406502082c6841
+// openapi-json-sha256: 121d6deb018d8326bc8480ef1191fa3b5b407c650bd69d60e4ba348773509992

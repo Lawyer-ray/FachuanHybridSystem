@@ -52,6 +52,14 @@ class GsxtReportPort(Protocol):
         """
         ...
 
+    def get_task(self, task_id: int) -> Any | None:
+        """按任务 ID 查询任务（不存在返回 None）。"""
+        ...
+
+    def list_tasks(self, client_id: int, limit: int = 20) -> list[Any]:
+        """查询当事人最近的任务（最新在前，最多 limit 条）。"""
+        ...
+
     def upload_report(self, task_id: int, file_content: bytes, file_name: str) -> bool:
         """上传报告文件。
 

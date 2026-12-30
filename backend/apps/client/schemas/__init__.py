@@ -36,6 +36,7 @@ from .enterprise_schemas import (
     EnterprisePartyEnrichOut,
     EnterprisePartyEnrichPartyIn,
 )
+from .gsxt_report_schemas import GsxtReportSubmitOut, GsxtReportTaskOut
 from .identity_doc_schemas import (
     BindMergedDocIn,
     ClientIdentityDocOut,
@@ -76,6 +77,8 @@ __all__ = [
     "EnterprisePartyEnrichItemOut",
     "EnterprisePartyEnrichOut",
     "EnterprisePartyEnrichPartyIn",
+    "GsxtReportSubmitOut",
+    "GsxtReportTaskOut",
     "IdCardValidateIn",
     "IdCardValidateOut",
     "IdentityDocDetailOut",
