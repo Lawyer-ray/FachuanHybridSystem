@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify-offline-bundle.sh —— 在信创机（或任意机器）校验离线资产包完整性与必需项。
 #
-# 用法：verify-offline-bundle.sh [--json] <离线包目录>
+# 用法：verify-offline-bundle.sh [--json] [--arch x86_64|aarch64] <离线包目录>
 # 退出码：0 = 通过；1 = 校验失败或缺项（required 缺失/校验不符）。
 #
 # 分级规则：
@@ -13,7 +13,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: verify-offline-bundle.sh [--json] <bundle-dir>
+Usage: verify-offline-bundle.sh [--json] [--arch x86_64|aarch64] <bundle-dir>
 
 校验信创离线资产包：
   1. 依据 MANIFEST.txt 执行 sha256sum -c，并检查目录内无未登记文件；
@@ -23,21 +23,35 @@ Usage: verify-offline-bundle.sh [--json] <bundle-dir>
   3. 检查必需项 requirements.txt 存在且非空、wheelhouse/ 存在且非空；
   4. 打印离线部署建议环境变量（--json 模式下不打印）。
 选项：
-  --json    机器可读输出 {"ok":bool,"errors":[...],"warnings":[...]}（stdout 仅 JSON）
+  --json            机器可读输出 {"ok":bool,"errors":[...],"warnings":[...]}（stdout 仅 JSON）
+  --arch ARCH       期望的目标架构（x86_64 | aarch64）：
+                    ① manifest.json 的 wheelhouse 组件 arch 必须与之一致；
+                    ② wheelhouse/ 里的平台专属 wheel 名必须带该 arch，
+                      出现跨架构污染（如 aarch64 包里混进 _x86_64 wheel）则 FAIL。
+                    不传时不做架构检查（与改前行为一致）。
 退出码：0 = 通过（含仅有 optional WARN）；1 = 失败。
 EOF
 }
 
 JSON_MODE=0
+EXPECTED_ARCH=""
 ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --json) JSON_MODE=1; shift ;;
+    --arch)
+      [[ $# -ge 2 ]] || { echo "error: --arch 需要一个参数（x86_64|aarch64）" >&2; exit 1; }
+      EXPECTED_ARCH="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     --*) echo "error: 未知选项：$1" >&2; usage >&2; exit 1 ;;
     *) ARGS+=("$1"); shift ;;
   esac
 done
+
+case "$EXPECTED_ARCH" in
+  ""|x86_64|aarch64) ;;
+  *) echo "error: --arch 只支持 x86_64 或 aarch64（收到：$EXPECTED_ARCH）" >&2; exit 1 ;;
+esac
 
 if [[ ${#ARGS[@]} -ne 1 ]]; then
   usage >&2
@@ -247,6 +261,50 @@ if [[ -d "$BUNDLE/wheelhouse" ]]; then
   fi
 else
   fail "缺少 wheelhouse/ 目录"
+fi
+
+# ---- 2.5 架构检查（仅在显式传 --arch 时） -------------------------------------
+
+if [[ -n "$EXPECTED_ARCH" ]]; then
+  if [[ "$HAS_MANIFEST_JSON" -eq 1 ]]; then
+    WH_ARCH="$(python3 - "$MANIFEST_JSON" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    manifest = json.load(fh)
+for comp in manifest.get("components") or []:
+    if comp.get("name") == "wheelhouse":
+        print(comp.get("arch", ""))
+        break
+PY
+)"
+    if [[ "$WH_ARCH" == "$EXPECTED_ARCH" ]]; then
+      ok "manifest.json wheelhouse arch 与 --arch 一致（${WH_ARCH}）"
+    else
+      fail "manifest.json wheelhouse arch=${WH_ARCH:-未声明} 与 --arch ${EXPECTED_ARCH} 不一致"
+    fi
+  fi
+
+  if [[ -d "$BUNDLE/wheelhouse" ]]; then
+    FOREIGN_COUNT=0
+    FOREIGN_SAMPLE=""
+    while IFS= read -r whl; do
+      base="$(basename "$whl")"
+      case "$base" in
+        *-none-any.whl) continue ;;
+      esac
+      if [[ "$base" != *"_${EXPECTED_ARCH}"* ]]; then
+        FOREIGN_COUNT=$((FOREIGN_COUNT + 1))
+        if [[ $FOREIGN_COUNT -le 5 ]]; then FOREIGN_SAMPLE="${FOREIGN_SAMPLE}${base} "; fi
+      fi
+    done < <(find "$BUNDLE/wheelhouse" -maxdepth 1 -type f -name '*.whl' | LC_ALL=C sort)
+    if [[ "$FOREIGN_COUNT" -eq 0 ]]; then
+      ok "wheelhouse/ 平台专属 wheel 均为 ${EXPECTED_ARCH}（纯 Python -none-any 不计）"
+    else
+      fail "wheelhouse/ 有 ${FOREIGN_COUNT} 个非 ${EXPECTED_ARCH} 架构的 wheel（跨架构污染）：${FOREIGN_SAMPLE}"
+    fi
+  fi
 fi
 
 # ---- 3. 建议环境变量（仅人读模式） ------------------------------------------
