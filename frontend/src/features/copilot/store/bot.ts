@@ -30,7 +30,7 @@
  * 另一个业务范围里莫名其妙地继承上一个案子的跑法。
  */
 
-import { storeAnswerAgents, storeAnswerModels, storeAnswerRoles } from '../persistence'
+import { storeAnswerAgents, storeAnswerModels, storeAnswerRoles, storeAnswerScopes } from '../persistence'
 import type { CopilotState } from '../types'
 import type { Slice } from './slice'
 
@@ -48,7 +48,8 @@ export const createBotSlice: Slice<BotSlice> = (set, get) => ({
       storeAnswerAgents(null, [])
       storeAnswerModels(null, {})
       storeAnswerRoles(null, {})
-      set({ selectedBotId: id, answerAgents: [], answerModels: {}, answerRoles: {} })
+      storeAnswerScopes(null, {})
+      set({ selectedBotId: id, answerAgents: [], answerModels: {}, answerRoles: {}, answerScopes: {} })
       return
     }
     set({ selectedBotId: id })

@@ -72,16 +72,21 @@ export function resolveAnswerAgents(
  * 失败，而那时已有选择不该被前端悄悄改掉——真不认的话后端会报错，比静默改模型好。
  */
 export function resolveAnswerSpecs(
-  state: Partial<Pick<CopilotState, 'backends' | 'answerAgents' | 'answerModels' | 'answerRoles'>>,
+  state: Partial<
+    Pick<CopilotState, 'backends' | 'answerAgents' | 'answerModels' | 'answerRoles' | 'answerScopes'>
+  >,
 ): AgentSpec[] {
   const models = state.answerModels ?? {}
   const roles = state.answerRoles ?? {}
+  const scopes = state.answerScopes ?? {}
   return resolveAnswerAgents(state).map((kind) => {
     const model = models[kind]
     const role = roles[kind]
+    const scope = scopes[kind]
     const spec: AgentSpec = { kind }
     if (model) spec.model = model
     if (role) spec.role = role
+    if (scope) spec.knowledge_scope = scope
     return spec
   })
 }

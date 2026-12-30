@@ -28,9 +28,11 @@ import {
   readStoredAnswerAgents,
   readStoredAnswerModels,
   readStoredAnswerRoles,
+  readStoredAnswerScopes,
   storeAnswerAgents,
   storeAnswerModels,
   storeAnswerRoles,
+  storeAnswerScopes,
 } from '../persistence'
 import { MAX_ANSWERS } from '../domain'
 import type { CopilotState } from '../types'
@@ -44,6 +46,8 @@ export type AnswersSlice = Pick<
   | 'setAnswerModel'
   | 'answerRoles'
   | 'setAnswerRole'
+  | 'answerScopes'
+  | 'setAnswerScope'
   | 'hydrateAnswerSelection'
   | 'seedAnswerModel'
 >
@@ -52,6 +56,7 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
   answerAgents: [],
   answerModels: {},
   answerRoles: {},
+  answerScopes: {},
 
   toggleAnswerAgent: (kind) => {
     const current = get().answerAgents
@@ -92,6 +97,16 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
     storeAnswerRoles(get().sessionId, next)
   },
 
+  setAnswerScope: (kind, scope) => {
+    const current = get().answerScopes
+    if ((current[kind] ?? '') === scope) return
+    const next = { ...current }
+    if (scope) next[kind] = scope
+    else delete next[kind]
+    set({ answerScopes: next })
+    storeAnswerScopes(get().sessionId, next)
+  },
+
   /**
    * 切会话时把该会话上次的**本轮选择**装回来：勾了哪几个 AI + 各用什么模型 + 各用什么角色。
    *
@@ -105,6 +120,7 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
       answerAgents: agents,
       answerModels: readStoredAnswerModels(sessionId),
       answerRoles: readStoredAnswerRoles(sessionId),
+      answerScopes: readStoredAnswerScopes(sessionId),
     })
   },
 

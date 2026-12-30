@@ -150,6 +150,8 @@ export interface AgentSpec {
   model?: string
   /** 每栏角色说明（注入该栏系统提示；缺省 = 不注入） */
   role?: string
+  /** 每栏知识域（缺省 = 不限制；空 = 不下发） */
+  knowledge_scope?: string
 }
 
 /**
