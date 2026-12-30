@@ -717,7 +717,12 @@ class TestOpenPages:
                 ("OA-1", "小结", ["/f.pdf"]),
                 {"project_id": None},
             ),
-            ("open_invoice_page", "apps.oa_filing.services.oa_scripts.jtn.invoice.JtnInvoiceScript", ("OA-2",), {}),
+            (
+                "open_invoice_page",
+                "apps.oa_filing.services.oa_scripts.jtn.invoice.JtnInvoiceScript",
+                ("OA-2",),
+                {"amount": None, "memo": "", "project_id": ""},
+            ),
             ("open_stamp_page", "apps.oa_filing.services.oa_scripts.jtn.stamp.JtnStampScript", ("OA-3",), {}),
             (
                 "open_conflict_check_page",

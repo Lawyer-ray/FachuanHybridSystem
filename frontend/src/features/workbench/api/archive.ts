@@ -417,16 +417,13 @@ export async function getArchiveSession(sessionId: number): Promise<OAArchiveSes
 }
 
 /**
- * 申请开票：在服务端浏览器打开律所 OA 的开票申请页（登录 → 查案号 → 跳开票页）。
+ * 申请开票：服务端 Playwright 打开律所 OA 开票申请页，自动预填 普票/金额/备注（不提交）。
  *
- * ═══ 与 admin 的两条链路 ═══
- * admin 的「申请开票」（`contract/partials/finance.html`）优先走**本机浏览器直开**：
- * 合同已有律所ID（`law_firm_oa_guid`）时，直接拼 OA 的 FapiaoRequestReg 地址在新标签打开；
- * 没有才落到本函数这条服务端 Playwright 链路（登录 → 查案号 → 定位案件 → 开票页）。
- *
- * `law_firm_oa_guid` 已在 `ContractOut` 里（`deal.oaGuid`），所以两条链路前端都能走；
- * **判链路 / 开窗只在一处实现**：`src/lib/invoice-oa-open.ts`。
- * 这个函数只是那条实现的降级分支，不要在外面直接拼 OA 地址。
+ * ═══ 与 admin 同一条链路 ═══
+ * admin 的「申请开票」（`contract/partials/finance.html`）与前端三个入口都调本端点：
+ * 有律所ID（`law_firm_oa_guid`）直达 FapiaoRequestReg.aspx，否则按案号搜案进入，
+ * 进入后预填 发票类型=普票 / 未开票金额（回退固定律师费）/ 备注（案号-案件名称）。
+ * 调用入口统一在 `src/lib/invoice-oa-open.ts`，不要在外面直接拼 OA 地址。
  */
 export async function openInvoiceInOA(
   contractId: number,

@@ -1337,12 +1337,15 @@ class JTNAdapter(
         self,
         credential: Any,
         oa_case_number: str,
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
     ) -> None:
-        """打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。"""
+        """打开 OA 开票申请页并预填 普票/金额/备注，保持浏览器打开交给律师核对提交。"""
         from apps.oa_filing.services.oa_scripts.jtn.invoice import JtnInvoiceScript
 
         script = JtnInvoiceScript(account=str(credential.account), password=str(credential.password))
-        session = await script.open_page(oa_case_number)
+        session = await script.open_page(oa_case_number, amount=amount, memo=memo, project_id=project_id)
         await _cleanup_stale_sessions()
         self._opened_sessions.append(session)
         _active_browser_sessions.append(session)

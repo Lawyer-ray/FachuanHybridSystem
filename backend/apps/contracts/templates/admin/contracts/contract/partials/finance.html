@@ -197,14 +197,8 @@
 </div>
 
 <script>
-// 律所ID直开：合同已绑定律所ID（OA 案件 GUID）时，直接在用户浏览器新标签页打开
-// OA 申请开票页（用户本机浏览器自带网关会话）；未设置律所ID时回退服务端
-// Playwright 备用链路（查案号 → 搜索案件 → 打开开票页）。
-var LAW_FIRM_GUID = '{{ contract.law_firm_oa_guid|default_if_none:""|escapejs }}';
-var OA_INVOICE_DIRECT_URL = 'https://ims.jtn.com/invoice/FapiaoRequestReg.aspx?ProjectID='
-    + encodeURIComponent(LAW_FIRM_GUID)
-    + '&FirstModel=FINANCE&SecondModel=FINANCE002&ThirdModel=FINANCE002-04';
-
+// 申请开票统一走服务端 Playwright 半自动链路：服务端浏览器登录 OA 并进入开票申请页，
+// 自动预填 发票类型=普票 / 发票金额 / 备注（案号-案件名称），留给律师核对后提交。
 function _showToast(text, success) {
     var toast = document.createElement('div');
     toast.textContent = text;
@@ -215,13 +209,6 @@ function _showToast(text, success) {
 }
 
 function openInvoicePage(contractId) {
-    if (LAW_FIRM_GUID) {
-        window.open(OA_INVOICE_DIRECT_URL, '_blank');
-        _showToast('✓ 已在新标签页打开 OA 申请开票页', true);
-        return;
-    }
-
-    // 备用方案：无律所ID → 服务端 Playwright 半自动（先查案号再定位案件）
     var btn = document.getElementById('btn-open-invoice');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ 打开中...'; }
     var csrf = (window.FachuanCSRF && window.FachuanCSRF.getToken && window.FachuanCSRF.getToken()) || '';
@@ -233,7 +220,7 @@ function openInvoicePage(contractId) {
     .then(function(r) { return r.json(); })
     .then(function(data) {
         if (data.success) {
-            _showToast('✓ 浏览器已打开，请查看', true);
+            _showToast('✓ 浏览器已打开并已预填（发票类型/金额/备注），请核对后提交', true);
         } else {
             alert('打开失败: ' + (data.detail || data.message || '未知错误'));
         }

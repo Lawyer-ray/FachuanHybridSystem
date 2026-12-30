@@ -10,22 +10,21 @@
  *
  * 上提到 `lib/` 的原因：第三个入口在**另一个 feature**里。原地不动就得让
  * invoice-intake 深引办案域的内部文件，或者在首页**复制一份端点调用**——
- * 两者都会让「有律所ID 直开 / 没有才落服务端」这条判定漂成两套行为。
- * 这里只从办案域的桶出口 `@/features/workbench` 取 OA 原语与端点（跨域只走 index）。
+ * 两者都会让开票入口漂成两套行为。这里从办案域的桶出口 `@/features/workbench`
+ * 取 OA 原语与端点（跨域只走 index）。
  *
- * ═══ admin 的两条链路，这里一对一对齐 ═══
- * 1. **合同有律所ID（`law_firm_oa_guid`）** → 本机浏览器直拼 OA 的
- *    `FapiaoRequestReg.aspx?ProjectID=<GUID>` 新标签打开。律师浏览器本来就有 OA
- *    网关会话（飞连/SSO），秒开。
- * 2. **没有律所ID** → 服务端 Playwright（登录 → 查案号 → 搜到案件 → 打开开票页），
- *    几十秒，且窗口开在跑后端的那台机器上，不是本机。
+ * ═══ 服务端 Playwright 半自动预填 ═══
+ * 申请开票**一律**走服务端 Playwright 半自动链路：`POST /api/v1/oa-archive/open-invoice`
+ * —— 服务端浏览器登录 OA（有律所ID 直达开票申请页，否则按案号搜案），自动预填
+ * 发票类型=普票 / 发票金额（未开票金额优先，其次固定律师费）/ 备注（案号-案件名称），
+ * 窗口留给律师核对后自己提交（不自动保存/不提交）。不再本机直开让用户手填。
  *
  * 为什么不在这里弹 toast：各入口的呈现方式不同（发票行 toast、「办理」抽屉行内
  * ActionRun），结果只回给调用方，由它决定怎么说。
  */
 
 import { errMessage } from '@/lib/errors'
-import { oaGuidFromUrl, oaInvoiceUrl, openExternalTab, openInvoiceInOA } from '@/features/workbench'
+import { oaGuidFromUrl, openInvoiceInOA } from '@/features/workbench'
 
 /**
  * 律所ID 解析：契约字段（`law_firm_oa_guid`）优先，没落库才从 OA 链接的
@@ -39,35 +38,23 @@ export interface InvoiceOaOpened {
   ok: boolean
   /** 给人看的一句话结果（成功话术 / 失败原因），调用方原样呈现即可 */
   message: string
-  /** `direct` = 本机新标签页（秒开）· `server` = 服务端浏览器自动化（较慢） */
+  /** 固定 `server` = 服务端浏览器自动化（较慢，自动预填） */
   via: 'direct' | 'server'
 }
 
 /**
- * 打开 OA 开票申请页。
+ * 打开 OA 开票申请页并自动预填（发票类型=普票 / 金额 / 备注）。
  *
- * `direct` 分支必须在**用户点击的同一个同步栈**里调 `window.open`，否则会被弹窗拦截
- * —— 所以这里先判 guid、同步开窗，只有降级到服务端时才 `await`。
+ * 始终走服务端 Playwright 链路；有/无律所ID 由服务端根据合同字段决定直达还是搜案号。
  */
 export async function openInvoiceRequest(deal: {
   id: number
   oaGuid?: string | null
   oaUrl?: string | null
 }): Promise<InvoiceOaOpened> {
-  const guid = resolveOaGuid(deal)
-
-  if (guid) {
-    const ok = openExternalTab(oaInvoiceUrl(guid))
-    return {
-      ok,
-      via: 'direct',
-      message: ok ? '已在新标签页打开 OA 申请开票页' : 'OA 开票地址不是 http(s)，已阻止打开',
-    }
-  }
-
   try {
     const r = await openInvoiceInOA(deal.id)
-    return { ok: true, via: 'server', message: r.message || '已在服务端浏览器打开开票页' }
+    return { ok: true, via: 'server', message: r.message || '已打开 OA 开票申请页并预填，请核对后提交' }
   } catch (e) {
     return { ok: false, via: 'server', message: errMessage(e, '打开开票页失败') }
   }

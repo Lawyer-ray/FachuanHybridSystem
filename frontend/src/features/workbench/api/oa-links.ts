@@ -22,7 +22,12 @@ import { safeHttpUrl } from '@/lib/url'
 
 const OA_BASE = 'https://ims.jtn.com'
 
-/** 开票申请页（admin 用的同一串参数：FINANCE / FINANCE002 / FINANCE002-04） */
+/**
+ * 开票申请页 URL（ProjectID + FINANCE / FINANCE002 / FINANCE002-04）。
+ *
+ * 已不再用于开票入口：申请开票现统一走服务端 Playwright（`lib/invoice-oa-open.ts`
+ * → `openInvoiceInOA`），此处仅保留导出兼容旧引用与单测。
+ */
 export function oaInvoiceUrl(guid: string): string {
   return (
     `${OA_BASE}/invoice/FapiaoRequestReg.aspx?ProjectID=${encodeURIComponent(guid)}` +
