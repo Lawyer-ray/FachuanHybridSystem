@@ -41,6 +41,22 @@ class GsxtReportPort(Protocol):
         """
         ...
 
+    def start_takeover(
+        self,
+        *,
+        credential_id: int,
+        task_id: int,
+        user_id: int,
+        company_name: str,
+        credit_code: str = "",
+    ) -> dict[str, Any]:
+        """启动无头浏览器远程接管会话并挂后台推进协程。
+
+        Returns:
+            ``{"session_id", "status", "url"}``
+        """
+        ...
+
     def get_waiting_email_task(self, client_id: int) -> Any | None:
         """获取等待邮件的任务。
 

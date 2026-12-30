@@ -7,7 +7,15 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from apps.core.utils.outbound_guard import ALLOWED_HTTP_PORTS, OutboundTargetError, validate_outbound_url
+from apps.core.utils.outbound_guard import (
+    ALLOWED_HTTP_PORTS,
+    OutboundTargetError,
+    ValidatedOutboundURL,
+    parse_ip,
+    resolve_host_ips,
+    select_pinned_ip,
+    validate_outbound_url,
+)
 
 from .errors import McpServerInvalid
 
@@ -91,8 +99,26 @@ def validate_choice(value: str, *, valid: frozenset[str], label: str) -> str:
     return cleaned
 
 
-def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> str:
-    """校验远程 MCP 服务 URL（含 SSRF 公网守卫，禁止内网/回环/元数据/userinfo、仅放行 80/443 端口）。"""
+def _resolve_private_pinned_ip(host: str, resolver: object | None) -> str:
+    """本地联调分支解析可钉 IP：字面 IP 直接返回，域名解析失败时回退原主机名。"""
+    literal = parse_ip(host)
+    if literal is not None:
+        return str(literal)
+    try:
+        addresses = resolve_host_ips(host, resolver=resolver if callable(resolver) else None)
+    except (OSError, ValueError):
+        return host
+    if not addresses:
+        return host
+    return str(select_pinned_ip(addresses))
+
+
+def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> ValidatedOutboundURL:
+    """校验远程 MCP 服务 URL，返回带 ``pinned_ip`` / ``host_header`` / ``sni_hostname`` 的目标。
+
+    含 SSRF 公网守卫（禁止内网/回环/元数据/userinfo、仅放行 80/443 端口）；连接层必须用
+    返回的钉 IP 部件建连，禁止再按原域名二次解析 DNS（防 DNS 重绑定绕过守卫）。
+    """
     url = (raw_url or "").strip()
     if not url:
         raise McpServerInvalid("请填写 MCP 服务地址（URL）")
@@ -100,11 +126,27 @@ def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> str:
         raise McpServerInvalid("服务地址长度不能超过 512 个字符")
     if allow_private_targets():
         split = urlsplit(url)
-        if split.scheme.lower() not in ("http", "https") or not split.hostname:
+        scheme = split.scheme.lower()
+        if scheme not in ("http", "https") or not split.hostname:
             raise McpServerInvalid("服务地址必须是合法的 http:// 或 https:// URL")
         if split.username is not None or split.password is not None:
             raise McpServerInvalid("服务地址不得包含明文用户名或密码，请改用鉴权配置")
-        return url
+        try:
+            explicit_port = split.port
+        except ValueError as exc:
+            raise McpServerInvalid(f"服务地址未通过安全校验：{exc}") from exc
+        port = explicit_port if explicit_port is not None else (443 if scheme == "https" else 80)
+        host = split.hostname
+        return ValidatedOutboundURL(
+            url=url,
+            scheme=scheme,
+            host=host,
+            port=port,
+            explicit_port=explicit_port,
+            pinned_ip=_resolve_private_pinned_ip(host, resolver),
+            path=split.path,
+            query=split.query,
+        )
     try:
         validated = validate_outbound_url(
             url,
@@ -114,7 +156,7 @@ def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> str:
         )
     except OutboundTargetError as exc:
         raise McpServerInvalid(f"服务地址未通过安全校验：{exc}") from exc
-    return validated.url
+    return validated
 
 
 def validate_header_name(name: str) -> str:
