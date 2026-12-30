@@ -191,9 +191,9 @@ def get_profile(name: str = "default") -> BrowserProfile:  # pragma: no cover
 
 def _headless_linux_host() -> bool:
     """Linux 且没有任何显示服务（DISPLAY/WAYLAND_DISPLAY 均空）→ 有头浏览器必失败。"""
-    if not sys.platform.startswith("linux"):
-        return False
-    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    from .capabilities import detect_display_available
+
+    return not detect_display_available(sys.platform, os.environ)
 
 
 def _apply_headless_override(profile: BrowserProfile) -> BrowserProfile:  # pragma: no cover

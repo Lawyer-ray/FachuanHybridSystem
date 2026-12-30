@@ -405,6 +405,12 @@ def _register_app_routers() -> None:
 
     api_v1.add_router("/workflow", workflow_router, auth=JWTOrSessionAuth(), tags=["工作流引擎"])
 
+    from apps.core.api.browser_capabilities_api import router as browser_capabilities_router
+    from apps.core.api.browser_takeover_api import router as browser_takeover_router
+
+    api_v1.add_router("/browser-capabilities", browser_capabilities_router, auth=JWTOrSessionAuth(), tags=["系统"])
+    api_v1.add_router("/browser-takeover", browser_takeover_router, auth=JWTOrSessionAuth(), tags=["系统"])
+
 
 # 防止 uvicorn reload 导致重复注册 - 在 api_v1 对象上设置标志
 def _ensure_routers_registered() -> None:

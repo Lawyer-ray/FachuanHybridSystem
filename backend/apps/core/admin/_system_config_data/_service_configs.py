@@ -56,6 +56,13 @@ def get_scraper_configs() -> list[dict[str, Any]]:
             "value": "true",
             "is_secret": False,
         },
+        {
+            "key": "BROWSER_TAKEOVER_ENABLED",
+            "category": "scraper",
+            "description": "远程浏览器接管通道总开关（true=允许网页端创建无头 Chromium 接管会话；false=关闭）",
+            "value": "true",
+            "is_secret": False,
+        },
     ]
 
 
