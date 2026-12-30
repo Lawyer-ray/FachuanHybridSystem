@@ -72,6 +72,29 @@ def test_url_ssrf_guard_blocks_private_loopback_and_userinfo():
     assert ok_url == "https://mcp.example.com/v1/stream"
 
 
+def test_mcp_url_rejects_non_http_ports():
+    """外部 MCP URL 仅放行协议默认的 80/443 端口，非标端口拒绝（防认证用户盲端口探测 oracle）。"""
+    def public(_host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    for bad_url in (
+        "http://mcp.example.com:6379/mcp",
+        "http://mcp.example.com:22/mcp",
+        "https://mcp.example.com:8443/v1/stream",
+        "http://mcp.example.com:8080/mcp",
+        "https://mcp.example.com:9000/mcp",
+    ):
+        with pytest.raises(McpServerInvalid):
+            validate_mcp_url(bad_url, resolver=public)
+
+    for ok in (
+        "https://mcp.example.com/v1/stream",
+        "https://mcp.example.com:443/v1/stream",
+        "http://mcp.example.com:80/mcp",
+    ):
+        assert validate_mcp_url(ok, resolver=public) == ok
+
+
 def test_header_and_secret_validation():
     with pytest.raises(McpServerInvalid):
         validate_extra_headers({"Host": "evil.example.com"})
