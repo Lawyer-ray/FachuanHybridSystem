@@ -65,6 +65,49 @@ class GsxtReportAdapter:
             raise ValidationException(message=str(e), code="GSXT_LOGIN_FAILED") from e
         logger.info("启动国家企业信用信息公示系统登录: task_id=%s", task_id)
 
+    def start_takeover(
+        self,
+        *,
+        credential_id: int,
+        task_id: int,
+        user_id: int,
+        company_name: str,
+        credit_code: str = "",
+    ) -> dict[str, Any]:
+        """启动 GSXT 无头接管会话并挂后台推进协程。
+
+        跨模块异常收敛为本域异常：启动失败 → ValidationException（400），
+        浏览器不可用/超时 → ServiceUnavailableError（503）。
+        """
+        from apps.automation.services.gsxt.gsxt_takeover import GsxtTakeoverError, start_gsxt_takeover
+        from apps.core.exceptions import ServiceUnavailableError, ValidationException
+
+        account_credential_model = _get_account_credential_model()
+        credential = account_credential_model.objects.get(pk=credential_id)
+        try:
+            session = start_gsxt_takeover(
+                user_id=user_id,
+                credential=credential,
+                task_id=task_id,
+                company_name=company_name,
+                credit_code=credit_code,
+            )
+        except GsxtTakeoverError as e:
+            raise ValidationException(message=str(e), code="GSXT_TAKEOVER_FAILED") from e
+        except (OSError, TimeoutError, RuntimeError) as e:
+            logger.warning("gsxt_takeover_start_failed task_id=%s", task_id)
+            raise ServiceUnavailableError(
+                message="浏览器启动失败，请稍后重试或检查服务端 Chromium 安装",
+                code="GSXT_TAKEOVER_START_FAILED",
+                service_name="automation",
+            ) from e
+        logger.info("启动 GSXT 远程接管会话: task_id=%s session_id=%s", task_id, session.session_id)
+        return {
+            "session_id": str(session.session_id),
+            "status": str(session.status),
+            "url": str(getattr(session, "url", "") or ""),
+        }
+
     def get_waiting_email_task(self, client_id: int) -> Any | None:
         """获取等待邮件的任务。"""
         gsxt_report_task_model = _get_gsxt_report_task_model()

@@ -290,6 +290,7 @@ def test_gsxt_routes_registered_under_client_prefix() -> None:
     gsxt_paths = set(gsxt_router.path_operations)
     assert gsxt_paths == {
         "/clients/{client_id}/gsxt-report",
+        "/clients/{client_id}/gsxt-takeover",
         "/clients/{client_id}/gsxt-reports",
         "/gsxt-reports/{task_id}",
     }

@@ -76,10 +76,11 @@ export { withAuthToken, triggerDownload, API_BASE_URL } from './download'
 export {
   clientGsxtApi,
   submitGsxtReport,
+  startGsxtTakeover,
   listGsxtReports,
   getGsxtReport,
 } from './gsxt'
-export type { GsxtReportSubmit, GsxtReportTask } from './gsxt'
+export type { GsxtReportSubmit, GsxtReportTask, GsxtTakeoverSubmit } from './gsxt'
 
 export { lprApi, getLatestLprRate, calculateInterest } from './lpr'
 export type {
