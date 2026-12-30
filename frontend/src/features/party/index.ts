@@ -39,3 +39,17 @@ export { PartyLink } from './components/PartyLink'
  * 建档、改档、业务页弹窗共用一份——字段与后端校验规则只在这里维护一遍。
  */
 export { PartyFormFields } from './components/PartyFormFields'
+
+/**
+ * 小工具页（features/tools）复用的当事人能力：
+ * - 检索当事人（身份证合并归档时选人）；
+ * - 身份证正反面合并 / 归档（走后端 `identity-docs/merge-id-card` + `bind-merged`）；
+ * - 利冲检查 hook（`conflicts/check`，含 OA 登录态失效的 200+unknown 降级）。
+ *
+ * 只导出函数与类型，不新增第二份端点实现（路径权威仍在 `party/api.ts`）。
+ */
+export { listParties, mergeIdCardPdf, bindMergedIdentityDoc } from './api'
+export { EMPTY_FILTER } from './domain'
+export { CONFLICT_VERDICT, usePartyConflict } from './components/use-party-conflict'
+export type { ConflictHit, ConflictSide, ConflictVerdict, PartyConflictResult } from './components/use-party-conflict'
+export type { IdentityUploadResult, MergeIdCardResult, PartyListItem } from './types'

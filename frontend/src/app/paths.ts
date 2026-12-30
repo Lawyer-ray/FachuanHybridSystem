@@ -56,6 +56,8 @@ export const ROUTES = {
   clients: '/clients',
   /** 当事人 360（可外链、可收藏） */
   clientDetail: '/clients/:id',
+  /** 小工具页：法院短信 / 文书转换 / 文档解析 / 续封申请书 + 查企业 / 身份证合并 / 利冲检查 */
+  tools: '/tools',
 } as const
 
 /** 登录页（退出登录后跳这里） */
@@ -226,6 +228,11 @@ export function isProjectDetailPath(pathname: string): boolean {
  */
 export function isCaseDetailPath(pathname: string): boolean {
   return /^\/cases\/[^/]+/.test(pathname) || /^\/projects\/[^/]+\/cases\/[^/]+/.test(pathname)
+}
+
+/** 小工具页（客户常用工具集中入口） */
+export function tools(): string {
+  return ROUTES.tools
 }
 
 /** 设置页（系统状态 + 账号绑定） */

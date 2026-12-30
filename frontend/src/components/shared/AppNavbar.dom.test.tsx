@@ -80,6 +80,7 @@ function setupUi({ searchOpen = false }: { searchOpen?: boolean } = {}) {
           <Route path="/projects" element={<div>projects-page</div>} />
           <Route path="/projects/litigation" element={<div>litigation-page</div>} />
           <Route path="/projects/nonlitigation" element={<div>nonlitigation-page</div>} />
+          <Route path="/tools" element={<div>tools-page</div>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -131,7 +132,14 @@ describe('AppNavbar 渲染与全局检索', () => {
     // 收件箱已并入预处理：不应再出现独立的一级入口
     expect(screen.queryByRole('link', { name: '收件箱' })).toBeNull()
     expect(screen.getByRole('button', { name: /检索/ })).toBeTruthy()
+    expect(screen.getByRole('link', { name: '工具' }).getAttribute('href')).toBe('/tools')
     expect(screen.getByText('张律师')).toBeTruthy()
+  })
+
+  it('「工具」按钮：站内跳转到 /tools（右侧动作区固定入口）', async () => {
+    setupUi()
+    fireEvent.click(screen.getByRole('link', { name: '工具' }))
+    expect(await screen.findByText('tools-page')).toBeTruthy()
   })
 
   it('检索受控契约：searchOpen 驱动 GlobalSearch，点按钮回调 onSearchOpenChange(true)', () => {
@@ -206,6 +214,7 @@ describe('AppNavbar 手机端溢出菜单', () => {
     const items = [
       '新建项目（菜单）',
       '新建当事人（菜单）',
+      '小工具（菜单）',
       '全局检索（菜单）',
       '设置（菜单）',
       '退出登录（菜单）',
@@ -222,6 +231,13 @@ describe('AppNavbar 手机端溢出菜单', () => {
     const dividers = document.querySelectorAll('[data-slot="dropdown-menu-separator"]')
     expect(dividers).toHaveLength(1)
     dividers.forEach((el) => expect(el.className).toContain('border-t border-border'))
+  })
+
+  it('「小工具」菜单项跳转 /tools', async () => {
+    setupUi()
+    openMoreMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: '小工具（菜单）' }))
+    expect(await screen.findByText('tools-page')).toBeTruthy()
   })
 
   it('「全局检索」是手机唯一入口：点击打开检索面板', async () => {
@@ -328,6 +344,7 @@ function setupNav() {
             <Route path="/projects" element={<NeverReadyPage />} />
             <Route path="/projects/litigation" element={<div>litigation-page</div>} />
             <Route path="/projects/nonlitigation" element={<div>nonlitigation-page</div>} />
+          <Route path="/tools" element={<div>tools-page</div>} />
           </Routes>
         </Suspense>
       </MemoryRouter>
