@@ -111,6 +111,37 @@ class TestImportFromJson:
 
 
 @pytest.mark.django_db
+class TestLawyerImportLicensePdfPathGuard:
+    """安全审计 096-be-core-2：律师导入的 license_pdf 拒绝绝对路径与 .. 穿越。"""
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        ["/etc/passwd", "//etc/passwd", "C:\\placeholder\\a.pdf", "../../outside.pdf", "licenses/../../outside.pdf"],
+    )
+    def test_create_skips_illegal_license_pdf(self, bad_path: str) -> None:
+        LawyerImportService().import_from_json(
+            [{"username": "lawyer_path_create", "license_pdf": bad_path}], actor="admin"
+        )
+        lawyer = Lawyer.objects.get(username="lawyer_path_create")
+        assert not lawyer.license_pdf
+
+    def test_update_skips_illegal_license_pdf(self) -> None:
+        Lawyer.objects.create_user(username="lawyer_path_update", password="x")
+        LawyerImportService().import_from_json(
+            [{"username": "lawyer_path_update", "license_pdf": "licenses/../../outside.pdf"}], actor="admin"
+        )
+        lawyer = Lawyer.objects.get(username="lawyer_path_update")
+        assert not lawyer.license_pdf
+
+    def test_clean_backslash_path_normalized(self) -> None:
+        LawyerImportService().import_from_json(
+            [{"username": "lawyer_path_ok", "license_pdf": "licenses\\a.pdf"}], actor="admin"
+        )
+        lawyer = Lawyer.objects.get(username="lawyer_path_ok")
+        assert str(lawyer.license_pdf) == "licenses/a.pdf"
+
+
+@pytest.mark.django_db
 class TestMergeCredentials:
     def test_existing_site_skipped_new_site_created(self):
         firm = _firm()
