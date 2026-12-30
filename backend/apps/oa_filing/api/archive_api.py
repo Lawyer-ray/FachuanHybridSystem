@@ -14,6 +14,8 @@ from apps.oa_filing.schemas.archive_schemas import (
     ArchiveApplyIn,
     ArchiveLookupOut,
     ArchiveSessionOut,
+    InvoiceTakeoverIn,
+    InvoiceTakeoverOut,
     OpenInvoiceIn,
     OpenOAIn,
     OpenStampIn,
@@ -110,6 +112,88 @@ async def open_invoice_page(request: HttpRequest, payload: OpenInvoiceIn) -> dic
         payload.site_name,
     )
     return {"success": True, "message": "浏览器已打开并已预填（发票类型/金额/备注），请核对后提交"}
+
+
+START_URL = (
+    "https://ims.jtn.com/invoice/ProjectFapiaoRequest.aspx"
+    "?FirstModel=FINANCE&SecondModel=FINANCE002&ThirdModel=FINANCE002-04"
+)
+
+
+def _start_invoice_takeover_session(user_id: int, prep: Any, contract_id: int) -> Any:
+    """在非请求线程（thread_sensitive=False）启动无头接管会话。
+
+    为什么在这里：浏览器启动 + cookie 注入 + 预填（goto/搜案/写表单）阻塞几十秒，
+    不能挤占主事件循环；本函数不触 ORM（预填载荷在请求线程已算好）。
+    """
+    from playwright.async_api import Error as _PWError
+
+    from apps.core.services.browser.takeover import get_takeover_manager
+    from apps.oa_filing.services.invoice_prefill import InvoicePrepareError, OASessionMissingError
+
+    try:
+        return get_takeover_manager().start_for_user(
+            user_id,
+            START_URL,
+            cookie_injector=prep.cookie_injector,
+            prepare=prep.prepare,
+        )
+    except (OASessionMissingError, InvoicePrepareError):
+        raise
+    except ValueError as exc:
+        raise InvoicePrepareError(str(exc)) from exc
+    except (OSError, TimeoutError, RuntimeError, _PWError) as exc:
+        from apps.core.exceptions import ServiceUnavailableError
+
+        logger.warning("invoice_takeover_start_failed contract_id=%s user_id=%s", contract_id, user_id)
+        raise ServiceUnavailableError(
+            message="浏览器启动失败，请稍后重试或检查服务端 Chromium 安装",
+            code="BROWSER_TAKEOVER_START_FAILED",
+            service_name="oa_filing",
+        ) from exc
+
+
+@router.post("/invoice-takeover", response=InvoiceTakeoverOut)
+async def invoice_takeover(request: HttpRequest, payload: InvoiceTakeoverIn) -> Any:
+    """为「申请开票」启动无头接管会话：登录态注入 → 直达/案号搜索 → 预填（不提交）。
+
+    与旧 `open-invoice`（有头窗口）并行保留，admin 财务页仍用旧端点；纯网页端调本端点
+    拿 `session_id` 后打开 `BrowserTakeoverDialog` 让律师在页面内核对并自己点保存。
+    登录态缺失/失效不在无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。
+    """
+    from apps.core.security.admin_access import get_request_user
+    from apps.oa_filing.services.invoice_prefill import InvoiceTakeoverPrep
+
+    user = get_request_user(request)
+    user_id = getattr(user, "id", None)
+    if user_id is None:
+        from ninja.errors import HttpError
+
+        raise HttpError(401, "未登录")
+
+    service = _get_task_executor_service()
+    # DB 查询 + 能力探测（SystemConfig）在请求线程（thread_sensitive 默认 True）
+    prep: InvoiceTakeoverPrep = await sync_to_async(service.prepare_invoice_takeover)(
+        payload.contract_id,
+        user,
+        payload.site_name,
+    )
+    # 浏览器启动 + 预填阻塞几十秒：thread_sensitive=False（_ALLOWED_CALLS 已登记，不触库）
+    session = await sync_to_async(_start_invoice_takeover_session, thread_sensitive=False)(
+        int(user_id), prep, payload.contract_id
+    )
+    logger.info(
+        "invoice_takeover_started session_id=%s user_id=%s contract_id=%s",
+        session.session_id,
+        user_id,
+        payload.contract_id,
+    )
+    return InvoiceTakeoverOut(
+        session_id=session.session_id,
+        status=session.status,
+        url=session.url,
+        contract_id=payload.contract_id,
+    )
 
 
 @router.post("/open-stamp")

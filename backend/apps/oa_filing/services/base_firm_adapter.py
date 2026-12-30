@@ -78,6 +78,23 @@ class ArchiveAdapter(Protocol):
         """
         ...
 
+    def build_invoice_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
+    ) -> tuple[Any, Any]:
+        """构造开票远程接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        无头接管会话由 core 管理（不认识业务）；业务层通过本方法把「注入 OA 登录态」与
+        「直达/搜案 + 预填（不点保存）」交给会话启动流程。登录态缺失/失效须抛
+        可读 400 异常（OASessionMissingError），绝不在无头会话里阻塞等扫码。
+        """
+        ...
+
     async def open_stamp_page(
         self,
         credential: Any,

@@ -435,3 +435,22 @@ describe('BrowserTakeoverDialog：关闭与失败重试', () => {
     await waitForReadyImage()
   })
 })
+
+
+describe('BrowserTakeoverDialog：sessionId 模式（接管已存在的会话）', () => {
+  it('传入 sessionId：不调 startTakeoverSession，直接 pollTakeoverFrame 并渲染画面', async () => {
+    renderDialog({ url: '', sessionId: 'sess-existing' })
+    const img = await screen.findByAltText('远程浏览器画面')
+    expect(img.getAttribute('src')).toBe('data:image/jpeg;base64,AAAA')
+    expect(apiMock.startTakeoverSession).not.toHaveBeenCalled()
+    expect(apiMock.pollTakeoverFrame).toHaveBeenCalledWith('sess-existing', 0)
+  })
+
+  it('sessionId 模式点「结束接管」：closeTakeoverSession(sessionId) 且 onClose 被调', async () => {
+    const { onClose } = renderDialog({ url: '', sessionId: 'sess-existing' })
+    await screen.findByAltText('远程浏览器画面')
+    fireEvent.click(screen.getByRole('button', { name: '结束接管' }))
+    await waitFor(() => expect(apiMock.closeTakeoverSession).toHaveBeenCalledWith('sess-existing'))
+    expect(onClose).toHaveBeenCalled()
+  })
+})

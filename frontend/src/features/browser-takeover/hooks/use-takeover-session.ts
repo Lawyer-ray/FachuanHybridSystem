@@ -5,8 +5,14 @@
  * 会话启动、StrictMode 幂等、帧轮询中断、关闭清理都是与视图无关的状态机，放这里
  * 可单独测试也不让弹窗组件膨胀。
  *
+ * 两种会话来源：
+ * - `url` 模式（默认）：打开时 POST `startTakeoverSession(url)` 新建会话；
+ * - `sessionId` 模式：后端已建好会话（如申请开票预填好表单的接管会话），
+ *   有值时**不调 `startTakeoverSession`**，直接接该 id 轮询帧与注入输入；
+ *   关闭时仍 `closeTakeoverSession(id)`。
+ *
  * 生命周期要点：
- * - 只有 `open && url` 且 `url` / `restartSeq` 变化时才启动会话；同一 key 的 in-flight
+ * - 只有 `open && (url || sessionId)` 且 `url` / `sessionId` / `restartSeq` 变化时才启动会话；同一 key 的 in-flight
  *   POST 复用同一个 promise（StrictMode 的 setup → cleanup → setup 假卸载不会重复起会话）。
  *   多个代际挂到同一 promise 时用 `settled` 标志保证只有第一个回调消费结果，其余直接退出。
  * - 被放弃的启动（close / restart / 换 url / 卸载）结果落地时若已无人接管，就立刻
@@ -37,6 +43,8 @@ export type TakeoverState = 'idle' | 'starting' | 'running' | 'failed' | 'closed
 export interface UseTakeoverSessionOptions {
   open: boolean
   url: string
+  /** 接管已存在的会话（优先于 url 模式）：有值时不再调 startTakeoverSession */
+  sessionId?: string | null
   onTitle?: (title: string) => void
   /** 轮询间隔毫秒：负数=单次后停止，0=立即续下一轮；默认真实环境 0、测试环境 -1 */
   pollIntervalMs?: number
@@ -72,6 +80,7 @@ interface InflightStart {
 export function useTakeoverSession({
   open,
   url,
+  sessionId: attachedSessionId = null,
   onTitle,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
 }: UseTakeoverSessionOptions): UseTakeoverSessionResult {
@@ -98,7 +107,8 @@ export function useTakeoverSession({
 
   // ── 启动 / 关闭 ──────────────────────────────────────────────────
   useEffect(() => {
-    if (!open || !url) {
+    const attached = (attachedSessionId ?? '').trim()
+    if (!open || (!url && !attached)) {
       activeRef.current = false
       setState('idle')
       setSessionId(null)
@@ -113,8 +123,6 @@ export function useTakeoverSession({
     }
 
     activeRef.current = true
-    const key = `${url}#${restartSeq}`
-    setState('starting')
     setError(null)
     setTitle('')
     titleRef.current = ''
@@ -123,6 +131,24 @@ export function useTakeoverSession({
     setWidth(null)
     setHeight(null)
 
+    if (attached) {
+      // 接已存在的会话：不新建，直接进入轮询；关闭由下面 cleanup 负责
+      inflightRef.current = null
+      sessionIdRef.current = attached
+      setSessionId(attached)
+      setState('running')
+      return () => {
+        activeRef.current = false
+        const id = sessionIdRef.current
+        sessionIdRef.current = null
+        if (id) {
+          void closeTakeoverSession(id).catch(() => {})
+        }
+      }
+    }
+
+    setState('starting')
+    const key = `${url}#${restartSeq}`
     let inflight = inflightRef.current
     if (!inflight || inflight.key !== key) {
       inflight = { key, promise: startTakeoverSession(url), settled: false }
@@ -170,7 +196,7 @@ export function useTakeoverSession({
         void closeTakeoverSession(id).catch(() => {})
       }
     }
-  }, [open, url, restartSeq])
+  }, [open, url, attachedSessionId, restartSeq])
 
   // ── 帧长轮询循环（拿到 sessionId 后）──────────────────────────────
   useEffect(() => {

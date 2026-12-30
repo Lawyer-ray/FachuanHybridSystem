@@ -25,6 +25,22 @@ class OpenInvoiceIn(Schema):
     site_name: str = DEFAULT_SITE_NAME
 
 
+class InvoiceTakeoverIn(Schema):
+    """申请开票远程接管会话准备入参（与 OpenInvoiceIn 同口径）。"""
+
+    contract_id: int
+    site_name: str = DEFAULT_SITE_NAME
+
+
+class InvoiceTakeoverOut(Schema):
+    """申请开票远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。"""
+
+    session_id: str
+    status: str
+    url: str
+    contract_id: int | None = None
+
+
 class OpenStampIn(Schema):
     case_id: int
     site_name: str = DEFAULT_SITE_NAME
