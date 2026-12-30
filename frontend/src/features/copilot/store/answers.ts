@@ -27,8 +27,10 @@
 import {
   readStoredAnswerAgents,
   readStoredAnswerModels,
+  readStoredAnswerRoles,
   storeAnswerAgents,
   storeAnswerModels,
+  storeAnswerRoles,
 } from '../persistence'
 import { MAX_ANSWERS } from '../domain'
 import type { CopilotState } from '../types'
@@ -40,6 +42,8 @@ export type AnswersSlice = Pick<
   | 'toggleAnswerAgent'
   | 'answerModels'
   | 'setAnswerModel'
+  | 'answerRoles'
+  | 'setAnswerRole'
   | 'hydrateAnswerSelection'
   | 'seedAnswerModel'
 >
@@ -47,6 +51,7 @@ export type AnswersSlice = Pick<
 export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
   answerAgents: [],
   answerModels: {},
+  answerRoles: {},
 
   toggleAnswerAgent: (kind) => {
     const current = get().answerAgents
@@ -77,8 +82,18 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
     storeAnswerModels(get().sessionId, next)
   },
 
+  setAnswerRole: (kind, role) => {
+    const current = get().answerRoles
+    if ((current[kind] ?? '') === role) return
+    const next = { ...current }
+    if (role) next[kind] = role
+    else delete next[kind]
+    set({ answerRoles: next })
+    storeAnswerRoles(get().sessionId, next)
+  },
+
   /**
-   * 切会话时把该会话上次的**本轮选择**装回来：勾了哪几个 AI + 各用什么模型。
+   * 切会话时把该会话上次的**本轮选择**装回来：勾了哪几个 AI + 各用什么模型 + 各用什么角色。
    *
    * 两件事一起装：只装模型不装勾选，会出现「模型记着 qoder、这一轮却只跑会话默认」
    * 这种自相矛盾的界面。模型为空 = 还没选过 → 交给 {@link seedAnswerModel} 用
@@ -86,7 +101,11 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
    */
   hydrateAnswerSelection: (sessionId) => {
     const agents = readStoredAnswerAgents(sessionId).slice(0, MAX_ANSWERS)
-    set({ answerAgents: agents, answerModels: readStoredAnswerModels(sessionId) })
+    set({
+      answerAgents: agents,
+      answerModels: readStoredAnswerModels(sessionId),
+      answerRoles: readStoredAnswerRoles(sessionId),
+    })
   },
 
   /**

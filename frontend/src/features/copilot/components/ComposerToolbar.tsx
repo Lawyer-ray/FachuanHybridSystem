@@ -34,9 +34,11 @@ export function ComposerToolbar({
   backendsState,
   answerAgents,
   answerModels,
+  answerRoles,
   defaultAgentKind,
   onToggleAnswerAgent,
   onSelectAnswerModel,
+  onSelectAnswerRole,
   onRefreshBackends,
   answerDisabled,
   answerHint,
@@ -59,12 +61,16 @@ export function ComposerToolbar({
   answerAgents: string[]
   /** 各栏指定的模型（`kind → 模型名`；没有键 = 平台默认） */
   answerModels: Record<string, string>
+  /** 各栏指定的角色注入文本（`kind → role`；没有键 = 不发送 role） */
+  answerRoles: Record<string, string>
   /** 会话默认后端 kind（菜单里标「默认」） */
   defaultAgentKind: string
   /** 选中/取消一个 agent（顺序 = 栏的左右顺序） */
   onToggleAnswerAgent: (kind: string) => void
   /** 给某一栏指定模型（空串 = 取消指定） */
   onSelectAnswerModel: (kind: string, model: string) => void
+  /** 给某一栏指定角色（空串 = 取消指定） */
+  onSelectAnswerRole: (kind: string, role: string) => void
   /** 某一行登录成功后重新拉后端清单 */
   onRefreshBackends?: () => void
   /** 流式中 / 发送中：本轮已开流，改了只会让按钮与已发出的那一轮对不上 */
@@ -112,11 +118,13 @@ export function ComposerToolbar({
         backendsState={backendsState}
         selected={answerAgents}
         models={answerModels}
+        roles={answerRoles}
         defaultKind={defaultAgentKind}
         disabled={answerDisabled}
         hint={answerHint}
         onToggle={onToggleAnswerAgent}
         onSelectModel={onSelectAnswerModel}
+        onSelectRole={onSelectAnswerRole}
         onRefreshBackends={onRefreshBackends}
       />
       <button
