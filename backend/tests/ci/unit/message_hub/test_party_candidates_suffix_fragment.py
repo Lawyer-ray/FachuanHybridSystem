@@ -25,8 +25,10 @@ OCR 把银行名断成了两行：
 from __future__ import annotations
 
 from apps.message_hub.services.inbox_archive_service import (
+    _is_envelope_page,
     _is_usable_party,
     _labeled_party_names,
+    _normalize_labeled_person,
     _normalize_party,
     _party_candidates,
 )
@@ -103,6 +105,54 @@ class TestLabeledPartyNames:
         assert _labeled_party_names([line]) == ["佛山市某某塑料制品有限公司"]
 
 
+class TestLabeledNaturalPerson:
+    """字段位上的自然人姓名（没有机构后缀，不能走 ``_normalize_party`` 的机构校验）。"""
+
+    def test_natural_person_names_are_accepted_at_label_positions(self) -> None:
+        pages = ["甲方：张三", "委托人姓名 张三", "被告：李四"]
+        assert _labeled_party_names(pages) == ["张三", "李四"]
+        assert _party_candidates(pages) == ["张三", "李四"]
+
+    def test_natural_person_name_with_middle_dot(self) -> None:
+        assert _labeled_party_names(["甲方：古丽·买提"]) == ["古丽·买提"]
+        assert _normalize_labeled_person("·张三") == ""
+        assert _normalize_labeled_person("张·") == ""
+
+    def test_party_candidates_include_labeled_person(self) -> None:
+        pages = ["甲方：张三", "被告：李四", "某某饲料实业有限公司 诉 张三"]
+        names = _party_candidates(pages)
+        assert names[:2] == ["张三", "李四"]
+        assert "某某饲料实业有限公司" in names
+
+    def test_empty_or_noise_labels_are_rejected(self) -> None:
+        pages = ["甲方：", "甲方：双方", "被告：答辩", "第三人：本人", "甲方：签名", "甲方：盖章"]
+        assert _labeled_party_names(pages) == []
+
+    def test_label_word_itself_is_not_a_person(self) -> None:
+        for word in ("甲方", "乙方", "委托人", "原告", "被告", "第三人", "当事人", "申请人", "被申请人"):
+            assert _normalize_labeled_person(word) == ""
+
+    def test_org_label_still_goes_through_org_branch(self) -> None:
+        assert _labeled_party_names(["甲方：某某有限公司"]) == ["某某有限公司"]
+        assert _party_candidates(["甲方：某某有限公司"]) == ["某某有限公司"]
+
+    def test_org_with_parentheses_is_not_truncated_into_person(self) -> None:
+        assert _labeled_party_names(["甲方：某某（广州）科技有限公司"]) == ["某某（广州）科技有限公司"]
+
+    def test_our_firm_and_law_firm_are_rejected(self) -> None:
+        assert _labeled_party_names(["甲方：本所", "甲方：我方", "甲方：某某律师事务所"]) == []
+
+    def test_person_name_with_parenthesized_note_is_cleaned(self) -> None:
+        assert _labeled_party_names(["甲方：张三（身份证号：123）"]) == ["张三"]
+        assert _labeled_party_names(["甲方：张三 地址：某市"]) == ["张三"]
+
+    def test_person_name_is_deduped(self) -> None:
+        assert _labeled_party_names(["甲方：张三", "委托人：张三", "委托人姓名 张三"]) == ["张三"]
+
+    def test_labeled_person_does_not_change_org_normalizer(self) -> None:
+        assert _normalize_party("张三") == ""
+
+
 class TestLeadNoiseIsStripped:
     """正文里紧贴名字的过渡词不能被吃进名字（否则 icontains 一条也查不到）。"""
 
@@ -134,3 +184,34 @@ class TestCourtDocumentParties:
         # 本所（乙方）必须被排除，委托人与其相对方必须在
         assert names[0] == "佛山市某某塑料制品有限公司"
         assert not any("律师事务所" in name for name in names)
+
+
+class TestDeliveryNoiseIsNotParty:
+    """投递面单 / 银行账户行里的机构名不是当事人（2026-12-30 真机：信封制造单位成了当事人）。"""
+
+    def test_manufacturer_line_is_not_a_candidate(self) -> None:
+        pages = ["制造单位：某某纸业有限公司\n顺丰速运 运单号 SF0001", "甲方：张三"]
+        assert _party_candidates(pages) == ["张三"]
+
+    def test_bank_account_line_is_not_a_candidate(self) -> None:
+        pages = ["开户行：某某银行股份有限公司广州某某支行\n账号：6222000000000000", "甲方：张三"]
+        names = _party_candidates(pages)
+        assert "张三" in names
+        assert not any("银行" in name for name in names)
+
+    def test_envelope_page_whole_page_skipped(self) -> None:
+        pages = [
+            "顺丰速运 运单号 SF0001\n制造单位：某某包装材料有限公司\n收件人：张三\n寄件人：某某公司",
+            "甲方：李四",
+        ]
+        names = _party_candidates(pages)
+        assert names == ["李四"]
+
+    def test_two_logistics_signals_without_legal_signal_is_envelope(self) -> None:
+        envelope = "制造单位：某某包装材料有限公司\n顺丰速运 运单号 SF0001"
+        assert _party_candidates([envelope]) == []
+        assert _is_envelope_page(envelope) is True
+
+    def test_one_signal_or_legal_signal_is_not_envelope(self) -> None:
+        assert _is_envelope_page("制造单位：某某包装材料有限公司") is False
+        assert _is_envelope_page("甲方：张三\n顺丰速运 运单号 SF0001") is False
