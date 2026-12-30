@@ -25,13 +25,13 @@ from apps.contracts.services.contract.intake.party_extract import (
 pytestmark = pytest.mark.unit
 
 _SAMPLE_TEXT = (
-    "虚构市中级人民法院\n（2026）虚构行终1号\n上诉人（原审原告）：张虚构\n被上诉人（原审被告）：虚构区住房和城乡建设局"
+    "虚构市中级人民法院\n（20XX）虚构字1号\n上诉人（原审原告）：张虚构\n被上诉人（原审被告）：虚构区住房和城乡建设局"
 )
 
 _THREE_PARTIES = {
     "document_kind": "judgment",
     "court_name": "虚构市中级人民法院",
-    "case_number": "（2026）虚构行终1号",
+    "case_number": "（20XX）虚构字1号",
     "case_type_hint": "administrative",
     "trial_level_hint": "二审",
     "parties": [
@@ -93,7 +93,7 @@ class TestExtractPartiesFromText:
             text=_SAMPLE_TEXT, filename="判决书.png", model_id="test-model", budget_seconds=30
         )
         assert extraction.document_kind == "judgment"
-        assert extraction.case_number == "（2026）虚构行终1号"
+        assert extraction.case_number == "（20XX）虚构字1号"
         assert len(extraction.parties) == 3
         first = extraction.parties[0]
         assert first.legal_status == "appellant"

@@ -26,7 +26,7 @@ _OK_RESULT: dict[str, Any] = {
     "verdict": {
         "document_kind": "judgment",
         "court_name": "虚构市中级人民法院",
-        "case_number": "（2026）虚构行终1号",
+        "case_number": "（20XX）虚构字1号",
         "case_type_hint": "administrative",
         "trial_level_hint": "second_trial",
         "parties": [
