@@ -172,7 +172,7 @@ bash scripts/ops/offline/verify-offline-bundle.sh --arch aarch64 /opt/xinchuang-
 - CI 证明：`.github/workflows/aarch64-ci.yml` 在 GitHub 免费 arm64 runner（`ubuntu-24.04-arm`）上：
   1. `uv export --frozen --no-dev` → `uv pip compile --python-platform aarch64-manylinux_2_34 --python-version 3.12 --only-binary :all: --no-deps` 解析全部生产闭包（实测 254 包）；
   2. 新建 venv 真装 + `import` 冒烟 `onnxruntime / cv2 / fitz / psycopg / cryptography / numpy / caio`。
-- **整机未实测**：尚未在真实 aarch64 服务器跑「解包 → 装系统包 → venv 离线安装 → 启服务 → 浏览器回归」全链路（见 `scripts/ops/xinchuang/SUPPORT_MATRIX.md` 的 openEuler 24.03 aarch64 行）。
+- **整机环境已实测（轮子层）**：已在 openEuler 24.03 aarch64 整机 VM（qemu-system-aarch64 TCG，4 vCPU / 8 GiB）验证 aarch64 轮子（cryptography 51.0.1 / onnxruntime 1.32.0 / psycopg-binary 3.3.11）可装可 import（详见 `scripts/ops/xinchuang/README.md`「openEuler 24.03 aarch64 整机实测（qemu-system-aarch64 TCG）」）；**整机法穿部署仍未实测**：尚未在真实 aarch64 机器跑「解包 → 装系统包 → venv 离线安装 → 启服务 → 浏览器回归」全链路（见 `scripts/ops/xinchuang/SUPPORT_MATRIX.md` 的 openEuler 24.03 aarch64 行）。
 - `ms-playwright.tar.gz` 是按构建机自己 `~/.cache/ms-playwright` 打包的，**架构与构建机一致**：在 x86 构建机上跑 `--arch aarch64` 时该 tar 仍是 x86_64 Chromium（脚本仍会打进去，属已知限制：arm 目标机请再另备 arm64 Chromium 包，或设 `PLAYWRIGHT_BROWSERS_PATH` 指向空目录跳过）。
 
 ## 实测结果（2026-12-30，Ubuntu 26.04 宿主机构建 + 校验）
