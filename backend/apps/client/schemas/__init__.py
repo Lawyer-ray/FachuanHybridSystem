@@ -30,6 +30,11 @@ from .enterprise_schemas import (
     EnterpriseCompanyProfileOut,
     EnterpriseCompanySearchOut,
     EnterpriseDuplicateClientOut,
+    EnterprisePartyEnrichCandidateOut,
+    EnterprisePartyEnrichIn,
+    EnterprisePartyEnrichItemOut,
+    EnterprisePartyEnrichOut,
+    EnterprisePartyEnrichPartyIn,
 )
 from .identity_doc_schemas import (
     BindMergedDocIn,
@@ -66,6 +71,11 @@ __all__ = [
     "EnterpriseCompanyProfileOut",
     "EnterpriseCompanySearchOut",
     "EnterpriseDuplicateClientOut",
+    "EnterprisePartyEnrichCandidateOut",
+    "EnterprisePartyEnrichIn",
+    "EnterprisePartyEnrichItemOut",
+    "EnterprisePartyEnrichOut",
+    "EnterprisePartyEnrichPartyIn",
     "IdCardValidateIn",
     "IdCardValidateOut",
     "IdentityDocDetailOut",
