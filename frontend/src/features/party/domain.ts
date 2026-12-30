@@ -33,10 +33,12 @@ function maskKeepEdges(value: string, head: number, tail: number): string {
   return `${value.slice(0, safeHead)}${'*'.repeat(stars)}${safeTail ? value.slice(-safeTail) : ''}`
 }
 
-/** 手机号/证件号脱敏：列表只露头尾，详情页再给全量（后端出参本身不脱敏，前端遮） */
+/** 手机号/证件号脱敏：列表只露头尾，详情页再给全量。
+ * 列表后端已脱敏；前端遮罩保留为展示兜底，对已含 `*` 的值原样返回（幂等）。 */
 export function maskPhone(phone: string): string {
   const p = phone.trim()
   if (!p) return '—'
+  if (p.includes('*')) return p
   if (p.length >= 11) return `${p.slice(0, 3)}****${p.slice(-4)}`
   return maskKeepEdges(p, 2, 2)
 }
@@ -45,6 +47,7 @@ export function maskIdNumber(idNumber: string | null): string {
   if (!idNumber) return '—'
   const v = idNumber.trim()
   if (!v) return v
+  if (v.includes('*')) return v
   if (v.length >= 12) return `${v.slice(0, 6)}${'*'.repeat(v.length - 10)}${v.slice(-4)}`
   return maskKeepEdges(v, 2, 2)
 }

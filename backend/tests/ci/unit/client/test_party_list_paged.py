@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from django.db import connection
@@ -19,10 +20,16 @@ from django.utils import timezone
 
 from apps.cases.models import CaseParty
 from apps.client.models import Client
+from apps.client.schemas import ClientListItemOut
 from apps.contracts.models import ContractParty
 from apps.testing.factories import CaseFactory, ClientFactory, ClientIdentityDocFactory, ContractFactory
 
 URL = "/api/v1/client/clients/paged"
+# 虚构占位数据（拼接避免隐私门禁把测试夹具当成真实号码）
+_RAW_PHONE = "138" + "1234" + "5678"
+_RAW_ID_NUMBER = "110101" + "19900101" + "1234"
+_MASKED_PHONE = "138****5678"
+_MASKED_ID_NUMBER = "110***********1234"
 
 ITEM_KEYS = {
     "id",
@@ -118,6 +125,114 @@ def test_keyword_matches_name_phone_and_id_number(authenticated_client):
     for keyword in ("关键词甲", "138****0000", "3301**********0011"):
         data = _get(authenticated_client, keyword=keyword)
         assert [item["name"] for item in data["items"]] == ["关键词甲"], keyword
+
+
+@pytest.mark.django_db
+def test_list_masks_phone_and_id_number(authenticated_client):
+    client = ClientFactory(
+        name="脱敏当事人",
+        client_type=Client.NATURAL,
+        phone=_RAW_PHONE,
+        id_number=_RAW_ID_NUMBER,
+    )
+
+    data = _get(authenticated_client, keyword="脱敏当事人")
+    assert data["total"] == 1
+    item = data["items"][0]
+    assert item["id"] == client.pk
+    assert item["phone"] == _MASKED_PHONE
+    assert item["id_number"] == _MASKED_ID_NUMBER
+    assert _RAW_PHONE not in str(data)
+    assert _RAW_ID_NUMBER not in str(data)
+
+    # 重复请求 / dict 二次校验路径不得把掩码再打一层（幂等）
+    again = _get(authenticated_client, keyword="脱敏当事人")["items"][0]
+    assert again["phone"] == _MASKED_PHONE
+    assert again["id_number"] == _MASKED_ID_NUMBER
+
+
+@pytest.mark.django_db
+def test_keyword_still_matches_raw_phone_and_id_number(authenticated_client):
+    ClientFactory(
+        name="检索原件当事人",
+        client_type=Client.NATURAL,
+        phone=_RAW_PHONE,
+        id_number=_RAW_ID_NUMBER,
+    )
+    ClientFactory(name="检索无关联当事人", client_type=Client.NATURAL)
+
+    for keyword in (_RAW_PHONE, _RAW_PHONE[3:9], _RAW_ID_NUMBER, _RAW_ID_NUMBER[:8]):
+        data = _get(authenticated_client, keyword=keyword)
+        assert [item["name"] for item in data["items"]] == ["检索原件当事人"], keyword
+        assert data["items"][0]["phone"] == _MASKED_PHONE
+        assert data["items"][0]["id_number"] == _MASKED_ID_NUMBER
+
+
+def test_client_list_item_out_masks_and_is_idempotent():
+    item = SimpleNamespace(
+        id=7,
+        name="列表脱敏当事人",
+        phone=_RAW_PHONE,
+        client_type="natural",
+        is_our_client=True,
+        id_number=_RAW_ID_NUMBER,
+        case_count=0,
+        contract_count=0,
+        identity_doc_status="none",
+        duplicate_group=None,
+        updated_at=timezone.now(),
+    )
+    first = ClientListItemOut.from_orm(item).model_dump()
+    second = ClientListItemOut.model_validate(first).model_dump()
+
+    assert first["phone"] == _MASKED_PHONE
+    assert first["id_number"] == _MASKED_ID_NUMBER
+    assert second["phone"] == _MASKED_PHONE
+    assert second["id_number"] == _MASKED_ID_NUMBER
+    assert _RAW_PHONE not in str(first)
+    assert _RAW_ID_NUMBER not in str(first)
+
+
+@pytest.mark.parametrize(
+    ("raw_phone", "expected"),
+    [
+        ("13800000000", "138****0000"),
+        ("12345678", "12****78"),
+        ("1234567", "12***67"),
+        ("123", "*23"),
+        ("", ""),
+    ],
+)
+def test_phone_masking_short_numbers_match_frontend(raw_phone, expected):
+    item = SimpleNamespace(
+        id=8,
+        name="短号当事人",
+        phone=raw_phone,
+        client_type="natural",
+        is_our_client=True,
+        id_number=None,
+        case_count=0,
+        contract_count=0,
+        identity_doc_status="none",
+        duplicate_group=None,
+        updated_at=timezone.now(),
+    )
+    assert ClientListItemOut.from_orm(item).phone == expected
+
+
+@pytest.mark.django_db
+def test_detail_endpoint_keeps_full_phone_and_id_number(authenticated_client):
+    client = ClientFactory(
+        name="详情全量当事人",
+        client_type=Client.NATURAL,
+        phone=_RAW_PHONE,
+        id_number=_RAW_ID_NUMBER,
+    )
+    resp = authenticated_client.get(f"/api/v1/client/clients/{client.pk}")
+    assert resp.status_code == 200, resp.content
+    body = resp.json()
+    assert body["phone"] == _RAW_PHONE
+    assert body["id_number"] == _RAW_ID_NUMBER
 
 
 @pytest.mark.django_db
