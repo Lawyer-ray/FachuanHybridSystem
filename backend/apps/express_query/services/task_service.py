@@ -136,7 +136,8 @@ def list_session_summaries(user: Any) -> list[dict[str, Any]]:
     """当前用户两个承运商（sf/ems）的会话摘要，固定顺序。"""
     from apps.express_query.services.session_service import load_session_storage_state_exists
 
-    user_id = getattr(user, "id", None)
+    user_id_raw = getattr(user, "id", None)
+    user_id = int(user_id_raw) if user_id_raw is not None else 0
     rows = {s.carrier_type: s for s in ExpressSession.objects.filter(lawyer_id=user_id, carrier_type__in=["sf", "ems"])}
     summaries: list[dict[str, Any]] = []
     for carrier in (ExpressCarrierType.SF, ExpressCarrierType.EMS):
@@ -160,7 +161,8 @@ def ensure_express_login_ready(user: Any, carrier_type: str) -> None:
     """校验当前用户对应承运商的会话已 active 且 storage_state 已落盘。"""
     from apps.express_query.services.session_service import load_session_storage_state_exists
 
-    user_id = getattr(user, "id", None)
+    user_id_raw = getattr(user, "id", None)
+    user_id = int(user_id_raw) if user_id_raw is not None else 0
     session = ExpressSession.objects.filter(lawyer_id=user_id, carrier_type=carrier_type).first()
     profile_key = f"{carrier_type}_{user_id}"
     if (

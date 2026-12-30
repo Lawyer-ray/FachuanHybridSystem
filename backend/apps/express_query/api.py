@@ -128,7 +128,7 @@ async def login_takeover(request: HttpRequest, payload: ExpressLoginTakeoverIn) 
     session = await sync_to_async(get_or_create_session)(user, carrier)
     profile_key = str(session.profile_key)
     express_session_id = int(session.id)
-    user_id = int(user.id)
+    user_id = int(getattr(user, "id", 0))
 
     try:
         takeover = await sync_to_async(start_express_login_takeover, thread_sensitive=False)(
