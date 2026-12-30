@@ -76,6 +76,10 @@ export function useNewProjectParties({
         name: party.name,
         role: party.role,
         clientId: party.clientId ?? createdIds[party.name] ?? matchedIds[party.name] ?? null,
+        ...(party.entityType ? { entityType: party.entityType } : {}),
+        ...(party.idNumber ? { idNumber: party.idNumber } : {}),
+        ...(party.address ? { address: party.address } : {}),
+        ...(party.legalRepresentative ? { legalRepresentative: party.legalRepresentative } : {}),
       })),
     [roster, createdIds, matchedIds],
   )
@@ -106,8 +110,18 @@ export function useNewProjectParties({
    * 这个名字」而挂成两行；行是 `auto: false`，律师改项目名时它不会被自动清掉。
    */
   const applyParsed = useCallback(
-    (list: ReadonlyArray<{ name: string; role: PartyRole; clientId: number | null }>) => {
-      for (const party of list) addParty({ name: party.name, clientId: party.clientId, role: party.role })
+    (
+      list: ReadonlyArray<{
+        name: string
+        role: PartyRole
+        clientId: number | null
+        entityType?: 'natural' | 'legal' | 'non_legal_org'
+        idNumber?: string
+        address?: string
+        legalRepresentative?: string
+      }>,
+    ) => {
+      for (const party of list) addParty(party)
     },
     [addParty],
   )

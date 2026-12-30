@@ -15,9 +15,10 @@ import {
 } from '@/components/ui/dialog'
 
 import type { ConflictSide } from '../../api/conflict'
-import type { IntakeAnalyzeResult } from '../../api/intake'
+import type { IntakeAnalyzeResult, IntakePartyAnalyzeResult } from '../../api/intake'
 import type { OaPreviewPayload } from '../../api/oa-link'
 import type { PartyClientHit } from '../../api'
+import type { EnrichPartiesResult, EnrichPartyInput } from '@/lib/enterprise-lookup'
 import type { LawyerSource } from './use-lawyer-choices'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
@@ -35,6 +36,8 @@ import { useOaIntake } from './use-oa-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { LeadLawyerPicker } from './LeadLawyerPicker'
 import { StageChips } from './StageChips'
+import { PartyIntakePanel } from './PartyIntakePanel'
+import type { NewProjectPayload, NewProjectPrefill } from './new-project-types'
 import { SubProjectList, type SubProjectPayload } from './SubProjectList'
 import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
@@ -52,46 +55,7 @@ import { TypePicker, type CaseType } from './TypePicker'
  * 绝不显示成绿色；没接 `onCreateClient` 就未建档当事人不出现 ＋。
  */
 
-export interface NewProjectParty {
-  name: string
-  clientId: number | null
-  role: PartyRole
-}
-
-/** 创建项目的入参；落库由注入的 `onSubmit` 负责（本组件不发请求） */
-export interface NewProjectPayload {
-  name: string
-  caseType: string
-  /** 从项目名里认出的案由（认不出就是空串）；落到案件的 `cause_of_action` 上 */
-  causeOfAction: string
-  feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
-  fixedAmount: number | null
-  riskRate: number | null
-  customTerms: string
-  /**
-   * 代理阶段（代码值）。没给 = 落该案型的默认集（容器里 `?? DEFAULT_STAGES_BY_CASE_TYPE`）。
-   * 空数组是「明确一个阶段都不要」，与「没选」不是一个意思，所以不用空数组表达后者。
-   */
-  representationStages?: string[]
-  parties: NewProjectParty[]
-  startDate?: string | null
-  endDate?: string | null
-  specifiedDate?: string | null
-  /** 这一次是从 OA 案号立项的：建完项目要把律所案号/详情链接/律所ID 回写到合同上 */
-  oa?: { caseNo: string; guid: string } | null
-  lawyerId?: number | null
-  /** 子项目（= 后端案件）：只对诉讼类有值 */
-  subProjects?: SubProjectPayload['subProjects']
-  /** 多个子项目归为同一系列案（写同一个 group_key） */
-  seriesCase?: boolean
-}
-
-export interface NewProjectPrefill {
-  name: string
-  feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
-  fixedAmount?: string
-  riskRate?: string
-}
+export type { NewProjectParty, NewProjectPayload, NewProjectPrefill } from './new-project-types'
 
 export interface NewProjectDialogProps {
   open: boolean
@@ -115,6 +79,10 @@ export interface NewProjectDialogProps {
    * 不传 = 识别入口不可用（按钮保持禁用）；回填由弹窗自己做——草稿只填表，不建项目。
    */
   onAnalyzeContract?: (file: File) => Promise<IntakeAnalyzeResult>
+  /** 多当事人文书（判决书图片 / 扫描 PDF）解析：结果进可编辑多方预览 */
+  onAnalyzeParties?: (file: File) => Promise<IntakePartyAnalyzeResult>
+  /** 预览阶段批量查企业信息（只读）；不传则只展示识别结果 */
+  onEnrichParties?: (parties: EnrichPartyInput[]) => Promise<EnrichPartiesResult>
   /**
    * 「从 OA 案号带出」的两个端点：按案号查律所ID → 按律所ID 拉回填数据（都不写库）。
    * 两个都接上才出现入口（只接一个等于随时卡在半路），回填由弹窗自己做，见 `useOaIntake`。
@@ -148,6 +116,8 @@ function NewProjectDialogForm({
   onCreateClient,
   onSearchPartyClients,
   onAnalyzeContract,
+  onAnalyzeParties,
+  onEnrichParties,
   onLookupOa,
   onPreviewOa,
   prefill,
@@ -250,8 +220,12 @@ function NewProjectDialogForm({
     inputRef: contractFileRef,
     open,
     analyze: onAnalyzeContract,
+    analyzeParties: onAnalyzeParties,
+    enrichParties: onEnrichParties,
     onApply: applyIntake,
+    onApplyParties: applyParsedParties,
   })
+  const partyPreview = intake.partyIntake
   const oa = useOaIntake({ value: name, lookupOa: onLookupOa, previewOa: onPreviewOa, onApply: applyOa })
 
   /* ── 提交 ── */
@@ -348,6 +322,19 @@ function NewProjectDialogForm({
           <div className="flex min-w-0 flex-col gap-4">
             {/* 项目名这一格兼作 OA 案号入口；右侧图标是「从合同文件识别」 */}
             <ProjectNameRow name={name} onNameChange={setName} intake={intake} fileInputRef={contractFileRef} oa={oa} />
+            {partyPreview.rows && (
+              <PartyIntakePanel
+                rows={partyPreview.rows}
+                meta={partyPreview.meta}
+                enriching={partyPreview.enriching}
+                selectedCount={partyPreview.selectedCount}
+                onToggle={partyPreview.toggle}
+                onSide={partyPreview.setSide}
+                onChange={partyPreview.change}
+                onConfirm={partyPreview.confirm}
+                onCancel={partyPreview.cancel}
+              />
+            )}
             <ProjectDatesRow dates={dates} onChange={setDates} />
 
             <PartyChips

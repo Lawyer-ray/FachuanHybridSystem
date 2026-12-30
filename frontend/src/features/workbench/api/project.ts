@@ -122,6 +122,10 @@ export interface CreateProjectInput {
     clientId?: number | null
     name?: string
     role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY'
+    entityType?: 'natural' | 'legal' | 'non_legal_org'
+    idNumber?: string
+    address?: string
+    legalRepresentative?: string
   }[]
   /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
   causeOfAction?: string
@@ -172,21 +176,23 @@ export async function createProject(input: CreateProjectInput): Promise<CreatePr
   const today = todayKey()
   /**
    * 当事人要**换成后端的字段名**再发：已建档的传 `client_id`，未建档的传 `client_name`
-   * （后端 `ContractPartyCreateIn` 会按名自动建档，只需要名称）。
-   *
-   * 这里曾经直接把 `{ clientId, role }` 塞进请求体，后端 `ContractPartyIn.client_id`
-   * 是必填 → 只要名字匹配到了客户库就 422「数据校验失败」，而且只有点「创建项目」才暴露
-   * （演示走到第 2 步才踩到）。调用方用 camelCase、线上一律 snake_case，转换就放在这一行，
-   * 别让它散在组件里。
+   * （后端 `ContractPartyCreateIn` 会按名自动建档）；识别抽到的主体类型/证照/住所/法代
+   * 一并透传（后端命中既有档案时只补空字段）。调用方用 camelCase、线上一律 snake_case。
    */
-  const parties: Array<{ client_id: number; role: string } | { client_name: string; role: string }> = []
+  const parties: Array<{
+    client_id?: number; client_name?: string; role: string
+    client_type?: string; id_number?: string; address?: string; legal_representative?: string
+  }> = []
   for (const p of input.parties ?? []) {
-    if (p.clientId != null) {
-      parties.push({ client_id: Number(p.clientId), role: p.role })
-      continue
+    const base = {
+      role: p.role,
+      ...(p.entityType ? { client_type: p.entityType } : {}),
+      ...(p.idNumber ? { id_number: p.idNumber } : {}),
+      ...(p.address ? { address: p.address } : {}),
+      ...(p.legalRepresentative ? { legal_representative: p.legalRepresentative } : {}),
     }
-    const name = p.name?.trim()
-    if (name) parties.push({ client_name: name, role: p.role })
+    if (p.clientId != null) parties.push({ client_id: Number(p.clientId), ...base })
+    else if (p.name?.trim()) parties.push({ client_name: p.name.trim(), ...base })
   }
 
   const litigation = isLitigationType(input.caseType)

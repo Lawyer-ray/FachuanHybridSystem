@@ -60,7 +60,7 @@ export function ProjectNameRow({
           variant="outline"
           size="icon-sm"
           aria-label="从合同文件识别"
-          title="从合同文件识别：选一份合同，或直接把文件拖进这个窗口"
+          title="从文书识别（判决书图片 / PDF / 合同）：选一份文书，或直接把文件拖进这个窗口"
           disabled={!intake.available || intake.busy}
           onClick={intake.open}
         >

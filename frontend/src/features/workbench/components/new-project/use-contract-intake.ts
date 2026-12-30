@@ -2,10 +2,16 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObj
 
 import { errMessage } from '@/lib/errors'
 
-import type { IntakeAnalyzeResult } from '../../api/intake'
+import type { EnrichPartiesResult, EnrichPartyInput } from '@/lib/enterprise-lookup'
+
+import type { IntakeAnalyzeResult, IntakePartyAnalyzeResult } from '../../api/intake'
 import type { FeeMode } from './FeeClauseField'
 import type { PartyRole } from './PartyChips'
 import type { CaseType } from './TypePicker'
+import {
+  usePartyIntake,
+  type PartyIntakeSelection,
+} from './use-party-intake'
 
 /**
  * 「从合同文件识别」这一整块：点图标 → 选文件 → 上传解析（`POST /contracts/intake/analyze`）
@@ -50,8 +56,16 @@ export interface ContractIntakeNote {
   warnings: string[]
 }
 
-/** 后端 `SUPPORTED_SUFFIXES` 的镜像；真正的类型校验在服务端，这里只影响文件选择框的默认过滤 */
-export const INTAKE_ACCEPT = '.docx,.pdf,.txt'
+/** 文件选择框的类型过滤：文书类（docx/txt）走合同回填，图片与扫描 PDF 走多当事人识别 */
+export const INTAKE_ACCEPT = '.docx,.pdf,.txt,.jpg,.jpeg,.png'
+
+/** 图片后缀：直接走多当事人识别（判决书照片等，没有文字层） */
+const IMAGE_SUFFIXES = ['.jpg', '.jpeg', '.png']
+
+function suffixOf(filename: string): string {
+  const i = filename.lastIndexOf('.')
+  return i >= 0 ? filename.slice(i).toLowerCase() : ''
+}
 
 const CASE_TYPE_CODES: readonly string[] = [
   'civil',
@@ -212,19 +226,30 @@ export function useContractIntake({
   inputRef,
   open: dialogOpen,
   analyze,
+  analyzeParties,
+  enrichParties,
   onApply,
+  onApplyParties,
 }: {
   /** 隐藏的文件输入框（由渲染方持有：hook 的返回值里不放 ref，否则读它会被当成渲染期读 ref） */
   inputRef: RefObject<HTMLInputElement | null>
   /** 弹窗是否打开：关着的时候不接管窗口拖放（否则页面里别的拖放会被我们吃掉） */
   open: boolean
-  /** 上传并解析；不传（没接后端）就不该出现入口 */
+  /** 上传合同并解析；不传（没接后端）就不该出现入口 */
   analyze?: (file: File) => Promise<IntakeAnalyzeResult>
+  /** 多当事人文书（判决书图片 / 扫描 PDF）解析；不传则图片直接报不可用 */
+  analyzeParties?: (file: File) => Promise<IntakePartyAnalyzeResult>
+  /** 批量查企业信息（只读）；不传则预览不补全 */
+  enrichParties?: (parties: EnrichPartyInput[]) => Promise<EnrichPartiesResult>
   onApply: (apply: ContractIntakeApply) => void
+  /** 律师确认后的多方当事人整批进名册 */
+  onApplyParties?: (list: PartyIntakeSelection[]) => void
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<ContractIntakeNote | null>(null)
+  const partyIntake = usePartyIntake({ enrich: enrichParties, onConfirm: onApplyParties })
+  const { start: startPartyIntake, cancel: cancelPartyIntake } = partyIntake
 
   /** 打开文件选择框；上一次的失败原因 / 旧摘要先清掉，否则新的一次看起来像「没反应」 */
   const open = useCallback(() => {
@@ -236,27 +261,46 @@ export function useContractIntake({
   const run = useCallback(
     async (file: File) => {
       // 正在解析时再拖一份进来：忽略，否则两次解析回来会把表单互相覆盖
-      if (!analyze || busy) return
+      const hasAny = analyze != null || analyzeParties != null
+      if (!hasAny || busy) return
       setBusy(true)
       setError(null)
       setNote(null)
+      const suffix = suffixOf(file.name)
       try {
-        const result = await analyze(file)
-        onApply(mapIntakeDraft(result))
-        setNote({
-          filename: result.document?.filename || file.name,
-          charCount: result.document?.char_count ?? 0,
-          model: result.model ?? '',
-          needsReview: result.draft?.needs_review ?? [],
-          warnings: [...(result.warnings ?? []), ...(result.draft?.warnings ?? [])],
-        })
+        if (IMAGE_SUFFIXES.includes(suffix)) {
+          if (!analyzeParties) throw new Error('图片识别未接入，请手填或改用 PDF / Word')
+          startPartyIntake(await analyzeParties(file), file)
+          return
+        }
+        if (!analyze) throw new Error('文书识别未接入')
+        try {
+          const result = await analyze(file)
+          cancelPartyIntake()
+          onApply(mapIntakeDraft(result))
+          setNote({
+            filename: result.document?.filename || file.name,
+            charCount: result.document?.char_count ?? 0,
+            model: result.model ?? '',
+            needsReview: result.draft?.needs_review ?? [],
+            warnings: [...(result.warnings ?? []), ...(result.draft?.warnings ?? [])],
+          })
+        } catch (contractError) {
+          // PDF 合同解析失败（常见：扫描件没有可提取的文字层）→ 回退多当事人识别
+          if (suffix !== '.pdf' || !analyzeParties) throw contractError
+          try {
+            startPartyIntake(await analyzeParties(file), file, '扫描件按文书识别了当事人')
+          } catch {
+            throw contractError
+          }
+        }
       } catch (e) {
         setError(errMessage(e, '解析失败，可以直接手填'))
       } finally {
         setBusy(false)
       }
     },
-    [analyze, busy, onApply],
+    [analyze, analyzeParties, busy, cancelPartyIntake, onApply, startPartyIntake],
   )
 
   const onFileChange = useCallback(
@@ -274,14 +318,19 @@ export function useContractIntake({
   const acceptDropped = useCallback((file: File) => {
     void run(file)
   }, [run])
-  const dragging = useWindowFileDrop({ enabled: analyze != null && dialogOpen, onFile: acceptDropped })
+  const dragging = useWindowFileDrop({
+    enabled: (analyze != null || analyzeParties != null) && dialogOpen,
+    onFile: acceptDropped,
+  })
 
   return {
     /** 接没接后端：没接就别让按钮看起来可点 */
-    available: analyze != null,
+    available: analyze != null || analyzeParties != null,
     busy,
     error,
     note,
+    /** 多当事人可编辑预览（图片 / 扫描 PDF） */
+    partyIntake,
     /** 有文件正被拖着悬在窗口上：面板据此盖一层「松开即识别」 */
     dragging,
     open,
