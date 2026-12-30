@@ -37,7 +37,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
   const [armed, setArmed] = useState(false)
   const [showReason, setShowReason] = useState(false)
   const [reasonText, setReasonText] = useState('')
-  // 写工具（save_user_skill）的「已阅读全文」：勾上才解锁「同意」，见 ApprovalToolDetail
+  // 写工具（技能 / 记忆 / 不可逆写工具）的「已阅读全文」：勾上才解锁「同意」，见 ApprovalToolDetail
   const [acknowledged, setAcknowledged] = useState(false)
   // 拒绝理由框的 Enter 必须走 IME 守卫（PIT-006）：中文选词那次尾随 Enter
   // 若直接被当成「确认拒绝」，用户的半句话会不可逆地拒掉一个高危操作
@@ -72,7 +72,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
 
   const expired = remain <= 0 && !approval.decided
   const toolName = shortToolName(approval.toolName)
-  // 正文没读完就不给批：这是「审批」而不是「点掉一张卡」（技能 / 记忆 / 项目笔记写工具）
+  // 参数没读完就不给批：这是「审批」而不是「点掉一张卡」（技能 / 记忆 / 不可逆写工具）
   const approveLocked = requiresFullReadAck(toolName) && !acknowledged
 
   const cardCls = isCritical
