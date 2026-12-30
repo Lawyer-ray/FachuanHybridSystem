@@ -6,12 +6,7 @@
 from __future__ import annotations
 
 from .manager import TakeoverManager, get_takeover_manager
-from .session import (
-    TAKEOVER_ALLOWED_HOSTS,
-    TakeoverSession,
-    is_allowed_takeover_url,
-    normalize_key,
-)
+from .session import TAKEOVER_ALLOWED_HOSTS, TakeoverSession, is_allowed_takeover_url, normalize_key
 
 __all__ = [
     "TAKEOVER_ALLOWED_HOSTS",
