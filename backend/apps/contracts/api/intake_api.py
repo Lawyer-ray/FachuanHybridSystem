@@ -24,7 +24,6 @@ from django.http import HttpRequest
 from ninja import File, Form, Router, Schema, UploadedFile
 
 from apps.contracts.services.contract.intake.party_schema import IntakePartyAnalyzeOut
-
 from apps.core.security import get_request_access_context
 
 logger = logging.getLogger("apps.contracts.api")
