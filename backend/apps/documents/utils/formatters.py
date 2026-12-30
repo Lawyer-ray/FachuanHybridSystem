@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,29 @@ def format_date_chinese(d: date | None, default_today: bool = False) -> str:
     except Exception as e:
         logger.warning("格式化日期失败: %s", e)
         return "____年____月____日"
+
+
+def format_money(amount: Any) -> str:
+    """金额展示统一保留两位小数，不使用 float 字符串化。
+
+    为什么单独一个函数：`str(float(Decimal("300000.00")))` 会得到 `"300000.0"`，
+    合同/文书里的金额因此丢尾零；这里只走 Decimal，并固定 quantize 到分。
+    None / 空串 / 无法解析返回空串。
+    """
+    if amount is None or (isinstance(amount, str) and not amount.strip()):
+        return ""
+
+    try:
+        if isinstance(amount, Decimal):
+            value = amount
+        elif isinstance(amount, (int, float)):
+            value = Decimal(str(amount))
+        else:
+            value = Decimal(str(amount).strip())
+        return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}"
+    except (InvalidOperation, ValueError, TypeError) as e:
+        logger.warning("格式化金额失败: %s", e)
+        return ""
 
 
 def format_currency(amount: Decimal | None, include_symbol: bool = False) -> str:

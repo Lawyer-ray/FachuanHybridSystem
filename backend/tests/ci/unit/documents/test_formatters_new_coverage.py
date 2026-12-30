@@ -14,6 +14,7 @@ from apps.documents.utils.formatters import (
     format_currency,
     format_date,
     format_date_chinese,
+    format_money,
     format_percentage,
     get_choice_display,
 )
@@ -72,6 +73,34 @@ class TestFormatCurrency:
     def test_exception_returns_empty(self):
         # Pass a non-numeric value to trigger exception
         assert format_currency("not_decimal") == ""
+
+
+class TestFormatMoney:
+    """金额展示固定两位小数：300000.00 不能变 300000.0 / 466885.5 不能丢尾零。"""
+
+    @pytest.mark.parametrize(
+        ("amount", "expected"),
+        [
+            (Decimal("300000.00"), "300000.00"),
+            (300000, "300000.00"),
+            (300000.0, "300000.00"),
+            (Decimal("466885.5"), "466885.50"),
+            ("466885.5", "466885.50"),
+            (Decimal("0"), "0.00"),
+            (0, "0.00"),
+            (Decimal("1234.567"), "1234.57"),
+        ],
+    )
+    def test_two_decimals(self, amount, expected):
+        assert format_money(amount) == expected
+
+    def test_none_and_blank_return_empty(self):
+        assert format_money(None) == ""
+        assert format_money("") == ""
+        assert format_money("   ") == ""
+
+    def test_invalid_returns_empty(self):
+        assert format_money("not-a-number") == ""
 
 
 class TestFormatPercentage:
