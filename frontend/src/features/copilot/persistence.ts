@@ -189,6 +189,36 @@ export function storeAnswerModels(sessionId: string | null, models: Record<strin
   }
 }
 
+/** 会话 id → 各栏角色的存储键（与模型同形，按会话记住） */
+function answerRolesKey(sessionId: string | null): string {
+  return `copilot:roles:${sessionId || 'new'}`
+}
+
+export function readStoredAnswerRoles(sessionId: string | null): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(answerRolesKey(sessionId))
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, string> = {}
+    for (const [kind, role] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof role === 'string' && role) out[kind] = role
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function storeAnswerRoles(sessionId: string | null, roles: Record<string, string>): void {
+  try {
+    if (Object.keys(roles).length === 0) localStorage.removeItem(answerRolesKey(sessionId))
+    else localStorage.setItem(answerRolesKey(sessionId), JSON.stringify(roles))
+  } catch {
+    /* 无 localStorage 环境忽略 */
+  }
+}
+
 /** 会话 id → 勾选后端的存储键（与模型同一套「按会话」口径） */
 function answerAgentsKey(sessionId: string | null): string {
   return `copilot:agents:${sessionId || 'new'}`
@@ -249,8 +279,8 @@ export function storeAnswerAgents(sessionId: string | null, kinds: string[]): vo
  */
 export function seedAnswerSelectionFromNew(
   sessionId: string,
-): { agents: boolean; models: boolean } {
-  const moved = { agents: false, models: false }
+): { agents: boolean; models: boolean; roles: boolean } {
+  const moved = { agents: false, models: false, roles: false }
   if (!sessionId) return moved
   try {
     const agents = localStorage.getItem(answerAgentsKey(null))
@@ -262,6 +292,11 @@ export function seedAnswerSelectionFromNew(
     if (models && localStorage.getItem(answerModelsKey(sessionId)) === null) {
       localStorage.setItem(answerModelsKey(sessionId), models)
       moved.models = true
+    }
+    const roles = localStorage.getItem(answerRolesKey(null))
+    if (roles && localStorage.getItem(answerRolesKey(sessionId)) === null) {
+      localStorage.setItem(answerRolesKey(sessionId), roles)
+      moved.roles = true
     }
   } catch {
     /* 无 localStorage 环境忽略 */
@@ -280,6 +315,7 @@ export function clearNewAnswerSelection(): void {
   try {
     localStorage.removeItem(answerAgentsKey(null))
     localStorage.removeItem(answerModelsKey(null))
+    localStorage.removeItem(answerRolesKey(null))
   } catch {
     /* 无 localStorage 环境忽略 */
   }

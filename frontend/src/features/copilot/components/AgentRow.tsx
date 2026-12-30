@@ -32,6 +32,7 @@
  * 再传下去。
  */
 
+import { useState } from 'react'
 import { Check } from 'lucide-react'
 
 import { MAX_ANSWERS } from '../domain'
@@ -43,14 +44,114 @@ import { NoApprovalBadge } from './NoApprovalBadge'
 /** 左侧勾选区（视觉上 12px 见方，与 AnswerAgentMenu 的行口径一致：只画对勾不画方框） */
 const CHECK_CLASS = 'mt-0.5 flex h-3 w-3 flex-none items-center justify-center'
 
+/** 4 个内置角色预设：文案即注入系统提示的人设说明（空串 = 不发送 role 字段） */
+const ANSWER_ROLE_PRESETS = [
+  {
+    id: 'our-lawyer',
+    label: '我方律师',
+    text: '你是**我方代理律师**：以维护我方当事人利益为出发点，重点找有利证据与抗辩理由，同时如实标出风险。',
+  },
+  {
+    id: 'opposing-lawyer',
+    label: '对方律师',
+    text: '你是**对方代理律师**：站在对方立场反驳我方主张、挑我方证据与法律适用的漏洞，尽量找出最有力的反击点。',
+  },
+  {
+    id: 'judge',
+    label: '法官视角',
+    text: '你是**审理本案的法官**：中立审慎，按证据与法律要件逐项分析，指出双方主张哪一方更可能被采纳及理由。',
+  },
+  {
+    id: 'compliance',
+    label: '法务合规',
+    text: '你是**企业法务/合规顾问**：关注合规风险、交易安全、履约可行性与最坏情形，给出可落地的修改建议。',
+  },
+] as const
+
+const CUSTOM_ROLE = '__custom__'
+
+const ROLE_TRIGGER_CLASS =
+  'flex h-6 max-w-[84px] flex-none items-center gap-0.5 rounded-ctl border border-border bg-transparent px-1 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground'
+
+/** 紧凑角色下拉 + 自定义输入（挂在已勾选行内，与模型下拉并列） */
+function AgentRolePicker({
+  label,
+  value,
+  disabled,
+  disabledHint,
+  onChange,
+}: {
+  label: string
+  value: string
+  disabled: boolean
+  disabledHint: string
+  onChange: (role: string) => void
+}) {
+  const preset = ANSWER_ROLE_PRESETS.find((p) => p.text === value)
+  const [customMode, setCustomMode] = useState(false)
+  const isCustom = customMode || (!!value && !preset)
+  const [draft, setDraft] = useState(isCustom ? value : '')
+
+  return (
+    <div className="flex flex-none flex-col items-end gap-1">
+      <div className="flex items-center gap-1">
+        <select
+          aria-label={`${label} 的角色`}
+          className={`${ROLE_TRIGGER_CLASS} ${disabled ? 'cursor-not-allowed opacity-55' : ''}`}
+          disabled={disabled}
+          title={disabled ? disabledHint : `指定 ${label} 本轮的思考角色（注入系统提示）`}
+          data-testid={`agent-role-${label}`}
+          value={isCustom ? CUSTOM_ROLE : (preset?.id ?? '')}
+          onChange={(e) => {
+            const next = e.target.value
+            if (next === CUSTOM_ROLE) {
+              setCustomMode(true)
+              setDraft(preset ? '' : value)
+              if (preset) onChange('')
+              return
+            }
+            setCustomMode(false)
+            const chosen = ANSWER_ROLE_PRESETS.find((p) => p.id === next)
+            onChange(chosen?.text ?? '')
+          }}
+        >
+          <option value="">角色</option>
+          {ANSWER_ROLE_PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+          <option value={CUSTOM_ROLE}>自定义…</option>
+        </select>
+      </div>
+      {isCustom && (
+        <input
+          type="text"
+          aria-label={`${label} 的自定义角色`}
+          className="h-6 w-28 rounded-ctl border border-border bg-transparent px-1 text-meta text-foreground"
+          disabled={disabled}
+          placeholder="输入角色说明…"
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            onChange(e.target.value)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
 export function AgentRow({
   option,
   picked,
   isDefault,
   blockedByLimit,
   model,
+  role = '',
   onToggle,
   onSelectModel,
+  onSelectRole,
   onLogin,
   onRegisterPlatform,
 }: {
@@ -63,8 +164,12 @@ export function AgentRow({
   blockedByLimit: boolean
   /** 这一行已指定的模型（空串 = 未指定，用 `option.default_model` 预填） */
   model: string
+  /** 这一行已指定的角色注入文本（空串 = 未指定） */
+  role?: string
   onToggle: (kind: string) => void
   onSelectModel: (kind: string, model: string) => void
+  /** 给这一栏指定角色（空串 = 取消指定）；缺省不渲染角色选择（兼容只读/旧调用方） */
+  onSelectRole?: (kind: string, role: string) => void
   /** 这一行需要登录时（`option.action === 'login'`）点「登录」的回调 */
   onLogin?: (kind: string) => void
   /** 模型列表底部的「接入我的模型」（目前只有 qoder 用得到） */
@@ -152,6 +257,15 @@ export function AgentRow({
           disabledHint={option.reason || '该后端当前不可用'}
           onChange={(next) => onSelectModel(option.kind, next)}
           onRegisterPlatform={onRegisterPlatform}
+        />
+      )}
+      {picked && onSelectRole && (
+        <AgentRolePicker
+          label={option.label}
+          value={role}
+          disabled={!option.available}
+          disabledHint={option.reason || '该后端当前不可用'}
+          onChange={(next) => onSelectRole(option.kind, next)}
         />
       )}
     </div>

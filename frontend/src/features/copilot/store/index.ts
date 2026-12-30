@@ -179,8 +179,9 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
       // 后台清单同样是上一个账号的会话事实
       background: [],
       answerAgents: [],
-      // 换账号不得带着上一个账号「某栏跑哪个模型」的配置（清单保留，选择清空）
+      // 换账号不得带着上一个账号「某栏跑哪个模型 / 什么角色」的配置（清单保留，选择清空）
       answerModels: {},
+      answerRoles: {},
       // 后端清单是部署级信息（不随账号变），保留；只把当前选择交回默认
       selectedAgentKind: '',
       // 收件人同理：上一个账号的 Bot 不能带进下一个账号的新会话（那个 id 在新账号
