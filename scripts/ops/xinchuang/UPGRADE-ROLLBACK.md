@@ -1,8 +1,17 @@
 # 信创环境升级与回滚 Runbook（三态语义）
 
 > 适用范围：已在信创机（麒麟 V11 / openEuler 24.03）按 `INSTALL.md` §3.9 部署好的法穿实例。
-> 由运维按本文档手工执行（未提供自动 `upgrade.sh`，避免未经实机验证的脚本改坏现有 unit / 数据）。
+> 已由 `scripts/ops/xinchuang/upgrade.sh` 落地（`--dry-run` 预演；本文档仍是语义权威与手工兜底）。
 > 三态语义对照 sql-apm `production-upgrade.md`：① 升级前只读检查（任何失败**不写盘**直接退出）→ ② 提交前任何失败**自动回滚** → ③ `migrate` 一旦提交**不可回退**。
+>
+> ```bash
+> bash scripts/ops/xinchuang/upgrade.sh --dry-run                 # 只读预检 + 打印行动计划，不写盘（退出码 0/1）
+> bash scripts/ops/xinchuang/upgrade.sh --repo /opt/fachuan --web-port 8003   # 交互确认 migrate
+> bash scripts/ops/xinchuang/upgrade.sh --yes                     # 非交互确认 migrate（提交后不可回退）
+> bash scripts/ops/xinchuang/upgrade.sh --skip-backup --force     # 跳过备份（余量门槛放宽为 1×）/ 忽略运行中 qcluster
+> ```
+>
+> 退出码：`0` 成功；`1` 阶段 ① preflight 失败（未做修改）或阶段 ② 失败已自动回滚；`2` `migrate` 已提交后失败（按 §③ 从 dump 恢复）。
 
 ## 0. 术语与前置
 
