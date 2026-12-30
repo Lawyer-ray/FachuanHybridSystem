@@ -192,7 +192,9 @@ async def run_review_summary(*, session: Any, user_id: int | None, turn: int, la
     **为什么要落库**：前端只有「生成综合结论」一个按钮，评审是它的第一步。不落库的话
     这份打分只喂给模型，律师看不到，审计里也查不到"这份综合是基于什么评的"。
     """
-    from ..review.judge_models import configured_judge_models, resolve_judge_models
+    from asgiref.sync import sync_to_async
+
+    from ..review.judge_models import available_judge_models, configured_judge_models, resolve_judge_models
     from ..review.jury import run_jury
     from ..review.rubric import DEFAULT_RUBRIC_ID, load_rubric
     from ..review.store import load_turn_answers, load_turn_models, save_review
@@ -201,7 +203,15 @@ async def run_review_summary(*, session: Any, user_id: int | None, turn: int, la
         rubric = load_rubric(DEFAULT_RUBRIC_ID)
         task, answers = await load_turn_answers(session, turn, lanes)
         turn_models = await load_turn_models(session, turn, lanes)
-        judge_models = resolve_judge_models(requested=[], configured=configured_judge_models(), turn_models=turn_models)
+        # 第 3 条兑底要从平台可用模型里挑并过滤生产栏模型（禁自审）；
+        # 同步 ORM 必须 sync_to_async（与 review_api 同口径）。
+        available_models = await sync_to_async(available_judge_models, thread_sensitive=True)()
+        judge_models = resolve_judge_models(
+            requested=[],
+            configured=configured_judge_models(),
+            turn_models=turn_models,
+            available=available_models,
+        )
         if not judge_models:
             return ""
         review = await run_jury(

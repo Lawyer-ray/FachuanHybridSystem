@@ -68,16 +68,33 @@ def _criterion_text(item: RubricItem) -> str:
     return f"[{item.points:g}] {item.criterion}"
 
 
+def _candidate_channel(index: int) -> str:
+    """第 ``index`` 个候选的匿名代号（``Candidate_A``、``Candidate_B``…）。
+
+    必须 ASCII：``judge_prompt._channel_marker`` 只保留 ``[0-9A-Za-z_-]``，
+    中文代号会被整段替换成下划线。匿名只针对 judge 看到的 prompt，
+    ``CriteriaVerdict.lane`` 仍用真实 lane。
+    """
+    letter = chr(ord("A") + index % 26)
+    suffix = str(index // 26) if index >= 26 else ""
+    return f"Candidate_{letter}{suffix}"
+
+
 async def _judge_lane_item(
     *,
     lane: str,
+    channel: str,
     item: RubricItem,
     task: str,
     submission: str,
     judge_models: list[str],
     call_judge: JudgeCall | None,
 ) -> tuple[CriteriaVerdict, JudgeOutcome]:
-    """判定一条 rubric；空候选正文不浪费调用，直接记 ``empty_response``。"""
+    """判定一条 rubric；空候选正文不浪费调用，直接记 ``empty_response``。
+
+    ``channel`` 是给 judge 看的匿名代号（不进契约）；``lane`` 是真实栏名，
+    只用于填 ``CriteriaVerdict.lane``。
+    """
     if not submission.strip():
         outcome = JudgeOutcome(
             parsed=ParsedVerdict(unscored_reason="empty_response"),
@@ -88,7 +105,7 @@ async def _judge_lane_item(
 
     async with _judge_semaphore():
         outcome = await judge_with_retry(
-            channel=lane,
+            channel=channel,
             task=task,
             submission=submission,
             criterion=_criterion_text(item),
@@ -183,9 +200,13 @@ async def run_jury(
     也让成团的失败只影响 ``clusters`` / ``clusters_error`` 两个字段（不影响打分结果）。
     """
     lanes = list(answers)
+    # judge prompt 里只出现匿名代号（按 answers 顺序），不暴露真实 lane 名；
+    # 映射只留在内存里，CriteriaVerdict.lane 仍落真实栏名。
+    channels = {lane: _candidate_channel(index) for index, lane in enumerate(lanes)}
     jobs = [
         _judge_lane_item(
             lane=lane,
+            channel=channels[lane],
             item=item,
             task=task,
             submission=answers[lane],
