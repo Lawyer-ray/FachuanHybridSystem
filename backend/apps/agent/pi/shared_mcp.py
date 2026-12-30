@@ -72,6 +72,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..backends.toolface import (
     DEFAULT_HOST,
@@ -105,6 +106,7 @@ __all__ = [
     "DEFAULT_PORT",
     "ENDPOINT_PATH",
     "EXPOSURE_ENV",
+    "EXTERNAL_MCP_PI_ALLOWED_HOSTS_ENV",
     "HOST_ENV",
     "McpEndpoint",
     "PORT_ENV",
@@ -146,6 +148,19 @@ __all__ = [
 #: ``deferred`` 没有此问题（加载后仍以真名调用）。
 EXPOSURE_ENV = "FACHUAN_MCP_EXPOSURE"
 _VALID_EXPOSURES = frozenset({"direct", "deferred", "codemode", "hidden"})
+
+#: pi 外部自定义 MCP 注入主机白名单（逗号分隔，默认空 = 不向 pi 注入）。
+#:
+#: pi 客户端不支持钉 IP / 覆盖 TLS SNI，默认注入会让 pi 自行二次解析 DNS（DNS 重绑定绕过
+#: SSRF 守卫）。需要时由运维显式列出可信主机名；pydantic-ai 后端不受此开关影响。
+EXTERNAL_MCP_PI_ALLOWED_HOSTS_ENV = "FACHUAN_EXTERNAL_MCP_PI_ALLOWED_HOSTS"
+
+
+def external_mcp_pi_allowed_hosts() -> frozenset[str]:
+    """解析 pi 外部 MCP 主机白名单（逗号分隔；空 = 不注入）。"""
+    raw = os.environ.get(EXTERNAL_MCP_PI_ALLOWED_HOSTS_ENV, "") or ""
+    return frozenset(item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip())
+
 
 #: 元典 MCP 的 Bearer key 在 pi 子进程 env 里的变量名。
 #:
@@ -550,10 +565,32 @@ def write_pi_mcp_config(target_dir: str | Path, endpoint: McpEndpoint | None = N
 
 
 def build_external_mcp_entries(specs: Any) -> tuple[dict[str, Any], dict[str, str]]:
-    """将外部 MCP 描述转换为 ``mcp.json`` 条目与子进程 env 字典（密钥仅经 env 占位注入，绝不明文落盘）。"""
+    """将外部 MCP 描述转换为 ``mcp.json`` 条目与子进程 env 字典（密钥仅经 env 占位注入，绝不明文落盘）。
+
+    pi 客户端只支持 ``url`` / ``headers``，不支持把连接钉到已校验 IP 或覆盖 TLS SNI；
+    把原域名写进 ``mcp.json`` 等于让 pi 进程自行二次解析 DNS（可被 DNS 重绑定绕过 SSRF 守卫），
+    而写 pinned IP URL 又会触发 HTTPS 证书主机名不匹配。因此默认**不向 pi 注入自定义外部 MCP**
+    （pydantic-ai 后端已完整支持钉 IP）；只有运维显式在
+    ``FACHUAN_EXTERNAL_MCP_PI_ALLOWED_HOSTS`` 里列出主机名白名单时才注入。
+    """
+    allowed_hosts = external_mcp_pi_allowed_hosts()
     entries: dict[str, Any] = {}
     env_vars: dict[str, str] = {}
+    if not allowed_hosts:
+        return entries, env_vars
     for idx, spec in enumerate(specs or ()):
+        host = ""
+        try:
+            host = (urlsplit(str(getattr(spec, "url", "") or "")).hostname or "").lower().rstrip(".")
+        except ValueError:
+            host = ""
+        if host not in allowed_hosts:
+            logger.info(
+                "外部 MCP 未列入 pi 主机白名单，跳过注入 mcp.json server=%s host=%s",
+                getattr(spec, "runtime_key", ""),
+                host,
+            )
+            continue
         headers_placeholder: dict[str, str] = {}
         for h_idx, (header_name, header_val) in enumerate((spec.headers or {}).items()):
             env_key = f"FACHUAN_EXT_MCP_H_{idx}_{h_idx}"

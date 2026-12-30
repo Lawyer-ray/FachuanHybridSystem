@@ -14,6 +14,7 @@ from django.utils import timezone
 from ...models import AgentMcpPreference, AgentMcpServer
 from .errors import McpServerConflict, McpServerForbidden, McpServerInvalid, McpServerNotFound, McpServerQuotaExceeded
 from .permissions import can_create_in_scope, can_edit, can_manage_firm, can_view
+from .pinned_transport import build_pinned_fastmcp_transport
 from .validation import (
     VALID_APPROVAL_MODES,
     VALID_SCOPES,
@@ -52,6 +53,9 @@ class RuntimeExternalMcpSpec:
     headers: dict[str, str]
     lazy_load: bool
     approval_mode: str
+    pinned_ip: str = ""
+    host_header: str = ""
+    sni_hostname: str = ""
 
 
 def _parse_uuid(raw_id: str) -> uuid.UUID:
@@ -227,7 +231,7 @@ def create_server(user: Any, payload: dict[str, Any]) -> dict[str, Any]:
         valid=VALID_TRANSPORTS,
         label="传输协议",
     )
-    url = validate_mcp_url(str(payload.get("url", "")))
+    url = validate_mcp_url(str(payload.get("url", ""))).url
     auth_type, header_name, secret_value = validate_auth_config(
         auth_type=str(payload.get("auth_type", "none")),
         auth_header_name=payload.get("auth_header_name"),
@@ -306,7 +310,7 @@ def update_server(user: Any, server_id: str, payload: dict[str, Any]) -> dict[st
         server.transport = validate_choice(str(payload["transport"]), valid=VALID_TRANSPORTS, label="传输协议")
         update_fields.append("transport")
     if "url" in payload and payload["url"] is not None:
-        new_url = validate_mcp_url(str(payload["url"]))
+        new_url = validate_mcp_url(str(payload["url"])).url
         if new_url != server.url:
             server.url = new_url
             server.last_probe_status = AgentMcpServer.ProbeStatus.UNKNOWN
@@ -397,8 +401,8 @@ def _extract_tool_preview(tool: Any) -> dict[str, Any]:
 def _load_probe_target(user: Any, server_id: str) -> tuple[AgentMcpServer, RuntimeExternalMcpSpec]:
     lawyer = _resolve_lawyer(user)
     server = _get_visible_server(lawyer, server_id)
-    # 测活前再做一次 SSRF 校验（防配置后 DNS 重绑定指向内网）
-    safe_url = validate_mcp_url(server.url)
+    # 测活前再做一次 SSRF 校验（防配置后 DNS 重绑定指向内网），并携带钉 IP 部件给连接层
+    target = validate_mcp_url(server.url)
     spec = RuntimeExternalMcpSpec(
         id=str(server.id),
         name=server.name,
@@ -406,10 +410,13 @@ def _load_probe_target(user: Any, server_id: str) -> tuple[AgentMcpServer, Runti
         title=server.title,
         description=server.description,
         transport=server.transport,
-        url=safe_url,
+        url=target.url,
         headers=_build_runtime_headers(server),
         lazy_load=server.lazy_load,
         approval_mode=server.approval_mode,
+        pinned_ip=target.pinned_ip,
+        host_header=target.host_header,
+        sni_hostname=target.sni_hostname,
     )
     return server, spec
 
@@ -448,40 +455,10 @@ async def probe_server(user: Any, server_id: str) -> dict[str, Any]:
     import httpx2
     from asgiref.sync import sync_to_async
     from fastmcp.client import Client as FastMCPClient
-    from fastmcp.client.transports import SSETransport, StreamableHttpTransport
     from mcp.shared.exceptions import MCPError
 
     server, spec = await sync_to_async(_load_probe_target, thread_sensitive=True)(user, server_id)
-
-    def _client_factory(
-        headers: dict[str, str] | None = None,
-        timeout: httpx2.Timeout | None = None,
-        auth: httpx2.Auth | None = None,
-    ) -> httpx2.AsyncClient:
-        del timeout
-        merged_headers = {**(headers or {}), **spec.headers}
-        return httpx2.AsyncClient(
-            headers=merged_headers,
-            timeout=httpx2.Timeout(PROBE_TIMEOUT_SECONDS),
-            auth=auth,
-            trust_env=False,
-            follow_redirects=False,
-        )
-
-    transport: Any
-    if spec.transport == AgentMcpServer.Transport.SSE:
-        transport = SSETransport(
-            url=spec.url,
-            headers=spec.headers,
-            sse_read_timeout=PROBE_TIMEOUT_SECONDS,
-            httpx_client_factory=_client_factory,
-        )
-    else:
-        transport = StreamableHttpTransport(
-            url=spec.url,
-            headers=spec.headers,
-            httpx_client_factory=_client_factory,
-        )
+    transport = build_pinned_fastmcp_transport(spec, default_timeout=PROBE_TIMEOUT_SECONDS)
 
     tools_preview: list[dict[str, Any]] = []
     ok = False
@@ -550,7 +527,7 @@ def resolve_runtime_servers(user_id: int | None) -> list[RuntimeExternalMcpSpec]
         if server.id in disabled_ids or server.name in seen_names:
             continue
         try:
-            safe_url = validate_mcp_url(server.url)
+            target = validate_mcp_url(server.url)
         except McpServerInvalid as exc:
             logger.warning("运行时跳过未过 SSRF 校验的外部 MCP name=%s err=%s", server.name, exc)
             continue
@@ -563,10 +540,13 @@ def resolve_runtime_servers(user_id: int | None) -> list[RuntimeExternalMcpSpec]
                 title=server.title,
                 description=server.description,
                 transport=server.transport,
-                url=safe_url,
+                url=target.url,
                 headers=_build_runtime_headers(server),
                 lazy_load=server.lazy_load,
                 approval_mode=server.approval_mode,
+                pinned_ip=target.pinned_ip,
+                host_header=target.host_header,
+                sni_hostname=target.sni_hostname,
             )
         )
     return specs
