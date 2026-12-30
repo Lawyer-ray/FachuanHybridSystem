@@ -128,6 +128,21 @@ export function attachmentKind(att: InboxAttachment): AttachmentKind {
   return 'other'
 }
 
+/**
+ * 第一份能在应用内直接看的附件下标（PDF / 图片）；全部是 Word / 压缩包等
+ * `other` 时返回 -1。
+ *
+ * 消息详情加载完成后据此自动展开内联预览：第一份是 .docx、后面才是 PDF 时
+ * 不能因为「第一份不能看」就放弃整条消息，也不能把 .docx 当默认预览内容
+ * （那只会显示一句「该类型不支持在线预览」）。
+ */
+export function firstPreviewableAttachmentIndex(attachments: readonly InboxAttachment[]): number {
+  return attachments.findIndex((att) => {
+    const kind = attachmentKind(att)
+    return kind === 'pdf' || kind === 'image'
+  })
+}
+
 /** 页数文案：PDF 有页数就写「12 页」，其余不写（图片恒 1 页说「1 页」是噪音） */
 export function attachmentPagesLabel(att: InboxAttachment): string {
   const pages = att.page_count ?? 0
