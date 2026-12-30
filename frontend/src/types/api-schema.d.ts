@@ -19213,8 +19213,9 @@ export interface components {
             /**
              * Storage Type
              * @default local
+             * @enum {string}
              */
-            storage_type: string;
+            storage_type: "local" | "webdav" | "onedrive" | "s3" | "google_drive" | "dropbox";
             /** Storage Account Id */
             storage_account_id?: number | null;
         };
@@ -58237,4 +58238,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 89959498ded5337f2d379d62d6f0b84300ecf12bca9130e76114d98c09af2bb6
+// openapi-json-sha256: 62940a4ac344874fb3972c96ffa83fadcc5f629bce8b55c5868bf669fdef4cae

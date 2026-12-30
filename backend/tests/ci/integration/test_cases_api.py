@@ -711,6 +711,325 @@ def test_cloud_storage_accounts(authenticated_client):
     assert active_entry["storage_type"] == "local"
 
 
+@pytest.mark.django_db
+def test_cloud_storage_accounts_non_admin_forbidden(law_firm):
+    """093-be-core-2：云存储账号列表属管理员配置面，普通律师 403。"""
+    from django.test import Client
+
+    lawyer = _make_lawyer(law_firm, username="cloud_acct_plain")
+    client = Client()
+    client.force_login(lawyer)
+    resp = client.get("/api/v1/cases/cloud-storage-accounts")
+    assert resp.status_code == 403
+    assert resp.json().get("code") == "PERMISSION_DENIED"
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_cloud_requires_admin(law_firm):
+    """093-be-core-2 核心回归：普通律师不能把案件绑定到任意云存储账号。"""
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+    from apps.cloud_storage.models import CloudStorageAccount
+
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="cloud_bind_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    account = CloudStorageAccount.objects.create(
+        name="占位云存储账号", storage_type=CloudStorageAccount.StorageType.WEBDAV, is_active=True
+    )
+    client = Client()
+    client.force_login(lawyer)
+
+    resp = client.post(
+        f"/api/v1/cases/{case.id}/folder-binding",
+        data=json.dumps(
+            {
+                "folder_path": "/cloud/占位目录",
+                "storage_type": "webdav",
+                "storage_account_id": account.id,
+            }
+        ),
+        content_type="application/json",
+    )
+
+    assert resp.status_code == 403
+    assert resp.json().get("code") == "PERMISSION_DENIED"
+    assert not CaseFolderBinding.objects.filter(case_id=case.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_cloud_admin_allowed(law_firm, monkeypatch):
+    """管理员仍可创建云存储绑定，storage_type/storage_account 正确落库。"""
+    from unittest.mock import MagicMock
+
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+    from apps.cloud_storage.models import CloudStorageAccount
+
+    case = _make_case()
+    admin = Lawyer.objects.create_user(
+        username="cloud_bind_admin",
+        password="x",
+        is_admin=True,
+        law_firm=law_firm,
+    )
+    account = CloudStorageAccount.objects.create(
+        name="占位云存储账号", storage_type=CloudStorageAccount.StorageType.WEBDAV, is_active=True
+    )
+    provider = MagicMock()
+    provider.is_dir.return_value = True
+    provider.exists.return_value = True
+    monkeypatch.setattr("apps.cloud_storage.factory.create_provider_for_binding", lambda binding: provider)
+    client = Client()
+    client.force_login(admin)
+
+    resp = client.post(
+        f"/api/v1/cases/{case.id}/folder-binding",
+        data=json.dumps(
+            {
+                "folder_path": "/cloud/占位目录",
+                "storage_type": "webdav",
+                "storage_account_id": account.id,
+            }
+        ),
+        content_type="application/json",
+    )
+
+    assert resp.status_code == 200, resp.content
+    binding = CaseFolderBinding.objects.get(case_id=case.id)
+    assert binding.storage_type == "webdav"
+    assert binding.storage_account_id == account.id
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_local_kept_for_non_admin(law_firm, tmp_path):
+    """本地绑定保持案件 ACL 口径：普通律师仍可绑定浏览根内的本地文件夹。"""
+    from django.test import Client, override_settings
+
+    from apps.cases.models import CaseFolderBinding
+
+    target = tmp_path / "本地卷宗"
+    target.mkdir()
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="local_bind_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    client = Client()
+    client.force_login(lawyer)
+
+    with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
+        resp = client.post(
+            f"/api/v1/cases/{case.id}/folder-binding",
+            data=json.dumps({"folder_path": str(target), "storage_type": "local"}),
+            content_type="application/json",
+        )
+
+    assert resp.status_code == 200, resp.content
+    binding = CaseFolderBinding.objects.get(case_id=case.id)
+    assert binding.storage_type == "local"
+    assert binding.folder_path == str(target)
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_storage_type_enum_rejects_unknown(law_firm):
+    """storage_type 收窄枚举：非法值在入参校验阶段 422，不落库。"""
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="enum_bind_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    client = Client()
+    client.force_login(lawyer)
+
+    for bad_type in ("bogus", "cloud"):
+        resp = client.post(
+            f"/api/v1/cases/{case.id}/folder-binding",
+            data=json.dumps({"folder_path": "/cloud/占位目录", "storage_type": bad_type}),
+            content_type="application/json",
+        )
+        assert resp.status_code == 422, resp.content
+
+    assert not CaseFolderBinding.objects.filter(case_id=case.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_delete_cloud_requires_admin(law_firm):
+    """删除云存储绑定同样要求管理员；普通律师 403 且绑定保留。"""
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+    from apps.cloud_storage.models import CloudStorageAccount
+
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="cloud_del_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    account = CloudStorageAccount.objects.create(
+        name="占位云存储账号", storage_type=CloudStorageAccount.StorageType.WEBDAV, is_active=True
+    )
+    binding = CaseFolderBinding.objects.create(
+        case=case, folder_path="/cloud/占位目录", storage_type="webdav", storage_account=account
+    )
+    client = Client()
+    client.force_login(lawyer)
+
+    resp = client.delete(f"/api/v1/cases/{case.id}/folder-binding")
+    assert resp.status_code == 403
+    assert CaseFolderBinding.objects.filter(id=binding.id).exists()
+
+    admin = Lawyer.objects.create_user(
+        username="cloud_del_admin",
+        password="x",
+        is_admin=True,
+        law_firm=law_firm,
+    )
+    admin_client = Client()
+    admin_client.force_login(admin)
+    resp = admin_client.delete(f"/api/v1/cases/{case.id}/folder-binding")
+    assert resp.status_code == 200, resp.content
+    assert not CaseFolderBinding.objects.filter(id=binding.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_delete_local_kept_for_non_admin(law_firm, tmp_path):
+    """本地绑定删除不受云绑定门禁影响。"""
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+
+    target = tmp_path / "本地卷宗"
+    target.mkdir()
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="local_del_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    binding = CaseFolderBinding.objects.create(case=case, folder_path=str(target), storage_type="local")
+    client = Client()
+    client.force_login(lawyer)
+
+    resp = client.delete(f"/api/v1/cases/{case.id}/folder-binding")
+    assert resp.status_code == 200, resp.content
+    assert not CaseFolderBinding.objects.filter(id=binding.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_scan_cloud_binding_requires_admin(law_firm, monkeypatch):
+    """093-be-core-2 下游读取面：云绑定案件的所有 folder-scan 端点普通律师 403。"""
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding, CaseFolderScanSession
+    from apps.cloud_storage.models import CloudStorageAccount
+
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="scan_cloud_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    account = CloudStorageAccount.objects.create(
+        name="占位云存储账号", storage_type=CloudStorageAccount.StorageType.WEBDAV, is_active=True
+    )
+    CaseFolderBinding.objects.create(
+        case=case, folder_path="/cloud/占位卷宗", storage_type="webdav", storage_account=account
+    )
+    provider = MagicMock()
+    provider.is_dir.return_value = True
+    provider.exists.return_value = True
+    provider.list_directory.return_value = []
+    monkeypatch.setattr("apps.cloud_storage.factory.create_provider_for_binding", lambda binding: provider)
+    client = Client()
+    client.force_login(lawyer)
+    session_id = uuid4()
+
+    assert client.get(f"/api/v1/cases/{case.id}/folder-scan/subfolders").status_code == 403
+    assert (
+        client.post(
+            f"/api/v1/cases/{case.id}/folder-scan",
+            data=json.dumps({"rescan": False}),
+            content_type="application/json",
+        ).status_code
+        == 403
+    )
+    assert client.get(f"/api/v1/cases/{case.id}/folder-scan/{session_id}").status_code == 403
+    assert (
+        client.post(
+            f"/api/v1/cases/{case.id}/folder-scan/{session_id}/stage",
+            data=json.dumps({"items": []}),
+            content_type="application/json",
+        ).status_code
+        == 403
+    )
+    assert not CaseFolderScanSession.objects.filter(case_id=case.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_scan_cloud_binding_admin_allowed(law_firm, monkeypatch):
+    """管理员可读取云绑定子目录并发起扫描。"""
+    from unittest.mock import MagicMock
+
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+    from apps.cloud_storage.models import CloudStorageAccount
+
+    case = _make_case()
+    admin = Lawyer.objects.create_user(
+        username="scan_cloud_admin",
+        password="x",
+        is_admin=True,
+        law_firm=law_firm,
+    )
+    account = CloudStorageAccount.objects.create(
+        name="占位云存储账号", storage_type=CloudStorageAccount.StorageType.WEBDAV, is_active=True
+    )
+    CaseFolderBinding.objects.create(
+        case=case, folder_path="/cloud/占位卷宗", storage_type="webdav", storage_account=account
+    )
+    provider = MagicMock()
+    provider.is_dir.return_value = True
+    provider.exists.return_value = True
+    provider.list_directory.return_value = []
+    monkeypatch.setattr("apps.cloud_storage.factory.create_provider_for_binding", lambda binding: provider)
+    client = Client()
+    client.force_login(admin)
+
+    subfolders_resp = client.get(f"/api/v1/cases/{case.id}/folder-scan/subfolders")
+    assert subfolders_resp.status_code == 200, subfolders_resp.content
+    assert subfolders_resp.json()["root_path"] == "/cloud/占位卷宗"
+
+    start_resp = client.post(
+        f"/api/v1/cases/{case.id}/folder-scan",
+        data=json.dumps({"rescan": False}),
+        content_type="application/json",
+    )
+    assert start_resp.status_code == 200, start_resp.content
+    assert start_resp.json()["session_id"]
+
+
+@pytest.mark.django_db
+def test_case_folder_scan_local_binding_kept_for_non_admin(law_firm, tmp_path):
+    """本地绑定保持原口径：普通律师仍可列出子目录。"""
+    from django.test import Client
+
+    from apps.cases.models import CaseFolderBinding
+
+    target = tmp_path / "本地卷宗"
+    target.mkdir()
+    (target / "材料目录").mkdir()
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="scan_local_plain")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    CaseFolderBinding.objects.create(case=case, folder_path=str(target), storage_type="local")
+    client = Client()
+    client.force_login(lawyer)
+
+    resp = client.get(f"/api/v1/cases/{case.id}/folder-scan/subfolders")
+    assert resp.status_code == 200, resp.content
+    names = [item["display_name"] for item in resp.json()["subfolders"]]
+    assert "材料目录" in names
+
+
 # ===================================================================
 # Template Binding
 # ===================================================================

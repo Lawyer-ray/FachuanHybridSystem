@@ -167,6 +167,13 @@ class CaseFolderScanService:
         self._scan_service = scan_service or BoundFolderScanService()
         self._case_log_service = CaseLogService()
 
+    def get_binding_storage_type(self, *, case_id: int) -> str:
+        """返回案件绑定的存储类型（未绑定按 local）；供 API 层云绑定管理员门禁判定。"""
+        binding = CaseFolderBinding.objects.filter(case_id=case_id).only("storage_type").first()
+        if binding is None:
+            return "local"
+        return str(getattr(binding, "storage_type", "local") or "local")
+
     def start_scan(
         self,
         *,

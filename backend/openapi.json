@@ -44208,6 +44208,14 @@
           },
           "storage_type": {
             "default": "local",
+            "enum": [
+              "local",
+              "webdav",
+              "onedrive",
+              "s3",
+              "google_drive",
+              "dropbox"
+            ],
             "title": "Storage Type",
             "type": "string"
           },
