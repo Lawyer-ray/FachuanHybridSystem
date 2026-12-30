@@ -122,29 +122,40 @@ class ClientQueryFacade:
             page_size=page_size,
         )
 
+    def _ensure_client_row_access(self, user: User | None, client: Any) -> None:
+        if user is None:
+            return
+        self.access_policy.ensure_can_view_client(user, client, "无权限查看该客户")
+
     def get_client(self, *, client_id: int, user: User | None = None) -> Client:
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
-        return self.query_service.get_client(client_id=client_id, user=user)
+        client = self.query_service.get_client(client_id=client_id, user=user)
+        self._ensure_client_row_access(user, client)
+        return client
 
     def get_client_with_party_fields(self, *, client_id: int, user: User | None = None) -> Client:
         """360 详情：带计数/证件状态标注的客户（GET/PUT 响应共用同一形状）。"""
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
-        return self.query_service.get_client_with_party_fields(client_id=client_id)
+        client = self.query_service.get_client_with_party_fields(client_id=client_id)
+        self._ensure_client_row_access(user, client)
+        return client
 
     def get_party_relations(self, *, client_id: int, user: User | None = None) -> dict[str, Any]:
         """关联影响面：与删除守卫共用 ClientRelationService 的 blocker 口径。"""
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
         client = self.query_service.get_client(client_id=client_id)
+        self._ensure_client_row_access(user, client)
         return self.relation_service.build(client)
 
     def get_party_co_parties(self, *, client_id: int, user: User | None = None) -> dict[str, Any]:
         """对手方聚合：与本当事人同合同的 OPPOSING 当事人（与 /relations 同口径，不做权限过滤）。"""
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
-        self.query_service.get_client(client_id=client_id)
+        client = self.query_service.get_client(client_id=client_id)
+        self._ensure_client_row_access(user, client)
         return self.co_party_service.build(client_id=client_id)
 
     def get_party_history(
@@ -152,7 +163,8 @@ class ClientQueryFacade:
     ) -> dict[str, Any]:
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
-        self.query_service.get_client(client_id=client_id)
+        client = self.query_service.get_client(client_id=client_id)
+        self._ensure_client_row_access(user, client)
         return self.history_service.list_history(client_id=client_id, page=page, page_size=page_size)
 
     def get_clients_by_ids(self, *, client_ids: list[int], user: User | None = None) -> list[Client]:
@@ -168,4 +180,6 @@ class ClientQueryFacade:
         """
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        client = self.query_service.get_client(client_id=client_id)
+        self._ensure_client_row_access(user, client)
         return self.related_items_port.get_related_items(client_id=client_id, user=user)

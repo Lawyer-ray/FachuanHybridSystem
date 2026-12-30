@@ -234,6 +234,7 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         "id",
         "name",
         "client_type",
+        "owner",
         "is_our_client",
         "phone",
         "wechat_alias",
@@ -243,7 +244,7 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
     list_per_page = 50
     # 安全审计：id_number 不进 search_fields——身份证号会随搜索词进查询串/访问日志
     search_fields = ("name", "phone")
-    list_filter = ("client_type", "is_our_client")
+    list_filter = ("client_type", "is_our_client", "owner")
     ordering = ("-pk",)
     form = ClientAdminForm
     inlines: list[type[Any]] = []  # type: ignore[misc]
@@ -573,7 +574,12 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         return super().changelist_view(request, extra_context=ctx)
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Client]:  # pragma: no cover
-        return super().get_queryset(request).prefetch_related("identity_docs", "property_clues__attachments")
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("owner")
+            .prefetch_related("identity_docs", "property_clues__attachments")
+        )
 
     def get_changeform_initial_data(self, request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
         return {"client_type": "legal"}
