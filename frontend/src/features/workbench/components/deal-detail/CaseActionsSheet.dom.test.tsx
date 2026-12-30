@@ -29,6 +29,7 @@ const api = vi.hoisted(() => ({
   getGuaranteeSession: vi.fn(),
   getOaFilingSession: vi.fn(),
   openInvoiceInOA: vi.fn(),
+  startInvoiceTakeover: vi.fn(),
   openStampInOA: vi.fn(),
   // 询价三件（发起 / 绑定历史 / 重试）
   ensureGuaranteeQuote: vi.fn(),
@@ -56,6 +57,16 @@ vi.mock('../../api', async (importOriginal) => ({
   ...api,
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+const takeoverMock = vi.hoisted(() => ({ BrowserTakeoverDialog: vi.fn() }))
+vi.mock('@/features/browser-takeover', async () => {
+  const React = await import('react')
+  return {
+    BrowserTakeoverDialog: (props: { open: boolean; sessionId?: string | null }) => {
+      takeoverMock.BrowserTakeoverDialog(props)
+      return props.open ? React.createElement('div', { 'data-testid': 'takeover-dialog' }) : null
+    },
+  }
+})
 
 import { CaseActionsSheet } from './CaseActionsSheet'
 
@@ -355,7 +366,7 @@ describe('项目级（从页头打开）', () => {
 
   it('合同有律所ID（oaUrl 带 keyid）：开票走服务端预填，归档页仍本机直开', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
-    api.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
+    api.startInvoiceTakeover.mockResolvedValue({ session_id: 's1', status: 'running', url: 'https://ims.jtn.com/x' })
     const GUID = 'e2871487-7f6f-4d31-9a9b-1c2d3e4f5a6b'
     wrap(
       <CaseActionsSheet
@@ -373,8 +384,8 @@ describe('项目级（从页头打开）', () => {
     fireEvent.click(screen.getByRole('button', { name: /按需办理/ }))
 
     fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
-    await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
-    expect(openSpy).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.startInvoiceTakeover).toHaveBeenCalledWith(448))
+    await waitFor(() => expect(takeoverMock.BrowserTakeoverDialog).toHaveBeenCalled())
 
     // OA 归档页仍是本机直开（同一份 oaUrl）
     fireEvent.click(screen.getByRole('button', { name: '打开 OA' }))
@@ -384,7 +395,7 @@ describe('项目级（从页头打开）', () => {
   })
 
   it('合同没有律所ID：退回服务端链路（而不是留个点不动的按钮）', async () => {
-    api.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开，请查看' })
+    api.startInvoiceTakeover.mockResolvedValue({ session_id: 's1', status: 'running', url: 'https://ims.jtn.com/x' })
     api.openArchiveInOA.mockResolvedValue({ success: true, message: '浏览器已打开，请查看' })
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={null} litigation oaCaseNumber="" oaUrl="" onChanged={vi.fn()} />)
     await screen.findByText('建议下一步')
@@ -392,7 +403,7 @@ describe('项目级（从页头打开）', () => {
 
     // 开票统一叫「打开 OA 开票」（服务端预填）；归档页无 oaUrl 时叫「服务端打开」
     fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
-    await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
+    await waitFor(() => expect(api.startInvoiceTakeover).toHaveBeenCalledWith(448))
     expect(screen.getByText(/合同上没有律所ID/)).toBeTruthy()
     const fallbacks = await screen.findAllByRole('button', { name: '服务端打开' })
     expect(fallbacks).toHaveLength(1)
@@ -402,7 +413,7 @@ describe('项目级（从页头打开）', () => {
 
   it('只有律所ID、没有 oaUrl 的老合同：开票同样走服务端 prefill，不 window.open', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
-    api.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
+    api.startInvoiceTakeover.mockResolvedValue({ session_id: 's1', status: 'running', url: 'https://ims.jtn.com/x' })
     const GUID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
     wrap(
       <CaseActionsSheet
@@ -421,7 +432,7 @@ describe('项目级（从页头打开）', () => {
     fireEvent.click(screen.getByRole('button', { name: /按需办理/ }))
 
     fireEvent.click(await screen.findByRole('button', { name: '打开 OA 开票' }))
-    await waitFor(() => expect(api.openInvoiceInOA).toHaveBeenCalledWith(448))
+    await waitFor(() => expect(api.startInvoiceTakeover).toHaveBeenCalledWith(448))
     expect(openSpy).not.toHaveBeenCalled()
     openSpy.mockRestore()
   })

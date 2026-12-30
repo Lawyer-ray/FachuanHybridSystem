@@ -57,6 +57,8 @@ _VIEWPORT = {"width": 1280, "height": 800}
 _MAX_TEXT_LEN = 2000
 _DEFAULT_TIMEOUT = 30.0
 _BROWSER_START_TIMEOUT = 60.0
+# 带 prepare（搜案 + 预填）时启动阶段要串行 goto/搜索，放宽到 150s
+_PREPARE_START_TIMEOUT = 150.0
 
 
 def is_allowed_takeover_url(url: str, allowed_hosts: Collection[str] = TAKEOVER_ALLOWED_HOSTS) -> bool:
@@ -128,12 +130,25 @@ class TakeoverSession:
     HTTP 线程通过 ``run_coroutine_threadsafe`` 串行调用。
     """
 
-    def __init__(self, user_id: int, url: str, *, session_id: str | None = None) -> None:
+    def __init__(
+        self,
+        user_id: int,
+        url: str,
+        *,
+        session_id: str | None = None,
+        cookie_injector: Any = None,
+        prepare: Any = None,
+    ) -> None:
         self.user_id = int(user_id)
         self.session_id = session_id or uuid.uuid4().hex
         self._initial_url = url
         self._url = url
         self._title = ""
+        # 可选业务钩子（由 oa_filing 等业务层构造后传入，core 不认识业务）：
+        # cookie_injector(context) 在 goto 之前把 OA cookies 注入 context；
+        # prepare(page, context) 在 goto 之后执行（案号搜索 + 预填），先于推帧。
+        self._cookie_injector = cookie_injector
+        self._prepare = prepare
         self.status = "starting"
         self.created_at = _iso_now()
         self.updated_at = self.created_at
@@ -223,8 +238,9 @@ class TakeoverSession:
     def start(self, url: str | None = None) -> None:
         target = url or self._initial_url
         loop = self._ensure_loop()
+        timeout = _PREPARE_START_TIMEOUT if self._prepare is not None else _BROWSER_START_TIMEOUT
         try:
-            self._run(self._start_coro(target), timeout=_BROWSER_START_TIMEOUT)
+            self._run(self._start_coro(target), timeout=timeout)
         except BaseException:
             self.close()
             raise
@@ -235,6 +251,9 @@ class TakeoverSession:
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(headless=True)
         self._context = await self._browser.new_context(viewport=dict(_VIEWPORT))
+        # 顺序固定：先注入 cookies 再 goto（否则会被重定向到登录页）
+        if self._cookie_injector is not None:
+            await self._cookie_injector(self._context)
         self._page = await self._context.new_page()
         await self._page.goto(url, wait_until="domcontentloaded", timeout=30000)
         self._url = str(getattr(self._page, "url", "") or url)
@@ -243,6 +262,15 @@ class TakeoverSession:
             self._title = str(title or "")
         except (_PWError, RuntimeError, OSError, ValueError, AttributeError):
             self._title = ""
+        # 预填 / 搜索在推帧之前完成，接管者第一帧就是预填好的表单页
+        if self._prepare is not None:
+            await self._prepare(self._page, self._context)
+            self._url = str(getattr(self._page, "url", "") or self._url)
+            try:
+                title = await self._page.title()
+                self._title = str(title or "")
+            except (_PWError, RuntimeError, OSError, ValueError, AttributeError):
+                pass
         self._cdp = await self._context.new_cdp_session(self._page)
         self._cdp.on("Page.screencastFrame", self._on_screencast_frame)
         await self._cdp.send(

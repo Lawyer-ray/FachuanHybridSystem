@@ -4,6 +4,7 @@ import { Building2, Globe, ReceiptText, RefreshCw } from 'lucide-react'
 import { errMessage } from '@/lib/errors'
 
 import { openArchiveInOA, openExternalTab } from '../../api'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { ActionGroup, ActionRow } from './ActionRow'
 import { openInvoiceRequest, resolveOaGuid } from './invoice-oa-open'
 import type { ActionRun } from './use-action-session'
@@ -22,9 +23,10 @@ export interface OaConfigLike {
  * 它们是「按需办理」里的内容（默认折叠），因为一个项目一辈子各做一次——
  * 抽屉默认只显示「下一步」，这里是被展开时才出现的重跑/补充入口。
  *
- * 开票与 admin 同链路：一律走服务端 Playwright 打开 OA 开票申请页并自动预填
- * 普票/金额/备注（不提交）。实现只在 `invoice-oa-open.ts` 里维护一份——右栏
- * 「收费」节的发票行（`RailFees`）也用它，两个入口不会漂成两套行为。
+ * 开票走无头预填 + 远程接管：`invoice-takeover` 让后端起无头 Chromium 预填
+ * 普票/金额/备注（不提交），本页 `BrowserTakeoverDialog` 推流给律师核对并自己点保存。
+ * 实现在 `invoice-oa-open.ts` 里维护一份——右栏「收费」节的发票行（`RailFees`）
+ * 与其他入口共用，不会漂成两套行为。
  */
 export function ProjectOaGroup({
   contractId,
@@ -58,14 +60,17 @@ export function ProjectOaGroup({
 }) {
   const [invoiceRun, setInvoiceRun] = useState<ActionRun | null>(null)
   const [archiveRun, setArchiveRun] = useState<ActionRun | null>(null)
+  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
   /** 律所ID（`law_firm_oa_guid` 优先，老数据从 OA 链接 `keyid=` 抠）：无时提示去后台补 */
   const guid = resolveOaGuid({ oaGuid, oaUrl })
 
   const openInvoice = async () => {
-    // 一律服务端 Playwright：打开开票申请页并预填 普票/金额/备注，留给律师核对提交
-    setInvoiceRun({ text: '正在让服务端浏览器打开 OA 开票申请页并预填…', running: true })
+    // 无头预填 + 远程接管：后端预填 普票/金额/备注（不提交），弹窗里律师核对后自己点保存
+    setInvoiceRun({ text: '正在让服务端无头浏览器准备 OA 开票申请页并预填…', running: true })
     const r = await openInvoiceRequest({ id: contractId, oaGuid, oaUrl })
     setInvoiceRun({ text: r.message, running: false })
+    if (r.ok && r.sessionId) setTakeover({ sessionId: r.sessionId, url: r.url })
   }
 
   const openArchivePage = async () => {
@@ -127,7 +132,7 @@ export function ProjectOaGroup({
       <ActionRow
         icon={<ReceiptText className="size-[14px]" />}
         title="申请开票"
-        meta={[invoicedAmount ? `已开票 ${invoicedAmount}` : '尚无开票记录', '服务端打开并预填 普票/金额/备注']
+        meta={[invoicedAmount ? `已开票 ${invoicedAmount}` : '尚无开票记录', '无头预填 普票/金额/备注，本页接管核对后保存']
           .filter(Boolean)
           .join(' · ')}
         warn={
@@ -136,7 +141,7 @@ export function ProjectOaGroup({
             : '合同上没有律所ID：服务端按案号搜案定位后打开（较慢）。在后台合同页点「查询ID」补上律所ID 可直达开票页'
         }
         action="打开 OA 开票"
-        actionTitle="由服务端浏览器打开 OA 开票申请页，自动预填 普票/金额/备注（较慢，需等浏览器弹出）"
+        actionTitle="由服务端无头浏览器预填 OA 开票申请页（普票/金额/备注），在本页远程接管核对后点保存"
         disabled={invoiceRun?.running === true}
         run={invoiceRun}
         onAction={() => void openInvoice()}
@@ -155,6 +160,14 @@ export function ProjectOaGroup({
         run={archiveRun}
         onAction={() => void openArchivePage()}
       />
+      {takeover && (
+        <BrowserTakeoverDialog
+          open={!!takeover}
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => setTakeover(null)}
+        />
+      )}
     </ActionGroup>
   )
 }

@@ -101,16 +101,20 @@ function mapToPageCoords(
 export function BrowserTakeoverDialog({
   open,
   url,
+  sessionId,
   onClose,
   onTitle,
 }: {
   open: boolean
   url: string
+  /** 接管已存在的会话（后端预建，如申请开票预填会话）；有值时不再 startTakeoverSession */
+  sessionId?: string | null
   onClose: () => void
   onTitle?: (title: string) => void
 }) {
   const { state, frameSrc, width, height, title, error, sendInput, close, restart } =
-    useTakeoverSession({ open, url, onTitle })
+    useTakeoverSession({ open, url, sessionId, onTitle })
+  const attached = Boolean((sessionId ?? '').trim())
   const [text, setText] = useState('')
   const imgRef = useRef<HTMLImageElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -201,7 +205,7 @@ export function BrowserTakeoverDialog({
             </DialogTitle>
             <DialogDescription className="truncate text-meta">
               {title ? `${title} · ` : ''}
-              {url}
+              {url || (attached ? '远程接管会话' : '')}
             </DialogDescription>
           </div>
           <Button variant="outline" size="sm" onClick={handleClose}>

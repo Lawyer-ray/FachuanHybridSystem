@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ArrowRightLeft, Check, Info, ReceiptText } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -6,6 +7,7 @@ import { MATCH_KIND_STYLES, PAYMENT_PICK_LABELS, RED_TONE } from '../constants'
 import { amountText, canConfirm, invoiceHeadline, isRed, redHeadline, visibleExcludedHints } from '../domain'
 import type { InvoiceIntake } from '../types'
 import { ROW_BTN } from '@/components/shared/panel-styles'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { getContract } from '@/features/workbench'
 import { openInvoiceRequest, resolveOaGuid } from '@/lib/invoice-oa-open'
 import { cn } from '@/lib/utils'
@@ -87,12 +89,15 @@ export function InvoiceIntakeRow({
     return ''
   })()
 
+  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
+
   // 开票成功后金额**不会自己变**：票要律师从 OA 拿到 pdf 再拖进发票区，
   // 这里只报结果，不改缓存也不刷列表。
   const openOa = async () => {
     if (contractId == null || !oaGuid) return
     const r = await openInvoiceRequest({ id: contractId })
-    if (r.ok) toast.success(r.message)
+    if (r.ok && r.sessionId) setTakeover({ sessionId: r.sessionId, url: r.url })
     else toast.error(r.message)
   }
 
@@ -196,7 +201,7 @@ export function InvoiceIntakeRow({
             disabled={busy || oaBlockedReason !== ''}
             onClick={() => void openOa()}
             className={ROW_BTN}
-            title={oaBlockedReason || '由服务端浏览器打开 OA 开票申请页，自动预填 普票/金额/备注（较慢，需等浏览器弹出）'}
+            title={oaBlockedReason || '由服务端无头浏览器预填 OA 开票申请页（普票/金额/备注），本页远程接管核对后点保存'}
             aria-label="去开票"
           >
             <ReceiptText className="h-3 w-3" aria-hidden />
@@ -210,6 +215,14 @@ export function InvoiceIntakeRow({
             详情
           </button>
         </div>
+      )}
+      {takeover && (
+        <BrowserTakeoverDialog
+          open={!!takeover}
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => setTakeover(null)}
+        />
       )}
     </div>
   )

@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from playwright.async_api import Page
 
+from apps.core.exceptions import ValidationException
 from apps.core.services.browser import BrowserSessionHandle, close_browser_session, create_browser_async_manual
 
 from ..auth.service import JtnAuthService, inject_to_context
@@ -77,6 +78,23 @@ def _fapiao_form_url(project_id: str) -> str:
 def _should_prefill(amount: str | None, memo: str, project_id: str) -> bool:
     """是否需要预填：只有带新参数（直达或显式金额/备注）才跑 evaluate，旧调用行为不变。"""
     return bool(project_id or amount or memo)
+
+
+OA_SESSION_MISSING_MESSAGE = "OA 登录态失效，请先扫码登录 OA 后再试"
+
+
+class InvoicePrepareError(ValidationException):
+    """开票接管预填阶段的可读业务失败（HTTP 400，前端直接展示文案）。"""
+
+    def __init__(self, message: str = "无法自动进入 OA 开票申请页，请稍后重试") -> None:
+        super().__init__(message=message, code="INVOICE_PREPARE_FAILED")
+
+
+class OASessionMissingError(ValidationException):
+    """OA 登录态缺失/失效：不在无头会话里阻塞等扫码，直接让前端提示先扫码。"""
+
+    def __init__(self, message: str = OA_SESSION_MISSING_MESSAGE) -> None:
+        super().__init__(message=message, code="OA_SESSION_MISSING")
 
 
 class PlaywrightInvoiceMixin:
@@ -167,61 +185,9 @@ class PlaywrightInvoiceMixin:
 
             # ── 输入案件编号 ──
             if oa_case_number:
-                logger.info("输入案件编号: %s", oa_case_number)
-                await page.wait_for_selector(_CASE_NO_INPUT, state="attached", timeout=30_000)
-                case_input_id = _CASE_NO_INPUT.lstrip("#")
-                await page.evaluate(
-                    """({ inputId, value }) => {
-                        const el = document.getElementById(inputId);
-                        if (el) {
-                            el.removeAttribute('readonly');
-                            el.removeAttribute('disabled');
-                            el.value = value;
-                            el.dispatchEvent(new Event('input', { bubbles: true }));
-                            el.dispatchEvent(new Event('change', { bubbles: true }));
-                        }
-                    }""",
-                    {"inputId": case_input_id, "value": oa_case_number},
-                )
-
-                # ── 点击查找 ──
-                logger.info("点击查找按钮")
-                search_btn = page.locator(f"xpath={_SEARCH_BTN_XP}")
-                count = await search_btn.count()
-                if count > 0:
-                    await search_btn.click(timeout=10_000)
-                else:
-                    logger.warning("XPath 未找到查找按钮，跳过")
-
-                # ── 点击申请对外开票 ──
-                # 必须命中目标案件所在行：查找静默失败时点首行会打开别的案件的
-                # 申请页（业务错误比报错更糟），因此行级定位；未命中不兜底点击，
-                # 浏览器保持打开交人工操作。
-                row_xpath = f'//tr[contains(., "{oa_case_number}")]'
-                row = page.locator(f"xpath={row_xpath}")
-                row_found = False
-                for _ in range(_ROW_POLL_ATTEMPTS):
-                    if await row.count() > 0:
-                        row_found = True
-                        break
-                    await asyncio.sleep(_ROW_POLL_INTERVAL)
-
-                if not row_found:
-                    logger.warning(
-                        "查找结果中未出现案件 %s，不点「申请对外开票」，请人工在已打开页面操作",
-                        oa_case_number,
-                    )
-                else:
-                    apply_link = page.locator(f'xpath={row_xpath}//a[contains(., "申请") or contains(., "开票")]')
-                    if await apply_link.count() == 0:
-                        logger.warning("案件 %s 行内未找到申请入口，请人工在已打开页面操作", oa_case_number)
-                    else:
-                        await apply_link.first.click(timeout=10_000)
-                        # 等开票申请页加载完成（替代固定 sleep(2)）
-                        await page.wait_for_load_state("domcontentloaded", timeout=15_000)
-                        logger.info("已跳转到开票页面: %s", page.url)
-                        if _should_prefill(amount, memo, project_id):
-                            await self._prefill_fapiao(page, amount, memo)
+                entered = await self._search_and_open_fapiao_form(page, oa_case_number)
+                if entered and _should_prefill(amount, memo, project_id):
+                    await self._prefill_fapiao(page, amount, memo)
 
             logger.info("开票页面已打开")
             return session
@@ -229,6 +195,105 @@ class PlaywrightInvoiceMixin:
         except Exception:
             await close_browser_session(session)
             raise
+
+    async def _search_and_open_fapiao_form(self: Any, page: Page, oa_case_number: str) -> bool:
+        """列表页输入案件编号 → 查找 → 行级定位 → 点申请入口；返回是否进入表单页。
+
+        必须命中目标案件所在行：查找静默失败时点首行会打开别的案件的申请页
+        （业务错误比报错更糟），因此未命中不兜底点击。
+        """
+        logger.info("输入案件编号: %s", oa_case_number)
+        await page.wait_for_selector(_CASE_NO_INPUT, state="attached", timeout=30_000)
+        case_input_id = _CASE_NO_INPUT.lstrip("#")
+        await page.evaluate(
+            """({ inputId, value }) => {
+                const el = document.getElementById(inputId);
+                if (el) {
+                    el.removeAttribute('readonly');
+                    el.removeAttribute('disabled');
+                    el.value = value;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            }""",
+            {"inputId": case_input_id, "value": oa_case_number},
+        )
+
+        # ── 点击查找 ──
+        logger.info("点击查找按钮")
+        search_btn = page.locator(f"xpath={_SEARCH_BTN_XP}")
+        count = await search_btn.count()
+        if count > 0:
+            await search_btn.click(timeout=10_000)
+        else:
+            logger.warning("XPath 未找到查找按钮，跳过")
+
+        row_xpath = f'//tr[contains(., "{oa_case_number}")]'
+        row = page.locator(f"xpath={row_xpath}")
+        row_found = False
+        for _ in range(_ROW_POLL_ATTEMPTS):
+            if await row.count() > 0:
+                row_found = True
+                break
+            await asyncio.sleep(_ROW_POLL_INTERVAL)
+
+        if not row_found:
+            logger.warning(
+                "查找结果中未出现案件 %s，不点「申请对外开票」，请人工在已打开页面操作",
+                oa_case_number,
+            )
+            return False
+        apply_link = page.locator(f'xpath={row_xpath}//a[contains(., "申请") or contains(., "开票")]')
+        if await apply_link.count() == 0:
+            logger.warning("案件 %s 行内未找到申请入口，请人工在已打开页面操作", oa_case_number)
+            return False
+        await apply_link.first.click(timeout=10_000)
+        # 等开票申请页加载完成（替代固定 sleep(2)）
+        await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+        logger.info("已跳转到开票页面: %s", page.url)
+        return True
+
+    async def prepare_invoice_page(
+        self: Any,
+        page: Any,
+        context: Any,
+        *,
+        oa_case_number: str = "",
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
+        inject_cookies: Any = None,
+    ) -> None:
+        """在外部传入的 page/context 上完成：注入登录态 → 直达/案号搜索 → 预填（不点保存）。
+
+        供无头接管会话使用：绝不在这里弹有头窗口或阻塞等 180s 扫码；登录态失效
+        直接抛 ``OASessionMissingError``，前端提示先扫码登录 OA 后重试。
+        """
+        project_id = str(project_id or "").strip()
+        if inject_cookies is not None:
+            await inject_cookies(context)
+
+        if "login" in str(getattr(page, "url", "") or "").lower():
+            raise OASessionMissingError()
+
+        if project_id:
+            await page.goto(_fapiao_form_url(project_id), wait_until="domcontentloaded", timeout=60_000)
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+            await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+            await self._prefill_fapiao(page, amount, memo)
+            return
+
+        if oa_case_number:
+            entered = await self._search_and_open_fapiao_form(page, oa_case_number)
+            if not entered:
+                raise InvoicePrepareError(
+                    f"未在 OA 查找结果中定位到案件 {oa_case_number}，无法自动进入开票申请页；请核对 OA 案号或补律所ID后重试"
+                )
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+            if _should_prefill(amount, memo, project_id):
+                await self._prefill_fapiao(page, amount, memo)
 
     async def _prefill_fapiao(self: Any, page: Page, amount: str | None, memo: str) -> None:
         """预填开票申请页：发票类型=普票，金额/备注按参数填（不点保存/不提交）。"""
