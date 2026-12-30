@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -15,6 +17,8 @@ from django.utils.safestring import SafeString
 
 from apps.automation.models import CourtDocument, DocumentDownloadStatus
 from apps.core.admin.filters import date_filter
+
+logger = logging.getLogger("apps.automation")
 
 
 def _get_court_document_admin_service() -> Any:
@@ -265,8 +269,12 @@ class CourtDocumentAdmin(admin.ModelAdmin):  # pragma: no cover
         return False
 
     def has_delete_permission(self, request: HttpRequest, obj: CourtDocument | None = None) -> bool:  # pragma: no cover
-        """允许删除"""
-        return True
+        """删除权限回到 Django 模型权限 `automation.delete_courtdocument`（superuser 仍为 True）。
+
+        安全审计 036-be-automation-1：旧实现无条件 return True 绕过了 Admin 授权边界，
+        任意 is_staff 即可直连 delete URL 删记录并触发 post_delete 清理物理文件。
+        """
+        return super().has_delete_permission(request, obj)
 
     def get_model_perms(self, request: HttpRequest) -> dict[str, bool]:  # pragma: no cover
         """隐藏 Admin 首页入口，但保留直接 URL 访问能力"""
@@ -275,7 +283,7 @@ class CourtDocumentAdmin(admin.ModelAdmin):  # pragma: no cover
     # 定义批量操作
     actions = ["batch_download_documents", "batch_delete_with_files", "retry_failed_downloads"]
 
-    @admin.action(description="批量下载选中的文书")
+    @admin.action(description="批量下载选中的文书", permissions=["change"])
     def batch_download_documents(
         self, request: HttpRequest, queryset: QuerySet[CourtDocument]
     ) -> None:  # pragma: no cover
@@ -292,14 +300,24 @@ class CourtDocumentAdmin(admin.ModelAdmin):  # pragma: no cover
         except Exception as e:
             self.message_user(request, f"❌ 批量下载失败: {e!s}", level=messages.ERROR)
 
-    @admin.action(description="删除选中的文书（包含文件）")
+    @admin.action(description="删除选中的文书（包含文件）", permissions=["delete"])
     def batch_delete_with_files(
         self, request: HttpRequest, queryset: QuerySet[CourtDocument]
     ) -> None:  # pragma: no cover
-        """批量删除文书和文件"""
+        """批量删除文书和文件（入口再做一次纵深校验，防直接调用绕过权限过滤）"""
+        if not self.has_delete_permission(request):
+            raise PermissionDenied
+        document_ids = list(queryset.values_list("id", flat=True))
+        logger.info(
+            "Admin 请求批量删除法院文书",
+            extra={
+                "action": "batch_delete_with_files",
+                "user_id": getattr(request.user, "pk", None),
+                "document_ids": document_ids,
+            },
+        )
         try:
             service = _get_court_document_admin_service()
-            document_ids = list(queryset.values_list("id", flat=True))
             result = service.batch_delete_documents(document_ids, delete_files=True)
 
             self.message_user(
@@ -311,7 +329,7 @@ class CourtDocumentAdmin(admin.ModelAdmin):  # pragma: no cover
         except Exception as e:
             self.message_user(request, f"❌ 批量删除失败: {e!s}", level=messages.ERROR)
 
-    @admin.action(description="重试失败的下载")
+    @admin.action(description="重试失败的下载", permissions=["change"])
     def retry_failed_downloads(
         self, request: HttpRequest, queryset: QuerySet[CourtDocument]
     ) -> None:  # pragma: no cover
