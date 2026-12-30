@@ -23,6 +23,8 @@ from django.db import DatabaseError
 from django.http import HttpRequest
 from ninja import File, Form, Router, Schema, UploadedFile
 
+from apps.contracts.services.contract.intake.party_schema import IntakePartyAnalyzeOut
+
 from apps.core.security import get_request_access_context
 
 logger = logging.getLogger("apps.contracts.api")
@@ -42,6 +44,46 @@ class IntakeAnalyzeOut(Schema):
     document: dict[str, Any] = {}
     warnings: list[str] = []
     model: str = ""
+
+
+@router.post("/intake/analyze-parties", response=IntakePartyAnalyzeOut)
+async def intake_analyze_parties_view(
+    request: HttpRequest,
+    file: UploadedFile = File(...),
+    model: str = Form(""),
+) -> Any:  # pragma: no cover
+    """多当事人文书（判决书图片/扫描 PDF/起诉状/合同）→ 当事人结构化抽取（不落库）。
+
+    只解析：不创建 Client/Case/Contract，不决定我方/对方（律师在前端手动选择）。
+    返回每个当事人的地位、主体类型、证照/住所/法代/代理人、库内精确匹配结果。
+    """
+    await sync_to_async(_ensure_can_create)(request)
+
+    from apps.contracts.services.contract.intake.party_extract import (
+        MAX_UPLOAD_BYTES,
+        SUPPORTED_SUFFIXES,
+        PartyExtractionError,
+        analyze_document_parties,
+        save_temp_upload,
+    )
+    from apps.core.exceptions import ValidationException
+    from apps.core.services.storage_service import validate_upload
+
+    filename = str(getattr(file, "name", "") or "")
+    await sync_to_async(validate_upload)(
+        file, allowed_extensions=SUPPORTED_SUFFIXES, max_size_bytes=MAX_UPLOAD_BYTES, field="file"
+    )
+    try:
+        temp_path = await sync_to_async(save_temp_upload)(file, filename=filename)
+        result = await sync_to_async(analyze_document_parties)(
+            path=temp_path, filename=filename, model_id=(model or "").strip()
+        )
+    except PartyExtractionError as exc:
+        raise ValidationException(message=str(exc)) from exc
+    except (OSError, RuntimeError, ValueError, KeyError, DatabaseError):
+        logger.exception("多当事人文书分析失败", extra={"upload_name": filename, "llm_model": model})
+        raise ValidationException(message="分析失败，请稍后重试或联系管理员") from None
+    return IntakePartyAnalyzeOut(**result)
 
 
 def _ensure_can_create(request: HttpRequest) -> Any:
