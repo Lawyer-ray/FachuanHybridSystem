@@ -14,6 +14,7 @@ from apps.doc_convert.exceptions import (
     ZnszjInvalidResponseError,
     ZnszjUnavailableError,
 )
+from apps.doc_convert.services.elemental_postprocess import postprocess_elemental_docx
 from apps.doc_convert.services.znszj_loader import ZnszjClientProtocol
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,12 @@ class DocConvertService:
             )
             raise ZnszjUnavailableError(detail=str(exc)) from exc
 
-        return result
+        return postprocess_elemental_docx(
+            result,
+            source_content=file_content,
+            source_filename=filename,
+            mbid=mbid,
+        )
 
 
 def assert_parsable(content: bytes, filename: str, suffix: str) -> None:
