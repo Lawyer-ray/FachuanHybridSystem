@@ -38,6 +38,8 @@ const api = vi.hoisted(() => ({
   learnArchiveRules: vi.fn(),
   exportArchiveRulesCode: vi.fn(),
   openArchiveInOA: vi.fn(),
+  startArchiveTakeover: vi.fn(),
+  startStampTakeover: vi.fn(),
   detectSupervisionCard: vi.fn(),
   generateArchiveItemDoc: vi.fn(),
   generateWorkLogContent: vi.fn(),
@@ -194,7 +196,7 @@ beforeEach(() => {
     category_count: 0,
     path: null,
   })
-  api.openArchiveInOA.mockResolvedValue({ success: true, message: '' })
+  api.startArchiveTakeover.mockResolvedValue({ session_id: 's-open', status: 'running', url: 'https://ims.jtn.com/projclose/x' })
   api.getCaseMaterialMatchMap.mockResolvedValue({ summary: [], unmatched_case_materials: [] })
 })
 
@@ -608,7 +610,7 @@ describe('「⋯」里的批量动作：每颗按钮打到自己的接口', () =
       [/A4 缩放/, () => expect(api.scaleArchiveToA4).toHaveBeenCalledWith(448)],
       [/学习分类规则/, () => expect(api.learnArchiveRules).toHaveBeenCalled()],
       [/导出分类规则/, () => expect(api.exportArchiveRulesCode).toHaveBeenCalled()],
-      [/打开 OA 归档页/, () => expect(api.openArchiveInOA).toHaveBeenCalledWith(448)],
+      [/打开 OA 归档页/, () => expect(api.startArchiveTakeover).toHaveBeenCalledWith(448)],
     ]
     for (const [name, check] of cases) {
       // 点一下菜单就关了，每一项都要重开一次「⋯」

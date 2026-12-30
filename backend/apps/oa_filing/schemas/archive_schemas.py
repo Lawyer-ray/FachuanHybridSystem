@@ -41,9 +41,35 @@ class InvoiceTakeoverOut(Schema):
     contract_id: int | None = None
 
 
+class ArchiveTakeoverIn(Schema):
+    """归档页远程接管会话准备入参（与 OpenOAIn 同口径）。"""
+
+    contract_id: int
+    description: str = "详见卷宗"
+    site_name: str = DEFAULT_SITE_NAME
+
+
+class ArchiveTakeoverOut(Schema):
+    """归档页远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。"""
+
+    session_id: str
+    status: str
+    url: str
+    contract_id: int | None = None
+
+
 class OpenStampIn(Schema):
     case_id: int
     site_name: str = DEFAULT_SITE_NAME
+
+
+class StampTakeoverOut(Schema):
+    """用印远程接管会话句柄（空白表单已在无头页内预填，律师核对后自己保存）。"""
+
+    session_id: str
+    status: str
+    url: str
+    case_id: int | None = None
 
 
 class ArchiveLookupOut(Schema):

@@ -97,11 +97,16 @@ class InvoiceTakeoverPrep:
     prepare: Any
 
 
+# 归档 / 用印接管与开票共享同一钩子形状（不加差异字段，直接复用）
+TakeoverPrep = InvoiceTakeoverPrep
+
+
 __all__ = [
     "OA_SESSION_MISSING_MESSAGE",
     "InvoicePrefill",
     "InvoicePrepareError",
     "InvoiceTakeoverPrep",
     "OASessionMissingError",
+    "TakeoverPrep",
     "build_invoice_prefill",
 ]
