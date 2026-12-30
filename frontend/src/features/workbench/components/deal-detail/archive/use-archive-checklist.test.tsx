@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
   clearAllArchiveMaterials: vi.fn(),
   learnArchiveRules: vi.fn(),
   openArchiveInOA: vi.fn(),
+  startArchiveTakeover: vi.fn(),
+  startStampTakeover: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn() },
 }))
 
@@ -45,6 +47,7 @@ vi.mock('../../../api', () => ({
   clearAllArchiveMaterials: h.clearAllArchiveMaterials,
   learnArchiveRules: h.learnArchiveRules,
   openArchiveInOA: h.openArchiveInOA,
+  startArchiveTakeover: h.startArchiveTakeover,
 }))
 vi.mock('sonner', () => ({ toast: h.toast }))
 vi.mock('@/lib/errors', () => ({
@@ -283,13 +286,17 @@ describe('其余动作：后端文案优先，缺了才用本地兜底', () => {
     await act(() => result.current.learnRules())
     expect(h.toast.success).toHaveBeenCalledWith('学习完成：新增 4 条、更新 1 条、跳过 2 条', { duration: 6000 })
 
-    h.openArchiveInOA.mockResolvedValue({ message: '已在服务端打开' })
+    h.startArchiveTakeover.mockResolvedValue({ session_id: 's-open', status: 'running', url: 'https://ims.jtn.com/projclose/x' })
     await act(() => result.current.openOA())
-    expect(h.toast.success).toHaveBeenCalledWith('已在服务端打开', { duration: 6000 })
-
-    h.openArchiveInOA.mockResolvedValue({})
-    await act(() => result.current.openOA())
-    expect(h.toast.success).toHaveBeenCalledWith('已在服务端浏览器打开 OA 归档页', { duration: 6000 })
+    expect(h.startArchiveTakeover).toHaveBeenCalledWith(CONTRACT)
+    expect(result.current.archiveTakeover).toEqual({
+      sessionId: 's-open',
+      url: 'https://ims.jtn.com/projclose/x',
+    })
+    // 接管模式不弹成功 toast：拿到 session 直接由面板渲染 BrowserTakeoverDialog
+    expect(h.toast.success).not.toHaveBeenCalledWith('已在服务端打开', { duration: 6000 })
+    act(() => result.current.dismissArchiveTakeover())
+    expect(result.current.archiveTakeover).toBeNull()
   })
 
   it('失败时用 errMessage(具体错误, 兜底文案)', async () => {

@@ -27,7 +27,13 @@ import type { StoreApi } from 'zustand'
 
 import { activeLaneKeys } from '../domain/dual'
 import { resetUploadReceipts } from '../outgoing'
-import { clearNewAnswerSelection, readStoredSession, storeAgentKind, storeSession } from '../persistence'
+import {
+  clearAllDrafts,
+  clearNewAnswerSelection,
+  readStoredSession,
+  storeAgentKind,
+  storeSession,
+} from '../persistence'
 import type { CopilotState } from '../types'
 import { createAnswersSlice } from './answers'
 import { createApprovalSlice } from './approval'
@@ -185,6 +191,9 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
     // 「新对话」那对键也得清：sessionId 置 null 后 hydrate 会读它们，不清就是
     // 把上一个账号勾过的 AI / 选的模型送到下一个账号的输入区
     clearNewAnswerSelection()
+    // 全部会话草稿（copilot:draft:*）同样是上一个账号的案情原文：不清的话，
+    // 下一个账号打开 Copilot 输入框就会从 new 键回填出来（同浏览器换账号）
+    clearAllDrafts()
     resetUploadReceipts()
     storeSession(null)
   },

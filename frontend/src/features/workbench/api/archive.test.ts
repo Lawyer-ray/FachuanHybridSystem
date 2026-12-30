@@ -161,8 +161,30 @@ describe('律所 OA 半自动入口（/api/v1/oa-archive）', () => {
     expect((lastCall().opts as { json: unknown }).json).toEqual({ contract_id: 448, site_name: '某分所OA' })
   })
 
-  // 「申请所函盖章」的服务端链路（`open-stamp`）已随用印行的那条慢备选一起下线：
-  // 用印页是无参数通用页，本机直开即可（见 CaseDocumentsGroup 的文件头）。
+  it('归档页接管：只传 contract_id（默认描述/站点名），走长动作超时', async () => {
+    await archive.startArchiveTakeover(448)
+    expect(lastCall()).toMatchObject({ prefix: OA, method: 'post', path: 'archive-takeover' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      contract_id: 448,
+      description: '详见卷宗',
+      site_name: '金诚同达OA',
+    })
+    expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+
+    await archive.startArchiveTakeover(448, { siteName: '某分所OA' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      contract_id: 448,
+      description: '详见卷宗',
+      site_name: '某分所OA',
+    })
+  })
+
+  it('用印接管：只传 case_id + 站点名，走长动作超时', async () => {
+    await archive.startStampTakeover(488)
+    expect(lastCall()).toMatchObject({ prefix: OA, method: 'post', path: 'stamp-takeover' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ case_id: 488, site_name: '金诚同达OA' })
+    expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+  })
 })
 
 describe('本 PR 新增的整备端点（产物读盘 / A4 体检 / 单项生成 / 监督卡）', () => {
