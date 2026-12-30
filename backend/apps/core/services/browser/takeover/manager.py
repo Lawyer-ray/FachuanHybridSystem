@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from .session import TakeoverSession
+from .session import TakeoverSession, is_allowed_takeover_url
 
 logger = logging.getLogger("apps.core")
 
@@ -48,7 +48,17 @@ class TakeoverManager:
                 logger.debug("browser_takeover_sweep_close_error session_id=%s", getattr(session, "session_id", ""))
         return len(stale)
 
-    def start_for_user(self, user_id: int, url: str) -> TakeoverSession:
+    def start_for_user(
+        self,
+        user_id: int,
+        url: str,
+        *,
+        cookie_injector: Any = None,
+        prepare: Any = None,
+    ) -> TakeoverSession:
+        # 入口层已校验一次；此处兜底保证任何调用路径都不能绕过白名单（仅 HTTPS 默认端口）
+        if not is_allowed_takeover_url(url):
+            raise ValueError("URL 不在允许接管的站点白名单内（仅 HTTPS 默认端口）")
         uid = int(user_id)
         self.sweep_idle()
         with self._user_lock(uid):
@@ -60,7 +70,15 @@ class TakeoverManager:
                     old.close()
                 except (OSError, RuntimeError, ValueError, TimeoutError):
                     logger.debug("browser_takeover_replace_close_error session_id=%s", old.session_id)
-            session = TakeoverSession(user_id=uid, url=url)
+            if cookie_injector is None and prepare is None:
+                session = TakeoverSession(user_id=uid, url=url)
+            else:
+                session = TakeoverSession(
+                    user_id=uid,
+                    url=url,
+                    cookie_injector=cookie_injector,
+                    prepare=prepare,
+                )
             try:
                 session.start(url)
             except BaseException:

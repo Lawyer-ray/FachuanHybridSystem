@@ -597,10 +597,8 @@ class ScriptExecutorService:
         金额口径：该合同未开票金额（已收款 - 已开票）> 0 时取它，否则回退固定律师费，
         都为空/0 则不填金额；备注 = 案件编号-案件名称；有律所ID（GUID）时直达开票申请页。
         """
-        from django.db import DatabaseError
-
         from apps.contracts.models import Contract
-        from apps.contracts.services.contract.query.progress_service import ContractProgressService
+        from apps.oa_filing.services.invoice_prefill import build_invoice_prefill
 
         # 安全审计 A-04：校验用户对合同的归属权限
         _ensure_contract_access(contract_id, user)
@@ -610,39 +608,85 @@ class ScriptExecutorService:
             raise RuntimeError(f"未找到匹配凭证: 站点名称={site_name}")
 
         contract = Contract.objects.filter(pk=contract_id).first()
-        oa_case_number = str(contract.law_firm_oa_case_number or "") if contract else ""
-        amount: str | None = None
-        memo = ""
-        project_id = ""
-        if contract is not None:
-            uninvoiced = 0
-            try:
-                summary = ContractProgressService().get_invoice_summary(contract)
-                uninvoiced = summary.get("uninvoiced_amount") or 0
-            except (DatabaseError, AttributeError, TypeError, ValueError, ArithmeticError):
-                logger.warning("读取合同开票汇总失败，开票金额回退固定律师费: contract=%s", contract_id)
-            if uninvoiced > 0:
-                amount = f"{uninvoiced:.2f}"
-            else:
-                fixed_amount = getattr(contract, "fixed_amount", None) or 0
-                if fixed_amount > 0:
-                    amount = f"{fixed_amount:.2f}"
-            case_no = str(contract.law_firm_oa_case_number or "").strip()
-            name = str(contract.name or "").strip()
-            memo = f"{case_no}-{name}" if case_no and name else (case_no or name)
-            project_id = str(contract.law_firm_oa_guid or "").strip()
+        prefill = build_invoice_prefill(contract)
 
         # 日志不记录 memo 内容（含案件名称），只记布尔摘要
         logger.info(
             "打开开票申请页: contract=%s, 金额已填=%s, 备注已填=%s, 有律所ID=%s",
             contract_id,
-            bool(amount),
-            bool(memo),
-            bool(project_id),
+            bool(prefill.amount),
+            bool(prefill.memo),
+            bool(prefill.project_id),
         )
         self._spawn_open_page_thread(
-            "open_invoice_page", site_name, credential, oa_case_number, amount, memo, project_id
+            "open_invoice_page",
+            site_name,
+            credential,
+            prefill.oa_case_number,
+            prefill.amount,
+            prefill.memo,
+            prefill.project_id,
         )
+
+    def prepare_invoice_takeover(
+        self,
+        contract_id: int,
+        user: Any,
+        site_name: str = DEFAULT_SITE_NAME,
+    ) -> Any:
+        """请求线程里完成「申请开票」接管会话的前置：权限/凭证/能力/预填载荷 + 钩子构造。
+
+        不启动浏览器（启动在 Playwright 线程）；返回 ``InvoiceTakeoverPrep`` 供 API
+        交给 ``get_takeover_manager().start_for_user``。缺凭证 → OACredentialMissingError
+        （400）；接管关闭 → ServiceUnavailableError（503）。
+        """
+        from apps.contracts.models import Contract
+        from apps.core.exceptions import ServiceUnavailableError
+        from apps.core.services.browser.capabilities import get_browser_capabilities
+        from apps.oa_filing.services.invoice_prefill import InvoiceTakeoverPrep, build_invoice_prefill
+        from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
+
+        _ensure_contract_access(contract_id, user)
+
+        if site_name not in SUPPORTED_SITES:
+            raise ServiceUnavailableError(
+                message=f"OA 插件缺失或未注册（站点：{site_name}），请联系管理员",
+                code="OA_PLUGIN_UNAVAILABLE",
+                service_name="oa_filing",
+            )
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            from apps.oa_filing.services.exceptions import OACredentialMissingError
+
+            raise OACredentialMissingError()
+
+        caps = get_browser_capabilities()
+        if not caps.get("takeover_available"):
+            raise ServiceUnavailableError(
+                message="远程浏览器接管已关闭（BROWSER_TAKEOVER_ENABLED=false）",
+                code="BROWSER_TAKEOVER_DISABLED",
+                service_name="oa_filing",
+            )
+
+        contract = Contract.objects.filter(pk=contract_id).first()
+        prefill = build_invoice_prefill(contract)
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        cookie_injector, prepare = adapter.build_invoice_takeover_hooks(
+            credential,
+            oa_case_number=prefill.oa_case_number,
+            amount=prefill.amount,
+            memo=prefill.memo,
+            project_id=prefill.project_id,
+        )
+        # 日志不记录 memo 内容（含案件名称），只记布尔摘要
+        logger.info(
+            "准备开票接管会话: contract=%s, 金额已填=%s, 备注已填=%s, 有律所ID=%s",
+            contract_id,
+            bool(prefill.amount),
+            bool(prefill.memo),
+            bool(prefill.project_id),
+        )
+        return InvoiceTakeoverPrep(cookie_injector=cookie_injector, prepare=prepare)
 
     # ------------------------------------------------------------------
     # 申请所函盖章
