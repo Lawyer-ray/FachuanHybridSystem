@@ -565,7 +565,8 @@ describe('ReviewSummaryCard：打回重写（按评审意见填输入框）', ()
       )
       fireEvent.click(screen.getByTestId('rework-dsh'))
       await waitFor(() => expect(prefill.texts.length).toBe(1))
-      const prompt = prefill.texts[0]
+      // waitFor 已断言长度 = 1；非空断言只为收窄类型（tsc 下 noUncheckedIndexedAccess 会报 undefined）
+      const prompt = prefill.texts[0]!
       expect(prompt.split('\n')[0]).toBe('上轮评审未通过以下要点，请按这些意见重写本栏回答：')
       expect(prompt).toContain('[r2] 未引用法条依据')
       expect(prompt).toContain('[r5] 结论前后矛盾')
