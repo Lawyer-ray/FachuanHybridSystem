@@ -216,6 +216,73 @@ class TestHttpFilingMixinApplyConflictPayload:
         assert len([k for k in payload if "pro_pci_name_" in k]) == 1
 
 
+class TestHttpFilingMixinApplySpecialCasePayload:
+    @staticmethod
+    def _make_case_info(**overrides: Any) -> Any:
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import CaseInfo
+
+        base: dict[str, Any] = {
+            "manager_id": "EMP1",
+            "manager_name": "张律师",
+            "category": "04",
+            "stage": "0402",
+            "which_side": "01",
+            "kindtype": "KindType04_01",
+            "kindtype_sed": "",
+            "kindtype_thr": "",
+            "case_name": "某公司诉某市某区税务局行政处罚一案",
+            "case_desc": "案情简介",
+            "start_date": "2026-12-30",
+            "is_special": "1",
+            "special_reason": "涉及行政机关",
+        }
+        base.update(overrides)
+        return CaseInfo(**base)
+
+    def test_administrative_case_writes_is_teshu_and_special_reason(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import FilingFormState
+
+        svc = HttpFilingMixin()
+        payload: dict[str, str] = {}
+        form_state = FilingFormState(action_url="https://ims.jtn.com/test", payload={}, html_text="<form></form>")
+        case_info = self._make_case_info()
+
+        svc._apply_case_info_payload(payload=payload, case_info=case_info, form_state=form_state)
+
+        assert payload[_project_field_name("is_teshu")] == "1"
+        assert payload[_project_field_name("special_reason")] == "涉及行政机关"
+
+    def test_non_special_case_forces_empty_reason(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import FilingFormState
+
+        svc = HttpFilingMixin()
+        payload: dict[str, str] = {}
+        form_state = FilingFormState(action_url="https://ims.jtn.com/test", payload={}, html_text="<form></form>")
+        case_info = self._make_case_info(category="03", stage="0301", is_special="0", special_reason="不应写入")
+
+        svc._apply_case_info_payload(payload=payload, case_info=case_info, form_state=form_state)
+
+        assert payload[_project_field_name("is_teshu")] == "0"
+        assert payload[_project_field_name("special_reason")] == ""
+
+    def test_default_case_info_is_not_special(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import CaseInfo
+
+        info = CaseInfo(
+            manager_id="",
+            manager_name="",
+            category="03",
+            stage="0301",
+            which_side="01",
+            kindtype="",
+            kindtype_sed="",
+            kindtype_thr="",
+            case_name="测试案件",
+        )
+        assert info.is_special == "0"
+        assert info.special_reason == ""
+
+
 class TestHttpFilingMixinApplyContractPayload:
     def test_apply_contract(self):
         from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import ContractInfo

@@ -242,6 +242,121 @@ class TestExecuteFiling:
         # 加急：律所现行做法 = 默认加急 + 固定理由（2026-11-30 产品确认恢复）
         assert case_info.is_emergency == "1"
         assert case_info.urgentmemo == "着急将合同盖章拿给客户付款"
+        # 民事案件不是特殊案件（触发条件只有行政案件）
+        assert case_info.is_special == "0"
+        assert case_info.special_reason == ""
+
+    @pytest.mark.asyncio
+    async def test_administrative_case_marks_special_case(self, _models: dict[str, Any]):
+        """行政案件（category=04）→ 特殊案件=是 + 原因「涉及行政机关」，与阶段无关。"""
+        _models["Case"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=901,
+                case_type="administrative",
+                current_stage="rehearing_first",
+                start_date=date(2026, 12, 30),
+                cause_of_action="行政处罚",
+                name="某公司诉某市某区税务局行政处罚一案",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=901)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "04"
+        assert case_info.is_special == "1"
+        assert case_info.special_reason == "涉及行政机关"
+
+    @pytest.mark.asyncio
+    async def test_administrative_contract_without_case_marks_special_case(self, _models: dict[str, Any]):
+        """无案件卡时按合同 case_type=administrative 映射到 04，同样触发特殊案件。"""
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=1,
+                name="某市某区税务局行政处罚再审委托合同",
+                case_type="administrative",
+                representation_stages=["retrial_first"],
+                start_date=None,
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "04"
+        assert case_info.is_special == "1"
+        assert case_info.special_reason == "涉及行政机关"
+
+    @pytest.mark.asyncio
+    async def test_retrial_civil_case_is_not_special(self, _models: dict[str, Any]):
+        """再审阶段不是触发条件：民商事再审仍为特殊案件=否。"""
+        _models["Case"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=902,
+                case_type="civil",
+                current_stage="retrial_first",
+                start_date=date(2026, 12, 30),
+                cause_of_action="合同纠纷",
+                name="某公司合同纠纷再审一案",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=902)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.category == "03"
+        assert case_info.is_special == "0"
+        assert case_info.special_reason == ""
+
+    @pytest.mark.asyncio
+    async def test_conflict_party_tax_bureau_maps_to_government_type(self, _models: dict[str, Any]):
+        """行政案对方当事人「税务局」→ OA 利冲客户类型 02 机关，不是 01 企业。"""
+        _models["Case"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=903,
+                case_type="administrative",
+                current_stage="first_trial",
+                start_date=date(2026, 12, 30),
+                cause_of_action="行政处罚",
+                name="某公司诉某市某区税务局行政处罚一案",
+            )
+        )
+        _models["opposing_parties"][:] = [
+            MagicMock(client=_make_client(name="某市某区税务局", client_type="legal", id_number=None))
+        ]
+        adapter = JTNAdapter("acc", "p")
+        with (
+            patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls,
+            patch.object(adapter, "_fetch_pro_category_options", AsyncMock(return_value=[])),
+        ):
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=903)
+
+        conflict_parties = script.run.await_args.kwargs["conflict_parties"]
+        assert conflict_parties[0].name == "某市某区税务局"
+        assert conflict_parties[0].customer_type == "02"
 
     @pytest.mark.asyncio
     async def test_emergency_defaults_follow_system_config(
@@ -760,3 +875,98 @@ class TestAsyncMapLegalPosition:
             assert await adapter._async_map_legal_position(contract_party, case) == expected
             # 必须按本案过滤（修复前不带 case 条件，会误拿该客户在其他案件的地位）
             case_party_model.objects.filter.assert_called_once_with(case=case, client_id=5)
+
+
+# ──────────── 利冲客户类型识别 ────────────
+
+
+class TestMapConflictCustomerType:
+    """纯函数 map_conflict_customer_type：本地 Client → OA 利冲客户类型码。"""
+
+    def test_natural_person_is_11(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="张某", client_type="natural", id_number="110101199001010011")
+        assert map_conflict_customer_type(client) == "11"
+
+    def test_credit_code_prefix_tax_bureau_is_02(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某市某区税务局", client_type="legal", id_number="11100000000000000X")
+        assert map_conflict_customer_type(client) == "02"
+
+    def test_credit_code_prefix_public_institution_is_03(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某市第一人民医院", client_type="non_legal_org", id_number="12100000000000000X")
+        assert map_conflict_customer_type(client) == "03"
+
+    def test_credit_code_prefix_social_org_is_04(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某行业协会", client_type="non_legal_org", id_number="51100000000000000X")
+        assert map_conflict_customer_type(client) == "04"
+
+    def test_credit_code_prefix_company_is_01(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某科技有限公司", client_type="legal", id_number="91100000000000000X")
+        assert map_conflict_customer_type(client) == "01"
+
+    def test_tax_bureau_by_name_is_02(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某市某区税务局", client_type="legal", id_number=None)
+        assert map_conflict_customer_type(client) == "02"
+        assert map_conflict_customer_type(_make_client(name="某税务所", id_number=None)) == "02"
+        assert map_conflict_customer_type(_make_client(name="某市人民政府", id_number=None)) == "02"
+        assert map_conflict_customer_type(_make_client(name="某区市场监督管理局", id_number=None)) == "02"
+        assert map_conflict_customer_type(_make_client(name="某区公安局", id_number=None)) == "02"
+
+    def test_public_institution_by_name_is_03(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        assert map_conflict_customer_type(_make_client(name="某大学", id_number="")) == "03"
+        assert map_conflict_customer_type(_make_client(name="某市人民医院", id_number=None)) == "03"
+        assert map_conflict_customer_type(_make_client(name="某研究院", id_number=None)) == "03"
+
+    def test_social_org_by_name_is_04(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        assert map_conflict_customer_type(_make_client(name="某律师协会", id_number=None)) == "04"
+        assert map_conflict_customer_type(_make_client(name="某慈善基金会", id_number=None)) == "04"
+
+    def test_law_firm_and_accounting_firm_not_misjudged_as_government(self) -> None:
+        """律师事务所 / 会计师事务所名称带「所」，不得被裸「所」后缀误判为机关。"""
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        assert map_conflict_customer_type(_make_client(name="某律师事务所", client_type="legal", id_number=None)) == "01"
+        assert (
+            map_conflict_customer_type(_make_client(name="某会计师事务所", client_type="legal", id_number=None))
+            == "01"
+        )
+        assert (
+            map_conflict_customer_type(
+                _make_client(name="某税务师事务所", client_type="legal", id_number="")
+            )
+            == "01"
+        )
+
+    def test_company_defaults_to_01(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import map_conflict_customer_type
+
+        client = _make_client(name="某科技有限公司", client_type="legal", id_number="91310000MA1K31X000")
+        assert map_conflict_customer_type(client) == "01"
+
+
+class TestResolveSpecialCaseDefaults:
+    def test_administrative_category_is_special(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import resolve_special_case_defaults
+
+        assert resolve_special_case_defaults("04") == ("1", "涉及行政机关")
+
+    def test_other_categories_are_not_special(self) -> None:
+        from apps.oa_filing.services.oa_scripts.jtn.adapter import resolve_special_case_defaults
+
+        for category in ("01", "02", "03", "05", "06", "", None):
+            assert resolve_special_case_defaults(category) == ("0", "")  # type: ignore[arg-type]
