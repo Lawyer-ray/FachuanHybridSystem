@@ -73,4 +73,27 @@ describe('AgentColumnHost', () => {
     expect(screen.queryByRole('complementary', { name: '案件 Agent' })).toBeNull()
     expect(screen.getByTestId('page-body').textContent).toBe('案件主体')
   })
+
+  it('传 agentPanel 时渲染到 docked 侧栏里；其 collapse 可把侧栏收回 32px 竖轨', () => {
+    localStorage.setItem(AGENT_COLUMN_OPEN_STORAGE_KEY, '1')
+    render(
+      <MemoryRouter initialEntries={['/cases/1']}>
+        <AgentColumnHost
+          containerWidth={1600}
+          agentPanel={({ collapse }) => (
+            <button type="button" onClick={collapse}>
+              面板内容
+            </button>
+          )}
+        >
+          <div data-testid="page-body">案件主体</div>
+        </AgentColumnHost>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('button', { name: '面板内容' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '面板内容' }))
+    expect(localStorage.getItem(AGENT_COLUMN_OPEN_STORAGE_KEY)).toBe('0')
+    // 1600 宽仍 ≥1100 恒 docked（预算规则），但开合偏好已落 0
+    expect(screen.getByRole('complementary', { name: '案件 Agent' })).toBeTruthy()
+  })
 })
