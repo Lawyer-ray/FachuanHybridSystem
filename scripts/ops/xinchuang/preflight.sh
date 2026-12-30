@@ -34,6 +34,7 @@ JSON_PKGS_REQ=""
 JSON_PKGS_OPT=""
 OS_ID=""; OS_NAME=""; GLIBC=""; ARCH=""
 MAINTAIN_MODE="unknown"
+KYSCE_APPLICABLE=0
 KYSCE_EXEC=""; KYSCE_NET=""
 PORT_8002_OWNER=""; PORT_8003_OCCUPIED=0
 PLUGINS_OK="na"
@@ -205,6 +206,7 @@ fi
 # ── KySec 状态（仅提示；麒麟 V11 默认 exec/net control 为 warning，会拦 connect/exec） ──
 section "KySec 状态"
 if command -v getstatus >/dev/null 2>&1; then
+  KYSCE_APPLICABLE=1
   kysec_out=$(getstatus 2>&1 || true)
   if [[ "${JSON_MODE}" == "0" ]]; then printf '%s\n' "${kysec_out}" | sed 's/^/  /'; fi
   exec_ctl=$(printf '%s\n' "${kysec_out}" | awk -F: '/exec control/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')
@@ -220,7 +222,8 @@ if command -v getstatus >/dev/null 2>&1; then
     out "  长期方案：走 KySec 白名单/签名，不要长期全局 off"
   fi
 else
-  out "未找到 getstatus（非麒麟或未启用 KySec），跳过"
+  # 服务器版（麒麟高级服务器 / openEuler）没有 getstatus：KySec 不适用，普通模式与 JSON 都不得算 warning
+  out "KySec 不适用（无 getstatus，非麒麟桌面 KySec 系统）"
 fi
 
 # ── 仓库 plugins 子模块（git archive 不打包子模块，缺 court_automation 时部分路由不注册） ──
@@ -261,6 +264,19 @@ elif command -v dnf >/dev/null 2>&1; then
   for pkg in postgresql-server postgresql-contrib redis nginx; do
     check_pkg "${pkg}" required
   done
+  # RPM 系（麒麟服务器版 / openEuler）实测常见只有 PG15.x 或 17.x：打印版本，命中 15.x 时提示 PG15 已实测全过
+  pg_ver=""
+  if rpm -q postgresql-server >/dev/null 2>&1; then
+    pg_ver=$(rpm -q --qf '%{VERSION}' postgresql-server 2>/dev/null | head -1 || true)
+  else
+    pg_ver=$(dnf -q list available postgresql-server 2>/dev/null | awk '$1 ~ /^postgresql-server\./ {print $2; exit}' || true)
+  fi
+  if [[ -n "${pg_ver}" ]]; then
+    out "  postgresql-server 版本：${pg_ver}"
+    if [[ "${pg_ver}" == 15.* ]]; then
+      out "  提示：RPM 系可能只有 PG15.x；PG15 已实测全过（563 迁移/pg_trgm 1.6/13 GIN 索引）"
+    fi
+  fi
   for pkg in libreoffice; do
     check_pkg "${pkg}" optional
   done
@@ -297,6 +313,7 @@ if [[ "${JSON_MODE}" == "1" ]]; then
     K_OK="$([[ "${BLOCKING}" -eq 0 ]] && echo 1 || echo 0)" \
     K_OS_ID="${OS_ID}" K_OS_NAME="${OS_NAME}" K_GLIBC="${GLIBC}" K_ARCH="${ARCH}" \
     K_IMMUTABLE="${IMMUTABLE}" K_MAINTAIN_MODE="${MAINTAIN_MODE}" \
+    K_KYSCE_APPLICABLE="${KYSCE_APPLICABLE}" \
     K_KYSCE_EXEC="${KYSCE_EXEC}" K_KYSCE_NET="${KYSCE_NET}" \
     K_8002_OWNER="${PORT_8002_OWNER}" K_8003_OCCUPIED="${PORT_8003_OCCUPIED}" \
     K_PLUGINS_OK="${PLUGINS_OK}" \
@@ -317,6 +334,7 @@ def flag_or_na(v):
     if v == "na":
         return None
     return v == "1"
+kysec_applicable = flag(os.environ.get("K_KYSCE_APPLICABLE", "0"))
 kysec_exec = os.environ.get("K_KYSCE_EXEC", "")
 kysec_net = os.environ.get("K_KYSCE_NET", "")
 immutable = flag(os.environ.get("K_IMMUTABLE", "0"))
@@ -330,7 +348,7 @@ optional_missing = os.environ.get("K_OPTIONAL_MISSING", "").split()
 warnings = []
 if immutable:
     warnings.append("ostree 不可变系统或 /usr 只读，安装系统包前需进入维护模式")
-if kysec_exec != "off" or kysec_net != "off":
+if kysec_applicable and (kysec_exec != "off" or kysec_net != "off"):
     warnings.append("KySec exec=%s net=%s（非 off）" % (kysec_exec or "未知", kysec_net or "未知"))
 if owner_8002:
     warnings.append("8002 已被占用：%s" % owner_8002)
@@ -350,7 +368,7 @@ print(json.dumps({
     },
     "immutable": immutable,
     "maintain_mode": maintain_mode,
-    "kysec": {"exec": kysec_exec, "net": kysec_net},
+    "kysec": ({"exec": kysec_exec, "net": kysec_net} if kysec_applicable else {"applicable": False}),
     "ports": {"8002_owner": owner_8002, "8003_free": not occupied_8003},
     "plugins": plugins_ok,
     "packages": {

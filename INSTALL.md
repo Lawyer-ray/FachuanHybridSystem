@@ -553,7 +553,7 @@ sudo systemctl start fachuan-web fachuan-qcluster fachuan-qcluster-long fachuan-
 
 ### 3.9 信创（国产操作系统）部署要点
 
-麒麟桌面 V11 2603、openEuler 24.03 等国产系统的实测差异（glibc/ostree 不可变/包版本/无 valkey 无 chromium）见 [`scripts/ops/xinchuang/README.md`](scripts/ops/xinchuang/README.md)，部署前先跑只读预检（退出码 0 才继续）：
+麒麟桌面 V11 2603、麒麟高级服务器 V11 (Swan25)、openEuler 24.03 等国产系统的实测差异（glibc/ostree 不可变/包版本/无 valkey 无 chromium）见 [`scripts/ops/xinchuang/README.md`](scripts/ops/xinchuang/README.md)，部署前先跑只读预检（退出码 0 才继续）：
 
 ```bash
 bash scripts/ops/xinchuang/preflight.sh
@@ -563,6 +563,8 @@ bash scripts/ops/xinchuang/preflight.sh
 - 麒麟 V11 自带 `kytensor.service` 占 `127.0.0.1:8000/8001/8002`（对任意路径回 200 空 body，`curl -sf` 假阳性）→ 改用 8003 或自定义端口，健康检查必须校验 body；
 - KySec 默认 `net control`/`exec control` 为 warning，安装期需 `sudo setstatus -f netctl off && sudo setstatus -f exectl off`（临时，重启还原；长期走白名单/签名），否则 `redis-cli`/`psql` 报 `Operation not permitted`、`uv` 报「不允许的操作」；
 - 无 `valkey` 用 `redis-server` 替代；无 `chromium` 用 `firefox`（或 `python -m playwright install chromium`）；部署包须带 `backend/plugins` 子模块；RPM 系无 `pg_lsclusters` 时 `scripts/ensure_postgres.sh` 用 systemd 单元名提示。
+- RPM 系（麒麟服务器版/openEuler）`postgresql-setup --initdb` 后默认 `pg_hba.conf` 为 `ident`，须改 `scram-sha-256` 再 `systemctl reload postgresql`，否则 TCP 密码连接报 `Ident authentication failed`；
+- 信创上装 Playwright 浏览器建议 `PLAYWRIGHT_BROWSERS_PATH=$PWD/.playwright-browsers python -m playwright install chromium`（否则装到 `~/.cache/ms-playwright`，服务用户读不到；`ensure_browser` 默认探测 `backend/.playwright-browsers`）。
 - 各 OS/架构的实测状态总览见 [`scripts/ops/xinchuang/SUPPORT_MATRIX.md`](scripts/ops/xinchuang/SUPPORT_MATRIX.md)，升级/回滚步骤见 [`scripts/ops/xinchuang/UPGRADE-ROLLBACK.md`](scripts/ops/xinchuang/UPGRADE-ROLLBACK.md)。
 - 装完跑只读自检（健康接口 body / `pg_trgm` / systemd 服务 / 可选浏览器；任一 FAIL 退出码 1）：`bash scripts/ops/xinchuang/post-install-check.sh --port 8003`（加 `--json` 出机器可读结果）；CI 预检见 `.github/workflows/xinchuang-ci.yml`，`preflight.sh --json` 字段说明见 `scripts/ops/xinchuang/README.md`。
 
