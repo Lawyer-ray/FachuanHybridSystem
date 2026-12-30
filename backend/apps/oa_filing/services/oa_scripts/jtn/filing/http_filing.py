@@ -392,6 +392,11 @@ class HttpFilingMixin:  # pragma: no cover
         payload[_project_field_name("urgentmemo")] = case_info.urgentmemo if is_emergency == "1" else ""
         payload[_project_field_name("isunion")] = case_info.isunion
         payload[_project_field_name("isforeigncoop")] = case_info.isforeigncoop
+        # 特殊案件：OA 字段 project_is_teshu（0=否 1=是）与 project_special_reason。
+        # 选「是」时 OA 前端 ChangeTeshu 才显示特殊案件原因 textarea；非特殊案件原因强制留空。
+        is_special = case_info.is_special or "0"
+        payload[_project_field_name("is_teshu")] = is_special
+        payload[_project_field_name("special_reason")] = case_info.special_reason if is_special == "1" else ""
 
         payload[_project_field_name("name")] = case_info.case_name
         payload[_project_field_name("desc")] = case_info.case_desc
