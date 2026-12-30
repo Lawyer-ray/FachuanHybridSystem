@@ -49,6 +49,20 @@ pnpm test
 ## 生产静态资源和本地性能观测
 
 - `pnpm build` 同步生成有收益的 `.gz`、`.br` 副本。按版本原子发布整个 `dist/`，入口 HTML 重新验证，带内容哈希的资源可长缓存。nginx 模块与回退配置见 [示例](../scripts/ops/nginx/fachuan.conf.example)。不要直接发布 Vite 开发服务器。
+- **SPA 入口必须带 CSP**（安全审计 215-fe-auth-1）：nginx 静态直出的 SPA 入口不经过 Django `SecurityHeadersMiddleware`，没有 CSP 时第三方 CDN 脚本（如飞书扫码 SDK）可直读 `localStorage` 里的 JWT。`fachuan.conf.example` 的 `location = /index.html`（注释态 SPA 块内）已写好推荐策略，启用 SPA 托管或换用外部网关（Cloudflare Access / CDN 等）直出 `dist` 时必须照抄：
+
+  ```nginx
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-+duru/ObvpUEaX8/g9gn/7GE0KHxKhY8F/gtVwZKr6M=' https://lf-package-cn.feishucdn.com 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://passport.feishu.cn; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+  ```
+
+  取舍与必须保留项（少一条就会静默坏功能，`backend/tests/ci/structure/test_frontend_script_sri_csp.py` 钉住）：
+  - 只加在 `location = /index.html`（所有 SPA 路由 `rewrite ... last` 后都落到这里）；不要加到 server 级，否则 `/admin/`、`/api/`、`/media/` 会继承成同一份策略。
+  - `sha256-+duru/...` 是 `frontend/index.html` 内联主题脚本（首屏防闪）的哈希；改那段内联脚本必须重算，否则主题脚本被拦（不定报错，只是首屏闪一下）。
+  - `'wasm-unsafe-eval'` 是 pdf.js 6.x（jbig2 / openjpeg WASM 解码）必需；去掉后扫描件 PDF 的文字蒙版 / JPEG2000 会静默不渲染。
+  - `https://lf-package-cn.feishucdn.com` 是飞书扫码 SDK 的 CSP 放行（SDK 本身已带 SRI + `crossOrigin=anonymous`，见 `SocialQrPanel.tsx`）；`frame-src` 的 `https://passport.feishu.cn` 是飞书二维码 iframe 的源，缺了二维码会空白。
+  - `img-src` 的 `data: blob:` 供 OA 扫码 data URL 与图片预览 object URL；`style-src 'unsafe-inline'` 保留（React / Radix 大量 inline style）。
+  - **OnlyOffice**：`docserver_url` 若与页面异源（本机 DS 为 `http://127.0.0.1:9980`），必须把该 origin 同时加进 `script-src` 与 `frame-src`——`load-api-js.ts` 运行时注入 `<DS>/web-apps/apps/api/documents/api.js`，其 URL 来自系统配置、无法预埋 SRI；信创纯静态部署不启用 OnlyOffice 时无需改。
+  - Vite dev（5090）不带 CSP，不在本约束内；改动策略后用 Chromium 打开 `/login` 看 DevTools 无 CSP 拦截，并验飞书二维码与 PDF 预览。
 - Web Vitals 默认关闭。需要调试时在当前页控制台执行 `sessionStorage.setItem('fachuan:web-vitals', '1')` 并刷新；
   `window.__fachuanWebVitals?.()` 返回本页已测得的 CLS、FCP、INP、LCP、TTFB（CLS 无量纲，其余为毫秒）。无交互或页面在后台时部分指标可能缺席。
   只保留内存数值，不发请求上报；执行 `sessionStorage.removeItem('fachuan:web-vitals')` 并刷新即可关闭。

@@ -11,6 +11,7 @@ from apps.client.models import Client, ClientIdentityDoc
 from apps.client.models.identity_doc import IdentityDocType
 from apps.client.services.importer.validator import ClientJsonImportValidator
 from apps.core.exceptions import ValidationException
+from apps.core.services.storage_service import normalize_import_media_path
 
 if TYPE_CHECKING:
     pass
@@ -126,12 +127,19 @@ class ClientResolveService:
             client = self.resolve(data)
 
             for doc in data.get("identity_docs") or []:
-                if doc.get("file_path"):
-                    ClientIdentityDoc.objects.get_or_create(
-                        client=client,
-                        file_path=doc["file_path"],
-                        defaults={"doc_type": _resolve_import_doc_type(doc.get("doc_type"), client=client)},
-                    )
+                raw_path = doc.get("file_path")
+                file_path = normalize_import_media_path(raw_path)
+                if not file_path:
+                    if raw_path:
+                        # 安全审计 096-be-core-2：绝对路径 / .. 不落库，避免后续 Admin
+                        # 导出 ZIP 时被拼成任意文件读；日志不写原始路径（可能含敏感信息）。
+                        logger.warning("JSON 导入跳过非法证件路径: client_id=%s", client.pk)
+                    continue
+                ClientIdentityDoc.objects.get_or_create(
+                    client=client,
+                    file_path=file_path,
+                    defaults={"doc_type": _resolve_import_doc_type(doc.get("doc_type"), client=client)},
+                )
 
             for clue in data.get("property_clues") or []:
                 # content 进查重键：同类多条线索是合法数据（一个客户多个银行账户）。
@@ -142,11 +150,16 @@ class ClientResolveService:
                     content=clue.get("content", ""),
                 )
                 for att in clue.get("attachments") or []:
-                    if att.get("file_path"):
-                        PropertyClueAttachment.objects.get_or_create(
-                            property_clue=pc,
-                            file_path=att["file_path"],
-                            defaults={"file_name": att.get("file_name", "")},
-                        )
+                    raw_path = att.get("file_path")
+                    file_path = normalize_import_media_path(raw_path)
+                    if not file_path:
+                        if raw_path:
+                            logger.warning("JSON 导入跳过非法线索附件路径: client_id=%s clue_id=%s", client.pk, pc.pk)
+                        continue
+                    PropertyClueAttachment.objects.get_or_create(
+                        property_clue=pc,
+                        file_path=file_path,
+                        defaults={"file_name": att.get("file_name", "")},
+                    )
 
         return client

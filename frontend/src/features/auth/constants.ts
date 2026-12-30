@@ -48,9 +48,25 @@ export const SOCIAL_LOGIN_ERROR_TEXT: Record<SocialLoginErrorCode, string> = {
  *  错误码文案，这条是「点按钮时连授权会话都拿不到」的本地兜底。 */
 export const SOCIAL_REDIRECT_FAIL_TEXT = '该登录方式暂不可用，请稍后再试'
 
-/** 飞书扫二维码登录 SDK（官方固定 CDN 地址） */
+/**
+ * 飞书扫二维码登录 SDK（官方固定 CDN 地址，版本号钉死在文件名里）。
+ *
+ * 安全要点：URL 的版本号与下方 SRI 哈希必须成对更新。该脚本从第三方 CDN
+ * 动态注入并在页面内执行（可直读 localStorage 里的 JWT），没有 SRI 时 CDN/DNS/TLS
+ * 任一环节被投毒即可窃取登录态。飞书若在原 URL 原地替换 1.0.3 文件，浏览器会
+ * 按哈希校验直接拒绝执行（fail-closed，面板显示加载失败可重试），这是预期行为。
+ * 升级 SDK：换 URL 版本号 → 重新下载核对 sha384 并更新 FEISHU_QR_SDK_SRI → 走 changelog。
+ */
 export const FEISHU_QR_SDK_URL =
   'https://lf-package-cn.feishucdn.com/obj/feishu-static/lark/passport/qrcode/LarkSSOSDKWebQRCode-1.0.3.js'
+
+/**
+ * 飞书 QR SDK 的 Subresource Integrity 摘要（2026-12-30 实测下载核对：
+ * content-length 41953、`access-control-allow-origin: *`，可配 `crossOrigin="anonymous"`）。
+ * 与 FEISHU_QR_SDK_URL 成对：改 URL 必须同步重算本值。
+ */
+export const FEISHU_QR_SDK_SRI =
+  'sha384-cgHU8YSTJ/hj6owBq6pQekwkgTa+beNFQ7I5zWqs61hLt37lo743p3fzuKnn/nJ3'
 
 /** 账号绑定页的 query key */
 export const BINDINGS_KEY = ['social-bindings'] as const

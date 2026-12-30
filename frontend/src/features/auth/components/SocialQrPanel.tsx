@@ -8,13 +8,16 @@
  * 2. tmp_code 必须拼接在 goto 上跳转，由飞书 302 换真授权码；
  *    前端不得自行把 tmp_code 当授权码使用。
  * 3. state 由后端生成并存 session，前端只透传，不参与生成。
+ * 4. 注入的飞书 SDK 是第三方 CDN 脚本，必须同时设 integrity（SRI）与
+ *    crossOrigin='anonymous'（CDN 返回 access-control-allow-origin: *）：
+ *    少任一项，CDN/DNS/TLS 被投毒即可执行任意 JS 并直读 localStorage 里的 JWT。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 import { socialAuthApi } from '../social-api'
-import { FEISHU_QR_SDK_URL } from '../constants'
+import { FEISHU_QR_SDK_SRI, FEISHU_QR_SDK_URL } from '../constants'
 import type { SocialProviderInfo, SocialSession } from '../types'
 
 /** QRLogin 实例暴露的校验方法 */
@@ -47,6 +50,10 @@ function loadFeishuQrSdk(): Promise<void> {
     const script = document.createElement('script')
     script.src = FEISHU_QR_SDK_URL
     script.async = true
+    // SRI + CORS：浏览器按 sha384 校验下载内容，CDN 被篡改时拒绝执行（fail-closed）。
+    // crossOrigin 必须是 anonymous：CDN 的 ACAO 是 `*`，use-credentials 会直接加载失败。
+    script.integrity = FEISHU_QR_SDK_SRI
+    script.crossOrigin = 'anonymous'
     script.onload = () => (window.QRLogin ? resolve() : reject(new Error('飞书登录组件加载失败')))
     script.onerror = () => reject(new Error('飞书登录组件加载失败，请检查网络'))
     document.head.appendChild(script)
