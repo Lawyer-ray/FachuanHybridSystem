@@ -22,9 +22,9 @@ export interface OaConfigLike {
  * 它们是「按需办理」里的内容（默认折叠），因为一个项目一辈子各做一次——
  * 抽屉默认只显示「下一步」，这里是被展开时才出现的重跑/补充入口。
  *
- * 开票在 admin 里有两条链路：有律所ID 时本机浏览器直拼 OA 地址、否则服务端 Playwright。
- * 两条链路的实现只在 `invoice-oa-open.ts` 里维护一份——右栏「收费」节的发票行
- * （`RailFees`）也用它，两个入口不会漂成两套行为。
+ * 开票与 admin 同链路：一律走服务端 Playwright 打开 OA 开票申请页并自动预填
+ * 普票/金额/备注（不提交）。实现只在 `invoice-oa-open.ts` 里维护一份——右栏
+ * 「收费」节的发票行（`RailFees`）也用它，两个入口不会漂成两套行为。
  */
 export function ProjectOaGroup({
   contractId,
@@ -58,18 +58,12 @@ export function ProjectOaGroup({
 }) {
   const [invoiceRun, setInvoiceRun] = useState<ActionRun | null>(null)
   const [archiveRun, setArchiveRun] = useState<ActionRun | null>(null)
-  /**
-   * 律所ID：先用契约字段（`law_firm_oa_guid`），没有才从 OA 链接的 `keyid=` 里抠。
-   * 两者都没有 → 只能走服务端链路（并在行内提示去后台补「查询ID」）。
-   */
+  /** 律所ID（`law_firm_oa_guid` 优先，老数据从 OA 链接 `keyid=` 抠）：无时提示去后台补 */
   const guid = resolveOaGuid({ oaGuid, oaUrl })
 
   const openInvoice = async () => {
-    // 本机直开是同步开窗（秒开、不用等后端登录 + 查案号）；没有律所ID 才落到服务端
-    setInvoiceRun({
-      text: guid ? '正在新标签页打开 OA 开票申请页…' : '合同上没有律所ID，正在让服务端自动定位案件…',
-      running: !guid,
-    })
+    // 一律服务端 Playwright：打开开票申请页并预填 普票/金额/备注，留给律师核对提交
+    setInvoiceRun({ text: '正在让服务端浏览器打开 OA 开票申请页并预填…', running: true })
     const r = await openInvoiceRequest({ id: contractId, oaGuid, oaUrl })
     setInvoiceRun({ text: r.message, running: false })
   }
@@ -133,20 +127,16 @@ export function ProjectOaGroup({
       <ActionRow
         icon={<ReceiptText className="size-[14px]" />}
         title="申请开票"
-        meta={[invoicedAmount ? `已开票 ${invoicedAmount}` : '尚无开票记录', '在 OA 里跳开票申请页']
+        meta={[invoicedAmount ? `已开票 ${invoicedAmount}` : '尚无开票记录', '服务端打开并预填 普票/金额/备注']
           .filter(Boolean)
           .join(' · ')}
         warn={
           guid
             ? undefined
-            : '合同上没有律所ID：只能走服务端自动化（较慢）。在后台合同页点「查询ID」补上律所ID 后即可本机秒开'
+            : '合同上没有律所ID：服务端按案号搜案定位后打开（较慢）。在后台合同页点「查询ID」补上律所ID 可直达开票页'
         }
-        action={guid ? '打开 OA 开票' : '服务端打开'}
-        actionTitle={
-          guid
-            ? '在本机浏览器直接打开 OA 开票申请页（律所ID 直达，秒开）'
-            : '合同缺律所ID：由服务端浏览器登录 → 查案号 → 定位案件后打开开票页'
-        }
+        action="打开 OA 开票"
+        actionTitle="由服务端浏览器打开 OA 开票申请页，自动预填 普票/金额/备注（较慢，需等浏览器弹出）"
         disabled={invoiceRun?.running === true}
         run={invoiceRun}
         onAction={() => void openInvoice()}

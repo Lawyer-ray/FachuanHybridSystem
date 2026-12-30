@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { DealCase } from '../../../types'
-import { caseMetaParts, legalStatusGroups, timelineEntries } from './case-section-domain'
+import { caseMetaParts, legalStatusGroups, timelineEntries, titleCoversParties } from './case-section-domain'
 import { stripEntryParens } from './filename-text'
 
 function makeCase(over: Partial<DealCase> = {}): DealCase {
@@ -86,6 +86,24 @@ describe('案件节', () => {
       { status: '第三人', people: [{ name: '丙', ours: false }] },
       { status: '案外人', people: [{ name: '戊', ours: false }, { name: '己', ours: false }] },
     ])
+  })
+
+  it('titleCoversParties：姓名都在案件名里才返回 true；缺一个 / 标题泛称就 false；无当事人视为已覆盖', () => {
+    const parties = [
+      { status: '原告', name: '甲', ours: true },
+      { status: '被告', name: '乙公司', ours: false },
+      { status: '第三人', name: '', ours: false },
+    ]
+    // 标题自带全部非空当事人姓名 → 不重复渲染当事人行
+    expect(titleCoversParties(makeCase({ name: '甲诉乙公司买卖合同纠纷', parties }))).toBe(true)
+    // 标题只写了泛称 / 缺一个当事人 → 需要补当事人行
+    expect(titleCoversParties(makeCase({ name: '买卖合同纠纷', parties }))).toBe(false)
+    expect(titleCoversParties(makeCase({ name: '甲诉某公司买卖合同纠纷', parties }))).toBe(false)
+    // 空名当事人跳过，不参与包含判断
+    expect(titleCoversParties(makeCase({ name: '甲诉乙公司', parties }))).toBe(true)
+    // 没有当事人（或全是空名）视为已覆盖
+    expect(titleCoversParties(makeCase({ name: '买卖合同纠纷' }))).toBe(true)
+    expect(titleCoversParties(makeCase({ name: '买卖合同纠纷', parties: [{ status: '原告', name: '', ours: true }] }))).toBe(true)
   })
 
   it('timelineEntries：倒序日志翻成升序叙事，日期取前 10 位', () => {

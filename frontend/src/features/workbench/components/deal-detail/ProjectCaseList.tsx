@@ -7,11 +7,17 @@ import { caseDetail } from '@/app/paths'
 
 import type { DealCase } from '../../types'
 import { fmtMoney } from '../../domain'
-import { caseMetaParts, legalStatusGroups } from './detail-domain'
+import type { MetaPart } from './detail-domain'
+import { legalStatusGroups } from './detail-domain'
+import { titleCoversParties } from './detail/case-section-domain'
 import { ActionButton, Card, MetaLine, StateDot } from './ui'
 
 /**
- * 项下案件：紧凑卡列表（一案一行：案件名 / 法院 / 阶段 / 状态 / 标的 / 最近更新 + 进入案件页）。
+ * 项下案件：紧凑卡列表（一案一行：案件名 / 案号·机构·案由·收案 / 程序·状态·标的·保全·最近更新 + 进入案件页）。
+ *
+ * 标题通常已自带全部当事人姓名（如「甲诉乙公司买卖合同纠纷」），此时不再重复渲染
+ * 当事人行；只有标题是泛称或漏了当事人时，才在标题下补一行紧凑灰字（判据 `titleCoversParties`）。
+ * 标的额只在状态行出现一次，不再在 meta 行重复；元数据也收敛为一行。
  *
  * 项目页只做总览与入口：完整操作面板（日志 / 文件夹 / 证据 / 生成文书 / 办理）都在
  * `/projects/:projectId/cases/:caseId`（`caseDetail(c.id, projectId)` 的 canonical 地址）。
@@ -67,8 +73,13 @@ export function ProjectCaseList({
         {cases.map((c) => {
           const latest = c.logs[0]?.when.slice(0, 10) ?? c.from
           const target = fmtMoney(c.target)
-          const metaParts = caseMetaParts(c)
-          const partyGroups = legalStatusGroups(c)
+          const preserv = fmtMoney(c.preserv)
+          const metaParts: MetaPart[] = []
+          if (c.numbers[0]) metaParts.push({ v: c.numbers[0] })
+          if (c.auth) metaParts.push({ v: c.auth })
+          if (c.cause) metaParts.push({ v: c.cause })
+          if (c.from) metaParts.push({ k: '收案', v: c.from })
+          const partyGroups = titleCoversParties(c) ? [] : legalStatusGroups(c)
           return (
             <li
               key={c.id}
@@ -89,23 +100,19 @@ export function ProjectCaseList({
                     {c.name}
                   </Link>
                 </div>
-                {/* 案号（无案号时退而求其次显示案组名，便于同阶段多案辨认） */}
-                {c.numbers.length > 0 && (
-                  <div className="mt-0.5 pl-[15px] text-meta text-muted-foreground tabular-nums">
-                    {c.numbers[0]}
-                  </div>
+                {metaParts.length > 0 && (
+                  <MetaLine
+                    parts={metaParts}
+                    className="mt-0.5 pl-[15px] text-meta leading-relaxed text-muted-foreground tabular-nums"
+                  />
                 )}
-                <MetaLine
-                  parts={metaParts}
-                  className="mt-1 pl-[15px] text-small leading-[1.8] text-muted-foreground tabular-nums"
-                />
                 {partyGroups.length > 0 && (
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-[15px] text-meta text-muted-foreground tabular-nums">
-                    {partyGroups.map((g) => (
-                      <span key={g.status} className="min-w-0">
-                        <span className="font-[600] text-secondary-foreground">{g.status}</span>
-                        {' '}
-                        {g.people.map((p) => p.name).join('、')}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-[15px] text-meta text-muted-foreground">
+                    {partyGroups.map((g, i) => (
+                      <span key={g.status} className="min-w-0 whitespace-nowrap max-[680px]:whitespace-normal">
+                        {i > 0 && <span className="mr-1.5">·</span>}
+                        <span className="font-[600]">{g.status}</span>{' '}
+                        <span>{g.people.map((p) => p.name).join('、')}</span>
                       </span>
                     ))}
                   </div>
@@ -118,6 +125,7 @@ export function ProjectCaseList({
                     </StatusBadge>
                   )}
                   {target && <span className="font-[600] text-secondary-foreground">{target}</span>}
+                  {preserv && <span>保全 {preserv}</span>}
                   {latest && <span>最近更新 {latest}</span>}
                   {onLinkPrevious && !c.prev && (
                     <button

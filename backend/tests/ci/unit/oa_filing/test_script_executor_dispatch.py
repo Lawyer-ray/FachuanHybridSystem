@@ -568,14 +568,71 @@ class TestOpenInvoicePage:
         with pytest.raises(RuntimeError, match="未找到匹配凭证"):
             ScriptExecutorService().open_invoice_page(1, MagicMock())
 
-    def test_uses_contract_oa_number(self, monkeypatch: pytest.MonkeyPatch):
+    @staticmethod
+    def _run(monkeypatch: pytest.MonkeyPatch, contract: Any, uninvoiced: Any = 0) -> MagicMock:
         spawn = _patch_open_common(monkeypatch, "cred")
-        with patch("apps.contracts.models.Contract") as contract_model:
-            contract_model.objects.filter.return_value.first.return_value = SimpleNamespace(
-                law_firm_oa_case_number="OA-8"
-            )
+        with (
+            patch("apps.contracts.models.Contract") as contract_model,
+            patch(
+                "apps.contracts.services.contract.query.progress_service.ContractProgressService"
+            ) as progress_cls,
+        ):
+            contract_model.objects.filter.return_value.first.return_value = contract
+            progress_cls.return_value.get_invoice_summary.return_value = {
+                "uninvoiced_amount": uninvoiced,
+            }
             ScriptExecutorService().open_invoice_page(3, MagicMock())
-        spawn.assert_called_once_with("open_invoice_page", "金诚同达OA", "cred", "OA-8")
+        return spawn
+
+    def test_uses_contract_oa_number_and_prefills(self, monkeypatch: pytest.MonkeyPatch):
+        from decimal import Decimal
+
+        contract = SimpleNamespace(
+            law_firm_oa_case_number="OA-2026-TEST-1",
+            name="张某诉某公司合同纠纷",
+            law_firm_oa_guid="guid-0001",
+            fixed_amount=Decimal("20000.00"),
+        )
+        spawn = self._run(monkeypatch, contract, uninvoiced=Decimal("10000.00"))
+        spawn.assert_called_once_with(
+            "open_invoice_page",
+            "金诚同达OA",
+            "cred",
+            "OA-2026-TEST-1",
+            "10000.00",
+            "OA-2026-TEST-1-张某诉某公司合同纠纷",
+            "guid-0001",
+        )
+
+    def test_uninvoiced_zero_falls_back_to_fixed_amount(self, monkeypatch: pytest.MonkeyPatch):
+        from decimal import Decimal
+
+        contract = SimpleNamespace(
+            law_firm_oa_case_number="OA-2026-TEST-2",
+            name="",
+            law_firm_oa_guid=None,
+            fixed_amount=Decimal("10000.00"),
+        )
+        spawn = self._run(monkeypatch, contract, uninvoiced=Decimal("0"))
+        spawn.assert_called_once_with(
+            "open_invoice_page",
+            "金诚同达OA",
+            "cred",
+            "OA-2026-TEST-2",
+            "10000.00",
+            "OA-2026-TEST-2",
+            "",
+        )
+
+    def test_no_amount_and_empty_memo(self, monkeypatch: pytest.MonkeyPatch):
+        contract = SimpleNamespace(
+            law_firm_oa_case_number=None,
+            name="",
+            law_firm_oa_guid="",
+            fixed_amount=None,
+        )
+        spawn = self._run(monkeypatch, contract, uninvoiced=0)
+        spawn.assert_called_once_with("open_invoice_page", "金诚同达OA", "cred", "", None, "", "")
 
 
 class TestOpenStampPage:

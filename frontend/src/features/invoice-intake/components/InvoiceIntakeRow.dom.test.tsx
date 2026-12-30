@@ -8,7 +8,7 @@
  * - 被排除线索按「原因在前、项目名在后」，因为项目名很长，单行截断时
  *   先丢掉的是最重要的原因（实测踩过）；
  * - 「去开票」按本行合同取律所ID：无合同 / 无 guid 时禁用并把原因写在 title
- *   （不静默失败），有 guid 时走的仍是 `lib/invoice-oa-open.ts` 那一条触发。
+ *   （不静默失败），有 guid 时走的仍是 `lib/invoice-oa-open.ts` 那一条触发（服务端预填）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -19,7 +19,7 @@ import { InvoiceIntakeRow } from './InvoiceIntakeRow'
 import type { InvoiceCandidate, InvoiceIntake } from '../types'
 
 const contractMock = vi.hoisted(() => ({ getContract: vi.fn() }))
-const oaMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn() }))
+const oaMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn(), openInvoiceInOA: vi.fn() }))
 
 /* 行里「去开票」要按合同取律所ID（intake 行没有这两个字段）。走办案域桶出口，
    与组件同一入口。真实 guid 解析 / OA 地址拼装由 `workbench/api/oa-links.test.ts`
@@ -29,7 +29,7 @@ vi.mock('@/features/workbench', () => ({
   oaGuidFromUrl: () => null,
   oaInvoiceUrl: (guid: string) => `https://oa.example/invoice?ProjectID=${guid}`,
   openExternalTab: () => true,
-  openInvoiceInOA: vi.fn(),
+  openInvoiceInOA: oaMock.openInvoiceInOA,
 }))
 /* 真实现里的 resolveOaGuid 保留：本文件的断言依赖它「契约字段优先」的口径。 */
 vi.mock('@/lib/invoice-oa-open', async (importOriginal) => {
@@ -104,7 +104,8 @@ const noop = () => {}
 beforeEach(() => {
   vi.clearAllMocks()
   contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: 'guid-160', law_firm_oa_url: null })
-  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'direct', message: '已在新标签页打开 OA 申请开票页' })
+  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'server', message: '已打开 OA 开票申请页并预填，请核对后提交' })
+  oaMock.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
 })
 
 describe('invoice-intake InvoiceIntakeRow', () => {
@@ -260,15 +261,13 @@ describe('invoice-intake InvoiceIntakeRow：去开票', () => {
     expect(contractMock.getContract).toHaveBeenCalledWith(160)
   })
 
-  it('合同有律所ID：按钮可用，点了走同一个开票触发（带合同 id 与 guid）', async () => {
+  it('合同有律所ID：按钮可用，点了走同一个开票触发（服务端预填，只传合同 id）', async () => {
     renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
 
     const btn = screen.getByRole('button', { name: '去开票' }) as HTMLButtonElement
     // 合同那一路读回来之前是禁用态（title 说「正在读取…」），读到 guid 才可点
     await waitFor(() => expect(btn.disabled).toBe(false))
     fireEvent.click(btn)
-    await waitFor(() =>
-      expect(oaMock.openInvoiceRequest).toHaveBeenCalledWith({ id: 160, oaGuid: 'guid-160', oaUrl: null }),
-    )
+    await waitFor(() => expect(oaMock.openInvoiceRequest).toHaveBeenCalledWith({ id: 160 }))
   })
 })
