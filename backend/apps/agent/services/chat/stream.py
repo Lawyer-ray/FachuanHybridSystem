@@ -492,6 +492,7 @@ async def stream_chat(
     tool_exclude: frozenset[str] | None = None,
     subscribe_external: bool = True,
     skill_block_override: str | None = None,
+    role_prompt: str | None = None,
     background: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮对话，产出 SSE 事件。
@@ -730,6 +731,8 @@ async def stream_chat(
             observe_only=bool(bot and bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY),
             # 发布前试跑：绕过 isolated 的强制空块（常规路径恒 None）。
             skill_block_override=skill_block_override,
+            # 本栏角色说明（多答逐栏传入；单栏/老路径为 None → 空串不注入）。
+            role_prompt=role_prompt or "",
             background=background,
         )
         # 记账与逐帧落库交给 ``watch`` 包出来的转发流；SSE 循环只负责转发。
