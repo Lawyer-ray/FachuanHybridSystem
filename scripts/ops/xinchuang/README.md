@@ -90,7 +90,72 @@ sudo setstatus -f exectl off           # 放开未签名可执行文件（uv / p
 
 `setstatus` 不加 `-p` 是临时生效（重启还原）；`-p` 为永久（不建议长期全局 off）。**长期方案**应走 KySec 白名单/签名（给 `/opt/fachuan` 下的解释器、nginx、redis-cli 等登记），而不是长期关闭。
 
-## 麒麟 V11 特有坑三：`DEBUG=False` 必填 env 清单
+### 长期方案（不要长期全局 off）——麒麟 V11 VM 实测（2026-12-30）
+
+**机制与配置位置（实测）**
+
+- 状态工具：`/usr/sbin/getstatus`、`/usr/sbin/setstatus`；白名单工具：`kysec_policy`（`exec` / `net` 子模块，`-A/-D/-L` + `-f` 文件、`-d` 目录、`-P` 包名）、`kysec_netctl --set/--remove/--list`、`kysec_get` / `kysec_set`（标签查询/设置，值如 `verified` / `unknown` / `可执行` / `不可执行`）。
+- `setstatus --help` 实测原文：
+
+  ```
+  setstatus < enable | softmode > (临时生效)
+  setstatus < disable | enable | softmode > -p (永久生效)
+  setstatus -f  < exectl | netctl >  < off | enforcing | warning >
+  setstatus -f  < devctl >  < off | on | warning >
+  setstatus -f  < fpro | kmod | ppro | pblk | kid >  < off | on >
+  ```
+
+  `kysec_policy net` 只接受 `warning | off`（没有 `enforcing`）；`kysec_policy exec` 接受 `on | warning | off` + 白名单增删查。
+- 持久化数据：`/usr/etc/kysec/kysec.conf`（`kysec_exectl` / `kysec_netctl` 等，实测 `off`=0、`warning`=2）、`/usr/etc/kysec/netctl/netctl.xml`（应用维度白名单）、`/usr/etc/kysec/netctl/netctl_pkg.xml`（软件包维度）、`/usr/etc/kysec/db/whlist.db`（sqlite）、执行控制库 `/usr/etc/kyexectl/db/exectl.db`（`exectl_list` 表：fpath / SM3 hash / ftype / dtype）。`/etc/kysec` 受 KySec 自身保护，连 root 执行 `ls /etc/kysec` 也报「不允许的操作」。
+- 日志：`/var/log/kysec.log`（`type=CMD(kysec_auth) ... obj="ksaf_auth_finished" message="... command=netctl result=forbid"` / `command=exectl result=forbid`）、`/var/log/kysec_netctl.log`（`new_path = ...`）、`/var/log/kysec_policy.log`（白名单增删）。
+- 授权弹窗：`/usr/share/kysec-auth/kysec-auth.ini` 有 `TimeOut=30`、`ExectlAuth=1`、`NetctlAuth=1`。**warning 模式不是静默放行**：被拦的调用会先弹 GUI 授权框，无桌面/无应答时卡约 30s 才返回失败（实测 ssh 里 `redis-cli` 卡到 `timeout` rc=124，`/var/log/kysec.log` 随后出现 `command=netctl result=forbid`）。
+
+**实测可用的白名单步骤**（都在 `net control: warning` / `exec control: warning` 态下验证过）
+
+1. netctl —— 给需要 `connect()` 的进程按路径加白：
+
+   ```bash
+   kysec_policy net -A -f /usr/bin/redis-cli     # 等价：kysec_netctl --set -a /usr/bin/redis-cli -s allow -n redis-cli -t 1
+   kysec_policy net -L                           # 「应用程序: 允许: /usr/bin/redis-cli」
+   kysec_policy net -D -f /usr/bin/redis-cli     # 撤销
+   kysec_policy net -A -P <软件包名>             # 按软件包维度加白
+   ```
+
+   实测：未加白时 `redis-cli -h 127.0.0.1 ping` 等 30s 授权弹窗后失败（rc=124）；`-A` 后立刻 `PONG`；`-D` 后再次被拦。
+2. exectl —— 把部署目录里要执行的文件/目录加入执行白名单：
+
+   ```bash
+   kysec_policy exec -A -d /opt/fachuan/backend/.venv/bin   # 目录（实测登记了 .venv/bin 下 80 个文件）
+   kysec_policy exec -A -f /opt/fachuan/backend/.venv/bin/uv
+   kysec_policy exec -L -f /opt/fachuan/backend/.venv/bin/uv  # → 「可执行」
+   kysec_get /opt/fachuan/backend/.venv/bin/uv               # → verified（未登记时 unknown）
+   kysec_policy exec -D -f ... / -D -d ...                   # 撤销
+   kysec_policy exec -L --tampered                           # 查被篡改文件
+   kysec_policy exec script on|off                           # 脚本管控开关
+   ```
+
+   实测：`-A -f` 后 `kysec_get` 从 `unknown` 变 `verified`、`exec -L -f` 显示「可执行」；`-D` 后显示「不可执行」/ `unknown`。`-A -P <pkg>` 可按已安装包整包登记。
+3. 建议的稳态（**组合方案本身未做重启后端到端验证**）：系统保持默认 `exec control: warning` / `net control: warning`，只对法穿用到的路径加白——`/usr/bin/redis-cli`、`/usr/bin/psql`、`/opt/fachuan/backend/.venv/bin`（整目录）、Playwright 的 `chromium` / `headless_shell`、LibreOffice 的 `soffice.bin`（如被拦）、`/opt/fachuan` 下需要执行的脚本（若开 `exec script on`）。白名单写在 `/usr/etc/kysec/db/whlist.db` 等持久文件里，**应**跨重启保留，但本轮 VM 未重启复验，标「未验证」。
+4. **`-p` 持久化开关实测不可靠**：`setstatus -f netctl off -p` 返回 0，但 `/usr/etc/kysec/kysec.conf` 的 mtime 与内容都不变（`kysec_netctl` 仍是 2=warning），重启后是否保持 off「未验证」→ 不要依赖 `setstatus -f ... -p` 做长期配置；`getstatus --help` 也不存在（无参数就是打印状态）。
+5. 不建议：`setstatus disable -p` / `kysec_policy disable` 全局关闭（把整机 KySec 一起关掉）；以及每次重启都要重做的临时 `setstatus -f netctl off` / `setstatus -f exectl off`（部署期临时放开可以，装完应改回 warning + 白名单）。
+
+## 预检脚本实跑记录（麒麟 V11 VM，2026-12-30）
+
+把 main 上的 `preflight.sh` 送进已部署法穿的麒麟 V11 VM 跑了两轮（KySec `off/off` 与临时恢复 `warning/warning`），
+对照结果修了三个 bug：
+
+- **`apt-cache policy` 中文 locale 导致依赖全报缺失（退出码 1）**：中文 locale 下字段名是「已安装：/候选：」，
+  正则 `^(Installed|Candidate):` 与 `awk /Candidate:/` 全部不匹配 → 明明已装的 `postgresql-16` / `redis-server` /
+  `nginx` / `python3.12-venv` 全被判「必需，缺失」，退出码 1。修复：两处 `apt-cache policy` 前加 `LC_ALL=C`。
+- **`/usr` 挂载用了 `head -1`**：麒麟 V11 的 `/usr` 是两层挂载（底层 `/dev/sda3 ext4 (ro,relatime)` + 上层
+  ostree `overlay (rw,relatime,...)`，维护模式下生效的是上层），`head -1` 永远取到 ro 的底层 → 误报「/usr 为只读挂载」。
+  修复：改 `tail -1`（`ostree-pkgs-guard` 检测仍会单独给出不可变系统提示）。
+- **脚本不在仓库里运行时的提示路径出现 `//backend`**：`REPO_ROOT=/` 时拼出 `//backend 不存在`，改成 `${REPO_ROOT%/}/backend`。
+
+两轮都正确给出的提示：kytensor 占 8000/8001/8002（8003 被 uvicorn 占用也会报）、KySec 非 off 的安装期命令 +
+「长期方案：走 KySec 白名单/签名，不要长期全局 off」、`/usr` 只读 → 需 OpenMaintainMode（`GetBootMode: ('maintain',)`）、
+`ostree-pkgs-guard` 存在；把脚本放进 `backend/plugins` 旁边（仓库内布局）时子模块存在/缺失两态都判对。
+
 
 除常规 `DJANGO_SECRET_KEY`（≥50 字符，不能以 `django-insecure-` 开头）、
 `CREDENTIAL_ENCRYPTION_KEY`（合法 Fernet key）、`DB_*`、`REDIS_URL` 外，`DEBUG=False` 还有源码级 fail-fast 必填项，缺任一会启动/检查即抛错：

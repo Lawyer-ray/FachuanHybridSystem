@@ -9,7 +9,7 @@ import os
 from typing import Any
 
 from django.core.cache import cache
-from django.db.models import Count, DecimalField, IntegerField, OuterRef, QuerySet, Subquery, Sum, Value
+from django.db.models import Count, DecimalField, IntegerField, OuterRef, Q, QuerySet, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 
 from apps.cases.models import Case
@@ -235,7 +235,13 @@ class ContractQueryService:
         if is_filed is not None:
             qs = qs.filter(is_filed=is_filed)
         if search:
-            qs = qs.filter(name__icontains=search)
+            # 项目检索的关键词同时覆盖项目名、建档编号与项目当事人（与案件搜索同口径）。
+            # 只查 name 时，按当事人姓名在收件箱选项目会一条都搜不到；跨表 OR 用 distinct 去重。
+            qs = qs.filter(
+                Q(name__icontains=search)
+                | Q(filing_number__icontains=search)
+                | Q(contract_parties__client__name__icontains=search)
+            ).distinct()
         if party:
             # 按当事人姓名查合同：材料预处理/合同审查时「这份合同属于哪个委托」的
             # 唯一可靠锚点——这类合同由客户与第三方签订，没有案号也没有 OA 编号，

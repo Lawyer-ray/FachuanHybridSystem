@@ -73,7 +73,7 @@ export function AgentRailColumn({
     <aside
       aria-label="案件 Agent"
       style={{ width }}
-      className="shrink-0 border-l border-border-light bg-card flex min-h-0 flex-col"
+      className="sticky top-(--app-navbar-h) flex h-[calc(100dvh-var(--app-navbar-h,56px))] min-h-0 shrink-0 flex-col border-l border-border-light bg-card"
     >
       <div className="flex h-11 flex-none items-center gap-1 border-b border-border-light px-3">
         <span className="min-w-0 flex-1 truncate text-small font-[600] text-foreground">案件 Agent</span>
@@ -95,9 +95,11 @@ export function AgentRailColumn({
           全屏
         </Link>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {children ?? (
-          <div className="p-3 text-small text-muted-foreground">在当前会话里继续提问…</div>
+          <div className="flex-1 overflow-y-auto p-3 text-small text-muted-foreground">
+            在当前会话里继续提问…
+          </div>
         )}
       </div>
     </aside>

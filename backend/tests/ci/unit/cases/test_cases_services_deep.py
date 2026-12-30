@@ -250,6 +250,64 @@ class TestCaseSearchService:
         results = svc.search_cases("Alpha", perm_open_access=True)
         assert len(results) >= 1
 
+    def test_search_cases_by_party_name(self, db):
+        """案件当事人（Client.name）能搜到——虚构姓名，不碰真实数据。"""
+        from apps.cases.models import CaseParty
+
+        svc = CaseSearchService()
+        client = ClientFactory(name="张小明")
+        case = CaseFactory(name="买卖合同纠纷")
+        CaseParty.objects.create(case=case, client=client, legal_status="plaintiff")
+
+        results = svc.search_cases("张小明", perm_open_access=True)
+        assert [c.pk for c in results] == [case.pk]
+
+    def test_search_cases_by_contract_party_when_case_has_no_party_rows(self, db):
+        """只有合同（项目）当事人、没有 CaseParty 的案件也能按当事人搜到。"""
+        from apps.contracts.models import ContractParty
+
+        svc = CaseSearchService()
+        contract = ContractFactory(name="某常年法律顾问项目")
+        client = ClientFactory(name="李四")
+        ContractParty.objects.create(contract=contract, client=client)
+        case = CaseFactory(name="某顾问项目对应案件", contract=contract)
+
+        results = svc.search_cases("李四", perm_open_access=True)
+        assert case.pk in [c.pk for c in results]
+
+    def test_search_cases_by_contract_name(self, db):
+        """关联项目（合同）名称也能命中，便于按项目名找卷宗目标。"""
+        svc = CaseSearchService()
+        contract = ContractFactory(name="项目专用名称-甲乙公司纠纷")
+        case = CaseFactory(name="与项目名无关的案件名", contract=contract)
+
+        results = svc.search_cases("项目专用名称", perm_open_access=True)
+        assert [c.pk for c in results] == [case.pk]
+
+    def test_search_cases_by_filing_number(self, db):
+        """建档编号也能搜到。"""
+        svc = CaseSearchService()
+        case = CaseFactory(name="与编号无关的案件名", filing_number="2026_民事_AJ_88")
+
+        results = svc.search_cases("2026_民事_AJ_88", perm_open_access=True)
+        assert [c.pk for c in results] == [case.pk]
+
+    def test_search_cases_distinct_when_multiple_parties_match(self, db):
+        """多个跨表命中同一案件时只返回一行（distinct 防 join 放大）。"""
+        from apps.cases.models import CaseParty
+        from apps.contracts.models import ContractParty
+
+        svc = CaseSearchService()
+        contract = ContractFactory(name="甲公司项目")
+        case = CaseFactory(name="甲公司纠纷", contract=contract)
+        for suffix in ("一", "二"):
+            client = ClientFactory(name=f"甲公司{suffix}")
+            CaseParty.objects.create(case=case, client=client, legal_status="plaintiff")
+            ContractParty.objects.create(contract=contract, client=client)
+
+        results = svc.search_cases("甲公司", perm_open_access=True)
+        assert [c.pk for c in results].count(case.pk) == 1
+
     def test_search_cases_ctx(self, db):
         svc = CaseSearchService()
         CaseFactory(name="搜索测试案")

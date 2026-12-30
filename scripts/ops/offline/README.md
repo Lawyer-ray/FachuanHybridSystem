@@ -25,7 +25,7 @@
 
 ## 联网机：构建离线包
 
-前置依赖：`uv`、`pip`（`pip3` / `pip` / `python3 -m pip` 任一）、`tar`、`sha256sum`、`git`。缺 `uv` 或 `pip` 时脚本会直接报错并提示安装方式。
+前置依赖：`uv`、`pip`（`pip3` / `pip` / `python3 -m pip` / `backend/.venv/bin/pip` 任一；都没有时自动回退到 `uv tool run --python 3.12 --from pip pip`，不需要 root/apt）、`tar`、`sha256sum`、`git`。缺 `uv` 时脚本会直接报错并提示安装方式。
 
 ```bash
 cd <repo-root>
@@ -43,7 +43,9 @@ cd <repo-root>
 脚本动作：
 
 1. 在 `backend/` 下执行 `uv export --frozen --no-dev --format requirements-txt -o <out>/requirements.txt`；
-2. 执行 `pip download -r <out>/requirements.txt -d <out>/wheelhouse --only-binary=:all: --platform manylinux_2_28_x86_64 --python-version 3.12 --abi cp312`；
+2. 执行 `pip download -r <out>/requirements.txt -d <out>/wheelhouse --only-binary=:all: --no-deps --require-hashes --platform manylinux_2_38_x86_64 ... --platform manylinux_2_5_x86_64 --platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64 --python-version 3.12 --abi cp312`；
+   - **`--no-deps` 必须加**：`requirements.txt` 已是 uv 导出的完整闭包，但 `backend/pyproject.toml` 的 `[tool.uv] overrides`（如 `mcp>=2.2.0`）只有 uv 认，pip 重新解依赖会因 `qoder-agent-sdk` 声明的 `mcp<2.0.0` 判 `ResolutionImpossible`；`--require-hashes` 仍按 uv 写入的 sha256 校验；
+   - **`--platform` 要展开成列表**：pip 的 `--platform` 是精确 tag 匹配，只写 `manylinux_2_28_x86_64` 会漏掉只带 `manylinux2014/2_17`（如 `brotli`）或 `manylinux_2_34`（如 `caio`）tag 的 wheel；默认展开 `manylinux_2_38` 向下到 `manylinux_2_5` + legacy 别名（目标机 glibc 2.38 向下兼容），可用 `TARGET_MAX_GLIBC_MINOR` 覆盖；
 3. 若 `${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}` 存在，tar 打包为 `<out>/ms-playwright.tar.gz`；
 4. 复制可选参数传入的 `--libreoffice-tar FILE`、`--fonts-dir DIR`（到 `<out>/fonts/`）、`--onlyoffice-tar FILE`；
 5. 生成 `<out>/build-info.txt`（日期、glibc、python、git rev 等）与 `<out>/MANIFEST.txt`（`find <out> -type f | sort | xargs sha256sum`，不含 MANIFEST.txt 自身）。
@@ -83,6 +85,7 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 校验内容：
 
 - `MANIFEST.txt` 存在且所有文件通过 `sha256sum -c`；
+- 目录内**无未登记文件**（实际文件集合与 `MANIFEST.txt` 清单一致；清单有但缺失的文件也会列出）；
 - `requirements.txt` 存在且非空；
 - `wheelhouse/` 存在且非空（至少包含 `.whl`/`.tar.gz`/`.zip`）；
 - 打印离线部署建议环境变量（见下节）。
@@ -90,6 +93,29 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 退出码 `0` 表示通过，`1` 表示失败（缺项或校验不通过）。
 
 > 若在联网机构建后又在离线包目录里手工补了文件（例如后放入 `onlyoffice-ds.tar`），需重新执行 `build-offline-bundle.sh` 或手工更新 `MANIFEST.txt`，否则 `verify-offline-bundle.sh` 会因多出未登记文件而报错。
+
+## 实测结果（2026-12-30，Ubuntu 26.04 宿主机构建 + 校验）
+
+构建机：Ubuntu 26.04 / glibc 2.43 / x86_64，`uv 0.14.0`，`pip 26.3.1`（无系统 pip，走 `backend/.venv/bin/pip`；脚本回退 `uv tool run --from pip pip` 亦可用）。
+
+| 步骤 | 结果 |
+| --- | --- |
+| `bash scripts/ops/offline/build-offline-bundle.sh /tmp/xc-offline-test` | rc=0，**耗时 ~63s**（含打包 Playwright） |
+| 产物 | `requirements.txt` 304K（4331 行 / 265 个包）、`build-info.txt` 4K、`MANIFEST.txt` 32K（257 条）、`wheelhouse/` **254 个 wheel** 882M、`ms-playwright.tar.gz` 313M（本机存在 ~/.cache/ms-playwright 719M 时自动打包） |
+| `du -sh /tmp/xc-offline-test/*` | `wheelhouse 882M`、`ms-playwright.tar.gz 313M`、`requirements.txt 304K`、`MANIFEST.txt 32K`、`build-info.txt 4K`，合计约 1.2G |
+| `verify-offline-bundle.sh /tmp/xc-offline-test` | **rc=0 PASSED**：sha256sum 257 个文件 OK、文件集合一致、requirements 4331 行、wheelhouse 254 个包 |
+| 反例：删 `MANIFEST.txt` | rc=1 `FAIL : 缺少 MANIFEST.txt` |
+| 反例：`requirements.txt` 追加一个字节 | rc=1 `./requirements.txt: FAILED` + `MANIFEST.txt 校验失败` |
+| 反例：删 `wheelhouse/` 任一 wheel | rc=1 sha256 `FAILED open or read` + 文件集合不一致（列出缺失项） |
+| 反例：目录内多出未登记文件（如后补 `onlyoffice-ds.tar`） | rc=1 `未登记: ./onlyoffice-ds.tar` |
+| 离线安装（信创机步骤 2 的命令） | `python3.12 -m venv` + `pip install --no-index --no-deps --require-hashes --find-links wheelhouse -r requirements.txt` → **rc=0，257 包安装成功，~58s** |
+
+构建期踩到并已修的坑（均已在脚本里修）：
+
+1. 宿主无系统 `pip` 时脚本直接退出 → 增加 `backend/.venv/bin/pip` 与 `uv tool run --python 3.12 --from pip pip` 回退。
+2. 仅 `--platform manylinux_2_28_x86_64` 报 `No matching distribution found for brotli==1.2.1` / `caio==1.0.0` → 展开 `manylinux_2_5..2_38` + legacy 别名列表；`cbor2==6.3.0` 也曾偶发 `No matching distribution`（同一 tag 的 wheel 在 PyPI 存在，pip 偶发解析/缓存问题，重跑成功）。
+3. 不带 `--no-deps` 时 pip 按自身解析器重建依赖图，被 `[tool.uv] overrides`（`mcp>=2.2.0`）与 `qoder-agent-sdk` 的 `mcp<2.0.0` 判 `ResolutionImpossible` → 加 `--no-deps --require-hashes`（安装命令同样加）。
+4. `verify-offline-bundle.sh` 原先只做 `sha256sum -c`，后补进包里的文件不被发现 → 增加目录文件集合与 `MANIFEST.txt` 对比。
 
 ## 解压安装顺序（信创机）
 
@@ -104,8 +130,10 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
    ```bash
    cd <repo-root>/backend
    python3.12 -m venv .venv
-   .venv/bin/pip install --no-index --find-links /opt/xinchuang-x86_64/wheelhouse -r /opt/xinchuang-x86_64/requirements.txt
+   .venv/bin/pip install --no-index --no-deps --require-hashes \
+     --find-links /opt/xinchuang-x86_64/wheelhouse -r /opt/xinchuang-x86_64/requirements.txt
    ```
+   > 不能省 `--no-deps`：同构建侧原因（`[tool.uv] overrides` 只有 uv 认，pip 重新解依赖会报 `mcp` 版本冲突 `ResolutionImpossible`）。wheelhouse 里已是 uv 锁定的完整闭包，`--no-deps` + `--require-hashes` 实测可一次装完 254 个包。
 3. **Playwright 浏览器**
    ```bash
    sudo mkdir -p /opt/ms-playwright
@@ -148,8 +176,8 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 
 ## 已知限制
 
-- **未在真实离线机上全流程实测**：本目录脚本的构建与校验只做了语法检查（`bash -n`），端到端（联网机构建 → 拷机 → 信创机安装 → 服务启动）尚未在真实麒麟 V11 离线机上跑通。
-- **`pip download --platform ... --abi cp312` 的可行性需联网机验证**：部分依赖可能只有源码包（sdist）或纯 Python 包，`--only-binary=:all:` 会因找不到满足 `manylinux_2_28_x86_64` / `cp312` 的 wheel 而失败；也可能遇到 `uv export` 里包含本机平台专属包。首次在联网机执行时请确认全部下载成功，并对失败包准备替代方案（如补源码构建、替换包版本或改用 py3-none-any wheel）。
+- **未在真实麒麟 V11 离线机上全流程实测**：构建（联网机）与校验/venv 离线安装已在 Ubuntu 26.04 宿主实测通过（见上节），但「拷机 → 麒麟 V11 上装系统包 → 服务启动」尚未在真实麒麟 V11 离线机上跑通。
+- **`pip download --platform ... --abi cp312` 已知限制**：`requirements.txt` 中 18 行带平台标记（`sys_platform == 'darwin'` / `win32` / `emscripten` 等）会被 pip 按宿主环境忽略，属预期（wheelhouse 254 个 vs 265 个包，差 11 个均为非 Linux 专属包）；若依赖树后续引入只有 sdist 的包，`--only-binary=:all:` 仍会报错，需在该处补替代方案。
 - **Playwright 浏览器版本耦合**：`ms-playwright.tar.gz` 必须与 `backend` 锁定的 `playwright` Python 包版本匹配，否则 Playwright 会报找不到可执行文件。请在联网机用与 `requirements.txt` 相同版本的 Playwright 安装浏览器后再打包。
 - **OnlyOffice 镜像未拉取**：脚本只提示 `docker save`，不验证 `onlyoffice/documentserver:10.0.0.1` 是否可拉取、镜像是否与信创机 CPU/内核兼容。
 - **LibreOffice tar 格式未约定**：`--libreoffice-tar` 只负责原样复制，具体解压/安装方式取决于传入的 tar 内容。
