@@ -83,11 +83,15 @@ class ClientPartyResolveService:
         phone: str = "",
         address: str = "",
         legal_representative: str = "",
+        fill_missing: bool = True,
+        promote_our_client: bool = True,
     ) -> ResolvedParty | None:
         """按名称（或证件号）解析 Client，返回 None 表示本地无记录且不允许创建。
 
-        我方分组的既有记录若标记为「非我方」，会同步改为「我方」——否则
-        ContractParty.save() 会把委托人身份自动纠正成对方当事人。
+        ``fill_missing``：命中既有记录时只把空字段补上（非空不覆盖、不动
+        ``is_our_client``），合同/判决书识别抽到的信用代码/住所地/法代由此落库。
+        ``promote_our_client``：OA 同步口径的既有行为（我方分组把既有「非我方」
+        改为「我方」）；合同创建等由律师手选身份的场景传 False，不做任何阵营改写。
         """
         name = (name or "").strip()
         if not name:
@@ -112,8 +116,76 @@ class ClientPartyResolveService:
                     return None
                 return ResolvedParty(client_id=client.pk, name=client.name, created=True)
 
-            self._promote_our_client(client, is_our_client=is_our_client)
+            if fill_missing:
+                self._fill_missing(
+                    client,
+                    id_number=id_number,
+                    phone=phone,
+                    address=address,
+                    legal_representative=legal_representative,
+                )
+            if promote_our_client:
+                self._promote_our_client(client, is_our_client=is_our_client)
             return ResolvedParty(client_id=client.pk, name=client.name, created=False)
+
+    def fill_missing_for_client(
+        self,
+        *,
+        client_id: int,
+        id_number: str = "",
+        phone: str = "",
+        address: str = "",
+        legal_representative: str = "",
+    ) -> list[str]:
+        """给既有 Client 补空字段（非空不覆盖、不动 ``is_our_client``、不 promote）。
+
+        返回实际补写的字段名列表；client 不存在时返回空列表（由调用方决定报错口径）。
+        """
+        client = Client.objects.filter(pk=client_id).first()
+        if client is None:
+            return []
+        return self._fill_missing(
+            client,
+            id_number=id_number,
+            phone=phone,
+            address=address,
+            legal_representative=legal_representative,
+        )
+
+    def _fill_missing(
+        self,
+        client: Client,
+        *,
+        id_number: str,
+        phone: str,
+        address: str,
+        legal_representative: str,
+    ) -> list[str]:
+        """把调用方给出的非空值补进既有 Client 的空字段（只补空，不覆盖）。"""
+        incoming = {
+            "id_number": (id_number or "").strip(),
+            "phone": (phone or "").strip(),
+            "address": (address or "").strip(),
+            "legal_representative": (legal_representative or "").strip(),
+        }
+        updates: dict[str, str] = {}
+        for field, value in incoming.items():
+            if not value:
+                continue
+            current = getattr(client, field, None) or ""
+            if str(current).strip():
+                continue
+            if field == "id_number" and Client.objects.filter(id_number=value).exclude(pk=client.pk).exists():
+                # id_number 全局唯一：别家档案已占用时跳过，不让整个合同创建撞唯一约束
+                continue
+            updates[field] = value
+        if not updates:
+            return []
+        for field, value in updates.items():
+            setattr(client, field, value)
+        client.save(update_fields=[*updates.keys(), "updated_at"])
+        logger.info("既有当事人补全空字段: client_id=%s fields=%s", client.pk, ",".join(sorted(updates)))
+        return sorted(updates)
 
     def _find(self, *, name: str, id_number: str) -> Client | None:
         """证件号优先（唯一键），其次名称精确匹配（忽略大小写）。"""
@@ -158,7 +230,7 @@ class ClientPartyResolveService:
             return None
 
     def _normalize_client_type(self, client_type: str | None, name: str) -> str:
-        candidate = str(client_type or "").strip()
+        candidate = str(client_type or "").strip().lower()
         if candidate in _VALID_CLIENT_TYPES:
             return candidate
         if any(marker in name for marker in _LEGAL_ENTITY_MARKERS):
