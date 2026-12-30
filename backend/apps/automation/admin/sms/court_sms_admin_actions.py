@@ -334,8 +334,9 @@ class CourtSMSAdminActions:  # pragma: no cover
                 from django.utils import timezone
 
                 obj.received_at = timezone.now()
-            if obj.created_by_id is None:
-                obj.created_by = request.user
+            creator_id = getattr(request.user, "pk", None)
+            if obj.created_by_id is None and isinstance(creator_id, int):
+                obj.created_by_id = creator_id
 
             raw_tail6 = str(form.cleaned_data.get("sfdw_phone_tail6", "") or "").strip()
             sfdw_phone_tail6 = "".join(ch for ch in raw_tail6 if ch.isdigit())[-6:]

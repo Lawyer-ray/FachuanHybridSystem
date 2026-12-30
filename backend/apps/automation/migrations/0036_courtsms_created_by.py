@@ -8,12 +8,14 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
 
 
-def backfill_created_by(apps, schema_editor):
+def backfill_created_by(apps: Any, schema_editor: Any) -> None:
     CourtSMS = apps.get_model("automation", "CourtSMS")
     InboxMessage = apps.get_model("message_hub", "InboxMessage")
     rows = CourtSMS.objects.filter(created_by__isnull=True, inbox_message_id__isnull=False).only(
@@ -38,7 +40,6 @@ def backfill_created_by(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("automation", "0035_wechatdeliveryjob_active_idem_uniq"),
         ("message_hub", "0029_inboxmessage_urgency_tag_and_more"),
