@@ -1350,6 +1350,64 @@ class JTNAdapter(
         self._opened_sessions.append(session)
         _active_browser_sessions.append(session)
 
+    def build_invoice_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+        amount: str | None = None,
+        memo: str = "",
+        project_id: str = "",
+    ) -> tuple[Any, Any]:
+        """构造无头接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        不触库：cookie_injector 只读磁盘缓存 + 纯 HTTP 无感续期；prepare 执行
+        登录态失效兜底 → 直达/案号搜索 → 预填（不点保存）。登录态缺失/失效直接
+        抛 ``OASessionMissingError``（无头会话绝不阻塞等 180s 扫码）。
+        """
+        from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
+        from apps.oa_filing.services.oa_scripts.jtn.invoice import JtnInvoiceScript
+        from apps.oa_filing.services.oa_scripts.jtn.invoice.playwright_invoice import (
+            _INVOICE_URL,
+            OASessionMissingError,
+        )
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import fetch_headless_cookies
+
+        account = str(credential.account)
+        password = str(credential.password)
+        script = JtnInvoiceScript(account=account, password=password)
+        auth = script._auth
+
+        async def cookie_injector(context: Any) -> None:
+            cached = auth.load_cookies()
+            if not cached:
+                cached = await fetch_headless_cookies(auth, account=account, password=password, probe_url=_INVOICE_URL)
+            if not cached:
+                raise OASessionMissingError()
+            await inject_to_context(context, cached)
+
+        async def prepare(page: Any, context: Any) -> None:
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                refreshed = await fetch_headless_cookies(
+                    auth, account=account, password=password, probe_url=_INVOICE_URL
+                )
+                if not refreshed:
+                    raise OASessionMissingError()
+                await inject_to_context(context, refreshed)
+                await page.goto(_INVOICE_URL, wait_until="domcontentloaded", timeout=30_000)
+                if "login" in str(getattr(page, "url", "") or "").lower():
+                    raise OASessionMissingError()
+            await script.prepare_invoice_page(
+                page,
+                context,
+                oa_case_number=oa_case_number,
+                amount=amount,
+                memo=memo,
+                project_id=project_id,
+            )
+
+        return cookie_injector, prepare
+
     async def open_stamp_page(
         self,
         credential: Any,

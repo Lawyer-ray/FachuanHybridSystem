@@ -64,4 +64,4 @@ export { ActionButton, Card, CaseNo, KV, Pill, RailSection, StateDot } from './c
  */
 export { getContract } from './api/contract'
 export { oaGuidFromUrl, oaInvoiceUrl, openExternalTab } from './api/oa-links'
-export { openInvoiceInOA } from './api'
+export { openInvoiceInOA, startInvoiceTakeover } from './api'

@@ -6,7 +6,7 @@
  * 看起来像关联没生效。这里锁：有数据能渲染、空态不崩、请求失败不打崩整节。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,8 +20,23 @@ const apiMock = vi.hoisted(() => ({
   oaGuidFromUrl: () => '',
 }))
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
+const oaOpenMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn() }))
+const takeoverMock = vi.hoisted(() => ({ BrowserTakeoverDialog: vi.fn() }))
 
 vi.mock('../../api', () => apiMock)
+vi.mock('@/lib/invoice-oa-open', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/invoice-oa-open')>()
+  return { ...actual, openInvoiceRequest: oaOpenMock.openInvoiceRequest }
+})
+vi.mock('@/features/browser-takeover', async () => {
+  const React = await import('react')
+  return {
+    BrowserTakeoverDialog: (props: { open: boolean; sessionId?: string | null; url?: string; onClose: () => void }) => {
+      takeoverMock.BrowserTakeoverDialog(props)
+      return props.open ? React.createElement('div', { 'data-testid': 'takeover-dialog' }) : null
+    },
+  }
+})
 vi.mock('sonner', () => ({ toast: toastMock }))
 
 import type { WorkbenchDeal } from '../../types'
@@ -114,5 +129,44 @@ describe('RailFees', () => {
 
     // 只要不抛错即可（高亮是纯样式，不参与行为断言）
     expect(el).toBeTruthy()
+  })
+
+  it('「申请开票」走无头预填会话并弹接管弹窗；失败走 error toast', async () => {
+    oaOpenMock.openInvoiceRequest.mockResolvedValue({
+      ok: true,
+      via: 'server',
+      message: '已打开远程接管，请在页面核对并点保存',
+      sessionId: 's1',
+      url: 'https://ims.jtn.com/x',
+      needOaLogin: false,
+    })
+    render(<RailFees deal={deal} moneyRows={[]} onAddPayment={vi.fn()} onChanged={vi.fn()} />, { wrapper })
+    await waitFor(() => expect(apiMock.listContractInvoices).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByRole('button', { name: '申请开票' }))
+    await waitFor(() => expect(oaOpenMock.openInvoiceRequest).toHaveBeenCalledWith(deal))
+    await waitFor(() => expect(takeoverMock.BrowserTakeoverDialog).toHaveBeenCalled())
+    const firstProps = takeoverMock.BrowserTakeoverDialog.mock.calls[0]?.[0]
+    expect(firstProps).toMatchObject({
+      open: true,
+      sessionId: 's1',
+      url: 'https://ims.jtn.com/x',
+    })
+    await act(async () => {
+      firstProps.onClose()
+    })
+
+    takeoverMock.BrowserTakeoverDialog.mockClear()
+    oaOpenMock.openInvoiceRequest.mockResolvedValue({
+      ok: false,
+      via: 'server',
+      message: 'OA 登录态失效，请先扫码登录 OA 后再试',
+      sessionId: null,
+      url: '',
+      needOaLogin: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: '申请开票' }))
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('OA 登录态失效，请先扫码登录 OA 后再试'))
+    expect(takeoverMock.BrowserTakeoverDialog).not.toHaveBeenCalled()
   })
 })

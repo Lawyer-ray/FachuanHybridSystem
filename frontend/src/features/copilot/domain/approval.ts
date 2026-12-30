@@ -115,7 +115,92 @@ export const MEMORY_WRITE_TOOLS = ['remember', 'restore_memory', 'save_project_n
 /** 需要「已阅读全文」勾选才能同意的记忆写工具（restore 无正文可读，不锁）。 */
 const MEMORY_CONTENT_TOOLS = ['remember', 'save_project_note', 'save_case_note'] as const
 
+/**
+ * 不可逆写工具（227-fe-copilot-1）：它们会真的改/建律师文件、外发或批量落库，
+ * 审批卡必须展示完整参数并勾「已阅读」才能同意——与后端 DANGER_PATTERNS 的写面同口径。
+ * 精确名覆盖文档工作面，前缀覆盖 rewrite_ / upload_ / execute_ / batch_ / confirm_。
+ */
+const IRREVERSIBLE_WRITE_TOOLS = [
+  'apply_document_revisions',
+  'add_document_comments',
+  'create_folder_file',
+] as const
+const IRREVERSIBLE_WRITE_PREFIXES = ['rewrite_', 'upload_', 'execute_', 'batch_', 'confirm_'] as const
+
+/** 是否为不可逆写工具（短名；与后端 HIGH 分级同口径）。 */
+export function isIrreversibleWriteTool(shortTool: string): boolean {
+  if ((IRREVERSIBLE_WRITE_TOOLS as readonly string[]).includes(shortTool)) return true
+  return IRREVERSIBLE_WRITE_PREFIXES.some((prefix) => shortTool.startsWith(prefix))
+}
+
 /** 审批卡上需要律师勾「已阅读全文」才能同意的高危写工具（与后端 HIGH 分级同口径）。 */
 export function requiresFullReadAck(shortTool: string): boolean {
-  return shortTool === SAVE_USER_SKILL_TOOL || (MEMORY_CONTENT_TOOLS as readonly string[]).includes(shortTool)
+  return (
+    shortTool === SAVE_USER_SKILL_TOOL ||
+    (MEMORY_CONTENT_TOOLS as readonly string[]).includes(shortTool) ||
+    isIrreversibleWriteTool(shortTool)
+  )
+}
+
+/** base64 摘要的最小长度：短值保留原样，避免把普通小字段误折叠。 */
+const BASE64_SUMMARY_MIN_LENGTH = 64
+
+/**
+ * 估算 base64 串解码后的字节数；不是合法 base64（含非法字符/长度非法）时返回 null。
+ * 只用于展示摘要（`[base64 N 字节]`），不参与任何解码逻辑。
+ */
+export function base64DecodedBytes(value: string): number | null {
+  const compact = value.replace(/\s+/g, '')
+  if (compact.length === 0 || compact.length % 4 === 1) return null
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return null
+  const padding = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0
+  return Math.floor((compact.length * 3) / 4) - padding
+}
+
+function summarizeBase64Value(keyHint: string, value: string): string {
+  if (!/base64/i.test(keyHint) || value.length < BASE64_SUMMARY_MIN_LENGTH) return value
+  const bytes = base64DecodedBytes(value)
+  return bytes === null ? value : `[base64 ${bytes} 字节]`
+}
+
+function summarizeBase64Args(value: unknown, keyHint = ''): unknown {
+  if (typeof value === 'string') return summarizeBase64Value(keyHint, value)
+  if (Array.isArray(value)) return value.map((item) => summarizeBase64Args(item, keyHint))
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = summarizeBase64Args(item, key)
+    }
+    return out
+  }
+  return value
+}
+
+function safePrettyJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+export interface ApprovalArgsText {
+  /** 默认展示：完整 JSON，只把超长 base64 字段折成字节摘要（文本字段一字不截） */
+  display: string
+  /** 原始完整 JSON（含 base64 原文）；无 base64 折叠时与 display 相同 */
+  raw: string
+  /** 是否存在被折叠的 base64 字段（需要「展开完整参数」入口） */
+  hasBase64: boolean
+}
+
+/**
+ * 审批卡入参全文格式化（227-fe-copilot-1）：**绝不截断**文本字段。
+ * 唯一折叠的是超长 base64（上传类工具的几 MB 文件内容），以 `[base64 N 字节]` 摘要
+ * 展示并可展开原始 JSON，避免大字段撑爆审批卡 DOM，同时不隐藏任何决定后果的语义。
+ */
+export function formatApprovalArgs(args: Record<string, unknown> | undefined): ApprovalArgsText {
+  if (!args || Object.keys(args).length === 0) return { display: '', raw: '', hasBase64: false }
+  const raw = safePrettyJson(args)
+  const display = safePrettyJson(summarizeBase64Args(args))
+  return { display, raw, hasBase64: display !== raw }
 }

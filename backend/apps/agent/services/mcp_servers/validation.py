@@ -7,7 +7,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from apps.core.utils.outbound_guard import OutboundTargetError, validate_outbound_url
+from apps.core.utils.outbound_guard import ALLOWED_HTTP_PORTS, OutboundTargetError, validate_outbound_url
 
 from .errors import McpServerInvalid
 
@@ -92,7 +92,7 @@ def validate_choice(value: str, *, valid: frozenset[str], label: str) -> str:
 
 
 def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> str:
-    """校验远程 MCP 服务 URL（含 SSRF 公网守卫，禁止内网/回环/元数据/userinfo）。"""
+    """校验远程 MCP 服务 URL（含 SSRF 公网守卫，禁止内网/回环/元数据/userinfo、仅放行 80/443 端口）。"""
     url = (raw_url or "").strip()
     if not url:
         raise McpServerInvalid("请填写 MCP 服务地址（URL）")
@@ -106,7 +106,12 @@ def validate_mcp_url(raw_url: str, *, resolver: object | None = None) -> str:
             raise McpServerInvalid("服务地址不得包含明文用户名或密码，请改用鉴权配置")
         return url
     try:
-        validated = validate_outbound_url(url, schemes=("http", "https"), resolver=resolver)  # type: ignore[arg-type]
+        validated = validate_outbound_url(
+            url,
+            schemes=("http", "https"),
+            allowed_ports=ALLOWED_HTTP_PORTS,
+            resolver=resolver,  # type: ignore[arg-type]
+        )
     except OutboundTargetError as exc:
         raise McpServerInvalid(f"服务地址未通过安全校验：{exc}") from exc
     return validated.url
