@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -58,6 +59,40 @@ class TestGenerateFeeTerms:
         contract = SimpleNamespace(fee_mode="FIXED", fixed_amount=None)
         result = svc.generate_fee_terms(contract, split_fee=False)
         assert "律师费" in result
+
+    @pytest.mark.parametrize(
+        ("amount", "expected"),
+        [
+            (Decimal("300000.00"), "300000.00"),
+            (300000, "300000.00"),
+            (Decimal("466885.5"), "466885.50"),
+        ],
+    )
+    def test_fixed_keeps_two_decimals(self, svc, amount, expected):
+        contract = SimpleNamespace(fee_mode="FIXED", fixed_amount=amount)
+        result = svc.generate_fee_terms(contract, split_fee=False)
+        assert f"甲方向乙方一次性支付律师费{expected}元" in result
+
+    def test_fixed_payment_clause_render(self, svc):
+        contract = SimpleNamespace(fee_mode="FIXED", fixed_amount=Decimal("300000.00"))
+        result = svc.generate_fee_terms(contract, split_fee=False)
+        assert result == (
+            "本合同签订之日起5日内，甲方向乙方一次性支付律师费300000.00元（大写：人民币叁拾万元整）。"
+        )
+
+    def test_semi_risk_fixed_part_keeps_two_decimals(self, svc):
+        contract = SimpleNamespace(
+            fee_mode="SEMI_RISK", fixed_amount=Decimal("300000.00"), risk_rate=Decimal("10.00"), custom_terms=""
+        )
+        result = svc.generate_fee_terms(contract, split_fee=False)
+        assert "前期律师代理服务费300000.00元" in result
+
+    def test_semi_risk_half_cent_value_keeps_trailing_zero(self, svc):
+        contract = SimpleNamespace(
+            fee_mode="SEMI_RISK", fixed_amount=Decimal("466885.5"), risk_rate=Decimal("10"), custom_terms=""
+        )
+        result = svc.generate_fee_terms(contract, split_fee=False)
+        assert "前期律师代理服务费466885.50元" in result
 
     def test_semi_risk_with_amounts(self, svc):
         contract = SimpleNamespace(fee_mode="SEMI_RISK", fixed_amount=50000, risk_rate=15)

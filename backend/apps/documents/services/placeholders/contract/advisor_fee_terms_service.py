@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 from apps.documents.services.placeholders.base import BasePlaceholderService
 from apps.documents.services.placeholders.registry import PlaceholderRegistry
+from apps.documents.utils.formatters import format_money
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class AdvisorFeeTermsService(BasePlaceholderService):
         fixed_amount = getattr(contract, "fixed_amount", None)
 
         if fixed_amount:
-            amount_str = f"{float(fixed_amount):.2f}"
+            amount_str = format_money(fixed_amount)
             amount_chinese = self._number_to_chinese(fixed_amount)
             return f"甲方向乙方支付法律顾问费¥{amount_str}元（大写：人民币{amount_chinese}）"
         else:

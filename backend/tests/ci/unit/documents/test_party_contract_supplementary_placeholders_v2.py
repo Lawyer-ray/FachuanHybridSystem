@@ -308,6 +308,18 @@ class TestAdvisorFeeTermsService:
         assert "¥30000.00元" in terms
         assert "大写：人民币" in terms
 
+    def test_fixed_fee_terms_decimal_amount_keeps_two_decimals(self):
+        from decimal import Decimal
+
+        for amount, expected in (
+            (Decimal("300000.00"), "¥300000.00元"),
+            (Decimal("466885.5"), "¥466885.50元"),
+            (300000, "¥300000.00元"),
+        ):
+            contract = _contract([], fee_mode="FIXED", fixed_amount=amount)
+            terms = self._svc().generate_advisor_fee_terms(contract)
+            assert expected in terms
+
     def test_fixed_fee_without_amount(self):
         contract = _contract([], fee_mode="fixed", fixed_amount=None)
         terms = self._svc().generate_advisor_fee_terms(contract)
