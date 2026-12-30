@@ -14,7 +14,7 @@
 | `fachuan-backup.timer` | 每天 02:30 触发备份，`Persistent=true` |
 
 占位符：`@REPO@`（仓库根绝对路径）、`@PYTHON@`（`$REPO/backend/.venv/bin/python`）、
-`@USER@`（运行服务的系统用户）、`@WEB_WORKERS@`（Web 进程数）。渲染只替换非注释行，所以模板头部注释里的占位符说明在装好的
+`@USER@`（运行服务的系统用户）、`@WEB_WORKERS@`（Web 进程数）、`@WEB_PORT@`（Web 监听端口，默认 8002）。渲染只替换非注释行，所以模板头部注释里的占位符说明在装好的
 unit 里依然可读。
 
 ```bash
@@ -24,6 +24,29 @@ sudo bash scripts/ops/install_systemd.sh           # 安装到 /etc/systemd/syst
 ```
 
 部署背景见仓库根 `INSTALL.md` §3.7。**PG 宿主调优以下面的只读预览为准**，不要把旧示例的输出直接 `tee` 覆盖配置，也不要用 Docker 的整份 `postgresql.conf` 替换宿主主配置。
+
+## 信创发行版差异
+
+`install_systemd.sh` 会读 `/etc/os-release` 的 `ID`/`ID_LIKE`（含 `kylin`、`openeuler`、`anolis`、`uos`、`openkylin` 视为信创）并在渲染时给出提示；非信创环境与默认行为不变。
+
+- **`After=` 单元名差异**：模板里的 `After=network.target postgresql.service` / `After=network.target postgresql.service redis.service` 在麒麟/openEuler 上可能对应 `postgresql-16.service`、`redis-server.service`（无 `redis.service`/无 valkey）。当前 `After=` 只决定启动顺序、不影响功能：缺失只是不等待对应服务就绪。若要精确等待，用 `sudo systemctl edit fachuan-web.service`（或 qcluster 等）加 drop-in：
+
+  ```ini
+  [Unit]
+  After=postgresql-16.service redis-server.service
+  ```
+
+- **Web 端口冲突**：麒麟桌面 V11 自带 `kytensor.service` 占 `127.0.0.1:8000/8001/8002`，法穿默认 8002 会绑定冲突。设 `FACHUAN_WEB_PORT=8003` 后重新渲染安装：
+
+  ```bash
+  FACHUAN_WEB_PORT=8003 sudo -E bash scripts/ops/install_systemd.sh
+  # 或先预览：FACHUAN_WEB_PORT=8003 bash scripts/ops/install_systemd.sh --print
+  ```
+
+  同时把 `scripts/ops/nginx/fachuan.conf.example` 的 `upstream fachuan_web` 端口改成 8003，并同步 `.env` 的 `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`（若带端口）。`install_systemd.sh` 在检测到信创且 8002 被占时也会给出同一提示。
+- **Playwright 浏览器路径透传**：离网/信创环境若预置了 Playwright Chromium（如 `~/.cache/ms-playwright` 或 `/opt/ms-playwright`），在 `backend/.env` 写 `PLAYWRIGHT_BROWSERS_PATH=<目录>`；渲染 `fachuan-web` / `fachuan-qcluster` / `fachuan-qcluster-long` 时会把它以 `Environment=PLAYWRIGHT_BROWSERS_PATH=<值>` 写入 unit。脚本**不设默认值**，`.env` 未设置时不加任何行。
+- **离线备份开关**：无云端目标或离网时要设 `FACHUAN_BACKUP_TO_CLOUD=0`（见下节「备份与恢复」，否则 nightly `fachuan-backup.service` 会因云端同步失败而变红）。
+- **nginx 配置目录**：RHEL/openEuler 没有 `sites-available`，把 `fachuan.conf.example` 配到 `/etc/nginx/conf.d/fachuan.conf` 并改 upstream 端口；麒麟 V11 是 Debian 布局，仍用 `sites-available`/`sites-enabled`。
 
 ## 备份与恢复（DB + media 成对）
 
