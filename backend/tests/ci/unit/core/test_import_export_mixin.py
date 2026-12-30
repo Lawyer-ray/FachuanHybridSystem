@@ -154,3 +154,83 @@ def test_extract_files_also_enforces_zip_limits(mixin: AdminImportExportMixin) -
     with patch.object(mixin_mod, "IMPORT_MAX_MEMBER_BYTES", 512):
         with pytest.raises(ValueError, match="解压后过大"):
             mixin._extract_files(zf)
+
+
+# ── 导出 ZIP 路径逃逸（安全审计 096-be-core-2）──────────────────────
+
+
+class _DummyExportAdmin(AdminImportExportMixin):
+    export_model_name = "client"
+
+    def __init__(self, file_paths: list[str]) -> None:
+        self._file_paths = file_paths
+
+    def serialize_queryset(self, queryset: object) -> list[dict[str, object]]:
+        return [{"name": "placeholder"}]
+
+    def get_file_paths(self, queryset: object) -> list[str]:
+        return list(self._file_paths)
+
+
+def _zip_members(response: object) -> tuple[list[str], dict[str, bytes]]:
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zf:  # type: ignore[attr-defined]
+        names = zf.namelist()
+        return names, {name: zf.read(name) for name in names}
+
+
+class TestExportZipPathContainment:
+    def test_relative_file_inside_media_root_is_packed(self, tmp_path: Path) -> None:
+        media = tmp_path / "media"
+        target = media / "client_docs" / "ok.pdf"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"placeholder-pdf")
+        admin = _DummyExportAdmin(["client_docs/ok.pdf"])
+
+        with patch("apps.core.services.storage_service._get_media_root", return_value=str(media)):
+            response = admin._build_zip_response(object(), "out.zip")
+
+        names, contents = _zip_members(response)
+        assert "data.json" in names
+        assert "files/client_docs/ok.pdf" in names
+        assert contents["files/client_docs/ok.pdf"] == b"placeholder-pdf"
+
+    def test_absolute_traversal_and_symlink_paths_are_skipped(self, tmp_path: Path) -> None:
+        media = tmp_path / "media"
+        (media / "client_docs").mkdir(parents=True)
+        (media / "client_docs" / "ok.pdf").write_bytes(b"inside")
+        outside = tmp_path / "outside-secret.txt"
+        outside.write_text("outside-content", encoding="utf-8")
+        symlink_escape = media / "client_docs" / "escape.txt"
+        symlink_escape.symlink_to(outside)
+
+        admin = _DummyExportAdmin(
+            [
+                str(outside),
+                f"/{outside}",
+                "../outside-secret.txt",
+                "client_docs/../outside-secret.txt",
+                "client_docs/../../outside-secret.txt",
+                "client_docs\\..\\outside-secret.txt",
+                "client_docs/escape.txt",
+                "client_docs/ok.pdf",
+            ]
+        )
+
+        with patch("apps.core.services.storage_service._get_media_root", return_value=str(media)):
+            response = admin._build_zip_response(object(), "out.zip")
+
+        names, contents = _zip_members(response)
+        assert sorted(names) == ["data.json", "files/client_docs/ok.pdf"]
+        assert b"outside-content" not in b"".join(contents.values())
+
+    def test_missing_media_root_skips_all_files(self, tmp_path: Path) -> None:
+        relative_file = tmp_path / "client_docs" / "ok.pdf"
+        relative_file.parent.mkdir(parents=True)
+        relative_file.write_bytes(b"placeholder")
+        admin = _DummyExportAdmin(["client_docs/ok.pdf"])
+
+        with patch("apps.core.services.storage_service._get_media_root", return_value=None):
+            response = admin._build_zip_response(object(), "out.zip")
+
+        names, _contents = _zip_members(response)
+        assert names == ["data.json"]
