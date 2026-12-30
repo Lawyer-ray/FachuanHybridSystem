@@ -8,6 +8,7 @@
 - `POST /convert` 上传 .docx / .doc / .pdf（最大 20MB）+ mbid，转换后直接以附件返回 docx
 - **每次转换（无论成败）落一条 `DocConvertRecord`**：成功存产物文件，失败存错误信息（截断 2000 字符）——历史弹窗可重新下载
 - 历史记录分页（status 过滤）、重新下载产物、删除记录（信号清理物理文件）
+- 转换结果会经 `services/elemental_postprocess.py` 后处理（仅起诉状类）：自动勾选法人当事人类型/所有制、调解意愿，并把上传原件的传统盖章块迁到要素式表格之后（best-effort，失败回退原产物）
 - 转换能力来自外部 znszj 系统，客户端从 `plugins.doc_convert` 插件动态加载（开源版无插件时抛 ZnszjNotConfiguredError）；需 `settings.ZNSZJ_ENABLED=True` 否则 403
 
 ## 目录结构
