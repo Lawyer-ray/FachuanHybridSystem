@@ -1,7 +1,7 @@
 # 信创（国产操作系统）部署要点
 
-本目录放信创环境的只读预检与实测记录，覆盖麒麟桌面 V11 2603（apt 系 + ostree 不可变）
-与 openEuler 24.03（RPM/dnf 系）。
+本目录放信创环境的只读预检与实测记录，覆盖麒麟桌面 V11 2603（apt 系 + ostree 不可变）、
+麒麟高级服务器 V11 (Swan25)（RPM/dnf 系，无 ostree/KySec）与 openEuler 24.03（RPM/dnf 系）。
 OS × 架构 × 实测状态一页总览见 [`SUPPORT_MATRIX.md`](SUPPORT_MATRIX.md)；升级/回滚三态语义与健康校验 runbook 见 [`UPGRADE-ROLLBACK.md`](UPGRADE-ROLLBACK.md)，其可执行落地为 [`upgrade.sh`](upgrade.sh)（`--dry-run` 预演，自动回滚 / `migrate` 不可回退）。
 部署步骤本身与 `INSTALL.md` §3 相同，差异只在：
 系统不可变、包名/版本、没有 `pg_lsclusters` 时的 PostgreSQL 启动指引，以及麒麟 V11
@@ -37,12 +37,12 @@ com.kylin.MaintainMode.interface.GetBootMode`，失败时回退 `tail -3 /var/lo
 | `os` | `{id, name, glibc, arch}`，取自 `/etc/os-release`、`ldd --version`、`uname -m` |
 | `immutable` | 布尔，`/usr` 只读或检测到 `ostree-pkgs-guard` |
 | `maintain_mode` | `gdbus` 查询 `com.kylin.MaintainMode.GetBootMode` 的原始输出，查不到为 `unknown` |
-| `kysec` | `{exec, net}`，`getstatus` 的 exec control / net control（非麒麟为空串） |
+| `kysec` | `{exec, net}`，`getstatus` 的 exec control / net control；无 `getstatus`（麒麟高级服务器/openEuler 等非 KySec 系统）时为 `{"applicable": false}` 且不进 warnings |
 | `ports` | `{8002_owner, 8003_free}` |
 | `plugins` | `true` / `false`（`backend/plugins/court_automation` 是否存在），不在仓库内为 `null` |
 | `packages` | `{required: {包名: installed\|available\|missing}, optional: {...}}` |
 | `blocking` | 阻断缺失的必需包名数组 |
-| `warnings` | 不阻断的提示数组（不可变、KySec 非 off、8002/8003 被占、缺子模块、可选依赖缺失） |
+| `warnings` | 不阻断的提示数组（不可变、KySec 非 off（仅 `getstatus` 存在时）、8002/8003 被占、缺子模块、可选依赖缺失） |
 
 装后只读自检 `post-install-check.sh`（健康接口 body、`pg_trgm`、systemd 服务、可选浏览器）：
 
@@ -273,6 +273,20 @@ openEuler 24.03-LTS-SP3 aarch64 整机 VM（`qemu-system-aarch64` TCG 无 KVM，
 
 - **未做整机法穿部署**：未跑「装系统包 → venv 离线安装 → 启服务 → 浏览器回归」全链路（TCG 慢 10–88×，未据此上 full-stack）。要测可照 x86_64 流程（`preflight.sh` 只读预检无 x86 硬门槛、dnf 命令、systemd unit 行为同 x86）+ 离线包 `--arch aarch64`（见 `scripts/ops/offline/README.md`）。
 - 待解卡点：Playwright 官方 aarch64 Chromium 只认 ubuntu*/debian* arm64（未实测 `playwright install`）、nodejs 20.18.2 < >=22.13、libreoffice/chromium 无 dnf 包。
+
+### 银河麒麟高级服务器 V11 (Swan25) 差异（2026-12-30 实测）
+
+VM：`virsh -c qemu:///system` 域 `kylin-server-v11`（4 vCPU / 7.2 GiB，x86_64，glibc 2.38，kernel `6.6.0-32.7.v2505.ky11`）。从零部署全流程跑通：**PG 15.20 + pg_trgm 1.6、563 个迁移 137s 全过、uvicorn 8003 ready 全 healthy**。
+
+- **包源 / dnf**：`v11-adv-os` + `v11-adv-updates`，baseurl `updates.kylinos.cn` NS/V11/2503（不是桌面版的 `archive.kylinos.cn` apt）；必需包位 `postgresql-server` / `postgresql-contrib` / `redis` / `nginx` 全部命中。
+- **PostgreSQL 只有 15.20**（无 16/17）：`pg_trgm 1.6`（在 `/usr/share/pgsql/extension`，不在 `/usr/share/postgresql`）；`postgresql-setup --initdb` 初始化到 `/var/lib/pgsql/data`；默认 `pg_hba.conf` 的 `127.0.0.1/32` 与 `::1/128` 是 **`ident`**，须改 `scram-sha-256` 再 `systemctl reload postgresql`（否则报 `Ident authentication failed`；与 openEuler 同坑）。
+- **redis 服务名 `redis.service`**（包名是 `redis` 不是 `redis-server`；无 valkey），7.2.16；nginx 1.24.0。
+- **系统 Python 只有 3.11.6**（无 3.12/3.13）：靠 `uv python install 3.12`（4.6s 得 cpython-3.12.16）+ `uv venv --python 3.12 .venv`；`uv sync --frozen --no-dev` 226s / 254 包；`migrate --noinput` 137s / 563 迁移（含 13 个 `gin_trgm_ops` 索引，PG15 上无 PG16 专有语法报错）。
+- **无桌面栈**：无 libreoffice / firefox / chromium / webkitgtk-6.0（只有 webkit2gtk3/4.1/5.0 2.38.2、gtk4 4.10.5），无 `python3.12` / `docker-ce`；容器有 **moby 24.0.9（含 dockerd + docker.service，未装）+ docker-cli 24.0.9 + podman 4.9.4**。
+- **无 ostree / KySec / kytensor**：普通 rootfs，`/usr` 无独立挂载，无 `getstatus`/`setstatus`/`/etc/kysec`，无 `ostree-pkgs-guard`，8000–8009 全空闲（8002 不冲突）；SELinux disabled、firewalld disabled。`preflight.sh` 对无 `getstatus` 的系统输出「KySec 不适用」且不产生 warning（JSON `kysec={"applicable": false}`）。
+- **uvicorn 必须在 `backend/apiSystem` 目录起**：`cd backend/apiSystem && ../.venv/bin/python -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8003`；`manage.py` 可从 `backend` 用 `apiSystem/manage.py` 跑。
+- **Playwright Chromium 需补 14 个系统库**：`libatomic nspr nss nss-util alsa-lib mesa-libgbm`（6 包，先修 bundled node 缺 `libatomic.so.1`）+ `atk at-spi2-atk at-spi2-core cups-libs libXcomposite libXdamage libXfixes libXrandr`（8 包）；下载 107s 得 Chrome for Testing 161.0.8219.4（警告回落 ubuntu24.04-x64 build，正常），headless `LAUNCH_OK`。
+- **Playwright 目录坑**：必须 `PLAYWRIGHT_BROWSERS_PATH=$PWD/.playwright-browsers python -m playwright install chromium`（或装完把 `~/.cache/ms-playwright` 移到 `backend/.playwright-browsers`），`ensure_browser` 默认只探测 `backend/.playwright-browsers`。
 
 ## pg_trgm 校验
 
