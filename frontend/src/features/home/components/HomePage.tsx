@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 
 import { calendarKeys, fetchCalendarMonth } from '../api'
 import { formatCN, formatWeekdayCN, parseKey } from '../domain'
@@ -8,7 +8,7 @@ import { useEventActions } from '../hooks/use-event-actions'
 import { CalendarPanel, type CalendarView } from './CalendarPanel'
 import { EventContextMenu } from './EventContextMenu'
 import { EventDetailDialog } from './EventDetailDialog'
-import { materialPrepDetail, tools } from '@/app/paths'
+import { materialPrepDetail } from '@/app/paths'
 import { useToday } from '@/hooks/use-today'
 import { todayKey } from '@/lib/date'
 import { errMessage } from '@/lib/errors'
@@ -18,6 +18,7 @@ import { QuickAdd } from './QuickAdd'
 import { PendingIntakeCard } from '@/features/payment-intake'
 import { PendingInvoicesCard } from '@/features/invoice-intake'
 import { AutomationReportsCard } from '@/features/automation-report'
+import { ToolDock } from '@/features/tools/tool-dock'
 import { CardHead } from '@/components/shared/CardHead'
 import { PANEL } from '@/components/shared/panel-styles'
 import { PendingSyncButton } from './PendingSyncButton'
@@ -54,7 +55,7 @@ const CALENDAR_ERROR_TEXT = '日历暂时读不到，稍后会自动刷新'
 
 /**
  * 首页 · 今日工作台。
- * 布局：左栏（大日历 + 小工具入口卡）、右栏（今日 + 待处理），窄屏单列。
+ * 布局：左栏（大日历 + 快捷工具坞）、右栏（今日 + 待处理），窄屏单列。
  *
  * 日历视图月（view）在这里持有：CalendarPanel 只负责展示，切月由 view 变化
  * 驱动 useQuery 真正请求那个月——此前视图月困在 CalendarPanel 内部，翻月
@@ -266,19 +267,9 @@ export function HomePage() {
                 onDaySheetModeChange={setCalendarSheetMode}
               />
             )}
-            {/* 快捷工具已集中到 /tools（四张卡在首页平板宽下已挤不开）；首页只留一张紧凑入口卡 */}
-            <Link
-              to={tools()}
-              className={`${PANEL} mt-5 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4 py-3 text-left no-underline transition-colors hover:border-input hover:bg-secondary/40`}
-            >
-              <b className="text-body font-semibold text-foreground">小工具</b>
-              <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
-                法院短信 · 文书转换 · 文档解析 · 续封申请书 · 查企业 · 身份证合并 · 利冲检查
-              </span>
-              <span className="flex-none text-meta text-secondary-foreground underline underline-offset-2">
-                打开小工具 →
-              </span>
-            </Link>
+            {/* 首页快捷工具坞：法院短信 / 文书转换 / 文档解析 / 续封申请书四张卡；
+                标题行右侧「全部工具 →」跳 /tools（企业查询 / 身份证合并 / 利冲检查 / GSXT） */}
+            <ToolDock showAllLink />
           </div>
 
           {/* 右：今日 + 待处理 */}

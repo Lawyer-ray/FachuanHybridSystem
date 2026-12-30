@@ -48,11 +48,6 @@ vi.mock('@/features/material-prep', () => ({
 vi.mock('@/lib/pdf', () => ({
   clearPdfCache: stubs.clearPdfCache,
 }))
-// 工具弹窗宿位本身走动态 import 四张工具卡；这里只验菜单项→选中的工具 key 传对了
-vi.mock('@/components/shared/navbar-tools-dialog', () => ({
-  NavbarToolsDialog: ({ tool }: { tool: string | null }) =>
-    tool ? <div>tool-dialog:{tool}</div> : null,
-}))
 
 import { api } from '@/lib/api'
 
@@ -98,11 +93,6 @@ function openUserMenu() {
   fireEvent.pointerDown(screen.getByRole('button', { name: '用户菜单' }), { button: 0, ctrlKey: false })
 }
 
-/** 桌面「工具」下拉菜单的触发器（radix 在 jsdom 下用 pointerDown(button=0) 打开） */
-function openToolsMenu() {
-  fireEvent.pointerDown(screen.getByRole('button', { name: '工具' }), { button: 0, ctrlKey: false })
-}
-
 /** 桌面「＋ 新建」菜单的触发器（radix 在 jsdom 下用 pointerDown(button=0) 打开） */
 function openNewMenu() {
   fireEvent.pointerDown(screen.getByRole('button', { name: '新建' }), { button: 0, ctrlKey: false })
@@ -142,41 +132,10 @@ describe('AppNavbar 渲染与全局检索', () => {
     // 收件箱已并入预处理：不应再出现独立的一级入口
     expect(screen.queryByRole('link', { name: '收件箱' })).toBeNull()
     expect(screen.getByRole('button', { name: /检索/ })).toBeTruthy()
-    // 「工具」不再是跳 /tools 的 Link，而是直接展开四个快捷工具的下拉菜单触发器
-    expect(screen.getByRole('button', { name: '工具' })).toBeTruthy()
+    // 右上角不再有「工具」入口（四个快捷工具卡回到首页，/tools 走首页工具区小入口）
     expect(screen.queryByRole('link', { name: '工具' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '工具' })).toBeNull()
     expect(screen.getByText('张律师')).toBeTruthy()
-  })
-
-  it('「工具」按钮：下拉菜单列出四个快捷工具与「全部工具」入口', async () => {
-    setupUi()
-    openToolsMenu()
-    expect(await screen.findByText('快捷工具', { selector: '[data-slot="dropdown-menu-label"]' })).toBeTruthy()
-    for (const name of ['收法院短信', '文书转换', '文档解析', '续封申请书', '全部工具']) {
-      expect(screen.getByRole('menuitem', { name })).toBeTruthy()
-    }
-    // 菜单展开不跳页
-    expect(screen.queryByText('tools-page')).toBeNull()
-  })
-
-  it.each([
-    ['收法院短信', 'courtSms'],
-    ['文书转换', 'docTool'],
-    ['文档解析', 'docParse'],
-    ['续封申请书', 'renewal'],
-  ])('「工具」菜单项「%s」：直接弹出对应工具（不跳 /tools）', async (label, key) => {
-    setupUi()
-    openToolsMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: label }))
-    expect(await screen.findByText(`tool-dialog:${key}`)).toBeTruthy()
-    expect(screen.queryByText('tools-page')).toBeNull()
-  })
-
-  it('「工具」菜单「全部工具」：站内跳转到 /tools（保留小工具页入口）', async () => {
-    setupUi()
-    openToolsMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: '全部工具' }))
-    expect(await screen.findByText('tools-page')).toBeTruthy()
   })
 
   it('检索受控契约：searchOpen 驱动 GlobalSearch，点按钮回调 onSearchOpenChange(true)', () => {
@@ -251,7 +210,6 @@ describe('AppNavbar 手机端溢出菜单', () => {
     const items = [
       '新建项目（菜单）',
       '新建当事人（菜单）',
-      '小工具（菜单）',
       '全局检索（菜单）',
       '设置（菜单）',
       '退出登录（菜单）',
@@ -268,13 +226,6 @@ describe('AppNavbar 手机端溢出菜单', () => {
     const dividers = document.querySelectorAll('[data-slot="dropdown-menu-separator"]')
     expect(dividers).toHaveLength(1)
     dividers.forEach((el) => expect(el.className).toContain('border-t border-border'))
-  })
-
-  it('「小工具」菜单项跳转 /tools', async () => {
-    setupUi()
-    openMoreMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: '小工具（菜单）' }))
-    expect(await screen.findByText('tools-page')).toBeTruthy()
   })
 
   it('「全局检索」是手机唯一入口：点击打开检索面板', async () => {

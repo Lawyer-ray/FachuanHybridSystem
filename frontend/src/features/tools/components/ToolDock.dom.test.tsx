@@ -7,6 +7,7 @@
  * （不接卡的角落拖文件不应跳走整页）。
  */
 import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('./tools/CourtSmsCard', () => ({ CourtSmsCard: () => <div>法院短信卡</div> }))
@@ -17,6 +18,14 @@ vi.mock('./tools/RenewalCard', () => ({ RenewalCard: () => <div>续封申请书�
 
 import { CardHead } from '@/components/shared/CardHead'
 import { ToolDock } from './ToolDock'
+
+function renderDock(props?: { showAllLink?: boolean }) {
+  return render(
+    <MemoryRouter>
+      <ToolDock {...props} />
+    </MemoryRouter>,
+  )
+}
 
 describe('CardHead', () => {
   it('渲染标题与计数丸', () => {
@@ -29,7 +38,7 @@ describe('CardHead', () => {
 
 describe('ToolDock', () => {
   it('四张工具卡全部渲染（要素式 / DOC 转 DOCX 合成一张）', () => {
-    const { container } = render(<ToolDock />)
+    const { container } = renderDock()
     expect(screen.getByText('法院短信卡')).toBeTruthy()
     expect(screen.getByText('文书转换合并卡')).toBeTruthy()
     expect(screen.getByText('文档解析卡')).toBeTruthy()
@@ -41,8 +50,21 @@ describe('ToolDock', () => {
     container.remove()
   })
 
+  it('默认不渲染「全部工具 →」入口（/tools 页不重复自跳转）', () => {
+    const { unmount } = renderDock()
+    expect(screen.queryByRole('link', { name: '全部工具 →' })).toBeNull()
+    unmount()
+  })
+
+  it('首页传 showAllLink 时显示「全部工具 →」入口并指向 /tools', () => {
+    const { unmount } = renderDock({ showAllLink: true })
+    const link = screen.getByRole('link', { name: '全部工具 →' })
+    expect(link.getAttribute('href')).toBe('/tools')
+    unmount()
+  })
+
   it('拖放文件时拦截浏览器默认行为（避免整页跳转）', () => {
-    const { unmount } = render(<ToolDock />)
+    const { unmount } = renderDock()
 
     const dragOver = new Event('dragover', { cancelable: true })
     Object.defineProperty(dragOver, 'dataTransfer', { value: { types: ['Files'] } })
@@ -58,7 +80,7 @@ describe('ToolDock', () => {
   })
 
   it('非文件拖放不拦截（保留文本拖选等原生行为）', () => {
-    const { unmount } = render(<ToolDock />)
+    const { unmount } = renderDock()
 
     const dragOver = new Event('dragover', { cancelable: true })
     Object.defineProperty(dragOver, 'dataTransfer', { value: { types: ['text/plain'] } })
@@ -69,7 +91,7 @@ describe('ToolDock', () => {
   })
 
   it('卸载后移除全局监听器', () => {
-    const { unmount } = render(<ToolDock />)
+    const { unmount } = renderDock()
     unmount()
 
     const drop = new Event('drop', { cancelable: true })

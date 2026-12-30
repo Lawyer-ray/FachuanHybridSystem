@@ -110,6 +110,7 @@ vi.mock('./InboxCard', () => ({
 }))
 
 vi.mock('./QuickAdd', () => ({ QuickAdd: () => <div>QUICK_ADD</div> }))
+vi.mock('@/features/tools/tool-dock', () => ({ ToolDock: () => <div>TOOL_DOCK</div> }))
 
 const dialogProps = vi.hoisted(() => ({
   detail: null as unknown,
@@ -194,15 +195,13 @@ beforeEach(() => {
 })
 
 describe('HomePage：主体渲染', () => {
-  it('渲染日历、今日卡、收件箱、快捷记一笔与小工具入口卡（不再直出四张工具卡）', async () => {
+  it('渲染日历、今日卡、收件箱、快捷记一笔与首页快捷工具坞（不再有单张「小工具」入口卡）', async () => {
     const { unmount } = render(wrap(<HomePage />))
-    for (const t of ['CALENDAR', 'TODAY_CARD', 'INBOX', 'QUICK_ADD']) {
+    for (const t of ['CALENDAR', 'TODAY_CARD', 'INBOX', 'QUICK_ADD', 'TOOL_DOCK']) {
       expect(screen.getByText(t)).toBeTruthy()
     }
-    const link = screen.getByRole('link', { name: /小工具/ })
-    expect(link.getAttribute('href')).toBe('/tools')
-    expect(link.textContent).toContain('法院短信')
-    expect(screen.queryByText('TOOL_DOCK')).toBeNull()
+    // 四张快捷工具卡回到首页，旧的「小工具」入口卡不再存在
+    expect(screen.queryByRole('link', { name: /小工具/ })).toBeNull()
     unmount()
   })
 

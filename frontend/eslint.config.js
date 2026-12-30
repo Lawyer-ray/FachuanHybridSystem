@@ -115,6 +115,11 @@ export default defineConfig([
                 // 而材料预处理域静态引 `@/lib/pdf`，经桶取会把 pdf.js 436K +
                 // material-prep 329K 钉进首页 chunk（首页冷加载 2,385KiB 的主因）。
                 '!@/features/material-prep/message-content',
+                // tools/tool-dock：首页快捷工具坞轻出口（只有 ToolDock 四张卡）。
+                // 首页要恢复四张快捷工具卡，但桶出口静态 re-export 了 ToolsPage 及其
+                // 四个重工具块（企业查询 / 身份证合并 / 利冲检查 / GSXT），走桶会整页
+                // 拖进首屏 chunk。
+                '!@/features/tools/tool-dock',
                 '!@/features/copilot/ui-tools',
                 '@/features/copilot/ui-tools/*',
                 '!@/features/copilot/ui-tools/contract',
