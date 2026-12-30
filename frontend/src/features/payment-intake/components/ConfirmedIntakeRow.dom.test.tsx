@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const contractMock = vi.hoisted(() => ({ getContract: vi.fn() }))
 const oaMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn() }))
+const takeoverMock = vi.hoisted(() => ({ BrowserTakeoverDialog: vi.fn() }))
 
 /* 合同信息走办案域桶出口，与组件同一入口。真实 guid 解析 / OA 地址拼装由
    `workbench/api/oa-links.test.ts` 覆盖，这里只给最小桩，让桶不被整个拖进 jsdom。 */
@@ -30,6 +31,15 @@ vi.mock('@/features/workbench', () => ({
 vi.mock('@/lib/invoice-oa-open', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/invoice-oa-open')>()
   return { ...actual, openInvoiceRequest: oaMock.openInvoiceRequest }
+})
+vi.mock('@/features/browser-takeover', async () => {
+  const React = await import('react')
+  return {
+    BrowserTakeoverDialog: (props: { open: boolean; sessionId?: string | null }) => {
+      takeoverMock.BrowserTakeoverDialog(props)
+      return props.open ? React.createElement('div', { 'data-testid': 'takeover-dialog' }) : null
+    },
+  }
 })
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -57,7 +67,7 @@ const row: ConfirmedIntakeRowData = {
 beforeEach(() => {
   vi.clearAllMocks()
   contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: 'guid-160', law_firm_oa_url: null })
-  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'direct', message: '已在新标签页打开 OA 申请开票页' })
+  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'server', message: '已打开远程接管，请在页面核对并点保存', sessionId: 's1', url: 'https://ims.jtn.com/x', needOaLogin: false })
 })
 
 describe('payment-intake ConfirmedIntakeRow', () => {
@@ -68,7 +78,7 @@ describe('payment-intake ConfirmedIntakeRow', () => {
     expect(screen.getByText('已认领')).toBeTruthy()
   })
 
-  it('合同信息回来前按钮禁用（title 说明正在读取），就绪后可点并带合同 id/guid/url 走 openInvoiceRequest', async () => {
+  it('合同信息回来前按钮禁用（title 说明正在读取），就绪后可点并带合同 id/guid/url 走 openInvoiceRequest 并弹接管弹窗', async () => {
     let resolveContract: (v: unknown) => void = () => {}
     contractMock.getContract.mockReturnValue(new Promise((r) => (resolveContract = r)))
     renderRow(<ConfirmedIntakeRow row={row} />)
@@ -89,22 +99,26 @@ describe('payment-intake ConfirmedIntakeRow', () => {
         oaUrl: 'https://oa.example/project?keyid=guid-160',
       }),
     )
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已在新标签页打开 OA 申请开票页'))
+    await waitFor(() => expect(takeoverMock.BrowserTakeoverDialog).toHaveBeenCalled())
+    const props = takeoverMock.BrowserTakeoverDialog.mock.calls[0]?.[0]
+    expect(props).toMatchObject({ open: true, sessionId: 's1', url: 'https://ims.jtn.com/x' })
+    expect(props.onClose).toBeTypeOf('function')
   })
 
-  it('合同没有律所ID：按钮仍可用（服务端兜底），点击传 oaGuid null，失败结果走 error toast', async () => {
+  it('合同没有律所ID：按钮仍可用（服务端兜底），点击传 oaGuid null，失败结果走 error toast（不弹接管弹窗）', async () => {
     contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: null, law_firm_oa_url: null })
-    oaMock.openInvoiceRequest.mockResolvedValue({ ok: false, via: 'server', message: '打开开票页失败' })
+    oaMock.openInvoiceRequest.mockResolvedValue({ ok: false, via: 'server', message: '打开开票页失败', sessionId: null, url: '', needOaLogin: false })
     renderRow(<ConfirmedIntakeRow row={row} />)
 
     const btn = screen.getByRole('button', { name: '申请开票' }) as HTMLButtonElement
     await waitFor(() => expect(btn.disabled).toBe(false))
-    expect(btn.title).toBe('无律所ID：由服务端浏览器打开（较慢）')
+    expect(btn.title).toBe('无律所ID：由服务端无头浏览器按案号搜案并预填（较慢）')
 
     fireEvent.click(btn)
     await waitFor(() => expect(oaMock.openInvoiceRequest).toHaveBeenCalledWith({ id: 160, oaGuid: null, oaUrl: null }))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('打开开票页失败'))
     expect(toast.success).not.toHaveBeenCalled()
+    expect(takeoverMock.BrowserTakeoverDialog).not.toHaveBeenCalled()
   })
 
   it('合同信息读取失败：按钮禁用且 title 说明原因', async () => {
@@ -129,7 +143,7 @@ describe('payment-intake ConfirmedIntakeRow', () => {
     fireEvent.click(btn)
     expect(oaMock.openInvoiceRequest).toHaveBeenCalledTimes(1)
 
-    resolveOpen({ ok: true, via: 'direct', message: '已在新标签页打开 OA 申请开票页' })
+    resolveOpen({ ok: true, via: 'server', message: '已打开远程接管，请在页面核对并点保存', sessionId: 's1', url: 'https://ims.jtn.com/x', needOaLogin: false })
     await waitFor(() => expect(btn.disabled).toBe(false))
   })
 })

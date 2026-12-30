@@ -20,6 +20,7 @@ import type { InvoiceCandidate, InvoiceIntake } from '../types'
 
 const contractMock = vi.hoisted(() => ({ getContract: vi.fn() }))
 const oaMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn(), openInvoiceInOA: vi.fn() }))
+const takeoverMock = vi.hoisted(() => ({ BrowserTakeoverDialog: vi.fn() }))
 
 /* 行里「去开票」要按合同取律所ID（intake 行没有这两个字段）。走办案域桶出口，
    与组件同一入口。真实 guid 解析 / OA 地址拼装由 `workbench/api/oa-links.test.ts`
@@ -35,6 +36,15 @@ vi.mock('@/features/workbench', () => ({
 vi.mock('@/lib/invoice-oa-open', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/invoice-oa-open')>()
   return { ...actual, openInvoiceRequest: oaMock.openInvoiceRequest }
+})
+vi.mock('@/features/browser-takeover', async () => {
+  const React = await import('react')
+  return {
+    BrowserTakeoverDialog: (props: { open: boolean; sessionId?: string | null }) => {
+      takeoverMock.BrowserTakeoverDialog(props)
+      return props.open ? React.createElement('div', { 'data-testid': 'takeover-dialog' }) : null
+    },
+  }
 })
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
@@ -104,8 +114,7 @@ const noop = () => {}
 beforeEach(() => {
   vi.clearAllMocks()
   contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: 'guid-160', law_firm_oa_url: null })
-  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'server', message: '已打开 OA 开票申请页并预填，请核对后提交' })
-  oaMock.openInvoiceInOA.mockResolvedValue({ success: true, message: '浏览器已打开并已预填（发票类型/金额/备注），请核对后提交' })
+  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'server', message: '已打开远程接管，请在页面核对并点保存', sessionId: 's1', url: 'https://ims.jtn.com/x', needOaLogin: false })
 })
 
 describe('invoice-intake InvoiceIntakeRow', () => {
@@ -261,7 +270,7 @@ describe('invoice-intake InvoiceIntakeRow：去开票', () => {
     expect(contractMock.getContract).toHaveBeenCalledWith(160)
   })
 
-  it('合同有律所ID：按钮可用，点了走同一个开票触发（服务端预填，只传合同 id）', async () => {
+  it('合同有律所ID：按钮可用，点了走同一个开票触发（无头预填会话，只传合同 id）并弹接管弹窗', async () => {
     renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
 
     const btn = screen.getByRole('button', { name: '去开票' }) as HTMLButtonElement
@@ -269,5 +278,20 @@ describe('invoice-intake InvoiceIntakeRow：去开票', () => {
     await waitFor(() => expect(btn.disabled).toBe(false))
     fireEvent.click(btn)
     await waitFor(() => expect(oaMock.openInvoiceRequest).toHaveBeenCalledWith({ id: 160 }))
+    await waitFor(() => expect(takeoverMock.BrowserTakeoverDialog).toHaveBeenCalled())
+    const props = takeoverMock.BrowserTakeoverDialog.mock.calls[0]?.[0]
+    expect(props).toMatchObject({ open: true, sessionId: 's1', url: 'https://ims.jtn.com/x' })
+    expect(takeoverMock.BrowserTakeoverDialog.mock.calls[0]?.[0].onClose).toBeTypeOf('function')
+  })
+
+  it('开票失败：toast.error 提示文案（不弹接管弹窗）', async () => {
+    oaMock.openInvoiceRequest.mockResolvedValue({ ok: false, via: 'server', message: '打开开票页失败', sessionId: null, url: '', needOaLogin: false })
+    const { toast } = await import('sonner')
+    renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    const btn = screen.getByRole('button', { name: '去开票' }) as HTMLButtonElement
+    await waitFor(() => expect(btn.disabled).toBe(false))
+    fireEvent.click(btn)
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('打开开票页失败'))
+    expect(takeoverMock.BrowserTakeoverDialog).not.toHaveBeenCalled()
   })
 })
