@@ -6,8 +6,12 @@
 #    HTML 夹具等），它们既不是可被攻击的生产面，又会以 note/error 形式长期
 #    占住告警存量（实测 backend/tests 贡献 31 条 note）。CodeQL 支持
 #    `paths-ignore` 的只有解释型语言（Python / JS-TS）、无编译语言，以及以
-#    `build-mode: none` 分析的编译型语言；本仓主矩阵四类（python /
-#    javascript-typescript / actions / rust）均满足（rust 走 build-mode none）。
+#    `build-mode: none` 分析的编译型语言；本仓主矩阵五类（python /
+#    javascript-typescript / actions / rust / csharp）均满足（rust 与 csharp 都走
+#    build-mode none；本地 CodeQL 2.27.7 实测：csharp 的 `paths-ignore` 生效，
+#    171 → 104 个 `.cs`，被排除的 67 个即 `Fachuan.Core.Tests`）。
+#    `native/windows/Fachuan.Core.Tests` 目录名是大小写混合的 `.Tests`，不匹配
+#    小写 `**/tests/**`，所以单独加 `**/*.Tests/**`（否则测试项目也进扫描）。
 #    ⚠️ 语法约束（GitHub 文档）：`**` 只能在路径首尾或两侧带 `/`，
 #    不能和别的字符混在同一个段里；含 `*` 的条目要加引号。
 # 2. `query-filters`：只排除 `actions/unpinned-tag`。该规则要求把 GitHub
@@ -34,6 +38,7 @@ paths-ignore:
   - 'frontend/e2e/**'
   - 'frontend/src/test-setup.ts'
   - 'native/android/**/src/test/**'
+  - '**/*.Tests/**'
 
 query-filters:
   - exclude:
