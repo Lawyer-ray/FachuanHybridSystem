@@ -186,6 +186,13 @@ class EmailFolderScanService:
             provider = create_provider_for_binding(binding)
             return binding.resolved_folder_path, provider
 
+        # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve() 折成
+        # 单斜杠本地目录；历史脏绑定不得作为邮件子目录导入的根。
+        from apps.core.filesystem.path_validator import FolderPathValidator
+
+        if FolderPathValidator().is_posix_double_slash_path(str(binding.resolved_folder_path or "")):
+            logger.warning("案件 %s 绑定目录为双斜杠绝对路径，跳过邮件目录导入", case_id)
+            return None, None
         root = Path(binding.resolved_folder_path).expanduser().resolve()
         if not root.exists() or not root.is_dir():
             logger.warning("案件 %d 绑定目录不可访问: %s", case_id, root)

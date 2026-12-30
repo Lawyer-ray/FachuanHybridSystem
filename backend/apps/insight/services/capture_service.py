@@ -23,6 +23,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
+from apps.core.filesystem.path_validator import FolderPathValidator
 
 from ..domain.captures import (
     STATUS_COMPLETE,
@@ -300,6 +301,11 @@ def _user_can_access_contract(contract_id: int, user: Any) -> bool:
 
 def _write_archive_into(*, folder_path: str, row: CapturedSource, owner_label: str) -> bool:
     if not folder_path:
+        return False
+    # 安全审计 093-be-core-1（纵深防御）：POSIX 前导 `//` 会被 Path.resolve() 折成
+    # 单斜杠本地目录，历史脏绑定可能靠它指向允许根之外；本同步入口只做失败不阻断。
+    if FolderPathValidator().is_posix_double_slash_path(folder_path):
+        logger.warning("网页固证跳过卷宗同步（绑定路径为双斜杠绝对路径）: %s", owner_label)
         return False
     try:
         root = Path(folder_path).expanduser().resolve()

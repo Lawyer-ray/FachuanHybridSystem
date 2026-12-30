@@ -576,3 +576,150 @@ class TestUpdateBinding:
         result = svc.update_binding(owner_id=1, folder_path="/test")
         svc.create_binding.assert_called_once_with(owner_id=1, folder_path="/test")
         assert result == "result"
+
+
+class TestDoubleSlashBindGuard:
+    """安全审计 093-be-core-1（P0）：POSIX 前导 `//` 必须拒绝绑定，不得绕过允许根校验。"""
+
+    def _make_service(self):
+        from apps.core.filesystem.folder_binding_crud_service import FolderBindingCrudService
+
+        svc = FolderBindingCrudService()
+        svc.binding_model = MagicMock()
+        svc.owner_rel_field = "owner"
+        svc._require_owner = MagicMock(return_value=MagicMock())
+        svc.binding_model.objects.update_or_create.return_value = (MagicMock(), True)
+        svc._compute_relative_path = MagicMock(return_value=None)
+        mock_inode = MagicMock()
+        mock_inode.get_inode_info.return_value = None
+        svc._inode_resolver = mock_inode
+        return svc
+
+    def test_double_slash_outside_root_rejected(self, tmp_path):
+        """`//etc`（Path('//etc').resolve() == /etc）在允许根外 → INVALID_PATH_FORMAT。"""
+        from django.test import override_settings
+
+        svc = self._make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]), pytest.raises(ValidationException) as excinfo:
+            svc.create_binding(owner_id=1, folder_path="//etc")
+        assert getattr(excinfo.value, "code", "") == "INVALID_PATH_FORMAT"
+
+    def test_double_slash_root_inside_also_rejected(self, tmp_path):
+        """即便目标目录在允许根内，`//` 也不接受（POSIX 双斜杠直接拒）。"""
+        from django.test import override_settings
+
+        target = tmp_path / "allowed_sub"
+        target.mkdir()
+        svc = self._make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]), pytest.raises(ValidationException) as excinfo:
+            svc.create_binding(owner_id=1, folder_path=f"//{str(target).lstrip('/')}")
+        assert getattr(excinfo.value, "code", "") == "INVALID_PATH_FORMAT"
+
+    def test_single_slash_outside_root_still_rejected(self, tmp_path):
+        from django.test import override_settings
+
+        svc = self._make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]), pytest.raises(ValidationException) as excinfo:
+            svc.create_binding(owner_id=1, folder_path="/etc")
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+
+    def test_smb_and_unc_still_direct_bind(self, tmp_path):
+        """既有语义不变：smb:// 与 UNC 可直绑，不走允许根校验。"""
+        from django.test import override_settings
+
+        svc = self._make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
+            assert svc.create_binding(owner_id=1, folder_path="smb://server/share") is not None
+            assert svc.create_binding(owner_id=1, folder_path="\\\\server\\share") is not None
+
+    def test_resolve_accessible_local_path_rejects_legacy_double_slash(self, tmp_path):
+        """纵深防线：历史上已落库的 `//` 绑定在写入前同样被拒（fail-closed）。"""
+        svc = self._make_service()
+        binding = MagicMock()
+        binding.folder_path = "//tmp"
+        binding.resolved_folder_path = "//tmp"
+        with pytest.raises(ValidationException) as excinfo:
+            svc._resolve_accessible_local_path(binding, "//tmp")
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+
+    def test_save_file_does_not_write_when_binding_double_slash(self, tmp_path):
+        """持久化的 `//<根外>` 绑定不得落任何文件。"""
+        svc = self._make_service()
+        binding = MagicMock()
+        binding.folder_path = "//etc"
+        binding.resolved_folder_path = "//etc"
+        binding.storage_type = "local"
+        binding.storage_account = None
+        svc.get_binding = MagicMock(return_value=binding)
+        svc._get_owner = MagicMock()
+        svc._get_owner_type = MagicMock(return_value="other")
+        svc.DEFAULT_SUBDIRS = {"k": "默认目录"}
+        target = tmp_path / "marker_dir"
+        with pytest.raises(ValidationException) as excinfo:
+            svc.save_file_to_bound_folder(owner_id=1, file_content=b"x", file_name="a.txt", subdir_key="k")
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+        assert not target.exists()
+
+    def test_archive_bound_folder_rejects_double_slash(self):
+        """纵深防御：archive_to_bound_folder 对 `//` 根 fail-closed。"""
+        from apps.cases.services.material.case_material_archive_service import ArchiveItem, CaseMaterialArchiveService
+
+        svc = CaseMaterialArchiveService()
+        item = ArchiveItem(doc_type="传统起诉状", material_type="complaint", content=b"%PDF-1.4 x")
+        with pytest.raises(ValidationException) as excinfo:
+            svc.archive_to_bound_folder(folder_path="//etc", owner_name="某案", items=[item], date="20261231")
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+
+    def test_insight_capture_skips_double_slash_bound_folder(self, tmp_path):
+        """纵深防御：网页固证卷宗同步遇到 `//` 绑定直接跳过（不建目录、不写文件）。"""
+        from datetime import datetime
+
+        from apps.insight.services import capture_service
+
+        class _Row:
+            pk = 1
+            page_title = "示例标题"
+            content_sha256 = "a" * 64
+            canonical_url = "https://example.com/x"
+            site_name = "示例站"
+            status = "complete"
+            content_markdown = "正文"
+            selected_excerpt = "节选"
+            captured_at = datetime(2026, 12, 31, 10, 0)
+
+        target = tmp_path / "reference_dir"
+        assert target.exists() is False
+        ok = capture_service._write_archive_into(
+            folder_path=f"//{str(target).lstrip('/')}", row=_Row(), owner_label="case:1"
+        )
+        assert ok is False
+        assert not target.exists()
+
+    def test_scan_accessible_binding_rejects_double_slash(self):
+        """纵深防御：folder_scan 读取入口对 `//` 绑定抛 BINDING_ROOT_FORBIDDEN。"""
+        from apps.cases.services.material import folder_scan_service as mod
+
+        binding = MagicMock()
+        binding.storage_type = "local"
+        binding.resolved_folder_path = "//etc"
+        binding.folder_path = "//etc"
+        with patch.object(mod.CaseFolderBinding.objects, "filter") as mock_filter:
+            mock_filter.return_value.first.return_value = binding
+            with pytest.raises(ValidationException) as excinfo:
+                mod._get_accessible_binding(1)
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"
+
+    def test_contract_scan_accessible_binding_rejects_double_slash(self):
+        """纵深防御：合同扫描读取入口对 `//` 绑定抛 BINDING_ROOT_FORBIDDEN。"""
+        from apps.contracts.services.contract.integrations.folder_scan_service import ContractFolderScanService
+
+        svc = ContractFolderScanService()
+        binding = MagicMock()
+        binding.storage_type = "local"
+        binding.folder_path = "//etc"
+        host = MagicMock()
+        host.ContractFolderBinding.objects.filter.return_value.first.return_value = binding
+        with patch.object(type(svc), "_host", new_callable=PropertyMock, return_value=host):
+            with pytest.raises(ValidationException) as excinfo:
+                svc._get_accessible_binding(1)
+        assert getattr(excinfo.value, "code", "") == "BINDING_ROOT_FORBIDDEN"

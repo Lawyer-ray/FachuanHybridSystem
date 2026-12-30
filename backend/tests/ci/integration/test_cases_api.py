@@ -860,3 +860,68 @@ def test_no_unconditional_skip_in_cases_api_tests():
         if decs
     }
     assert not silenced, f"发现无条件 skip，请删除或改为带条件的 skipif：{silenced}"
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_rejects_double_slash_path(tmp_path, settings, law_firm):
+    """安全审计 093-be-core-1（P0）：POST /api/v1/cases/{id}/folder-binding 不收 `//` 路径。
+
+    用**非管理员**普通律师（仅案件指派）走真实 JWT 认证，证明修复前普通律师
+    即可用 `//etc` 绕过允许根校验落库（Path('//etc').resolve() == /etc），
+    修复后必须 400 且不落绑定行。
+    """
+    from django.test import Client as TestClient
+    from ninja_jwt.tokens import RefreshToken
+
+    from apps.cases.models import CaseFolderBinding
+
+    settings.FOLDER_BROWSE_ROOTS = [str(tmp_path / "allowed_root")]
+    (tmp_path / "allowed_root").mkdir()
+    case = _make_case()
+    lawyer = _make_lawyer(law_firm, username="non_admin_binder")
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    client = TestClient(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(lawyer).access_token}")
+
+    allowed_double = "//" + str(tmp_path).lstrip("/") + "/allowed_root"
+    for raw in ("//etc", "//tmp", allowed_double):
+        resp = client.post(
+            f"/api/v1/cases/{case.id}/folder-binding",
+            data=json.dumps({"folder_path": raw, "storage_type": "local"}),
+            content_type="application/json",
+        )
+        assert resp.status_code == 400, (raw, resp.status_code, resp.content[:400])
+        body = resp.json()
+        assert body["code"] == "INVALID_PATH_FORMAT"
+        assert "双斜杠" in body["message"] or "双斜杠" in json.dumps(body, ensure_ascii=False)
+
+    assert not CaseFolderBinding.objects.filter(case_id=case.id).exists()
+
+
+@pytest.mark.django_db
+def test_case_folder_binding_single_slash_outside_root_rejected_and_valid_root_accepted(
+    authenticated_client, tmp_path, settings
+):
+    """回归锚点：单斜杠 `/etc` 仍 400 BINDING_ROOT_FORBIDDEN，允许根内正常路径仍可绑定。"""
+    from apps.cases.models import CaseFolderBinding
+
+    settings.FOLDER_BROWSE_ROOTS = [str(tmp_path)]
+    case = _make_case()
+
+    bad = authenticated_client.post(
+        f"/api/v1/cases/{case.id}/folder-binding",
+        data=json.dumps({"folder_path": "/etc", "storage_type": "local"}),
+        content_type="application/json",
+    )
+    assert bad.status_code == 400
+    assert bad.json()["code"] == "BINDING_ROOT_FORBIDDEN"
+    assert not CaseFolderBinding.objects.filter(case_id=case.id).exists()
+
+    allowed = tmp_path / "case_dir"
+    allowed.mkdir()
+    ok = authenticated_client.post(
+        f"/api/v1/cases/{case.id}/folder-binding",
+        data=json.dumps({"folder_path": str(allowed), "storage_type": "local"}),
+        content_type="application/json",
+    )
+    assert ok.status_code == 200, ok.content[:400]
+    assert CaseFolderBinding.objects.filter(case_id=case.id, folder_path=str(allowed)).exists()
