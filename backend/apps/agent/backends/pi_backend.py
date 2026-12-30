@@ -195,6 +195,9 @@ class PiBackend:
             if ctx.skill_block_override is not None
             else (None if ctx.isolated else ctx.skill_block)
         )
+        # 本栏角色说明（多答逐栏传入）与技能索引拼在同一份追加系统提示里；
+        # 无 role 且无技能块时为 None，与引入 role 前逐字一致。
+        append_system_prompt = "\n\n".join(x for x in (ctx.role_prompt, skill_block) if x) or None
         # 池满时先告知前端在排队（否则用户只能盯着转圈不知道发生了什么）。
         # 必须在 acquire 之前看：acquire 里会同步等执行位，事件发不出去。
         # 用 getattr 容错：测试与自定义池实现不一定带这两个属性。
@@ -227,8 +230,8 @@ class PiBackend:
             # pi 的启动参数与引入该参数前逐字一致。
             tool_exclude=ctx.tool_exclude,
             skill_paths=skill_paths,
-            # 技能索引进系统提示（``--append-system-prompt``）；None/空串 = 不加 addendum。
-            append_system_prompt=skill_block,
+            # 角色说明 + 技能索引进系统提示（``--append-system-prompt``）；None/空串 = 不加 addendum。
+            append_system_prompt=append_system_prompt,
             # 编排层按轮次分配的 key（见 ``key_scheduler``）：它会被写进本会话的
             # models.json。``None`` 时写函数仍走 ``_next_key`` 轮转（旧行为）。
             api_key=ctx.api_key,
