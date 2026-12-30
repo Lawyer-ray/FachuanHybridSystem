@@ -58,6 +58,8 @@ def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
         STRICT_LIMIT_ENV,
     ):
         monkeypatch.delenv(name, raising=False)
+    # 默认不碰真实 Redis：per-caller 计数走进程内路径（需要 Redis 的用例自行注入 fake）。
+    monkeypatch.setattr(broker, "_caller_redis_client", lambda: None)
 
 
 class _AsyncFakeRedis:
@@ -989,3 +991,126 @@ def test_broker_request_audit_survives_sensitive_data_filter() -> None:
     assert record.tokens == 42
     assert record.path == "/v1/chat/completions"
     assert record.provider_override is True
+
+# ─── 9. per-caller RPM 跨 worker 共享（Redis 优先，回退进程内）──────────────────
+
+
+class _FakeCallerRedis:
+    """只实现 per-caller 计数所需原语的 Redis 替身（``incr``/``incrby``/``expire``/``get``）。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.counters: dict[str, int] = {}
+        self.expires: dict[str, int] = {}
+        self.fail = fail
+
+    def incr(self, key: str) -> int:
+        if self.fail:
+            raise ConnectionError("redis unavailable")
+        self.counters[key] = self.counters.get(key, 0) + 1
+        return self.counters[key]
+
+    def incrby(self, key: str, amount: int) -> int:
+        if self.fail:
+            raise ConnectionError("redis unavailable")
+        self.counters[key] = self.counters.get(key, 0) + amount
+        return self.counters[key]
+
+    def expire(self, key: str, seconds: int) -> bool:
+        if self.fail:
+            raise ConnectionError("redis unavailable")
+        self.expires[key] = int(seconds)
+        return True
+
+    def get(self, key: str) -> Any:
+        if self.fail:
+            raise ConnectionError("redis unavailable")
+        return self.counters.get(key)
+
+
+def test_caller_rpm_shared_across_app_instances_via_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """两个 KeyBrokerApp 实例用同一 fake Redis：共享同一窗口计数，超限返回 retry-after。"""
+    monkeypatch.setenv(broker.BROKER_CLIENT_RPM_ENV, "2")
+    monkeypatch.setattr(broker, "time", SimpleNamespace(monotonic=lambda: 125.0))
+    fake = _FakeCallerRedis()
+    monkeypatch.setattr(broker, "_caller_redis_client", lambda: fake)
+
+    app_a = broker.KeyBrokerApp(auth_tokens={"pi": "tok-a"})
+    app_b = broker.KeyBrokerApp(auth_tokens={"pi": "tok-a"})
+    # 两个实例交替请求，同一 caller 的计数累计在同一个 Redis 键上
+    assert app_a._client_retry_after({"authorization": "Bearer tok-a"}, caller="pi") == 0
+    assert app_b._client_retry_after({"authorization": "Bearer tok-a"}, caller="pi") == 0
+    retry = app_a._client_retry_after({"authorization": "Bearer tok-a"}, caller="pi")
+    assert retry == 55  # 60 - (125 % 60)
+    # 另一个 caller 独立计数
+    assert app_b._client_retry_after({"authorization": "Bearer tok-b"}, caller="dsh") == 0
+    assert fake.counters["broker:caller:rpm:pi:2"] == 3
+    assert fake.expires["broker:caller:rpm:pi:2"] == 120
+
+
+def test_caller_rpm_redis_error_falls_back_to_inprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Redis 抛异常时回退进程内计数，仍能限流（不会因 Redis 故障失守）。"""
+    monkeypatch.setenv(broker.BROKER_CLIENT_RPM_ENV, "1")
+    monkeypatch.setattr(broker, "time", SimpleNamespace(monotonic=lambda: 61.0))
+    monkeypatch.setattr(broker, "_caller_redis_client", lambda: _FakeCallerRedis(fail=True))
+
+    app = broker.KeyBrokerApp(auth_tokens=["client-a"])
+    assert app._client_retry_after({"x-api-key": "client-a"}) == 0
+    assert app._client_retry_after({"x-api-key": "client-a"}) == 59
+    assert app._client_counts["client-a"] == 1
+
+
+def test_caller_rpm_zero_disables_counting_even_with_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FACHUAN_KEY_BROKER_CLIENT_RPM=0：完全不计数不拦，也不碰 Redis。"""
+    monkeypatch.setenv(broker.BROKER_CLIENT_RPM_ENV, "0")
+    fake = _FakeCallerRedis()
+    monkeypatch.setattr(broker, "_caller_redis_client", lambda: fake)
+
+    app = broker.KeyBrokerApp(auth_tokens=["client-a"])
+    for _ in range(5):
+        assert app._client_retry_after({"x-api-key": "client-a"}) == 0
+    assert fake.counters == {}
+    assert app._client_counts == {}
+
+def test_caller_tokens_and_status_callers_via_redis(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """拿到 usage 后累加 per-caller tokens（Redis 键）且 /broker/status 暴露 callers 快照。"""
+    provider = _provider(["sk-caller-tokens"], concurrency=1)
+    fake = _FakeCallerRedis()
+    monkeypatch.setattr(broker, "_caller_redis_client", lambda: fake)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}},
+        )
+
+    async def _run() -> None:
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(
+            provider_loader=_load,
+            http_client=upstream,
+            auth_tokens={"pi": "tok-pi"},
+        )
+        async with _asgi_client(app) as client:
+            resp = await client.post(
+                "/v1/chat/completions", headers={"Authorization": "Bearer tok-pi"}, json={"model": "kimi-2.6"}
+            )
+            assert resp.status_code == 200
+            status = await client.get("/broker/status", headers={"Authorization": "Bearer tok-pi"})
+            assert status.status_code == 200
+            callers = status.json()["callers"]
+            assert callers["pi"]["rpm"] == 0  # client_rpm 默认 0，不计数
+            assert callers["pi"]["tokens"] == 15
+        await upstream.aclose()
+
+    asyncio.run(_run())
+    window = int(time.monotonic()) // 60
+    assert fake.counters[f"broker:caller:tokens:pi:{window}"] == 15
+    assert fake.expires[f"broker:caller:tokens:pi:{window}"] == 120
