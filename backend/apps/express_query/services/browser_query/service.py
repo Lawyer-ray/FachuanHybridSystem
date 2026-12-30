@@ -52,9 +52,30 @@ class ExpressBrowserQueryService:  # pragma: no cover
         output_pdf.parent.mkdir(parents=True, exist_ok=True)
 
         from apps.core.services.browser import create_browser_async
-        from apps.core.services.browser.profiles import get_express_profile
+        from apps.core.services.browser.profiles import BrowserProfile, get_express_profile
+        from apps.express_query.services.session_service import storage_state_path
 
-        profile = get_express_profile(profile_key)
+        state_path: Path | None = None
+        try:
+            candidate = storage_state_path(profile_key)
+            if candidate.is_file():
+                state_path = candidate
+        except ValueError:
+            logger.debug("profile_key 非法，回落持久化 profile：%s", profile_key)
+
+        if state_path is not None:
+            # 无头 + storage_state（不使用 user_data_dir，否则走 persistent 分支忽略 storage_state）
+            profile = BrowserProfile(
+                name=f"express_{profile_key}",
+                headless=True,
+                anti_detection=True,
+                storage_state=str(state_path),
+                timeout=60_000,
+                navigation_timeout=60_000,
+            )
+        else:
+            # 老路径：持久化 user_data_dir（无 storage_state 时保持既有 admin 流程）
+            profile = get_express_profile(profile_key)
 
         async with create_browser_async(profile) as (warmup_page, context):
             try:

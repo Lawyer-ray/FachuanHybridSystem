@@ -35,6 +35,7 @@ class BrowserProfile:  # pragma: no cover
     anti_detection: bool = True
     cdp_url: str | None = None
     user_data_dir: str | None = None
+    storage_state: str | None = None
     remote_url: str | None = None
     timeout: int = 30000
     navigation_timeout: int = 30000
@@ -117,6 +118,8 @@ class BrowserProfile:  # pragma: no cover
             args["user_agent"] = self.user_agent
         if self.proxy:
             args["proxy"] = {"server": self.proxy}
+        if self.storage_state:
+            args["storage_state"] = self.storage_state
         return args
 
 

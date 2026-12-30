@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import tempfile
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -102,6 +106,75 @@ def mark_verified(session: ExpressSession) -> None:
     """确认会话仍然有效。"""
     session.last_verified_at = timezone.now()
     session.save(update_fields=["last_verified_at", "updated_at"])
+
+
+def _safe_profile_key(profile_key: str) -> str:
+    """与 get_express_profile 同款 safe_key 过滤，防目录穿越。"""
+    safe_key = "".join(ch for ch in str(profile_key or "") if ch.isalnum() or ch in "_-")
+    if not safe_key or safe_key != str(profile_key):
+        raise ValueError("profile_key 非法")
+    return safe_key
+
+
+def storage_state_path(profile_key: str) -> Path:
+    """会话登录态 storage_state.json 的路径（与浏览器 profile 目录同级）。"""
+    from apps.core.services.browser.profiles import get_express_profile
+
+    safe_key = _safe_profile_key(profile_key)
+    profile = get_express_profile(safe_key)
+    base_dir = Path(str(profile.user_data_dir or "")).parent
+    return base_dir / safe_key / "storage_state.json"
+
+
+def save_session_storage_state(profile_key: str, state: dict[str, Any]) -> Path:
+    """原子写 storage_state.json（临时文件 + os.replace，0600）。"""
+    path = storage_state_path(profile_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".storage_state.", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except (OSError, TypeError, ValueError):
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def load_session_storage_state_exists(profile_key: str) -> bool:
+    """storage_state.json 是否已落盘。"""
+    try:
+        return storage_state_path(profile_key).is_file()
+    except ValueError:
+        return False
+
+
+def delete_session_storage_state(profile_key: str) -> None:
+    """删除已落盘的 storage_state.json（不存在则忽略）。"""
+    try:
+        storage_state_path(profile_key).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        logger.debug("删除 storage_state 失败（已忽略）", exc_info=True)
+
+
+def mark_login_success_by_id(session_id: int) -> None:
+    """按 id 标记登录成功（供无头接管后台协程用，避免跨线程持有模型实例）。"""
+    session = ExpressSession.objects.filter(id=session_id).first()
+    if session is not None:
+        mark_login_success(session)
+
+
+def mark_login_expired_by_id(session_id: int, reason: str = "") -> None:
+    """按 id 标记会话失效（供无头接管后台协程用）。"""
+    session = ExpressSession.objects.filter(id=session_id).first()
+    if session is not None:
+        mark_login_expired(session, reason)
 
 
 def enqueue_login_helper(lawyer_id: int, carrier_type: str) -> None:
