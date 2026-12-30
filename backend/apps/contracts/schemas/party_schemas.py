@@ -22,11 +22,22 @@ class ContractPartyIn(Schema):
 
 
 class ContractPartyCreateIn(Schema):
-    """合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。"""
+    """合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。
+
+    合同/判决书识别抽出的当事人要素随请求透传：``id_number``（身份证/统一社会信用代码）、
+    ``address``（住所地）、``legal_representative``（法定代表人）与主体类型
+    （``client_type``，兼容识别草稿的 ``entity_type``；都缺省时按名称推断）。
+    字段全部可选，只给 ``client_id`` 或 ``client_name``+``role`` 的旧请求保持兼容。
+    """
 
     client_id: int | None = None
     client_name: str = ""
     role: str = PartyRole.PRINCIPAL
+    client_type: str = ""
+    entity_type: str = ""
+    id_number: str = ""
+    address: str = ""
+    legal_representative: str = ""
 
 
 class ContractPartyOut(ModelSchema):

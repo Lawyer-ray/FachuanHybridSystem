@@ -57,18 +57,37 @@ class ContractMutationService:
 
         if parties_data:
             # 未建档当事人只给名称也自动建库：复用按名解析（含主体类型推断与同名复用），
-            # 它直接建 Client 行，不要求法人填法代（手填建档表单才强制）
+            # 它直接建 Client 行，不要求法人填法代（手填建档表单才强制）。
+            # 识别阶段抽到的信用代码/住所地/法代/主体类型随请求透传：新建时落库，
+            # 命中既有档案时只补空字段（非空不覆盖、不改 is_our_client、不 promote）。
+            # 当事人在我方/对方身份完全由调用方（合同页面律师手选）决定，后端不推断。
             resolver = ClientPartyResolveService()
             for party in parties_data:
                 role = party.get("role", PartyRole.PRINCIPAL)
+                desired_role = str(role)
+                party_id_number = str(party.get("id_number") or "")
+                party_address = str(party.get("address") or "")
+                party_legal_rep = str(party.get("legal_representative") or "")
                 client_id = party.get("client_id")
-                if not client_id:
+                if client_id:
+                    resolver.fill_missing_for_client(
+                        client_id=int(client_id),
+                        id_number=party_id_number,
+                        address=party_address,
+                        legal_representative=party_legal_rep,
+                    )
+                else:
                     client_name = str(party.get("client_name") or "").strip()
                     if not client_name:
                         continue
                     resolved = resolver.resolve(
                         name=client_name,
-                        is_our_client=str(role) != PartyRole.OPPOSING.value,
+                        is_our_client=desired_role != PartyRole.OPPOSING.value,
+                        client_type=str(party.get("client_type") or party.get("entity_type") or ""),
+                        id_number=party_id_number,
+                        address=party_address,
+                        legal_representative=party_legal_rep,
+                        promote_our_client=False,
                     )
                     if resolved is None:
                         raise ValidationException(
@@ -76,7 +95,12 @@ class ContractMutationService:
                             code="PARTY_AUTO_CREATE_FAILED",
                         )
                     client_id = resolved.client_id
-                ContractParty.objects.create(contract=contract, client_id=client_id, role=role)
+                party_row = ContractParty.objects.create(contract=contract, client_id=client_id, role=role)
+                # ContractParty.save() 会按 Client.is_our_client 把 PRINCIPAL 自动纠正成
+                # OPPOSING；律师手选的身份必须原样落地（命中既有非我方档案也不改
+                # is_our_client），故把调用方给的 role 写回。
+                if party_row.role != desired_role:
+                    ContractParty.objects.filter(pk=party_row.pk).update(role=desired_role)
 
         logger.info(
             "合同创建成功",
