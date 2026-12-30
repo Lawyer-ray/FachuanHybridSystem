@@ -144,10 +144,14 @@ async def review_session(request: Any, session_id: str, payload: ReviewIn) -> Re
     except LookupError as exc:
         raise HttpError(404, "该轮次不存在") from exc
 
+    # 第 3 条兜底要从平台可用模型里挑，并过滤掉生产栏用过的模型（禁自审）；
+    # _available_models 是同步 ORM，必须 sync_to_async（review_options 同口径）。
+    available_models = await sync_to_async(_available_models, thread_sensitive=True)()
     judge_models = resolve_judge_models(
         requested=payload.judge_models,
         configured=configured_judge_models(),
         turn_models=turn_models,
+        available=available_models,
     )
     if not judge_models:
         # 不编默认模型名：平台上不存在的名字只会让 21 条判定全变 judge_error。
