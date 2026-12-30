@@ -26,6 +26,41 @@ com.kylin.MaintainMode.interface.GetBootMode`，失败时回退 `tail -3 /var/lo
 退出码：`0` = 无阻断缺失；`1` = 有阻断缺失（必需依赖缺失，或既无 `apt-cache` 也无 `dnf`）。
 端口占用与 KySec 只提示（不改变退出码语义）。
 
+### `--json` 与装后自检
+
+`preflight.sh --json` 把同样的预检结果输出成机器可读 JSON（退出码语义不变：仍 0/1；普通模式输出
+逐字不变）。字段：
+
+| 字段 | 含义 |
+|:--|:--|
+| `ok` | 布尔，等价于「无阻断缺失」（`blocking` 为空） |
+| `os` | `{id, name, glibc, arch}`，取自 `/etc/os-release`、`ldd --version`、`uname -m` |
+| `immutable` | 布尔，`/usr` 只读或检测到 `ostree-pkgs-guard` |
+| `maintain_mode` | `gdbus` 查询 `com.kylin.MaintainMode.GetBootMode` 的原始输出，查不到为 `unknown` |
+| `kysec` | `{exec, net}`，`getstatus` 的 exec control / net control（非麒麟为空串） |
+| `ports` | `{8002_owner, 8003_free}` |
+| `plugins` | `true` / `false`（`backend/plugins/court_automation` 是否存在），不在仓库内为 `null` |
+| `packages` | `{required: {包名: installed\|available\|missing}, optional: {...}}` |
+| `blocking` | 阻断缺失的必需包名数组 |
+| `warnings` | 不阻断的提示数组（不可变、KySec 非 off、8002/8003 被占、缺子模块、可选依赖缺失） |
+
+装后只读自检 `post-install-check.sh`（健康接口 body、`pg_trgm`、systemd 服务、可选浏览器）：
+
+```bash
+bash scripts/ops/xinchuang/post-install-check.sh --port 8003
+bash scripts/ops/xinchuang/post-install-check.sh --port 8003 --json          # {"ok": bool, "checks": [{name,status,detail}]}
+bash scripts/ops/xinchuang/post-install-check.sh --port 8003 --unit fachuan-web --check-browser
+```
+
+- 健康接口**必须校验 body**（`grep -q '"status":"ok"'`）——仅「200」会被 kytensor 空 body 假阳性骗过；
+- PG `pg_trgm` 检查从 `backend/.env` 读 `DB_*`，用 `psql` 查 `pg_extension` 的 `extversion`；
+- systemd 检查 `fachuan-web`（可 `--unit` 覆盖）、`postgresql`/`postgresql-16`、`redis-server`/`redis`、`nginx`；无 `systemctl` 时记 `skip`；
+- 任一 `FAIL` → 退出码 1；否则 0。
+
+CI：`.github/workflows/xinchuang-ci.yml` 在 `scripts/ops/xinchuang/**`、`scripts/ops/offline/**` 变更时跑
+`bash -n`、`preflight.sh --json` 的 JSON 契约与 `post-install-check.sh --json` 校验，并带非致命的
+openEuler 24.03 容器 `bash -n` 冒烟（容器不可用不影响绿灯）。
+
 ## 麒麟桌面 V11 2603 实测事实
 
 | 项目 | 实测结果 |
