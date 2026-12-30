@@ -28,10 +28,12 @@ import { AdoptBar } from './AdoptBar'
 import { ConflictPair } from './ConflictPair'
 import { ConsensusList } from './ConsensusList'
 import { EvidenceList } from './EvidenceList'
+import { unmetVerdictsOf, useRework } from './use-rework'
 
 export function ReviewSummaryCard({ review }: { review: ReviewView }) {
   // 展开哪一栏的证据：一次只开一栏，几栏同时展开会把卡片拉成一整屏
   const [openLane, setOpenLane] = useState<string | null>(null)
+  const rework = useRework(review)
 
   return (
     // 默认折叠：评审一展开就是四栏打分 + 共识/分歧 + 逐条分歧原文，常常占掉一整屏。
@@ -98,7 +100,31 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
                 >
                   {lane.score === null ? '无有效判定' : `${Math.round(lane.score * 100)}%`}
                 </button>
+                {/* 只有该栏有未通过（criteria_met === false）的条目才出现：按评审意见
+                    重写本栏（填进输入框，由律师确认后发送；见 use-rework 的原因说明） */}
+                {unmetVerdictsOf(review, lane.lane).length > 0 && (
+                  <button
+                    type="button"
+                    disabled={rework.busyLane !== null}
+                    onClick={() => rework.rework(lane.lane)}
+                    title="把该栏未通过的评审意见拼成重写要求，填进输入框（你确认后再发送）"
+                    data-testid={`rework-${lane.lane}`}
+                    className="flex-none rounded-tag border border-border bg-background px-1.5 py-0.5 text-meta text-foreground/80 transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {rework.busyLane === lane.lane ? '填入中…' : '打回重写'}
+                  </button>
+                )}
               </div>
+              {rework.doneLane === lane.lane && (
+                <p data-testid={`rework-done-${lane.lane}`} className="mt-0.5 text-meta text-muted-foreground">
+                  已把本栏未通过的评审意见填进输入框，请确认后发送。
+                </p>
+              )}
+              {rework.error && rework.error.lane === lane.lane && (
+                <p role="alert" data-testid={`rework-error-${lane.lane}`} className="mt-0.5 text-meta text-destructive">
+                  打回重写失败：{rework.error.message}
+                </p>
+              )}
               {open && (
                 <EvidenceList
                   verdicts={review.verdicts.filter((verdict) => verdict.lane === lane.lane)}
