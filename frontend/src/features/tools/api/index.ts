@@ -74,6 +74,14 @@ export type {
 export { withAuthToken, triggerDownload, API_BASE_URL } from './download'
 
 export {
+  clientGsxtApi,
+  submitGsxtReport,
+  listGsxtReports,
+  getGsxtReport,
+} from './gsxt'
+export type { GsxtReportSubmit, GsxtReportTask } from './gsxt'
+
+export {
   documentParsingApi,
   parseDocument,
   getParseTaskTask,
