@@ -38,6 +38,21 @@ export function submitGsxtReport(clientId: number): Promise<GsxtReportSubmit> {
     .json<GsxtReportSubmit>()
 }
 
+/** 远程接管启动结果（对应后端 `GsxtTakeoverSubmitOut`） */
+export interface GsxtTakeoverSubmit {
+  task_id: number
+  session_id: string
+  status: string
+  url: string
+}
+
+/** 启动 GSXT 无头远程接管会话（弹窗内手滑验证码/点发送，后端跟着推进） */
+export function startGsxtTakeover(clientId: number): Promise<GsxtTakeoverSubmit> {
+  return clientGsxtApi
+    .post(`clients/${clientId}/gsxt-takeover`, { timeout: 60_000 })
+    .json<GsxtTakeoverSubmit>()
+}
+
 /** 查询当事人最近的企业信用报告任务（最新在前） */
 export function listGsxtReports(clientId: number, limit = 20): Promise<GsxtReportTask[]> {
   return clientGsxtApi

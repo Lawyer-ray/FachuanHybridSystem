@@ -11,7 +11,7 @@ from typing import Any
 
 from ninja import Router
 
-from apps.client.schemas import GsxtReportSubmitOut, GsxtReportTaskOut
+from apps.client.schemas import GsxtReportSubmitOut, GsxtReportTaskOut, GsxtTakeoverSubmitOut
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.admin_access import get_request_user
 
@@ -41,6 +41,19 @@ def submit_gsxt_report(request: Any, client_id: int) -> Any:
     service = _get_gsxt_report_service()
     result = service.submit_report(client_id=client_id, user=get_request_user(request))
     return GsxtReportSubmitOut(**result)
+
+
+@router.post("/clients/{client_id}/gsxt-takeover", response=GsxtTakeoverSubmitOut)
+@rate_limit_from_settings("TASK", by_user=True)
+def submit_gsxt_takeover(request: Any, client_id: int) -> Any:
+    """提交企业信用报告（GSXT）获取任务并启动无头浏览器远程接管会话。
+
+    权限、主体类型与凭证校验口径同 ``submit_gsxt_report``；不调旧 ``start_login``，
+    直接返回任务 id 与接管会话 ``session_id``，前端拿它在弹窗内完成验证码/发送报告。
+    """
+    service = _get_gsxt_report_service()
+    result = service.submit_report_takeover(client_id=client_id, user=get_request_user(request))
+    return GsxtTakeoverSubmitOut(**result)
 
 
 @router.get("/clients/{client_id}/gsxt-reports", response=list[GsxtReportTaskOut])

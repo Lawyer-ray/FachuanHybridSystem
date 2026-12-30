@@ -1172,6 +1172,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/client/clients/{client_id}/gsxt-takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Gsxt Takeover
+         * @description 提交企业信用报告（GSXT）获取任务并启动无头浏览器远程接管会话。
+         *
+         *     权限、主体类型与凭证校验口径同 ``submit_gsxt_report``；不调旧 ``start_login``，
+         *     直接返回任务 id 与接管会话 ``session_id``，前端拿它在弹窗内完成验证码/发送报告。
+         */
+        post: operations["apps_client_api_client_gsxt_api_submit_gsxt_takeover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/client/clients/{client_id}/gsxt-reports": {
         parameters: {
             query?: never;
@@ -18157,6 +18180,23 @@ export interface components {
             task_id: number;
             /** Status */
             status: string;
+        };
+        /**
+         * GsxtTakeoverSubmitOut
+         * @description 企业信用报告远程接管提交结果。
+         *
+         *     返回任务 id、接管会话 id 与初始会话状态 / 起始 URL，前端拿 ``session_id``
+         *     直接打开 ``BrowserTakeoverDialog(sessionId)``；不回任何凭证/账号信息。
+         */
+        GsxtTakeoverSubmitOut: {
+            /** Task Id */
+            task_id: number;
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
         };
         /**
          * GsxtReportTaskOut
@@ -38762,6 +38802,28 @@ export interface operations {
             };
         };
     };
+    apps_client_api_client_gsxt_api_submit_gsxt_takeover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GsxtTakeoverSubmitOut"];
+                };
+            };
+        };
+    };
     apps_client_api_client_gsxt_api_list_gsxt_reports: {
         parameters: {
             query?: {
@@ -58011,4 +58073,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 3250748ffda4c906c0de6fb65d3cff641b3570bf66d6a346c660865c3795e1cb
+// openapi-json-sha256: 71eebdec19a3476fcc0634f30da836c1a87b7241e2302259e65841681f5d1fa2

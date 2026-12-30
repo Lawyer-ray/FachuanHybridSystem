@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import time
@@ -149,6 +150,9 @@ class FakePage:
     async def title(self) -> str:
         return "Fake Title"
 
+    async def wait_for_load_state(self, state: str = "domcontentloaded", **kwargs: Any) -> None:
+        self.load_state = (state, kwargs)
+
 
 class FakeCDP:
     def __init__(self) -> None:
@@ -172,13 +176,28 @@ class FakeContext:
         self.cdp = FakeCDP()
         self.closed = False
         self.viewport: dict[str, Any] | None = None
+        self.handlers: dict[str, list[Any]] = {}
+        self.extra_cdps: dict[int, FakeCDP] = {}
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.setdefault(event, []).append(handler)
+
+    def remove_listener(self, event: str, handler: Any) -> None:
+        self.handlers.get(event, []).remove(handler)
+
+    def emit(self, event: str, payload: Any) -> None:
+        for handler in list(self.handlers.get(event, [])):
+            handler(payload)
 
     async def new_page(self) -> FakePage:
         return self.page
 
     async def new_cdp_session(self, page: Any) -> FakeCDP:
-        assert page is self.page
-        return self.cdp
+        if page is self.page:
+            return self.cdp
+        cdp = FakeCDP()
+        self.extra_cdps[id(page)] = cdp
+        return cdp
 
     async def close(self) -> None:
         self.closed = True
@@ -429,6 +448,93 @@ class TestTakeoverSession:
         session.close()
         assert session.status == "closed"
         assert session.snapshot()["frame_seq"] == 0
+
+    def test_add_background_runs_on_session_loop_and_close_cancels(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, _ = _make_session(monkeypatch)
+        try:
+            session.start()
+            started = time.monotonic()
+            cancelled: list[bool] = []
+
+            async def bg() -> None:
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled.append(True)
+                    raise
+
+            task = session.add_background(bg())
+            assert _wait_until(lambda: not task.done() and time.monotonic() - started >= 0.01)
+            assert task.get_loop() is session._loop
+            session.close()
+            assert _wait_until(lambda: bool(cancelled), timeout=3.0)
+        finally:
+            session.close()
+
+    def test_add_background_from_external_thread_completes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, _ = _make_session(monkeypatch)
+        try:
+            session.start()
+            done: list[int] = []
+
+            async def bg() -> None:
+                done.append(1)
+
+            task = session.add_background(bg())
+            assert _wait_until(lambda: bool(done))
+            assert task.done()
+        finally:
+            session.close()
+
+    def test_add_background_after_close_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, _ = _make_session(monkeypatch)
+        session.start()
+        session.close()
+
+        async def bg() -> None:  # pragma: no cover - 不应执行
+            return None
+
+        with pytest.raises(RuntimeError):
+            session.add_background(bg())
+
+    def test_new_page_switches_screencast_and_input(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, pw = _make_session(monkeypatch)
+        try:
+            session.start()
+            context = pw.browser.context
+            old_cdp = context.cdp
+            new_page = FakePage()
+            new_page.url = "https://shiming.gsxt.gov.cn/detail/1"
+
+            context.emit("page", new_page)
+            assert _wait_until(lambda: session.current_page() is new_page), "未切到新 page"
+            new_cdp = context.extra_cdps[id(new_page)]
+
+            # 旧 page 的推流停掉并 detach
+            assert ("Page.stopScreencast", None) in [(c[0], c[1]) for c in old_cdp.sent]
+            assert old_cdp.detached is True
+            # 新 page 开启推流并绑定回调
+            assert [c[0] for c in new_cdp.sent].count("Page.startScreencast") == 1
+            assert "Page.screencastFrame" in new_cdp.handlers
+            assert session.snapshot()["url"] == new_page.url
+
+            # 输入注入跟到新 page
+            session.send_input({"action": "click", "x": 5, "y": 6})
+            assert new_page.mouse.calls == [("click", 5.0, 6.0, "left")]
+            assert context.page.mouse.calls == []
+
+            # 新页帧能进缓存并 ack 到新 cdp
+            new_cdp.handlers["Page.screencastFrame"](
+                {
+                    "data": base64.b64encode(b"new-page-frame").decode("ascii"),
+                    "sessionId": 9,
+                    "metadata": {"deviceWidth": 1280, "deviceHeight": 800},
+                }
+            )
+            assert base64.b64decode(session.snapshot()["frame_jpeg_base64"]) == b"new-page-frame"
+            assert _wait_until(lambda: ("Page.screencastFrameAck", {"sessionId": 9}) in new_cdp.sent)
+        finally:
+            session.close()
 
 
 # ── Manager ────────────────────────────────────────────────────

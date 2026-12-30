@@ -36,7 +36,7 @@ const h = vi.hoisted(() => {
 
 vi.mock('@/lib/api', () => ({ createApiClient: h.factory }))
 
-import { clientGsxtApi, getGsxtReport, listGsxtReports, submitGsxtReport } from './gsxt'
+import { clientGsxtApi, getGsxtReport, listGsxtReports, startGsxtTakeover, submitGsxtReport } from './gsxt'
 
 beforeEach(() => {
   h.calls.length = 0
@@ -53,6 +53,19 @@ describe('gsxt api 路径与参数', () => {
     expect(h.calls[0]?.method).toBe('POST')
     expect(h.calls[0]?.path).toBe('clients/11/gsxt-report')
     expect(h.calls[0]?.opts).toBeUndefined()
+  })
+
+  it('startGsxtTakeover：POST clients/{id}/gsxt-takeover 且 timeout 放宽到 60s，透传响应', async () => {
+    h.setJson({ task_id: 9, session_id: 'sess-abc', status: 'running', url: 'https://shiming.gsxt.gov.cn/' })
+    await expect(startGsxtTakeover(11)).resolves.toEqual({
+      task_id: 9,
+      session_id: 'sess-abc',
+      status: 'running',
+      url: 'https://shiming.gsxt.gov.cn/',
+    })
+    expect(h.calls[0]?.method).toBe('POST')
+    expect(h.calls[0]?.path).toBe('clients/11/gsxt-takeover')
+    expect(h.calls[0]?.opts).toEqual({ timeout: 60_000 })
   })
 
   it('listGsxtReports：GET clients/{id}/gsxt-reports，limit 默认 20 按字符串下发', async () => {
