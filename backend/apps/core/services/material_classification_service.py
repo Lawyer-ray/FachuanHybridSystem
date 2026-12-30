@@ -8,6 +8,8 @@ import math
 import re
 from typing import Any
 
+from apps.core.llm.egress_policy import CALLER_MATERIAL_CLASSIFICATION, material_classification_egress_block_reason
+from apps.core.security.scrub import scrub_text
 from apps.core.services.wiring import get_llm_service
 
 logger = logging.getLogger(__name__)
@@ -318,6 +320,10 @@ class MaterialClassificationService:
                 default["reason"] = f"未启用识别，按文件夹命名预填（{folder_hint}）"
             return default
 
+        # 外发前脱敏：文件名与正文片段都可能含证件号/手机号/银行卡/本机路径等 PII。
+        # 分类只需枚举类建议，不建立占位→原值还原（避免把 PII 写回建议字段）。
+        safe_filename = scrub_text(str(filename or "")).replace("\n", " ").replace("\r", " ")[:200]
+        safe_excerpt = scrub_text(str(text_excerpt or "")[:1800])
         content = self._complete(
             system_prompt=(
                 "你是案件材料预分类助手。仅输出 JSON，不要输出其他内容。"
@@ -325,7 +331,7 @@ class MaterialClassificationService:
                 'JSON 结构: {"category":"party|non_party|unknown","side":"our|opponent|unknown","type_name_hint":"",'
                 '"confidence":0-1,"reason":"..."}'
             ),
-            user_prompt=(f"文件名: {filename}\n请根据文件名和文本片段给出预填建议。\n文本片段:\n{text_excerpt[:1800]}"),
+            user_prompt=(f"文件名: {safe_filename}\n请根据文件名和文本片段给出预填建议。\n文本片段:\n{safe_excerpt}"),
         )
         if not content:
             default["reason"] = "AI 分类不可用，请手动确认"
@@ -509,12 +515,18 @@ class MaterialClassificationService:
         return "unknown"
 
     def _complete(self, *, system_prompt: str, user_prompt: str) -> str:  # pragma: no cover
+        block_reason = material_classification_egress_block_reason()
+        if block_reason:
+            logger.warning("material_classification_ai_skipped", extra={"reason": block_reason})
+            return ""
         try:
             response = get_llm_service().complete(
                 prompt=user_prompt,
                 system_prompt=system_prompt,
                 temperature=0.1,
                 max_tokens=300,
+                caller=CALLER_MATERIAL_CLASSIFICATION,
+                fallback=False,
             )
             return str(getattr(response, "content", "") or "")
         except Exception:
@@ -523,6 +535,10 @@ class MaterialClassificationService:
 
     async def _acomplete(self, *, system_prompt: str, user_prompt: str) -> str:  # pragma: no cover
         """Async version of _complete — uses async LLM client to avoid blocking the event loop."""
+        block_reason = material_classification_egress_block_reason()
+        if block_reason:
+            logger.warning("material_classification_ai_skipped", extra={"reason": block_reason})
+            return ""
         try:
             response = await get_llm_service().achat(
                 messages=[
@@ -531,6 +547,8 @@ class MaterialClassificationService:
                 ],
                 temperature=0.1,
                 max_tokens=300,
+                caller=CALLER_MATERIAL_CLASSIFICATION,
+                fallback=False,
             )
             return str(getattr(response, "content", "") or "")
         except Exception:
