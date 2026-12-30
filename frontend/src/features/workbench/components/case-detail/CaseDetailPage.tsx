@@ -13,6 +13,7 @@ import { buildDeadlines } from '../deal-detail/detail-domain'
 import { CaseActionsSheet } from '../deal-detail/CaseActionsSheet'
 import { DETAIL_PAGE_CLS, DealDocLayout, type PickedFile } from '../deal-detail/DealDocLayout'
 import { AgentColumnHost } from '../deal-detail/AgentColumnHost'
+import { CaseAgentPanel } from './CaseAgentPanel'
 import { useNetWidth } from '../deal-detail/use-net-width'
 import { DetailLoadingSkeleton } from '../deal-detail/DetailLoadingSkeleton'
 import { useDelayedLoading } from '../deal-detail/useDelayedLoading'
@@ -187,7 +188,10 @@ export function CaseDetailPage() {
 
   return (
     <main className={DETAIL_PAGE_CLS}>
-      <AgentColumnHost containerWidth={netWidth}>
+      <AgentColumnHost
+        containerWidth={netWidth}
+        agentPanel={({ collapse }) => <CaseAgentPanel onCollapse={collapse} />}
+      >
         <CaseDetailHeader
           c={dealCase}
           rawName={raw.name}
