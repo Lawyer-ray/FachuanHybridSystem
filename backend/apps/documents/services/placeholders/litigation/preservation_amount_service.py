@@ -10,6 +10,7 @@ import logging
 from typing import Any, ClassVar
 
 from apps.documents.services.placeholders import BasePlaceholderService, PlaceholderRegistry
+from apps.documents.utils.formatters import format_money
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +48,7 @@ class PreservationAmountService(BasePlaceholderService):
 
         amount = getattr(case, "preservation_amount", None)
         if amount is not None:
-            # 格式化金额,去除尾部的零
-            amount_str = str(amount)
-            if "." in amount_str:
-                amount_str = amount_str.rstrip("0").rstrip(".")
-            return {"财产保全申请书保全金额": amount_str}
+            # 金额统一保留两位小数（原先 rstrip 尾零会把 100000.00 变成 100000）
+            return {"财产保全申请书保全金额": format_money(amount)}
 
         return {"财产保全申请书保全金额": ""}
