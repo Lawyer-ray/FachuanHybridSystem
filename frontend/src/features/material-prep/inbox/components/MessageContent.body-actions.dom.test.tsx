@@ -13,7 +13,7 @@
  * 3. **详情没带 attachments 字段时不能崩**（老数据 / 投影差异）。
  * 4. **动作的入口语义**：打开已有材料包（两种文案）、转材料包失败给 toast、
  *    「存到文件夹」菜单里「拆分并存入案件卷宗」说明「已开始」（后台跑分钟级）、
- *    「复制到本地归档文件夹」回调只在成功后触发、「选案件并存入卷宗」打开确认弹窗。
+ *    「复制到本地归档文件夹」回调只在成功后触发、「选案件并存入卷宗」在侧栏内联展开选择面板。
  * 5. **在途按钮必须 disabled 且转圈**：三个入队动作都是「点一下就在后台跑一遍
  *    OCR + 分段」，连点会让同一封邮件被拆两次。
  */
@@ -329,7 +329,7 @@ describe('MessageContent：动作结果反馈', () => {
     expect(apiMock.archiveInboxMessage).toHaveBeenCalledWith(71)
   })
 
-  it('「选案件并存入卷宗」打开确认弹窗（认不出案件的台账才有这个入口）', async () => {
+  it('「选案件并存入卷宗」在侧栏内联展开选择面板（不弹居中 Dialog）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 81, body_text: '正文' }))
 
     renderContent(row({ id: 81, source_type: 'imap' }), {
@@ -338,7 +338,8 @@ describe('MessageContent：动作结果反馈', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /选案件并存入卷宗/ }))
 
-    expect(await screen.findByText('选择案件或项目并存入卷宗')).toBeTruthy()
+    expect(await screen.findByRole('region', { name: '选择案件或项目并存入卷宗' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
 
