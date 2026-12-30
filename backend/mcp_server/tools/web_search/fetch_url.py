@@ -52,7 +52,7 @@ from apps.core.utils.outbound_guard import (
     resolve_validated_ip,
     validate_outbound_url,
 )
-from mcp_server.untrusted_content import content_policy, footer_for, header_for, new_nonce
+from mcp_server.untrusted_content import ensure_policy_first, footer_for, header_for, new_nonce, wrap_field_value
 
 logger = logging.getLogger(__name__)
 
@@ -429,6 +429,14 @@ _BYTE_BUDGET = 18_000
 
 #: PDF 解析的页数上限——防挂起的保险丝,不是业务截断(截断有诚实的尾部提示)。
 _PDF_MAX_PAGES = 500
+
+#: 结果 dict 里来自外部页面的字符串字段截长上限（B-INJ-11 字段级包裹，见
+#: ``_wrap_result_fields``）：title 是攻击者可控的注入载体且没有长度上限
+#: （10MB 页面可带数 MB ``<title>``，把整包结果顶过 pi 20480 字节截断线）；
+#: url 可经跳转携带任意 query；published 归一化为 ``YYYY-MM-DD`` 但同样不裸奔。
+_MAX_TITLE_CHARS = 512
+_MAX_PUBLISHED_CHARS = 32
+_MAX_URL_CHARS = 2048
 
 
 class PdfExtractError(RuntimeError):
@@ -1054,7 +1062,11 @@ def fetch_url(url: str, max_chars: int = DEFAULT_MAX_CHARS, start_index: int = 0
         成功：``{"ok": true, "url": 最终地址, "title": 标题, "text": 正文,
         "chars": 字符数, "truncated": 是否截断, "total_chars": 正文总字符数,
         "next_index": 续读用下一 start_index（无更多内容时为 null）,
-        "cached": 本次是否命中缓存}``。同一 URL 的成功结果缓存约 5 分钟——
+        "cached": 本次是否命中缓存}``。首键固定为 ``content_policy``
+        （``trust=untrusted`` / ``allow_instructions=false``）；``title`` /
+        ``published`` / ``url`` / ``host`` 是外部页面可控字段，均截长后套本次
+        随机 nonce 的紧凑包裹（``〔EXTERNAL-CONTENT:<nonce>〕…〔/EXTERNAL-CONTENT:<nonce>〕``），
+        ``external_content_nonce`` / ``tamper`` 与正文共用同一 nonce。同一 URL 的成功结果缓存约 5 分钟——
         分块续读的后续 chunk 不再重复下载整页,也不消耗搜索限流配额。
 
         失败：``{"ok": false, "url": 请求地址, "reason": 失败类型,
@@ -1151,6 +1163,26 @@ def fetch_url(url: str, max_chars: int = DEFAULT_MAX_CHARS, start_index: int = 0
     return {**_paginate_and_wrap(fetched.url, kind, title, text, start_index, limit, published), "cached": False}
 
 
+def _wrap_result_fields(target: str, title: str, published: str, *, nonce: str) -> tuple[str, str, str, str, bool]:
+    """把结果 dict 里来自外部页面的字符串字段逐个截长并套紧凑 nonce 包裹。
+
+    返回 ``(title, published, url, host, tamper)``：任一字段命中本次 nonce 即在
+    该字段内截断并汇总 ``tamper=True``（与正文共用同一 nonce）。空串原样返回。
+    """
+    host = urlparse(target).netloc
+    wrapped_title, hit_title = wrap_field_value((title or "")[:_MAX_TITLE_CHARS], nonce=nonce)
+    wrapped_published, hit_published = wrap_field_value((published or "")[:_MAX_PUBLISHED_CHARS], nonce=nonce)
+    wrapped_url, hit_url = wrap_field_value((target or "")[:_MAX_URL_CHARS], nonce=nonce)
+    wrapped_host, hit_host = wrap_field_value(host[:_MAX_URL_CHARS], nonce=nonce)
+    return (
+        wrapped_title,
+        wrapped_published,
+        wrapped_url,
+        wrapped_host,
+        hit_title or hit_published or hit_url or hit_host,
+    )
+
+
 def _paginate_and_wrap(
     target: str, kind: str, title: str, text: str, start_index: int, limit: int, published: str = ""
 ) -> dict[str, Any]:
@@ -1158,22 +1190,35 @@ def _paginate_and_wrap(
     total_chars = len(text)
     start = max(0, start_index)
     if start >= total_chars:
-        # 抓取本身成功,只是请求的窗口越过了末尾——这不是失败,但也不能套用
-        # 外部内容包裹标注（这条提示是我们自己生成的文本）。text 保持非空,
+        # 抓取本身成功,只是请求的窗口越过了末尾——这不是失败,但也不能给 text
+        # 套外部内容包裹标注（这条提示是我们自己生成的文本）。text 保持非空,
         # 不违背「ok=True 时 text 非空」契约。
+        #
+        # 但 title/url/host/published 仍是外部页面可控字段（title 可夹带注入
+        # 指令），必须同样套本次 nonce 并带上 content_policy /
+        # external_content_nonce / tamper：否则该分支不触发读后写 taint 检测
+        # （result_has_untrusted_content 按标记键名判定，B-INJ-11 缺口）。
+        nonce = new_nonce()
         note = f"〔start_index={start} 已超出正文末尾（正文共 {total_chars} 字符），没有更多内容〕"
-        return {
-            "ok": True,
-            "url": target,
-            "title": title,
-            "text": note,
-            "chars": len(note),
-            "truncated": False,
-            "total_chars": total_chars,
-            "next_index": None,
-            "host": urlparse(target).netloc,
-            "published": published,
-        }
+        wrapped_title, wrapped_published, wrapped_url, wrapped_host, fields_tamper = _wrap_result_fields(
+            target, title, published, nonce=nonce
+        )
+        return ensure_policy_first(
+            {
+                "ok": True,
+                "url": wrapped_url,
+                "title": wrapped_title,
+                "text": note,
+                "chars": len(note),
+                "truncated": False,
+                "total_chars": total_chars,
+                "next_index": None,
+                "host": wrapped_host,
+                "published": wrapped_published,
+                "external_content_nonce": nonce,
+                "tamper": fields_tamper,
+            }
+        )
 
     # 分块窗口（官方 fetch server 的 max_length + start_index 模式）:
     # 截断不再是无路可走的死胡同——next_index 告诉模型下一块从哪读。
@@ -1220,18 +1265,26 @@ def _paginate_and_wrap(
         next_index = start + delivered_page_chars if start + delivered_page_chars < total_chars else None
         truncated = next_index is not None
 
-    return {
-        "ok": True,
-        "url": target,
-        "title": title,
-        "text": wrapped,
-        "chars": len(wrapped),
-        "truncated": truncated,
-        "total_chars": total_chars,
-        "next_index": next_index,
-        "host": urlparse(target).netloc,
-        "published": published,
-        "external_content_nonce": nonce,
-        "tamper": tamper,
-        "content_policy": content_policy(),
-    }
+    # B-INJ-11 结构化工具契约：外部可控的 title/published/url/host 与正文共用
+    # 本次 nonce 逐个套紧凑包裹（title 先截长，防撑爆字节预算）；任一字段回显
+    # 本次 nonce 也汇总进 tamper。content_policy 用 ensure_policy_first 落在首键。
+    wrapped_title, wrapped_published, wrapped_url, wrapped_host, fields_tamper = _wrap_result_fields(
+        target, title, published, nonce=nonce
+    )
+    tamper = tamper or fields_tamper
+    return ensure_policy_first(
+        {
+            "ok": True,
+            "url": wrapped_url,
+            "title": wrapped_title,
+            "text": wrapped,
+            "chars": len(wrapped),
+            "truncated": truncated,
+            "total_chars": total_chars,
+            "next_index": next_index,
+            "host": wrapped_host,
+            "published": wrapped_published,
+            "external_content_nonce": nonce,
+            "tamper": tamper,
+        }
+    )
