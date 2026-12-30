@@ -38,6 +38,12 @@ cd <repo-root>
   --libreoffice-tar /path/to/libreoffice-offline.tar \
   --fonts-dir /path/to/fonts \
   --onlyoffice-tar /path/to/onlyoffice-ds.tar
+
+# aarch64（鲲鹏/飞腾 / openEuler 24.03 aarch64）：默认输出 dist-offline/xinchuang-aarch64
+./scripts/ops/offline/build-offline-bundle.sh --arch aarch64
+
+# 只看将要传给 pip download 的 --platform 列表，不下载任何东西
+./scripts/ops/offline/build-offline-bundle.sh --arch aarch64 --dry-run
 ```
 
 脚本动作：
@@ -46,6 +52,7 @@ cd <repo-root>
 2. 执行 `pip download -r <out>/requirements.txt -d <out>/wheelhouse --only-binary=:all: --no-deps --require-hashes --platform manylinux_2_38_x86_64 ... --platform manylinux_2_5_x86_64 --platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64 --python-version 3.12 --abi cp312`；
    - **`--no-deps` 必须加**：`requirements.txt` 已是 uv 导出的完整闭包，但 `backend/pyproject.toml` 的 `[tool.uv] overrides`（如 `mcp>=2.2.0`）只有 uv 认，pip 重新解依赖会因 `qoder-agent-sdk` 声明的 `mcp<2.0.0` 判 `ResolutionImpossible`；`--require-hashes` 仍按 uv 写入的 sha256 校验；
    - **`--platform` 要展开成列表**：pip 的 `--platform` 是精确 tag 匹配，只写 `manylinux_2_28_x86_64` 会漏掉只带 `manylinux2014/2_17`（如 `brotli`）或 `manylinux_2_34`（如 `caio`）tag 的 wheel；默认展开 `manylinux_2_38` 向下到 `manylinux_2_5` + legacy 别名（目标机 glibc 2.38 向下兼容），可用 `TARGET_MAX_GLIBC_MINOR` 覆盖；
+   - **`--arch aarch64` 换平台展开**：`manylinux_2_38` 向下到 `manylinux_2_5_aarch64` + `manylinux2014_aarch64`（arm 只有 `manylinux2014` 这个 legacy 别名；`manylinux2010/1` 是 x86 专属）；默认（不传 `--arch`）= `x86_64`，参数与改前逐字一致；`--arch` 同时决定默认输出目录 `dist-offline/xinchuang-<arch>`、`manifest.json` 里 `wheelhouse.arch`、`build-info.txt` 的 `target_arch`；`--dry-run` 只打印参数不下载；
 3. 若 `${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}` 存在，tar 打包为 `<out>/ms-playwright.tar.gz`；
 4. 复制可选参数传入的 `--libreoffice-tar FILE`、`--fonts-dir DIR`（到 `<out>/fonts/`）、`--onlyoffice-tar FILE`；
 5. 生成 `<out>/build-info.txt`（日期、glibc、python、git rev 等）、`<out>/manifest.json`（机器可读组件清单，见下节）与 `<out>/MANIFEST.txt`（`find <out> -type f | sort | xargs sha256sum`，不含 MANIFEST.txt 自身，但**含** manifest.json）。
@@ -123,7 +130,7 @@ tar -xzf xinchuang-x86_64.tar.gz -C /opt
 | `components[].name` | 相对离线包目录的组件路径（文件或目录：`requirements.txt` / `wheelhouse` / `ms-playwright.tar.gz` / `fonts` / `onlyoffice-ds.tar` / `build-info.txt` / 传入的 libreoffice tar 名） |
 | `components[].role` | 只允许 `required` 或 `optional`；build 脚本目前把 `requirements.txt`、`wheelhouse` 标 `required`，其余标 `optional` |
 | `components[].version` | 组件版本/标签（如 `uv-lock`、`cp312-254pkgs`、`10.0.0.1`） |
-| `components[].arch` | 目标架构（`x86_64` / `any`） |
+| `components[].arch` | 目标架构（`x86_64` / `aarch64` / `any`）：`requirements.txt` 与 `wheelhouse` 取 `--arch`；构建机直接产出的 tar（`ms-playwright.tar.gz` 等）取构建机 `uname -m`；`fonts` 固定 `any` |
 | `components[].glibc_min` | 最低 glibc（wheelhouse 由 wheel 文件名的 manylinux tag 推得；其它组件多为空或固定 2.28） |
 | `components[].sha256` | 文件的 sha256；目录用「相对路径 sha256 行排序后再哈希一次」的聚合 sha256（build 与 verify 不重算，仅作清单留档） |
 | `components[].source_url` | 来源（PyPI、Docker tag、或 offline-supplied 标记） |
@@ -148,6 +155,25 @@ bash scripts/ops/offline/verify-offline-bundle.sh --json /opt/xinchuang-x86_64
 | 无 `manifest.json` | 按原行为 | 只跑 `MANIFEST.txt` + 必需项检查 |
 
 > 若在联网机构建后又在离线包目录里手工补了文件（例如后放入 `onlyoffice-ds.tar`），需重新执行 `build-offline-bundle.sh` 或手工更新 `MANIFEST.txt`，否则 `verify-offline-bundle.sh` 会因多出未登记文件而报错。
+
+## aarch64 离线包（鲲鹏/飞腾 / openEuler 24.03 aarch64）
+
+```bash
+# 构建（联网的 x86 或 arm 机器都行：pip download --platform 是跨架构下载）
+bash scripts/ops/offline/build-offline-bundle.sh --arch aarch64
+# → dist-offline/xinchuang-aarch64/（manifest.json 的 wheelhouse.arch = "aarch64"）
+
+# 校验（在目标机或任意机器）：--arch 额外验「manifest arch 一致 + 无跨架构 wheel 污染」
+bash scripts/ops/offline/verify-offline-bundle.sh --arch aarch64 /opt/xinchuang-aarch64
+```
+
+- 平台列表：`manylinux_2_38_aarch64` 向下到 `manylinux_2_5_aarch64` + `manylinux2014_aarch64`（默认 `TARGET_MAX_GLIBC_MINOR=38`，与麒麟 V11 / openEuler 24.03 的 glibc 2.38 同代）。
+- 与 x86_64 的差异：`caio==1.0.0`（经 `fastmcp-slim` → `aiofile` 进入生产闭包）只有 `manylinux_2_34` 的 aarch64 轮子，必须包含 `manylinux_2_34_aarch64` 才下得到；`onnxruntime` / `opencv-python-headless` / `pymupdf` / `psycopg-binary` 的 aarch64 轮子在 `manylinux_2_28` / `manylinux_2_17`。
+- CI 证明：`.github/workflows/aarch64-ci.yml` 在 GitHub 免费 arm64 runner（`ubuntu-24.04-arm`）上：
+  1. `uv export --frozen --no-dev` → `uv pip compile --python-platform aarch64-manylinux_2_34 --python-version 3.12 --only-binary :all: --no-deps` 解析全部生产闭包（实测 254 包）；
+  2. 新建 venv 真装 + `import` 冒烟 `onnxruntime / cv2 / fitz / psycopg / cryptography / numpy / caio`。
+- **整机未实测**：尚未在真实 aarch64 服务器跑「解包 → 装系统包 → venv 离线安装 → 启服务 → 浏览器回归」全链路（见 `scripts/ops/xinchuang/SUPPORT_MATRIX.md` 的 openEuler 24.03 aarch64 行）。
+- `ms-playwright.tar.gz` 是按构建机自己 `~/.cache/ms-playwright` 打包的，**架构与构建机一致**：在 x86 构建机上跑 `--arch aarch64` 时该 tar 仍是 x86_64 Chromium（脚本仍会打进去，属已知限制：arm 目标机请再另备 arm64 Chromium 包，或设 `PLAYWRIGHT_BROWSERS_PATH` 指向空目录跳过）。
 
 ## 实测结果（2026-12-30，Ubuntu 26.04 宿主机构建 + 校验）
 
