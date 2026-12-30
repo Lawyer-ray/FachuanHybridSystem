@@ -41,7 +41,9 @@ hint_for_pkg() {
 
 pkg_available_apt() {
   local pkg="$1" out
-  out=$(apt-cache policy "${pkg}" 2>/dev/null || true)
+  # LC_ALL=C：apt-cache 会按系统 locale 本地化字段名（麒麟桌面中文 locale 下是「已安装：/候选：」），
+  # 不强制 C locale 时正则会全部匹配失败 → 把已装依赖误报成缺失并退出 1。
+  out=$(LC_ALL=C apt-cache policy "${pkg}" 2>/dev/null || true)
   [[ -n "${out}" ]] || return 1
   printf '%s\n' "${out}" | grep -Eq '^[[:space:]]*(Installed|Candidate):[[:space:]]+[^[:space:](]'
 }
@@ -59,7 +61,7 @@ check_pkg() {
   local pkg="$1" level="$2" ver=""
   if "${PKG_CHECK_FN}" "${pkg}"; then
     if [[ "${PKG_MANAGER}" == "apt-cache" ]]; then
-      ver=$(apt-cache policy "${pkg}" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+      ver=$(LC_ALL=C apt-cache policy "${pkg}" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
       [[ -n "${ver}" ]] && echo "  ✓ ${pkg}（候选 ${ver}）" || echo "  ✓ ${pkg}"
     else
       echo "  ✓ ${pkg}"
@@ -92,7 +94,9 @@ fi
 
 # ── /usr 是否只读（ostree 不可变系统） ───────────────────────
 section "不可变文件系统（/usr 与 ostree）"
-usr_mount=$(mount 2>/dev/null | grep ' /usr ' | head -1 || true)
+# 麒麟 V11 的 /usr 有两层挂载：底层 ext4 (ro) + 上层 ostree overlay (rw，维护模式可写)。
+# 生效的是 mount 输出里最后一条（最上层），用 tail -1 而不是 head -1。
+usr_mount=$(mount 2>/dev/null | grep ' /usr ' | tail -1 || true)
 if [[ -n "${usr_mount}" ]]; then
   if printf '%s\n' "${usr_mount}" | grep -qE '\(ro[,)]'; then
     echo "⚠ /usr 为只读挂载：${usr_mount}"
@@ -193,7 +197,7 @@ if [[ -d "${REPO_ROOT}/backend" ]]; then
     echo "  automation 部分路由（如财产保全询价）不会注册；部署包请先 git submodule update --init 再对工作树打包"
   fi
 else
-  echo "（未在仓库内运行：${REPO_ROOT}/backend 不存在，跳过）"
+  echo "（未在仓库内运行：${REPO_ROOT%/}/backend 不存在，跳过）"
 fi
 
 # ── 依赖可得性 ───────────────────────────────────────────────
@@ -245,7 +249,7 @@ else
   echo "可选依赖无缺失。"
 fi
 if [[ "${IMMUTABLE}" == "1" ]]; then
-  echo "注意：当前系统 /usr 只读（ostree 不可变），安装系统包前须进入维护模式（OpenMaintainMode + 重启）。"
+  echo "注意：当前系统为 ostree 不可变（或 /usr 只读），安装系统包前须进入维护模式（OpenMaintainMode + 重启）。"
 fi
 
 section "结论"
