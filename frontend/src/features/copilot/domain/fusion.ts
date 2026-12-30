@@ -101,6 +101,7 @@ const UNSCORED_LABELS: Record<UnscoredReason, string> = {
   timeout: 'judge 超时',
   judge_error: 'judge 调用失败',
   empty_response: 'judge 返回空正文',
+  fabricated_quote: '引文不在原文中',
 }
 
 /**

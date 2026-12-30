@@ -9,6 +9,7 @@ DoD ③：某栏整栏报错 → 该栏 ``valid == 0`` 且 ``score is None``；*
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 import pytest
@@ -70,7 +71,7 @@ class _ScriptedJudge:
             mixed_hit = bool(self.mixed) and f"[BEGIN {self.mixed} (" in prompt and "加分 B" in prompt
             met = not mixed_hit and "负分 不该发生" not in prompt
             return JudgeReply(
-                content=f'{{"criteria_met": {str(met).lower()}, "explanation": "ok", "evidence_quote": "q"}}',
+                content=f'{{"criteria_met": {str(met).lower()}, "explanation": "ok", "evidence_quote": "回答"}}',
                 model=judge_model,
             )
         finally:
@@ -177,7 +178,7 @@ class _RecordingJudge:
         if _is_entail_prompt(prompt):
             return JudgeReply(content='{"entails": false, "why": "桩"}', model=judge_model)
         return JudgeReply(
-            content='{"criteria_met": true, "explanation": "ok", "evidence_quote": "q"}',
+            content='{"criteria_met": true, "explanation": "ok", "evidence_quote": "回答"}',
             model=judge_model,
         )
 
@@ -251,7 +252,7 @@ class _ClusteringJudge:
         self.calls += 1
         if not _is_entail_prompt(prompt):
             return JudgeReply(
-                content='{"criteria_met": true, "explanation": "ok", "evidence_quote": "q"}',
+                content='{"criteria_met": true, "explanation": "ok", "evidence_quote": "回答"}',
                 model=judge_model,
             )
         self.entail_calls += 1
@@ -380,3 +381,119 @@ class TestClustering:
 
         assert review.clusters == []
         assert review.clusters_error == "无可用评审模型"
+
+
+class _QuoteJudge:
+    """按注入的 ``evidence_quote`` 打分；其余字段固定，便于看证据闸怎么改判定。"""
+
+    def __init__(self, quote: str, *, met: bool | None = True, explanation: str = "编的理由") -> None:
+        self.quote = quote
+        self.met = met
+        self.explanation = explanation
+
+    async def __call__(self, prompt: str, judge_model: str) -> JudgeReply:
+        if _is_entail_prompt(prompt):
+            return JudgeReply(content='{"entails": false, "why": "桩"}', model=judge_model)
+        content = json.dumps(
+            {"criteria_met": self.met, "explanation": self.explanation, "evidence_quote": self.quote},
+            ensure_ascii=False,
+        )
+        return JudgeReply(content=content, model=judge_model)
+
+
+_SUBMISSION = "回答：建议把违约金改为日万分之五，并保留解除权。"
+
+
+class TestEvidenceQuoteGate:
+    """evidence_quote 子串证据闸：引文不在候选原文里 → 降级 ``fabricated_quote``。"""
+
+    @pytest.mark.asyncio
+    async def test_fabricated_quote_downgrades_to_unscored(self) -> None:
+        judge = _QuoteJudge("这句话原文里根本没有出现过，是编的")
+
+        review = await jury.run_jury(
+            session_id="s-1",
+            turn=1,
+            task="问题",
+            answers={"good": _SUBMISSION},
+            rubric=[RubricItem(id="a", criterion="加分 A", points=2)],
+            judge_models=["judge-a"],
+            call_judge=judge,
+        )
+
+        verdict = review.verdicts[0]
+        assert verdict.criteria_met is None
+        assert verdict.unscored_reason == "fabricated_quote"
+        # 律师要能看到 judge 编了什么：explanation / evidence_quote 原样保留。
+        assert verdict.evidence_quote == "这句话原文里根本没有出现过，是编的"
+        assert verdict.explanation == "编的理由"
+        assert review.lanes[0].valid == 0
+        assert review.lanes[0].score is None
+
+    @pytest.mark.asyncio
+    async def test_real_substring_quote_keeps_verdict(self) -> None:
+        judge = _QuoteJudge("把违约金改为日万分之五")
+
+        review = await jury.run_jury(
+            session_id="s-1",
+            turn=1,
+            task="问题",
+            answers={"good": _SUBMISSION},
+            rubric=[RubricItem(id="a", criterion="加分 A", points=2)],
+            judge_models=["judge-a"],
+            call_judge=judge,
+        )
+
+        verdict = review.verdicts[0]
+        assert verdict.criteria_met is True
+        assert verdict.unscored_reason == ""
+
+    @pytest.mark.asyncio
+    async def test_empty_quote_does_not_downgrade(self) -> None:
+        judge = _QuoteJudge("")
+
+        review = await jury.run_jury(
+            session_id="s-1",
+            turn=1,
+            task="问题",
+            answers={"good": _SUBMISSION},
+            rubric=[RubricItem(id="a", criterion="加分 A", points=2)],
+            judge_models=["judge-a"],
+            call_judge=judge,
+        )
+
+        assert review.verdicts[0].criteria_met is True
+        assert review.verdicts[0].unscored_reason == ""
+
+    @pytest.mark.asyncio
+    async def test_already_unscored_verdict_is_untouched(self) -> None:
+        judge = _QuoteJudge("编的引文", met=None)
+
+        review = await jury.run_jury(
+            session_id="s-1",
+            turn=1,
+            task="问题",
+            answers={"good": _SUBMISSION},
+            rubric=[RubricItem(id="a", criterion="加分 A", points=2)],
+            judge_models=["judge-a"],
+            call_judge=judge,
+        )
+
+        # criteria_met is None 的本来就不进分母，原因不该被覆盖成 fabricated_quote。
+        assert review.verdicts[0].criteria_met is None
+        assert review.verdicts[0].unscored_reason != "fabricated_quote"
+
+    def test_truncated_long_quote_matches_by_prefix(self) -> None:
+        submission = "甲" * 40 + "这一段是原文中间的一段比较长的句子用来做前缀匹配的测试内容" + "乙" * 40
+        # judge 截断加省略号：完整引文不在原文，但去引号/省略号后的前 50 字符在。
+        quote = "“" + submission[30:90] + "…”"
+
+        assert quote not in submission
+        assert jury._quote_in_submission(quote, submission) is True
+
+    def test_short_quote_has_no_prefix_leniency(self) -> None:
+        submission = "回答：建议把违约金改为日万分之五。"
+        # 不足 20 字符的前缀不作宽松判据，避免「的」这类短碎片蒙混过关。
+        assert jury._quote_in_submission("“短引文”…", submission) is False
+        assert jury._quote_in_submission("回答", submission) is True
+        assert jury._quote_in_submission("  回答  ", f"  {submission}  ") is True

@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import weakref
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import cast
 from weakref import WeakKeyDictionary
 
@@ -46,6 +47,11 @@ _JUDGE_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.Referenc
 )
 #: ``Review.clusters_error`` 的上限（模型列是 200 字符）。
 CLUSTERS_ERROR_LIMIT = 200
+#: 引文前缀宽松匹配：judge 常把长引文截断加省略号，去掉首尾引号/省略号后取前 N 字符做前缀。
+#: 前缀短于下限时几乎必然命中原文（如"的"），不能当判据。
+QUOTE_PREFIX_LEN = 50
+QUOTE_PREFIX_MIN_LEN = 20
+_QUOTE_STRIP_CHARS = " \t\r\n\"'“”‘’「」『』….…"
 
 
 def _judge_semaphore() -> asyncio.Semaphore:
@@ -80,6 +86,39 @@ def _candidate_channel(index: int) -> str:
     return f"Candidate_{letter}{suffix}"
 
 
+def _quote_in_submission(quote: str, submission: str) -> bool:
+    """judge 给的 ``evidence_quote`` 是否真在候选原文里。
+
+    空引文视为通过（很多正向判定不必引用）；否则先查完整子串，再查去掉首尾引号/省略号
+    后的前 ``QUOTE_PREFIX_LEN`` 字符（长度 ≥ ``QUOTE_PREFIX_MIN_LEN`` 才作数）。
+    """
+    quote = quote.strip()
+    if not quote:
+        return True
+    haystack = submission.strip()
+    if quote in haystack:
+        return True
+    prefix = quote.strip(_QUOTE_STRIP_CHARS)[:QUOTE_PREFIX_LEN]
+    return len(prefix) >= QUOTE_PREFIX_MIN_LEN and prefix in haystack
+
+
+def _gate_evidence_quote(outcome: JudgeOutcome, submission: str) -> JudgeOutcome:
+    """子串证据闸：引文不在候选原文里 → 判定降级为 ``fabricated_quote``。
+
+    保留 explanation / evidence_quote 原样，方便律师看 judge 编了什么。
+    ``criteria_met is None`` 的不动（本来就不进分母）。
+    """
+    parsed = outcome.parsed
+    if parsed.criteria_met is None:
+        return outcome
+    if _quote_in_submission(parsed.evidence_quote, submission):
+        return outcome
+    return replace(
+        outcome,
+        parsed=replace(parsed, criteria_met=None, unscored_reason="fabricated_quote"),
+    )
+
+
 async def _judge_lane_item(
     *,
     lane: str,
@@ -112,6 +151,7 @@ async def _judge_lane_item(
             judge_models=judge_models,
             call_judge=call_judge,
         )
+    outcome = _gate_evidence_quote(outcome, submission)
     return _to_contract(lane, item, outcome), outcome
 
 
