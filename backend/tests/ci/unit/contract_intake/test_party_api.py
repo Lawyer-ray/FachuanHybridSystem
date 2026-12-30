@@ -84,6 +84,7 @@ class TestAuthAndPermission:
     def test_anonymous_rejected(self, db: object) -> None:
         response = Client().post(URL, {"file": _upload("a.png")})
         assert response.status_code == 401
+        assert "parties" not in response.text
 
     def test_no_create_permission_403(self, http: Client, monkeypatch: pytest.MonkeyPatch) -> None:
         from apps.contracts.api import intake_api
@@ -120,6 +121,7 @@ class TestUploadValidation:
     def test_disallowed_extensions_rejected(self, http: Client, name: str) -> None:
         response = http.post(URL, {"file": _upload(name)})
         assert response.status_code == 400
+        assert "INVALID_FILE_TYPE" in response.text
 
     def test_oversize_rejected(self, http: Client, monkeypatch: pytest.MonkeyPatch) -> None:
         from apps.contracts.services.contract.intake import party_extract
@@ -127,6 +129,7 @@ class TestUploadValidation:
         monkeypatch.setattr(party_extract, "MAX_UPLOAD_BYTES", 10)
         response = http.post(URL, {"file": _upload("big.png", b"x" * 100)})
         assert response.status_code == 400
+        assert "FILE_TOO_LARGE" in response.text
 
     def test_temp_file_under_tmp_party_intake(self, http: Client, monkeypatch: pytest.MonkeyPatch) -> None:
         from django.conf import settings
