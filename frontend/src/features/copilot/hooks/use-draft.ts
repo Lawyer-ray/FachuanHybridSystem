@@ -15,7 +15,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { clearDraft, readDraft, storeDraft } from '../persistence'
+import { clearDraft, currentDraftEpoch, readDraft, storeDraft } from '../persistence'
 
 /** 去抖窗口（ms）：比人手停顿短、比连续输入长 */
 const WRITE_DEBOUNCE_MS = 300
@@ -25,14 +25,29 @@ export function useDraft(sessionId: string | null): [string, Dispatch<SetStateAc
   const latest = useRef(text)
   const sessionRef = useRef(sessionId)
   const timerRef = useRef<number | null>(null)
+  // 登出清理（clearAllDrafts）会推进代数：记下挂载时那一代，写盘前核对。
+  // 不核对的后果：reset() 刚把 copilot:draft:* 删完，已挂载输入框卸载时的
+  // flush() 又把内存里的上一账号文本写回同一键（导航走 transition，卸载晚于清理）。
+  const epochRef = useRef(currentDraftEpoch())
+
+  /** 只把**当前这一代**的草稿写回 localStorage；跨过登出清理的内存文本一律丢弃 */
+  const persistLatest = useCallback(() => {
+    const epoch = currentDraftEpoch()
+    if (epochRef.current !== epoch) {
+      epochRef.current = epoch
+      latest.current = ''
+      return
+    }
+    storeDraft(sessionRef.current, latest.current)
+  }, [])
 
   const flush = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
     }
-    storeDraft(sessionRef.current, latest.current)
-  }, [])
+    persistLatest()
+  }, [persistLatest])
 
   // 切会话：先把旧会话的草稿落盘，再载入新会话的草稿
   useEffect(() => {
@@ -52,15 +67,22 @@ export function useDraft(sessionId: string | null): [string, Dispatch<SetStateAc
   // 与 useState 同形（支持函数式更新）：Composer 的斜杠菜单/选区 intake 都按
   // React setState 的签名在调用，换实现不能让调用方改签名
   const update = useCallback<Dispatch<SetStateAction<string>>>((next) => {
+    const epoch = currentDraftEpoch()
+    if (epochRef.current !== epoch) {
+      // 中间发生过登出清理：上一代内存文本作废，本次输入接新一代（函数式更新也
+      // 从空串起算，不会把上一账号的草稿拼接进来）
+      epochRef.current = epoch
+      latest.current = ''
+    }
     const value = typeof next === 'function' ? next(latest.current) : next
     latest.current = value
     setText(value)
     if (timerRef.current !== null) window.clearTimeout(timerRef.current)
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
-      storeDraft(sessionRef.current, latest.current)
+      persistLatest()
     }, WRITE_DEBOUNCE_MS)
-  }, [])
+  }, [persistLatest])
 
   return [text, update]
 }

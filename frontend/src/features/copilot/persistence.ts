@@ -101,6 +101,40 @@ export function clearDraft(sessionId: string | null): void {
   storeDraft(sessionId, '')
 }
 
+/**
+ * 草稿清理代数：`clearAllDrafts()` 每调用一次 +1。
+ *
+ * 为什么需要它：登出 / 401 清空 localStorage 草稿时，已经挂载的输入框可能还在
+ * 内存里拿着上一个账号的文字；它的切会话 / 卸载 effect 会 `flush()` 把这份文本
+ * 写回去，等于刚清完又原样长回来。`useDraft` 在挂载时记下当时的代数，flush
+ * 时若代数已变（期间发生过清理）就丢弃这份内存文本，不写回。
+ */
+let draftEpoch = 0
+
+/** 读当前草稿清理代数（`useDraft` 用来识别「这份内存草稿是否属于已清理的一代」） */
+export function currentDraftEpoch(): number {
+  return draftEpoch
+}
+
+/**
+ * 登出 / 401 时清空全部会话草稿（`copilot:draft:*`）。
+ *
+ * 为什么不能只清 `new` 键：律师在多个会话里留过未发送的案情原文（最多保留
+ * DRAFT_LIMIT 个），它们同样是上一个账号的内容；同一浏览器换账号后，下一个
+ * 账号打开任一历史会话就会在输入框里读到。与 `clearNewAnswerSelection` 同一条
+ * 登出链路（`reset()` → `resetAllClientState`），只删本域前缀，不碰其他键。
+ */
+export function clearAllDrafts(): void {
+  draftEpoch += 1
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(DRAFT_PREFIX)) localStorage.removeItem(key)
+    }
+  } catch {
+    /* 无 localStorage 环境忽略 */
+  }
+}
+
 export function readStoredRailOpen(): boolean {
   try {
     return localStorage.getItem(RAIL_KEY) !== '0'

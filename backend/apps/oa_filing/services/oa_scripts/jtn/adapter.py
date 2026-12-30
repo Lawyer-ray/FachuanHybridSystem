@@ -1408,6 +1408,113 @@ class JTNAdapter(
 
         return cookie_injector, prepare
 
+    def build_archive_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+        description: str = "详见卷宗",
+        file_paths: list[str] | None = None,
+        project_id: str = "",
+    ) -> tuple[Any, Any]:
+        """构造归档远程接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        不触库：cookie_injector 只读磁盘缓存 + 纯 HTTP 无感续期；prepare 执行
+        登录态失效兜底 → 直达/案号搜索 → 填小结 → 尝试上传（不点保存）。登录态缺失/失效
+        直接抛 ``OASessionMissingError``（无头会话绝不阻塞等 180s 扫码）。
+        """
+        from apps.oa_filing.services.invoice_prefill import OASessionMissingError
+        from apps.oa_filing.services.oa_scripts.jtn.archive import JtnArchiveScript
+        from apps.oa_filing.services.oa_scripts.jtn.archive.constants import ARCHIVE_PAGE_URL
+        from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import fetch_headless_cookies
+
+        account = str(credential.account)
+        password = str(credential.password)
+        script = JtnArchiveScript(account=account, password=password)
+        auth = script._auth
+        files = list(file_paths or [])
+
+        async def cookie_injector(context: Any) -> None:
+            cached = auth.load_cookies()
+            if not cached:
+                cached = await fetch_headless_cookies(
+                    auth, account=account, password=password, probe_url=ARCHIVE_PAGE_URL
+                )
+            if not cached:
+                raise OASessionMissingError()
+            await inject_to_context(context, cached)
+
+        async def prepare(page: Any, context: Any) -> None:
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                refreshed = await fetch_headless_cookies(
+                    auth, account=account, password=password, probe_url=ARCHIVE_PAGE_URL
+                )
+                if not refreshed:
+                    raise OASessionMissingError()
+                await inject_to_context(context, refreshed)
+                await page.goto(ARCHIVE_PAGE_URL, wait_until="domcontentloaded", timeout=30_000)
+                if "login" in str(getattr(page, "url", "") or "").lower():
+                    raise OASessionMissingError()
+            await script.prepare_archive_page(
+                page,
+                context,
+                oa_case_number=oa_case_number,
+                description=description,
+                file_paths=files,
+                project_id=project_id,
+            )
+
+        return cookie_injector, prepare
+
+    def build_stamp_takeover_hooks(
+        self,
+        credential: Any,
+        *,
+        oa_case_number: str = "",
+    ) -> tuple[Any, Any]:
+        """构造用印远程接管会话的两个可选钩子：cookie_injector(context) / prepare(page, context)。
+
+        不触库：cookie_injector 只读磁盘缓存 + 纯 HTTP 无感续期；prepare 执行
+        登录态失效兜底 → 进用印页 → 搜案 → 填表（不点保存、不上传）。登录态缺失/失效
+        直接抛 ``OASessionMissingError``（无头会话绝不阻塞等 180s 扫码）。
+        """
+        from apps.oa_filing.services.invoice_prefill import OASessionMissingError
+        from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import fetch_headless_cookies
+        from apps.oa_filing.services.oa_scripts.jtn.stamp import JtnStampScript
+        from apps.oa_filing.services.oa_scripts.jtn.stamp.constants import STAMP_PAGE_URL
+
+        account = str(credential.account)
+        password = str(credential.password)
+        script = JtnStampScript(account=account, password=password)
+        auth = script._auth
+
+        async def cookie_injector(context: Any) -> None:
+            cached = auth.load_cookies()
+            if not cached:
+                cached = await fetch_headless_cookies(
+                    auth, account=account, password=password, probe_url=STAMP_PAGE_URL
+                )
+            if not cached:
+                raise OASessionMissingError()
+            await inject_to_context(context, cached)
+
+        async def prepare(page: Any, context: Any) -> None:
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                refreshed = await fetch_headless_cookies(
+                    auth, account=account, password=password, probe_url=STAMP_PAGE_URL
+                )
+                if not refreshed:
+                    raise OASessionMissingError()
+                await inject_to_context(context, refreshed)
+                await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=30_000)
+                if "login" in str(getattr(page, "url", "") or "").lower():
+                    raise OASessionMissingError()
+            await script.prepare_stamp_page(page, context, oa_case_number=oa_case_number)
+
+        return cookie_injector, prepare
+
     async def open_stamp_page(
         self,
         credential: Any,

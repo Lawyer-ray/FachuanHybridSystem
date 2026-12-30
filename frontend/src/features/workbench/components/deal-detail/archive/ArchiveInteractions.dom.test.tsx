@@ -22,6 +22,8 @@ const api = vi.hoisted(() => ({
   deleteArchiveMaterial: vi.fn(),
   learnArchiveRules: vi.fn(),
   openArchiveInOA: vi.fn(),
+  startArchiveTakeover: vi.fn(),
+  startStampTakeover: vi.fn(),
   generateArchiveFolder: vi.fn(),
   syncCaseMaterials: vi.fn(),
   scaleArchiveToA4: vi.fn(),

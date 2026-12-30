@@ -17,6 +17,7 @@ from apps.core.services.browser import (
     create_browser_async,
     create_browser_async_manual,
 )
+from apps.oa_filing.services.invoice_prefill import OASessionMissingError
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
 from ..auth.service import JtnAuthService
@@ -405,6 +406,44 @@ class PlaywrightStampMixin:  # pragma: no cover
     # 打开页面并填写（不上传、不保存）
     # ------------------------------------------------------------------
 
+    async def prepare_stamp_page(
+        self: Any,
+        page: Any,
+        context: Any,
+        *,
+        oa_case_number: str = "",
+        already_on_target: bool = False,
+    ) -> None:
+        """在外部传入的 page/context 上完成：进用印页 → 搜案 → 填表（不点保存、不上传）。
+
+        供无头接管会话使用，也被 ``_open_page`` 复用（同一套填写口径，避免两套漂移）。
+        登录态失效直接抛 ``OASessionMissingError``（无头会话绝不阻塞等 180s 扫码）。
+        表单口径与 :meth:`_fill_stamp_form` 完全一致：文档类型=所函、公章+电子公章、
+        份数 DEFAULT_STAMP_COPIES；保存按钮留给律师在接管里核对后自己点。
+        """
+        if not already_on_target:
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+            await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=30_000)
+            if "login" in str(getattr(page, "url", "") or "").lower():
+                raise OASessionMissingError()
+            await page.wait_for_selector(f"xpath={XPATH_SEARCH_CASE_BTN}", timeout=15_000)
+
+        if oa_case_number:
+            await self._search_and_select_case(page, oa_case_number)
+            await self._fill_stamp_form(
+                page,
+                StampFormData(
+                    oa_case_number=oa_case_number,
+                    file_path="",
+                    file_type="所函",
+                    stamp_types=["公章", "电子公章"],
+                    stamp_copies=DEFAULT_STAMP_COPIES,
+                ),
+            )
+
+        logger.info("盖章表单已填写完成")
+
     async def _open_page(self: Any, oa_case_number: str) -> BrowserSessionHandle:
         """打开盖章页面，登录→搜索案件→填表，返回浏览器会话句柄（长生命周期）。"""
         session = await create_browser_async_manual("jtn")
@@ -418,21 +457,14 @@ class PlaywrightStampMixin:  # pragma: no cover
             if not already_on_target:
                 await self._navigate_to_stamp_page(page)
 
-            if oa_case_number:
-                await self._search_and_select_case(page, oa_case_number)
-                # 与单次申请共用同一填写口径，避免两套逻辑漂移
-                await self._fill_stamp_form(
-                    page,
-                    StampFormData(
-                        oa_case_number=oa_case_number,
-                        file_path="",
-                        file_type="所函",
-                        stamp_types=["公章", "电子公章"],
-                        stamp_copies=DEFAULT_STAMP_COPIES,
-                    ),
-                )
+            await self.prepare_stamp_page(
+                page,
+                session.context,
+                oa_case_number=oa_case_number,
+                already_on_target=True,
+            )
 
-            logger.info("盖章表单已填写完成")
+            logger.info("盖章页面已打开并填写完成")
             return session
 
         except Exception:

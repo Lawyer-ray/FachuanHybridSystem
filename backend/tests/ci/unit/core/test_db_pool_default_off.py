@@ -30,9 +30,13 @@ _ALLOWED_CALLS = {
     "core/infrastructure/db_workers.py": ["db_worker(fn)"],
     "finance_doc_sorting/services/classifier.py": ["self._detect_orientation_and_text"],
     "litigation_ai/api/mock_trial_api.py": ["Path(file_path).read_bytes"],
-    # 申请开票接管：浏览器启动 + cookie 注入 + 预填阻塞几十秒，不能挤主事件循环；
+    # 开票/归档/用印接管：浏览器启动 + cookie 注入 + 预填阻塞几十秒，不能挤主事件循环；
     # 预填载荷/权限/凭证/能力探测已在请求线程算好，本调用不触库（Playwright 线程）。
-    "oa_filing/api/archive_api.py": ["_start_invoice_takeover_session"],
+    "oa_filing/api/archive_api.py": [
+        "_start_takeover_session",
+        "_start_takeover_session",
+        "_start_takeover_session",
+    ],
 }
 
 
