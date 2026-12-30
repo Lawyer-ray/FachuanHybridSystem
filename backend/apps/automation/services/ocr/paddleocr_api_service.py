@@ -25,7 +25,12 @@ import httpx
 
 from apps.core.http.safe_outbound import pinned_request_parts
 from apps.core.services.system_config_service import SystemConfigService
-from apps.core.utils.outbound_guard import ALLOWED_HTTPS_PORTS, OutboundTargetError, validate_outbound_url
+from apps.core.utils.outbound_guard import (
+    ALLOWED_HTTPS_PORTS,
+    OutboundTargetError,
+    ValidatedOutboundURL,
+    validate_outbound_url,
+)
 from apps.document_parsing.services.credential_pool import failure_reason_of_active_exception, get_credential_pool
 
 # 拆分后的原地 re-export：实现已下沉到兄弟模块，路径不变——调用方与单测
@@ -260,6 +265,33 @@ def _build_async_http_transport() -> httpx.AsyncHTTPTransport:
     return httpx.AsyncHTTPTransport(retries=_HTTP_CONNECT_RETRIES)
 
 
+def _validate_paddleocr_outbound_url(url: str, *, label: str) -> ValidatedOutboundURL:
+    """PaddleOCR 出站 URL 统一强校验（仅 https + 443 + 全部解析地址公网）。
+
+    028-be-automation-2（2026-12-30 复审）：``PADDLEOCR_JOB_API_URL``（管理员配置）与
+    轮询响应里的 ``resultUrl.jsonUrl``（上游可控）都会进入出站请求，之前直接交给
+    ``follow_redirects=True`` 的 Client，既没校验协议/公网地址，也会跟着 3xx 跳到内网/
+    元数据地址。这里与同文件 ``download_images``（R2-03）统一口径，失败按现有异常类型
+    包装成 ``RuntimeError``（调用方/凭证池按 RuntimeError 记失败档位）。
+    """
+    try:
+        return validate_outbound_url(
+            url,
+            schemes=("https",),
+            allowed_ports=ALLOWED_HTTPS_PORTS,
+        )
+    except OutboundTargetError as exc:
+        raise RuntimeError(f"PaddleOCR {label} 未通过出站安全校验: {exc}") from exc
+
+
+def _pinned_request_kwargs(pinned_headers: dict[str, str], extensions: dict[str, Any]) -> dict[str, Any]:
+    """把 ``pinned_request_parts`` 的产出转成请求 kwargs；无 SNI 扩展时不传空 extensions。"""
+    kwargs: dict[str, Any] = {"headers": pinned_headers}
+    if extensions:
+        kwargs["extensions"] = extensions
+    return kwargs
+
+
 class PaddleOCRApiEngine:
     """PaddleOCR API 云端引擎"""
 
@@ -438,6 +470,14 @@ class PaddleOCRApiEngine:
         if not self._is_configured():
             raise RuntimeError("PaddleOCR API 未配置：请先在系统配置中设置 API URL 和 Token")
 
+        # API URL 来自系统配置（管理员可改），请求前先过 outbound_guard 并钉 IP：
+        # 仅 https + 443 + 公网地址，防误配/被改成内网或元数据地址；钉 IP 消除 DNS rebinding。
+        api_url = self.api_url
+        api_target = _validate_paddleocr_outbound_url(api_url, label="API URL")
+        pinned_api_url, api_pin_headers, api_extensions = pinned_request_parts(
+            httpx.URL(api_target.url), api_target.pinned_ip
+        )
+
         model = self.model
         file_type = _FILE_TYPE_PDF if is_pdf else _FILE_TYPE_IMAGE
 
@@ -521,10 +561,19 @@ class PaddleOCRApiEngine:
             with httpx.Client(
                 timeout=_build_http_timeout(_HTTP_SUBMIT_READ_TIMEOUT_SECONDS),
                 transport=_build_http_transport(),
-                follow_redirects=True,
+                # 028-be-automation-2：禁跟随重定向（3xx 显式失败，不被带去内网/元数据地址）；
+                # trust_env=False 不读 HTTP(S)_PROXY，避免请求绕到部署环境代理而非已校验目标。
+                follow_redirects=False,
+                trust_env=False,
             ) as client:
-                # 提交 Job
-                response = client.post(self.api_url, headers=headers, data=data, files=files)
+                # 提交 Job（钉已校验 IP；Host/SNI 保留原域名）
+                response = client.post(
+                    pinned_api_url,
+                    headers={**headers, **api_pin_headers},
+                    data=data,
+                    files=files,
+                    extensions=api_extensions,
+                )
                 resp_data = self._validate_submit_response(response)
                 job_id = resp_data["data"]["jobId"]
 
@@ -537,7 +586,11 @@ class PaddleOCRApiEngine:
                         raise RuntimeError(f"PaddleOCR API Job 超时（{job_timeout:.0f}s）")
 
                     try:
-                        poll_resp = client.get(f"{self.api_url}/{job_id}", headers=headers)
+                        poll_resp = client.get(
+                            f"{pinned_api_url}/{job_id}",
+                            headers={**headers, **api_pin_headers},
+                            extensions=api_extensions,
+                        )
                     except httpx.TransportError as exc:
                         # 网络抖动（读超时、连接被对端关闭）不等于任务失败：
                         # Job 还在服务端跑着，下一轮很可能就恢复了。
@@ -590,8 +643,17 @@ class PaddleOCRApiEngine:
                         # - 传图片：单行完整 JSON（`{logId, result:{...}}`）
                         # - 传 PDF：**多行 JSONL**（每行带一部分页）
                         # 所以不能假定单行：_parse_job_result 先试完整 JSON，失败再逐行解。
+                        # jsonUrl 取自上游响应（外部可控）：与 download_images 同口径先过
+                        # outbound_guard（仅 https + 443 + 公网地址）再钉 IP 请求；Client 已
+                        # follow_redirects=False，3xx 会被 _validate_result_download 拒掉。
+                        result_target = _validate_paddleocr_outbound_url(jsonl_url, label="结果下载 URL")
+                        pinned_result_url, result_pin_headers, result_extensions = pinned_request_parts(
+                            httpx.URL(result_target.url), result_target.pinned_ip
+                        )
                         result_resp = client.get(
-                            jsonl_url, timeout=_build_http_timeout(_HTTP_POLL_READ_TIMEOUT_SECONDS)
+                            pinned_result_url,
+                            timeout=_build_http_timeout(_HTTP_POLL_READ_TIMEOUT_SECONDS),
+                            **_pinned_request_kwargs(result_pin_headers, result_extensions),
                         )
                         # 下载失败（403/5xx/网关错误页）必须在解析前抛出，否则会被当成空结果。
                         self._validate_result_download(result_resp)
@@ -1155,6 +1217,13 @@ class PaddleOCRApiEngine:
         if not self._is_configured():
             raise RuntimeError("PaddleOCR API 未配置：请先在系统配置中设置 API URL 和 Token")
 
+        # 与同步版同口径：API URL 请求前先过 outbound_guard 并钉 IP（见 _validate_paddleocr_outbound_url）。
+        api_url = self.api_url
+        api_target = _validate_paddleocr_outbound_url(api_url, label="API URL")
+        pinned_api_url, api_pin_headers, api_extensions = pinned_request_parts(
+            httpx.URL(api_target.url), api_target.pinned_ip
+        )
+
         model = self.model
         file_type = _FILE_TYPE_PDF if is_pdf else _FILE_TYPE_IMAGE
 
@@ -1222,10 +1291,18 @@ class PaddleOCRApiEngine:
             async with httpx.AsyncClient(
                 timeout=_build_http_timeout(_HTTP_SUBMIT_READ_TIMEOUT_SECONDS),
                 transport=_build_async_http_transport(),
-                follow_redirects=True,
+                # 同同步版：禁跟随重定向、不读环境代理（028-be-automation-2）。
+                follow_redirects=False,
+                trust_env=False,
             ) as client:
-                # 提交 Job
-                response = await client.post(self.api_url, headers=headers, data=data, files=files)
+                # 提交 Job（钉已校验 IP；Host/SNI 保留原域名）
+                response = await client.post(
+                    pinned_api_url,
+                    headers={**headers, **api_pin_headers},
+                    data=data,
+                    files=files,
+                    extensions=api_extensions,
+                )
                 resp_data = self._validate_submit_response(response)
                 job_id = resp_data["data"]["jobId"]
 
@@ -1238,7 +1315,11 @@ class PaddleOCRApiEngine:
                         raise RuntimeError(f"PaddleOCR API 异步 Job 超时（{job_timeout:.0f}s）")
 
                     try:
-                        poll_resp = await client.get(f"{self.api_url}/{job_id}", headers=headers)
+                        poll_resp = await client.get(
+                            f"{pinned_api_url}/{job_id}",
+                            headers={**headers, **api_pin_headers},
+                            extensions=api_extensions,
+                        )
                     except httpx.TransportError as exc:
                         consecutive_failures += 1
                         logger.warning(
@@ -1283,9 +1364,16 @@ class PaddleOCRApiEngine:
                         if not jsonl_url:
                             raise RuntimeError("PaddleOCR API 完成但无 jsonUrl")
 
-                        # 下载结果（jsonUrl 可能是 bcebos 直链，不一定带 Authorization）
+                        # 下载结果（jsonUrl 可能是 bcebos 直链，不一定带 Authorization）：
+                        # 外部可控 URL，与同步版同口径先过 outbound_guard 再钉 IP；Client 已禁重定向。
+                        result_target = _validate_paddleocr_outbound_url(jsonl_url, label="结果下载 URL")
+                        pinned_result_url, result_pin_headers, result_extensions = pinned_request_parts(
+                            httpx.URL(result_target.url), result_target.pinned_ip
+                        )
                         jsonl_resp = await client.get(
-                            jsonl_url, timeout=_build_http_timeout(_HTTP_POLL_READ_TIMEOUT_SECONDS)
+                            pinned_result_url,
+                            timeout=_build_http_timeout(_HTTP_POLL_READ_TIMEOUT_SECONDS),
+                            **_pinned_request_kwargs(result_pin_headers, result_extensions),
                         )
                         # S43-03：与同步版一致——下载失败先抛错，不能静默解析成空文本。
                         self._validate_result_download(jsonl_resp)

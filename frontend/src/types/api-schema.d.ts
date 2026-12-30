@@ -17660,6 +17660,8 @@ export interface components {
          * ClientListItemOut
          * @description 当事人库列表行（GET /clients/paged）
          *
+         *     列表批量出参的 phone / id_number 在服务端脱敏（保留头尾，幂等）；
+         *     完整值只在详情端点 GET /clients/{id} 返回（已有负责人行级 ACL）。
          *     刻意不含证件档案：case_count / contract_count / identity_doc_status /
          *     duplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。
          */
@@ -58238,4 +58240,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 62940a4ac344874fb3972c96ffa83fadcc5f629bce8b55c5868bf669fdef4cae
+// openapi-json-sha256: d6cf1e466f4ebb999c9f54f150c3c65d787dd6ba9e6109f9dc45e536c2ca7629

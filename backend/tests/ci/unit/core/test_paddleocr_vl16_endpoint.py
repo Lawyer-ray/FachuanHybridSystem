@@ -21,7 +21,7 @@ import pytest
 from apps.automation.services.ocr import paddleocr_api_service as svc
 
 
-def _engine(model: str, *, url: str = "https://job.example/api/v2/ocr/jobs") -> svc.PaddleOCRApiEngine:
+def _engine(model: str, *, url: str = "https://93.184.216.34/api/v2/ocr/jobs") -> svc.PaddleOCRApiEngine:
     """构造一个绕过 SystemConfig 的引擎实例。"""
     engine = svc.PaddleOCRApiEngine(model=model)
     engine._config_service = MagicMock()
@@ -62,7 +62,7 @@ class TestUnifiedEndpoint:
         ["pp_ocrv5", "pp_ocrv6", "pp_structure_v3", "paddleocr_vl", "paddleocr_vl_1_5", "paddleocr_vl_1_6"],
     )
     def test_all_models_use_job_api_url(self, model: str) -> None:
-        assert _engine(model).api_url == "https://job.example/api/v2/ocr/jobs"
+        assert _engine(model).api_url == "https://93.184.216.34/api/v2/ocr/jobs"
 
     def test_vl16_is_recognised_as_layout_model(self) -> None:
         """VL-1.6 必须归入 layout 端点，否则会走 OCR 解析分支拿到空文本。"""
@@ -145,4 +145,4 @@ class TestSubmitSendsOfficialModelName:
     def test_vl16_submits_official_name(self) -> None:
         captured = self._run("paddleocr_vl_1_6")
         assert captured["data"]["model"] == "PaddleOCR-VL-1.6"
-        assert captured["url"] == "https://job.example/api/v2/ocr/jobs"
+        assert captured["url"] == "https://93.184.216.34/api/v2/ocr/jobs"

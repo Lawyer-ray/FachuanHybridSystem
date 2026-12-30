@@ -8,9 +8,32 @@ from typing import Any, ClassVar, Literal
 from ninja import ModelSchema, Schema
 
 from apps.core.api.schemas import SchemaMixin
+from apps.core.utils.id_card_utils import IdCardUtils
 
 from ..models import Client, ClientIdentityDoc
 from .identity_doc_schemas import ClientIdentityDocOut
+
+
+def _mask_phone(phone: str | None) -> str:
+    """手机号脱敏（幂等）：保留前 3 后 4，短号与前端 ``maskPhone`` 同口径保守遮罩。
+
+    已含 ``*`` 的值原样返回，供 schema 在 ``from_orm().model_dump()`` 后的
+    Ninja dict 二次校验中重复调用而不二次脱敏。
+    """
+    if not phone:
+        return ""
+    value = str(phone).strip()
+    if not value:
+        return ""
+    if "*" in value:
+        return value
+    if len(value) >= 11:
+        return f"{value[:3]}****{value[-4:]}"
+    tail = min(2, max(0, len(value) - 1))
+    head = min(2, max(0, len(value) - tail - 1))
+    stars = len(value) - head - tail
+    tail_part = value[-tail:] if tail else ""
+    return f"{value[:head]}{'*' * stars}{tail_part}"
 
 
 class PartyListOut(Schema):
@@ -25,6 +48,8 @@ class PartyListOut(Schema):
 class ClientListItemOut(Schema):
     """当事人库列表行（GET /clients/paged）
 
+    列表批量出参的 phone / id_number 在服务端脱敏（保留头尾，幂等）；
+    完整值只在详情端点 GET /clients/{id} 返回（已有负责人行级 ACL）。
     刻意不含证件档案：case_count / contract_count / identity_doc_status /
     duplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。
     """
@@ -40,6 +65,26 @@ class ClientListItemOut(Schema):
     identity_doc_status: Literal["complete", "expiring", "none"]
     duplicate_group: str | None = None
     updated_at: datetime
+
+    @staticmethod
+    def _read_field(obj: Any, key: str) -> Any:
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+    @staticmethod
+    def resolve_phone(obj: Any) -> str:
+        """列表批量出参只给脱敏手机号；原值仅留在库内与详情 360 出参（已有 owner ACL）。"""
+        return _mask_phone(ClientListItemOut._read_field(obj, "phone"))
+
+    @staticmethod
+    def resolve_id_number(obj: Any) -> str | None:
+        """列表批量出参只给脱敏证件号；复用 ``IdCardUtils.mask_id_number`` 并跳过已掩码值。"""
+        value = ClientListItemOut._read_field(obj, "id_number")
+        if not value:
+            return None
+        text = str(value)
+        if "*" in text:
+            return text
+        return IdCardUtils.mask_id_number(text)
 
 
 class ClientFacetsOut(Schema):

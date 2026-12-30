@@ -40240,7 +40240,7 @@
         "type": "object"
       },
       "ClientListItemOut": {
-        "description": "当事人库列表行（GET /clients/paged）\n\n刻意不含证件档案：case_count / contract_count / identity_doc_status /\nduplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。",
+        "description": "当事人库列表行（GET /clients/paged）\n\n列表批量出参的 phone / id_number 在服务端脱敏（保留头尾，幂等）；\n完整值只在详情端点 GET /clients/{id} 返回（已有负责人行级 ACL）。\n刻意不含证件档案：case_count / contract_count / identity_doc_status /\nduplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。",
         "properties": {
           "id": {
             "title": "Id",
