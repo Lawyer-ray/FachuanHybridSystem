@@ -1,5 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist'
-import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs'
+import PdfWorker from './pdf.worker.entry?worker&url'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorker
 
