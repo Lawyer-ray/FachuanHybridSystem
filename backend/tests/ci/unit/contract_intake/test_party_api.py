@@ -66,7 +66,10 @@ _OK_RESULT: dict[str, Any] = {
 def lawyer(db: object) -> Any:
     from apps.organization.models import Lawyer
 
-    return Lawyer.objects.create_user(username="party_api_lawyer", password="pw-party-123")
+    return Lawyer.objects.create_user(
+        username="party_api_lawyer",
+        password="pw-party-123",  # pragma: allowlist secret
+    )
 
 
 @pytest.fixture

@@ -107,7 +107,7 @@ class TestExtractPartiesFromText:
             extract_parties_from_text(text="   ", filename="a.png")
 
     def test_llm_unavailable_raises_readable_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _boom(**_: object) -> object:
+        def _boom(_self: object, **_: object) -> object:
             raise RuntimeError("upstream secret token abc")
 
         monkeypatch.setattr("apps.core.services.wiring.get_llm_service", lambda: type("S", (), {"complete": _boom})())

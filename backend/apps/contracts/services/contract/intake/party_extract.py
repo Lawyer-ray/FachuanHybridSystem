@@ -99,6 +99,7 @@ orig_legal_status 填原审地位（orig_plaintiff）。
 
 
 def _call_llm(*, prompt: str, model_id: str) -> str:
+    from apps.core.llm.exceptions import LLMError
     from apps.core.services.wiring import get_llm_service
 
     try:
@@ -110,7 +111,7 @@ def _call_llm(*, prompt: str, model_id: str) -> str:
             max_tokens=_MAX_TOKENS,
             caller="contracts.intake.party_extract",
         )
-    except Exception as exc:
+    except (LLMError, OSError, RuntimeError, ValueError, ConnectionError) as exc:
         logger.exception("当事人抽取 LLM 调用失败")
         raise PartyExtractionError("调用大模型失败，请稍后重试或换一个模型") from exc
     content = str(getattr(response, "content", "") or "").strip()
