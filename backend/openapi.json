@@ -30448,6 +30448,44 @@
         ]
       }
     },
+    "/api/v1/oa-archive/invoice-takeover": {
+      "post": {
+        "operationId": "apps_oa_filing_api_archive_api_invoice_takeover",
+        "summary": "Invoice Takeover",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvoiceTakeoverOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "为「申请开票」启动无头接管会话：登录态注入 → 直达/案号搜索 → 预填（不提交）。\n\n与旧 `open-invoice`（有头窗口）并行保留，admin 财务页仍用旧端点；纯网页端调本端点\n拿 `session_id` 后打开 `BrowserTakeoverDialog` 让律师在页面内核对并自己点保存。\n登录态缺失/失效不在无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。",
+        "tags": [
+          "OA归档"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceTakeoverIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/oa-archive/open-stamp": {
       "post": {
         "operationId": "apps_oa_filing_api_archive_api_open_stamp_page",
@@ -69730,6 +69768,60 @@
           "contract_id"
         ],
         "title": "OpenInvoiceIn",
+        "type": "object"
+      },
+      "InvoiceTakeoverOut": {
+        "description": "申请开票远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "url"
+        ],
+        "title": "InvoiceTakeoverOut",
+        "type": "object"
+      },
+      "InvoiceTakeoverIn": {
+        "description": "申请开票远程接管会话准备入参（与 OpenInvoiceIn 同口径）。",
+        "properties": {
+          "contract_id": {
+            "title": "Contract Id",
+            "type": "integer"
+          },
+          "site_name": {
+            "default": "金诚同达OA",
+            "title": "Site Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "contract_id"
+        ],
+        "title": "InvoiceTakeoverIn",
         "type": "object"
       },
       "OpenStampIn": {

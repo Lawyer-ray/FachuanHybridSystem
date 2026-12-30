@@ -13119,6 +13119,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/oa-archive/invoice-takeover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invoice Takeover
+         * @description 为「申请开票」启动无头接管会话：登录态注入 → 直达/案号搜索 → 预填（不提交）。
+         *
+         *     与旧 `open-invoice`（有头窗口）并行保留，admin 财务页仍用旧端点；纯网页端调本端点
+         *     拿 `session_id` 后打开 `BrowserTakeoverDialog` 让律师在页面内核对并自己点保存。
+         *     登录态缺失/失效不在无头会话里等扫码，直接可读 400（``OA_SESSION_MISSING``）。
+         */
+        post: operations["apps_oa_filing_api_archive_api_invoice_takeover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oa-archive/open-stamp": {
         parameters: {
             query?: never;
@@ -32217,6 +32241,33 @@ export interface components {
         };
         /** OpenInvoiceIn */
         OpenInvoiceIn: {
+            /** Contract Id */
+            contract_id: number;
+            /**
+             * Site Name
+             * @default 金诚同达OA
+             */
+            site_name: string;
+        };
+        /**
+         * InvoiceTakeoverOut
+         * @description 申请开票远程接管会话句柄（前端用它接已有会话，不再新建浏览器）。
+         */
+        InvoiceTakeoverOut: {
+            /** Session Id */
+            session_id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+            /** Contract Id */
+            contract_id?: number | null;
+        };
+        /**
+         * InvoiceTakeoverIn
+         * @description 申请开票远程接管会话准备入参（与 OpenInvoiceIn 同口径）。
+         */
+        InvoiceTakeoverIn: {
             /** Contract Id */
             contract_id: number;
             /**
@@ -53613,6 +53664,30 @@ export interface operations {
             };
         };
     };
+    apps_oa_filing_api_archive_api_invoice_takeover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvoiceTakeoverIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvoiceTakeoverOut"];
+                };
+            };
+        };
+    };
     apps_oa_filing_api_archive_api_open_stamp_page: {
         parameters: {
             query?: never;
@@ -57795,4 +57870,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: af827c3fb6e45cc8c92752d4ddbe29f3e9c9bd71418ca9d0ebbb4f603a22f0dc
+// openapi-json-sha256: 91e530b03e64a8c521a25c4aebd1b3292acfcd2a621c2cb23e6638d2a680bf6f

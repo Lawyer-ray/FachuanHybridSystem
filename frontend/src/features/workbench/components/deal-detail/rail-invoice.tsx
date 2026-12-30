@@ -15,43 +15,60 @@ import { toast } from 'sonner'
 import type { PaymentInvoice } from '../../api'
 import type { WorkbenchDeal } from '../../types'
 import { CopyInvoiceFileButton } from './PaymentInvoiceZone'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { openInvoiceRequest } from '@/lib/invoice-oa-open'
 
 /**
  * 「申请开票」按钮 = admin 合同财务页那颗按钮的等价物（发票这条线的发起口）。
  *
- * 触发全在 `lib/invoice-oa-open.ts`（一律走服务端 Playwright 打开 OA 开票申请页并
- * 自动预填 普票/金额/备注），这里只管按钮态与结果提示。
+ * 触发全在 `lib/invoice-oa-open.ts`（调 `invoice-takeover` 建无头预填会话，再在本页
+ * `BrowserTakeoverDialog` 里远程接管：律师看到预填好的 OA 开票页并自己点保存），
+ * 这里只管按钮态、接管弹窗与结果提示。
  * 开票成功后金额**不会自己变**：票要律师从 OA 拿到 pdf 再拖进发票区
  * （识别归档后才计入已开票），所以这里不改缓存也不刷合同。
  */
 export function InvoiceApplyButton({ deal }: { deal: Pick<WorkbenchDeal, 'id' | 'oaGuid' | 'oaUrl'> }) {
   const [applying, setApplying] = useState(false)
+  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
 
   const apply = async () => {
     if (applying) return
     setApplying(true)
     try {
       const r = await openInvoiceRequest(deal)
-      if (r.ok) toast.success(r.message)
-      else toast.error(r.message)
+      if (r.ok && r.sessionId) {
+        setTakeover({ sessionId: r.sessionId, url: r.url })
+      } else {
+        toast.error(r.message)
+      }
     } finally {
       setApplying(false)
     }
   }
 
   return (
-    <button
-      type="button"
-      title="由服务端浏览器打开 OA 开票申请页，自动预填 普票/金额/备注（较慢，需等浏览器弹出）"
-      aria-label="申请开票"
-      disabled={applying}
-      onClick={() => void apply()}
-      className="-my-1 flex items-center gap-[3px] rounded-tag px-1.5 py-0.5 text-micro font-[620] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
-    >
-      {applying ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
-      申请开票
-    </button>
+    <>
+      <button
+        type="button"
+        title="由服务端无头浏览器预填 OA 开票申请页（普票/金额/备注），在本页远程接管核对后点保存"
+        aria-label="申请开票"
+        disabled={applying}
+        onClick={() => void apply()}
+        className="-my-1 flex items-center gap-[3px] rounded-tag px-1.5 py-0.5 text-micro font-[620] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+      >
+        {applying ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
+        申请开票
+      </button>
+      {takeover && (
+        <BrowserTakeoverDialog
+          open={!!takeover}
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => setTakeover(null)}
+        />
+      )}
+    </>
   )
 }
 

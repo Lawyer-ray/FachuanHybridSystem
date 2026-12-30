@@ -435,3 +435,16 @@ export async function openInvoiceInOA(
     })
     .json<{ success: boolean; message: string }>()
 }
+
+/** 申请开票（远程接管版）：后端无头预填（不提交）→ 返回 session_id 给 BrowserTakeoverDialog 接管；旧 `openInvoiceInOA` 保留给 admin。 */
+export async function startInvoiceTakeover(
+  contractId: number,
+  input: { siteName?: string } = {},
+): Promise<{ session_id: string; status: string; url: string; contract_id?: number | null }> {
+  return oaArchiveApi
+    .post('invoice-takeover', {
+      json: { contract_id: contractId, site_name: input.siteName ?? '金诚同达OA' },  // privacy-allow OA 对接名
+      timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS,
+    })
+    .json<{ session_id: string; status: string; url: string; contract_id?: number | null }>()
+}

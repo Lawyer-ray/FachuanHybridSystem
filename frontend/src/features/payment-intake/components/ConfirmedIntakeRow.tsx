@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 
 import { formatAmount } from '../constants'
 import { ROW_BTN } from '@/components/shared/panel-styles'
+import { BrowserTakeoverDialog } from '@/features/browser-takeover'
 import { getContract } from '@/features/workbench'
 import { openInvoiceRequest, resolveOaGuid } from '@/lib/invoice-oa-open'
 import { cn } from '@/lib/utils'
@@ -26,8 +27,9 @@ import { cn } from '@/lib/utils'
  * ## 为什么开票要走 `openInvoiceRequest`
  *
  * 与工作台右栏「申请开票」/「办理」抽屉/待认领发票「去开票」共用唯一实现：
- * 合同有律所ID 时本机新标签直开 OA 开票页，没有律所ID 自动降级服务端
- * Playwright。律所ID 只挂在合同上，所以按 contractId 预取合同。
+ * 调 `invoice-takeover` 建无头预填会话（有律所ID 直达，没有则按案号搜案），
+ * 再在本页 `BrowserTakeoverDialog` 里远程接管。律所ID 只挂在合同上，
+ * 所以按 contractId 预取合同。
  *
  * ## 边界
  *
@@ -44,6 +46,8 @@ export interface ConfirmedIntakeRowData {
 
 export function ConfirmedIntakeRow({ row }: { row: ConfirmedIntakeRowData }) {
   const [applying, setApplying] = useState(false)
+  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
+  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
 
   /** 合同信息（律所ID / OA 链接）不在 intake 行上，按合同取一次；同合同共用缓存 */
   const oaQuery = useQuery({
@@ -70,21 +74,19 @@ export function ConfirmedIntakeRow({ row }: { row: ConfirmedIntakeRowData }) {
   })()
 
   const readyTitle = oaGuid
-    ? '在新标签页打开律所 OA 的开票申请页（律所ID 直达，秒开）'
-    : '无律所ID：由服务端浏览器打开（较慢）'
+    ? '由服务端无头浏览器预填 OA 开票申请页（律所ID 直达），本页远程接管核对后点保存'
+    : '无律所ID：由服务端无头浏览器按案号搜案并预填（较慢）'
 
   const apply = async () => {
     if (applying || blockedReason) return
     setApplying(true)
     try {
-      // openInvoiceRequest 必须在用户点击的同步栈内调用（前面不能 await）：
-      // 它的直开分支内部要同步 window.open，否则会被浏览器当弹窗拦截。
       const r = await openInvoiceRequest({
         id: row.contractId,
         oaGuid: oaQuery.data?.law_firm_oa_guid ?? null,
         oaUrl: oaQuery.data?.law_firm_oa_url ?? null,
       })
-      if (r.ok) toast.success(r.message)
+      if (r.ok && r.sessionId) setTakeover({ sessionId: r.sessionId, url: r.url })
       else toast.error(r.message)
     } finally {
       setApplying(false)
@@ -119,6 +121,14 @@ export function ConfirmedIntakeRow({ row }: { row: ConfirmedIntakeRowData }) {
           申请开票
         </button>
       </div>
+      {takeover && (
+        <BrowserTakeoverDialog
+          open={!!takeover}
+          url={takeover.url}
+          sessionId={takeover.sessionId}
+          onClose={() => setTakeover(null)}
+        />
+      )}
     </div>
   )
 }
