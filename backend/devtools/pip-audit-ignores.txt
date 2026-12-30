@@ -45,3 +45,9 @@ CVE-2026-126193 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | �
 #   ImageMath 的整数除法/取模不在任何调用链上，无 INT32_MIN / -1 硬件异常入口。
 # 复评：上游发布修复版后随依赖升级清退；当前 PyPI 最新仍为 13.0.0（advisory 覆盖 <=13.0.0）。
 CVE-2026-137940 | pillow@13.0.0 | Medium | 2026-12-22 | 2027-03-31 | active | ImageMath 整数除法/取模硬件异常；全仓无 ImageMath 调用，无触发入口；修复版未发布 | security
+
+# ===== 2026-12-30 批次（bleach 新 advisory 打挂全仓 CI）=====
+# 命中面核验：全仓 bleach 仅用于 bleach.clean()（report_html_sanitizer.py / svg_fragment_generator_service.py），
+#   linkify() / parse_email 0 处调用；advisory 影响 linkify(parse_email=True) 的邮箱正则 CPU 耗尽，无触发入口。
+# 复评：上游发布 >6.4.0 修复版后随依赖升级清退；当前 PyPI 最新仍 6.4.0。
+GHSA-g75f-g53v-794x | bleach@6.4.0 | Medium | 2026-12-30 | 2027-03-31 | active | 仅用 bleach.clean()，无 linkify(parse_email=True) 调用，无触发入口；修复版未发布 | security
