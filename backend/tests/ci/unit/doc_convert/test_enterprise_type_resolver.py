@@ -45,7 +45,9 @@ def _run(fake) -> str:
 
 class TestResolveEnterpriseType:
     def test_qichacha_json_string_raw(self):
-        raw_payload = {"content": [{"text": json.dumps({"企业类型": "有限责任公司（自然人独资）"}, ensure_ascii=False)}]}
+        raw_payload = {
+            "content": [{"text": json.dumps({"企业类型": "有限责任公司（自然人独资）"}, ensure_ascii=False)}]
+        }
         fake = _FakeService(
             [{"company_id": "c1", "company_name": "示例有限公司"}],
             profiles={"c1": {"data": {"company_name": "示例有限公司"}, "raw": raw_payload}},
@@ -55,7 +57,9 @@ class TestResolveEnterpriseType:
         assert fake.calls[0] == ("search", "示例有限公司", None)
 
     def test_tianyancha_markdown_table_raw(self):
-        markdown = "| 项目 | 内容 |\n|---|---|\n| 企业类型 | 有限责任公司（港澳台投资、非独资） |\n| 法定代表人 | 张某 |"
+        markdown = (
+            "| 项目 | 内容 |\n|---|---|\n| 企业类型 | 有限责任公司（港澳台投资、非独资） |\n| 法定代表人 | 张某 |"
+        )
         fake = _FakeService(
             [{"company_id": "c2", "company_name": "示例有限公司"}],
             profiles={"c2": {"data": {}, "raw": {"content": [{"type": "text", "text": markdown}]}}},

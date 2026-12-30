@@ -260,10 +260,13 @@ class TestCheckboxMarking:
 
 class TestStampBlockMigration:
     def test_replaces_template_bottom_with_traditional_block(self):
-        body = _person_table("示例有限公司", "91440101MA59AAAA01") + """
+        body = (
+            _person_table("示例有限公司", "91440101MA59AAAA01")
+            + """
         <w:p><w:r><w:t>具状人（签字、盖章）：</w:t></w:r></w:p>
         <w:p><w:r><w:t> 日期：</w:t></w:r></w:p>
         """
+        )
         out = postprocess_elemental_docx(
             _docx_from_body(body),
             source_content=_traditional_docx(with_stamp=True),
@@ -300,15 +303,11 @@ class TestDegrade:
     def test_non_qsz_mbid_untouched(self):
         body = _person_table("示例有限公司", "91440101MA59AAAA01")
         raw = _docx_from_body(body)
-        assert (
-            postprocess_elemental_docx(raw, source_content=None, source_filename=None, mbid="mmhtdbz") == raw
-        )
+        assert postprocess_elemental_docx(raw, source_content=None, source_filename=None, mbid="mmhtdbz") == raw
 
     def test_bad_docx_bytes_returned_as_is(self):
         raw = b"not a zip"
-        assert (
-            postprocess_elemental_docx(raw, source_content=None, source_filename=None, mbid="mmhtqsz") == raw
-        )
+        assert postprocess_elemental_docx(raw, source_content=None, source_filename=None, mbid="mmhtqsz") == raw
 
     def test_resolver_business_exception_falls_back_to_name_heuristic(self):
         def boom(name: str, credit: str) -> str:

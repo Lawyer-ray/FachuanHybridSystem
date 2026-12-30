@@ -15,7 +15,16 @@ from apps.core.exceptions.base import BusinessException
 logger = logging.getLogger(__name__)
 
 _PROVIDER_FALLBACK = "qichacha"
-_FIELD_KEYS = ("enterprise_type", "company_type", "companyType", "companyOrgType", "econKind", "企业类型", "公司类型", "企业性质")
+_FIELD_KEYS = (
+    "enterprise_type",
+    "company_type",
+    "companyType",
+    "companyOrgType",
+    "econKind",
+    "企业类型",
+    "公司类型",
+    "企业性质",
+)
 _NARROW_EXCEPTIONS = (
     BusinessException,
     TimeoutError,
@@ -126,8 +135,7 @@ def _resolve_with_provider(service: Any, company_name: str, provider: str) -> st
     exact = [
         item
         for item in items
-        if isinstance(item, dict)
-        and _norm(str(item.get("company_name") or item.get("name") or "")) == target
+        if isinstance(item, dict) and _norm(str(item.get("company_name") or item.get("name") or "")) == target
     ]
     if len(exact) != 1:
         return ""
