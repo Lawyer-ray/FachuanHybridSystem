@@ -1,4 +1,4 @@
-import { LogOut, MoreHorizontal, Plus, Search, Settings, UserPlus } from 'lucide-react'
+import { LogOut, MoreHorizontal, Plus, Search, Settings, UserPlus, Wrench } from 'lucide-react'
 
 import {
   DropdownMenu,
@@ -21,6 +21,8 @@ import {
 
 export interface NavbarMobileMenuProps {
   onOpenSearch: () => void
+  /** 打开小工具页 /tools */
+  onOpenTools: () => void
   onOpenNewProject: () => void
   /** 新建当事人：与「新建项目」一起挪进「＋ 新建」菜单后，手机上仍保留独立入口 */
   onOpenNewParty: () => void
@@ -38,6 +40,7 @@ const GROUP_DIVIDER = 'my-1 h-0 border-t border-border bg-transparent'
 
 export function NavbarMobileMenu({
   onOpenSearch,
+  onOpenTools,
   onOpenNewProject,
   onOpenNewParty,
   onOpenSettings,
@@ -72,6 +75,14 @@ export function NavbarMobileMenu({
         >
           <UserPlus className="size-4" />
           新建当事人
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          aria-label="小工具（菜单）"
+          className={MENU_ITEM}
+          onSelect={onOpenTools}
+        >
+          <Wrench className="size-4" />
+          小工具
         </DropdownMenuItem>
         {/* ⌘K 在触屏上不存在：这里是手机打开全局检索的唯一入口，别删 */}
         <DropdownMenuItem

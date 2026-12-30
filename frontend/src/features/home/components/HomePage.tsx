@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { calendarKeys, fetchCalendarMonth } from '../api'
 import { formatCN, formatWeekdayCN, parseKey } from '../domain'
@@ -8,8 +8,7 @@ import { useEventActions } from '../hooks/use-event-actions'
 import { CalendarPanel, type CalendarView } from './CalendarPanel'
 import { EventContextMenu } from './EventContextMenu'
 import { EventDetailDialog } from './EventDetailDialog'
-import { ToolDock } from './ToolDock'
-import { materialPrepDetail } from '@/app/paths'
+import { materialPrepDetail, tools } from '@/app/paths'
 import { useToday } from '@/hooks/use-today'
 import { todayKey } from '@/lib/date'
 import { errMessage } from '@/lib/errors'
@@ -55,7 +54,7 @@ const CALENDAR_ERROR_TEXT = '日历暂时读不到，稍后会自动刷新'
 
 /**
  * 首页 · 今日工作台。
- * 布局：左栏（大日历 + 快捷工具坞）、右栏（今日 + 待处理），窄屏单列。
+ * 布局：左栏（大日历 + 小工具入口卡）、右栏（今日 + 待处理），窄屏单列。
  *
  * 日历视图月（view）在这里持有：CalendarPanel 只负责展示，切月由 view 变化
  * 驱动 useQuery 真正请求那个月——此前视图月困在 CalendarPanel 内部，翻月
@@ -237,7 +236,7 @@ export function HomePage() {
             右栏（今日/机器人/待认领/收件箱）在 280 下标题行不折行、条目正常省略。
             助手并排让位后净宽不足 960 才回落单栏。 */}
         <div className="grid grid-cols-1 items-start gap-6 @min-[960px]:grid-cols-[minmax(0,1fr)_280px] @min-[1200px]:grid-cols-[minmax(0,1fr)_340px]">
-          {/* 左：日历 + 工具。@container 让 ToolDock / 日历密度按本栏宽度自适应 */}
+          {/* 左：日历。@container 让日历密度按本栏宽度自适应 */}
           <div className="@container min-w-0">
             {viewQuery.isError ? (
               /* 视图月拉取失败：整块日历换错误条（占位旧数据/空格子都会被误读成「没安排」）。
@@ -267,7 +266,19 @@ export function HomePage() {
                 onDaySheetModeChange={setCalendarSheetMode}
               />
             )}
-            <ToolDock />
+            {/* 快捷工具已集中到 /tools（四张卡在首页平板宽下已挤不开）；首页只留一张紧凑入口卡 */}
+            <Link
+              to={tools()}
+              className={`${PANEL} mt-5 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4 py-3 text-left no-underline transition-colors hover:border-input hover:bg-secondary/40`}
+            >
+              <b className="text-body font-semibold text-foreground">小工具</b>
+              <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
+                法院短信 · 文书转换 · 文档解析 · 续封申请书 · 查企业 · 身份证合并 · 利冲检查
+              </span>
+              <span className="flex-none text-meta text-secondary-foreground underline underline-offset-2">
+                打开小工具 →
+              </span>
+            </Link>
           </div>
 
           {/* 右：今日 + 待处理 */}

@@ -2,6 +2,7 @@ import { createApiClient } from '@/lib/api'
 import { friendlyTime } from '@/lib/format'
 import type { InboxMessage } from '@/features/material-prep'
 import type { InboxItem } from '../types'
+
 /** 待处理流入 / 收件箱资源（/api/v1/inbox）+ 归一化。 */
 
 export const inboxApi = createApiClient({ prefix: '/api/v1/inbox' })
