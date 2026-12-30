@@ -14,6 +14,7 @@ vi.mock('./CompanyLookupBlock', () => ({ CompanyLookupBlock: () => <div>COMPANY_
 vi.mock('./IdentityMergeBlock', () => ({ IdentityMergeBlock: () => <div>IDENTITY_BLOCK</div> }))
 vi.mock('./ConflictCheckBlock', () => ({ ConflictCheckBlock: () => <div>CONFLICT_BLOCK</div> }))
 vi.mock('./GsxtReportBlock', () => ({ GsxtReportBlock: () => <div>GSXT_BLOCK</div> }))
+vi.mock('./LprInterestBlock', () => ({ LprInterestBlock: () => <div>LPR_BLOCK</div> }))
 
 import { ToolsPage } from './ToolsPage'
 
@@ -27,6 +28,7 @@ describe('ToolsPage', () => {
     expect(screen.getByText('IDENTITY_BLOCK')).toBeTruthy()
     expect(screen.getByText('CONFLICT_BLOCK')).toBeTruthy()
     expect(screen.getByText('GSXT_BLOCK')).toBeTruthy()
+    expect(screen.getByText('LPR_BLOCK')).toBeTruthy()
     // 占位说明已删除（真块接管）
     expect(screen.queryByText(/企业信用报告生成接口由后端后续提供/)).toBeNull()
   })
@@ -34,6 +36,7 @@ describe('ToolsPage', () => {
   it('页头摘要列出常用工具名（首页入口卡同口径）', () => {
     render(<ToolsPage />)
     const summary = screen.getByText(/法院短信 · 文书转换 · 文档解析 · 续封申请书/)
+    expect(summary.textContent).toContain('LPR 利息计算器')
     expect(summary.textContent).toContain('查企业')
     expect(summary.textContent).toContain('身份证合并')
     expect(summary.textContent).toContain('利冲检查')
