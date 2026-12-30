@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -266,6 +266,202 @@ class TestResolveFilingAttachments:
         from apps.oa_filing.services.filing_attachment_service import resolve_filing_attachments
 
         assert resolve_filing_attachments(1) == []
+
+
+# ── 立案附件末页监督卡剔除 ──────────────────────────────────────────
+
+
+def _write_pdf(path: Path, page_texts: list[str]) -> Path:
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    for text in page_texts:
+        page = doc.new_page()
+        page.insert_text((72, 72), text, fontname="china-s", fontsize=12)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def _page_texts(path: Path) -> list[str]:
+    import pymupdf as fitz
+
+    with fitz.open(str(path)) as doc:
+        return [str(doc.load_page(i).get_text("text") or "").strip() for i in range(len(doc))]
+
+
+def _page_count(path: Path) -> int:
+    import pymupdf as fitz
+
+    with fitz.open(str(path)) as doc:
+        return len(doc)
+
+
+class TestStripSupervisionCardPdf:
+    def test_last_page_with_card_is_stripped(self, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_supervision import strip_supervision_card_for_upload
+
+        source = _write_pdf(
+            tmp_path / "虚构委托合同.pdf",
+            ["委托代理合同正文", "合同条款与价款", "办案服务质量监督卡\n满意度调查"],
+        )
+        result = strip_supervision_card_for_upload(source.as_posix())
+
+        assert result != source.as_posix()
+        assert Path(result).suffix == ".pdf"
+        assert _page_count(Path(result)) == 2
+        assert _page_count(source) == 3
+        assert _page_texts(source)[-1].startswith("办案服务质量监督卡")
+        assert _page_texts(Path(result)) == ["委托代理合同正文", "合同条款与价款"]
+
+    def test_second_last_page_hit_only_strips_that_page(self, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_supervision import strip_supervision_card_for_upload
+
+        source = _write_pdf(
+            tmp_path / "虚构委托合同.pdf",
+            ["委托代理合同正文", "律师办案服务质量监督卡", "双方签字盖章"],
+        )
+        result = strip_supervision_card_for_upload(source.as_posix())
+
+        assert result != source.as_posix()
+        assert _page_count(Path(result)) == 2
+        assert _page_texts(Path(result)) == ["委托代理合同正文", "双方签字盖章"]
+
+    def test_ordinary_signature_last_page_kept(self, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_supervision import strip_supervision_card_for_upload
+
+        source = _write_pdf(
+            tmp_path / "虚构委托合同.pdf",
+            ["委托代理合同正文", "合同条款与价款", "双方签字盖章"],
+        )
+        result = strip_supervision_card_for_upload(source.as_posix())
+
+        assert result == source.as_posix()
+        assert _page_count(source) == 3
+
+    def test_text_layer_empty_uses_ocr_fallback(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        source = _write_pdf(tmp_path / "虚构扫描合同.pdf", ["第一页", "", ""])
+        with patch.object(mod, "_ocr_page_text", return_value="办案服务质量监督卡"):
+            result = mod.strip_supervision_card_for_upload(source.as_posix())
+
+        assert result != source.as_posix()
+        assert _page_count(Path(result)) == 2
+        assert _page_count(source) == 3
+
+    def test_ocr_failure_fail_open(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        source = _write_pdf(tmp_path / "虚构扫描合同.pdf", ["第一页", "", ""])
+        with patch.object(mod, "_ocr_page_text", side_effect=RuntimeError("ocr unavailable")):
+            result = mod.strip_supervision_card_for_upload(source.as_posix())
+
+        assert result == source.as_posix()
+
+    def test_missing_file_fail_open(self, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_supervision import strip_supervision_card_for_upload
+
+        missing = (tmp_path / "不存在.pdf").as_posix()
+        assert strip_supervision_card_for_upload(missing) == missing
+
+    def test_unexpected_detection_error_fail_open(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        source = _write_pdf(tmp_path / "虚构委托合同.pdf", ["正文", "办案服务质量监督卡"])
+        with patch.object(mod, "_find_supervision_card_page", side_effect=RuntimeError("boom")):
+            result = mod.strip_supervision_card_for_upload(source.as_posix())
+
+        assert result == source.as_posix()
+        assert _page_count(source) == 2
+
+
+class TestStripSupervisionCardDocx:
+    def _docx(self, tmp_path: Path) -> Path:
+        path = tmp_path / "虚构委托合同.docx"
+        path.write_bytes(b"PK-fake-docx-bytes")
+        return path
+
+    def test_hit_returns_stripped_pdf_copy(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        docx = self._docx(tmp_path)
+        converted = _write_pdf(tmp_path / "converted.pdf", ["正文", "办案服务质量监督卡"])
+        with patch.object(mod, "_convert_docx_to_temp_pdf", return_value=converted):
+            result = mod.strip_supervision_card_for_upload(docx.as_posix())
+
+        assert result != docx.as_posix()
+        assert Path(result).suffix == ".pdf"
+        assert _page_count(Path(result)) == 1
+        assert _page_texts(Path(result)) == ["正文"]
+
+    def test_no_card_keeps_original_docx(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        docx = self._docx(tmp_path)
+        converted = _write_pdf(tmp_path / "converted.pdf", ["正文", "双方签字盖章"])
+        with patch.object(mod, "_convert_docx_to_temp_pdf", return_value=converted):
+            result = mod.strip_supervision_card_for_upload(docx.as_posix())
+
+        assert result == docx.as_posix()
+
+    def test_conversion_failure_keeps_original_docx(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        docx = self._docx(tmp_path)
+        with patch.object(mod, "_convert_docx_to_temp_pdf", return_value=None):
+            result = mod.strip_supervision_card_for_upload(docx.as_posix())
+
+        assert result == docx.as_posix()
+
+    def test_missing_libreoffice_keeps_original_docx(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        docx = self._docx(tmp_path)
+        with patch("apps.core.services.libreoffice.find_libreoffice", return_value=None):
+            result = mod.strip_supervision_card_for_upload(docx.as_posix())
+
+        assert result == docx.as_posix()
+
+    def test_soffice_nonzero_exit_keeps_original_docx(self, tmp_path: Path):
+        from apps.oa_filing.services import filing_attachment_supervision as mod
+
+        docx = self._docx(tmp_path)
+        failed = MagicMock(returncode=1, stderr="convert failed")
+        with (
+            patch("apps.core.services.libreoffice.find_libreoffice", return_value="/usr/bin/soffice"),
+            patch("apps.core.services.libreoffice.run_soffice_convert", return_value=failed),
+        ):
+            result = mod.strip_supervision_card_for_upload(docx.as_posix())
+
+        assert result == docx.as_posix()
+
+
+class TestResolveFilingAttachmentsStripSupervision:
+    @patch(f"{_MODULE}._latest_contract_file_from_binding", return_value=None)
+    def test_material_path_card_is_stripped(self, mock_folder, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_service import resolve_filing_attachments
+
+        source = _write_pdf(tmp_path / "虚构合同.pdf", ["正文", "办案服务质量监督卡"])
+        with patch(f"{_MODULE}._latest_contract_original_material_path", return_value=source.as_posix()):
+            result = resolve_filing_attachments(1)
+
+        assert len(result) == 1
+        assert result[0] != source.as_posix()
+        assert _page_count(Path(result[0])) == 1
+        assert _page_count(source) == 2
+
+    def test_list_each_path_processed(self, tmp_path: Path):
+        from apps.oa_filing.services.filing_attachment_service import _strip_supervision_cards
+
+        first = _write_pdf(tmp_path / "虚构合同一.pdf", ["正文", "办案质量监督卡"])
+        second = _write_pdf(tmp_path / "虚构合同二.pdf", ["正文", "双方签字盖章"])
+        result = _strip_supervision_cards([first.as_posix(), second.as_posix()])
+
+        assert result[0] != first.as_posix()
+        assert result[1] == second.as_posix()
+        assert _page_count(Path(result[0])) == 1
+        assert _page_count(second) == 2
 
 
 # ── adapter 附件解析容错 ───────────────────────────────────────────

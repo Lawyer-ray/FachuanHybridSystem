@@ -22,6 +22,8 @@ from typing import Any
 
 from django.core.files.storage import default_storage
 
+from apps.oa_filing.services.filing_attachment_supervision import strip_supervision_card_for_upload
+
 logger = logging.getLogger("apps.oa_filing.filing_attachment")
 
 _CONTRACT_PDF_SUFFIXES = (".pdf", ".docx", ".doc")
@@ -90,19 +92,24 @@ _ZONE_EXCLUDE_KEYWORDS = (
 
 
 def resolve_filing_attachments(contract_id: int) -> list[str]:  # pragma: no cover
-    """解析立案用合同附件的本地文件路径（0 或 1 个）。"""
+    """解析立案用合同附件的本地文件路径（0 或 1 个），并剔除末页监督卡副本。"""
     material_path = _latest_contract_original_material_path(contract_id)
     if material_path:
         logger.info("立案附件来源=归档材料: contract=%s path=%s", contract_id, Path(material_path).name)
-        return [material_path]
+        return _strip_supervision_cards([material_path])
 
     folder_path = _latest_contract_file_from_binding(contract_id)
     if folder_path:
         logger.info("立案附件来源=绑定文件夹: contract=%s path=%s", contract_id, Path(folder_path).name)
-        return [folder_path]
+        return _strip_supervision_cards([folder_path])
 
     logger.info("立案附件来源=无: contract=%s（不上传附件）", contract_id)
     return []
+
+
+def _strip_supervision_cards(paths: list[str]) -> list[str]:
+    """对列表内每个附件做末页监督卡剔除；任何单个失败都 fail-open 保留原路径。"""
+    return [strip_supervision_card_for_upload(path) for path in paths]
 
 
 def _latest_contract_original_material_path(contract_id: int) -> str | None:  # pragma: no cover
