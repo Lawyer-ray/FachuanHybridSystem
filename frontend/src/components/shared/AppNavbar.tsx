@@ -1,7 +1,7 @@
 import { startTransition, Suspense, useEffect, useOptimistic, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LogOut, Search, Sparkles, User, Wrench } from 'lucide-react'
+import { ArrowRight, CalendarClock, ChevronDown, FileSearch, FileText, LogOut, MessageSquare, Search, Sparkles, User, Wrench } from 'lucide-react'
 
 import {
   litigationProjectList,
@@ -21,6 +21,7 @@ import { BrandMark } from '@/components/shared/BrandMark'
 import { NavbarMobileMenu } from '@/components/shared/navbar-mobile-menu'
 import { NavbarNewMenu } from '@/components/shared/navbar-new-menu'
 import { NewPartyDialogHost } from '@/components/shared/new-party-dialog-host'
+import { NavbarToolsDialog, type NavbarToolKey } from '@/components/shared/navbar-tools-dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,6 +96,8 @@ export function AppNavbar({
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   // 新建当事人：与「新建项目」同在一个「＋ 新建」菜单里（见 navbar-new-menu.tsx）
   const [newPartyOpen, setNewPartyOpen] = useState(false)
+  // 「工具」下拉菜单当前打开的快捷工具弹窗（courtSms / docTool / docParse / renewal）
+  const [toolDialog, setToolDialog] = useState<NavbarToolKey | null>(null)
   const { pathname, search } = useLocation()
   const demoNewProject = new URLSearchParams(search).get('demoAction') === 'new-project'
   const demoPrefill = demoNewProject ? DEMO_NEW_PROJECT_PREFILL : null
@@ -242,19 +245,47 @@ export function AppNavbar({
           </button>
         )}
 
-        {/* 小工具页：右侧动作区固定入口（首页不再堆工具卡），悬停 / 聚焦预取页面 chunk */}
-        <Link
-          to={tools()}
-          aria-label="工具"
-          title="小工具"
-          onMouseEnter={() => onPrefetch?.(tools())}
-          onFocus={() => onPrefetch?.(tools())}
-          onTouchStart={() => onPrefetch?.(tools())}
-          className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
-        >
-          <Wrench className="h-[13px] w-[13px]" />
-          <span>工具</span>
-        </Link>
+        {/* 工具：下拉菜单里直接放四个快捷工具（点一下即开各自弹窗，不再先跳 /tools 找），
+            末尾保留 /tools 页入口。工具卡在 navbar-tools-dialog 里按需懒加载，不进首屏 chunk */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="工具"
+              title="小工具"
+              className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
+            >
+              <Wrench className="h-[13px] w-[13px]" />
+              <span>工具</span>
+              <ChevronDown className="h-3 w-3 opacity-70" strokeWidth={2.5} aria-hidden />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={6} className="w-52">
+            <DropdownMenuLabel>快捷工具</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => setToolDialog('courtSms')}>
+              <MessageSquare className="size-4" />
+              收法院短信
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setToolDialog('docTool')}>
+              <FileText className="size-4" />
+              文书转换
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setToolDialog('docParse')}>
+              <FileSearch className="size-4" />
+              文档解析
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setToolDialog('renewal')}>
+              <CalendarClock className="size-4" />
+              续封申请书
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => { void navigate(tools()) }}>
+              <Wrench className="size-4" />
+              全部工具
+              <ArrowRight className="ml-auto size-4" aria-hidden />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         {/* 全局检索：手机上同样要能开——入口在「…」菜单里（⌘K 在触屏上不存在） */}
         <button
@@ -357,6 +388,9 @@ export function AppNavbar({
       {/* 新建当事人：与当事人库里那个按钮**同一个弹窗**（含证件识别、查重、阵营选择），
           建完就地给结论，不把人带到另一个页面。按需加载与缓存刷新的口径见该文件。 */}
       <NewPartyDialogHost open={newPartyOpen} onOpenChange={setNewPartyOpen} />
+
+      {/* 工具下拉选中的快捷工具弹窗（四张卡按需 lazy，未选不挂载） */}
+      <NavbarToolsDialog tool={toolDialog} onClose={() => setToolDialog(null)} />
     </header>
   )
 }
