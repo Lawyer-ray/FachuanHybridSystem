@@ -13,6 +13,7 @@
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { format } from 'date-fns'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMock = vi.hoisted(() => ({
@@ -126,8 +127,11 @@ describe('GsxtReportBlock 选人与任务列表', () => {
     await waitFor(() => expect(apiMock.listGsxtReports).toHaveBeenCalledWith(11))
     expect(await screen.findByText('成功')).toBeTruthy()
     expect(screen.getByText('等待验证码')).toBeTruthy()
-    expect(screen.getByText('2026-01-02 09:30')).toBeTruthy()
-    expect(screen.getByText('2026-01-03 10:00')).toBeTruthy()
+    // 时间按本地时区格式化（date-fns format），CI 的 UTC runner 与本地 +08 渲染不同，
+    // 期望值按同一口径从 ISO 现算，避免把运行机器时区钉进断言。
+    const fmt = (iso: string) => format(new Date(iso), 'yyyy-MM-dd HH:mm')
+    expect(screen.getByText(fmt(TASKS[0]!.created_at))).toBeTruthy()
+    expect(screen.getByText(fmt(TASKS[1]!.created_at))).toBeTruthy()
 
     const link = screen.getByRole('link', { name: '查看报告' })
     expect(link.getAttribute('href')).toBe('/media/gsxt_reports/2026/01/report-a.pdf')
