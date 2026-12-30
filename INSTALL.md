@@ -218,7 +218,8 @@ source .venv/bin/activate
 make install
 
 # 6) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包，不装浏览器二进制）
-uv run python -m playwright install chromium
+#    浏览器固定装到仓库内 backend/.playwright-browsers（不在系统缓存目录，清缓存/升级不会丢）
+PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers uv run python -m playwright install chromium
 
 # 7) 配置环境变量
 cp .env.example .env
@@ -235,7 +236,7 @@ make superuser
 
 > **第 6 步不能省。** 缺浏览器二进制时 `import playwright` 仍会成功，所有「Playwright 可用性」判定都会
 > 假阳性放行，直到真正启动浏览器才报错，且报错会把真正的原因（例如法院链接失效）盖掉。
-> 自检命令：`uv run python apiSystem/manage.py ensure_browser`；只想跳过这步时，只有
+> 自检命令：`uv run python apiSystem/manage.py ensure_browser`（加 `--install` 自动安装并复检）；只想跳过这步时，只有
 > 「一张网（zxfw.court.gov.cn）短信下载 + 道律平台账号模式」两类功能可用，湖北免账号/广东/简易送达/
 > 司法送达网一律不可用。
 
@@ -347,8 +348,8 @@ uv sync
 # 5) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包）
 #    --with-deps 一并装 libnss3 等系统库（推荐）；国内网络慢可设下载镜像：
 #    PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
-#    或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
-uv run python -m playwright install --with-deps chromium
+#    默认装到仓库固定目录 backend/.playwright-browsers（清缓存/升级后可重跑本步自愈）
+PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers uv run python -m playwright install --with-deps chromium
 
 # 6) 激活虚拟环境
 source .venv/bin/activate
@@ -630,11 +631,12 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 uv sync
 
 # 4) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包，不装浏览器二进制）
-#    注意 Windows 没有 .venv/bin/playwright，用 python -m 调
-.venv\Scripts\python.exe -m playwright install chromium
+#    注意 Windows 没有 .venv/bin/playwright，用 python -m 调；浏览器固定到仓库内 backend/.playwright-browsers
+$env:PLAYWRIGHT_BROWSERS_PATH=".playwright-browsers"; .venv\Scripts\python.exe -m playwright install chromium
 
 # 4b) 自检：应打印 chrome.exe 的绝对路径；报「未安装」就是第 4 步没成功
-uv run python apiSystem\manage.py ensure_browser
+#     也可直接自愈：uv run python apiSystem\manage.py ensure_browser --install
+$env:PLAYWRIGHT_BROWSERS_PATH=".playwright-browsers"; uv run python apiSystem\manage.py ensure_browser
 
 # 5) 激活虚拟环境
 .venv\Scripts\activate
@@ -654,10 +656,12 @@ uv run python manage.py collectstatic --noinput
 ```
 
 > **Windows 上最常见的两个坑**：
-> 1. 浏览器落到 `C:\Users\<你>\AppData\Local\ms-playwright`（约 150MB）。若该盘有杀软/过滤驱动，
->    安装会巨慢——可先设环境变量 `PLAYWRIGHT_BROWSERS_PATH=D:\playwright` 再执行第 4 步。
-> 2. 装了也仍报「Chromium 未安装」时，多半是 `.venv` 与执行命令的不是同一个 Python：
->    统一用 `.venv\Scripts\python.exe -m playwright install chromium`，不要用全局 `playwright`。
+> 1. 浏览器默认落到仓库内 `backend\.playwright-browsers`（约 150MB）。若该盘有杀软/过滤驱动，
+>    安装会巨慢——可先设环境变量 `PLAYWRIGHT_BROWSERS_PATH=D:\playwright` 再执行第 4 步（显式设置优先）。
+> 2. 装了也仍报「Chromium 未安装」时，多半是 `.venv` 与执行命令的不是同一个 Python，
+>    或 playwright 升级后 Chromium revision 变了（旧目录失效）：统一用
+>    `.venv\Scripts\python.exe -m playwright install chromium` 重装，或用
+>    `.venv\Scripts\python.exe manage.py ensure_browser --install` 自动安装并复检，不要用全局 `playwright`。
 
 ### 4.5 启动服务
 

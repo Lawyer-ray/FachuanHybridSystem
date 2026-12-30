@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,10 +30,53 @@ class BrowserInstallError(RuntimeError):
 # 用 `python -m playwright` 而不是 `.venv/bin/playwright`：后者在 Windows 上不存在
 # （对应的是 `.venv\Scripts\python.exe`），跨平台可照抄的只有模块形式。
 _BROWSER_INSTALL_HINT = (
-    "安装命令：python -m playwright install chromium\n"
-    "Windows（python 不在 PATH 时）：.venv\\Scripts\\python.exe -m playwright install chromium\n"
-    "想装到非默认位置：先设 PLAYWRIGHT_BROWSERS_PATH=<目录> 再执行上面的安装命令"
+    "安装命令（浏览器默认装到仓库固定目录 backend/.playwright-browsers）：\n"
+    "  cd backend && PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers python -m playwright install chromium\n"
+    'Windows PowerShell（python 不在 PATH 时）：cd backend; $env:PLAYWRIGHT_BROWSERS_PATH=".playwright-browsers"; .venv\\Scripts\\python.exe -m playwright install chromium\n'
+    "或直接自动安装并复检：cd backend && python manage.py ensure_browser --install\n"
+    "想装到非默认位置：先设 PLAYWRIGHT_BROWSERS_PATH=<目录> 再执行上面的安装命令（显式设置优先，不会被仓库默认覆盖）"
 )
+
+
+def _default_browsers_path() -> Path:
+    """仓库内 canonical 浏览器目录：``backend/.playwright-browsers``（gitignore，不入库）。
+
+    为什么不再用系统用户缓存目录（macOS ``Library/Caches/ms-playwright``、Linux
+    ``~/.cache/ms-playwright``）：那些目录会被 CleanMyMac 等清缓存工具整目录清掉，
+    且 playwright 升级（内置 Chromium revision 变化）后旧目录直接失效。固定到仓库内，
+    升级/清缓存后只需重跑一次安装命令即可恢复。
+    """
+    return Path(__file__).resolve().parents[4] / ".playwright-browsers"
+
+
+def resolve_browsers_path() -> str:
+    """解析 Playwright 浏览器目录，优先级：显式 env > 仓库固定目录。
+
+    显式环境变量包括 Docker 的 ``/ms-playwright``、``backend/.env``、信创/离网部署预置目录；
+    已设置且非空时原样返回、不覆盖（``setdefault`` 语义）。未设置（或为空）时返回仓库内
+    ``backend/.playwright-browsers`` 的绝对路径。
+    """
+    configured = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if configured:
+        return configured
+    return str(_default_browsers_path())
+
+
+def ensure_browsers_path_env() -> str:
+    """在任何 ``sync_playwright()`` / ``async_playwright()`` 启动前调用。
+
+    只在未设置（或为空）时写入仓库固定目录，保证：
+    - 后端进程（dev-stack uvicorn / launchd qcluster / 手动 manage.py）与脚本进程
+      里 ``ensure_browser_binary()`` 报的 ``executable_path`` 都指向仓库内目录；
+    - 显式 ``PLAYWRIGHT_BROWSERS_PATH``（Docker ``/ms-playwright``、``backend/.env``、
+      信创部署）不被覆盖。
+    """
+    configured = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if configured:
+        return configured
+    path = str(_default_browsers_path())
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = path
+    return path
 
 
 def _assert_installed(executable: str | None) -> str:
@@ -45,6 +89,9 @@ def _assert_installed(executable: str | None) -> str:
 def ensure_browser_binary() -> str:
     """确保 Playwright Chromium 可用，返回可执行文件路径（**同步版**）。
 
+    启动 ``sync_playwright()`` 前调用 ``ensure_browsers_path_env()``，未显式设置
+    ``PLAYWRIGHT_BROWSERS_PATH`` 时默认指向仓库固定目录 ``backend/.playwright-browsers``。
+
     严格不能在事件循环线程里调：``sync_playwright()`` 会在 asyncio 循环内
     直接抛 ``It looks like you are using Playwright Sync API inside the asyncio
     loop``。异步路径请用 ``ensure_browser_binary_async()``。
@@ -56,6 +103,7 @@ def ensure_browser_binary() -> str:
     """
     from playwright.sync_api import sync_playwright
 
+    ensure_browsers_path_env()
     try:
         with sync_playwright() as pw:
             executable = pw.chromium.executable_path
@@ -69,9 +117,13 @@ def ensure_browser_binary() -> str:
 
 
 async def ensure_browser_binary_async() -> str:
-    """确保 Playwright Chromium 可用，返回可执行文件路径（**异步版**）。"""
+    """确保 Playwright Chromium 可用，返回可执行文件路径（**异步版**）。
+
+    同同步版：启动前把未设置的 ``PLAYWRIGHT_BROWSERS_PATH`` 指向仓库固定目录。
+    """
     from playwright.async_api import async_playwright
 
+    ensure_browsers_path_env()
     try:
         pw = await async_playwright().start()
     except Exception as exc:
@@ -118,6 +170,7 @@ def launch_browser_instance(profile: BrowserProfile) -> Browser:
     """
     from playwright.sync_api import sync_playwright
 
+    ensure_browsers_path_env()
     pw = sync_playwright().start()
     try:
         return pw.chromium.launch(
@@ -155,6 +208,7 @@ def launch_browser(  # pragma: no cover
 
     try:
         ensure_browser_binary()
+        ensure_browsers_path_env()
 
         logger.info("启动 Playwright Chromium (profile=%s, headless=%s)", profile.name, profile.headless)
 
