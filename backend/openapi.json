@@ -73197,6 +73197,17 @@
               }
             ],
             "title": "Role"
+          },
+          "knowledge_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Scope"
           }
         },
         "required": [
