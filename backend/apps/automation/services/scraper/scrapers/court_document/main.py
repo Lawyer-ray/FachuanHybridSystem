@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 
 from apps.core.services.browser import BrowserInstallError, browser_binary_available
+from apps.core.utils.outbound_guard import OutboundTargetError, validate_outbound_url
 
 from ._http import court_client
 from .base_court_scraper import BaseCourtDocumentScraper, as_sync_context, as_sync_page
@@ -59,7 +60,9 @@ def _probe_platform_via_http(url: str) -> str | None:  # pragma: no cover
             parsed_final = urlparse(final_url)
             final_host = (parsed_final.hostname or "").lower()
             final_path = parsed_final.path.lower()
-    except (httpx.HTTPError, OSError, ValueError) as exc:
+    except (httpx.HTTPError, OSError, ValueError, OutboundTargetError) as exc:
+        # court_client 的传输层会对每跳做过出站校验（公网 IP + 端口白名单 + 钉 IP），
+        # 内网/云元数据/任意端口在这里抛 OutboundTargetError，探针按「认不出」处理。
         logger.warning("HTTP 平台探针失败（交给浏览器结构探测兜底）: url=%s, 错误=%s", url, exc)
         return None
 
@@ -255,7 +258,8 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
             return
         try:
             if self.context is None:
-                self.context = self.browser_service.create_context(use_anti_detection=True)
+                self.context = self.browser_service.create_context(use_anti_detection=True, service_workers="block")
+                self._install_outbound_route_guard()
             if self.page is None:
                 self.page = as_sync_context(self.context).new_page()
         except BrowserInstallError as exc:
@@ -266,6 +270,37 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 degradable=False,
                 context={"reason": reason},
             ) from exc
+
+    def _install_outbound_route_guard(self) -> None:  # pragma: no cover
+        """给浏览器上下文装出站守卫：非 http(s) 或解析非公网/非白名单端口的请求一律 abort。
+
+        页面/服务端可把浏览器导到内网或云元数据；context.route 覆盖子资源与重定向。
+        """
+        if self.context is None:
+            return
+        context = as_sync_context(self.context)
+
+        def _guard(route: Any, request: Any) -> None:
+            url = getattr(request, "url", "") or ""
+            if not url.startswith(("http://", "https://")):
+                route.abort()
+                return
+            if getattr(request, "resource_type", "") == "serviceworker":
+                route.abort()
+                return
+            try:
+                validate_outbound_url(url, schemes=("http", "https"))
+            except (OutboundTargetError, ValueError):
+                route.abort()
+                return
+            route.continue_()
+
+        def _deny_websocket(ws: Any) -> None:
+            # WebSocket 不受 page.route 约束，统一拒绝防绕过探测内网。
+            ws.close()
+
+        context.route("**/*", _guard)
+        context.route_web_socket("**/*", _deny_websocket)
 
     def _ensure_playwright(self, platform_name: str) -> None:  # pragma: no cover
         """确保本机有可用的 Playwright Chromium，否则抛出明确错误"""
@@ -297,6 +332,11 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
     def _detect_platform_by_structure(self) -> str | None:  # pragma: no cover
         """使用 Playwright 打开页面并根据结构特征识别平台。"""
+        try:
+            validate_outbound_url(self.task.url, schemes=("http", "https"))
+        except (OutboundTargetError, ValueError) as exc:
+            logger.warning("结构识别目标地址未通过出站校验，拒绝导航: %s", exc)
+            return None
         try:
             self.navigate_to_url(timeout=35000)
             page = as_sync_page(self.page)
@@ -372,9 +412,18 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 logger.info("道律平台域名匹配: %s → %s", host, class_name)
                 return scraper_cls
 
-        # 未知域名 → 动态生成子类，URL 从域名推导
-        logger.info("道律平台未知域名，动态适配: %s", host)
-        return _create_daolv_scraper_class(host)
+        # 未注册域名只在 .gov.cn 政务域内才允许动态适配；任意公网域名不得拼 URL 发登录 POST。
+        if host == "gov.cn" or host.endswith(".gov.cn"):
+            logger.info("道律平台未知政务域名，动态适配: %s", host)
+            return _create_daolv_scraper_class(host)
+        logger.warning("拒绝未注册的道律平台非政务域名: %s", host)
+        raise CourtDocumentDownloadError(
+            "COURT_PLATFORM_UNSUPPORTED",
+            f"不支持的道律平台域名: {host}（仅允许已注册域名或 .gov.cn 政务域）",
+            retriable=False,
+            degradable=False,
+            context={"host": host},
+        )
 
 
 # ↓↓ 由 CourtDocumentScraper 下沉的模块级纯函数（四层架构静态方法棘轮）
@@ -386,6 +435,14 @@ def _create_daolv_scraper_class(host: str) -> type[BaseCourtDocumentScraper]:  #
       验证码: http://{host}:80/deli/images/yanz.png
       ...
     """
+    if host != "gov.cn" and not host.endswith(".gov.cn"):
+        raise CourtDocumentDownloadError(
+            "COURT_PLATFORM_UNSUPPORTED",
+            f"不支持的道律平台域名: {host}（仅允许 .gov.cn 政务域）",
+            retriable=False,
+            degradable=False,
+            context={"host": host},
+        )
     from .daolv_sifa_songda_scraper import DaolvSifaSongdaScraper
 
     base = f"http://{host}:80"

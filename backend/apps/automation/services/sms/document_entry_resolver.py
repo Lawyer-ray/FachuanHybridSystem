@@ -451,13 +451,27 @@ class DocumentEntryResolver:
         validate_outbound_url(url, resolver=self._host_resolver)
 
         def _guard(route: Any, request: Any) -> None:
-            if request.url.startswith(("http://", "https://")):
-                try:
-                    validate_outbound_url(request.url, resolver=self._host_resolver)
-                except EntryResolutionError:
-                    route.abort()
-                    return
+            # 只放行通过公网校验的 http(s) 请求；data:/file:/blob: 等其它协议一律 abort
+            # （不再「非 http(s) 直接 continue」放行）。子资源与重定向都走同一守卫。
+            if not request.url.startswith(("http://", "https://")):
+                route.abort()
+                return
+            if getattr(request, "resource_type", "") == "serviceworker":
+                # Service Worker 发起的请求可绕过 page.route；在 context 层一并拦，
+                # 即使策略未带 service_workers="block" 也不会漏出去。
+                route.abort()
+                return
+            try:
+                validate_outbound_url(request.url, resolver=self._host_resolver)
+            except EntryResolutionError:
+                route.abort()
+                return
             route.continue_()
+
+        def _deny_websocket(ws: Any) -> None:
+            # Playwright 的 page.route 不拦截 WebSocket；统一在 context 层拒绝，
+            # 防恶意页面借 WS 绕过请求守卫探测内网/云元数据。
+            ws.close()
 
         nav_timeout_ms = BROWSER_NAV_TIMEOUT_MS
         if deadline is not None:
@@ -469,6 +483,8 @@ class DocumentEntryResolver:
         try:
             with create_browser() as (page, _context):
                 page.route("**/*", _guard)
+                _context.route("**/*", _guard)
+                _context.route_web_socket("**/*", _deny_websocket)
                 page.goto(url, wait_until="networkidle", timeout=nav_timeout_ms)
                 settle_ms = BROWSER_SETTLE_MS
                 if deadline is not None:
