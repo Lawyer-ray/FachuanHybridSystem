@@ -400,7 +400,7 @@ class TestCaseAccessServiceUpdateGrantCacheInvalidation:
         from apps.organization.models import LawFirm
         from apps.testing.factories import CaseFactory, LawyerFactory
 
-        firm = LawFirm.objects.create(name="缓存失效所")  # privacy-allow 虚构律所
+        firm = LawFirm.objects.create(name="示例缓存所")
         admin = LawyerFactory(is_admin=True, law_firm=firm)
         member = LawyerFactory(law_firm=firm)
         old_grantee = LawyerFactory(law_firm=firm)

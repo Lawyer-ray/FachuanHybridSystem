@@ -71,8 +71,8 @@ class TestListNumbers:
         """安全审计 047-be-cases-2：律所管理员不是全局可见，跨所案件案号不可见。"""
         from apps.organization.models import LawFirm
 
-        firm_a = LawFirm.objects.create(name="案号甲所")  # privacy-allow 虚构律所
-        firm_b = LawFirm.objects.create(name="案号乙所")  # privacy-allow 虚构律所
+        firm_a = LawFirm.objects.create(name="示例甲所")
+        firm_b = LawFirm.objects.create(name="示例乙所")
         admin_a = LawyerFactory(is_admin=True, law_firm=firm_a)
         lawyer_a = LawyerFactory(law_firm=firm_a)
         lawyer_b = LawyerFactory(law_firm=firm_b)
@@ -81,7 +81,7 @@ class TestListNumbers:
         CaseAssignment.objects.create(case=own_case, lawyer=lawyer_a)
         CaseAssignment.objects.create(case=other_case, lawyer=lawyer_b)
         _make_number(own_case)
-        other_number = _make_number(other_case, "（2026）京01民初20号")
+        other_number = _make_number(other_case, "（20XX）粤01民初某某号")
 
         visible = list(CaseNumberService().list_numbers(user=admin_a).values_list("case_id", flat=True))
 
@@ -93,7 +93,7 @@ class TestListNumbers:
         """未挂律所的平台级管理员仍在策略内全量可见（单所部署行为不变）。"""
         from apps.organization.models import LawFirm
 
-        firm_b = LawFirm.objects.create(name="案号乙所2")  # privacy-allow 虚构律所
+        firm_b = LawFirm.objects.create(name="示例乙所2")
         platform_admin = LawyerFactory(is_admin=True)
         lawyer_b = LawyerFactory(law_firm=firm_b)
         case = CaseFactory()
