@@ -10,6 +10,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from ninja import Router, Schema
+from pydantic import Field
 
 from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.db_workers import parallel_db
@@ -30,26 +31,27 @@ def _get_litigation_generation_service() -> Any:
 class ComplaintRequest(Schema):
     """起诉状生成请求"""
 
-    cause_of_action: str
-    plaintiff: str
-    defendant: str
-    litigation_request: str
-    facts_and_reasons: str
+    cause_of_action: str = Field(max_length=200)
+    plaintiff: str = Field(max_length=200)
+    defendant: str = Field(max_length=200)
+    litigation_request: str = Field(max_length=20000)
+    facts_and_reasons: str = Field(max_length=50000)
     case_id: int | None = None
 
 
 class DefenseRequest(Schema):
     """答辩状生成请求"""
 
-    cause_of_action: str
-    plaintiff: str
-    defendant: str
-    defense_opinion: str
-    defense_reasons: str
+    cause_of_action: str = Field(max_length=200)
+    plaintiff: str = Field(max_length=200)
+    defendant: str = Field(max_length=200)
+    defense_opinion: str = Field(max_length=20000)
+    defense_reasons: str = Field(max_length=50000)
     case_id: int | None = None
 
 
 @router.post("/litigation/complaint/generate", response=dict[str, Any])
+@rate_limit_from_settings("LLM", by_user=True)
 async def generate_complaint(request: Any, data: ComplaintRequest) -> Any:  # pragma: no cover
     """
     生成起诉状
@@ -85,6 +87,7 @@ async def generate_complaint(request: Any, data: ComplaintRequest) -> Any:  # pr
 
 
 @router.post("/litigation/defense/generate", response=dict[str, Any])
+@rate_limit_from_settings("LLM", by_user=True)
 async def generate_defense(request: Any, data: DefenseRequest) -> Any:  # pragma: no cover
     """
     生成答辩状
