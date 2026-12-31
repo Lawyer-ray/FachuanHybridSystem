@@ -289,28 +289,38 @@ class TestRecommendFolder:
 
 
 class TestEnsureAccessibleDirectory:
-    def test_returns_path_when_exists(self):
-        svc = _make_service()
-        with patch("apps.contracts.services.contract.integrations.batch_folder_binding_service.Path") as MockPath:
-            mock_path = MagicMock()
-            mock_path.exists.return_value = True
-            mock_path.is_dir.return_value = True
-            mock_path.expanduser.return_value.resolve.return_value = mock_path
-            MockPath.return_value = mock_path
-            result = svc._ensure_accessible_directory("/test")
-            assert result is mock_path
+    def test_returns_path_when_exists(self, tmp_path):
+        from django.test import override_settings
 
-    def test_raises_when_not_exists(self):
         svc = _make_service()
-        with patch("apps.contracts.services.contract.integrations.batch_folder_binding_service.Path") as MockPath:
-            mock_path = MagicMock()
-            mock_path.exists.return_value = False
-            mock_path.expanduser.return_value.resolve.return_value = mock_path
-            MockPath.return_value = mock_path
-            from apps.core.exceptions import ValidationException
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
+            result = svc._ensure_accessible_directory(str(tmp_path))
+        assert result == tmp_path.resolve()
 
+    def test_raises_when_not_exists(self, tmp_path):
+        from django.test import override_settings
+
+        from apps.core.exceptions import ValidationException
+
+        svc = _make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
             with pytest.raises(ValidationException, match="目录不可访问"):
-                svc._ensure_accessible_directory("/nonexistent")
+                svc._ensure_accessible_directory(str(tmp_path / "nonexistent"))
+
+    def test_rejects_outside_browse_roots(self, tmp_path):
+        """070-be-contracts-1：允许根之外的目录（如 /etc）必须拒绝，不得列举/写预设。"""
+        from django.test import override_settings
+
+        from apps.core.exceptions import ValidationException
+
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        svc = _make_service()
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(allowed)]):
+            with pytest.raises(ValidationException, match="不在允许范围"):
+                svc._ensure_accessible_directory(str(outside))
 
 
 # ---------------------------------------------------------------------------

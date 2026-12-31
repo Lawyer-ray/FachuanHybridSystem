@@ -277,8 +277,23 @@ class ContractService(ContractServiceQueryMixin):
         user: Any | None = None,
         confirm_finance: bool = False,
         new_payments: list[dict[str, Any]] | None = None,
+        *,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
     ) -> Contract:
-        """更新合同(包含财务数据验证和二次确认)。"""
+        """更新合同(包含财务数据验证和二次确认)。
+
+        077-be-contracts-1：服务层纵深校验——仅管理员或合同主办律师可更新合同
+        （``perm_open_access=True`` 的内部/开放调用保持放行）。
+        """
+        self.access_policy.ensure_mutation_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            allow_primary=True,
+            message="仅合同主办律师或管理员可修改合同",
+        )
         return self.finance_mutation_service.update_contract_with_finance(
             contract_id=contract_id,
             update_data=update_data,

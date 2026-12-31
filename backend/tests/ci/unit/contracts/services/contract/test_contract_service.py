@@ -216,12 +216,14 @@ class TestContractServiceDelegationMethods:
 
         svc = ContractService()
         svc._finance_mutation_service = MagicMock()
+        # 077-be-contracts-1：服务层新增写级授权校验，委派行为用 perm_open_access=True 隔离
         svc.update_contract_with_finance(
             contract_id=1,
             update_data={"name": "x"},
             user=None,
             confirm_finance=False,
             new_payments=[],
+            perm_open_access=True,
         )
         svc._finance_mutation_service.update_contract_with_finance.assert_called_once()
 
