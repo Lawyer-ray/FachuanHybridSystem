@@ -30,6 +30,7 @@ from ..pi.rpc_client import PiError
 from ..schemas import ClearQueueOut, MessageIn, MessageOut, SteerIn, SteerOut
 from ..services.chat.regenerate import (
     MODE_CONTINUE,
+    MODE_REGENERATE,
     REPLAY_MODES,
     SynthesisNotReplayableError,
     continuation_prompt,
@@ -395,6 +396,10 @@ async def replay_sse_events(
     return await asyncio.to_thread(replay_events, session_id, last_event_id)
 
 
+#: 「打回重写」评审意见拼接进 prompt 的字符上限（防整份评审淹没原提问）。
+REVIEW_FEEDBACK_LIMIT = 4000
+
+
 class RegenerateIn(Schema):
     """重生成 / 续写的请求体。
 
@@ -408,6 +413,9 @@ class RegenerateIn(Schema):
     mode: str = "regenerate"
     #: 显式指定栏（只允许 1 个；不传则沿用它自己的 agent_kind）
     agents: list[str] | None = None
+    #: 「打回重写」带上的该栏未通过评审意见（`[rubric_id] explanation` 列表）；
+    #: 仅 `mode == regenerate` 且非空时拼到原提问后面，其它路径逐字不变。
+    review_feedback: str = ""
 
 
 @router.post("/sessions/{session_id}/regenerate")
@@ -479,6 +487,11 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
             len(marked),
         )
         prompt = continuation_prompt(target.prompt, target.prefix) if target.mode == MODE_CONTINUE else target.prompt
+        # 打回重写：只跑该栏，把未通过 rubric 的意见拼进 prompt 让它按意见重写；
+        # 截断到上限，避免整份评审淹没原提问（模型只会抓住最后几句话）。
+        feedback = payload.review_feedback.strip()
+        if target.mode == MODE_REGENERATE and feedback:
+            prompt = f"{target.prompt}\n\n[评审意见·请按此重写本栏回答]\n{feedback[:REVIEW_FEEDBACK_LIMIT]}"
         completed = False
         try:
             async for event in stream_chat(

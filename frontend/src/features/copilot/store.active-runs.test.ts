@@ -209,6 +209,54 @@ describe('activeRuns：重生成（regenerate）走同一收口', () => {
   })
 })
 
+describe('regenerate：review_feedback 只在该带时进请求体', () => {
+  function stubOkStream(): void {
+    vi.mocked(copilotApi.fetchHistory).mockResolvedValue([])
+    vi.mocked(copilotApi.openRegenerateStream).mockResolvedValue(
+      sseResponse(['data: {"type":"done","session_id":"s-1","agent":"dsh"}\n\n']),
+    )
+  }
+
+  beforeEach(() => {
+    useCopilot.setState({
+      sessionId: 's-1',
+      messages: [{ id: 'db-42', role: 'assistant', content: '旧答', serverId: 42, agentKind: 'dsh' }],
+    })
+  })
+
+  it('「打回重写」带上 review_feedback，agents 只跑该栏', async () => {
+    stubOkStream()
+
+    await useCopilot.getState().regenerate(42, 'regenerate', '[r2] 未引用法条依据')
+
+    const body = vi.mocked(copilotApi.openRegenerateStream).mock.calls[0]![1]
+    expect(body).toEqual({
+      from_message_id: 42,
+      mode: 'regenerate',
+      agents: ['dsh'],
+      review_feedback: '[r2] 未引用法条依据',
+    })
+  })
+
+  it('不传 / 空白 review_feedback → 请求体没有这个字段（普通重生成逐字不变）', async () => {
+    stubOkStream()
+
+    await useCopilot.getState().regenerate(42, 'regenerate')
+    const plain = vi.mocked(copilotApi.openRegenerateStream).mock.calls[0]![1]
+    expect(plain).toEqual({ from_message_id: 42, mode: 'regenerate', agents: ['dsh'] })
+    expect('review_feedback' in plain).toBe(false)
+
+    // 上一次收尾的 refreshHistory 把转录换成了空页（fetchHistory 桩返回 []）：
+    // 恢复消息行才能再点一次
+    useCopilot.setState({
+      messages: [{ id: 'db-42', role: 'assistant', content: '旧答', serverId: 42, agentKind: 'dsh' }],
+    })
+    await useCopilot.getState().regenerate(42, 'regenerate', '   ')
+    const blank = vi.mocked(copilotApi.openRegenerateStream).mock.calls[1]![1]
+    expect('review_feedback' in blank).toBe(false)
+  })
+})
+
 describe('activeRuns：退出路径必须与 streaming 一起归零', () => {
   it('用户按停止：不留「还在跑」的栏', async () => {
     vi.mocked(copilotApi.createSession).mockResolvedValue(session)

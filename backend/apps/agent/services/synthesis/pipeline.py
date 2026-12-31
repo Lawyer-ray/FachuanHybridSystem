@@ -197,11 +197,14 @@ async def run_review_summary(*, session: Any, user_id: int | None, turn: int, la
     from ..review.judge_models import available_judge_models, configured_judge_models, resolve_judge_models
     from ..review.jury import run_jury
     from ..review.rubric import DEFAULT_RUBRIC_ID, load_rubric
-    from ..review.store import load_turn_answers, load_turn_models, save_review
+    from ..review.store import load_turn_answers, load_turn_lane_message_ids, load_turn_models, save_review
 
     try:
         rubric = load_rubric(DEFAULT_RUBRIC_ID)
         task, answers = await load_turn_answers(session, turn, lanes)
+        # 综合是前端唯一会产生评审的入口：这里务必填上各栏 message_id，
+        # 否则评审卡的「打回重写」永远只能回落成 composer prefill。
+        lane_message_ids = await load_turn_lane_message_ids(session, turn, lanes)
         turn_models = await load_turn_models(session, turn, lanes)
         # 第 3 条兑底要从平台可用模型里挑并过滤生产栏模型（禁自审）；
         # 同步 ORM 必须 sync_to_async（与 review_api 同口径）。
@@ -222,6 +225,7 @@ async def run_review_summary(*, session: Any, user_id: int | None, turn: int, la
             rubric=rubric,
             judge_models=judge_models,
             rubric_id=DEFAULT_RUBRIC_ID,
+            lane_message_ids=lane_message_ids,
         )
         await save_review(
             session=session,

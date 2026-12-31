@@ -144,6 +144,41 @@ def test_three_lane_review_persists_and_replays(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.django_db(transaction=True)
+def test_review_fills_lane_message_ids_and_replays_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """每栏 ``LaneReview.message_id`` = 该栏本轮最后一条有正文的 assistant 主键（含回放）。"""
+    user = _make_user("review_lane_message_ids")
+    session = _make_three_lane_session(user)
+    # 同栏再落一条（继续生成/重试）：评审看的是律师最终看到的那一版
+    latest_pi = AgentMessage.objects.create(
+        session=session,
+        role=AgentMessage.Role.ASSISTANT,
+        agent_kind="pi",
+        content="【脱敏样例】pi 的第二版回答：改为日万分之三。",
+    )
+    _install_fake_judge(monkeypatch)
+
+    review = async_to_sync(review_api.review_session)(
+        _request(user),
+        str(session.session_id),
+        ReviewIn(turn=_TURN, agents=list(_LANES), rubric_id=DEFAULT_RUBRIC_ID, judge_models=["judge-a"]),
+    )
+
+    expected = {
+        lane: AgentMessage.objects.filter(session=session, role=AgentMessage.Role.ASSISTANT, agent_kind=lane)
+        .order_by("id")
+        .last()
+        .pk
+        for lane in _LANES
+    }
+    assert {lane.lane: lane.message_id for lane in review.lanes} == expected
+    # pi 栏有两版：必须指向最后一条，不能停在第一版
+    assert {lane.lane: lane.message_id for lane in review.lanes}["pi"] == latest_pi.pk
+
+    replay = async_to_sync(review_api.get_session_review)(_request(user), str(session.session_id), _TURN)
+    assert {lane.lane: lane.message_id for lane in replay.lanes} == expected
+
+
+@pytest.mark.django_db(transaction=True)
 def test_review_rejects_foreign_session_with_404(monkeypatch: pytest.MonkeyPatch) -> None:
     owner = _make_user("review_owner")
     intruder = _make_user("review_intruder")

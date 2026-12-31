@@ -98,6 +98,8 @@ class LaneReview(BaseModel):
     score: float | None = None
     #: 一句理由（≤40 字），给汇总卡用；不许写"综上所述"这类空话。
     one_line: str = ""
+    #: 该栏本轮最终 assistant 消息 id（供前端「打回重写」调 regenerate 用）；旧数据为 None。
+    message_id: int | None = None
 
 
 class Review(BaseModel):

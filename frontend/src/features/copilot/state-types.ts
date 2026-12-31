@@ -244,8 +244,11 @@ export interface CopilotState extends AgentBackendSelection {
    * `fromMessageId` 是**库主键**（`ratableMessageId` 的结果）；`mode`：
    * `regenerate` 重跑同一提问、`continue` 接着被中断的前缀写。
    * 旧回答服务端只标 `superseded` 不删，流结束后拉一次历史对齐。
+   *
+   * `reviewFeedback`：评审卡「打回重写」带上的该栏未通过评审意见（仅 regenerate 生效），
+   * 服务端把它拼进 prompt，让模型按意见重写该栏；不传时行为逐字不变。
    */
-  regenerate: (fromMessageId: number, mode: 'regenerate' | 'continue') => Promise<void>
+  regenerate: (fromMessageId: number, mode: 'regenerate' | 'continue', reviewFeedback?: string) => Promise<void>
   stop: () => void
   /** 审批决定：本地即时标记，提交失败保持现状（服务端超时 fail-closed）；拒绝可附理由 */
   decide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>

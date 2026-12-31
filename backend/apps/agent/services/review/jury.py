@@ -229,6 +229,7 @@ async def run_jury(
     review_id: str | None = None,
     rubric_id: str = "",
     rubric_version: str = "",
+    lane_message_ids: Mapping[str, int] | None = None,
 ) -> Review:
     """对一轮多栏回答跑完整评审。
 
@@ -276,6 +277,7 @@ async def run_jury(
         review_id=review_id,
         rubric_id=rubric_id,
         rubric_version=rubric_version,
+        lane_message_ids=lane_message_ids,
     )
     clusters, clusters_error = await _cluster_lanes(answers, judge_models, call_judge)
     # build_review 是纯汇总（无 I/O），成团要调 judge，不能塞进那个纯函数；

@@ -171,7 +171,7 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
       set,
     })
   },
-  regenerate: async (fromMessageId, mode) => {
+  regenerate: async (fromMessageId, mode, reviewFeedback = '') => {
     const sessionId = get().sessionId
     if (!sessionId || get().streaming) return
     const target = get().messages.find((message) => ratableMessageId(message) === fromMessageId)
@@ -204,7 +204,13 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
     try {
       const resp = await copilotApi.openRegenerateStream(
         sessionId,
-        { from_message_id: fromMessageId, mode, ...(lane ? { agents: [lane] } : {}) },
+        {
+          from_message_id: fromMessageId,
+          mode,
+          ...(lane ? { agents: [lane] } : {}),
+          // 评审卡「打回重写」：只有非空才带这个字段，普通重生成请求体逐字不变
+          ...(reviewFeedback.trim() ? { review_feedback: reviewFeedback.trim() } : {}),
+        },
         controller.signal,
       )
       if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)
