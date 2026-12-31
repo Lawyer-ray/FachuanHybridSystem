@@ -10,13 +10,13 @@ from uuid import uuid4
 import pytest
 
 from apps.contracts.models import ContractFolderScanStatus
-from apps.core.exceptions import ValidationException
 from apps.contracts.services.contract.integrations.ai_classify_service import (
     apply_suggestion,
     parse_llm_items,
     relative_parent_folder,
     select_targets,
 )
+from apps.core.exceptions import ValidationException
 
 _MODULE = "apps.contracts.services.contract.integrations.ai_classify_service"
 

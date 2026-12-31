@@ -16,8 +16,8 @@ from typing import Any
 
 from apps.contracts.services.contract.intake.document_snapshot import DocumentSnapshot
 from apps.contracts.services.contract.intake.extract_schema import ContractExtraction, trim_quotes
-from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 logger = logging.getLogger(__name__)
