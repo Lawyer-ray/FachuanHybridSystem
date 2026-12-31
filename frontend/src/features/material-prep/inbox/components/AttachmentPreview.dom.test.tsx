@@ -11,7 +11,7 @@
  * 4. 下载仍走「一次性票据」，不退化回裸 `<a href>`（那是会 401 的老坑）；
  * 5. 不预取：只有当前消息的附件才请求缩略图。
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const pdfMock = vi.hoisted(() => ({
@@ -57,7 +57,11 @@ function att(partIndex: number, filename: string, over: Partial<InboxAttachment>
   }
 }
 
-function renderPreview(attachments: InboxAttachment[], index = 0) {
+function renderPreview(
+  attachments: InboxAttachment[],
+  index = 0,
+  { embedded = false }: { embedded?: boolean } = {},
+) {
   const onClose = vi.fn()
   const onSwitch = vi.fn()
   const utils = render(
@@ -65,6 +69,7 @@ function renderPreview(attachments: InboxAttachment[], index = 0) {
       target={{ messageId: 12, subject: '（20XX）粤0606执保XXXX号 - 告知书', attachments, index }}
       onClose={onClose}
       onSwitch={onSwitch}
+      embedded={embedded}
     />,
   )
   return { ...utils, onClose, onSwitch }
@@ -109,6 +114,28 @@ describe('AttachmentPreview：PDF', () => {
   it('关闭按钮把关闭意图交给父级', async () => {
     const { onClose } = renderPreview([att(0, '起诉状.pdf')])
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('AttachmentPreview：embedded（消息详情内嵌）', () => {
+  it('不渲染重复 header 与左侧 rail，保留 sr-only 文件名、浮层关闭按钮与页脚工具条', async () => {
+    const { onClose } = renderPreview([att(0, '起诉状.pdf'), att(1, '证据清单.pdf')], 0, { embedded: true })
+
+    const root = screen.getByRole('region', { name: '附件预览' })
+    expect(within(root).getByRole('heading', { name: '起诉状.pdf' })).toBeTruthy()
+    // header 里的「下载」不重复（下载统一在消息详情的附件行）
+    expect(within(root).queryByRole('button', { name: '下载' })).toBeNull()
+    expect(root.querySelector('header')).toBeNull()
+    // 多附件切换靠上方附件清单，不再渲染左侧 PreviewRail
+    expect(within(root).queryByRole('complementary')).toBeNull()
+    expect(screen.queryByText('2 个附件')).toBeNull()
+    // 底部翻页/缩放工具条原样保留
+    await screen.findByText('1 / 3')
+    expect(within(root).getByRole('button', { name: '下一页' })).toBeTruthy()
+    expect(within(root).getByRole('button', { name: '放大' })).toBeTruthy()
+
+    fireEvent.click(within(root).getByRole('button', { name: '关闭预览' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

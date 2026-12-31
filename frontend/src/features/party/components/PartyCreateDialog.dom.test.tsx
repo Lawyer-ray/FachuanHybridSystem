@@ -181,11 +181,9 @@ describe('PartyCreateDialog：查企业（企查查 / 天眼查）', () => {
     ])
     fireEvent.click(screen.getByRole('button', { name: /查企业/ }))
 
-    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
-    fireEvent.click(await screen.findByRole('button', { name: '填入表单' }))
-
-    // 名称、信用代码、法定代表人、地址都进表单，主体类型被钉成法人
-    expect(nameInput().value).toBe('某乙贸易有限公司')
+    // 唯一结果自动选中并回填（不再需要点卡片 + 点「填入表单」）
+    await waitFor(() => expect(nameInput().value).toBe('某乙贸易有限公司'))
+    expect(screen.queryByRole('button', { name: '填入表单' })).toBeNull()
     expect((screen.getByPlaceholderText('18 位统一社会信用代码') as HTMLInputElement).value).toBe(
       '91440101MA5CCCCCCC',
     )
