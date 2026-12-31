@@ -133,9 +133,8 @@ def test_cline_build_env_is_whitelist(host_env: None, tmp_path: Path) -> None:
 def test_claude_build_env_is_whitelist(host_env: None, tmp_path: Path) -> None:
     from apps.agent.backends.claude_agent_backend import build_env
 
-    env = build_env(
-        base_url="http://gw/v1", api_key="fake-gateway-key", model="m", config_dir=tmp_path
-    )  # pragma: allowlist secret
+    gateway_key = "placeholder-gateway-key"
+    env = build_env(base_url="http://gw/v1", api_key=gateway_key, model="m", config_dir=tmp_path)
     _assert_no_sensitive(env)
     # 代理键显式置空：SDK 的 env 是叠加语义，宿主 Clash 会渗进子进程。
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -170,3 +169,33 @@ def test_dsh_runtime_version_probe_env_is_whitelist(host_env: None, monkeypatch:
     _assert_no_sensitive(env)
     assert "DSH_HOME" in env
     assert env.get("PATH")
+
+
+def test_qoder_login_env_is_whitelist(host_env: None, tmp_path: Path) -> None:
+    """013-be-agent-1：qodercli login 子进程环境必须按白名单重建，不得整份继承宿主。"""
+    from apps.agent.backends.qoder_login import build_login_env
+
+    env = build_login_env(tmp_path)
+    _assert_no_sensitive(env)
+    assert env["QODER_CONFIG_DIR"] == str(tmp_path)
+    assert env["BROWSER"] == "true"
+    assert env["QODER_DISABLE_TELEMETRY"] == "1"
+
+
+def test_qoder_models_run_env_is_whitelist(host_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """008-be-agent-1：``qodercli --list-models`` 子进程环境不得整份继承宿主。"""
+    from apps.agent.backends import qoder_backend, qoder_models
+
+    captured: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        captured["env"] = kwargs.get("env") or {}
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"Auto\n", stderr=b"")
+
+    monkeypatch.setattr(qoder_backend, "resolve_cli_binary", lambda: "/usr/bin/qodercli")
+    monkeypatch.setattr(qoder_models.subprocess, "run", fake_run)
+    assert qoder_models._run(tmp_path) == ["Auto"]
+    env = captured["env"]
+    _assert_no_sensitive(env)
+    assert env["QODER_CONFIG_DIR"] == str(tmp_path)
+    assert env["QODER_DISABLE_TELEMETRY"] == "1"

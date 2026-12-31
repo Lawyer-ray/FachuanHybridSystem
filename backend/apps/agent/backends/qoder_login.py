@@ -40,7 +40,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import re
 import time
 import uuid
@@ -187,6 +186,25 @@ def _expired(login_id: str) -> dict[str, Any]:
 # ── 登录流程 ────────────────────────────────────────────────────────────
 
 
+def build_login_env(config_dir: Path) -> dict[str, str]:
+    """``qodercli login`` 子进程环境：按 ``subprocess_env`` 白名单重建。
+
+    013-be-agent-1：以前浅拷贝宿主 ``os.environ`` 再叠加 ``build_env``（后者是
+    叠加语义的字典，无法拿掉宿主已有键），Django worker 的 DB 密码、
+    ``DJANGO_SECRET_KEY``、Redis URL、内部 token、各家 LLM API key 全部进了
+    第三方 Node CLI。这里改用 ``child_env`` 为基底：只保留基础白名单 +
+    ``NODE_EXTRA_CA_CERTS`` + 登录必须的键。
+    """
+    from .qoder_backend import build_env
+    from .subprocess_env import child_env
+
+    extra: dict[str, str | None] = dict(build_env(config_dir=config_dir))
+    # 别让服务器上的浏览器被打开（有 GUI 的开发机上会真的弹窗，且那个窗口对着的是
+    # 服务器进程——授权要用户自己在**自己**的浏览器里点）。
+    extra["BROWSER"] = "true"
+    return dict(child_env(extra, allow=("NODE_EXTRA_CA_CERTS",)))
+
+
 def _pick_login_account(account_id: str | None) -> str:
     """这次登录落到哪个账号上。
 
@@ -208,7 +226,7 @@ async def start_login(account_id: str | None = None) -> dict[str, Any]:
         BackendError: CLI 找不到 / 起不来 / 30s 内没打印授权链接。
     """
     from .base import BackendError, BackendErrorKind
-    from .qoder_backend import build_env, resolve_cli_binary
+    from .qoder_backend import resolve_cli_binary
 
     binary = resolve_cli_binary()
     if binary is None:
@@ -223,15 +241,7 @@ async def start_login(account_id: str | None = None) -> dict[str, Any]:
     login_id = uuid.uuid4().hex
     _write_state(login_id, state="waiting", url="", message="正在启动 qodercli login…", account_id=target)
 
-    env = {k: v for k, v in os.environ.items() if isinstance(v, str)}
-    for key, value in build_env(config_dir=config_dir_path).items():
-        if value is None:
-            env.pop(key, None)
-        else:
-            env[key] = value
-    # 别让服务器上的浏览器被打开（有 GUI 的开发机上会真的弹窗，且那个窗口对着的是
-    # 服务器进程——授权要用户自己在**自己**的浏览器里点）。
-    env["BROWSER"] = "true"
+    env = build_login_env(config_dir_path)
 
     try:
         proc = await asyncio.create_subprocess_exec(
