@@ -211,9 +211,7 @@ class TestAutomationAdapterLogRedaction:
 
 class TestBaseCourtScraperLogRedaction:
     def test_save_error_log_excludes_document_data_and_presigned_url(self) -> None:
-        from apps.automation.services.scraper.scrapers.court_document.base_court_scraper import (
-            BaseCourtDocumentScraper,
-        )
+        from apps.automation.services.scraper.scrapers.court_document.base_court_scraper import BaseCourtDocumentScraper
 
         scraper = BaseCourtDocumentScraper.__new__(BaseCourtDocumentScraper)
         scraper.task = SimpleNamespace(id=42, case=None, case_id=None)
