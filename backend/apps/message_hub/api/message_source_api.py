@@ -267,15 +267,44 @@ def _ensure_source_manageable(request: Any, source: Any) -> None:
     raise PermissionDenied(message="无权管理该消息来源", code="PERMISSION_DENIED")
 
 
+def _validate_source_type(raw: str) -> str:
+    """建源入参 source_type 白名单（182-be-message_hub-3）。
+
+    ``MessageSourceCreateIn.source_type`` 是自由字符串：不校验则可传 ``manual_upload``
+    抢占全所共享的手工上传来源（挂上本人 credential → 越权列出全所材料包，或让
+    ``get_or_create_manual_source`` 撞 MultipleObjectsReturned 全局 500）。
+    API 建源只允许用户级 ``imap``（EWS 也走 imap 类型 + mail_protocol=ews）；
+    ``manual_upload`` / ``client_upload`` / ``court`` / ``court_notice`` 是系统内部
+    维护的来源类型，不经由本端点创建（admin 后台/迁移负责），一律拒绝。
+    """
+    from apps.message_hub.models import SourceType
+
+    value = str(raw or "").strip()
+    if value not in set(SourceType.values):
+        raise ValidationException(
+            message="source_type 无效",
+            code="INVALID_SOURCE_TYPE",
+            errors={"source_type": "可选值: imap"},
+        )
+    if value != SourceType.IMAP:
+        raise ValidationException(
+            message="该来源类型由系统维护，不能通过接口创建",
+            code="SOURCE_TYPE_RESERVED",
+            errors={"source_type": value},
+        )
+    return value
+
+
 @router.post("/sources", response={201: MessageSourceOut})
 def create_source(request: Any, payload: MessageSourceCreateIn) -> tuple[int, MessageSource]:  # pragma: no cover
     from apps.organization.models import AccountCredential
 
+    source_type = _validate_source_type(payload.source_type)
     credential = get_object_or_404(AccountCredential, pk=payload.credential_id)
     _ensure_credential_usable(request, credential)
     kwargs: dict[str, Any] = {
         "display_name": payload.display_name,
-        "source_type": payload.source_type,
+        "source_type": source_type,
         "credential": credential,
         "is_enabled": payload.is_enabled,
         "poll_interval_minutes": payload.poll_interval_minutes,
