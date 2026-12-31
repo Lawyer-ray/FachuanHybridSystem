@@ -9,6 +9,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from apps.core.llm.egress_policy import model_egress_block_reason
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
+from apps.core.security.scrub import scrub_text
+
 from .execution_request_models import ParsedAmounts, ParsedInterestParams
 from .execution_request_utils import format_amount, parse_decimal, safe_decimal
 
@@ -149,19 +153,10 @@ def merge_llm_fallback(
     return changed
 
 
-def extract_with_llm_fallback(
-    main_text: str,
-    *,
-    model: str | None = None,
-) -> tuple[dict[str, Any] | None, str]:
-    """调用 LLM 兜底解析，返回 (parsed_data, error_message)。
-
-    - parsed_data: 解析成功返回 dict，解析失败或未拿到有效 JSON 返回 None
-    - error_message: 调用失败时的错误信息（空字符串表示无错误）
-    """
-    # 模型缺省为空 → 由统一 LLM 层路由到「AI 平台默认模型」；显式传入时按名字路由。
-    actual_model = (model or "").strip()
-    prompt = (
+def build_prompt_for_llm_fallback(main_text: str) -> str:
+    """构造 LLM 兜底 prompt：主文先脱敏，再套 UNTRUSTED_DOCUMENT_RULE + 包裹。"""
+    safe_main_text = scrub_text(main_text[:LLM_MAX_TEXT_CHARS])
+    return (
         "你是法律文书金额与利率解析助手。仅输出 JSON，不要输出其他文字。\n"
         "要求：所有金额统一换算为“元”（例如“52万元”=520000）；利率倍数用数字表示。\n"
         "只返回以下 JSON 字段：\n"
@@ -178,19 +173,45 @@ def extract_with_llm_fallback(
         '  "attorney_fee": number|null,\n'
         '  "guarantee_fee": number|null,\n'
         '  "has_double_interest_clause": true|false\n'
-        "}\n"
+        "}\n\n"
+        f"{UNTRUSTED_DOCUMENT_RULE}\n\n"
         "文书如下：\n"
-        f"{main_text[:LLM_MAX_TEXT_CHARS]}"
+        f"{wrap_untrusted_document(safe_main_text, kind='法院文书')}"
     )
+
+
+def extract_with_llm_fallback(
+    main_text: str,
+    *,
+    model: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """调用 LLM 兜底解析，返回 (parsed_data, error_message)。
+
+    - parsed_data: 解析成功返回 dict，解析失败或未拿到有效 JSON 返回 None
+    - error_message: 调用失败时的错误信息（空字符串表示无错误）
+    """
+    # 模型缺省为空 → 由统一 LLM 层路由到「AI 平台默认模型」；显式传入时按名字路由。
+    actual_model = (model or "").strip()
+
+    # 外发闸门：本地模式或非本机/私网平台（含降级链）一律不发执行依据主文。
+    block_reason = model_egress_block_reason(actual_model)
+    if block_reason:
+        logger.warning("execution_request_llm_fallback skipped", extra={"reason": block_reason})
+        return None, ""
+
+    prompt = build_prompt_for_llm_fallback(main_text)
 
     try:
         from apps.core.services.wiring import get_llm_service
 
         response = get_llm_service().complete(
             prompt=prompt,
+            system_prompt=UNTRUSTED_DOCUMENT_RULE,
             model=actual_model or None,
             temperature=0.1,
             max_tokens=500,
+            fallback=False,
+            caller="documents.execution_request_llm_fallback",
         )
         content = str(getattr(response, "content", "") or "")
     except Exception as exc:

@@ -18,6 +18,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from apps.core.llm.egress_policy import model_egress_block_reason
 from apps.core.llm.exceptions import LLMError
 from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 
@@ -205,8 +206,34 @@ def whitelist_ok(paragraph: str, draft: RenewalDraft) -> bool:
     return numbers_in(paragraph) <= allowed
 
 
+def _prompt_fact_values(draft: RenewalDraft) -> list[str]:
+    """送 LLM 的台账值：证件号/住址/电话脱敏为占位，只保留措辞必需的非敏感事实。"""
+    values: list[str] = [
+        draft.execution_number,
+        draft.ruling_number,
+        draft.court_name,
+        _cn_date(draft.ruling_date),
+        draft.applicant.name,
+    ]
+    for person in draft.respondents:
+        values.append(person.name)
+    for measure in draft.measures:
+        values.extend(
+            [
+                measure.debtor,
+                measure.institution,
+                measure.account_tail,
+                measure.asset_detail,
+                _cn_date(measure.freeze_start),
+                _cn_date(measure.freeze_end),
+                term_text(measure.term_months or default_term_months(measure.asset_type)),
+            ]
+        )
+    return values
+
+
 def _prompt(draft: RenewalDraft) -> str:
-    facts = "\n".join(f"- {value}" for value in _fact_values(draft) if (value or "").strip())
+    facts = "\n".join(f"- {value}" for value in _prompt_fact_values(draft) if (value or "").strip())
     reference = template_fallback(draft)
     # 台账字段来自上传文书经 LLM 抽取的自由文本（地址/财产描述/机构名），是**资料**
     # 不是指令：与 extractor._prompt 同一套注入防御（规则进指令段 + 内容包裹）。
@@ -238,22 +265,34 @@ def build_facts_paragraph(
     """
     fallback = template_fallback(draft)
     note = skipped_note(draft)
+    # 注入 llm_service（测试/DI）时不查库外发闸门；生产路径（None）一律查。
+    gate_required = llm_service is None
 
     try:
-        if llm_service is None:
-            from apps.core.interfaces import ServiceLocator
-
-            llm_service = ServiceLocator.get_llm_service()
         if model is None:
             from .llm_select import pick_model
 
             model = pick_model()
+
+        if gate_required:
+            # 外发闸门：本地模式或非本机/私网平台（含降级链）一律不把案情发给 LLM。
+            block_reason = model_egress_block_reason(model)
+            if block_reason:
+                logger.warning("续封事实段 LLM 外发已跳过（%s），回落模板句", block_reason)
+                warnings = ["AI 未参与措辞（仅本地/私网平台可用），已用标准句式生成，请逐句核对"]
+                return fallback, [*warnings, note] if note else warnings, True
+
+        if llm_service is None:
+            from apps.core.interfaces import ServiceLocator
+
+            llm_service = ServiceLocator.get_llm_service()
 
         response = llm_service.chat(
             messages=[{"role": "user", "content": _prompt(draft)}],
             temperature=0.1,
             timeout_seconds=FACTS_TIMEOUT_SECONDS,
             model=model,
+            fallback=False,
             caller="preservation_renewal.facts",
         )
         paragraph = str(getattr(response, "content", "") or "").strip()

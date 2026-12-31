@@ -484,7 +484,7 @@ def test_execution_request_ollama_fallback_merges_when_rules_low_confidence(
         ),
     )
 
-    result = service.preview_for_case_number(case=case, case_number=case_number)
+    result = service.preview_for_case_number(case=case, case_number=case_number, enable_llm_fallback=True)
     params = result["structured_params"]
     preview = result["preview_text"]
 
