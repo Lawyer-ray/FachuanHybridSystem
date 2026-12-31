@@ -98,6 +98,7 @@ const CONTRACT_WITH_PARTIES = {
       contract_id: 7,
       client_id: 31,
       role: 'PRINCIPAL',
+      relation: '',
       role_label: '委托人',
       client_detail: { id: 31, name: '某某塑料制品厂', is_our_client: true },
     },

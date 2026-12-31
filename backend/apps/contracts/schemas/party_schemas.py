@@ -19,6 +19,7 @@ class ContractPartyIn(Schema):
 
     client_id: int
     role: str = PartyRole.PRINCIPAL
+    relation: str | None = ""
 
 
 class ContractPartyCreateIn(Schema):
@@ -33,6 +34,7 @@ class ContractPartyCreateIn(Schema):
     client_id: int | None = None
     client_name: str = ""
     role: str = PartyRole.PRINCIPAL
+    relation: str | None = ""
     client_type: str = ""
     entity_type: str = ""
     id_number: str = ""
@@ -46,7 +48,7 @@ class ContractPartyOut(ModelSchema):
 
     class Meta:
         model = ContractParty
-        fields: ClassVar = ["id", "contract", "client", "role"]
+        fields: ClassVar = ["id", "contract", "client", "role", "relation"]
 
     @staticmethod
     def resolve_client_detail(obj: Any) -> ClientBriefOut:

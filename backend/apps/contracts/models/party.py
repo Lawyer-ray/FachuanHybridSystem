@@ -36,6 +36,12 @@ class ContractParty(models.Model):
         verbose_name="当事人",
     )
     role = models.CharField(max_length=16, choices=PartyRole.choices, default=PartyRole.PRINCIPAL, verbose_name="身份")
+    relation = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        verbose_name="与犯罪嫌疑人/被告人的关系",
+    )
 
     class Meta:
         constraints: ClassVar = [

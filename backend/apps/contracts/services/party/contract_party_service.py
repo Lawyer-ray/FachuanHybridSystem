@@ -9,16 +9,39 @@ from apps.core.exceptions import NotFoundError
 
 
 class ContractPartyService:
-    def add_party(self, contract_id: int, client_id: int, role: str = PartyRole.PRINCIPAL) -> ContractParty:
+    def add_party(
+        self,
+        contract_id: int,
+        client_id: int,
+        role: str = PartyRole.PRINCIPAL,
+        relation: str | None = "",
+    ) -> ContractParty:
         if not Contract.objects.filter(id=contract_id).exists():
             raise NotFoundError("合同 %(id)s 不存在" % {"id": contract_id})
 
+        normalized_relation = str(relation or "").strip()
+        defaults: dict[str, Any] = {"role": role}
+        if normalized_relation:
+            defaults["relation"] = normalized_relation
         party, created_flag = ContractParty.objects.get_or_create(
-            contract_id=contract_id, client_id=client_id, defaults={"role": role}
+            contract_id=contract_id, client_id=client_id, defaults=defaults
         )
-        if not created_flag and party.role != role:
-            party.role = role
-            party.save()
+        if created_flag:
+            # ContractParty.save() 会按 client.is_our_client 静默把 PRINCIPAL 改成 OPPOSING；
+            # 调用方显式给的身份原样落地（与 create_contract 同口径）。
+            if party.role != role:
+                ContractParty.objects.filter(pk=party.pk).update(role=role)
+                party.role = role
+        else:
+            changed = False
+            if party.role != role:
+                party.role = role
+                changed = True
+            if normalized_relation and getattr(party, "relation", "") != normalized_relation:
+                party.relation = normalized_relation
+                changed = True
+            if changed:
+                party.save()
         return party
 
     def remove_party(self, contract_id: int, client_id: int) -> None:  # pragma: no cover
