@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from apps.core.exceptions import ValidationException
-from apps.core.filesystem.path_validator import FolderPathValidator
+from apps.core.filesystem.path_validator import FolderPathValidator, normalize_folder_path
 
 
 class TestFolderPathValidator:
@@ -265,3 +265,84 @@ class TestDoubleSlashBindGuard:
         assert v.is_network_path("smb://server/share") is True
         assert v.is_network_path("\\\\server\\share") is True
         assert v.is_network_path("/host/share") is False
+
+
+class TestNormalizeFolderPath:
+    def test_strips_whitespace(self):
+        assert normalize_folder_path("  /tmp/alice/docs  ") == "/tmp/alice/docs"
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "'/tmp/alice/docs'",
+            '"/tmp/alice/docs"',
+            "`/tmp/alice/docs`",
+            "‘/tmp/alice/docs’",
+            "“/tmp/alice/docs”",
+            "「/tmp/alice/docs」",
+            "『/tmp/alice/docs』",
+            "＂/tmp/alice/docs＂",
+        ],
+    )
+    def test_strips_outer_quote_pairs(self, raw):
+        assert normalize_folder_path(raw) == "/tmp/alice/docs"
+
+    def test_strips_nested_and_spaced_quotes(self):
+        assert normalize_folder_path("  ' \"/tmp/alice/docs\" '  ") == "/tmp/alice/docs"
+        assert normalize_folder_path("“'/tmp/alice/docs'”") == "/tmp/alice/docs"
+
+    def test_blank_returns_empty(self):
+        assert normalize_folder_path("   ") == ""
+        assert normalize_folder_path("''") == ""
+        assert normalize_folder_path(None) == ""  # type: ignore[arg-type]
+
+    def test_middle_quotes_are_not_stripped(self):
+        assert normalize_folder_path("/tmp/alice/'docs'") == "/tmp/alice/'docs'"
+        assert normalize_folder_path('/tmp/alice/"docs"') == '/tmp/alice/"docs"'
+
+    def test_unclosed_quote_kept_as_is(self):
+        assert normalize_folder_path("'/tmp/alice/docs") == "'/tmp/alice/docs"
+        assert normalize_folder_path("/tmp/alice/docs'") == "/tmp/alice/docs'"
+
+
+class TestValidateQuotedFolderPath:
+    def _make(self):
+        return FolderPathValidator()
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "  '/tmp/alice/docs'  ",
+            '"  /tmp/alice/docs  "',
+            "`/tmp/alice/docs`",
+            "‘/tmp/alice/docs’",
+            "“/tmp/alice/docs”",
+            "「/tmp/alice/docs」",
+        ],
+    )
+    def test_validate_accepts_quoted_paths(self, raw):
+        v = self._make()
+        assert v.validate_folder_path(raw) == (True, None)
+
+    def test_validate_quoted_posix_double_slash_still_rejected(self):
+        v = self._make()
+        ok, msg = v.validate_folder_path("'//host/share'")
+        assert ok is False
+        assert msg == "不允许 POSIX 双斜杠绝对路径"
+
+    def test_validate_quoted_empty_still_rejected(self):
+        v = self._make()
+        assert v.validate_folder_path("''") == (False, "请输入文件夹路径")
+        assert v.validate_folder_path("  ") == (False, "请输入文件夹路径")
+
+    def test_validate_unclosed_quote_still_invalid(self):
+        v = self._make()
+        ok, msg = v.validate_folder_path("'/tmp/alice/docs")
+        assert ok is False
+        assert msg == "请输入有效的文件夹路径"
+
+    def test_validate_quotes_in_middle_not_accepted_for_forbidden_chars(self):
+        v = self._make()
+        ok, msg = v.validate_folder_path('/tmp/alice/"docs"')
+        assert ok is False
+        assert msg == "路径包含非法字符"
