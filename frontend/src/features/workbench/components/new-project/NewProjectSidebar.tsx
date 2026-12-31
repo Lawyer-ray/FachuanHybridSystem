@@ -1,4 +1,5 @@
 import { OaLoginPanel } from '@/components/shared/OaLoginPanel'
+import { cn } from '@/lib/utils'
 
 import { ConflictSidePanel, type ConflictLookup } from '../ConflictPanel'
 import type { PartyRole } from './NewClientPanel'
@@ -37,28 +38,48 @@ export function NewProjectSidebar({
   onLoginSuccess: () => void
 }) {
   const conflictParty = parties.find((party) => party.name === conflictName)
+  const detail =
+    conflictName != null && conflictLookup != null
+      ? { name: conflictName, lookup: conflictLookup }
+      : null
+  const hasHits = (detail?.lookup.result?.hits.length ?? 0) > 0
+  // 没有当事人可查、也没有扫码登录要展示：整列不渲染（不留空占位）
+  if (detail == null && !loginOpen) return null
 
   return (
-    // 上限只给到左列表单的自然高度（约 30rem）：命中多时由详情栏内部滚动，
-    // 不把整张弹窗撑高、让左边表单下面空一大片
-    <aside className="flex min-w-0 flex-col gap-3 sm:sticky sm:top-0 sm:max-h-[min(30rem,calc(var(--app-vh)*100-10rem))]">
-      {conflictName != null && conflictLookup != null && (
-        <ConflictSidePanel
-          name={conflictName}
-          lookup={conflictLookup}
-          onClose={onCloseConflict}
-          // 重查要带上这个当事人在**当前**的身份：换了身份就是另一个立场的问题
-          onRetry={conflictParty ? () => onRetryConflict(conflictParty.name, conflictParty.role) : undefined}
-          className="min-h-0"
-        />
+    // 有命中时右列随左侧表单拉伸（grid items-stretch），内层 absolute inset-0 填满这一列：
+    // 面板高度 = 左侧表单列高度（顶部到按钮栏上方），卡片列表自己滚，右列不再设 max-h 上限。
+    // 空态 / 仅扫码时 self-start，保持紧凑，不拉长成大片空白。
+    <aside
+      className={cn(
+        'flex min-w-0 flex-col gap-3',
+        hasHits ? 'sm:relative sm:min-h-0' : 'sm:self-start',
       )}
-      {loginOpen && (
-        <OaLoginPanel
-          open={loginOpen}
-          onSuccess={onLoginSuccess}
-          className="min-h-0 overflow-y-auto"
-        />
-      )}
+    >
+      <div
+        className={cn(
+          'flex min-w-0 flex-col gap-3',
+          hasHits && 'sm:absolute sm:inset-0 sm:min-h-0',
+        )}
+      >
+        {detail && (
+          <ConflictSidePanel
+            name={detail.name}
+            lookup={detail.lookup}
+            onClose={onCloseConflict}
+            // 重查要带上这个当事人在**当前**的身份：换了身份就是另一个立场的问题
+            onRetry={conflictParty ? () => onRetryConflict(conflictParty.name, conflictParty.role) : undefined}
+            className={cn('min-h-0', hasHits && 'flex-1')}
+          />
+        )}
+        {loginOpen && (
+          <OaLoginPanel
+            open={loginOpen}
+            onSuccess={onLoginSuccess}
+            className="min-h-0 overflow-y-auto"
+          />
+        )}
+      </div>
     </aside>
   )
 }
