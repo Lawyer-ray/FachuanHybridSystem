@@ -587,23 +587,26 @@ class TestTools:
         assert isinstance(result, list)
         assert "error" in result[0]
 
+    @patch("apps.litigation_ai.agent.tools._converge_evidence_item_ids", return_value=[1])
     @patch("apps.litigation_ai.services.evidence.evidence_digest_service.EvidenceDigestService")
-    def test_search_evidence_success(self, mock_svc_cls) -> None:
+    def test_search_evidence_success(self, mock_svc_cls, _mock_converge) -> None:
         from apps.litigation_ai.agent.tools import search_evidence
 
         mock_svc = MagicMock()
         mock_svc.search_evidence_for_agent.return_value = [{"text": "found"}]
         mock_svc_cls.return_value = mock_svc
 
-        result = search_evidence(query="test", evidence_item_ids=[1])
+        # 安全审计（2026-12-30）：search_evidence 必须绑定 case_id 才会检索
+        result = search_evidence(query="test", evidence_item_ids=[1], case_id=1)
         assert len(result) == 1
 
+    @patch("apps.litigation_ai.agent.tools._converge_evidence_item_ids", return_value=[1])
     @patch("apps.litigation_ai.services.evidence.evidence_digest_service.EvidenceDigestService")
-    def test_search_evidence_error(self, mock_svc_cls) -> None:
+    def test_search_evidence_error(self, mock_svc_cls, _mock_converge) -> None:
         from apps.litigation_ai.agent.tools import search_evidence
 
         mock_svc_cls.side_effect = RuntimeError("fail")
-        result = search_evidence(query="test", evidence_item_ids=[1])
+        result = search_evidence(query="test", evidence_item_ids=[1], case_id=1)
         assert "error" in result[0]
 
     @patch("apps.litigation_ai.services.session.conversation_service.ConversationService")

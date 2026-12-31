@@ -146,7 +146,13 @@ class TestHandleEvidenceSelection:
         mock_model = MagicMock()
         mock_model.objects.select_for_update.return_value.filter.return_value.first.return_value = session
 
-        with patch("apps.litigation_ai.models.LitigationSession", mock_model):
+        with (
+            patch("apps.litigation_ai.models.LitigationSession", mock_model),
+            patch(
+                "apps.litigation_ai.services.session.conversation_flow_service.converge_evidence_selection_to_case",
+                return_value=([], [1, 2], [1], [2]),
+            ) as mock_converge,
+        ):
             result = await svc.handle_evidence_selection(
                 session_id="sess-e",
                 case_id=8,
@@ -154,6 +160,9 @@ class TestHandleEvidenceSelection:
                 our_evidence_item_ids=[1],
                 opponent_evidence_item_ids=[2],
             )
+
+        # 安全审计（2026-12-30）：Agent 模式证据选择入口必须先按会话案件收敛
+        mock_converge.assert_called_once_with(8, [], [1, 2], [1], [2])
 
         # 元数据合并而非覆盖
         assert session.metadata["existing"] == 1
@@ -179,6 +188,10 @@ class TestHandleEvidenceSelection:
 
         with (
             patch("apps.litigation_ai.models.LitigationSession", mock_model),
+            patch(
+                "apps.litigation_ai.services.session.conversation_flow_service.converge_evidence_selection_to_case",
+                return_value=([], [], [], []),
+            ),
             pytest.raises(NotFoundError, match="会话不存在"),
         ):
             await svc.handle_evidence_selection(

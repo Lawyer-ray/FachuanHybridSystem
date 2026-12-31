@@ -182,11 +182,27 @@ class LitigationAgentService(ILitigationAgentService):
         from asgiref.sync import sync_to_async
 
         from apps.litigation_ai.models import LitigationSession
+        from apps.litigation_ai.services.session.conversation_flow_service import converge_evidence_selection_to_case
+
+        # 安全审计（2026-12-30）：Agent 模式的 select_evidence 入口此前直写会话 metadata，
+        # 未做案件归属收敛（同名收敛只在非 Agent 的 ConversationFlowService 路径）。
+        # 这里复用同一个收敛函数，丢弃跨案件/非整数证据 ID，避免注入他人证据项。
+        _, evidence_item_ids, our_evidence_item_ids, opponent_evidence_item_ids = await sync_to_async(
+            converge_evidence_selection_to_case, thread_sensitive=True
+        )(
+            case_id,
+            [],
+            evidence_item_ids,
+            our_evidence_item_ids,
+            opponent_evidence_item_ids,
+        )
 
         logger.info(
             "处理证据选择",
             extra={
                 "session_id": session_id,
+                "case_id": case_id,
+                "evidence_count": len(evidence_item_ids),
                 "our_count": len(our_evidence_item_ids),
                 "opponent_count": len(opponent_evidence_item_ids),
             },
