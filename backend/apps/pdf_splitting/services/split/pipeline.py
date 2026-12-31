@@ -427,6 +427,11 @@ def resolve_segment_strategy(explicit: str | None = None) -> str:
     return SEGMENT_STRATEGY_BATCH
 
 
+#: 保密开关 ``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 挡下 LLM 分段时写进
+#: ``summary.segment_llm_fallback_reason`` 的原因码（与 ``GATE_LOCAL_ONLY`` 同口径）。
+SEGMENT_LLM_FALLBACK_LOCAL_ONLY = "local_only"
+
+
 def detect_segments_with_fallback(
     pages: list[PageDescriptor],
     *,
@@ -446,8 +451,32 @@ def detect_segments_with_fallback(
     ``strategy``：见 ``SEGMENT_STRATEGIES``。整本路径失败（超时/输出非法/覆盖不全）
     会**降级回分批**并把原因写进 ``segment_llm_fallback_reason``——不会退回规则引擎，
     因为分批 LLM 也失败了那才是规则引擎的事。
+
+    保密开关 ``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1``（200/203 复审）：LLM 分段（分批摘要、
+    整本全文、边界二审）都会把卷宗正文发往 LLM 平台，命中本开关时**一次都不调**，
+    直接走本地规则引擎并在 summary 写 ``segment_llm_fallback_reason=local_only``。
     """
     chosen = resolve_segment_strategy(strategy)
+    if _local_layout_only():
+        logger.info(
+            "pdf_split_segment_local_only",
+            extra={"action": "segment_llm_blocked", "reason": SEGMENT_LLM_FALLBACK_LOCAL_ONLY, "strategy": chosen},
+        )
+        from .segment_merge import merge_attachment_segments
+
+        drafts = split_segments_by_document_titles(
+            SegmentDetector().detect_segments(pages, template_key=template_key),
+            pages,
+            template_key=template_key,
+        )
+        drafts = merge_attachment_segments(drafts)
+        attach_cut_candidates(pages, drafts)
+        return drafts, {
+            "segment_backend": "rule",
+            "segment_llm_fallback_reason": SEGMENT_LLM_FALLBACK_LOCAL_ONLY,
+            "segment_total_batches": 0,
+            "segment_rule_batches": 0,
+        }
     if chosen == SEGMENT_STRATEGY_BATCH:
         drafts, summary = _detect_segments_batched(
             pages, template_key=template_key, detector=llm_segment_detector, checkpoint_path=checkpoint_path
