@@ -460,6 +460,237 @@ def test_new_minor_is_created_in_order() -> None:
     assert not problems, "次版本下号顺序有问题：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.2。"
 
 
+# ══════════════════════════════════════════════════════════════════════════
+# 「分支取号 vs 当前 origin/main」对账（2026-12-31 17 PR 同号事故的机器化）
+# ══════════════════════════════════════════════════════════════════════════
+#
+# 事故形态：并行分支各自在旧 main 上取号（141.2 / 142.x / 144.1…），main 随后推进
+# 并修断号；每个 PR 自己的树看着合法（连续 / 封顶 / 提交序都过），直到合并时才撞
+# 路径 DIRTY。下面的判据把 base 已有号 ∪ 本分支新增号合起来对账，PR 一更新就红，
+# 并指向 `make changelog-renumber`（scripts/changelog-renumber.sh）。
+
+
+def _base_ref_for_accounting() -> str | None:
+    """对账用的 base 引用：默认分支远端最新 tip（不是 merge-base）。"""
+    if _GIT is None:
+        return None
+    shallow = subprocess.run(
+        [_GIT, "rev-parse", "--is-shallow-repository"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+        return None
+    pr_base = os.environ.get("GITHUB_BASE_REF")
+    for base in (
+        os.environ.get("CHANGELOG_BASE_REF"),
+        f"origin/{pr_base}" if pr_base else None,
+        "origin/main",
+        "main",
+    ):
+        if not base:
+            continue
+        probe = subprocess.run(
+            [_GIT, "rev-parse", "--verify", "--quiet", base],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0:
+            return base
+    return None
+
+
+def _base_version_numbers(base: str) -> set[tuple[int, int, int]] | None:
+    tree = subprocess.run(
+        [_GIT, "ls-tree", "-r", "--name-only", base, "--", "changelog/"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if tree.returncode != 0:
+        return None
+    versions: set[tuple[int, int, int]] = set()
+    for line in tree.stdout.splitlines():
+        matched = _VERSION_FILE.match(Path(line).name)
+        if matched is not None:
+            versions.add((int(matched.group(1)), int(matched.group(2)), int(matched.group(3))))
+    return versions
+
+
+def _branch_added_versions(base: str) -> list[tuple[int, int, int, str, str]] | None:
+    """本分支相对 base 新增的 changelog：(主, 次, 补, 路径, 提交短号)，按提交顺序。"""
+    log = subprocess.run(
+        [
+            _GIT,
+            "log",
+            "--reverse",
+            "--diff-filter=A",
+            "--format=COMMIT %h",
+            "--name-only",
+            f"{base}..HEAD",
+            "--",
+            "changelog/",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if log.returncode != 0:
+        return None
+    items: list[tuple[int, int, int, str, str]] = []
+    commit = ""
+    for line in log.stdout.splitlines():
+        if line.startswith("COMMIT "):
+            commit = line[len("COMMIT ") :]
+            continue
+        matched = _VERSION_FILE.match(Path(line).name)
+        if matched is not None:
+            items.append(
+                (
+                    int(matched.group(1)),
+                    int(matched.group(2)),
+                    int(matched.group(3)),
+                    line.strip(),
+                    commit,
+                )
+            )
+    return items
+
+
+def _base_accounting_problems(
+    base_versions: set[tuple[int, int, int]],
+    added: list[tuple[int, int, int, str]],
+    exempt: set[tuple[str, str]] = _PATCH_HOLE_EXEMPT,
+) -> list[str]:
+    """base 已有号 ∪ 分支新增号的合并对账（纯函数，自证用假数据）。
+
+    `added` 是 (主, 次, 补, 提交短号)，按提交顺序。四类问题：
+      1. 撞号：分支新增号在 base 已存在（同名路径冲突，合并必 DIRTY）；
+      2. 过期：分支新增号 ≤ base 当前最大号（base 已推进/修断号，旧号该重排）；
+      3. 留洞：base ∪ added 在同一 (主, 次) 下不连续；
+      4. 顺序：新增号相对 base 最大号不得跳 minor 或补丁倒退。
+    """
+    if not base_versions:
+        return []
+    problems: list[str] = []
+    base_max = max(base_versions)
+    seen: set[tuple[int, int, int]] = set()
+    for major, minor, patch, commit in added:
+        key = (major, minor, patch)
+        if key in seen:
+            problems.append(f"{commit} 新增 v{major}.{minor}.{patch} 重复出现两次（同一分支内同号）")
+        seen.add(key)
+        if key in base_versions:
+            problems.append(f"{commit} 新增 v{major}.{minor}.{patch} 与 base 已有文件撞号（base 上已存在同名路径）")
+        elif key <= base_max:
+            problems.append(
+                f"{commit} 新增 v{major}.{minor}.{patch} 低于 base 当前最大号 "
+                f"v{base_max[0]}.{base_max[1]}.{base_max[2]}（分支基于旧 main 取的过期号）"
+            )
+    combined = sorted(base_versions | seen)
+    problems.extend(_patch_contiguity_problems(combined, exempt=exempt))
+    sequence = [(base_max[1], base_max[2], "base")] + [(minor, patch, commit) for _major, minor, patch, commit in added]
+    problems.extend(_minor_order_problems(sequence))
+    return problems
+
+
+def test_new_changelog_numbers_do_not_collide_with_base() -> None:
+    """本分支新增 changelog 号必须接在 base（origin/main）当前最大号之后。
+
+    撞号 / 过期号 / 合并后留洞都会在 PR 阶段判红，修复指向 `make changelog-renumber`。
+    """
+    base = _base_ref_for_accounting()
+    if base is None:
+        pytest.skip("取不到 changelog 对账基线引用（浅克隆或没有 origin/main）")
+    base_versions = _base_version_numbers(base)
+    if base_versions is None:
+        pytest.skip("取不到 base 的 changelog 树")
+    added = _branch_added_versions(base)
+    if added is None:
+        pytest.skip("取不到本分支新增 changelog 列表")
+    if not added:
+        return
+    problems = _base_accounting_problems(
+        base_versions,
+        [(major, minor, patch, commit) for major, minor, patch, _path, commit in added],
+    )
+    assert not problems, (
+        f"本分支新增 changelog 与 {base} 对账不通过（多为分支基于旧 main 取的过期号）：\n"
+        + "\n".join(problems)
+        + "\n修复：在分支上运行 `make changelog-renumber`（自动重排为 base 当前最大号之后的连续号）。"
+    )
+
+
+def test_base_accounting_guard_catches_stale_numbers() -> None:
+    """自证：过期号 / 撞号 / 留洞必须红，正确续号必须绿。"""
+    base = {(27, 146, p) for p in range(11)}
+    assert _base_accounting_problems(base, [(27, 147, 0, "c1")]) == []
+    assert _base_accounting_problems(base, [(27, 147, 0, "c1"), (27, 147, 1, "c2")]) == []
+    # 撞号（base 已有 146.3）
+    collided = _base_accounting_problems(base, [(27, 146, 3, "c1")])
+    assert collided and "撞号" in collided[0], collided
+    # 过期号（低于 base 最大号）
+    stale = _base_accounting_problems(base, [(27, 145, 1, "c1")])
+    assert stale and "过期号" in stale[0], stale
+    # 留洞（147.0 缺位直接写 147.1）
+    hole = _base_accounting_problems(base, [(27, 147, 1, "c1")])
+    assert hole and "v27.147.0" in hole[0], hole
+
+
+def test_changelog_new_counts_default_branch_when_branch_has_no_upstream(tmp_path: Path) -> None:
+    """取号器回归：新分支没有 upstream 时，也必须看见 origin/main 上刚落的号。
+
+    事故根因（2026-12-31）：分支基于旧 main 创建、main 随后推进，`list_numbers()`
+    只算 HEAD + 当前分支 upstream，于是又发出 main 已有的号。
+    """
+    bash = shutil.which("bash")
+    if _GIT is None or bash is None:
+        pytest.skip("git/bash 不可用")
+    script = REPO_ROOT / "scripts" / "changelog-new.sh"
+    assert script.is_file()
+
+    def git(*args: str, cwd: Path) -> None:
+        proc = subprocess.run([_GIT, *args], cwd=cwd, capture_output=True, text=True)
+        assert proc.returncode == 0, f"git {' '.join(args)} 失败：{proc.stderr}"
+
+    origin = tmp_path / "origin.git"
+    git("init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    repo = tmp_path / "repo"
+    git("clone", str(origin), str(repo), cwd=tmp_path)
+    git("config", "user.name", "test", cwd=repo)
+    git("config", "user.email", "test@example.com", cwd=repo)
+    first = repo / "changelog" / "v27" / "v27.1"
+    first.mkdir(parents=True)
+    (first / "v27.1.0.md").write_text("# v27.1.0 · base\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-m", "base", cwd=repo)
+    git("push", "-u", "origin", "main", cwd=repo)
+
+    # 另一个 clone 往 main 推进一个号
+    other = tmp_path / "other"
+    git("clone", str(origin), str(other), cwd=tmp_path)
+    git("config", "user.name", "test", cwd=other)
+    git("config", "user.email", "test@example.com", cwd=other)
+    second = other / "changelog" / "v27" / "v27.1" / "v27.1.1.md"
+    second.write_text("# v27.1.1 · newer\n", encoding="utf-8")
+    git("add", "-A", cwd=other)
+    git("commit", "-m", "newer", cwd=other)
+    git("push", "origin", "main", cwd=other)
+
+    # 本仓库新建无 upstream 的分支后取号：必须跳过 origin/main 已有的 .1，拿到 .2
+    git("checkout", "-b", "feat/no-upstream", cwd=repo)
+    proc = subprocess.run(
+        [bash, str(script), "--line", "workbench", "--dry-run", "--sync"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "v27.1.2", f"期望 v27.1.2，实际 {proc.stdout.strip()!r}（stderr: {proc.stderr}）"
+
+
 def _patch_contiguity_problems(
     versions: list[tuple[int, int, int]],
     exempt: set[tuple[str, str]] = _PATCH_HOLE_EXEMPT,
