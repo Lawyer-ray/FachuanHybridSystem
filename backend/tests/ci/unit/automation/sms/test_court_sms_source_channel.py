@@ -90,7 +90,7 @@ class TestListFilterAndSchema:
         device_one = self._make("【法院】设备通道一", CourtSMSSource.DEVICE_FORWARDER)
         self._make("【法院】网页通道", CourtSMSSource.COURT_SMS)
 
-        rows = list(_service().list_sms(source=CourtSMSSource.DEVICE_FORWARDER))
+        rows = list(_service().list_sms(source=CourtSMSSource.DEVICE_FORWARDER, internal=True))
         assert [r.pk for r in rows] == [device_one.pk]
 
     def test_list_schema_exposes_source_sender_and_error(self) -> None:

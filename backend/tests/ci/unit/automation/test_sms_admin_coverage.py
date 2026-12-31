@@ -78,7 +78,9 @@ class TestCourtSMSAdminActionsSubmitSmsView:
                     assert result.status_code == 302
                     # 成功提交后重定向到新记录的 change 页
                     assert result.url == "/admin/change/1/"
-                    mock_svc.return_value.submit_sms.assert_called_once_with("法院短信内容", None)
+                    mock_svc.return_value.submit_sms.assert_called_once_with(
+                        "法院短信内容", None, created_by=request.user
+                    )
                     mock_messages.success.assert_called_once()
 
 

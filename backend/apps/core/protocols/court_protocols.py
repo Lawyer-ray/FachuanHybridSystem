@@ -23,6 +23,7 @@ class ICourtSMSService(Protocol):
         sender: str = "",
         device_mark: str = "",
         materials_label: str = "客户转交材料",
+        created_by: Any = None,
     ) -> Any: ...
 
     def get_sms_detail(
@@ -31,6 +32,7 @@ class ICourtSMSService(Protocol):
         *,
         user: Any = None,
         org_access: dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> Any: ...
 
     def ensure_sms_case_access(self, sms: Any, *, user: Any, org_access: dict[str, Any] | None = None) -> None: ...
@@ -44,6 +46,7 @@ class ICourtSMSService(Protocol):
         date_to: Any = None,
         user: Any = None,
         org_access: dict[str, Any] | None = None,
+        internal: bool = False,
     ) -> list[Any]: ...
 
     def assign_case(self, sms_id: int, case_id: int) -> Any: ...

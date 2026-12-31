@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
@@ -109,6 +110,16 @@ class CourtSMS(models.Model):
     )
     error_message = models.TextField(blank=True, default="", verbose_name="错误信息")
     retry_count = models.IntegerField(default=0, verbose_name="重试次数")
+
+    # 归属：谁提交/创建了这条短信。未绑案时仅管理员或创建人本人可读。
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="court_sms_created",
+        verbose_name="创建人",
+    )
 
     # 关联
     scraper_task = models.ForeignKey(

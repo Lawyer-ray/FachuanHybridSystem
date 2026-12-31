@@ -80,7 +80,7 @@ class TestCourtSMSService:
                 MockSMS.DoesNotExist
             )
             with pytest.raises(NotFoundError):
-                svc.get_sms_detail(999)
+                svc.get_sms_detail(999, internal=True)
 
     def test_has_renamed_documents_returns_false_when_no_task(self):
         from apps.automation.services.sms.court_sms_service import CourtSMSService

@@ -88,14 +88,21 @@ class TestZxfwDigitsGate:
         out = _run(court_sms_api.submit_sms(None, CourtSMSSubmitIn(content=_ZXFW_SMS, digits=" 0 6 1 5 ")))  # type: ignore[call-arg]
         assert out.success is True
         assert service.calls == [
-            {"content": _ZXFW_SMS, "received_at": None, "process_options": {"zxfw_phone_tail4": "0615"}}
+            {
+                "content": _ZXFW_SMS,
+                "received_at": None,
+                "process_options": {"zxfw_phone_tail4": "0615"},
+                "created_by": None,
+            }
         ]
 
     def test_plugins_keep_old_behaviour_without_digits(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """有插件的机型走 HTTP 直连，不填后四位也不该被拦。"""
         service = _patch_gate(monkeypatch, plugins=True)
         _run(court_sms_api.submit_sms(None, CourtSMSSubmitIn(content=_ZXFW_SMS)))  # type: ignore[call-arg]
-        assert service.calls == [{"content": _ZXFW_SMS, "received_at": None, "process_options": None}]
+        assert service.calls == [
+            {"content": _ZXFW_SMS, "received_at": None, "process_options": None, "created_by": None}
+        ]
 
     def test_device_forwarder_via_jwt_passes_provenance_and_skips_digits_gate(
         self, monkeypatch: pytest.MonkeyPatch
@@ -119,6 +126,7 @@ class TestZxfwDigitsGate:
                 "content": _ZXFW_SMS,
                 "received_at": None,
                 "process_options": None,
+                "created_by": None,
                 "source_channel": "device_forwarder",
                 "sender": "12368",
                 "device_mark": "Redmi-Note-13-Pro+",

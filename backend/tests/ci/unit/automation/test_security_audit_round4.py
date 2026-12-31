@@ -2,7 +2,7 @@
 
 覆盖：
 1. document-processor /process 与 /process-by-path 收敛为管理员专用
-2. court-sms 读类（detail/list）案件 ACL、公共短信全员可见
+2. court-sms 读类（detail/list）案件 ACL、未绑案短信按创建人/管理员收敛
 3. court-sms 写类（assign/retry/delete/batch-delete/abort/rename）管理员专用
 4. captcha /recognize 匿名可访问但受 IP 级限流
 5. CourtToken.token 加密落库（存密文读明文）
@@ -63,13 +63,18 @@ def _make_case_with_assignment(lawyer: Any):
     return case
 
 
-def _make_sms(case: Any = None, content: str = "【广州法院】您的文书已到达") -> CourtSMS:
+def _make_sms(
+    case: Any = None,
+    content: str = "【广州法院】您的文书已到达",
+    created_by: Any = None,
+) -> CourtSMS:
     return CourtSMS.objects.create(
         content=content,
         received_at=timezone.now(),
         status=CourtSMSStatus.PENDING,
         document_file_paths=[],
         case=case,
+        created_by=created_by,
     )
 
 
@@ -130,12 +135,26 @@ class TestCourtSmsReadAcl:
         assert CourtSMSService().get_sms_detail(sms.id, user=lawyer_b).id == sms.id
 
     @pytest.mark.django_db
-    def test_detail_public_sms_visible_to_all(self) -> None:
-        """未绑案件的公共短信保持全员可见。"""
-        lawyer_a = LawyerFactory()
-        sms = _make_sms(case=None)
+    def test_detail_unbound_sms_visible_to_owner_only(self) -> None:
+        """未绑案短信仅创建人本人与管理员可读，其他律师 403。"""
+        owner = LawyerFactory()
+        other = LawyerFactory()
+        sms = _make_sms(case=None, created_by=owner)
 
-        assert CourtSMSService().get_sms_detail(sms.id, user=lawyer_a).id == sms.id
+        assert CourtSMSService().get_sms_detail(sms.id, user=owner).id == sms.id
+        with pytest.raises(ForbiddenError):
+            CourtSMSService().get_sms_detail(sms.id, user=other)
+
+    @pytest.mark.django_db
+    def test_detail_unowned_unbound_sms_admin_only(self) -> None:
+        """无主未绑案历史行仅管理员可见，普通律师 403。"""
+        lawyer_a = LawyerFactory()
+        admin = LawyerFactory(is_admin=True)
+        sms = _make_sms(case=None, created_by=None)
+
+        assert CourtSMSService().get_sms_detail(sms.id, user=admin).id == sms.id
+        with pytest.raises(ForbiddenError):
+            CourtSMSService().get_sms_detail(sms.id, user=lawyer_a)
 
     @pytest.mark.django_db
     def test_detail_admin_sees_all(self) -> None:
@@ -147,30 +166,112 @@ class TestCourtSmsReadAcl:
         assert CourtSMSService().get_sms_detail(sms.id, user=admin).id == sms.id
 
     @pytest.mark.django_db
-    def test_detail_internal_call_without_user_skips_check(self) -> None:
-        """worker / 管线等内部调用（不传 user）不做校验。"""
+    def test_detail_internal_call_requires_explicit_flag(self) -> None:
+        """worker / 管线等内部调用必须显式 internal=True，否则 fail-closed。"""
         lawyer_b = LawyerFactory()
         case = _make_case_with_assignment(lawyer_b)
         sms = _make_sms(case=case)
 
-        assert CourtSMSService().get_sms_detail(sms.id).id == sms.id
+        with pytest.raises(ForbiddenError):
+            CourtSMSService().get_sms_detail(sms.id)
+        assert CourtSMSService().get_sms_detail(sms.id, internal=True).id == sms.id
+
+    @pytest.mark.django_db
+    def test_api_cross_user_unbound_sms_denied(self, client: Any, settings: Any, tmp_path: Any) -> None:
+        """API 层：A 上传的未绑案短信，B 调列表/详情/下载/复制剪贴板均 403；A 与管理员 200。"""
+        import json
+        from pathlib import Path
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from apps.organization.models import Lawyer
+
+        media_root = tmp_path / "media"
+        media_root.mkdir(parents=True, exist_ok=True)
+        settings.MEDIA_ROOT = str(media_root)
+
+        owner = Lawyer.objects.create_user(username="sms-acl-owner", password=None, is_admin=False)
+        other = Lawyer.objects.create_user(username="sms-acl-other", password=None, is_admin=False)
+        admin = Lawyer.objects.create_user(username="sms-acl-admin", password=None, is_admin=True, is_superuser=True)
+
+        client.force_login(owner)
+        resp = client.post(
+            "/api/v1/automation/court-sms/upload",
+            data={"files": SimpleUploadedFile("材料.pdf", b"%PDF-1.4", content_type="application/pdf")},
+        )
+        assert resp.status_code == 200, resp.content[:300]
+        sms_id = resp.json()["data"]["id"]
+        sms = CourtSMS.objects.get(pk=sms_id)
+        assert sms.created_by_id == owner.id
+        assert sms.document_file_paths
+        assert Path(sms.document_file_paths[0]).exists()
+
+        def _call(target_client: Any, name: str) -> Any:
+            if name == "list":
+                return target_client.get("/api/v1/automation/court-sms")
+            if name == "detail":
+                return target_client.get(f"/api/v1/automation/court-sms/{sms_id}")
+            if name == "download":
+                return target_client.get(f"/api/v1/automation/court-sms/{sms_id}/documents/0/download")
+            if name == "download_all":
+                return target_client.get(f"/api/v1/automation/court-sms/{sms_id}/documents/download-all")
+            if name == "copy":
+                return target_client.post(
+                    f"/api/v1/automation/court-sms/{sms_id}/documents/copy-to-clipboard",
+                    data=json.dumps({"indexes": [0]}),
+                    content_type="application/json",
+                )
+            raise AssertionError(name)
+
+        # B：列表按行过滤看不到该条；详情/下载/批量下载/复制剪贴板均 403
+        client.force_login(other)
+        r_other_list = _call(client, "list")
+        assert r_other_list.status_code == 200
+        assert sms_id not in [item["id"] for item in r_other_list.json()["items"]]
+        r_other_unbound = client.get("/api/v1/automation/court-sms", {"has_case": "false"})
+        assert r_other_unbound.status_code == 200
+        assert sms_id not in [item["id"] for item in r_other_unbound.json()["items"]]
+        for name in ("detail", "download", "download_all", "copy"):
+            r = _call(client, name)
+            assert r.status_code == 403, (name, r.status_code, r.content[:200])
+
+        # A 本人：列表/详情/下载/批量下载 200（copy 非 macOS 返回 200 unsupported）
+        client.force_login(owner)
+        r_list = client.get("/api/v1/automation/court-sms")
+        assert r_list.status_code == 200
+        assert [item["id"] for item in r_list.json()["items"]] == [sms_id]
+        for name in ("detail", "download", "download_all", "copy"):
+            r = _call(client, name)
+            assert r.status_code == 200, (name, r.status_code, r.content[:200])
+
+        # 管理员：列表包含该行，详情 200
+        client.force_login(admin)
+        assert client.get(f"/api/v1/automation/court-sms/{sms_id}").status_code == 200
+        r_admin_list = client.get("/api/v1/automation/court-sms")
+        assert r_admin_list.status_code == 200
+        assert sms_id in [item["id"] for item in r_admin_list.json()["items"]]
 
     @pytest.mark.django_db
     def test_list_filtered_by_case_access(self) -> None:
         lawyer_a = LawyerFactory()
         lawyer_b = LawyerFactory()
         case = _make_case_with_assignment(lawyer_b)
-        _make_sms(case=case, content="绑定B案件的短信")
-        public = _make_sms(case=None, content="公共短信")
+        bound = _make_sms(case=case, content="绑定B案件的短信")
+        owned_by_b = _make_sms(case=None, content="B上传的未绑案短信", created_by=lawyer_b)
+        owned_by_a = _make_sms(case=None, content="A上传的未绑案短信", created_by=lawyer_a)
+        unowned = _make_sms(case=None, content="无主未绑案短信")
 
         ids_a = {s.id for s in CourtSMSService().list_sms(user=lawyer_a)}
         ids_b = {s.id for s in CourtSMSService().list_sms(user=lawyer_b)}
         ids_admin = {s.id for s in CourtSMSService().list_sms(user=LawyerFactory(is_admin=True))}
-        ids_internal = {s.id for s in CourtSMSService().list_sms()}
+        with pytest.raises(ForbiddenError):
+            CourtSMSService().list_sms()
+        ids_internal = {s.id for s in CourtSMSService().list_sms(internal=True)}
 
-        assert ids_a == {public.id}
+        assert ids_a == {owned_by_a.id}
+        assert ids_b == {bound.id, owned_by_b.id}
         assert ids_admin == ids_internal
-        assert len(ids_b) >= 2
+        assert {bound.id, owned_by_b.id, owned_by_a.id, unowned.id} <= ids_admin
 
 
 # ============================================================================
@@ -271,6 +372,75 @@ class TestCaptchaRateLimit:
                 # 第 limit+1 次触发限流（RateLimitError → 全局处理器转 429）
                 with pytest.raises(RateLimitError):
                     recognize_captcha(request, CaptchaRecognizeIn(image_base64="iVBORw0KGgo="))
+
+
+# ============================================================================
+# 2b. CourtSMS.created_by 迁移回填
+# ============================================================================
+
+
+class TestCourtSmsCreatedByMigrationBackfill:
+    @pytest.mark.django_db
+    def test_backfill_from_inbox_uploader_and_credential_owner(self) -> None:
+        """0036 回填：inbox_message_id → uploaded_by；外部来源回退到凭证属主；无主留空。"""
+        import importlib
+
+        from django.apps import apps as global_apps
+        from django.db import connection
+        from django.utils import timezone
+
+        from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+        from apps.organization.models import AccountCredential
+
+        migration = importlib.import_module("apps.automation.migrations.0036_courtsms_created_by")
+        uploader = LawyerFactory()
+        credential_owner = LawyerFactory()
+        credential = AccountCredential.objects.create(
+            lawyer=credential_owner,
+            site_name="测试邮箱",
+            account=f"acct-{credential_owner.pk}",
+            password="x",
+        )
+        manual_source = MessageSource.objects.create(
+            source_type=SourceType.MANUAL_UPLOAD,
+            display_name="手动上传来源",
+            sync_since=timezone.now(),
+        )
+        external_source = MessageSource.objects.create(
+            source_type=SourceType.IMAP,
+            display_name="外部邮箱来源",
+            credential=credential,
+            sync_since=timezone.now(),
+        )
+        manual_msg = InboxMessage.objects.create(
+            source=manual_source,
+            message_id="inbox-manual-1",
+            subject="手动",
+            received_at=timezone.now(),
+            uploaded_by=uploader,
+        )
+        external_msg = InboxMessage.objects.create(
+            source=external_source,
+            message_id="inbox-ext-1",
+            subject="外部",
+            received_at=timezone.now(),
+            uploaded_by=None,
+        )
+        sms_manual = _make_sms(case=None, content="回填手动")
+        sms_manual.inbox_message_id = manual_msg.pk
+        sms_manual.save(update_fields=["inbox_message_id"])
+        sms_external = _make_sms(case=None, content="回填外部")
+        sms_external.inbox_message_id = external_msg.pk
+        sms_external.save(update_fields=["inbox_message_id"])
+        sms_orphan = _make_sms(case=None, content="回填无主")
+        sms_orphan.inbox_message_id = 999999
+        sms_orphan.save(update_fields=["inbox_message_id"])
+
+        migration.backfill_created_by(global_apps, _FakeSchemaEditor(connection))
+
+        assert CourtSMS.objects.get(pk=sms_manual.pk).created_by_id == uploader.id
+        assert CourtSMS.objects.get(pk=sms_external.pk).created_by_id == credential_owner.id
+        assert CourtSMS.objects.get(pk=sms_orphan.pk).created_by_id is None
 
 
 # ============================================================================

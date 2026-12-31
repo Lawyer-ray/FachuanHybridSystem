@@ -94,10 +94,10 @@ def _sms_access_context(request: Any) -> tuple[Any, Any]:
 
 
 def _ensure_sms_readable(request: Any, sms: Any) -> None:
-    """读类端点归属校验（安全审计第4轮）。
+    """读类端点归属校验（安全审计第4轮 + 2026-12-30 收紧）。
 
     短信绑定了 case 的，按 CaseAccessPolicy 校验案件访问权；
-    未绑 case 的公共短信保持全员可见。
+    未绑 case 的短信仅管理员或创建人本人可读（无主历史行仅管理员可见）。
     """
     user, org_access = _sms_access_context(request)
     _get_court_sms_service().ensure_sms_case_access(sms, user=user, org_access=org_access)
@@ -268,11 +268,13 @@ async def submit_sms(request: Any, payload: CourtSMSSubmitIn) -> CourtSMSSubmitO
             )
 
     service = _get_court_sms_service()
+    from apps.core.security.admin_access import get_request_user
 
     submit_kwargs: dict[str, Any] = {
         "content": payload.content,
         "received_at": payload.received_at,
         "process_options": process_options,
+        "created_by": get_request_user(request),
     }
     if payload.source_channel:
         submit_kwargs["source_channel"] = payload.source_channel
@@ -334,12 +336,14 @@ async def submit_materials(  # pragma: no cover
     ``data.materials.skipped`` 中逐条回报原因（前端提示用户）。
     """
     service = _get_court_sms_service()
+    from apps.core.security.admin_access import get_request_user
 
     sms = await sync_to_async(service.submit_sms)(
         content=_form_optional(request, "content"),
         received_at=_form_optional_datetime(request, "received_at"),
         materials=list(files),
         source_channel=CourtSMSSource.MATERIALS,
+        created_by=get_request_user(request),
     )
 
     raw_intake = getattr(sms, "material_intake_result", None)
@@ -369,8 +373,11 @@ async def submit_sms_form(  # pragma: no cover
     手机号后四位：这个端点是给脚本/旧客户端用的，没有补输界面。
     """
     service = _get_court_sms_service()
+    from apps.core.security.admin_access import get_request_user
 
-    sms = await sync_to_async(service.submit_sms)(content=content, received_at=received_at)
+    sms = await sync_to_async(service.submit_sms)(
+        content=content, received_at=received_at, created_by=get_request_user(request)
+    )
 
     return CourtSMSSubmitOut(
         success=True,
@@ -577,7 +584,7 @@ async def download_document(request: Any, sms_id: int, ref_index: int) -> FileRe
     if sms is None:
         raise Http404("短信记录不存在")
 
-    # 安全（第4轮审计）：绑定了案件的短信按案件 ACL 校验后才能下载文书
+    # 安全（第4轮审计）：绑定了案件的短信按案件 ACL 校验；未绑案仅创建人/管理员可读
     await sync_to_async(_ensure_sms_readable)(request, sms)
 
     references = await sync_to_async(CourtSMSDocumentReferenceService().collect)(sms)
@@ -602,21 +609,21 @@ async def copy_documents_to_clipboard(  # pragma: no cover
     后端与律师同机时由 NSPasteboard 直接落板；非 macOS 后端返回 unsupported，
     前端再降级浏览器剪贴板（Safari 可用）。
     """
-    from apps.core.services.mac_clipboard_service import MacClipboardFileService
-
-    clipboard = MacClipboardFileService()
-    if not clipboard.is_available():
-        return CourtSMSCopyDocsOut(success=False, copied=0, reason="unsupported")
-
     from apps.automation.services.sms.court_sms_document_reference_service import CourtSMSDocumentReferenceService
     from apps.automation.services.sms.court_sms_repository import CourtSMSRepository
+    from apps.core.services.mac_clipboard_service import MacClipboardFileService
 
     sms = await sync_to_async(CourtSMSRepository().get_by_id_or_none)(sms_id=sms_id)
     if sms is None:
         raise Http404("短信记录不存在")
 
-    # 安全（第4轮审计）：读取文书文件同样按案件 ACL 校验
+    # 安全（第4轮审计 + 2026-12-30 收紧）：先做归属校验再判断平台剪贴板能力，
+    # 避免无权用户借 200/unsupported 探测短信是否存在可复制文书。
     await sync_to_async(_ensure_sms_readable)(request, sms)
+
+    clipboard = MacClipboardFileService()
+    if not clipboard.is_available():
+        return CourtSMSCopyDocsOut(success=False, copied=0, reason="unsupported")
 
     references = await sync_to_async(CourtSMSDocumentReferenceService().collect)(sms)
     valid_indexes = [i for i in payload.indexes if 0 <= i < len(references)]
@@ -658,7 +665,7 @@ async def download_all_documents(request: Any, sms_id: int) -> FileResponse:  # 
     if sms is None:
         raise Http404("短信记录不存在")
 
-    # 安全（第4轮审计）：批量下载文书按案件 ACL 校验；公共短信保持全员可见
+    # 安全（第4轮审计）：批量下载文书按案件 ACL 校验；未绑案短信仅创建人/管理员可读
     await sync_to_async(_ensure_sms_readable)(request, sms)
 
     references = await sync_to_async(CourtSMSDocumentReferenceService().collect)(sms)

@@ -769,7 +769,7 @@ def _court_sms_by_json_paths(candidates: list[str]) -> list[Any]:
 
     from apps.automation.models import CourtSMS
 
-    base = CourtSMS.objects.only("id", "case_id", "document_file_paths").order_by("-id")
+    base = CourtSMS.objects.only("id", "case_id", "created_by_id", "document_file_paths").order_by("-id")
     found: list[Any] = []
     seen: set[int] = set()
     try:
@@ -804,6 +804,14 @@ def _court_sms_by_json_paths(candidates: list[str]) -> list[Any]:
         return found
 
 
+def _court_sms_unbound_allowed(ctx: _AclContext, sms: Any) -> bool:
+    """未绑案短信：仅管理员或创建人本人可读（无主历史行仅管理员可见）。"""
+    if ctx.is_admin or _is_superuser(ctx):
+        return True
+    created_by_id = getattr(sms, "created_by_id", None)
+    return created_by_id is not None and created_by_id == getattr(ctx.user, "id", None)
+
+
 def _resolve_by_court_sms_path(ctx: _AclContext) -> MediaAccessDecision | None:
     """按 ``CourtSMS.document_file_paths`` 反查归属（存绝对路径或相对路径）。"""
     sms_list = _court_sms_by_json_paths(_path_candidates(ctx))
@@ -811,8 +819,9 @@ def _resolve_by_court_sms_path(ctx: _AclContext) -> MediaAccessDecision | None:
         return None
     for sms in sms_list:
         if sms.case_id is None:
-            # 与现有 CourtSMS 读取口径一致：未绑案件的公共短信全员可见
-            return _allow("court_sms_public")
+            if _court_sms_unbound_allowed(ctx, sms):
+                return _allow("court_sms_owner")
+            continue
         if _case_access(ctx, sms.case_id):
             return _allow("court_sms_document")
     return _deny("court_sms_document_denied")
@@ -826,11 +835,11 @@ def _resolve_court_sms_entry(ctx: _AclContext) -> MediaAccessDecision:
     sms_id = _int_segment(ctx.parts[2])
     if sms_id is None:
         return _deny("court_sms_bad_path")
-    sms = CourtSMS.objects.filter(pk=sms_id).only("id", "case_id").first()
+    sms = CourtSMS.objects.filter(pk=sms_id).only("id", "case_id", "created_by_id").first()
     if sms is None:
         return _deny("court_sms_missing")
     if sms.case_id is None:
-        return _allow("court_sms_public")
+        return _allow("court_sms_owner") if _court_sms_unbound_allowed(ctx, sms) else _deny("court_sms_entry_denied")
     return _allow("court_sms_entry") if _case_access(ctx, sms.case_id) else _deny("court_sms_entry_denied")
 
 

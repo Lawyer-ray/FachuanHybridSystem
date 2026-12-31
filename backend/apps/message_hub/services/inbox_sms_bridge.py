@@ -323,6 +323,11 @@ class InboxSmsBridgeService:
         from apps.automation.models import CourtSMS, CourtSMSSource, CourtSMSStatus
         from apps.automation.services.sms.court_sms_delivery_dedup import build_delivery_event_key
 
+        owner_id = msg.uploaded_by_id
+        if owner_id is None:
+            source = getattr(msg, "source", None)
+            credential = getattr(source, "credential", None) if source is not None else None
+            owner_id = getattr(credential, "lawyer_id", None) if credential is not None else None
         return CourtSMS.objects.create(
             content=content,
             received_at=msg.received_at,
@@ -335,6 +340,7 @@ class InboxSmsBridgeService:
             delivery_event_id=_delivery_event_id(msg),
             inbox_message_id=msg.pk,
             delivery_event_key=build_delivery_event_key(content, msg.received_at),
+            created_by_id=owner_id,
         )
 
 
