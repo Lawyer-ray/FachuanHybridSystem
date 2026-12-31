@@ -12,8 +12,9 @@
    就是前端工具行永远转圈），``paused`` 只记 debug；被审批拒掉的不重复发。
 4. **工具名归一化**：``fachuan_delete_case`` → ``mcp__fachuan__delete_case``。
    这条不做，四级审批会把写类工具判成低风险（静默失效家族）。
-5. **审批闸门**：认不出名字 / 内置工具一律 fail-closed；HIGH 走
-   ``request_approval``；拒绝要**自己补一条** ``is_error`` 的 ``tool_result``。
+5. **审批闸门**：认不出名字 / 内置工具 / ``BLOCKED_TOOL_NAMES`` 一律 fail-closed
+   （审批开关关掉也照样拦）；HIGH 走 ``request_approval``；拒绝要**自己补一条**
+   ``is_error`` 的 ``tool_result``。
 6. **配置生成**：``agent.tools`` 把 14 个内置工具全关、``permission`` 为 ``ask``、
    provider 段全部来自入参（不写死模型名）。
 7. **故障注入**：二进制不存在 → ``UNAVAILABLE``；JSON-RPC error → 鉴权/限流/超窗
@@ -248,10 +249,11 @@ class TestConfig:
         payload = mod.OpenCodeBackend()._config_payload({"base_url": "u", "api_key": "k", "model": "m", "models": []}, _ctx())
         assert payload["permission"] == {"*": "ask"}
 
-    def test_permission_is_allow_when_approval_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_permission_stays_ask_when_approval_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """审批关闭时也不能把 permission 改成 allow：结构性护栏只在 _decide 里生效。"""
         monkeypatch.setenv(mod.APPROVAL_ENV, "0")
         payload = mod.OpenCodeBackend()._config_payload({"base_url": "u", "api_key": "k", "model": "m", "models": []}, _ctx())
-        assert payload["permission"] == {"*": "allow"}
+        assert payload["permission"] == {"*": "ask"}
 
     def test_env_strips_proxy(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         """内网网关 + Clash = 「502 无 body」，代理必须在子进程环境里被剔掉。"""
@@ -331,17 +333,17 @@ class TestDecide:
             return True, "aid", "ok"
 
         monkeypatch.setattr("apps.agent.services.approval.request_approval", _approve)
-        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_delete_case")))
+        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_send_message")))
         assert outcome == mod._allow_outcome()
         # 审批用的必须是归一化后的全名，否则四级判定落空
-        assert asked == ["mcp__fachuan__delete_case"]
+        assert asked == ["mcp__fachuan__send_message"]
 
     def test_high_risk_rejected_queues_tool_result(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _reject(**kw: Any) -> tuple[bool, str, str]:
             return False, "", "no"
 
         monkeypatch.setattr("apps.agent.services.approval.request_approval", _reject)
-        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_delete_case")))
+        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_send_message")))
         assert outcome == mod._reject_outcome()
         assert "c1" in self.state.denied
         assert len(self.state.pending) == 1
@@ -350,10 +352,51 @@ class TestDecide:
         assert frame["is_error"] is True
         assert frame["result"] == mod.APPROVAL_REJECTED_MESSAGE
 
-    def test_approval_off_allows_everything(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_approval_off_allows_low_risk_after_structural_checks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_asean_law_countries")))
+        assert outcome == mod._allow_outcome()
+
+    def test_blocked_delete_case_always_denied_even_approval_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """002-be-agent-7：delete_case 连审批卡都不弹，审批关掉也硬拒。"""
         monkeypatch.setenv(mod.APPROVAL_ENV, "0")
         outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_delete_case")))
-        assert outcome == mod._allow_outcome()
+        assert outcome == mod._reject_outcome()
+        assert "c1" in self.state.denied
+        assert len(self.state.pending) == 1
+        assert self.state.pending[0]["is_error"] is True
+
+    def test_blocked_delete_case_denied_even_when_approval_would_allow(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def _approve(**kw: Any) -> tuple[bool, str, str]:
+            raise AssertionError("硬拒工具不应弹审批卡")
+
+        monkeypatch.setattr("apps.agent.services.approval.request_approval", _approve)
+        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_delete_case")))
+        assert outcome == mod._reject_outcome()
+
+    def test_approval_off_still_enforces_readonly_tool_selection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """002-be-agent-9：APPROVAL=0 + 只读 tool_selection 时写工具必须被拒。"""
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+        ctx = _ctx(tool_selection="mcp__fachuan__get_*,mcp__fachuan__list_*")
+        outcome = asyncio.run(self.backend._decide(ctx, self.state, self._params("fachuan_update_case", "c9")))
+        assert outcome == mod._reject_outcome()
+        assert "c9" in self.state.denied
+
+    def test_approval_off_still_enforces_multi_lane_write_refusal(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """002-be-agent-9：APPROVAL=0 + 多栏写保护时写工具必须被拒。"""
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+        monkeypatch.setattr(
+            mod,
+            "_tool_allowed_by_ctx",
+            lambda *_a, **_k: True,
+        )
+        monkeypatch.setattr(
+            "apps.agent.services.approval.policy.multi_lane_write_refusal",
+            lambda **kw: "多栏并答时不能改文件",
+        )
+        outcome = asyncio.run(self.backend._decide(self.ctx, self.state, self._params("fachuan_update_case", "c10")))
+        assert outcome == mod._reject_outcome()
+        assert "c10" in self.state.denied
 
 
 class TestFailureInjection:

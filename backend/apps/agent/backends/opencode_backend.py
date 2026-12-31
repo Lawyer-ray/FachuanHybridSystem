@@ -159,6 +159,10 @@ BUILTIN_TOOLS = frozenset(
 #: 实测结果：切到这个 agent 后工具面 = 全部 460 个 ``fachuan_*``，内置工具 0 个。
 FACHUAN_AGENT = SERVER_NAME
 
+#: 不可逆删除类：连审批卡都不弹，直接不给（与 ``claude_agent_backend.BLOCKED_TOOL_NAMES``
+#: 同口径）。名字是 MCP **原始名**；无论审批开关开不开、工具面如何，都结构性硬拒。
+BLOCKED_TOOL_NAMES: frozenset[str] = frozenset({"delete_case"})
+
 #: 审批被拒时回给模型的话（与 antigravity 同一句，避免同一语义两种文案）。
 APPROVAL_REJECTED_MESSAGE = "该操作需要律师确认，已被拒绝；请换一种不需要写操作的方式继续。"
 
@@ -953,10 +957,10 @@ class OpenCodeBackend:
             model=resolved["model"],
             models=resolved["models"],
         )
-        # 让 opencode 自己永远不要自行放行：所有工具都先问 client，再由四级判定决定。
-        # 关掉审批开关时退回 allow（此时 capabilities.approval 也是 False，两处同源）。
-        effect = "ask" if approval_enabled() else "allow"
-        payload["permission"] = {"*": effect}
+        # 永远让 opencode 先把工具调用交回 client：即使审批开关关掉，也必须在
+        # ``_decide`` 里过结构性护栏（内置工具 / tool_selection / 多栏写拒绝 /
+        # BLOCKED_TOOL_NAMES），审批关闭只是通过护栏后直接放行，不是绕过整个回调。
+        payload["permission"] = {"*": "ask"}
         # 业务 agent：只留共享 MCP 的工具。``tools: false`` 是 V1 的写法
         # （V2 的 ``permissions`` 规则集会被 1.18.30 直接判非法并拒绝整个配置）。
         agent: dict[str, Any] = {
@@ -1136,6 +1140,10 @@ class OpenCodeBackend:
             logger.warning("opencode 试图使用内置工具，已拒绝：%s", short)
             self._mark_denied(state, call_id, short)
             return _reject_outcome()
+        if short in BLOCKED_TOOL_NAMES:
+            logger.warning("opencode 试图调用系统硬拒工具，已拒绝：%s", short)
+            self._mark_denied(state, call_id, short)
+            return _reject_outcome()
         if not _tool_allowed_by_ctx(ctx, short, full):
             logger.warning("opencode 工具不在本轮允许工具面，已拒绝：%s", full)
             self._mark_denied(state, call_id, short)
@@ -1230,6 +1238,7 @@ def is_available() -> bool:
 
 
 __all__ = [
+    "BLOCKED_TOOL_NAMES",
     "KIND",
     "OpenCodeBackend",
     "OpenCodeHandle",
