@@ -102,6 +102,8 @@ class TestGetRecommendations:
         case_model = MagicMock()
         case_model.objects.filter.return_value.distinct.return_value.prefetch_related.return_value = queryset
 
+        # ACL 过滤默认 fail-closed（无 user → qs.none()）；本组纯评分测试显式开放
+        signals.setdefault("perm_open_access", True)
         with patch("apps.automation.services.sms.court_sms_recommendation_service.Case", case_model):
             return CourtSMSRecommendationService().get_recommendations_for_signals(**signals)
 
@@ -166,7 +168,7 @@ class TestGetRecommendations:
         sms.content = "【佛山市顺德区人民法院】您的案件已排期"
 
         with patch("apps.automation.services.sms.court_sms_recommendation_service.Case", case_model):
-            results = CourtSMSRecommendationService().get_recommendations(sms)
+            results = CourtSMSRecommendationService().get_recommendations(sms, perm_open_access=True)
 
         assert len(results) == 1
         assert results[0].case_id == 7

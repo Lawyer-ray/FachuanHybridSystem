@@ -78,8 +78,15 @@ class DocumentCaseMatchingService:
         case_number: str | None,
         party_names: list[str] | None,
         raw_text: str = "",
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
     ) -> list[dict[str, Any]]:
-        """未绑定时的推荐候选（Top10，带评分与理由），信号来自识别结果。"""
+        """未绑定时的推荐候选（Top10，带评分与理由），信号来自识别结果。
+
+        user / org_access / perm_open_access 透传给推荐服务做行级 ACL 过滤
+        （122/123/125-be-document_recognition）；不传时 fail-closed 返回空。
+        """
         from apps.automation.services.sms.court_sms_recommendation_service import CourtSMSRecommendationService
 
         case_numbers = [case_number] if case_number and case_number.strip() else []
@@ -88,6 +95,9 @@ class DocumentCaseMatchingService:
             case_numbers=case_numbers,
             party_names=list(party_names or []),
             court_name=court_name,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
         )
         return [
             {

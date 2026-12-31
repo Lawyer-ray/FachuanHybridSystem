@@ -160,6 +160,7 @@ def _capture_one(
     from django.db import transaction
 
     from apps.document_recognition.models import DocumentRecognitionStatus, DocumentRecognitionTask
+    from apps.document_recognition.services.task_service import task_ownership_q
 
     name = Path(raw_path).name if raw_path else ""
     if not raw_path or not Path(raw_path).exists():
@@ -177,14 +178,16 @@ def _capture_one(
     try:
         with transaction.atomic():
             _acquire_capture_lock(source.sms_id, raw_path)
-            existing = (
-                DocumentRecognitionTask.objects.filter(
-                    source_court_sms_id=source.sms_id,
-                    source_document_path=raw_path,
-                )
-                .order_by("-id")
-                .first()
+            # 归属过滤（124-be-document_recognition-1）：幂等查询不能跨用户复用/重置他人任务，
+            # 否则会拿到他人 task_id/状态/候选数，并把他人 failed 任务重置重跑。
+            existing_qs = DocumentRecognitionTask.objects.filter(
+                source_court_sms_id=source.sms_id,
+                source_document_path=raw_path,
             )
+            ownership = task_ownership_q(user)
+            if ownership is not None:
+                existing_qs = existing_qs.filter(ownership)
+            existing = existing_qs.order_by("-id").first()
             if existing is not None and not force:
                 if str(existing.status) != DocumentRecognitionStatus.FAILED:
                     return _reuse_existing(existing)

@@ -1,7 +1,8 @@
-"""任务归属口径测试（审计 P1 修复）。
+"""任务归属口径测试（审计 P1 修复 + 122/124-be-document_recognition 收紧）。
 
-口径：is_admin / is_superuser 见全量；普通用户见自己创建的任务与
-存量 created_by 为 NULL 的旧任务（兼容旧数据）；非归属人非管理员 → NotFoundError（404）。
+口径：is_admin / is_superuser 见全量；普通用户仅见自己创建的任务，
+存量 created_by 为 NULL 的旧任务仅管理员可见（与 media_acl R2-10 同口径）；
+非归属人非管理员 → NotFoundError（404）。
 """
 
 from __future__ import annotations
@@ -49,12 +50,19 @@ class TestGetTaskOwnership:
         with pytest.raises(NotFoundError):
             DocumentRecognitionTaskService().get_task(task.id, user=other)
 
-    def test_legacy_null_task_visible_to_normal_user(self):
-        """存量 created_by 为 NULL 的旧任务保持所内可见（兼容旧数据口径）。"""
+    def test_legacy_null_task_hidden_from_normal_user(self):
+        """存量 created_by 为 NULL 的旧任务不再所内全员可见，普通用户 404。"""
         other = LawyerFactory()
         task = _task()
 
-        assert DocumentRecognitionTaskService().get_task(task.id, user=other).id == task.id
+        with pytest.raises(NotFoundError):
+            DocumentRecognitionTaskService().get_task(task.id, user=other)
+
+    def test_legacy_null_task_visible_to_admin(self):
+        admin = LawyerFactory(is_admin=True)
+        task = _task()
+
+        assert DocumentRecognitionTaskService().get_task(task.id, user=admin).id == task.id
 
 
 @pytest.mark.django_db
@@ -69,7 +77,7 @@ class TestPendingTasksOwnership:
 
         svc = DocumentRecognitionTaskService()
         names_a = {row["original_filename"] for row in svc.pending_tasks(limit=50, user=a)}
-        assert names_a == {"a.pdf", "legacy.pdf"}
+        assert names_a == {"a.pdf"}
 
         names_admin = {row["original_filename"] for row in svc.pending_tasks(limit=50, user=admin)}
         assert names_admin == {"a.pdf", "b.pdf", "legacy.pdf"}
