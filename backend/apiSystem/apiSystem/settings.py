@@ -137,6 +137,7 @@ INSTALLED_APPS = [
     "apps.litigation_ai",  # 6.1 AI 诉讼文书生成
     "apps.contract_review",  # 6.2 合同审查
     "apps.wechat_intake",  # 微信来件自动入卷与审查
+    "apps.intake",  # AI 建项/建案可持久化草稿（IntakeDraft / IntakeDraftCommand）
     "apps.onlyoffice",  # 6.25 OnlyOffice 文档编辑器（合同复审工作台画布）
     "apps.doc_workspace",  # 6.26 文档工作面（以项目文件夹里的文件为坐标：写通道 / 快照 / 审查）
     "apps.finance",  # 6.3.1 金融工具(LPR计算器)
