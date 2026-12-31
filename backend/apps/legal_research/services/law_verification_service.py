@@ -96,9 +96,15 @@ class LawVerificationService:
                 message=f"凭证 ID {credential_id} 不存在", code="CREDENTIAL_NOT_FOUND", errors={}
             ) from None
 
-        # 安全审计 A-07：凭证归属校验（superuser 例外），与 LegalResearchTaskService 同口径
-        if not getattr(user, "is_superuser", False) and cred.lawyer.law_firm_id != getattr(user, "law_firm_id", None):
-            raise PermissionDenied(message="无权限使用该账号凭证", code="CREDENTIAL_FORBIDDEN", errors={})
+        # 安全审计 A-07 / 159-be-legal_research-1：凭证归属 fail-closed（NULL==NULL 不放行）
+        from apps.legal_research.services.credential_resolver import ensure_credential_firm_access
+
+        ensure_credential_firm_access(
+            user=user,
+            credential=cred,
+            forbidden_message="无权限使用该账号凭证",
+            forbidden_code="CREDENTIAL_FORBIDDEN",
+        )
 
         # 安全审计 B199-87：显式传入的凭证也必须是威科账号，避免把其他平台
         # （法院/OA/邮箱）的账号密码 POST 到 wkinfo.com.cn 登录页。
@@ -110,7 +116,8 @@ class LawVerificationService:
 
         # 建立威科先行会话
         from apps.legal_research.services.sources.weike.client import WeikeCaseClient
-        from plugins.weike_api_private.adapter import PrivateWeikeApiAdapter
+
+        from plugins.weike_api_private.adapter import PrivateWeikeApiAdapter  # isort: skip
 
         adapter = PrivateWeikeApiAdapter()
         client = WeikeCaseClient()

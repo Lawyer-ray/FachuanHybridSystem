@@ -336,10 +336,11 @@ class LegalResearchCapabilityService:  # pragma: no cover
         if credential is None:
             raise NotFoundError("账号凭证不存在")
 
-        if user is not None and not getattr(user, "is_superuser", False):
-            # 双方 law_firm_id 同为 None 时相等放行会变成跨人 NULL 绕过，必须显式拒绝
-            if credential.lawyer.law_firm_id is None or credential.lawyer.law_firm_id != user.law_firm_id:
-                raise PermissionDenied(message="无权限使用该账号凭证", code="PERMISSION_DENIED")
+        if user is not None:
+            # 统一走 credential_resolver 的 fail-closed 口径（含双方 law_firm_id 同为 None 的拦截）
+            from apps.legal_research.services.credential_resolver import ensure_credential_firm_access
+
+            ensure_credential_firm_access(user=user, credential=credential)
 
         if not self._task_service._is_weike_credential(credential):
             raise ValidationException("当前仅支持wkxx账号，请选择wkxx凭证")
