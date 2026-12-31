@@ -62,5 +62,87 @@ def test_agent_tool_case_id_bound_to_session_case() -> None:
 
     assert result["case_id"] == 42
     mock_cls.return_value.get_case_info_for_agent.assert_called_once_with(42)
-    # 无 case_id 参数的工具（search_evidence）原样返回
-    assert any(t is search_evidence for t in tools)
+    # 安全审计（2026-12-30）：search_evidence 也纳入闭包绑定，不再原样返回
+    assert all(t is not search_evidence for t in tools)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_search_evidence_tool_drops_cross_case_ids() -> None:
+    """166/164/165/163-be-litigation_ai-1：LLM 填他人案件 evidence_item_ids 必须被丢弃.
+
+    历史实现 search_evidence 的 args_schema 无 case_id，_bind_tool_case_id 原样返回，
+    LLM 填的任意整数 id 直接进 EvidenceDigestService → EvidenceRAGService 读取他案证据原文。
+    """
+    import asyncio
+
+    own_case = CaseFactory()
+    other_case = CaseFactory()
+    own_list = EvidenceList.objects.create(case=own_case)
+    other_list = EvidenceList.objects.create(case=other_case)
+    own_item = EvidenceItem.objects.create(evidence_list=own_list, name="本案证据", purpose="本案件证明目的")
+    other_item = EvidenceItem.objects.create(evidence_list=other_list, name="他案证据", purpose="他案件证明目的")
+
+    tools = get_litigation_tools(own_case.id)
+    tool = next(t for t in tools if t.name == "search_evidence")
+
+    with patch(
+        "apps.litigation_ai.services.evidence.evidence_digest_service.EvidenceDigestService.asearch_evidence_for_agent"
+    ) as mock_search:
+        mock_search.return_value = []
+        asyncio.run(
+            tool.ainvoke(
+                {
+                    "query": "合同",
+                    "evidence_item_ids": [own_item.id, other_item.id],
+                    "top_k": 100,
+                }
+            )
+        )
+
+    mock_search.assert_awaited_once()
+    kwargs = mock_search.await_args.kwargs
+    # 只保留本会话案件内的证据项，他案 id 被丢弃
+    assert kwargs["evidence_item_ids"] == [own_item.id]
+    # top_k 被夹到上限 20
+    assert kwargs["top_k"] == 20
+
+
+@pytest.mark.django_db(transaction=True)
+def test_search_evidence_tool_only_foreign_ids_returns_empty() -> None:
+    """全是跨案件 id 时不调用 RAG（fail-closed）."""
+    import asyncio
+
+    own_case = CaseFactory()
+    other_case = CaseFactory()
+    other_list = EvidenceList.objects.create(case=other_case)
+    other_item = EvidenceItem.objects.create(evidence_list=other_list, name="他案证据", purpose="他案件证明目的")
+
+    tools = get_litigation_tools(own_case.id)
+    tool = next(t for t in tools if t.name == "search_evidence")
+
+    with patch(
+        "apps.litigation_ai.services.evidence.evidence_digest_service.EvidenceDigestService.asearch_evidence_for_agent"
+    ) as mock_search:
+        result = asyncio.run(tool.ainvoke({"query": "合同", "evidence_item_ids": [other_item.id]}))
+
+    assert result == []
+    mock_search.assert_not_awaited()
+
+
+def test_search_evidence_unbound_case_fails_closed() -> None:
+    """未闭包绑定的裸 search_evidence（case_id 默认 0）不检索."""
+    with patch(
+        "apps.litigation_ai.services.evidence.evidence_digest_service.EvidenceDigestService.search_evidence_for_agent"
+    ) as mock_search:
+        result = search_evidence(query="合同", evidence_item_ids=[1])
+    assert result == []
+    mock_search.assert_not_called()
+
+
+def test_search_evidence_logs_no_raw_query() -> None:
+    """164-be-litigation_ai-3：search_evidence 日志不记录查询原文."""
+    with patch("apps.litigation_ai.agent.tools.logger") as mock_logger:
+        search_evidence(query="当事人姓名案情摘录", evidence_item_ids=[1])
+    for call in list(mock_logger.info.call_args_list) + list(mock_logger.warning.call_args_list):
+        extra = call.kwargs.get("extra", {})
+        assert "query" not in extra

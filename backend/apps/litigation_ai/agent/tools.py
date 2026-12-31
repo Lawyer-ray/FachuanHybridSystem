@@ -78,12 +78,17 @@ class GetEvidenceListInput(BaseModel):
     ownership: str | None = Field(default=None, description="证据归属过滤: 'our'(我方), 'opponent'(对方), None(全部)")
 
 
+#: search_evidence 返回条数上限（LLM 可填 top_k，防止超大 top_k 放大 CPU/提示词体积）
+MAX_SEARCH_EVIDENCE_TOP_K = 20
+
+
 class SearchEvidenceInput(BaseModel):
     """search_evidence 工具输入"""
 
     query: str = Field(description="检索查询文本")
     evidence_item_ids: list[int] = Field(description="要检索的证据项 ID 列表")
     top_k: int = Field(default=5, description="返回结果数量")
+    case_id: int = Field(default=0, description="案件 ID（服务端闭包绑定，忽略模型填充值）")
 
 
 class GetRecommendedDocumentTypesInput(BaseModel):
@@ -124,14 +129,44 @@ async def _get_evidence_list_async(case_id: int, ownership: str | None = None, *
     return await LitigationContextService().aget_evidence_list_for_agent(case_id, ownership)
 
 
+def _clamp_top_k(top_k: int) -> int:
+    """把 LLM 填充的 top_k 夹到 [1, MAX_SEARCH_EVIDENCE_TOP_K]。"""
+    try:
+        value = int(top_k)
+    except (TypeError, ValueError):
+        return 5
+    return max(1, min(value, MAX_SEARCH_EVIDENCE_TOP_K))
+
+
+def _converge_evidence_item_ids(case_id: int, evidence_item_ids: list[int]) -> list[int]:
+    """安全审计（2026-12-30）：把 Agent 传入的 evidence_item_ids 收敛到会话案件。
+
+    search_evidence 的 evidence_item_ids 由 LLM 生成，历史实现直接透传
+    EvidenceDigestService → EvidenceRAGService，任意整数即可跨案件读取他案证据原文。
+    这里复用 select_evidence 路径的 converge_evidence_selection_to_case，
+    只保留 EvidenceItem.evidence_list__case_id == case_id 的条目，越界 id 记 warning 丢弃。
+    """
+    from apps.litigation_ai.services.session.conversation_flow_service import converge_evidence_selection_to_case
+
+    _, item_ids, _, _ = converge_evidence_selection_to_case(case_id, [], evidence_item_ids, [], [])
+    return item_ids
+
+
 async def _search_evidence_async(
-    query: str, evidence_item_ids: list[int], top_k: int = 5, **kwargs: Any
+    query: str, evidence_item_ids: list[int], top_k: int = 5, case_id: int = 0, **kwargs: Any
 ) -> list[dict[str, Any]]:
     """search_evidence 的异步实现。"""
     from apps.litigation_ai.services.evidence.evidence_digest_service import EvidenceDigestService
 
+    # fail-closed：未绑定案件（case_id<=0）不检索；越界 evidence_item_ids 丢弃
+    if case_id <= 0:
+        logger.warning("search_evidence 未绑定案件 case_id，拒绝检索")
+        return []
+    scoped_ids = await sync_to_async(_converge_evidence_item_ids, thread_sensitive=True)(case_id, evidence_item_ids)
+    if not scoped_ids:
+        return []
     return await EvidenceDigestService().asearch_evidence_for_agent(
-        query=query, evidence_item_ids=evidence_item_ids, top_k=top_k
+        query=query, evidence_item_ids=scoped_ids, top_k=_clamp_top_k(top_k)
     )
 
 
@@ -207,6 +242,7 @@ def search_evidence(
     query: str,
     evidence_item_ids: list[int],
     top_k: int = 5,
+    case_id: int = 0,
 ) -> list[dict[str, Any]]:
     """
     在指定证据中检索相关内容(RAG 检索).
@@ -215,8 +251,8 @@ def search_evidence(
 
     Args:
         query: 检索查询文本,描述要查找的内容
-        evidence_item_ids: 要检索的证据项 ID 列表
-        top_k: 返回结果数量,默认 5
+        evidence_item_ids: 要检索的证据项 ID 列表（仅保留会话案件内的条目）
+        top_k: 返回结果数量,默认 5（上限 20）
 
     Returns:
         相关证据片段列表,每项包含 evidence_item_id, text,
@@ -225,25 +261,33 @@ def search_evidence(
     logger.info(
         "调用 search_evidence 工具",
         extra={
-            "query": query[:50],
+            "query_length": len(query or ""),
             "evidence_count": len(evidence_item_ids),
             "top_k": top_k,
         },
     )
 
     try:
+        # fail-closed：未绑定案件（case_id<=0）不检索；越界 evidence_item_ids 丢弃
+        if case_id <= 0:
+            logger.warning("search_evidence 未绑定案件 case_id，拒绝检索")
+            return []
+        scoped_ids = _converge_evidence_item_ids(case_id, evidence_item_ids)
+        if not scoped_ids:
+            return []
+
         from apps.litigation_ai.services.evidence.evidence_digest_service import EvidenceDigestService
 
         service = EvidenceDigestService()
         results = service.search_evidence_for_agent(
             query=query,
-            evidence_item_ids=evidence_item_ids,
-            top_k=top_k,
+            evidence_item_ids=scoped_ids,
+            top_k=_clamp_top_k(top_k),
         )
 
         return results
     except Exception as e:
-        logger.error("search_evidence 工具执行失败", extra={"query": query[:50], "error": str(e)})
+        logger.error("search_evidence 工具执行失败", extra={"query_length": len(query or ""), "error": str(e)})
         return [{"error": f"证据检索失败: {e!s}"}]
 
 
@@ -374,7 +418,8 @@ def _bind_tool_case_id(tool: Any, case_id: int) -> Any:
     接口，提示词注入即可诱导 Agent 跨案件读取他人案情与证据.这里在工厂
     创建工具集时用闭包把 case_id 钉死到会话案件，忽略模型给的值（与
     LitigationAgentFactory.create_agent(session_id, case_id) 的绑定方式
-    对齐）.args_schema 不含 case_id 的工具（如 search_evidence）原样返回.
+    对齐）.search_evidence 的 args_schema 也含 case_id 字段（默认 0），
+    闭包绑定后工具内部用该 case_id 收敛 evidence_item_ids（安全审计 2026-12-30）.
     """
     schema_fields = getattr(getattr(tool, "args_schema", None), "model_fields", None) or {}
     if "case_id" not in schema_fields:
