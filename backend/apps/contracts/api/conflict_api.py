@@ -33,6 +33,7 @@ from django.http import HttpRequest
 from ninja import Router, Schema
 
 from apps.contracts.services.contract.conflict import ContractConflictCheckService, OACookieMissingError
+from apps.contracts.services.contract.conflict.team_scope import teammate_names_of_lawyer
 from apps.core.security.admin_access import get_request_user
 
 router = Router(tags=["合同利冲"])
@@ -85,6 +86,10 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
         # 不能静默截断：没查过的当事人被悄悄丢掉，界面却会当成「已查过、没冲突」。
         return _degraded(f"本次提交 {len(names)} 个当事人，超过单次上限 {MAX_NAMES} 个，未进行利冲检索，请分批重新查询")
 
+    # 同律师团队（lawyer_teams，不是业务团队）成员的姓名：成员经手的同侧在办案视同自己经手。
+    # 团队来自登录用户，不接受前端传；普通轻量对象没 lawyer_teams 属性时返回空集。
+    teammate_names = await sync_to_async(teammate_names_of_lawyer, thread_sensitive=True)(user)
+
     service = ContractConflictCheckService()
     try:
         result = await sync_to_async(service.check, thread_sensitive=True)(
@@ -94,6 +99,7 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
             # 「命中的同侧案子是不是你自己在办」只认发起人本人：OA 只给负责人姓名，
             # 所以这里取发起人的真实姓名（与 OA 显示名同一套写法）。
             viewer_name=getattr(user, "real_name", "") or getattr(user, "username", ""),
+            teammate_names=sorted(teammate_names),
             site_name=payload.site_name,
         )
     except OACookieMissingError as exc:

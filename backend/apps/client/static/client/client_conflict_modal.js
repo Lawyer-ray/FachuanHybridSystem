@@ -184,6 +184,7 @@
 
             var managerText = hitCellText(hit, 'manager_name') || '—';
             if (hit && hit.manager_is_me === true) managerText += '（你负责）';
+            else if (hit && hit.manager_is_teammate === true) managerText += '（同团队）';
             row.appendChild(make('td', '', managerText));
 
             row.appendChild(make('td', '', hitCellText(hit, 'relation') || '—'));

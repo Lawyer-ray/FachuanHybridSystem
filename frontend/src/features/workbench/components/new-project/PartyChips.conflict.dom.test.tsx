@@ -63,6 +63,17 @@ const COLLEAGUE_CASE: ConflictLookup = {
   },
 }
 
+/** 同侧在办、负责人是同律师团队成员：视同自己经手，无冲突，但要标「（同团队）」 */
+const TEAMMATE_CASE: ConflictLookup = {
+  ...CO_CLIENT,
+  result: {
+    ...CO_CLIENT.result!,
+    verdict: 'none',
+    advice: '命中的都是你所在律师团队成员经手的案子（同一方、在办或已结案），按同一律师团队不构成立场冲突。',
+    hits: [{ ...CO_CLIENT.result!.hits[0]!, manager_is_me: false, manager_is_teammate: true }],
+  },
+}
+
 /** 命中都在自己手里：后端已判「无冲突」，但要带一句「凭什么」——不能显示成压根没命中 */
 const OWN_CASE: ConflictLookup = {
   loading: false,
@@ -136,6 +147,14 @@ describe('ConflictSidePanel 详情栏', () => {
     render(<ConflictSidePanel name="乙实业" lookup={COLLEAGUE_CASE} />)
 
     expect(screen.getByText('负责人 王律师')).toBeTruthy()
+    expect(screen.queryByText(/你负责/)).toBeNull()
+  })
+
+  it('同律师团队成员经办的案子：无冲突，负责人标「（同团队）」', () => {
+    render(<ConflictSidePanel name="乙实业" lookup={TEAMMATE_CASE} onClose={vi.fn()} />)
+
+    expect(screen.getAllByText('无冲突').length).toBeGreaterThan(0)
+    expect(screen.getByText('负责人 王律师（同团队）')).toBeTruthy()
     expect(screen.queryByText(/你负责/)).toBeNull()
   })
 

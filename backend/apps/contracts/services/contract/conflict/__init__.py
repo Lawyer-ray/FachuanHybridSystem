@@ -22,6 +22,7 @@ from __future__ import annotations
 from apps.oa_filing.services.exceptions import OAConflictError, OAConflictRequestError, OACookieMissingError
 
 from .service import ConflictQueryClient, ContractConflictCheckService
+from .team_scope import teammate_names_of_lawyer
 from .verdict import (
     ConflictCheckResult,
     ConflictHit,
@@ -62,5 +63,6 @@ __all__ = [
     "is_natural_person_name",
     "is_status_open",
     "merge_hits",
+    "teammate_names_of_lawyer",
     "to_hit",
 ]

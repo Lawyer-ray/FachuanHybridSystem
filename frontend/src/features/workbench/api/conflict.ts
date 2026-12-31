@@ -64,6 +64,12 @@ export interface ConflictHit {
    * 老后端可能还没有这个字段（缺省按「别人的案子」理解）。
    */
   manager_is_me?: boolean
+  /**
+   * 那件案子的负责人是查看者同**律师团队**成员（同律师团队经手视同自己经手）。
+   * 业务团队（业务组）不参与抵消：同业务组不同律师团队仍属撞单要核。
+   * 老后端可能还没有这个字段。
+   */
+  manager_is_teammate?: boolean
 }
 
 export interface ConflictCheckResult {

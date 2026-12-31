@@ -84,7 +84,12 @@ function ConflictResultView({
                 </div>
                 <div className="mt-1 flex flex-wrap gap-x-2.5 text-meta text-muted-foreground">
                   {hit.role ? <span>{hit.role}</span> : null}
-                  {hit.manager_name ? <span>负责人 {hit.manager_name}</span> : null}
+                  {hit.manager_name ? (
+                    <span>
+                      负责人 {hit.manager_name}
+                      {hit.manager_is_me ? '（你负责）' : hit.manager_is_teammate ? '（同团队）' : ''}
+                    </span>
+                  ) : null}
                   {hit.relation ? <span>法律地位 {hit.relation}</span> : null}
                   {hit.customer_name ? <span>客户 {hit.customer_name}</span> : null}
                 </div>

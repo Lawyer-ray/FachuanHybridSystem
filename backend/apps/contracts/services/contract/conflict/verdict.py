@@ -22,10 +22,13 @@
    现实风险，只需走审批留痕，不该拦住签约。
 3. 当事人在本次立项里的身份 ``side``（``PartyRole.PRINCIPAL`` = 我方委托人 /
    ``PartyRole.OPPOSING`` = 对方当事人）。
-4. 那件案子的**负责人是谁**（``project_managername`` 对 ``查看者姓名``）：同侧命中时，
-   案子在**你自己**手里 = 你本来就知道这件事，不构成冲突；在**别人**手里 = 所里已经有人
-   在做同一件事/同一个客户（撞单），要人工确认。这一条只改变同侧命中的轻重，绝不改
-   对立面的判断（对立面是风险本身，与谁在办无关）。
+4. 那件案子的**负责人是谁**（``project_managername`` 对 ``查看者姓名`` / 查看者所属
+   **律师团队**成员的姓名）：同侧命中时，案子在**你自己或自己所在律师团队**成员手里 =
+   你本来就知道这件事，视同自己经手，不构成冲突；在**别人**手里 = 所里已经有人在做
+   同一件事/同一个客户（撞单），要人工确认。**只认律师团队**（``Team.team_type='lawyer'`` /
+   ``Lawyer.lawyer_teams``）；**业务团队**（``biz_teams``）≠ 律师团队，业务团队不参与判定
+   ——同业务组但不同律师团队仍是撞单。这一条只改变同侧命中的轻重，绝不改对立面的判断
+   （对立面是风险本身，与谁在办无关）。
 
 五档结论见 :func:`decide`。**没查成 ≠ 没冲突**：任何外部失败都必须走
 :func:`degraded_result`，绝不返回 ``none``。
@@ -85,6 +88,9 @@ class ConflictHit:
     #: 那件案子的负责人是不是**查利冲的人本人**（模块 docstring 第 4 条）。
     #: 没传查看者姓名时恒为 False——未知一律按「别人的案子」算，宁可多判一次要核。
     manager_is_me: bool = False
+    #: 那件案子的负责人是不是**查看者所属律师团队**的成员（模块 docstring 第 4 条）。
+    #: 只认律师团队（lawyer_teams），业务团队不参与；没传团队名单时恒为 False。
+    manager_is_teammate: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +106,7 @@ class ConflictHit:
             "card_no": self.card_no,
             "party_type": self.party_type,
             "manager_is_me": self.manager_is_me,
+            "manager_is_teammate": self.manager_is_teammate,
         }
 
 
@@ -149,6 +156,13 @@ _ADVICE: dict[ConflictVerdict, str] = {
 _ADVICE_OWN_CASE = (
     "命中的都是你自己经手的案子（同一方、在办或已结案），不构成立场冲突，不碍立项；"
     "如涉及同一件事的重复立项，按所内流程登记即可。"
+)
+
+#: 命中「同律师团队成员经手的同侧在办案」时的结论（模块 docstring 第 4 条）：
+#: 视同自己经手，但文案不能说成「你自己经手」——案子不是查看者在办。
+_ADVICE_TEAM_CASE = (
+    "命中的都是你所在律师团队成员经手的案子（同一方、在办或已结案），按同一律师团队不构成立场冲突，"
+    "不碍立项；如涉及同一件事的重复立项，按所内流程登记即可。"
 )
 
 #: 档位严重度：同一次检索里取最严的一条（block > approve > review > none）。
@@ -293,6 +307,18 @@ def manager_is_viewer(manager_name: str, viewer_name: str | None) -> bool:
     return bool(manager) and manager == viewer
 
 
+def manager_is_teammate(manager_name: str, teammate_names: Iterable[str]) -> bool:
+    """那件案子的负责人是不是**查看者所属律师团队**的成员。
+
+    只认律师团队（lawyer_teams）成员的姓名，归一后相等（复用 manager_is_viewer 口径）；
+    业务团队（biz_teams）不参与——同业务组不同律师团队仍属撞单要核。
+    任一侧为空 / 集合为空一律 False（未知按别人的案子处理）。
+    """
+    if not teammate_names:
+        return False
+    return any(manager_is_viewer(manager_name, name) for name in teammate_names)
+
+
 def _party_type_of(party: CaseParty) -> str:
     return (party.party_type or "").strip()
 
@@ -322,12 +348,19 @@ def _role_from_customer_field(customer_name: str, *, query_name: str) -> HitRole
     return HitRole.ADVERSE_PARTY
 
 
-def to_hit(row: ConflictProjectRow, *, query_name: str, viewer_name: str | None = None) -> ConflictHit:
-    """把一行 OA 案件收成一条带判定的命中（判身份 + 判在办 + 判是不是自己的案子）。"""
+def to_hit(
+    row: ConflictProjectRow,
+    *,
+    query_name: str,
+    viewer_name: str | None = None,
+    teammate_names: Iterable[str] = (),
+) -> ConflictHit:
+    """把一行 OA 案件收成一条带判定的命中（判身份 + 判在办 + 判是不是自己/同律师团队的案子）。"""
     return ConflictHit(
         role=classify_role(row.customer_name, query_name=query_name, parties=row.parties),
         party_type=matched_party_type(query_name, row.parties),
         manager_is_me=manager_is_viewer(row.manager_name, viewer_name),
+        manager_is_teammate=manager_is_teammate(row.manager_name, teammate_names),
         project_name=row.project_name,
         project_no=row.project_no,
         customer_name=row.customer_name,
@@ -370,7 +403,7 @@ def decide(*, side: str, names: Sequence[str], hits: Sequence[ConflictHit]) -> C
     - ``approve`` = 同上但案件已结；
     - ``review``  = 同侧命中（本所客户 且 ``PRINCIPAL``、案中他方 且 ``OPPOSING``）且
       **案子在别人手里**（撞单：所里已经有人在办同一件事 / 同一个客户），或自然人同名多条；
-    - ``none``    = 0 命中，或命中的同侧案子**全都在自己手里**（模块 docstring 第 4 条）；
+    - ``none``    = 0 命中，或命中的同侧案子**全都在自己或同律师团队成员手里**（模块 docstring 第 4 条）；
     - ``unknown`` = 没查成，只能由 :func:`degraded_result` 产生。
 
     ``side`` 只把 ``PartyRole.OPPOSING`` 当对方：其余任何值（含身份未知）一律按
@@ -384,8 +417,12 @@ def decide(*, side: str, names: Sequence[str], hits: Sequence[ConflictHit]) -> C
     if not verdicts:
         return ConflictCheckResult(verdict=ConflictVerdict.NONE, advice=_ADVICE[ConflictVerdict.NONE])
     worst = max(verdicts, key=lambda level: _VERDICT_RANK[level])
-    # 落到 none 时一定是「命中都在自己手里」：用专门的解释句，不能复用「未命中任何案件」
-    advice = _ADVICE_OWN_CASE if worst is ConflictVerdict.NONE else _ADVICE[worst]
+    # 落到 none 时一定是「命中都在自己或同律师团队成员手里」：用专门的解释句，不能复用「未命中任何案件」
+    if worst is ConflictVerdict.NONE:
+        only_teammates = any(hit.manager_is_teammate and not hit.manager_is_me for hit in hits)
+        advice = _ADVICE_TEAM_CASE if only_teammates else _ADVICE_OWN_CASE
+    else:
+        advice = _ADVICE[worst]
     return ConflictCheckResult(verdict=worst, advice=advice, hits=tuple(hits))
 
 
@@ -404,13 +441,13 @@ def _single_hit_verdict(side: str, hit: ConflictHit) -> ConflictVerdict:
     同侧命中（本所代理的正是这个人）要再分一层（模块 docstring 第 4 条）：
 
     - 案子在**别人**手里且未结 → ``review``：所里已经有人在办同一件事，可能撞单，人工确认；
-    - 案子在**自己**手里，或已经结案 → ``none``：你自己经手的案子你本来就知道，
-      结案的老客户更没有现实风险。把这两种也报成要核，只会训练律师忽略黄色徽标。
+    - 案子在**自己或同律师团队成员**手里，或已经结案 → ``none``：自己（或同团队）经手的案子
+      你本来就知道，结案的老客户更没有现实风险。把这两种也报成要核，只会训练律师忽略黄色徽标。
     """
     principal_side = str(side) != PartyRole.OPPOSING.value
     case_is_on_our_side = (hit.role is HitRole.OUR_CLIENT) == principal_side
     if case_is_on_our_side:
-        if hit.status_open and not hit.manager_is_me:
+        if hit.status_open and not (hit.manager_is_me or hit.manager_is_teammate):
             return ConflictVerdict.REVIEW
         return ConflictVerdict.NONE
     return ConflictVerdict.BLOCK if hit.status_open else ConflictVerdict.APPROVE

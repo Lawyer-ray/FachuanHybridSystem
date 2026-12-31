@@ -34,6 +34,10 @@ export interface ConflictHit {
   relation: string
   apptype: string
   card_no: string
+  /** 负责人就是查利冲的人本人（老后端没有这个字段） */
+  manager_is_me?: boolean
+  /** 负责人是查看者同律师团队成员（业务团队不参与；老后端没有这个字段） */
+  manager_is_teammate?: boolean
 }
 
 export interface PartyConflictResult {

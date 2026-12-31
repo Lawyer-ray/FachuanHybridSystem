@@ -62,6 +62,11 @@ export interface ConflictHit {
    * 为什么是绿的（自己的案子）还是黄的（别人的案子），全靠这一行说清楚。
    */
   manager_is_me?: boolean
+  /**
+   * 那件案子的负责人是查看者同律师团队成员（业务团队不参与）。上屏成「（同团队）」。
+   * 老后端没有这个字段时按「不是同团队」理解。
+   */
+  manager_is_teammate?: boolean
 }
 
 /** 一次预查的结果，与后端 `POST /conflicts/check` 的返回同形。 */
@@ -353,7 +358,7 @@ function ConflictHitRow({ hit }: { hit: ConflictHit }) {
           {hit.manager_name && (
             <span>
               负责人 {hit.manager_name}
-              {hit.manager_is_me ? '（你负责）' : ''}
+              {hit.manager_is_me ? '（你负责）' : hit.manager_is_teammate ? '（同团队）' : ''}
             </span>
           )}
         </div>

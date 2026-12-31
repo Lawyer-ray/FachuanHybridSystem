@@ -82,6 +82,7 @@ class ContractConflictCheckService:
         side: str,
         viewer_name: str | None = None,
         site_name: str | None = None,
+        teammate_names: Sequence[str] | None = None,
     ) -> ConflictCheckResult:
         """检索一批当事人名称并给出结论。
 
@@ -93,6 +94,9 @@ class ContractConflictCheckService:
                 用来判「命中的同侧案子是不是你自己在办」：自己的案子不算冲突，
                 别人的案子要人工确认（见 ``verdict`` 模块 docstring 第 4 条）。
                 不给就一律按「别人的案子」处理——宁可多判一次要核，也不把撞单刷成绿色。
+            teammate_names: 发起人所在**律师团队**（``lawyer_teams``，不是业务团队）
+                全体成员的姓名；同律师团队成员经手的同侧在办案视同自己经手。
+                不给 / 空 = 今天的行为（fail-closed，同侧在办仍报 review）。
             site_name: 可选站点名（默认 ``None`` = 在 ``SUPPORTED_SITES`` 内按最近登录选凭证）。
 
         Raises:
@@ -111,6 +115,7 @@ class ContractConflictCheckService:
                 query_names=query_names,
                 side=side,
                 viewer_name=viewer_name,
+                teammate_names=teammate_names,
                 site_name=resolved_site,
             )
         except OAConflictRequestError as exc:
@@ -135,13 +140,19 @@ class ContractConflictCheckService:
         side: str,
         viewer_name: str | None = None,
         lawyer_id: int,
+        teammate_names: Sequence[str] | None = None,
         site_name: str | None = None,
     ) -> list[ConflictHit]:
         hits: list[ConflictHit] = []
         for name in names:
             hits.extend(
                 self._query_name(
-                    client=client, name=name, viewer_name=viewer_name, lawyer_id=lawyer_id, site_name=site_name
+                    client=client,
+                    name=name,
+                    viewer_name=viewer_name,
+                    teammate_names=teammate_names,
+                    lawyer_id=lawyer_id,
+                    site_name=site_name,
                 )
             )
         return merge_hits(side, hits)
@@ -152,6 +163,7 @@ class ContractConflictCheckService:
         client: ConflictQueryClient,
         name: str,
         viewer_name: str | None = None,
+        teammate_names: Sequence[str] | None = None,
         lawyer_id: int,
         site_name: str | None = None,
     ) -> list[ConflictHit]:
@@ -159,7 +171,15 @@ class ContractConflictCheckService:
         for variant in self._name_variants_for(name, lawyer_id, site_name):
             rows = client.query_projects(variant)
             if rows:
-                return [to_hit(row, query_name=variant, viewer_name=viewer_name) for row in rows]
+                return [
+                    to_hit(
+                        row,
+                        query_name=variant,
+                        viewer_name=viewer_name,
+                        teammate_names=teammate_names or (),
+                    )
+                    for row in rows
+                ]
         return []
 
     # ------------------------------------------------------------------
@@ -251,6 +271,7 @@ class ContractConflictCheckService:
         query_names: Sequence[str],
         side: str,
         viewer_name: str | None,
+        teammate_names: Sequence[str] | None = None,
         site_name: str | None = None,
     ) -> list[ConflictHit]:
         """查一遍；被网关甩回 SSO 门户（cookie 刚失效）时无感续期一次再重查。"""
@@ -262,6 +283,7 @@ class ContractConflictCheckService:
                     names=query_names,
                     side=side,
                     viewer_name=viewer_name,
+                    teammate_names=teammate_names,
                     lawyer_id=lawyer_id,
                     site_name=site_name,
                 )
@@ -276,6 +298,7 @@ class ContractConflictCheckService:
                     names=query_names,
                     side=side,
                     viewer_name=viewer_name,
+                    teammate_names=teammate_names,
                     lawyer_id=lawyer_id,
                     site_name=site_name,
                 )
