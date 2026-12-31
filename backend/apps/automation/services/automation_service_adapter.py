@@ -105,18 +105,21 @@ class AutomationServiceAdapter(IAutomationService):
             # 重新抛出验证错误
             raise
         except Exception as e:
+            # 040-be-automation-3：history_data 可能含 token_preview（Token 前 50 字符），
+            # 不写入日志 extra；错误消息也不回传原始异常细节。
             logger.exception(
                 "❌ 创建Token获取历史记录失败: %s",
-                e,
+                type(e).__name__,
                 extra={
                     "action": "create_token_acquisition_history_failed",
                     "error_type": type(e).__name__,
-                    "error_message": str(e),
-                    "history_data": history_data,
+                    "site_name": history_data.get("site_name"),
+                    "credential_id": history_data.get("credential_id"),
+                    "status": history_data.get("status"),
                 },
             )
             raise ValidationException(
-                message=f"创建Token获取历史记录失败: {e!s}",
+                message="创建Token获取历史记录失败，请稍后重试",
                 code="CREATE_HISTORY_FAILED",
-                errors={"internal_error": str(e)},
+                errors={"internal_error": "创建历史记录时发生内部错误"},
             ) from e
