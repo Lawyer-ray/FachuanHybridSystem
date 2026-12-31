@@ -59,6 +59,13 @@ async def _ensure_contract_access(request: HttpRequest, contract_id: int) -> Any
     return contract
 
 
+async def _ensure_write_not_multi_lane(request: HttpRequest, endpoint: str) -> None:
+    """R2-11 / 073-be-contracts-2：归档写端点统一过「多栏并答拒写」闸门（409）。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint=endpoint)
+
+
 # ── Endpoints ──
 
 
@@ -262,6 +269,8 @@ async def download_final_archive_pdf(request: HttpRequest, contract_id: int) -> 
 @router.post("/{contract_id}/archive/toggle-compact", response=ToggleCompactOut)
 async def toggle_compact_archive(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """切换精简视图状态"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.toggle_compact")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -366,6 +375,8 @@ async def case_material_match_map(request: HttpRequest, contract_id: int) -> Any
 @router.post("/{contract_id}/archive/generate-work-log", response=GenerateWorkLogOut)
 async def generate_work_log(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """生成「律师办案工作日记」正文并落成替换词覆盖（仅常法顾问合同）。"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.generate_work_log")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -392,6 +403,8 @@ async def detect_supervision_card(request: HttpRequest, contract_id: int) -> Any
     前端工作台原先只在这一项上挂一句「可从监督卡自动识别（在后台执行）」，
     等于把律师赶回后台点一下——这就是补的那个端点。
     """
+    await _ensure_write_not_multi_lane(request, "contracts.archive.detect_supervision_card")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -412,6 +425,8 @@ async def detect_supervision_card(request: HttpRequest, contract_id: int) -> Any
 @router.post("/{contract_id}/archive/scale-to-a4", response=ScaleToA4Out)
 async def scale_to_a4(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """将所有非A4尺寸的PDF页面缩放为A4大小"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.scale_to_a4")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -431,6 +446,8 @@ async def scale_to_a4(request: HttpRequest, contract_id: int) -> Any:  # pragma:
 @router.post("/{contract_id}/archive/confirm", response=ConfirmArchiveOut)
 async def confirm_archive(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """确认归档：将合同状态改为已归档，并自动结案关联案件"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.confirm")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -444,6 +461,8 @@ async def confirm_archive(request: HttpRequest, contract_id: int) -> Any:  # pra
 @router.post("/{contract_id}/archive/upload", response=UploadArchiveItemOut)
 async def upload_archive_item(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """上传文件到归档检查清单项"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.upload")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -478,6 +497,8 @@ async def upload_archive_item(request: HttpRequest, contract_id: int) -> Any:  #
 @router.delete("/{contract_id}/archive/materials/{material_id}", response=SuccessOut)
 async def delete_archive_material(request: HttpRequest, contract_id: int, material_id: int) -> Any:  # pragma: no cover
     """删除归档材料"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.delete_material")
+
     from apps.contracts.services.archive.archive_query_service import delete_material, get_material_or_none
 
     if not await _ensure_contract_access(request, contract_id):
@@ -495,6 +516,8 @@ async def delete_archive_material(request: HttpRequest, contract_id: int, materi
 @router.post("/{contract_id}/archive/reorder", response=SuccessOut)
 async def reorder_archive_materials(request: HttpRequest, contract_id: int, body: ReorderIn) -> Any:  # pragma: no cover
     """按归档清单项分组排序子项"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.reorder")
+
     from apps.contracts.services.archive.archive_query_service import reorder_materials
 
     if not await _ensure_contract_access(request, contract_id):
@@ -510,6 +533,8 @@ async def move_archive_material(
     request: HttpRequest, contract_id: int, material_id: int, body: MoveIn
 ) -> Any:  # pragma: no cover
     """移动归档材料到另一个清单项"""
+    await _ensure_write_not_multi_lane(request, "contracts.archive.move_material")
+
     from apps.contracts.services.archive.archive_query_service import get_material_or_none, move_material
 
     contract = await _ensure_contract_access(request, contract_id)

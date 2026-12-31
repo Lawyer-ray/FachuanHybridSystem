@@ -9,6 +9,7 @@ from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationExce
 from apps.core.security.admin_access import is_admin_user
 
 from .folder_binding_base import BaseFolderBindingService
+from .path_validator import normalize_folder_path
 
 logger = logging.getLogger("apps.core.filesystem")
 
@@ -113,8 +114,8 @@ class FolderBindingCrudService(BaseFolderBindingService):
         if contract_binding is None or not contract_binding.folder_path:
             return None
 
-        contract_folder_path = str(contract_binding.folder_path)
-        raw_case_path = str(folder_path)
+        contract_folder_path = normalize_folder_path(str(contract_binding.folder_path))
+        raw_case_path = normalize_folder_path(str(folder_path))
         case_is_windows = "\\" in raw_case_path or (len(raw_case_path) > 1 and raw_case_path[1] == ":")
         contract_is_windows = "\\" in contract_folder_path or (
             len(contract_folder_path) > 1 and contract_folder_path[1] == ":"
@@ -152,9 +153,13 @@ class FolderBindingCrudService(BaseFolderBindingService):
 
         owner = self._require_owner(owner_id=owner_id, **kwargs)
 
+        # 统一规范化：去首尾空白与外层成对引号；校验、存库、inode 解析与
+        # relative_path 计算全部以规范化后的路径为准。
+        normalized_path = normalize_folder_path(folder_path)
+
         # Cloud storage paths don't need local path format validation
         if storage_type == "local":
-            is_valid, error_msg = self.validate_folder_path(folder_path)
+            is_valid, error_msg = self.validate_folder_path(normalized_path)
             if not is_valid:
                 raise ValidationException(
                     message="文件夹路径格式无效",
@@ -167,7 +172,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
             # 按既有语义允许直绑；POSIX 前导 `//` 不是网络路径（Path('//tmp').resolve()
             # 等于 /tmp），不能用来跳过允许根校验——直接拒。
             policy = self.browse_policy
-            raw_path = folder_path.strip()
+            raw_path = normalized_path
             if not policy.validator.is_smb_or_unc_path(raw_path):
                 if policy.validator.is_posix_double_slash_path(raw_path):
                     raise ValidationException(
@@ -192,7 +197,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
                 errors={"storage_account": "非本地存储必须提供 storage_account"},
             )
 
-        stripped_path = folder_path.strip()
+        stripped_path = normalized_path
 
         # Compute inode info (only for local storage)
         inode_info = None

@@ -19,6 +19,8 @@ from apps.contracts.models import ContractFolderScanSession, ContractFolderScanS
 from apps.contracts.services.contract.integrations.archive_classifier import collect_archive_item_options
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.llm.egress_policy import is_local_provider_for_model
+from apps.core.security.scrub import scrub_text
 from apps.core.services.wiring import get_llm_service
 
 logger = logging.getLogger(__name__)
@@ -57,6 +59,33 @@ _SYSTEM_PROMPT = (
 )
 
 
+def resolve_egress_model_id(model_id: str) -> str:
+    """把请求里的 model_id 规范化成平台路由用的模型名（空串解析为默认平台模型）。"""
+    used = (model_id or "").strip()
+    if used:
+        return used
+    try:
+        from apps.core.llm.config import LLMConfig
+
+        provider = LLMConfig.get_openai_compatible_provider("")
+        return str(getattr(provider, "default_model", "") or "").strip()
+    except (ImportError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+        logger.warning("解析 AI 归档分类默认模型失败，按非本地处理", exc_info=True)
+        return ""
+
+
+def ai_classify_egress_allowed(model_id: str) -> bool:
+    """076-be-contracts-3：AI 归档分类外发前闸门——仅本机/私网 AI 平台允许。
+
+    合同名称/文件名/目录名仍属敏感信息，禁止凭调用方传入的任意 model_id
+    路由到公网平台；解析失败/无平台一律 fail-closed。
+    """
+    resolved = resolve_egress_model_id(model_id)
+    if not resolved:
+        return False
+    return is_local_provider_for_model(resolved)
+
+
 def _default_llm_complete(*, prompt: str, system_prompt: str, model_id: str) -> str:
     response = get_llm_service().complete(
         prompt=prompt,
@@ -91,6 +120,9 @@ def build_prompt(
     item_options: list[dict[str, str]],
     scan_folder: str,
 ) -> str:
+    # 076-be-contracts-3：外发前脱敏（证件号/手机号/银行卡/本机路径占位）
+    contract_name = scrub_text(contract_name)
+    scan_folder = scrub_text(scan_folder)
     category_label = _ARCHIVE_CATEGORY_LABELS.get(archive_category, archive_category)
     option_lines = "\n".join(f"- {opt['code']}：{opt['name']}" for opt in item_options)
     category_lines = "\n".join(f"- {code}：{_CATEGORY_LABELS[code]}" for code in _VALID_CATEGORIES)
@@ -98,10 +130,11 @@ def build_prompt(
     file_lines: list[str] = []
     for idx, item in enumerate(batch, start=1):
         folder = relative_parent_folder(source_path=str(item.get("source_path") or ""), scan_folder=scan_folder)
+        folder = scrub_text(folder)
         location = f"［文件夹：{folder}］" if folder else ""
-        keyword_hint = str(item.get("archive_item_name") or "")
+        keyword_hint = scrub_text(str(item.get("archive_item_name") or ""))
         hint = f"（关键词分类：{keyword_hint}）" if keyword_hint else ""
-        file_lines.append(f"{idx}. {location}文件名：{item.get('filename')}{hint}")
+        file_lines.append(f"{idx}. {location}文件名：{scrub_text(str(item.get('filename') or ''))}{hint}")
 
     return (
         f"合同名称：{contract_name or '（未命名）'}\n"
@@ -218,6 +251,16 @@ class ContractScanAIClassifyService:
                 errors={"status": session.status},
             )
         normalized_scope = scope if scope in self._SCOPES else "unmatched"
+        # 076-be-contracts-3：非本机/私网平台直接拒绝（不占会话状态、不投任务）
+        if not ai_classify_egress_allowed(str(model_id or "")):
+            logger.warning(
+                "contract_scan_ai_classify_external_blocked",
+                extra={"contract_id": contract_id, "session_id": str(session.id)},
+            )
+            raise ValidationException(
+                message="AI 归档分类仅支持本机/私网 AI 平台，请选择本地模型或联系管理员",
+                code="AI_CLASSIFY_EXTERNAL_BLOCKED",
+            )
 
         # 上面的状态检查读的是事务外快照，并发的两个请求都能通过；用条件 UPDATE 做 CAS 抢占：
         # 后到者命中 0 行 → 直接拒掉，不会各自 submit 一个任务、后写覆盖先写的分类结果并双倍
@@ -298,6 +341,13 @@ class ContractScanAIClassifyService:
         scope: str,
     ) -> dict[str, Any]:
         from apps.contracts.services.archive.category_mapping import get_archive_category
+
+        # 076-be-contracts-3：任务执行时再查一次外发闸门（task args 可能被伪造/配置可能已变）
+        if not ai_classify_egress_allowed(str(model_id or "")):
+            raise ValidationException(
+                message="AI 归档分类仅支持本机/私网 AI 平台",
+                code="AI_CLASSIFY_EXTERNAL_BLOCKED",
+            )
 
         payload = dict(session.result_payload or {})
         candidates = list(payload.get("candidates") or [])

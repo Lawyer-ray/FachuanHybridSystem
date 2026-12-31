@@ -56,7 +56,7 @@ export interface ReplayStageProps {
   activeActIdx: number
   activeDockKeys: string[]
   bootedCount: number
-  rewindTopPx: number | null
+  rewindTopRef: React.RefObject<number | null>
   callout: StageCalloutState | null
   showFinale: boolean
   hudOpen: boolean
@@ -112,6 +112,7 @@ function BotIconSvg({ slotKey, color }: { slotKey: string; color: string }) {
  */
 export function ReplayStageOverlay(props: ReplayStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const rewindDomRef = useRef<HTMLDivElement | null>(null)
   const botDomRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const botPosRef = useRef<Map<string, { x: number; y: number }>>(new Map())
   const pausedRef = useRef(props.paused)
@@ -137,6 +138,17 @@ export function ReplayStageOverlay(props: ReplayStageProps) {
     let rafId = 0
     const draw = (now: number) => {
       ctx.clearRect(0, 0, window.innerWidth, window.innerHeight)
+
+      const rewindEl = rewindDomRef.current
+      if (rewindEl) {
+        const ry = props.rewindTopRef.current
+        if (ry == null) {
+          rewindEl.style.display = 'none'
+        } else {
+          rewindEl.style.display = 'flex'
+          rewindEl.style.transform = `translate3d(0, ${ry.toFixed(1)}px, 0)`
+        }
+      }
 
       const targets = props.botTargetsRef.current
       for (const slot of props.slots) {
@@ -258,7 +270,7 @@ export function ReplayStageOverlay(props: ReplayStageProps) {
       window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', resize)
     }
-  }, [props.slots, props.botTargetsRef, props.projectilesRef, props.shockwavesRef])
+  }, [props.slots, props.botTargetsRef, props.projectilesRef, props.shockwavesRef, props.rewindTopRef])
 
   return (
     <div className="mp-replay-root" data-testid="replay-stage-overlay">
@@ -272,13 +284,11 @@ export function ReplayStageOverlay(props: ReplayStageProps) {
         onToggleHud={props.onToggleHud}
       />
 
-      {props.rewindTopPx != null && (
-        <div className="mp-replay-rewind" style={{ top: `${props.rewindTopPx.toFixed(1)}px` }}>
-          <span className="mp-replay-rewind-tag text-micro">
-            ↺ REWINDING TO INITIAL STATE · 恢复未分段初始状态
-          </span>
-        </div>
-      )}
+      <div ref={rewindDomRef} className="mp-replay-rewind" style={{ top: 0, display: 'none' }}>
+        <span className="mp-replay-rewind-tag text-micro">
+          ↺ REWINDING TO INITIAL STATE · 恢复未分段初始状态
+        </span>
+      </div>
 
       <canvas ref={canvasRef} className="mp-replay-canvas" aria-hidden />
 

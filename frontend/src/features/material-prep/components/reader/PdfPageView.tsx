@@ -70,9 +70,11 @@ export function PdfPageView({
 
   useEffect(() => {
     let cancelled = false
-    setState('loading')
     // cleanup 里 ref 可能已指向新节点：捕获本 effect 实例挂载时的 host
     const hostAtMount = hostRef.current
+    // 仅在首次冷加载（host 尚无已渲染页面）时展示骨架屏；
+    // 缩放/切列重渲期间保留当前画面直至新位图替换，彻底避免整页闪白跳动。
+    if (!hostAtMount || hostAtMount.childElementCount === 0) setState('loading')
     async function run() {
       try {
         const bytes = await fetchAttachmentBytes(messageId, partIndex)

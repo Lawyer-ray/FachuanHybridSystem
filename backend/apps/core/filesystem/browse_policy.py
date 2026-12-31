@@ -11,7 +11,7 @@ from django.conf import settings
 from apps.core.exceptions import ValidationException
 from apps.core.utils.path import Path
 
-from .path_validator import FolderPathValidator
+from .path_validator import FolderPathValidator, normalize_folder_path
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def is_open_folder_allowed(folder_path: str) -> bool:
     """
     from django.conf import settings
 
-    target = Path(str(folder_path)).expanduser().resolve()
+    target = Path(normalize_folder_path(folder_path)).expanduser().resolve()
     roots = [
         *FolderBrowsePolicy().get_browse_roots(),
         Path.home().resolve(),
@@ -137,7 +137,8 @@ class FolderBrowsePolicy:
         return resolved
 
     def resolve_under_allowed_roots(self, path: str) -> Path:
-        if self.validator.is_network_path(path):
+        normalized = normalize_folder_path(path)
+        if self.validator.is_network_path(normalized):
             raise ValidationException("网络路径不支持浏览,但可以直接绑定", code="BROWSE_NOT_SUPPORTED")
 
         roots = self.get_browse_roots()
@@ -145,7 +146,7 @@ class FolderBrowsePolicy:
             raise ValidationException("未配置允许浏览的根目录", code="BROWSE_NOT_CONFIGURED")
 
         try:
-            target = Path(str(Path(str(path)).expanduser().resolve()))
+            target = Path(str(Path(normalized).expanduser().resolve()))
         except (OSError, PermissionError):
             raise ValidationException("路径不可访问", code="BROWSE_NOT_ACCESSIBLE") from None
 
@@ -162,7 +163,7 @@ class FolderBrowsePolicy:
         raise ValidationException("目标路径不在允许范围内", code="BROWSE_FORBIDDEN")
 
     def list_subdirs(self, path: str, include_hidden: bool = False) -> list[dict[str, str]]:
-        target = self.resolve_under_allowed_roots(path)
+        target = self.resolve_under_allowed_roots(normalize_folder_path(path))
         results: list[dict[str, str]] = []
         try:
             for child in target.iterdir():

@@ -1,24 +1,21 @@
-import { useState } from 'react'
-import { ArrowRightLeft, Check, Info, ReceiptText } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { ArrowRightLeft, Check, Info } from 'lucide-react'
 
 import { MATCH_KIND_STYLES, PAYMENT_PICK_LABELS, RED_TONE } from '../constants'
 import { amountText, canConfirm, invoiceHeadline, isRed, redHeadline, visibleExcludedHints } from '../domain'
 import type { InvoiceIntake } from '../types'
 import { ROW_BTN } from '@/components/shared/panel-styles'
-import { BrowserTakeoverDialog } from '@/features/browser-takeover'
-import { getContract } from '@/features/workbench'
-import { openInvoiceRequest, resolveOaGuid } from '@/lib/invoice-oa-open'
 import { cn } from '@/lib/utils'
 
 /**
  * 首页「待认领发票」里的单行。
  *
  * 侧栏很窄，所以只放最关键的四件事：**多少钱、谁买的、建议哪个项目、能不能确认**；
- * 外加一个「去开票」出口（已认领到某个项目后，票要从律所 OA 开出来，见下方注释）。
  * 与 `payment-intake/components/IntakeRow.tsx` 同一套视觉语言（同字号层级、
- * 同 ROW_BTN、同卡内卡边框），但数据语义不同，故各自独立实现而非共用组件。
+ * 同 ROW_BTN、同卡内卡边框），通过左上「发票」标签与紫色左描边（红票用红边）
+ * 与「收款」行一眼区分。
+ *
+ * 注意：这里展示的是**已经开出来的发票本体**，不放「去开票」按钮——申请开票属于
+ * 款项认领后的下游动作（见 `payment-intake/components/ConfirmedIntakeRow.tsx`）。
  *
  * 被排除的线索（已结案/已归档的项目）只在**没有可信建议**时才单独给一行灰底小字：
  * 它常是解开「为什么这张票匹配不上」的钥匙。已有可信建议时一律不展示，否则
@@ -53,58 +50,18 @@ export function InvoiceIntakeRow({
   const hasSuggestion = !red && intake.suggested_contract_id != null
   const confidence = intake.payment_pick_confidence
 
-  /**
-   * 「去开票」的目标合同：行上唯一的合同线索——有系统建议取建议，没有才看已确认的
-   * （pending 行通常只有建议）。没有合同就没有可开票的对象，按钮禁用并说明原因。
-   */
-  const contractId = intake.suggested_contract_id ?? intake.confirmed_contract_id
-
-  /**
-   * 律所ID / OA 链接只在合同上（intake 行没有这两个字段），所以按合同取一次。
-   * 同一合同的多行共用同一个 key；`staleTime` 让反复进出首页不重拉。
-   */
-  const oaQuery = useQuery({
-    queryKey: ['invoice-intake-contract-oa', contractId],
-    queryFn: () => (contractId == null ? null : getContract(contractId)),
-    enabled: contractId != null,
-    staleTime: 5 * 60_000,
-  })
-  /** 走本机直开要 guid：契约字段优先，老数据从 OA 链接的 `keyid=` 里抠 */
-  const oaGuid = resolveOaGuid({
-    oaGuid: oaQuery.data?.law_firm_oa_guid,
-    oaUrl: oaQuery.data?.law_firm_oa_url,
-  })
-
-  /**
-   * 禁用原因一律写进 title，**不许静默失败**：律师点不动时要能分辨是「还没绑项目」
-   * 「项目没律所ID」还是「项目信息还没读到」。
-   * （不放进 aria-label：那句会把无障碍名字拉长，且「确认绑定」二字会与本行另一颗
-   *   按钮撞名——实测 getByRole 直接报 multiple elements。）
-   */
-  const oaBlockedReason = (() => {
-    if (contractId == null) return '尚未匹配项目，先确认绑定'
-    if (oaQuery.isError) return '项目信息读取失败，稍后重试'
-    if (!oaQuery.data) return '正在读取项目的律所 OA 信息…'
-    if (!oaGuid) return '该项目未关联律所 OA（无律所ID），先在项目页补上再开票'
-    return ''
-  })()
-
-  /** 已建好的无头预填接管会话（非空即弹 BrowserTakeoverDialog 让律师接管） */
-  const [takeover, setTakeover] = useState<{ sessionId: string; url: string } | null>(null)
-
-  // 开票成功后金额**不会自己变**：票要律师从 OA 拿到 pdf 再拖进发票区，
-  // 这里只报结果，不改缓存也不刷列表。
-  const openOa = async () => {
-    if (contractId == null || !oaGuid) return
-    const r = await openInvoiceRequest({ id: contractId })
-    if (r.ok && r.sessionId) setTakeover({ sessionId: r.sessionId, url: r.url })
-    else toast.error(r.message)
-  }
-
   return (
-    <div className="rounded-card border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
-      {/* 第一行：金额 + 开票日期 + 匹配信号徽标 */}
-      <div className="flex items-baseline gap-2">
+    <div
+      className={cn(
+        'rounded-card border border-border border-l-2 bg-card px-2.5 py-2 transition-colors hover:border-zinc-300',
+        red ? 'border-l-destructive/70' : 'border-l-status-purple/60',
+      )}
+    >
+      {/* 第一行：类型标签 + 金额 + 开票日期 + 匹配信号徽标 */}
+      <div className="flex items-center gap-1.5">
+        <span className="flex-none rounded-tag border border-status-purple/25 bg-status-purple-bg px-1.5 py-0.5 text-micro leading-none font-semibold text-status-purple">
+          发票
+        </span>
         <span className="text-body leading-none font-semibold tabular-nums">{amountText(intake)}</span>
         <span className="text-micro text-muted-foreground">{intake.invoice_date ?? '日期未识别'}</span>
         {(style || red) && (
@@ -194,19 +151,6 @@ export function InvoiceIntakeRow({
             <ArrowRightLeft className="h-3 w-3" aria-hidden />
             换个项目
           </button>
-          {/* 去开票 = 票要从律所 OA 开出来（与项目右栏那颗「申请开票」同一条链路）。
-              没合同 / 合同没律所ID 时禁用而不是点了没反应，原因写在 title 里。 */}
-          <button
-            type="button"
-            disabled={busy || oaBlockedReason !== ''}
-            onClick={() => void openOa()}
-            className={ROW_BTN}
-            title={oaBlockedReason || '由服务端无头浏览器预填 OA 开票申请页（普票/金额/备注），本页远程接管核对后点保存'}
-            aria-label="去开票"
-          >
-            <ReceiptText className="h-3 w-3" aria-hidden />
-            去开票
-          </button>
           <button
             type="button"
             onClick={onDetail}
@@ -215,14 +159,6 @@ export function InvoiceIntakeRow({
             详情
           </button>
         </div>
-      )}
-      {takeover && (
-        <BrowserTakeoverDialog
-          open={!!takeover}
-          url={takeover.url}
-          sessionId={takeover.sessionId}
-          onClose={() => setTakeover(null)}
-        />
       )}
     </div>
   )
