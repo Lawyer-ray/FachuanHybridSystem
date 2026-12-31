@@ -280,7 +280,11 @@ def mask_url_for_log(url: str) -> str:
     prefix = f"{head}/" if last else path
     if len(prefix) > 24:
         prefix = prefix[:24] + "…"
-    port = f":{parsed.port}" if parsed.port else ""
+    try:
+        port_num = parsed.port
+    except ValueError:
+        port_num = None
+    port = f":{port_num}" if port_num else ""
     return f"{parsed.scheme}://{hostname}{port}{prefix}"
 
 

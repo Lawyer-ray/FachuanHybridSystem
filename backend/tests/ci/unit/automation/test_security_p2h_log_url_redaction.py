@@ -61,6 +61,8 @@ class TestUrlCredentialScrub:
     def test_mask_url_for_log_invalid_url(self) -> None:
         assert mask_url_for_log("") == "<invalid-url>"
         assert mask_url_for_log("not-a-url") == "<invalid-url>"
+        # 非法端口不让 urlparse 的 .port 抛 ValueError 打断日志脱敏
+        assert mask_url_for_log("https://example.com:notaport/dir/x?key=FAKE") == "https://example.com/dir/"
 
 
 # ── SensitiveDataFilter：token_preview / URL query ──────────────────────
