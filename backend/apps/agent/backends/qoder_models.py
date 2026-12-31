@@ -238,18 +238,27 @@ def _strip_display_name(line: str) -> str:
     return line
 
 
+def _models_env(config_dir: Path) -> dict[str, str]:
+    """子进程环境：按 ``subprocess_env`` 白名单重建，不整份继承宿主 ``os.environ``。
+
+    008-be-agent-1：以前直接复制宿主环境再叠加 ``build_env``，导致 Django 的
+    ``DJANGO_SECRET_KEY`` / DB 口令 / 内部 token / LLM API key 全部进入第三方
+    Node CLI ``qodercli --list-models``。这里改为以 ``child_env`` 为基底：只继承
+    基础白名单 + ``NODE_EXTRA_CA_CERTS`` + ``build_env`` 显式注入的键。
+    """
+    from .qoder_backend import build_env
+    from .subprocess_env import child_env
+
+    return dict(child_env(build_env(config_dir=config_dir), allow=("NODE_EXTRA_CA_CERTS",)))
+
+
 def _run(config_dir: Path) -> list[str]:
-    from .qoder_backend import build_env, resolve_cli_binary
+    from .qoder_backend import resolve_cli_binary
 
     binary = resolve_cli_binary()
     if binary is None:
         return []
-    env = {k: v for k, v in os.environ.items() if isinstance(v, str)}
-    for key, value in build_env(config_dir=config_dir).items():
-        if value is None:
-            env.pop(key, None)
-        else:
-            env[key] = value
+    env = _models_env(config_dir)
     started = time.monotonic()
     try:
         proc = subprocess.run(
