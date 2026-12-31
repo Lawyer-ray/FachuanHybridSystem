@@ -299,3 +299,67 @@ class TestCrossFirmTeamScope:
         assert stored.scope == AgentSkill.Scope.LAWYER
         assert stored.status == AgentSkill.Status.ACTIVE
         assert stored.published_revision_id is not None
+
+
+@pytest.mark.django_db
+class TestSubmitOwnership:
+    """011-be-agent-1：凭他人个人技能 UUID 提审不能接管或读正文（一律 404）。"""
+
+    def test_cannot_promote_other_lawyers_personal_skill_by_uuid(self) -> None:
+        firm = _make_firm("归属所")
+        team = _make_team(firm, "归属组")
+        owner, owner_client = _make_user("skill-owner-u", firm)
+        attacker, attacker_client = _make_user("skill-attacker-u", firm)
+        attacker.lawyer_teams.add(team)
+        # 攻击者是管理员时连所内层也能选，必须同样被归属挡住
+        admin, admin_client = _make_user("skill-admin-u", firm, is_admin=True)
+
+        created = _create_personal(owner_client, body="# 受害人的个人指令")
+        key = created["key"]
+
+        for client, scope in (
+            (attacker_client, "team"),
+            (admin_client, "law_firm"),
+            (admin_client, "team"),
+        ):
+            response = _send(
+                client,
+                "post",
+                f"{BASE}/{key}/submit",
+                {"target_scope": scope, "acknowledged_firm_wide": True, "team_id": team.pk},
+            )
+            assert response.status_code == 404, response.content.decode("utf-8", "ignore")
+            assert "受害人的个人指令" not in response.content.decode("utf-8", "ignore")
+
+        stored = _row(key)
+        assert stored.scope == AgentSkill.Scope.LAWYER
+        assert stored.lawyer_id == owner.pk
+        assert stored.status == AgentSkill.Status.ACTIVE
+        assert stored.published_revision_id is not None
+        assert stored.review_status == AgentSkill.ReviewStatus.NONE
+        assert stored.body == "# 受害人的个人指令"
+
+    def test_promote_scope_helper_rejects_non_owner_directly(self) -> None:
+        """服务层兜底：直接调 ``_promote_scope`` 也不能接管他人的个人技能。"""
+        from apps.agent.services.skills import review as skill_review
+        from apps.agent.services.skills.errors import SkillNotFound
+
+        firm = _make_firm("归属兜底所")
+        team = _make_team(firm, "归属兜底组")
+        owner, owner_client = _make_user("skill-owner-d", firm)
+        attacker, _ = _make_user("skill-attacker-d", firm)
+        attacker.lawyer_teams.add(team)
+        created = _create_personal(owner_client)
+        skill = _row(created["key"])
+
+        with pytest.raises(SkillNotFound):
+            skill_review._promote_scope(
+                attacker,
+                skill,
+                AgentSkill.Scope.TEAM,
+                acknowledged_firm_wide=False,
+                team_id=team.pk,
+            )
+        skill.refresh_from_db()
+        assert skill.scope == AgentSkill.Scope.LAWYER
+        assert skill.lawyer_id == owner.pk
