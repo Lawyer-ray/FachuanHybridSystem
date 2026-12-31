@@ -11,9 +11,15 @@ import { cn } from "@/lib/utils"
 // （2026-10-22 实测：导航栏用户菜单在 Bot 展开时打不开）。
 
 function DropdownMenu({
+  modal = false,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+  // 默认 non-modal：Radix 的 modal=true 会在打开瞬间给 body 套
+  // `data-scroll-locked`（react-remove-scroll：overflow:hidden + margin-right:15px），
+  // 滚动条消失后视口可用宽度变大，fixed 顶栏与整页跟着横移。下拉菜单不需要
+  // 模态滚动锁 / 页面 inert——点击外部仍由 DismissableLayer 收起、Esc 仍能关闭。
+  // 需要模态行为的调用方仍可显式传 `modal`。
+  return <DropdownMenuPrimitive.Root modal={modal} data-slot="dropdown-menu" {...props} />
 }
 
 function DropdownMenuPortal({
