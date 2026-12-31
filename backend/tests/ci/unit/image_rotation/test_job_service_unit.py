@@ -208,8 +208,24 @@ class TestRunOcr:
             pages = run_ocr(job.id, ocr_service=ocr)
         assert len(pages) == 2  # 单页失败不阻断
 
-    def test_cloud_provider_builds_ocr_service(self) -> None:
+    def test_unknown_provider_rejected(self) -> None:
+        """安全审计 151-1：白名单外的 provider（如 siliconflow）必须 400，不得外发云端 OCR。"""
+        from apps.core.exceptions import ValidationException
+
         job = self._job()
+        with pytest.raises(ValidationException) as excinfo:
+            run_ocr(job.id, provider="siliconflow")
+        assert excinfo.value.code == "INVALID_OCR_PROVIDER"
+
+    def test_non_admin_cloud_provider_downgraded_to_local(self) -> None:
+        """非管理员请求 paddleocr_api 降级为本地 auto 引擎（防绕过 OCR_PROVIDER=local）。"""
+        owner = LawyerFactory(is_superuser=False, is_admin=False)
+        job = create_job(
+            name="dlg",
+            pages_meta=[_meta("a.png")],
+            source_files=[_png("a.png")],
+            created_by=owner,
+        )
         built = MagicMock()
         built.extract_text.return_value = SimpleNamespace(text="t")
         with (
@@ -217,11 +233,52 @@ class TestRunOcr:
             patch("apps.automation.services.ocr.ocr_service.OCRService", return_value=built) as m_cls,
         ):
             rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
-            pages = run_ocr(job.id, provider="siliconflow")
+            pages = run_ocr(job.id, provider="paddleocr_api", user=owner)
 
-        m_cls.assert_called_once_with(use_v5=True, provider="siliconflow")
-        assert built.extract_text.call_count == 2
-        assert len(pages) == 2
+        m_cls.assert_called_once_with(use_v5=True, provider="auto")
+        assert len(pages) == 1
+
+    def test_admin_cloud_provider_keeps_paddleocr_api(self) -> None:
+        """管理员显式选 paddleocr_api 仍生效（管理员配置属设计内行为）。"""
+        admin = LawyerFactory(is_superuser=True, is_admin=True)
+        job = create_job(
+            name="dlg2",
+            pages_meta=[_meta("a.png")],
+            source_files=[_png("a.png")],
+            created_by=admin,
+        )
+        built = MagicMock()
+        built.extract_text.return_value = SimpleNamespace(text="t")
+        with (
+            patch("apps.image_rotation.services.auto_rename_service.AutoRenameService") as rename_cls,
+            patch("apps.automation.services.ocr.ocr_service.OCRService", return_value=built) as m_cls,
+        ):
+            rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
+            pages = run_ocr(job.id, provider="paddleocr_api", user=admin)
+
+        m_cls.assert_called_once_with(use_v5=True, provider="paddleocr_api")
+        assert len(pages) == 1
+
+    def test_local_only_switch_forces_local_even_for_admin(self) -> None:
+        """local_layout_only 保密开关开启时，管理员也不能走云端 provider。"""
+        admin = LawyerFactory(is_superuser=True, is_admin=True)
+        job = create_job(
+            name="dlg3",
+            pages_meta=[_meta("a.png")],
+            source_files=[_png("a.png")],
+            created_by=admin,
+        )
+        built = MagicMock()
+        built.extract_text.return_value = SimpleNamespace(text="t")
+        with (
+            patch.dict("os.environ", {"PDF_SPLIT_LAYOUT_LOCAL_ONLY": "1"}),
+            patch("apps.image_rotation.services.auto_rename_service.AutoRenameService") as rename_cls,
+            patch("apps.automation.services.ocr.ocr_service.OCRService", return_value=built) as m_cls,
+        ):
+            rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
+            run_ocr(job.id, provider="paddleocr_api", user=admin)
+
+        m_cls.assert_called_once_with(use_v5=True, provider="auto")
 
     def test_local_provider_builds_auto_ocr_service(self) -> None:
         job = self._job()

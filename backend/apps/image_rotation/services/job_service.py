@@ -133,9 +133,11 @@ def run_ocr(
 
     if ocr_service is None:
         from apps.automation.services.ocr.ocr_service import OCRService
+        from apps.image_rotation.services.ocr_policy import ocr_service_kwargs, resolve_ocr_provider
 
-        # 「本地」显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
-        ocr_service = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
+        # 安全审计 151-be-image_rotation-1：provider 经服务端策略收敛（白名单/本地模式/管理员）
+        resolved = resolve_ocr_provider(provider, user=user)
+        ocr_service = OCRService(**ocr_service_kwargs(resolved))
 
     rename_service = AutoRenameService()
 
@@ -176,9 +178,10 @@ async def arun_ocr(
 
     if ocr_service is None:
         from apps.automation.services.ocr.ocr_service import OCRService
+        from apps.image_rotation.services.ocr_policy import ocr_service_kwargs, resolve_ocr_provider
 
-        # 「本地」显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
-        ocr_service = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
+        resolved = resolve_ocr_provider(provider, user=user)
+        ocr_service = OCRService(**ocr_service_kwargs(resolved))
 
     rename_service = AutoRenameService()
 

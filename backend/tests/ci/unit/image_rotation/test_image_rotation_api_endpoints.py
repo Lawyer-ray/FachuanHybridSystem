@@ -753,29 +753,76 @@ class TestSaveExportUrl:
         result = save_export_url(req, "1")
         assert result["success"] is False
 
-    def test_save_zip(self) -> None:
+    def _write_job_export(self, tmp_path: Any, job_id: str, filename: str) -> str:
+        from django.test import override_settings
+
+        export_dir = tmp_path / "image_rotation" / "jobs" / job_id / "exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        (export_dir / filename).write_bytes(b"export")
+        return f"/media/image_rotation/jobs/{job_id}/exports/{filename}"
+
+    def test_save_zip(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.image_rotation.api.image_rotation_api import save_export_url
+
+        media_url = self._write_job_export(tmp_path, "1", "x.zip")
+        req = MagicMock()
+        req.body = json.dumps({"file_type": "zip", "media_url": media_url}).encode()
+        job = MagicMock()
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                result = save_export_url(req, "1")
+                assert result["success"] is True
+                assert job.export_zip_url == media_url
+
+    def test_save_pdf(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.image_rotation.api.image_rotation_api import save_export_url
+
+        media_url = self._write_job_export(tmp_path, "1", "x.pdf")
+        req = MagicMock()
+        req.body = json.dumps({"file_type": "pdf", "media_url": media_url}).encode()
+        job = MagicMock()
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                result = save_export_url(req, "1")
+                assert result["success"] is True
+                assert job.export_pdf_url == media_url
+
+    def test_other_job_export_url_rejected(self, tmp_path: Any) -> None:
+        """安全审计 151-2/152-1：不能把别人的任务导出 URL 写到自己任务（别名劫持）。"""
+        from django.test import override_settings
+
+        from apps.image_rotation.api.image_rotation_api import save_export_url
+
+        other_url = self._write_job_export(tmp_path, "other-job", "stolen.pdf")
+        req = MagicMock()
+        req.body = json.dumps({"file_type": "pdf", "media_url": other_url}).encode()
+        job = MagicMock()
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                result = save_export_url(req, "1")
+        assert result["success"] is False
+        job.save.assert_not_called()
+
+    def test_flat_export_url_rejected(self) -> None:
+        """安全审计 152-1：flat 导出 URL（image_rotation/x.pdf）不再接受绑定。"""
         from apps.image_rotation.api.image_rotation_api import save_export_url
 
         req = MagicMock()
-        req.body = json.dumps({"file_type": "zip", "media_url": "/media/image_rotation/exports/x.zip"}).encode()
+        req.body = json.dumps(
+            {"file_type": "pdf", "media_url": "/media/image_rotation/rotated_pages_20260101_000000.pdf"}
+        ).encode()
         job = MagicMock()
         with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
-            mock_svc.return_value.get_job.return_value = job
             result = save_export_url(req, "1")
-            assert result["success"] is True
-            assert job.export_zip_url == "/media/image_rotation/exports/x.zip"
-
-    def test_save_pdf(self) -> None:
-        from apps.image_rotation.api.image_rotation_api import save_export_url
-
-        req = MagicMock()
-        req.body = json.dumps({"file_type": "pdf", "media_url": "/media/image_rotation/exports/x.pdf"}).encode()
-        job = MagicMock()
-        with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
-            mock_svc.return_value.get_job.return_value = job
-            result = save_export_url(req, "1")
-            assert result["success"] is True
-            assert job.export_pdf_url == "/media/image_rotation/exports/x.pdf"
+        assert result["success"] is False
+        job.save.assert_not_called()
 
 
 # ── update_job_pages ─────────────────────────────────────────────
@@ -822,3 +869,194 @@ class TestUpdateJobPages:
             mock_svc.return_value.get_job.return_value = job
             result = update_job_pages(req, "1")
             assert result["success"] is True
+
+
+# ── 第二波安全审计 151/152 回归 ────────────────────────────────────
+
+
+class TestOcrProviderPolicyRegression:
+    """151-be-image_rotation-1：extract-text / jobs ocr 的 provider 不能由客户端任意指定外发云端。"""
+
+    @pytest.mark.asyncio
+    async def test_extract_text_unknown_provider_rejected_400(self) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.image_rotation.api.image_rotation_api import extract_text
+
+        img_data = base64.b64encode(b"img").decode()
+        req = MagicMock()
+        req.body = json.dumps({"images": [{"data": img_data, "filename": "a.jpg"}], "provider": "siliconflow"}).encode()
+        with pytest.raises(ValidationException) as excinfo:
+            await extract_text(req)
+        assert excinfo.value.code == "INVALID_OCR_PROVIDER"
+
+    @pytest.mark.asyncio
+    async def test_extract_text_non_admin_paddleocr_downgraded_local(self) -> None:
+        from apps.image_rotation.api.image_rotation_api import extract_text
+
+        img_data = base64.b64encode(b"img").decode()
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=False, is_admin=False, id=7)
+        req.body = json.dumps(
+            {"images": [{"data": img_data, "filename": "a.jpg"}], "provider": "paddleocr_api"}
+        ).encode()
+        with patch("apps.automation.services.ocr.ocr_service.OCRService") as mock_cls:
+            mock_ocr = MagicMock()
+            mock_result = MagicMock()
+            mock_result.text = "hello"
+            mock_result.raw_texts = ["hello"]
+            mock_ocr.extract_text.return_value = mock_result
+            mock_cls.return_value = mock_ocr
+            result = await extract_text(req)
+        assert result["success"] is True
+        # 非管理员：云端 provider 被降级为本地 auto 引擎
+        mock_cls.assert_called_once_with(use_v5=True, provider="auto")
+
+    @pytest.mark.asyncio
+    async def test_extract_text_local_only_switch_blocks_admin_cloud(self) -> None:
+        from apps.image_rotation.api.image_rotation_api import extract_text
+
+        img_data = base64.b64encode(b"img").decode()
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=True, is_admin=True, id=7)
+        req.body = json.dumps(
+            {"images": [{"data": img_data, "filename": "a.jpg"}], "provider": "paddleocr_api"}
+        ).encode()
+        with (
+            patch.dict("os.environ", {"PDF_SPLIT_LAYOUT_LOCAL_ONLY": "1"}),
+            patch("apps.automation.services.ocr.ocr_service.OCRService") as mock_cls,
+        ):
+            mock_ocr = MagicMock()
+            mock_result = MagicMock()
+            mock_result.text = "hello"
+            mock_result.raw_texts = ["hello"]
+            mock_ocr.extract_text.return_value = mock_result
+            mock_cls.return_value = mock_ocr
+            await extract_text(req)
+        mock_cls.assert_called_once_with(use_v5=True, provider="auto")
+
+    @pytest.mark.asyncio
+    async def test_run_job_ocr_unknown_provider_rejected(self) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.image_rotation.api.image_rotation_api import run_job_ocr
+
+        req = MagicMock()
+        req.body = json.dumps({"provider": "paddleocr_api_evil"}).encode()
+        with pytest.raises(ValidationException):
+            await run_job_ocr(req, "job-1")
+
+
+class TestBatchItemLimitRegression:
+    """151-be-image_rotation-3：批处理数组条目超过 20 必须 400，不得放大 OCR/LLM 调用。"""
+
+    @pytest.mark.asyncio
+    async def test_suggest_rename_over_limit_rejected(self) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.image_rotation.api.image_rotation_api import suggest_rename
+
+        items = [{"filename": f"f{i}.jpg", "ocr_text": "x"} for i in range(21)]
+        req = MagicMock()
+        req.body = json.dumps({"items": items}).encode()
+        with pytest.raises(ValidationException) as excinfo:
+            await suggest_rename(req)
+        assert excinfo.value.code == "BATCH_TOO_LARGE"
+
+    @pytest.mark.asyncio
+    async def test_extract_text_over_limit_rejected(self) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.image_rotation.api.image_rotation_api import extract_text
+
+        images = [{"data": "aGVsbG8=", "filename": f"f{i}.jpg"} for i in range(21)]
+        req = MagicMock()
+        req.body = json.dumps({"images": images}).encode()
+        with pytest.raises(ValidationException) as excinfo:
+            await extract_text(req)
+        assert excinfo.value.code == "BATCH_TOO_LARGE"
+
+    @pytest.mark.asyncio
+    async def test_detect_orientation_over_limit_rejected(self) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.image_rotation.api.image_rotation_api import detect_orientation
+
+        images = [{"data": "aGVsbG8=", "filename": f"f{i}.jpg"} for i in range(21)]
+        req = MagicMock()
+        req.body = json.dumps({"images": images}).encode()
+        with pytest.raises(ValidationException) as excinfo:
+            await detect_orientation(req)
+        assert excinfo.value.code == "BATCH_TOO_LARGE"
+
+
+class TestDownloadExportAclRegression:
+    """151-be-image_rotation-2 / 152-1：下载端点只允许本任务专属导出目录，旧 flat 仅管理员。"""
+
+    def _write(self, tmp_path: Any, rel: str) -> None:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"export")
+
+    def test_other_job_export_path_forbidden(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.core.exceptions import PermissionDenied
+        from apps.image_rotation.api.image_rotation_api import download_job_export
+
+        self._write(tmp_path, "image_rotation/jobs/other/exports/x.pdf")
+        job = MagicMock()
+        job.id = "1"
+        job.export_pdf_url = "/media/image_rotation/jobs/other/exports/x.pdf"
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=False, is_admin=False, id=7)
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                with pytest.raises(PermissionDenied):
+                    download_job_export(req, "1", "pdf")
+
+    def test_flat_export_denied_for_non_admin(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.core.exceptions import PermissionDenied
+        from apps.image_rotation.api.image_rotation_api import download_job_export
+
+        self._write(tmp_path, "image_rotation/rotated_pages_20260101_000000.pdf")
+        job = MagicMock()
+        job.id = "1"
+        job.export_pdf_url = "/media/image_rotation/rotated_pages_20260101_000000.pdf"
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=False, is_admin=False, id=7)
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                with pytest.raises(PermissionDenied):
+                    download_job_export(req, "1", "pdf")
+
+    def test_own_job_export_allowed(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.image_rotation.api.image_rotation_api import download_job_export
+
+        self._write(tmp_path, "image_rotation/jobs/1/exports/x.pdf")
+        job = MagicMock()
+        job.id = "1"
+        job.export_pdf_url = "/media/image_rotation/jobs/1/exports/x.pdf"
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=False, is_admin=False, id=7)
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with patch("apps.image_rotation.api.image_rotation_api._get_job_service") as mock_svc:
+                mock_svc.return_value.get_job.return_value = job
+                resp = download_job_export(req, "1", "pdf")
+                # FileResponse 的 close() 会触发 request_finished 信号去关 DB 连接（需要 django_db），
+                # 这里只断言响应元信息并直接关闭底层文件句柄。
+                assert resp.status_code == 200
+                assert resp["Content-Type"] == "application/pdf"
+
+    def test_unsupported_file_type_not_found(self, tmp_path: Any) -> None:
+        from django.test import override_settings
+
+        from apps.core.exceptions import NotFoundError
+        from apps.image_rotation.api.image_rotation_api import download_job_export
+
+        req = MagicMock()
+        req.user = SimpleNamespace(is_authenticated=True, is_superuser=False, is_admin=False, id=7)
+        with override_settings(MEDIA_ROOT=str(tmp_path)):
+            with pytest.raises(NotFoundError):
+                download_job_export(req, "1", "../etc/passwd")

@@ -18,11 +18,17 @@ from ninja import Router
 
 from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
+from apps.core.security.admin_access import is_admin_user
 from apps.core.security.auth import JWTOrSessionAuth
+from apps.image_rotation.services.ocr_policy import DEFAULT_OCR_PROVIDER, ocr_service_kwargs, resolve_ocr_provider
 
 logger = logging.getLogger("apps.image_rotation")
 
 router = Router(tags=["图片旋转"], auth=JWTOrSessionAuth())
+
+# 安全审计 151-be-image_rotation-3：单请求批处理条目硬上限，
+# 防一次请求放大为数百次 OCR/LLM 外发调用（绕过按请求计数的限流）。
+_MAX_BATCH_ITEMS = 20
 
 # 解耦（2026-10-19）：校验统一改走扩展名白名单（客户端自报 content_type 可伪造），
 # 与原 MIME 白名单一一对应（tiff 兼容 .tif/.tiff 两种写法）
@@ -59,6 +65,18 @@ def _validate_image_file(file_obj: UploadedFile) -> None:
         allowed_extensions=_ALLOWED_IMAGE_EXTENSIONS,
         max_size_bytes=_MAX_UPLOAD_SIZE,
     )
+
+
+def _validate_batch_size(items: list[Any], *, field: str = "items") -> None:
+    """批处理数组入参硬上限（超限 400，不进入 OCR/LLM）。"""
+    from apps.core.exceptions import ValidationException
+
+    if len(items) > _MAX_BATCH_ITEMS:
+        raise ValidationException(
+            message=f"{field} 数量超过上限 {_MAX_BATCH_ITEMS}",
+            code="BATCH_TOO_LARGE",
+            errors={"max": _MAX_BATCH_ITEMS, "actual": len(items)},
+        )
 
 
 def _body(request: HttpRequest) -> dict[str, Any]:
@@ -128,6 +146,7 @@ async def extract_pdf_fast(request: HttpRequest) -> dict[str, Any]:  # pragma: n
 
 
 @router.post("/detect-page-orientation")
+@rate_limit_from_settings("OCR", by_user=True)
 async def detect_page_orientation(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
     payload = _body(request)
     data: str = payload.get("data", "")
@@ -160,12 +179,14 @@ async def detect_page_orientation(request: HttpRequest) -> dict[str, Any]:  # pr
 
 
 @router.post("/detect-orientation")
+@rate_limit_from_settings("OCR", by_user=True)
 async def detect_orientation(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
     payload = _body(request)
     images: list[dict[str, Any]] = payload.get("images", [])
     method: str = payload.get("method", "onnx")  # "onnx" | "ocr_voting"
     if not images:
         return {"success": False, "results": []}
+    _validate_batch_size(images, field="images")
     total_start = time.perf_counter()
 
     async def _process_image(img: dict[str, Any]) -> dict[str, Any]:
@@ -204,18 +225,21 @@ async def detect_orientation(request: HttpRequest) -> dict[str, Any]:  # pragma:
 
 
 @router.post("/extract-text")
+@rate_limit_from_settings("OCR", by_user=True)
 async def extract_text(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
     """提取图片文字（不检测方向），用于 OCR 重命名。"""
     payload = _body(request)
     images: list[dict[str, Any]] = payload.get("images", [])
-    provider: str = payload.get("provider", "local")  # "local" | "paddleocr_api"
     if not images:
         return {"success": True, "results": []}
+    _validate_batch_size(images, field="images")
+    # 安全审计 151-be-image_rotation-1：provider 不再任意透传，只认白名单；
+    # 本地模式开关强制 local，非管理员请求云端降级为 local（fail-safe）。
+    provider = resolve_ocr_provider(payload.get("provider", DEFAULT_OCR_PROVIDER), user=_actor(request))
 
     from apps.automation.services.ocr.ocr_service import OCRService
 
-    # 「本地」按钮显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
-    ocr = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
+    ocr = OCRService(**ocr_service_kwargs(provider))
 
     async def _extract_one(img: dict[str, Any]) -> dict[str, Any]:
         async with _image_sem():
@@ -251,6 +275,7 @@ async def suggest_rename(request: HttpRequest) -> dict[str, Any]:  # pragma: no 
     items: list[dict[str, Any]] = payload.get("items", [])
     if not items:
         return {"success": True, "suggestions": []}
+    _validate_batch_size(items, field="items")
     try:
         service = _get_rename_service()
         requests = []
@@ -288,6 +313,14 @@ async def suggest_rename(request: HttpRequest) -> dict[str, Any]:  # pragma: no 
         return {"success": False, "message": str(exc), "suggestions": []}
 
 
+def _resolve_export_job_id(request: HttpRequest, raw_job_id: Any) -> str | None:
+    """导出时把文件绑定到指定任务（必须属当前用户），防导出 URL 无归属/可别名。"""
+    if raw_job_id in (None, ""):
+        return None
+    job = _get_job_service().get_job(str(raw_job_id), user=_actor(request))
+    return str(job.id)
+
+
 @router.post("/export-pdf")
 @rate_limit_from_settings("EXPORT", by_user=True)
 async def export_pdf(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
@@ -302,9 +335,10 @@ async def export_pdf(request: HttpRequest) -> dict[str, Any]:  # pragma: no cove
         if not pages:
             return {"success": False, "message": "没有页面数据"}
         try:
+            job_id = _resolve_export_job_id(request, payload.get("job_id"))
             return cast(
                 dict[str, Any],
-                await asyncio.to_thread(_get_rotation_service().export_as_pdf, pages, paper_size),
+                await asyncio.to_thread(_get_rotation_service().export_as_pdf, pages, paper_size, job_id),
             )
         except Exception as exc:
             logger.exception("export_pdf 失败: %s", exc)
@@ -315,6 +349,7 @@ async def _handle_multipart_export_pdf_async(request: HttpRequest) -> dict[str, 
     """异步处理 multipart/form-data 格式的 PDF 导出请求"""
     try:
         paper_size = request.POST.get("paper_size", "original")
+        job_id = _resolve_export_job_id(request, request.POST.get("job_id"))
 
         pages = []
         for key in request.FILES:
@@ -339,7 +374,7 @@ async def _handle_multipart_export_pdf_async(request: HttpRequest) -> dict[str, 
 
         return cast(
             dict[str, Any],
-            await asyncio.to_thread(_get_rotation_service().export_as_pdf, pages, paper_size),
+            await asyncio.to_thread(_get_rotation_service().export_as_pdf, pages, paper_size, job_id),
         )
     except Exception as exc:
         logger.exception("multipart export-pdf 失败: %s", exc)
@@ -361,7 +396,8 @@ def export_images(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
         if not images:
             return {"success": False, "message": "没有图片数据"}
         try:
-            return cast(dict[str, Any], _get_rotation_service().export_images(images, paper_size, rename_map))
+            job_id = _resolve_export_job_id(request, payload.get("job_id"))
+            return cast(dict[str, Any], _get_rotation_service().export_images(images, paper_size, rename_map, job_id))
         except Exception as exc:
             logger.exception("export_images 失败: %s", exc)
             return {"success": False, "message": str(exc)}
@@ -371,6 +407,7 @@ def _handle_multipart_export(request: HttpRequest) -> dict[str, Any]:
     """处理 multipart/form-data 格式的导出请求"""
     try:
         paper_size = request.POST.get("paper_size", "original")
+        job_id = _resolve_export_job_id(request, request.POST.get("job_id"))
         rename_map_json = request.POST.get("rename_map")
         rename_map = json.loads(rename_map_json) if rename_map_json else None
 
@@ -397,7 +434,7 @@ def _handle_multipart_export(request: HttpRequest) -> dict[str, Any]:
         if not images:
             return {"success": False, "message": "没有图片数据"}
 
-        return cast(dict[str, Any], _get_rotation_service().export_images(images, paper_size, rename_map))
+        return cast(dict[str, Any], _get_rotation_service().export_images(images, paper_size, rename_map, job_id))
     except Exception as exc:
         logger.exception("multipart 导出失败: %s", exc)
         return {"success": False, "message": str(exc)}
@@ -530,14 +567,17 @@ def get_job_detail(request: HttpRequest, job_id: str) -> dict[str, Any]:  # prag
 
 
 @router.post("/jobs/{job_id}/ocr")
+@rate_limit_from_settings("OCR", by_user=True)
 async def run_job_ocr(request: HttpRequest, job_id: str) -> dict[str, Any]:  # pragma: no cover
     """对任务所有页面重跑 OCR"""
+    payload = _body(request)
+    user = _actor(request)
+    # provider 策略在 try 外判定：非法值必须 400 拒绝，不能被下方的通用 except 吞成 200
+    provider: str = resolve_ocr_provider(payload.get("provider", DEFAULT_OCR_PROVIDER), user=user)
     try:
-        payload = _body(request)
-        provider: str = payload.get("provider", "local")
         service = _get_job_service()
 
-        pages = await service.arun_ocr(job_id, provider=provider, user=_actor(request))
+        pages = await service.arun_ocr(job_id, provider=provider, user=user)
         pages_data = [_serialize_page(p) for p in pages]
         return {
             "success": True,
@@ -585,66 +625,107 @@ def update_job_pages(request: HttpRequest, job_id: str) -> dict[str, Any]:  # pr
 
 @router.post("/jobs/{job_id}/save-export-url")
 def save_export_url(request: HttpRequest, job_id: str) -> dict[str, Any]:  # pragma: no cover
-    """保存导出文件 URL 到任务"""
+    """保存导出文件 URL 到任务（只接受绑定本任务的导出路径）"""
     try:
         payload = _body(request)
         file_type: str = payload.get("file_type", "")
         media_url: str = payload.get("media_url", "")
         if not file_type or not media_url:
             return {"success": False, "message": "缺少 file_type 或 media_url"}
-        # 安全审计 B-12：只接受本服务生成的 image_rotation 媒体 URL，
-        # 防 /media/../../ 任意路径经 download 端点读任意文件。
+        if file_type not in ("zip", "pdf"):
+            return {"success": False, "message": f"不支持的 file_type: {file_type}"}
+        # 安全审计 151-2 / 152-1：不再接受任意 image_rotation 前缀路径（可别名到他人导出），
+        # 只接受 image_rotation/jobs/{job_id}/exports/<文件名>，且文件必须存在于 MEDIA_ROOT。
+        from pathlib import Path
+
         from django.conf import settings
 
-        from apps.core.filesystem.upload_paths import MediaEntity
-
-        allowed_prefix = f"{settings.MEDIA_URL}{MediaEntity.IMAGE_ROTATION}/"
-        if not media_url.startswith(allowed_prefix) or ".." in media_url:
+        resolved = _expected_job_export_rel(job_id, media_url)
+        expected_ext = ".zip" if file_type == "zip" else ".pdf"
+        if resolved is None or resolved[1] != expected_ext:
             return {"success": False, "message": "无效的导出文件 URL"}
+        rel = resolved[0]
+        media_root = Path(str(settings.MEDIA_ROOT)).resolve()
+        file_path = (media_root / rel).resolve()
+        export_root = (media_root / f"image_rotation/jobs/{job_id}/exports").resolve()
+        if not file_path.is_relative_to(export_root) or file_path.suffix.lower() != expected_ext:
+            return {"success": False, "message": "无效的导出文件 URL"}
+        if not file_path.is_file():
+            return {"success": False, "message": "导出文件不存在"}
         job = _get_job_service().get_job(job_id, user=_actor(request))
         if file_type == "zip":
             job.export_zip_url = media_url
             job.save(update_fields=["export_zip_url", "updated_at"])
-        elif file_type == "pdf":
+        else:
             job.export_pdf_url = media_url
             job.save(update_fields=["export_pdf_url", "updated_at"])
-        else:
-            return {"success": False, "message": f"不支持的 file_type: {file_type}"}
         return {"success": True}
     except Exception as exc:
         logger.exception("save_export_url 失败: %s", exc)
         return {"success": False, "message": str(exc)}
 
 
+def _expected_job_export_rel(job_id: str, media_url: str) -> tuple[str, str] | None:
+    """校验 media_url 属于本任务的导出目录；返回 (rel_path, 期望扩展名) 或 None。"""
+    from django.conf import settings
+
+    media_prefix = settings.MEDIA_URL or "/media/"
+    if not media_prefix.endswith("/"):
+        media_prefix += "/"
+    expected_ext = ".zip" if media_url.endswith(".zip") else ".pdf" if media_url.endswith(".pdf") else ""
+    if not expected_ext or ".." in media_url or "\\" in media_url:
+        return None
+    if not media_url.startswith(media_prefix):
+        return None
+    rel = media_url[len(media_prefix) :]
+    prefix = f"image_rotation/jobs/{job_id}/exports/"
+    if not rel.startswith(prefix):
+        return None
+    filename = rel[len(prefix) :]
+    if not filename or "/" in filename or filename in (".", ".."):
+        return None
+    return rel, expected_ext
+
+
 @router.get("/jobs/{job_id}/download/{file_type}")
 def download_job_export(request: HttpRequest, job_id: str, file_type: str) -> Any:  # pragma: no cover
-    """下载任务导出文件"""
+    """下载任务导出文件（仅限本任务专属导出目录，旧 flat 导出仅管理员可读）"""
     from pathlib import Path
 
     from django.conf import settings
     from django.http import FileResponse
 
+    from apps.core.exceptions import NotFoundError, PermissionDenied
+
+    if file_type not in ("zip", "pdf"):
+        raise NotFoundError(message="导出文件不存在", code="EXPORT_NOT_FOUND", errors={})
     job = _get_job_service().get_job(job_id, user=_actor(request))
-    media_url = job.export_zip_url if file_type == "zip" else job.export_pdf_url if file_type == "pdf" else ""
+    media_url = job.export_zip_url if file_type == "zip" else job.export_pdf_url
 
     if not media_url:
-        from apps.core.exceptions import NotFoundError
-
         raise NotFoundError(message="导出文件不存在", code="EXPORT_NOT_FOUND", errors={})
 
-    # 从 flat 路径直接读取文件（安全审计 B-12：resolve 后强制收敛在 MEDIA_ROOT 内，
-    # 兼容存量库中已写入的恶意/异常 URL）
-    rel = media_url.removeprefix(settings.MEDIA_URL)
-    file_path = Path(str(settings.MEDIA_ROOT)) / rel
     media_root = Path(str(settings.MEDIA_ROOT)).resolve()
-    if not file_path.resolve().is_relative_to(media_root):
-        from apps.core.exceptions import PermissionDenied
-
-        raise PermissionDenied(message="无效的导出文件路径", code="INVALID_EXPORT_PATH", errors={})
+    resolved = _expected_job_export_rel(job_id, media_url)
+    if resolved is None:
+        # 旧版 flat 导出（image_rotation/{filename}）无法安全归属任务，仅管理员可读；
+        # 其他情况一律拒绝（防 save-export-url 别名劫持后经本端点绕过 /media ACL）。
+        if not is_admin_user(_actor(request)):
+            raise PermissionDenied(message="无效的导出文件路径", code="INVALID_EXPORT_PATH", errors={})
+        rel = media_url.removeprefix(str(settings.MEDIA_URL))
+        file_path = media_root / rel
+        if not file_path.resolve().is_relative_to(media_root):
+            raise PermissionDenied(message="无效的导出文件路径", code="INVALID_EXPORT_PATH", errors={})
+    else:
+        rel, expected_ext = resolved
+        if expected_ext != f".{file_type}":
+            raise NotFoundError(message="导出文件不存在", code="EXPORT_NOT_FOUND", errors={})
+        file_path = media_root / rel
+        export_root = (media_root / f"image_rotation/jobs/{job_id}/exports").resolve()
+        if not file_path.resolve().is_relative_to(export_root):
+            raise PermissionDenied(message="无效的导出文件路径", code="INVALID_EXPORT_PATH", errors={})
 
     if not file_path.exists():
-        from apps.core.exceptions import NotFoundError
-
         raise NotFoundError(message="导出文件已被删除", code="EXPORT_FILE_GONE", errors={})
 
     content_type = "application/zip" if file_type == "zip" else "application/pdf"

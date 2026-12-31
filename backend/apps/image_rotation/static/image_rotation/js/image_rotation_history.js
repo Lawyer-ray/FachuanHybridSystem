@@ -231,6 +231,7 @@ window.ImageRotationHistory = (function () {
             if (fileType === 'zip') {
                 var formData = new FormData();
                 formData.append('paper_size', this.historyPaperSize);
+                if (this.historyDetail) { formData.append('job_id', this.historyDetail.id); }
                 for (var i = 0; i < this.historyDetailPages.length; i++) {
                     var page = this.historyDetailPages[i];
                     var resp = await fetch(page.source_image_url);
@@ -251,6 +252,7 @@ window.ImageRotationHistory = (function () {
             } else {
                 var formData2 = new FormData();
                 formData2.append('paper_size', this.historyPaperSize);
+                if (this.historyDetail) { formData2.append('job_id', this.historyDetail.id); }
                 for (var j = 0; j < this.historyDetailPages.length; j++) {
                     var page2 = this.historyDetailPages[j];
                     var resp3 = await fetch(page2.source_image_url);

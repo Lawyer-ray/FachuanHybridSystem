@@ -1077,18 +1077,9 @@ def _resolve_image_rotation(ctx: _AclContext) -> MediaAccessDecision:
             return _allow("image_rotation_job")
         return _deny("image_rotation_denied")
 
-    # 旧版导出产物（image_rotation/{filename}）由无状态 /export 生成，按导出 URL 反查任务
-    candidates = _path_candidates(ctx)
-    job = (
-        ImageRotationJob.objects.filter(Q(export_zip_url__in=candidates) | Q(export_pdf_url__in=candidates))
-        .only("created_by_id")
-        .first()
-    )
-    if job is not None:
-        if _is_superuser(ctx) or job.created_by_id == getattr(ctx.user, "id", None):
-            return _allow("image_rotation_export")
-        return _deny("image_rotation_export_denied")
-    # 无任务归属的即时导出（管理页面工具）：仅管理员可直读
+    # 旧版 flat 导出产物（image_rotation/{filename}）文件名无任务归属，且 export_*_url 可被
+    # 历史别名记录重绑（安全审计 152-be-image_rotation-1）：不再凭 URL 字符串反查放行，
+    # 一律仅管理员可读。新导出统一落 image_rotation/jobs/{job_id}/exports/，走上方分支。
     return _allow("image_rotation_legacy_admin") if ctx.is_admin else _deny("image_rotation_legacy_denied")
 
 

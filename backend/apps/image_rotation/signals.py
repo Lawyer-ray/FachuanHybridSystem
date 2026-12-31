@@ -31,18 +31,24 @@ def _cleanup_job_files(sender: type, instance: ImageRotationJob, **kwargs: objec
     export_urls = (instance.export_zip_url, instance.export_pdf_url)
 
     def _do_cleanup() -> None:
-        # 清理 flat 导出文件
+        # 清理导出文件：只删本任务专属目录下的文件，旧 flat 导出不再按 URL 直接 unlink
+        # （安全审计 152-be-image_rotation-2：存量/异常 URL 可逃出 MEDIA_ROOT 或删他人导出）
+        job_dir = (media_root / MediaEntity.IMAGE_ROTATION / "jobs" / str(job_id)).resolve()
+        export_root = job_dir / "exports"
         for url in export_urls:
-            if url:
-                rel = url.removeprefix(settings.MEDIA_URL)
-                flat_path = media_root / rel
-                try:
-                    flat_path.unlink(missing_ok=True)
-                except Exception:
-                    logger.exception("清理导出文件失败: %s", flat_path)
+            if not url:
+                continue
+            rel = url.removeprefix(str(settings.MEDIA_URL))
+            candidate = (media_root / rel).resolve()
+            if not candidate.is_relative_to(export_root):
+                logger.warning("跳过非本任务目录的导出文件清理: %s", candidate.name)
+                continue
+            try:
+                candidate.unlink(missing_ok=True)
+            except Exception:
+                logger.exception("清理导出文件失败: %s", candidate.name)
 
-        # 兜底：删除整个 job 目录（含 source/）
-        job_dir = media_root / MediaEntity.IMAGE_ROTATION / "jobs" / str(job_id)
+        # 兜底：删除整个 job 目录（含 source/ 与 exports/）
         import shutil
 
         shutil.rmtree(job_dir, ignore_errors=True)

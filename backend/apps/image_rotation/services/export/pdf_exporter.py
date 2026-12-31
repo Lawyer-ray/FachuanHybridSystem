@@ -14,14 +14,14 @@ from apps.image_rotation.services.transform import apply_rotation_for_pdf
 logger = logging.getLogger("apps.image_rotation")
 
 
-def generate_pdf(*, processed_images: list[tuple[bytes, int]]) -> str:  # pragma: no cover
+def generate_pdf(*, processed_images: list[tuple[bytes, int]], job_id: str | None = None) -> str:  # pragma: no cover
     from django.core.files.base import ContentFile
     from django.core.files.storage import default_storage
 
     pdf_filename = storage.build_pdf_filename()
     pdf_bytes = _create_pdf_from_images(processed_images)
 
-    rel_path = storage.export_rel_path(pdf_filename)
+    rel_path = storage.job_export_rel_path(job_id, pdf_filename) if job_id else storage.export_rel_path(pdf_filename)
     saved_path = default_storage.save(rel_path, ContentFile(pdf_bytes))
 
     logger.info(
@@ -31,6 +31,8 @@ def generate_pdf(*, processed_images: list[tuple[bytes, int]]) -> str:  # pragma
             "page_count": len(processed_images),
         },
     )
+    if job_id:
+        return f"{storage.settings.MEDIA_URL}{saved_path}"
     return storage.to_media_url(Path(saved_path).name)
 
 
