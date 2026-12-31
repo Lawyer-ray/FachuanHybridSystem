@@ -36,12 +36,24 @@ def run_collect_job(job_id: str) -> None:
             on_stage=lambda stage: mark_stage(job_id, stage),
             user_id=job.user_id,
         )
-    except (BusinessException, DatabaseError, httpx.HTTPError, OSError, RuntimeError) as exc:
-        # 业务失败（后四位不对 / 链接不完整 / 法院接口或浏览器取不到）是律师能看到、
-        # 也大多能自己修的那一类，落一行 WARNING 即可；未捕获的编程错误仍会由
-        # Django-Q 的失败钩子留全栈。
-        logger.warning("收短信任务失败: job=%s -> %s", job_id, exc)
+    except BusinessException as exc:
+        # 业务失败（后四位不对 / 链接不完整）是律师能看到、也大多能自己修的那一类，
+        # 其 message 已是面向用户的脱敏文案，可原样回显；落一行 WARNING 即可。
+        logger.warning("收短信任务业务失败: job=%s code=%s -> %s", job_id, getattr(exc, "code", ""), exc)
         update_job(job_id, status=str(CollectJobStatus.FAILED), message=str(getattr(exc, "message", exc)))
+        return
+    except (DatabaseError, httpx.HTTPError, OSError, RuntimeError) as exc:
+        # 041-be-automation-3：基础设施异常原文可能带内部 URL / 本机路径 / SQL 细节，
+        # 只留 logger，不写进前端轮询会原样回显的 job.message（固定文案 + 非敏感错误码）。
+        logger.warning(
+            "收短信任务失败（内部异常，详情仅入日志）: job=%s error_type=%s -> %s",
+            job_id,
+            type(exc).__name__,
+            exc,
+        )
+        update_job(
+            job_id, status=str(CollectJobStatus.FAILED), message="取数失败，请稍后重试（错误码: COLLECT_FAILED）"
+        )
         return
 
     update_job(
