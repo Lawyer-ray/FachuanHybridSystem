@@ -497,12 +497,14 @@ def infer_criminal_party_fields(
     principals: list[Any],
     beneficiaries: list[Any],
     which_side: str,
+    principal_relations: list[str] | None = None,
 ) -> tuple[str, str]:
     """推导刑事案件 OA 专属字段：(project_fzxyr 姓名, project_wtr_relation 与委托人关系)。
 
     1. 合同有受益人（BENEFICIARY，即被羁押/被辩护的犯罪嫌疑人/被告人）：
-       姓名取受益人姓名；关系优先从合同名称中的「就其父亲/为其配偶/...」或紧邻受益人姓名处提取；
-       若受益人即委托人本人则填「本人」；无线索则留空不编造。
+       姓名取受益人姓名；关系优先用结构性字段 ContractParty.relation（PRINCIPAL 当事人
+       与嫌疑人/被告人的关系，如「女儿」），为空才回退从合同名称中的「就其父亲/为其配偶/...」
+       或紧邻受益人姓名处提取；若受益人即委托人本人则填「本人」；无线索则留空不编造。
     2. 无受益人且代理辩护方（非 27受害人/12自诉人/01原告）且委托人为自然人：
        姓名取委托人本人姓名，关系填「本人」。
     3. 其余场景（如企业控告/报案代理受害人且无受益人）返回 ("", "")。
@@ -511,11 +513,17 @@ def infer_criminal_party_fields(
     principal_names = {str(getattr(c, "name", "") or "").strip() for c in principals}
     principal_names.discard("")
 
+    structured_relations = [
+        item.strip() for item in (principal_relations or []) if isinstance(item, str) and item.strip()
+    ]
+
     beneficiary_names = [str(getattr(c, "name", "") or "").strip() for c in beneficiaries if getattr(c, "name", None)]
     if beneficiary_names:
         party_name = "、".join(beneficiary_names)
         if set(beneficiary_names).issubset(principal_names):
             return party_name, "本人"
+        if structured_relations:
+            return party_name, structured_relations[0]
         match = _CRIMINAL_RELATION_PATTERN.search(text)
         if match:
             return party_name, match.group(1)
@@ -1210,6 +1218,11 @@ class JTNAdapter(
                 principals=[p.client for p in principal_parties if getattr(p, "client", None)],
                 beneficiaries=[p.client for p in beneficiary_parties if getattr(p, "client", None)],
                 which_side=which_side,
+                principal_relations=[
+                    p.relation
+                    for p in principal_parties
+                    if getattr(p, "client", None) and isinstance(getattr(p, "relation", ""), str)
+                ],
             )
         contact_name, contact_phone = map_case_contact(clients)
         is_emergency, urgentmemo = await self._resolve_emergency_defaults()

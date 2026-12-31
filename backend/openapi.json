@@ -46881,6 +46881,19 @@
             "title": "身份",
             "type": "string"
           },
+          "relation": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "与犯罪嫌疑人/被告人的关系"
+          },
           "client_detail": {
             "$ref": "#/components/schemas/ClientBriefOut"
           },
@@ -47361,6 +47374,18 @@
             "title": "Role",
             "type": "string"
           },
+          "relation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Relation"
+          },
           "client_type": {
             "default": "",
             "title": "Client Type",
@@ -47706,6 +47731,18 @@
             "default": "PRINCIPAL",
             "title": "Role",
             "type": "string"
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Relation"
           }
         },
         "required": [

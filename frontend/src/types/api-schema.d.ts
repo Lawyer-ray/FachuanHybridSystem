@@ -20354,6 +20354,11 @@ export interface components {
              * @default PRINCIPAL
              */
             role: string;
+            /**
+             * 与犯罪嫌疑人/被告人的关系
+             * @default
+             */
+            relation: string | null;
             client_detail: components["schemas"]["ClientBriefOut"];
             /** Role Label */
             role_label: string;
@@ -20571,6 +20576,11 @@ export interface components {
              */
             role: string;
             /**
+             * Relation
+             * @default
+             */
+            relation: string | null;
+            /**
              * Client Type
              * @default
              */
@@ -20709,6 +20719,11 @@ export interface components {
              * @default PRINCIPAL
              */
             role: string;
+            /**
+             * Relation
+             * @default
+             */
+            relation: string | null;
         };
         /** ContractUpdate */
         ContractUpdate: {
@@ -58248,4 +58263,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 6b2c8eb6888550d67b1eb0466784f4bb55f43c7be92f8f7ff31c352d5059891e
+// openapi-json-sha256: e1146f179bd3a2cb94fd102b046daf00c80a58b9a74af9e3211750e325b3da7b

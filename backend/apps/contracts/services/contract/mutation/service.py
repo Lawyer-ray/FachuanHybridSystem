@@ -65,6 +65,7 @@ class ContractMutationService:
             for party in parties_data:
                 role = party.get("role", PartyRole.PRINCIPAL)
                 desired_role = str(role)
+                party_relation = str(party.get("relation") or "").strip()
                 party_id_number = str(party.get("id_number") or "")
                 party_address = str(party.get("address") or "")
                 party_legal_rep = str(party.get("legal_representative") or "")
@@ -95,7 +96,9 @@ class ContractMutationService:
                             code="PARTY_AUTO_CREATE_FAILED",
                         )
                     client_id = resolved.client_id
-                party_row = ContractParty.objects.create(contract=contract, client_id=client_id, role=role)
+                party_row = ContractParty.objects.create(
+                    contract=contract, client_id=client_id, role=role, relation=party_relation
+                )
                 # ContractParty.save() 会按 Client.is_our_client 把 PRINCIPAL 自动纠正成
                 # OPPOSING；律师手选的身份必须原样落地（命中既有非我方档案也不改
                 # is_our_client），故把调用方给的 role 写回。
