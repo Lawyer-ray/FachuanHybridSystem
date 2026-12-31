@@ -58,8 +58,9 @@ function intake(over: Partial<Intake> = {}): Intake {
 const noop = () => {}
 
 describe('payment-intake IntakeRow', () => {
-  it('展示金额、到账日期、付款人与类别徽标', () => {
+  it('展示收款标签、金额、到账日期、付款人与类别徽标', () => {
     render(<IntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    expect(screen.getByText('收款')).toBeTruthy()
     expect(screen.getByText('¥5,000.00')).toBeTruthy()
     expect(screen.getByText('2026-11-04')).toBeTruthy()
     expect(screen.getByText('张三')).toBeTruthy()

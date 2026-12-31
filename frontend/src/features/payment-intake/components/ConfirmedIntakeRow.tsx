@@ -26,7 +26,7 @@ import { cn } from '@/lib/utils'
  *
  * ## 为什么开票要走 `openInvoiceRequest`
  *
- * 与工作台右栏「申请开票」/「办理」抽屉/待认领发票「去开票」共用唯一实现：
+ * 与工作台右栏「申请开票」/「办理」抽屉共用唯一实现：
  * 调 `invoice-takeover` 建无头预填会话（有律所ID 直达，没有则按案号搜案），
  * 再在本页 `BrowserTakeoverDialog` 里远程接管。律所ID 只挂在合同上，
  * 所以按 contractId 预取合同。
@@ -94,9 +94,12 @@ export function ConfirmedIntakeRow({ row }: { row: ConfirmedIntakeRowData }) {
   }
 
   return (
-    <div className="rounded-card border border-status-green/25 bg-status-green-bg/40 px-2.5 py-2">
-      {/* 金额 + 项目名 + 已认领标记 */}
-      <div className="flex items-baseline gap-2">
+    <div className="rounded-card border border-status-green/25 border-l-2 border-l-status-blue/60 bg-status-green-bg/40 px-2.5 py-2">
+      {/* 类型标签 + 金额 + 项目名 + 已认领标记 */}
+      <div className="flex items-center gap-1.5">
+        <span className="flex-none rounded-tag border border-status-blue/25 bg-status-blue-bg px-1.5 py-0.5 text-micro leading-none font-semibold text-status-blue">
+          收款
+        </span>
         <span className="text-body leading-none font-semibold tabular-nums text-muted-foreground">
           {formatAmount(row.amount)}
         </span>
