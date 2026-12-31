@@ -47,6 +47,7 @@ from typing import Any
 import httpx
 import pymupdf
 
+from apps.core.llm.egress_policy import local_layout_only_enabled
 from apps.doc_verify.services.anchor.extract import PAGE_TEXT_SEPARATOR
 from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
 
@@ -209,6 +210,14 @@ def engine_label() -> str:
     if not raw or raw == ENGINE_LOCAL:
         return ENGINE_LOCAL
     if raw in _CLOUD_ENGINE_VALUES:
+        if local_layout_only_enabled():
+            # 保密开关压过引擎配置（112-be-doc_verify-1）：连主引擎策略也不报云端。
+            logger.warning(
+                "%s=%r 但 PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式强制本机 OCR",
+                OCR_ENGINE_ENV,
+                raw,
+            )
+            return ENGINE_LOCAL
         return ENGINE_PADDLEOCR_VL
     logger.warning("%s=%r 不是已知取值（local/paddleocr_vl/auto），按 local 跑", OCR_ENGINE_ENV, raw)
     return ENGINE_LOCAL
@@ -360,6 +369,10 @@ def _recognize_png_cloud(image_png: bytes, *, page_index: int) -> str:
     引擎本身按进程单例缓存凭据池与 Key 冷却状态，这里只负责取一次结果。
     不抛异常是刻意的：契约里「云端挂了」属于「可以退而用本地」，不是「这次核对不可用」。
     """
+    if local_layout_only_enabled():
+        # 直接在调用点拦：不构造引擎、不读配置、不出站（即使有人绕过 engine_label）。
+        logger.warning("第 %d 页保密模式禁止云端 PaddleOCR-VL，跳过云端识别", page_index)
+        return ""
     try:
         from apps.automation.services.ocr.paddleocr_api_service import PaddleOCRApiEngine
 
