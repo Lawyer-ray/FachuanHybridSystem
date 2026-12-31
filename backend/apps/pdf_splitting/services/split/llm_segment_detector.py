@@ -141,6 +141,10 @@ user 消息可能标出开头若干页为「上下文页」：它们只供你判
 _CALLER = "pdf_splitting"
 
 
+#: 保密开关命中时抛出的固定文案：任何 LLM 分段入口（分批 / 整本 / 边界二审）都经此拒绝。
+LOCAL_ONLY_BLOCK_MESSAGE = "PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式禁止把卷宗正文发给 LLM（本地规则引擎兜底）"
+
+
 class LLMSegmentationError(RuntimeError):
     """LLM 分段失败（供给不可用 / 输出非法），调用方降级规则引擎。"""
 
@@ -156,6 +160,19 @@ class LLMSegmentDetector:
         # 懒加载用的锁：分段已改成多批并行，多个线程会同时读 _llm_service
         self._service_lock = threading.Lock()
 
+    def _raise_if_local_only(self) -> None:
+        """保密开关门禁（200/203 复审）：``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 时 fail-closed。
+
+        为什么判据放这里而不是只放编排层：``detect`` / ``review_boundary`` / 整本
+        ``WholeBookSegmentDetector.detect`` / ``segment_batch`` 都可能被直接调用，
+        且都汇到 ``_chat_with_wall`` → ``get_llm_service().chat()``。每一条路各自
+        先查一次，等于任何新调用方漏查时也还有 ``_chat_with_wall`` 兜底。
+        """
+        from .page_text_extractor import local_layout_only_enabled
+
+        if local_layout_only_enabled():
+            raise LLMSegmentationError(LOCAL_ONLY_BLOCK_MESSAGE)
+
     def detect(
         self,
         pages: list[PageDescriptor],
@@ -168,6 +185,7 @@ class LLMSegmentDetector:
         分批路径（`segment_batch.detect_in_batches`）会传它；整本一次调用时
         没有上下文页，保持 0。
         """
+        self._raise_if_local_only()
         if not pages:
             raise LLMSegmentationError("没有可分析的页面")
 
@@ -215,7 +233,11 @@ class LLMSegmentDetector:
         为什么单独设一套更短的时限：分段主调用墙钟 480s，二审若沿用，
         4 次串行就能吃掉 32 分钟，远超 segment 阶段预算。二审只读两页、
         只输出一个动作，90s 墙足够，且并行跑。
+
+        保密开关命中直接抛 ``LLMSegmentationError``（不发请求）：调用方
+        ``segment_batch._run_boundary_reviews`` 捕异常记 None = 未复核，原边界不动。
         """
+        self._raise_if_local_only()
         try:
             response = self._chat_with_wall(
                 messages=[
@@ -280,6 +302,8 @@ class LLMSegmentDetector:
         比主分段短得多的墙，其余调用沿用构造期的值。
         """
         wall = float(kwargs.pop("wall_timeout_seconds", self._wall_timeout_seconds))
+        # 最后的 fail-closed 门禁：即使未来新增调用路径忘了先查，这里也绝不启动出网线程。
+        self._raise_if_local_only()
         outcome: dict[str, Any] = {}
 
         def _run() -> None:

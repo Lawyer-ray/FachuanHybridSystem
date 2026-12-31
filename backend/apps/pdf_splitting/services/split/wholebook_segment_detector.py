@@ -134,6 +134,10 @@ class WholeBookSegmentDetector(LLMSegmentDetector):
         ``context_pages`` 只为兼容既有接口而保留：整本路径没有「上下文页」这个概念
         （所有页都要产出分段）。传非 0 会被忽略并告警，而不是静默地少切几页。
         """
+        # 整本路径喂的是逐页**全文**（最敏感的一条外发路径）：保密开关命中时必须先拒，
+        # 不能等到 _chat_with_wall 才拦（那边虽也有兜底，但这里抛错语义是 LLMSegmentationError，
+        # 上层会降级回分批/规则引擎，summary 能写清 local_only）。
+        self._raise_if_local_only()
         if not pages:
             raise LLMSegmentationError("没有可分析的页面")
         if context_pages:
