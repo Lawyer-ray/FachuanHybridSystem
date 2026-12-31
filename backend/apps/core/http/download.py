@@ -48,7 +48,13 @@ def build_download_response(
     *,
     inline: bool = False,
 ) -> HttpResponse:
-    """构造带 RFC 5987 Content-Disposition 的文件下载响应。"""
+    """构造带 RFC 5987 Content-Disposition 的文件下载响应。
+
+    安全（140-be-documents-1）：下载内容含当事人信息，统一附加私有文件响应头
+    （Cache-Control: private, no-store / Referrer-Policy: no-referrer / nosniff），
+    避免浏览器或中间代理缓存响应体。
+    """
     response = HttpResponse(content, content_type=content_type)
     response["Content-Disposition"] = content_disposition(filename, inline=inline)
+    apply_private_file_headers(response)
     return response

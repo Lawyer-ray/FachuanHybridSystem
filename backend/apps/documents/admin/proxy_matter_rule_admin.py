@@ -7,7 +7,8 @@ from typing import Any
 
 from django import forms
 from django.contrib import admin, messages
-from django.http import HttpResponseRedirect
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect
 from django.urls import path, reverse
 
 from apps.core.models.enums import LegalStatus, SimpleCaseType
@@ -103,7 +104,14 @@ class ProxyMatterRuleAdmin(admin.ModelAdmin):  # pragma: no cover
         ]
         return custom_urls + urls
 
-    def initialize_defaults_view(self, request: Any) -> HttpResponseRedirect:  # pragma: no cover
+    def initialize_defaults_view(self, request: Any) -> HttpResponse:  # pragma: no cover
+        """安全（137-be-documents-2）：与 S33-05 同口径——写操作必须 POST + change 权限，
+        不能只凭 admin_view 的 is_staff 放行（否则任意 staff 可重写全所代理事项规则模板）。
+        """
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        if not self.has_change_permission(request):
+            raise PermissionDenied("初始化代理事项规则需要 change 权限")
         try:
             result = _get_proxy_matter_rule_init_service().initialize_defaults()
         except Exception as exc:
