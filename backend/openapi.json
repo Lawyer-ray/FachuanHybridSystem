@@ -73304,6 +73304,11 @@
               }
             ],
             "title": "Agents"
+          },
+          "review_feedback": {
+            "default": "",
+            "title": "Review Feedback",
+            "type": "string"
           }
         },
         "required": [
@@ -74038,6 +74043,17 @@
             "default": "",
             "title": "One Line",
             "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
           }
         },
         "required": [

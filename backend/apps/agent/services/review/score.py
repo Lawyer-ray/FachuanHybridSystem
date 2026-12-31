@@ -24,7 +24,12 @@ def majority_passed(valid: int, yes: int) -> bool:
     return valid > 0 and yes * 2 > valid
 
 
-def build_lane_review(lane: str, items: Sequence[RubricItem], verdicts: Sequence[CriteriaVerdict]) -> LaneReview:
+def build_lane_review(
+    lane: str,
+    items: Sequence[RubricItem],
+    verdicts: Sequence[CriteriaVerdict],
+    message_id: int | None = None,
+) -> LaneReview:
     """把一栏的逐条判定结算成契约里的 ``LaneReview``。"""
     lane_verdicts = [verdict for verdict in verdicts if verdict.lane == lane]
     settled = settle(items, lane_verdicts)
@@ -41,6 +46,7 @@ def build_lane_review(lane: str, items: Sequence[RubricItem], verdicts: Sequence
         # None = 一条有效票都没有；**不是 0 分**。
         score=settled.score,
         one_line=one_line[:40],
+        message_id=message_id,
     )
 
 
@@ -68,6 +74,7 @@ def build_review(
     review_id: str | None = None,
     rubric_id: str = "",
     rubric_version: str = "",
+    lane_message_ids: Mapping[str, int] | None = None,
 ) -> Review:
     """汇总成完整 ``Review``。
 
@@ -76,7 +83,8 @@ def build_review(
     ``rubric_id`` / ``rubric_version`` 必须带上：离线校准（B6）要按 rubric 版本归因，
     缺版本的评审只能当「不知道拿哪把尺量的」，不能进 kappa 统计。
     """
-    lane_reviews = [build_lane_review(lane, items, verdicts) for lane in lanes]
+    message_ids = lane_message_ids or {}
+    lane_reviews = [build_lane_review(lane, items, verdicts, message_ids.get(lane)) for lane in lanes]
     return Review(
         review_id=review_id or uuid.uuid4().hex,
         session_id=session_id,

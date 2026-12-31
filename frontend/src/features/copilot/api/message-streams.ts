@@ -22,7 +22,13 @@ import type { AgentSpec } from '../types'
  */
 export function openRegenerateStream(
   sessionId: string,
-  body: { from_message_id: number; mode: 'regenerate' | 'continue'; agents?: string[] },
+  body: {
+    from_message_id: number
+    mode: 'regenerate' | 'continue'
+    agents?: string[]
+    /** 「打回重写」带上的该栏未通过评审意见（仅 regenerate 生效） */
+    review_feedback?: string
+  },
   signal?: AbortSignal,
 ): Promise<Response> {
   return api.post(`agent/sessions/${sessionId}/regenerate`, { json: body, signal })

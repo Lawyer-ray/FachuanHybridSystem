@@ -41,6 +41,7 @@ import type { CriteriaVerdict, LaneReview, Review } from '../../adjudication-typ
 import { toReviewView, type ReviewAdoptionWire } from '../../domain'
 import type { ChatMessage } from '../../types'
 import { COPILOT_PREFILL_EVENT } from '../../launch'
+import { useCopilot } from '../../store'
 import { MultiAnswers } from '../MultiAnswers'
 import { ReviewSummaryCard } from './ReviewSummaryCard'
 import { agentLabel } from '../../domain/dual'
@@ -491,7 +492,7 @@ describe('MultiAnswers：无评审数据整块不渲染', () => {
   })
 })
 
-describe('ReviewSummaryCard：打回重写（按评审意见填输入框）', () => {
+describe('ReviewSummaryCard：打回重写（旧评审无 messageId → composer prefill 降级）', () => {
   /** 捕 COPILOT_PREFILL_EVENT 的假 Composer：读到 text 才算送达（与真实监听同判据） */
   function listenPrefill(): { texts: string[]; off: () => void } {
     const texts: string[] = []
@@ -596,5 +597,107 @@ describe('ReviewSummaryCard：打回重写（按评审意见填输入框）', ()
     expect((await screen.findByTestId('rework-error-dsh')).textContent).toContain('输入框还没准备好')
     expect(screen.getByRole('alert').textContent).toContain('打回重写失败')
     expect(screen.queryByTestId('rework-done-dsh')).toBeNull()
+  })
+})
+
+describe('ReviewSummaryCard：打回重写（有 messageId → 直调 regenerate 只跑该栏）', () => {
+  /** 捕获 store.regenerate 调用；`lastError` 非空模拟 store 内部吞掉的失败 */
+  function installStore(regenerate: ReturnType<typeof vi.fn>, lastError: string | null = null) {
+    useCopilot.setState({
+      sessionId: 's-1',
+      streaming: false,
+      lastError,
+      messages: [{ id: 'db-321', role: 'assistant', content: '旧回答', serverId: 321, agentKind: 'dsh' }],
+      regenerate: regenerate as never,
+    })
+  }
+
+  afterEach(() => {
+    // 测试内改过 store 的 sessionId/messages/regenerate，不能漏给下个用例
+    useCopilot.setState({ sessionId: null, messages: [], streaming: false, lastError: null })
+  })
+
+  const withMessageId = (): Review =>
+    reviewWire({
+      lanes: [
+        lane({ lane: 'pi', valid: 2, yes: 2, score: 1 }),
+        lane({ lane: 'dsh', valid: 2, yes: 1, score: 0.5, message_id: 321 }),
+      ],
+      verdicts: [
+        verdict({ rubric_id: 'r2', lane: 'dsh', criteria_met: false, explanation: '未引用法条依据' }),
+        verdict({ rubric_id: 'r5', lane: 'dsh', criteria_met: false, explanation: '结论前后矛盾' }),
+        verdict({ rubric_id: 'r9', lane: 'dsh', criteria_met: null, unscored_reason: 'timeout' }),
+        verdict({ rubric_id: 'r7', lane: 'pi', criteria_met: false, explanation: 'PI 栏自己的问题' }),
+      ],
+    })
+
+  it('点按钮 → regenerate(from_message_id, regenerate, review_feedback)，不发 prefill 事件', async () => {
+    const regenerate = vi.fn().mockResolvedValue(undefined)
+    installStore(regenerate)
+    const prefillTexts: string[] = []
+    const handler = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text
+      if (text) prefillTexts.push(text)
+    }
+    window.addEventListener(COPILOT_PREFILL_EVENT, handler)
+    try {
+      render(<ReviewSummaryCard review={toReviewView(withMessageId())} />)
+      fireEvent.click(screen.getByTestId('rework-dsh'))
+      await waitFor(() => expect(regenerate).toHaveBeenCalledTimes(1))
+      // 只跑该栏：from_message_id 是该栏的 message_id，mode=regenerate
+      expect(regenerate).toHaveBeenCalledWith(
+        321,
+        'regenerate',
+        '[r2] 未引用法条依据\n[r5] 结论前后矛盾',
+      )
+      // 只带该栏未通过条目：别栏与判不了（timeout）都不进 review_feedback
+      const feedback = regenerate.mock.calls[0]![2] as string
+      expect(feedback).not.toContain('r9')
+      expect(feedback).not.toContain('r7')
+      expect(feedback).not.toContain('PI 栏自己的问题')
+      // 走 regenerate 就不能再往输入框填草稿（两条路只能走一条）
+      expect(prefillTexts).toEqual([])
+      expect(await screen.findByTestId('rework-done-dsh')).toBeTruthy()
+      expect(screen.getByTestId('rework-done-dsh').textContent).toContain('打回重写本栏')
+    } finally {
+      window.removeEventListener(COPILOT_PREFILL_EVENT, handler)
+    }
+  })
+
+  it('store.regenerate 内部吞掉失败（lastError）→ 可见失败提示，不报成功', async () => {
+    const regenerate = vi.fn().mockImplementation(async () => {
+      // 真实 store 在 catch 里写 lastError 而不抛（见 store/turn.ts 的 regenerate）
+      useCopilot.setState({ lastError: '重生成中断，请稍后重试' })
+    })
+    installStore(regenerate)
+
+    render(<ReviewSummaryCard review={toReviewView(withMessageId())} />)
+    fireEvent.click(screen.getByTestId('rework-dsh'))
+
+    expect((await screen.findByTestId('rework-error-dsh')).textContent).toContain('重生成中断')
+    expect(screen.queryByTestId('rework-done-dsh')).toBeNull()
+  })
+
+  it('该栏 message_id 不在当前转录里（翻页/切会话）→ 回落 prefill，不调 regenerate', async () => {
+    const regenerate = vi.fn().mockResolvedValue(undefined)
+    installStore(regenerate)
+    useCopilot.setState({ messages: [] })
+    const prefill: string[] = []
+    const handler = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text
+      if (text) prefill.push(text)
+    }
+    window.addEventListener(COPILOT_PREFILL_EVENT, handler)
+    try {
+      render(<ReviewSummaryCard review={toReviewView(withMessageId())} />)
+      fireEvent.click(screen.getByTestId('rework-dsh'))
+      await waitFor(() => expect(prefill.length).toBe(1))
+      expect(regenerate).not.toHaveBeenCalled()
+      expect(prefill[0]).toContain('[r2] 未引用法条依据')
+      expect(await screen.findByTestId('rework-done-dsh')).toBeTruthy()
+      expect(screen.getByTestId('rework-done-dsh').textContent).toContain('输入框')
+    } finally {
+      window.removeEventListener(COPILOT_PREFILL_EVENT, handler)
+    }
   })
 })

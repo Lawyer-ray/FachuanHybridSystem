@@ -101,23 +101,34 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
                   {lane.score === null ? '无有效判定' : `${Math.round(lane.score * 100)}%`}
                 </button>
                 {/* 只有该栏有未通过（criteria_met === false）的条目才出现：按评审意见
-                    重写本栏（填进输入框，由律师确认后发送；见 use-rework 的原因说明） */}
+                    重写本栏。该栏有 messageId → 直调 regenerate（只跑该栏）；旧评审
+                    （无 messageId）→ 降级为填进 composer 草稿，见 use-rework */}
                 {unmetVerdictsOf(review, lane.lane).length > 0 && (
                   <button
                     type="button"
                     disabled={rework.busyLane !== null}
                     onClick={() => rework.rework(lane.lane)}
-                    title="把该栏未通过的评审意见拼成重写要求，填进输入框（你确认后再发送）"
+                    title={
+                      lane.messageId !== null
+                        ? '把该栏未通过的评审意见发给该栏重新生成（只重写这一栏）'
+                        : '该评审无消息 id：把未通过的评审意见填进输入框（你确认后再发送）'
+                    }
                     data-testid={`rework-${lane.lane}`}
                     className="flex-none rounded-tag border border-border bg-background px-1.5 py-0.5 text-meta text-foreground/80 transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {rework.busyLane === lane.lane ? '填入中…' : '打回重写'}
+                    {rework.busyLane === lane.lane
+                      ? rework.busyMode === 'regenerate'
+                        ? '重写中…'
+                        : '填入中…'
+                      : '打回重写'}
                   </button>
                 )}
               </div>
               {rework.doneLane === lane.lane && (
                 <p data-testid={`rework-done-${lane.lane}`} className="mt-0.5 text-meta text-muted-foreground">
-                  已把本栏未通过的评审意见填进输入框，请确认后发送。
+                  {rework.doneMode === 'regenerate'
+                    ? '已按评审意见打回重写本栏（只重跑这一栏）。'
+                    : '已把本栏未通过的评审意见填进输入框，请确认后发送。'}
                 </p>
               )}
               {rework.error && rework.error.lane === lane.lane && (

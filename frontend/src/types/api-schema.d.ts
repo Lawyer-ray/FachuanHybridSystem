@@ -34126,6 +34126,11 @@ export interface components {
             mode: string;
             /** Agents */
             agents?: string[] | null;
+            /**
+             * Review Feedback
+             * @default
+             */
+            review_feedback: string;
         };
         /**
          * SteerOut
@@ -34614,6 +34619,8 @@ export interface components {
              * @default
              */
             one_line: string;
+            /** Message Id */
+            message_id?: number | null;
         };
         /**
          * Review
@@ -58241,4 +58248,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: bf699008ec7fb239a5cbf175ea19b3feebaf2ca9ef88c85160b4c1f34559782d
+// openapi-json-sha256: 6b2c8eb6888550d67b1eb0466784f4bb55f43c7be92f8f7ff31c352d5059891e

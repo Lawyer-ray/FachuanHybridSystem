@@ -38,6 +38,8 @@ export interface LaneView {
   yes: number
   score: number | null
   oneLine: string
+  /** 该栏本轮最终 assistant 消息的库主键；`null` = 旧评审无此字段，前端走 prefill 降级 */
+  messageId: number | null
 }
 
 /** 一条 rubric 对一栏的判定视图（`met === null` 表示 judge 判不了） */
@@ -122,6 +124,8 @@ function toLaneView(lane: LaneReview): LaneView {
     // null 原样保留：0 分与"无有效判定"是两件事
     score: lane.score,
     oneLine: lane.one_line,
+    // 老评审快照没有这个字段：null 表示不可直接调 regenerate（落到 composer prefill）
+    messageId: lane.message_id ?? null,
   }
 }
 

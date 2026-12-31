@@ -58,6 +58,9 @@ export interface LaneReview {
   score: number | null
   /** 一句理由（≤40 字） */
   one_line: string
+  /** 该栏本轮最终 assistant 消息 id（供前端「打回重写」调 regenerate）；旧数据为 null/缺
+   *  省，此时回落到 composer prefill 降级。 */
+  message_id?: number | null
 }
 
 export type ReviewStage = 'shadow'

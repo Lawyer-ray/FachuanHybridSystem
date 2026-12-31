@@ -41,7 +41,13 @@ from ..services.review.adoption import find_owned_review, load_adoption, record_
 from ..services.review.judge_models import configured_judge_models, resolve_judge_models
 from ..services.review.jury import run_jury
 from ..services.review.rubric import DEFAULT_RUBRIC_ID, UnknownRubricError, available_rubric_ids, load_rubric
-from ..services.review.store import latest_review, load_turn_answers, load_turn_models, save_review
+from ..services.review.store import (
+    latest_review,
+    load_turn_answers,
+    load_turn_lane_message_ids,
+    load_turn_models,
+    save_review,
+)
 from ..services.session_service import get_session as get_session_record
 from ._helpers import _user_id
 from .session_api import _available_models
@@ -139,6 +145,8 @@ async def review_session(request: Any, session_id: str, payload: ReviewIn) -> Re
     lanes = _normalize_lanes(payload.agents)
     try:
         task, answers = await load_turn_answers(session, payload.turn, lanes)
+        # 各栏最终有正文回答的消息 id：前端「打回重写」拿它当 regenerate 的 from_message_id。
+        lane_message_ids = await load_turn_lane_message_ids(session, payload.turn, lanes)
         # §C2 第 3 条要用本轮真正跑过的模型：不为了一次查询把解析拆成两段。
         turn_models = await load_turn_models(session, payload.turn, lanes)
     except LookupError as exc:
@@ -166,6 +174,7 @@ async def review_session(request: Any, session_id: str, payload: ReviewIn) -> Re
         judge_models=judge_models,
         # rubric_id 进 Review 契约（落库另有 rubric_id 列）：离线校准按版本归因
         rubric_id=payload.rubric_id,
+        lane_message_ids=lane_message_ids,
     )
     await save_review(
         session=session,

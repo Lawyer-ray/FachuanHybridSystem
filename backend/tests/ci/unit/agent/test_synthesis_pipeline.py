@@ -130,8 +130,12 @@ def _install_review_stubs(monkeypatch: pytest.MonkeyPatch, run_jury: Any) -> Non
     async def fake_models(session: Any, turn: int, lanes: Any) -> list[str]:
         return ["judge-a"]
 
+    async def fake_message_ids(session: Any, turn: int, lanes: Any) -> dict[str, int]:
+        return {"pi": 7}
+
     monkeypatch.setattr(rubric, "load_rubric", lambda _rubric_id: [])
     monkeypatch.setattr(review_store, "load_turn_answers", fake_answers)
+    monkeypatch.setattr(review_store, "load_turn_lane_message_ids", fake_message_ids)
     monkeypatch.setattr(review_store, "load_turn_models", fake_models)
     monkeypatch.setattr(judge_models, "configured_judge_models", lambda: ["judge-a"])
     monkeypatch.setattr(judge_models, "resolve_judge_models", lambda **_kwargs: ["judge-a"])

@@ -71,7 +71,9 @@ describe('toReviewView：snake_case → camelCase', () => {
     const view = toReviewView(
       review({
         headline: 'pi 栏多数通过；dsh 栏多数未通过',
-        lanes: [lane({ lane: 'dsh', valid: 3, yes: 2, score: 2 / 3, one_line: '3 条已判，2 条通过' })],
+        lanes: [
+          lane({ lane: 'dsh', valid: 3, yes: 2, score: 2 / 3, one_line: '3 条已判，2 条通过', message_id: 77 }),
+        ],
         verdicts: [verdict({ rubric_id: 'r7', lane: 'dsh', criteria_met: false, evidence_quote: '原文' })],
       }),
     )
@@ -79,9 +81,25 @@ describe('toReviewView：snake_case → camelCase', () => {
     expect(view.stage).toBe('shadow')
     expect(view.headline).toBe('pi 栏多数通过；dsh 栏多数未通过')
     expect(view.lanes).toEqual([
-      { lane: 'dsh', label: 'DeepSeek Harness', valid: 3, yes: 2, score: 2 / 3, oneLine: '3 条已判，2 条通过' },
+      {
+        lane: 'dsh',
+        label: 'DeepSeek Harness',
+        valid: 3,
+        yes: 2,
+        score: 2 / 3,
+        oneLine: '3 条已判，2 条通过',
+        messageId: 77,
+      },
     ])
     expect(view.verdicts[0]).toMatchObject({ rubricId: 'r7', lane: 'dsh', met: false, evidenceQuote: '原文' })
+  })
+
+  it('旧评审没有 message_id 时 messageId 是 null（前端据此回落 composer prefill）', () => {
+    const view = toReviewView(review({ lanes: [lane({ message_id: null })] }))
+    expect(view.lanes[0]!.messageId).toBeNull()
+    // 缺省字段（老快照）也不能抛：`?? null` 兼容 undefined
+    const legacy = toReviewView(review({ lanes: [lane()] }))
+    expect(legacy.lanes[0]!.messageId).toBeNull()
   })
 
   it('score=null 原样保留（无有效判定，不是 0 分）', () => {

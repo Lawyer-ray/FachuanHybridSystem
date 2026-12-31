@@ -58,6 +58,23 @@ async def load_turn_answers(session: AgentSession, turn: int, lanes: list[str]) 
     return anchor.content, {lane: latest.get(lane, "") for lane in lanes}
 
 
+async def load_turn_lane_message_ids(session: AgentSession, turn: int, lanes: list[str]) -> dict[str, int]:
+    """取本轮各栏最终有正文 assistant 消息的主键（供「打回重写」调 regenerate）。
+
+    判据与 :func:`load_turn_answers` 一致：同一栏多条（继续生成/重试）取最后一条有正文的。
+    空正文的栏不进结果（没有可重写的回答，前端据此回落 composer prefill）。
+
+    Returns:
+        ``{lane: message_pk}``；轮次不存在时抛 ``LookupError``。
+    """
+    _, rows = await _turn_window(session, turn, lanes)
+    latest: dict[str, int] = {}
+    for row in rows:
+        if row.content.strip():
+            latest[row.agent_kind] = row.pk
+    return {lane: latest[lane] for lane in lanes if lane in latest}
+
+
 async def load_turn_models(session: AgentSession, turn: int, lanes: list[str]) -> list[str]:
     """取本轮各栏实际用过的模型（``AgentMessage.metadata["model"]`` 去重保序）。
 
