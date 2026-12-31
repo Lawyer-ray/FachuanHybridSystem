@@ -63,9 +63,9 @@ class CasePartyQueryFacade(DjangoPermsMixin):
             return cast(QuerySet[Case, Case], qs)
 
         self.ensure_authenticated(user)
-        if self.is_superuser(user):
-            return cast(QuerySet[Case, Case], qs)
-
+        # 安全修复（052-be-cases-4）：去掉 is_superuser（含律所管理员）全量捷径，
+        # 统一走 CaseAccessPolicy.filter_queryset —— 律所管理员按 law_firm_id 收敛，
+        # 仅未挂律所的平台级管理员保持全量可见（单律所部署行为不变）。
         allowed_case_ids = self.access_policy.filter_queryset(
             Case.objects.all(),
             user=user,

@@ -255,10 +255,20 @@ def test_delete_party(authenticated_client):
 # ===================================================================
 
 
+def _operator_firm():
+    """当前 authenticated_client 登录用户（testuser）所属律所。
+
+    安全修复 047/052-be-cases-1 后，指派端点按 CaseAccessPolicy 做律所收敛：
+    操作者与目标律师/指派必须同所（未挂律所的平台级管理员不受限），故集成测试
+    统一把指派律师建在操作者同所。
+    """
+    return Lawyer.objects.get(username="testuser").law_firm
+
+
 @pytest.mark.django_db
 def test_list_assignments(authenticated_client, law_firm):
     case = _make_case()
-    lawyer = _make_lawyer(law_firm, username="assignee_lawyer")
+    lawyer = _make_lawyer(_operator_firm(), username="assignee_lawyer")
     assignment = CaseAssignment.objects.create(case=case, lawyer=lawyer)
     resp = authenticated_client.get("/api/v1/cases/assignments", {"case_id": case.id})
     assert resp.status_code == 200
@@ -269,7 +279,7 @@ def test_list_assignments(authenticated_client, law_firm):
 @pytest.mark.django_db
 def test_create_assignment(authenticated_client, law_firm):
     case = _make_case()
-    lawyer = _make_lawyer(law_firm, username="new_assignee")
+    lawyer = _make_lawyer(_operator_firm(), username="new_assignee")
     resp = authenticated_client.post(
         "/api/v1/cases/assignments",
         data=json.dumps({"case_id": case.id, "lawyer_id": lawyer.id}),
@@ -283,7 +293,7 @@ def test_create_assignment(authenticated_client, law_firm):
 @pytest.mark.django_db
 def test_get_assignment_detail(authenticated_client, law_firm):
     case = _make_case()
-    lawyer = _make_lawyer(law_firm, username="detail_assignee")
+    lawyer = _make_lawyer(_operator_firm(), username="detail_assignee")
     assignment = CaseAssignment.objects.create(case=case, lawyer=lawyer)
     resp = authenticated_client.get(f"/api/v1/cases/assignments/{assignment.id}/")
     assert resp.status_code == 200
@@ -293,8 +303,8 @@ def test_get_assignment_detail(authenticated_client, law_firm):
 @pytest.mark.django_db
 def test_update_assignment(authenticated_client, law_firm):
     case = _make_case()
-    lawyer1 = _make_lawyer(law_firm, username="up_lawyer1")
-    lawyer2 = _make_lawyer(law_firm, username="up_lawyer2")
+    lawyer1 = _make_lawyer(_operator_firm(), username="up_lawyer1")
+    lawyer2 = _make_lawyer(_operator_firm(), username="up_lawyer2")
     assignment = CaseAssignment.objects.create(case=case, lawyer=lawyer1)
     resp = authenticated_client.put(
         f"/api/v1/cases/assignments/{assignment.id}/",
@@ -313,7 +323,7 @@ def test_update_assignment(authenticated_client, law_firm):
 @pytest.mark.django_db
 def test_delete_assignment(authenticated_client, law_firm):
     case = _make_case()
-    lawyer = _make_lawyer(law_firm, username="del_assignee")
+    lawyer = _make_lawyer(_operator_firm(), username="del_assignee")
     assignment = CaseAssignment.objects.create(case=case, lawyer=lawyer)
     resp = authenticated_client.delete(f"/api/v1/cases/assignments/{assignment.id}/")
     assert resp.status_code == 200

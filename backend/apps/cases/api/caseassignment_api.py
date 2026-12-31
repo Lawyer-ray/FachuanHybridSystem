@@ -37,6 +37,7 @@ async def list_assignments(  # pragma: no cover
         lawyer_id=lawyer_id,
         user=ctx.user,
         perm_open_access=ctx.perm_open_access,
+        org_access=ctx.org_access,
     )
 
 
@@ -51,6 +52,7 @@ async def create_assignment(request: HttpRequest, payload: CaseAssignmentIn) -> 
             lawyer_id=payload.lawyer_id,
             user=ctx.user,
             perm_open_access=ctx.perm_open_access,
+            org_access=ctx.org_access,
         )
         # 在同步线程内完成序列化（含 lawyer FK 查询），避免 Ninja 在事件循环里
         # 触发同步 ORM 报 SynchronousOnlyOperation（B154-47）
@@ -67,6 +69,7 @@ async def get_assignment(request: HttpRequest, assignment_id: int) -> Any:  # pr
         assignment_id=assignment_id,
         user=ctx.user,
         perm_open_access=ctx.perm_open_access,
+        org_access=ctx.org_access,
     )
 
 
@@ -84,6 +87,7 @@ async def update_assignment(
             data=data,
             user=ctx.user,
             perm_open_access=ctx.perm_open_access,
+            org_access=ctx.org_access,
         )
         # 同 create_assignment：同步线程内完成序列化，避免事件循环触发同步 ORM
         return CaseAssignmentOut.from_orm(assignment).model_dump(by_alias=True)
@@ -99,4 +103,5 @@ async def delete_assignment(request: HttpRequest, assignment_id: int) -> Any:  #
         assignment_id=assignment_id,
         user=ctx.user,
         perm_open_access=ctx.perm_open_access,
+        org_access=ctx.org_access,
     )
