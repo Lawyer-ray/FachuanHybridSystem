@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from ninja import Field, Schema
 
-from .domain.captures import MAX_CANONICAL_URL_CHARS, MAX_CONTENT_MARKDOWN_CHARS
+from .domain.captures import MAX_CANONICAL_URL_CHARS, MAX_CONTENT_MARKDOWN_CHARS, MAX_SELECTED_EXCERPT_CHARS
 
 
 class ClientActivityEventIn(Schema):
@@ -79,7 +79,11 @@ class CapturedSourceIn(Schema):
     )
     page_title: str = Field(default="", max_length=500, description="页面标题")
     site_name: str = Field(default="", max_length=255, description="站点名称")
-    selected_excerpt: str = Field(default="", description="用户选中文本")
+    selected_excerpt: str = Field(
+        default="",
+        max_length=MAX_SELECTED_EXCERPT_CHARS,
+        description="用户选中文本（上限 50KB 字符）",
+    )
     content_markdown: str = Field(
         default="",
         max_length=MAX_CONTENT_MARKDOWN_CHARS,

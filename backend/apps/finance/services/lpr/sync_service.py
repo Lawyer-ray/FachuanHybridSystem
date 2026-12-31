@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tempfile
 from dataclasses import dataclass
@@ -85,8 +86,11 @@ class LPRSyncService:
             result = self._parse_lpr_table_from_page(page)
 
             if not result:
-                debug_screenshot = Path(tempfile.gettempdir()) / "lpr_sync_debug.png"
-                page.screenshot(path=str(debug_screenshot))
+                # 安全审计 149-be-finance-1：固定路径 /tmp/lpr_sync_debug.png 可被抢先建符号链接，
+                # 改用 mkstemp 生成不可预测的唯一文件（0600 权限），失败时仅记路径不打印页面内容。
+                fd, debug_screenshot = tempfile.mkstemp(prefix="lpr_sync_", suffix=".png")
+                os.close(fd)
+                page.screenshot(path=debug_screenshot)
                 logger.warning("[LPRSync] No data found, debug screenshot saved to %s", debug_screenshot)
 
             return result

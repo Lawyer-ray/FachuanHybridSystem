@@ -1057,8 +1057,8 @@ export interface paths {
          *
          *     口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；
          *     ``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期
-         *     （缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是
-         *     「这个人的关系网」，不是业务页检索。
+         *     （缺失回退创建日期）。只聚合当前用户有权访问的合同（合同级 ACL，与
+         *     ``/related-items`` 同口径）。
          */
         get: operations["apps_client_api_client_api_get_client_co_parties"];
         put?: never;
@@ -6508,7 +6508,7 @@ export interface paths {
         put?: never;
         /**
          * Save Export Url
-         * @description 保存导出文件 URL 到任务
+         * @description 保存导出文件 URL 到任务（只接受绑定本任务的导出路径）
          */
         post: operations["apps_image_rotation_api_image_rotation_api_save_export_url"];
         delete?: never;
@@ -6526,7 +6526,7 @@ export interface paths {
         };
         /**
          * Download Job Export
-         * @description 下载任务导出文件
+         * @description 下载任务导出文件（仅限本任务专属导出目录，旧 flat 导出仅管理员可读）
          */
         get: operations["apps_image_rotation_api_image_rotation_api_download_job_export"];
         put?: never;
@@ -36351,7 +36351,7 @@ export interface components {
             site_name: string;
             /**
              * Selected Excerpt
-             * @description 用户选中文本
+             * @description 用户选中文本（上限 50KB 字符）
              * @default
              */
             selected_excerpt: string;
@@ -58241,4 +58241,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: afdca71135966e1bbcb73e85560720e8aeff391c580696e957642b1336f15f42
+// openapi-json-sha256: bf699008ec7fb239a5cbf175ea19b3feebaf2ca9ef88c85160b4c1f34559782d
