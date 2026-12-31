@@ -82,3 +82,31 @@ class TestFolderBrowsePolicy:
 
         policy = FolderBrowsePolicy()
         assert policy.validator.is_network_path("smb://server") is True
+
+
+class TestFolderBrowsePolicyQuotedPaths:
+    def test_resolve_under_allowed_roots_accepts_quoted_path(self, tmp_path):
+        from apps.core.filesystem.browse_policy import FolderBrowsePolicy
+
+        target_dir = tmp_path / "allowed"
+        target_dir.mkdir()
+        policy = FolderBrowsePolicy()
+        with patch.object(policy, "get_browse_roots", return_value=[tmp_path]):
+            result = policy.resolve_under_allowed_roots(f"  '{target_dir}'  ")
+        assert result == target_dir.resolve()
+
+    @pytest.mark.parametrize("raw", ["'//host/share'", '"//host/share"', "“//host/share”"])
+    def test_resolve_under_allowed_roots_quoted_network_still_rejected(self, raw):
+        from apps.core.filesystem.browse_policy import FolderBrowsePolicy
+
+        policy = FolderBrowsePolicy()
+        with pytest.raises(ValidationException, match="网络路径"):
+            policy.resolve_under_allowed_roots(raw)
+
+    def test_is_browsable_path_handles_quoted_network_path(self):
+        from apps.core.filesystem.folder_binding_base import BaseFolderBindingService
+
+        svc = BaseFolderBindingService()
+        browsable, msg = svc.is_browsable_path("'//server/share'")
+        assert browsable is False
+        assert "网络路径" in (msg or "")

@@ -10,7 +10,7 @@ from apps.core.utils.path import Path
 from .browse_policy import FolderBrowsePolicy
 from .filesystem_service import FolderFilesystemService
 from .inode_resolver import InodeResolver
-from .path_validator import FolderPathValidator
+from .path_validator import FolderPathValidator, normalize_folder_path
 
 logger = logging.getLogger("apps.core.filesystem")
 
@@ -63,10 +63,10 @@ class BaseFolderBindingService:
         return self._inode_resolver
 
     def validate_folder_path(self, path: str) -> tuple[bool, str | None]:
-        return self.path_validator.validate_folder_path(path)
+        return self.path_validator.validate_folder_path(normalize_folder_path(path))
 
     def _is_network_path(self, path: str) -> bool:
-        return self.path_validator.is_network_path(path)
+        return self.path_validator.is_network_path(normalize_folder_path(path))
 
     def get_browse_roots(self) -> list[Path]:
         return self.browse_policy.get_browse_roots()
@@ -76,9 +76,10 @@ class BaseFolderBindingService:
         return self.browse_policy._get_user_downloads_path()
 
     def resolve_under_allowed_roots(self, path: str) -> Path:
-        return self.browse_policy.resolve_under_allowed_roots(path)
+        return self.browse_policy.resolve_under_allowed_roots(normalize_folder_path(path))
 
     def list_subdirs(self, path: str, include_hidden: bool = False, binding: Any = None) -> list[dict[str, str]]:
+        path = normalize_folder_path(path)
         # Cloud storage: list via provider
         if binding is not None and self._is_cloud_storage(binding):
             provider = self._get_provider_for_binding(binding)
@@ -99,6 +100,7 @@ class BaseFolderBindingService:
         return self.browse_policy.list_subdirs(path, include_hidden=include_hidden)
 
     def check_folder_accessible(self, path: str, binding: Any = None) -> bool:
+        path = normalize_folder_path(path)
         # Cloud storage: use provider to check accessibility
         if binding is not None and self._is_cloud_storage(binding):
             provider = self._get_provider_for_binding(binding)
@@ -313,6 +315,6 @@ class BaseFolderBindingService:
         Returns:
             (is_browsable, message) 元组.如果不可浏览,message 包含原因.
         """
-        if self._is_network_path(path):
+        if self._is_network_path(normalize_folder_path(path)):
             return False, "网络路径不支持浏览,但可以直接绑定"
         return True, None
