@@ -80,10 +80,27 @@ def safe_arcname(name: str) -> str:
 
     安全审计（2026-10-19）要点原样保留：".." 片段剔除防解压路径穿越；剥掉盘符前缀
     （如 ``C:\\evil``）阻断绝对路径形态；前导 "/" 经去空段后自然变为相对路径。
+
+    安全审计 094-be-core-1（2026-12-30）：必须先清洗再过滤——``safe_name`` 会
+    ``.strip()`` 空白，`` .. `` / ``\t..\n`` 这类段在未清洗前不是精确 ``..``，
+    清洗后才退化成 ``..``；盘符前缀 ``^[A-Za-z]:`` 也必须无条件剥离（覆盖
+    ``C:../x`` 这种相对盘符形态），且剥离后还要再判一次 ``.``/``..``。
     """
     safe = (name or "").replace("\\", "/")
-    safe = re.sub(r"^[A-Za-z]:(?=/|$)", "", safe)
-    parts = [safe_name(part) for part in safe.split("/") if part not in ("", ".", "..")]
+    parts: list[str] = []
+    for raw_part in safe.split("/"):
+        if not raw_part.strip():
+            continue
+        cleaned = safe_name(raw_part).strip()
+        # 盘符前缀无条件剥离：C:/evil、C:\evil、C:evil、C:../x 一律变相对路径。
+        cleaned = re.sub(r"^[A-Za-z]:", "", cleaned)
+        # 清洗 + 剥盘符后再过滤：此时才看得见被空白掩盖的 `..` / `.` 退化形态。
+        if not cleaned or cleaned in (".", ".."):
+            continue
+        # 防御性复核：清洗结果不得再含路径分隔符或盘符前缀。
+        if "/" in cleaned or "\\" in cleaned or re.match(r"^[A-Za-z]:", cleaned):
+            continue
+        parts.append(cleaned)
     return "/".join(parts)
 
 
