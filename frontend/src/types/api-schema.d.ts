@@ -6736,7 +6736,7 @@ export interface paths {
          *
          *     响应含日期候选（date_candidates）、日期确认进度（date_confirmation_status）；
          *     任务识别成功且未绑定时附案件绑定推荐（recommendations）。
-         *     归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+         *     归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
          */
         get: operations["apps_document_recognition_api_document_recognition_api_get_task_status"];
         put?: never;
@@ -6762,7 +6762,7 @@ export interface paths {
          *
          *     只有确认过的候选才会写入重要日期提醒；任务已绑定时提醒挂案件日志，
          *     未绑定时创建独立提醒（记一笔快捕获场景）。已确认项幂等返回原提醒。
-         *     归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+         *     归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
          */
         post: operations["apps_document_recognition_api_document_recognition_api_confirm_date_candidates"];
         delete?: never;
@@ -6786,7 +6786,7 @@ export interface paths {
          *
          *     删除由文书识别创建的提醒（metadata.source=document_recognition），
          *     候选回到待确认状态；非本功能创建的提醒拒绝撤销。
-         *     归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+         *     归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
          */
         post: operations["apps_document_recognition_api_document_recognition_api_revoke_date_candidate"];
         delete?: never;
@@ -6804,7 +6804,7 @@ export interface paths {
         };
         /**
          * List Pending Tasks
-         * @description 待确认日期的识别任务（工作台侧栏，按归属过滤：自己的 + 存量 NULL；管理员全量）
+         * @description 待确认日期的识别任务（工作台侧栏，按归属过滤：仅自己的；管理员全量）
          */
         get: operations["apps_document_recognition_api_document_recognition_api_list_pending_tasks"];
         put?: never;
@@ -6917,7 +6917,7 @@ export interface paths {
          *
          *     将识别任务手动绑定到指定案件，触发后续流程（创建日志、设置提醒、通知）。
          *
-         *     归属过滤：普通用户仅可绑定自己创建的与存量 NULL 的任务，否则 404。
+         *     归属过滤：普通用户仅可绑定自己创建的任务（存量 NULL 仅管理员），否则 404。
          *
          *     Args:
          *         task_id: 识别任务ID
@@ -6950,7 +6950,7 @@ export interface paths {
          *
          *     用户发现识别结果不正确时，可手动修改案号和关键时间。
          *
-         *     归属过滤：普通用户仅可改写自己创建的与存量 NULL 的任务，否则 404。
+         *     归属过滤：普通用户仅可改写自己创建的任务（存量 NULL 仅管理员），否则 404。
          *
          *     Args:
          *         task_id: 识别任务ID
@@ -12557,7 +12557,7 @@ export interface paths {
          * @description 分页列出历史解析记录（最新在前），供前端历史弹窗浏览。
          *
          *     status 可选值：pending / processing / completed / failed。
-         *     归属过滤：普通用户仅见自己的记录与存量 NULL 记录；管理员全量。
+         *     归属过滤：普通用户仅见自己的记录（created_by=NULL 仅管理员可见）；管理员全量。
          */
         get: operations["apps_document_parsing_api_parsing_api_list_records"];
         put?: never;
@@ -12579,7 +12579,7 @@ export interface paths {
          * 解析记录详情
          * @description 按记录 id 取解析全文（text / markdown / metadata），历史点开查看用。
          *
-         *     归属过滤：普通用户仅可读自己的记录与存量 NULL 记录，否则 404。
+         *     归属过滤：普通用户仅可读自己的记录（created_by=NULL 仅管理员可见），否则 404。
          */
         get: operations["apps_document_parsing_api_parsing_api_get_record"];
         put?: never;
@@ -15425,7 +15425,8 @@ export interface paths {
          * Qoder Byok State
          * @description 平台模型（LLMProvider）有没有接进 qoder（BYOK 自定义 provider）。
          *
-         *     只读 ``settings.json``（BYOK 配置就存在那儿），不起进程。
+         *     只读 ``settings.json``（BYOK 配置就存在那儿），不起进程。部署级状态与平台
+         *     网关地址仅管理员可见（与同文件其余端点同口径）。
          */
         get: operations["apps_agent_api_qoder_auth_api_qoder_byok_state"];
         put?: never;
@@ -58240,4 +58241,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: d6cf1e466f4ebb999c9f54f150c3c65d787dd6ba9e6109f9dc45e536c2ca7629
+// openapi-json-sha256: afdca71135966e1bbcb73e85560720e8aeff391c580696e957642b1336f15f42
