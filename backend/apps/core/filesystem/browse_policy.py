@@ -12,6 +12,7 @@ from apps.core.exceptions import ValidationException
 from apps.core.utils.path import Path
 
 from .path_validator import FolderPathValidator, normalize_folder_path
+from .project_folder_roots import configured_root_paths, load_project_folder_roots
 
 logger = logging.getLogger(__name__)
 
@@ -120,12 +121,31 @@ class FolderBrowsePolicy:
 
         resolved: list[Path] = []
 
-        # 优先添加用户下载目录
+        # 1) 管理员配置的项目文件夹根目录（PROJECT_FOLDER_ROOTS）优先，且在系统浏览根
+        #    允许范围内（不在允许根内的配置视为越界，直接忽略并告警）。
+        for project_root in configured_root_paths(load_project_folder_roots()):
+            try:
+                p = Path(str(project_root)).expanduser().resolve()
+                if p.is_dir() and p not in resolved and self._is_within_roots(p, roots):
+                    resolved.append(p)
+            except (OSError, PermissionError):
+                logger.debug("解析项目文件夹根目录失败（已跳过）: root=%s", project_root, exc_info=True)
+                continue
+
+        # 2) 用户下载目录：仍保留在列表里作为浏览兜底，但不再排第一
         downloads = self._get_user_downloads_path()
         if downloads:
-            resolved.append(downloads)
+            try:
+                downloads_resolved = Path(str(downloads)).expanduser().resolve()
+                if downloads_resolved not in resolved:
+                    resolved.append(downloads_resolved)
+                else:
+                    # 配置根就是 ~/Downloads：不重复，也不改写原对象
+                    pass
+            except (OSError, PermissionError):
+                logger.debug("解析下载目录失败（已跳过）", exc_info=True)
 
-        # 添加配置的根目录
+        # 3) 系统配置的浏览根（FOLDER_BROWSE_ROOTS / CONTRACT_FOLDER_BROWSE_ROOTS）
         for root in roots:
             try:
                 p = Path(str(root)).expanduser().resolve()
@@ -135,6 +155,40 @@ class FolderBrowsePolicy:
                 logger.debug("解析浏览根目录失败（已跳过）: root=%s", root, exc_info=True)
                 continue
         return resolved
+
+    @staticmethod
+    def _is_within_roots(target: Path, roots: list[object]) -> bool:
+        """目标目录是否落在系统允许的浏览根内（防配置越界把任意目录纳入白名单）。"""
+        for root in roots:
+            try:
+                allowed = Path(str(root)).expanduser().resolve()
+                if target.is_relative_to(allowed):
+                    return True
+            except (OSError, PermissionError, ValueError):
+                continue
+        return False
+
+    def get_default_browse_path(self) -> Path | None:
+        """浏览端点不传 path 时的默认起点。
+
+        顺序：PROJECT_FOLDER_ROOTS.litigation（存在且在允许根内）→ 其它已配置根
+        （advisor → special）→ 旧 ``~/Downloads``。
+        """
+        project_roots = configured_root_paths(load_project_folder_roots())
+        if project_roots:
+            try:
+                browse_roots = self.get_browse_roots()
+            except (OSError, PermissionError):
+                browse_roots = []
+            # configured_root_paths 已按 litigation → advisor → special 排序
+            for candidate in project_roots:
+                try:
+                    resolved = Path(str(candidate)).expanduser().resolve()
+                except (OSError, PermissionError):
+                    continue
+                if resolved.is_dir() and resolved in browse_roots:
+                    return resolved
+        return self._get_user_downloads_path()
 
     def resolve_under_allowed_roots(self, path: str) -> Path:
         normalized = normalize_folder_path(path)

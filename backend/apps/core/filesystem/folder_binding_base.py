@@ -72,8 +72,12 @@ class BaseFolderBindingService:
         return self.browse_policy.get_browse_roots()
 
     def get_default_browse_path(self) -> Path | None:
-        """获取默认浏览路径（用户下载目录）"""
-        return self.browse_policy._get_user_downloads_path()
+        """获取默认浏览路径。
+
+        优先管理员在 ``PROJECT_FOLDER_ROOTS`` 配置的诉讼根（其次 advisor / special），
+        未配置或目录不可用时回落旧 ``~/Downloads``。具体口径由 ``FolderBrowsePolicy`` 单点实现。
+        """
+        return self.browse_policy.get_default_browse_path()
 
     def resolve_under_allowed_roots(self, path: str) -> Path:
         return self.browse_policy.resolve_under_allowed_roots(normalize_folder_path(path))

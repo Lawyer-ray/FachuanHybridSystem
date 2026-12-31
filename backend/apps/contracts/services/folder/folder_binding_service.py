@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from django.db import connection, transaction
+from django.utils import timezone
 
 from apps.contracts.models import Contract, ContractFolderBinding
 from apps.core.exceptions import ValidationException
@@ -21,6 +22,13 @@ from apps.core.filesystem import (
     FolderBrowsePolicy,
     FolderFilesystemService,
     FolderPathValidator,
+)
+from apps.core.filesystem.project_folder_roots import (
+    ProjectFolderLocation,
+    case_type_display_name,
+    is_known_case_type,
+    load_project_folder_roots,
+    resolve_folder_location,
 )
 from apps.core.protocols import IDocumentTemplateBindingService
 from apps.core.utils.path import Path
@@ -40,6 +48,11 @@ _NAME_ILLEGAL_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _NAME_MAX_CHARS = 80
 # 同名去重的最多尝试次数（`<name>-2` … `<name>-51`），到顶就报错请人工给名字。
 _NAME_DEDUPE_LIMIT = 50
+
+# 未配置项目文件夹根目录时的统一回落提示（message 会拼在结果后面）。
+_PROJECT_ROOTS_FALLBACK_HINT = (
+    "未配置项目文件夹根目录，已暂用 Downloads，请管理员在 设置→系统配置 配置 PROJECT_FOLDER_ROOTS"
+)
 
 
 def _acquire_folder_ensure_lock(root: Path, name: str) -> None:
@@ -158,8 +171,13 @@ class FolderBindingService(FolderBindingCrudService):
         - 已绑定且目录在 → 原样返回（`created=False`），不碰磁盘也不改库。
         - 已绑定但目录没了 → 只在**原路径**补建，不改绑（否则卷宗所在卷临时不可用时，
           绑定会被悄悄指到一个空目录去）；原路径越界或是网络路径则 400 让人工改绑。
-        - 未绑定 → 第一个可写的允许根下建目录（或复用同名空闲目录），再走
-          `create_binding`，路径校验 / inode 计算全复用 CRUD 服务，不另写一套绑定逻辑。
+        - 未绑定且管理员配置了 `PROJECT_FOLDER_ROOTS` → 按合同 `case_type` 解析
+          `根/子目录`（如 `诉讼根/1-民商事`），并在其下建
+          `{specified_date:%Y.%m.%d}-[{类型中文}]{合同名}`；子目录不存在则创建。
+        - 未绑定且未配置（或该类型根为空）→ 保持旧行为：第一个可写允许根下建 `<合同名>`，
+          message 提示管理员到 设置→系统配置 配置 `PROJECT_FOLDER_ROOTS`。
+        - 建目录后统一走 `create_binding`，路径校验 / inode 计算全复用 CRUD 服务，
+          不另写一套绑定逻辑；落点与配置根均经 `resolve_under_allowed_roots` 复核。
 
         Raises:
             ValidationException: 名字不可用 / 根目录不可写 / 目录不可建 / 落点越界
@@ -170,16 +188,24 @@ class FolderBindingService(FolderBindingCrudService):
         if binding is not None:
             return self._ensure_for_bound_folder(binding=binding, contract_id=contract_id)
 
-        clean_name = self._ensure_folder_name(name=name, contract=contract)
-        root = self._ensure_writable_root()
+        location, fallback_notice = self._resolve_project_location(contract=contract)
+        if location is None:
+            # 未配置 PROJECT_FOLDER_ROOTS（或该类型对应根为空）：保持旧行为，落第一个可写根。
+            clean_name = self._ensure_folder_name(name=name, contract=contract)
+            parent = self._ensure_writable_root()
+        else:
+            # 管理员已配置根：按案件类型落 `根/子目录`，并沿用 `日期-[类型]名称` 命名习惯。
+            clean_name = self._ensure_folder_name(name=name, contract=contract, dated=True)
+            parent = self._ensure_project_parent(location)
+
         with transaction.atomic():
             # 同名并发 ensure：咨询锁串行化「判空闲 → 建目录 → 写绑定」，后到者持锁后
             # 重查绑定/目录再选下一个候选，避免两个合同绑定同一目录
-            _acquire_folder_ensure_lock(root, clean_name)
+            _acquire_folder_ensure_lock(parent, clean_name)
             binding = self.get_binding(owner_id=contract_id)
             if binding is not None:
                 return self._ensure_for_bound_folder(binding=binding, contract_id=contract_id)
-            target = self._dedupe_target_dir(parent=root, name=clean_name, contract_id=contract_id)
+            target = self._dedupe_target_dir(parent=parent, name=clean_name, contract_id=contract_id)
             created = self._mkdir_if_absent(target)
             # 落点复核：`resolve_under_allowed_roots` 会 resolve 符号链接并核对仍在允许根内
             resolved = self.resolve_under_allowed_roots(str(target))
@@ -192,6 +218,7 @@ class FolderBindingService(FolderBindingCrudService):
                 "contract_id": contract_id,
                 "folder_path": binding.folder_path,
                 "folder_created": created,
+                "project_root_configured": location is not None,
             },
         )
         message = (
@@ -199,6 +226,8 @@ class FolderBindingService(FolderBindingCrudService):
             if created
             else f"已找到同名文件夹并绑定：{binding.folder_path}"
         )
+        if fallback_notice:
+            message = f"{message}（{fallback_notice}）"
         return EnsuredContractFolderBinding(binding=binding, created=created, message=message)
 
     def _ensure_for_bound_folder(
@@ -245,8 +274,99 @@ class FolderBindingService(FolderBindingCrudService):
             binding=updated, created=False, message=f"绑定目录缺失，已重新创建：{resolved!s}"
         )
 
-    def _ensure_folder_name(self, *, name: str | None, contract: Any) -> str:
-        """把合同名（或调用方给的 name）规范成可落盘的**单段**文件夹名。"""
+    def _resolve_project_location(self, *, contract: Any) -> tuple[ProjectFolderLocation | None, str | None]:
+        """解析该合同的项目文件夹落点；未配置/该类型根为空时返回 (None, 回落提示)。"""
+        case_type = getattr(contract, "case_type", "")
+        config = load_project_folder_roots()
+        if config.is_empty():
+            return None, _PROJECT_ROOTS_FALLBACK_HINT
+        location = resolve_folder_location(case_type, config)
+        if location is not None:
+            return location, None
+        if not is_known_case_type(case_type):
+            raise ValidationException(
+                message=(
+                    "无法确定项目文件夹落点：合同类型未知且未配置 litigation 根目录，"
+                    "请管理员在 设置→系统配置 配置 PROJECT_FOLDER_ROOTS"
+                ),
+                code="FOLDER_ENSURE_PROJECT_ROOT_NOT_CONFIGURED",
+                errors={"case_type": str(case_type or "")},
+            )
+        return None, (
+            "未配置该案件类型的项目文件夹根目录，已暂用 Downloads，请管理员在 设置→系统配置 配置 PROJECT_FOLDER_ROOTS"
+        )
+
+    def _ensure_project_parent(self, location: ProjectFolderLocation) -> Path:
+        """校验配置根并返回可写父目录（必要时创建一级子目录如 ``1-民商事``）。
+
+        安全：根目录必须是已存在的目录且在系统允许的浏览根内（``get_browse_roots()``
+        只纳入落在 ``FOLDER_BROWSE_ROOTS`` 内的配置根），创建子目录后再次复核。
+        """
+        root = Path(str(location.root)).expanduser()
+        try:
+            root_resolved = root.resolve()
+        except (OSError, PermissionError) as exc:
+            raise ValidationException(
+                message="项目文件夹根目录不可访问，请管理员检查 PROJECT_FOLDER_ROOTS 配置",
+                code="FOLDER_ENSURE_PROJECT_ROOT_NOT_FOUND",
+                errors={"root": str(root), "error": str(exc)},
+            ) from exc
+        if not root_resolved.is_dir():
+            raise ValidationException(
+                message=f"项目文件夹根目录不存在，请管理员检查 PROJECT_FOLDER_ROOTS 配置: {root_resolved}",
+                code="FOLDER_ENSURE_PROJECT_ROOT_NOT_FOUND",
+                errors={"root": str(root_resolved)},
+            )
+        try:
+            self.resolve_under_allowed_roots(str(root_resolved))
+        except ValidationException as exc:
+            raise ValidationException(
+                message="项目文件夹根目录不在服务端允许的浏览根目录内，请管理员检查 PROJECT_FOLDER_ROOTS 与 FOLDER_BROWSE_ROOTS 配置",
+                code="FOLDER_ENSURE_ROOT_FORBIDDEN",
+                errors={"root": str(root_resolved)},
+            ) from exc
+        if not os.access(str(root_resolved), os.W_OK | os.X_OK):
+            raise ValidationException(
+                message="项目文件夹根目录不可写，请检查服务端目录权限",
+                code="FOLDER_ENSURE_ROOT_NOT_WRITABLE",
+                errors={"root": str(root_resolved)},
+            )
+        if not location.subdir:
+            return root_resolved
+
+        parent = root_resolved / location.subdir
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except (OSError, PermissionError) as exc:
+            logger.warning(
+                "contract_folder_project_subdir_mkdir_failed",
+                extra={
+                    "action": "contract_folder_project_subdir_mkdir_failed",
+                    "folder_path": str(parent),
+                    "error": str(exc),
+                },
+            )
+            raise ValidationException(
+                message="项目子目录不可创建，请检查服务端对该目录的写入权限",
+                code="FOLDER_ENSURE_MKDIR_FAILED",
+                errors={"folder_path": f"{parent}: {exc}"},
+            ) from exc
+        try:
+            # 复核子目录仍在允许根内（防符号链接把落点指到根外）
+            return self.resolve_under_allowed_roots(str(parent))
+        except ValidationException as exc:
+            raise ValidationException(
+                message="项目子目录不在服务端允许的浏览根目录内",
+                code="FOLDER_ENSURE_ROOT_FORBIDDEN",
+                errors={"folder_path": str(parent)},
+            ) from exc
+
+    def _ensure_folder_name(self, *, name: str | None, contract: Any, dated: bool = False) -> str:
+        """把合同名（或调用方给的 name）规范成可落盘的**单段**文件夹名。
+
+        ``dated=True``（已配置 PROJECT_FOLDER_ROOTS）时沿用现有习惯：
+        ``{specified_date:%Y.%m.%d}-[{CaseType 中文显示名}]{合同名}``，总长度不超过 80 字。
+        """
         raw = str(name or "").strip() or str(getattr(contract, "name", "") or "").strip()
         if not raw:
             raise ValidationException(
@@ -261,19 +381,46 @@ class FolderBindingService(FolderBindingCrudService):
                 code="FOLDER_ENSURE_NAME_INVALID",
                 errors={"name": raw},
             )
+        if dated:
+            prefix = self._dated_folder_prefix(contract)
+            cleaned = cleaned[: max(1, _NAME_MAX_CHARS - len(prefix))].strip(" .-")
+            if not cleaned:
+                raise ValidationException(
+                    message="文件夹名无效，请传入可用的 name",
+                    code="FOLDER_ENSURE_NAME_INVALID",
+                    errors={"name": raw},
+                )
+            cleaned = f"{prefix}{cleaned}"
         # 统一校验器兜底：名字里不能有分隔符、不能是 . / ..（防路径穿越的第一道闸）
         return self.path_validator.sanitize_file_name(cleaned)
 
-    def _ensure_writable_root(self) -> Path:
-        """取第一个可写的允许根。
+    def _dated_folder_prefix(self, contract: Any) -> str:
+        """生成 ``YYYY.MM.DD-[类型]`` 前缀（与案件 folder_generation_api 同口径）。"""
+        specified_date = getattr(contract, "specified_date", None) or timezone.localdate()
+        type_display = case_type_display_name(getattr(contract, "case_type", ""))
+        return f"{specified_date:%Y.%m.%d}-[{type_display}]" if type_display else f"{specified_date:%Y.%m.%d}-"
 
-        `get_browse_roots()` 首位是 `~/Downloads`（浏览端点的默认起点），其后才是
-        `CONTRACT_FOLDER_BROWSE_ROOTS` 配置项——与律师「文件夹就在下载夹」的预期一致。
+    def _ensure_writable_root(self) -> Path:
+        """旧行为回落：优先 `~/Downloads`，否则取第一个可写的允许根。
+
+        `get_browse_roots()` 现在会把 PROJECT_FOLDER_ROOTS 配置根排在 Downloads 之前，
+        但未配置时的回落语义必须保持「暂用 Downloads」，所以这里显式先看 Downloads。
         """
         roots = self.get_browse_roots()
         if not roots:
             raise ValidationException(message="服务端未配置可用的文件夹根目录", code="FOLDER_ENSURE_NO_ROOT")
+        downloads = self.browse_policy._get_user_downloads_path()
+        candidates: list[Path] = []
+        if downloads is not None:
+            try:
+                candidates.append(Path(str(downloads)).expanduser().resolve())
+            except (OSError, PermissionError):
+                pass
         for root in roots:
+            resolved_root = Path(str(root))
+            if resolved_root not in candidates:
+                candidates.append(resolved_root)
+        for root in candidates:
             try:
                 if root.is_dir() and os.access(str(root), os.W_OK | os.X_OK):
                     return Path(str(root))
