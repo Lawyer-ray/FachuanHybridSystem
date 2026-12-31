@@ -45,6 +45,16 @@ class TestSafeArcname:
         assert safe_arcname("a/../b/./c") == "a/b/c"
         assert safe_arcname("") == ""
 
+    def test_dot_dot_with_whitespace_and_drive_relative_forms(self):
+        """094-be-core-1：清洗后 ` .. ` 退化成的 `..` 与 C:../x 盘符形态都必须剔除。"""
+        assert safe_arcname(" .. /evil.txt") == "evil.txt"
+        assert safe_arcname("a/ .. /b") == "a/b"
+        assert safe_arcname("C:../x") == "x"
+        assert safe_arcname("C:\\ .. \\x") == "x"
+        assert safe_arcname("a/\t..\n/b") == "a/b"
+        for raw in (" .. /evil.txt", "a/ .. /b", "C:../x"):
+            assert ".." not in safe_arcname(raw).split("/")
+
 
 class TestReplaceIllegalFilenameChars:
     def test_collapsed_runs_replaced(self):
