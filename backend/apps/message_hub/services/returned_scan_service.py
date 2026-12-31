@@ -1136,14 +1136,13 @@ class ReturnedScanService:
                     # 那是在指控客户改了日期，实际只是 OCR 漏字——回传件这条路上
                     # 取不到字的概率远高于真的改了一个数字。
                     # 真正的内容差异由下面的段落级断言（少一句/改一句）接住。
-                    bottom = str(getattr(finding, "detail", "") or "")
+                    # 正文不入日志红线（178-be-message_hub-3）：只记长度与摘要，不记基线/回传正文片段。
                     logger.info(
-                        "版本核对丢弃「一侧取不到」的字段断言: label=%s code=%s expected=%r actual=%r %s",
+                        "版本核对丢弃「一侧取不到」的字段断言: label=%s code=%s expected_len=%d actual_len=%d",
                         label,
                         finding.code,
-                        finding.expected[:60],
-                        finding.actual[:60],
-                        bottom[:60],
+                        len(str(finding.expected or "")),
+                        len(str(finding.actual or "")),
                     )
                     continue
                 findings.append(
@@ -1176,6 +1175,10 @@ class ReturnedScanService:
             if match.target_kind == ReturnedFiling.TargetKind.CONTRACT:
                 from apps.contracts.services.folder.folder_binding_service import FolderBindingService
 
+                # 合同侧 FolderBindingCrudService._require_owner 只查存在不校验权限（178-be-message_hub-1）：
+                # 版本核对会读取该绑定根下基线文书并列差异，必须先过合同行级 ACL；无权限按
+                # PermissionDenied 被 FILING_ERROR_TYPES 捕获 → 返回 None，不落 version_findings。
+                self._ensure_contract_access(contract_id=int(match.target_id), user=lawyer)
                 binding = FolderBindingService().get_binding(owner_id=int(match.target_id), user=lawyer)
             else:
                 from apps.cases.services.template.folder_binding_service import CaseFolderBindingService

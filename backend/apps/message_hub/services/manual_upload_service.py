@@ -79,18 +79,34 @@ class ManualUploadFetcher(MessageFetcher):
 
 
 def get_or_create_manual_source() -> MessageSource:
-    """获取或创建手动上传来源（无外部账号，credential 为空）。"""
-    source, _ = MessageSource.objects.get_or_create(
-        source_type=SourceType.MANUAL_UPLOAD,
-        defaults={
-            "display_name": MANUAL_SOURCE_DISPLAY_NAME,
-            "credential": None,
-            "is_enabled": True,
-            "sync_since": timezone.now(),
-            "poll_interval_minutes": 0,
-        },
-    )
-    return source
+    """获取或创建手动上传来源（无外部账号，credential 为空）。
+
+    只认 ``credential__isnull=True`` 的系统来源（182-be-message_hub-3）：旧数据/脏数据里
+    若混进了挂了凭证的 manual_upload 行，不能把它当全所共享的手工上传来源（否则会
+    撞 ``MultipleObjectsReturned`` 500 或把全所材料包挂到他人凭证下）。并发首建可能
+    落多行时取最早一条降级（与 client_upload_service.get_or_create_client_source 同口径）。
+    """
+    lookup = {"source_type": SourceType.MANUAL_UPLOAD, "credential__isnull": True}
+    defaults = {
+        "display_name": MANUAL_SOURCE_DISPLAY_NAME,
+        "credential": None,
+        "is_enabled": True,
+        "sync_since": timezone.now(),
+        "poll_interval_minutes": 0,
+    }
+    try:
+        source, _ = MessageSource.objects.get_or_create(
+            source_type=SourceType.MANUAL_UPLOAD,
+            credential=None,
+            defaults=defaults,
+        )
+        return source
+    except MessageSource.MultipleObjectsReturned:
+        existing = MessageSource.objects.filter(**lookup).order_by("id").first()
+        if existing is None:
+            raise
+        logger.warning("手动上传来源存在重复行，已取最早一条 id=%s", existing.pk)
+        return existing
 
 
 #: 算 hash 时的分块大小。整卷 1GB 材料不能整份读进内存（worker 里一次就吃爆）。

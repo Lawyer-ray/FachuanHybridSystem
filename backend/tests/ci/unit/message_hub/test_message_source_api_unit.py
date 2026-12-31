@@ -173,3 +173,34 @@ class TestCreateUpdateSchemas:
         payload = MessageSourceUpdateIn()
         assert payload.display_name is None
         assert payload.sender_blacklist is None
+
+
+class TestValidateSourceType:
+    """182-be-message_hub-3：建源入参 source_type 白名单。
+
+    自由字符串可传 manual_upload 抢占全所共享的手工上传来源（挂本人 credential →
+    越权列出全所材料包，或让 get_or_create_manual_source 撞多行全局 500）。
+    """
+
+    def test_imap_allowed(self) -> None:
+        from apps.message_hub.api.message_source_api import _validate_source_type
+
+        assert _validate_source_type("imap") == "imap"
+
+    @pytest.mark.parametrize("reserved", ["manual_upload", "client_upload", "court", "court_notice"])
+    def test_system_source_types_rejected(self, reserved: str) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.message_hub.api.message_source_api import _validate_source_type
+
+        with pytest.raises(ValidationException) as exc:
+            _validate_source_type(reserved)
+        assert exc.value.code == "SOURCE_TYPE_RESERVED"
+
+    @pytest.mark.parametrize("bogus", ["", "  ", "unknown_type"])
+    def test_unknown_source_type_rejected(self, bogus: str) -> None:
+        from apps.core.exceptions import ValidationException
+        from apps.message_hub.api.message_source_api import _validate_source_type
+
+        with pytest.raises(ValidationException) as exc:
+            _validate_source_type(bogus)
+        assert exc.value.code == "INVALID_SOURCE_TYPE"
