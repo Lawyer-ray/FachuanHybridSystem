@@ -434,7 +434,7 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         )
         return redirect(f"../../{client_id}/change/")
 
-    @admin.action(description="🚨 批量 HTTP 利冲预检（最多 20 名当事人）")
+    @admin.action(description="批量 HTTP 利冲预检（最多 20 名当事人）")
     def batch_conflict_http_check(self, request: HttpRequest, queryset: QuerySet[Client]) -> Any:
         """客户列表页批量利冲：返回内联页，由前端一次 POST 调用毫秒级 HTTP 利冲端点。
 
@@ -474,7 +474,7 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
 <div class="fc-conflict-overlay">
   <div class="fc-conflict-dialog" role="dialog" aria-modal="true" aria-labelledby="batch-conflict-title">
     <div class="fc-conflict-header">
-      <h2 id="batch-conflict-title">🚨 批量利益冲突预检</h2>
+      <h2 id="batch-conflict-title">批量利益冲突预检</h2>
       <a class="fc-conflict-close" href="{}" aria-label="返回当事人列表">×</a>
     </div>
     <div class="fc-conflict-body">

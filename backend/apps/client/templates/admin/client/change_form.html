@@ -325,6 +325,62 @@
                 min-width: 100%;
             }
         }
+        /* 对象工具条：链接与表单按钮统一胶囊外观 */
+        .object-tools {
+            display: flex;
+            justify-content: flex-end;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            float: none;
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+        .object-tools li {
+            display: inline-flex;
+            align-items: center;
+            float: none;
+            margin: 0;
+            padding: 0;
+            list-style: none;
+        }
+        .object-tools li + li {
+            margin-left: 0;
+        }
+        .object-tools a,
+        .object-tools a:link,
+        .object-tools a:visited,
+        .object-tools button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            float: none;
+            margin: 0;
+            padding: 3px 12px;
+            border: 0;
+            border-radius: 15px;
+            background: var(--object-tools-bg);
+            color: var(--object-tools-fg);
+            font-family: inherit;
+            font-size: 0.6875rem;
+            font-weight: 400;
+            letter-spacing: 0.5px;
+            line-height: 1.5;
+            text-transform: uppercase;
+            text-decoration: none;
+            vertical-align: middle;
+            box-sizing: border-box;
+            cursor: pointer;
+        }
+        .object-tools a:hover,
+        .object-tools a:focus,
+        .object-tools button:hover,
+        .object-tools button:focus {
+            background-color: var(--object-tools-hover-bg);
+            color: var(--object-tools-fg);
+            text-decoration: none;
+        }
     </style>
 {% endblock %}
 
@@ -332,18 +388,17 @@
     {{ block.super }}
     <li>
         <a href="{% url 'admin:id_card_merge' %}{% if original %}?client_id={{ original.pk }}{% endif %}" class="historylink" target="_blank">
-            🪪 {% trans "身份证裁剪合并" %}
+            {% trans "身份证裁剪合并" %}
         </a>
     </li>
     {% if original and original.client_type == "legal" %}
     <li>
-        <form method="post" action="{% url 'admin:client_client_fetch_gsxt_report' original.pk %}" style="display:inline">
+        <form method="post" action="{% url 'admin:client_client_fetch_gsxt_report' original.pk %}" style="display:inline-flex;margin:0">
             {% csrf_token %}
             <button type="submit"
                     class="historylink"
-                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit"
                     onclick="return confirm('将打开浏览器登录国家企业信用信息公示系统，请准备好手动完成验证码。继续？')">
-                🏢 {% trans "获取企业信用报告" %}
+                {% trans "获取企业信用报告" %}
             </button>
         </form>
     </li>
@@ -356,7 +411,7 @@
             {% csrf_token %}
         </form>
         <a href="#" class="historylink" id="client-conflict-check-trigger">
-            🚨 {% trans "利冲检查" %}
+            {% trans "利冲检查" %}
         </a>
     </li>
     {% endif %}
@@ -1145,7 +1200,7 @@
      data-client-name="{{ original.name }}" hidden>
     <div class="fc-conflict-dialog" role="dialog" aria-modal="true" aria-labelledby="client-conflict-title">
         <div class="fc-conflict-header">
-            <h2 id="client-conflict-title">🚨 {% trans "利益冲突检查" %}</h2>
+            <h2 id="client-conflict-title">{% trans "利益冲突检查" %}</h2>
             <button type="button" class="fc-conflict-close" id="client-conflict-close" aria-label="{% trans "关闭" %}">×</button>
         </div>
         <div class="fc-conflict-body">
