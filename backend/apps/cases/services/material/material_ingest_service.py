@@ -129,6 +129,7 @@ def ingest_files(
             side=side,
             parse_now=parse_now,
             backend=backend,
+            created_by=log.actor,
         )
         if material is not None:
             created.append(material)
@@ -178,6 +179,7 @@ def _ingest_one(
     side: str,
     parse_now: bool,
     backend: str,
+    created_by: Any = None,
 ) -> CaseMaterial | None:
     if not path.exists():
         logger.warning("归案跳过（文件不存在）: %s", path)
@@ -203,7 +205,10 @@ def _ingest_one(
             file=File(handle, name=path.name),
             original_filename=path.name,
         )
-    task = _parse(path=path, parse_now=parse_now, backend=backend)
+    # 安全审计 121-be-document_parsing-1：解析记录必须写归属人（归案 actor），
+    # 不再产生 created_by=NULL 的记录——NULL 行只对管理员可见，归案产生的记录
+    # 应归属执行归案的律师，否则律师本人在 /records 里看不到自己刚归案的材料。
+    task = _parse(path=path, parse_now=parse_now, backend=backend, created_by=created_by)
     with transaction.atomic():
         material = CaseMaterial.objects.create(
             case_id=case_id,
@@ -217,8 +222,11 @@ def _ingest_one(
     return material
 
 
-def _parse(*, path: Path, parse_now: bool, backend: str) -> Any:
-    """就地解析并落一条完成任务；失败返回 None（材料照样登记）。"""
+def _parse(*, path: Path, parse_now: bool, backend: str, created_by: Any = None) -> Any:
+    """就地解析并落一条完成任务；失败返回 None（材料照样登记）。
+
+    created_by 为归属人（安全审计 121-be-document_parsing-1：归案路径不得产出 NULL 归属）。
+    """
     if not parse_now:
         return None
     from apps.document_parsing.exceptions.parsing_exceptions import DocumentParsingError
@@ -248,6 +256,7 @@ def _parse(*, path: Path, parse_now: bool, backend: str) -> Any:
         text=text,
         markdown=markdown,
         metadata=parsed.metadata or {},
+        created_by=created_by,
         completed_at=timezone.now(),
     )
 

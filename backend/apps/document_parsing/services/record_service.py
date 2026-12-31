@@ -17,13 +17,20 @@ def record_ownership_q(user: Any | None) -> Any | None:
     """解析记录的行级归属口径（审计 P1 修复；解耦 2026-10-19：实现上提 core）。
 
     - is_admin / is_superuser：全量可见（管理员监管视角），返回 None 表示无需过滤；
-    - 普通用户：仅可见自己创建的记录；存量 created_by 为 NULL 的旧记录
-      （加归属字段前创建）保持所内可见，作为兼容旧数据的口径。
+    - 普通用户：仅可见自己创建的记录。安全审计 119/121：created_by 为 NULL 的
+      历史/后台记录**不再**对普通用户放行（include_legacy_null=False），与
+      media_acl._resolve_document_parsing 的「NULL 仅管理员可读」口径对齐。
     非归属人非管理员按此过滤后取不到记录，上层以 NotFoundError / 404 拒绝。
     """
+    from django.db.models import Q
+
     from apps.core.security.ownership import created_by_ownership_q
 
-    return created_by_ownership_q(user)
+    if user is None:
+        # 匿名/未认证调用不得看到任何记录：Q(created_by=None) 在 ORM 里等于
+        # created_by IS NULL，会把 NULL 归属记录反过来放行，必须显式空集。
+        return Q(pk__in=[])
+    return created_by_ownership_q(user, include_legacy_null=False)
 
 
 class DocumentParsingRecordService:

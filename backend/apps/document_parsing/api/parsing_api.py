@@ -359,7 +359,7 @@ def list_records(
     """分页列出历史解析记录（最新在前），供前端历史弹窗浏览。
 
     status 可选值：pending / processing / completed / failed。
-    归属过滤：普通用户仅见自己的记录与存量 NULL 记录；管理员全量。
+    归属过滤：普通用户仅见自己的记录（created_by=NULL 仅管理员可见）；管理员全量。
     """
     from apps.document_parsing.services.record_service import DocumentParsingRecordService
 
@@ -383,7 +383,7 @@ def list_records(
 def get_record(request: HttpRequest, record_id: int) -> DocumentParsingRecordDetailOut:
     """按记录 id 取解析全文（text / markdown / metadata），历史点开查看用。
 
-    归属过滤：普通用户仅可读自己的记录与存量 NULL 记录，否则 404。
+    归属过滤：普通用户仅可读自己的记录（created_by=NULL 仅管理员可见），否则 404。
     """
     from apps.document_parsing.services.record_service import DocumentParsingRecordService
 
