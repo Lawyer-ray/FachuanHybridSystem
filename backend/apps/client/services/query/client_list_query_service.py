@@ -21,11 +21,14 @@ class ClientListQueryService:
         search: str | None = None,
         user: Any | None = None,
     ) -> QuerySet[Client, Client]:
-        return self.query_builder.build_queryset(
-            client_type=client_type,
-            is_our_client=is_our_client,
-            search=search,
-        )
+        kwargs: dict[str, Any] = {
+            "client_type": client_type,
+            "is_our_client": is_our_client,
+            "search": search,
+        }
+        if user is not None:
+            kwargs["user"] = user
+        return self.query_builder.build_queryset(**kwargs)
 
     def list_parties_paged(
         self,
@@ -39,6 +42,7 @@ class ClientListQueryService:
         sort: PartyListSort | None = None,
         page: int = 1,
         page_size: int = 20,
+        user: Any | None = None,
     ) -> dict[str, Any]:
         """当事人库分页列表：服务端分页 + 全库 facets（与合同列表同口径）。
 
@@ -56,6 +60,7 @@ class ClientListQueryService:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
+            user=user,
         )
         # 计数走不带派生列的查询；取页时才补派生列，且 LIMIT 先生效——
         # 两个 EXISTS 只对**这一页的 20 行**求值，而不是对全库。
@@ -64,7 +69,7 @@ class ClientListQueryService:
         total = base.count()
         offset = (page - 1) * page_size
         display_qs = self.query_builder.apply_party_list_order(
-            self.query_builder.annotate_party_fields(base).distinct(), sort=sort
+            self.query_builder.annotate_party_fields(base, user=user).distinct(), sort=sort
         )
         items = list(display_qs[offset : offset + page_size])
         return {
@@ -73,5 +78,5 @@ class ClientListQueryService:
             "page": page,
             "page_size": page_size,
             "total_pages": max(1, math.ceil(total / page_size)),
-            "facets": self.query_builder.build_party_facets(),
+            "facets": self.query_builder.build_party_facets(user=user),
         }

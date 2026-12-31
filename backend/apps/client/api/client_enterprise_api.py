@@ -64,7 +64,13 @@ async def enrich_enterprise_parties(request: Any, payload: EnterprisePartyEnrich
     仅精确名称匹配采用；自然人跳过；provider 未配置/失败降级为 ``not_found``，
     整请求仍为 200。请求内同名去重，上限 10 项。
     """
+    from apps.core.security.admin_access import get_request_user
+
     service = _get_prefill_service()
     parties = [party.model_dump() for party in payload.parties]
-    result = await sync_to_async(service.enrich_parties)(parties=parties, provider=payload.provider)
+    # 安全修复（058-be-client-1 / 061-be-client-1）：透传请求用户，既有客户 PII 按
+    # client.view_client + Client.owner 行级校验后才披露（服务层 fail-closed）。
+    result = await sync_to_async(service.enrich_parties)(
+        parties=parties, provider=payload.provider, user=get_request_user(request)
+    )
     return EnterprisePartyEnrichOut(**result)

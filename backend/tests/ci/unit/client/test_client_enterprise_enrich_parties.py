@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,6 +33,13 @@ class TestNormalizePartyName:
         assert _normalize_party_name("   ") == ""
 
 
+def _viewer(*, is_admin: bool = True) -> MagicMock:
+    """有 client.view_client 权限的用户；默认管理员（可看任意负责人档案）。"""
+    user = MagicMock(is_authenticated=True, is_admin=is_admin, is_staff=False, is_superuser=is_admin, id=7)
+    user.has_perm.side_effect = lambda perm: perm in ("client.view_client",)
+    return user
+
+
 @pytest.mark.django_db
 class TestEnrichExistingClient:
     def _service(self) -> tuple[ClientEnterprisePrefillService, MagicMock]:
@@ -48,7 +56,8 @@ class TestEnrichExistingClient:
         )
         svc, mock_eds = self._service()
         result = svc.enrich_parties(
-            parties=[{"name": "另一个写法公司", "entity_type": "legal", "credit_code": "91440101MA59ENR001"}]
+            parties=[{"name": "另一个写法公司", "entity_type": "legal", "credit_code": "91440101MA59ENR001"}],
+            user=_viewer(),
         )
         item = result["items"][0]
         assert item["outcome"] == "matched_existing"
@@ -63,7 +72,9 @@ class TestEnrichExistingClient:
     def test_existing_by_normalized_name_skips_provider(self) -> None:
         existing = Client.objects.create(name="某虚构乙公司(广东)", client_type=Client.LEGAL)
         svc, mock_eds = self._service()
-        result = svc.enrich_parties(parties=[{"name": " 某虚构乙公司（广东） ", "entity_type": "legal"}])
+        result = svc.enrich_parties(
+            parties=[{"name": " 某虚构乙公司（广东） ", "entity_type": "legal"}], user=_viewer()
+        )
         item = result["items"][0]
         assert item["outcome"] == "matched_existing"
         assert item["match_kind"] == "exact_name"
@@ -73,7 +84,7 @@ class TestEnrichExistingClient:
     def test_existing_natural_person_label_still_matched_existing(self) -> None:
         existing = Client.objects.create(name="虚构自然人丙", client_type=Client.NATURAL)
         svc, mock_eds = self._service()
-        result = svc.enrich_parties(parties=[{"name": "虚构自然人丙", "entity_type": "natural"}])
+        result = svc.enrich_parties(parties=[{"name": "虚构自然人丙", "entity_type": "natural"}], user=_viewer())
         assert result["items"][0]["outcome"] == "matched_existing"
         assert result["items"][0]["client_id"] == existing.pk
         assert result["items"][0]["match_kind"] == "exact_name"
@@ -293,7 +304,8 @@ class TestEnrichApiEndpoint:
         payload = EnterprisePartyEnrichIn(
             parties=[EnterprisePartyEnrichPartyIn(name="某虚构接口已有公司", entity_type="legal")]
         )
-        result = asyncio.run(client_enterprise_api.enrich_enterprise_parties(request=object(), payload=payload))
+        request = SimpleNamespace(user=_viewer(), auth=None)
+        result = asyncio.run(client_enterprise_api.enrich_enterprise_parties(request=request, payload=payload))
         assert result.items[0].outcome == "matched_existing"
         assert result.items[0].client_id == existing.pk
         mock_eds.search_companies.assert_not_called()

@@ -31,6 +31,7 @@ class ClientEnterprisePrefillService:
         *,
         parties: list[dict[str, Any]],
         provider: str | None = None,
+        user: Any = None,
     ) -> dict[str, Any]:
         """批量补全当事人（只读：不写库、不回写 Client）。
 
@@ -60,7 +61,7 @@ class ClientEnterprisePrefillService:
             if key and key in by_key:
                 by_key[key]["source_indexes"].append(index)
                 continue
-            item = self._enrich_one(party, provider=provider, index=index, key=key)
+            item = self._enrich_one(party, provider=provider, index=index, key=key, user=user)
             items.append(item)
             if key:
                 by_key[key] = item
@@ -93,6 +94,7 @@ class ClientEnterprisePrefillService:
         provider: str | None,
         index: int,
         key: str,
+        user: Any = None,
     ) -> dict[str, Any]:
         raw_name = str(party.get("name") or "").strip()
         entity_type = str(party.get("entity_type") or party.get("client_type") or "").strip()
@@ -106,8 +108,9 @@ class ClientEnterprisePrefillService:
 
         # ① 先查库内已有 Client：信用代码/证件号精确 → 名称归一化后精确
         credit_code = str(party.get("credit_code") or party.get("id_number") or "").strip()
-        existing, match_kind = _find_existing_client(name=raw_name, key=key, credit_code=credit_code)
-        if existing is not None:
+        existing_client, match_kind = _find_existing_client(name=raw_name, key=key, credit_code=credit_code)
+        if existing_client is not None and _can_disclose_existing_client(user, existing_client):
+            existing = _existing_client_payload(existing_client)
             return {
                 **base,
                 "outcome": "matched_existing",
@@ -419,30 +422,46 @@ def _degrade_reason(exc: BaseException) -> str:
     return "provider_unavailable"
 
 
-def _find_existing_client(*, name: str, key: str, credit_code: str) -> tuple[dict[str, Any] | None, str]:
-    """库内已有档案匹配：信用代码/证件号精确 → 名称归一化精确。命中返回 (档案摘要, match_kind)。"""
+def _can_disclose_existing_client(user: Any, client: Client) -> bool:
+    """是否可向当前用户披露既有客户档案（058-be-client-1 / 061-be-client-1）。
+
+    fail-closed：user 为空、无 client.view_client 功能权限、或客户负责人行级校验不通过，
+    都不回传既有档案（含证件号/地址/电话/法代），避免任意登录用户枚举客户 PII。
+    """
+    if user is None:
+        return False
+    from apps.client.services.client_access_policy import ClientAccessPolicy
+
+    policy = ClientAccessPolicy()
+    return bool(policy.has_perm(user, "client.view_client") and policy.can_view_client(user, client))
+
+
+def _find_existing_client(*, name: str, key: str, credit_code: str) -> tuple[Client | None, str]:
+    """库内已有档案匹配：信用代码/证件号精确 → 名称归一化精确。命中返回 (Client, match_kind)。
+
+    只取最小字段集（含 owner_id），是否披露档案内容由调用方按用户权限判定。
+    """
+    fields = (*_EXISTING_FIELDS, "owner_id")
     normalized_credit = str(credit_code or "").strip()
     if normalized_credit:
-        client = Client.objects.filter(id_number=normalized_credit).only(*_EXISTING_FIELDS).first()
+        client = Client.objects.filter(id_number=normalized_credit).only(*fields).first()
         if client is not None:
-            return _existing_client_payload(client), "exact_id"
+            return client, "exact_id"
 
     candidate_names = _name_variants(name)
     for candidate in candidate_names:
-        client = Client.objects.filter(name__iexact=candidate).order_by("pk").only(*_EXISTING_FIELDS).first()
+        client = Client.objects.filter(name__iexact=candidate).order_by("pk").only(*fields).first()
         if client is not None:
-            return _existing_client_payload(client), "exact_name"
+            return client, "exact_name"
 
     if key and candidate_names:
         # 括号/空白差异的存量名：拉候选名做归一化比对（数据库侧 iexact 盖不住全半角差）。
         # icontains 查空串会匹配全表，故只在有非空关键词时走这条路。
         short_query = candidate_names[0][:255]
         if short_query:
-            for client in Client.objects.filter(name__icontains=short_query[: min(len(short_query), 8)]).only(
-                *_EXISTING_FIELDS
-            ):
+            for client in Client.objects.filter(name__icontains=short_query[: min(len(short_query), 8)]).only(*fields):
                 if _normalize_party_name(client.name) == key:
-                    return _existing_client_payload(client), "exact_name"
+                    return client, "exact_name"
     return None, ""
 
 
