@@ -133,12 +133,8 @@ def test_cline_build_env_is_whitelist(host_env: None, tmp_path: Path) -> None:
 def test_claude_build_env_is_whitelist(host_env: None, tmp_path: Path) -> None:
     from apps.agent.backends.claude_agent_backend import build_env
 
-    env = build_env(
-        base_url="http://gw/v1",
-        api_key="fake-gateway-key",  # pragma: allowlist secret
-        model="m",
-        config_dir=tmp_path,
-    )
+    gateway_key = "placeholder-gateway-key"
+    env = build_env(base_url="http://gw/v1", api_key=gateway_key, model="m", config_dir=tmp_path)
     _assert_no_sensitive(env)
     # 代理键显式置空：SDK 的 env 是叠加语义，宿主 Clash 会渗进子进程。
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
