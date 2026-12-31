@@ -29,8 +29,12 @@ class BaoquanTokenService:  # pragma: no cover
         credential: AccountCredentialDTO | None = None
 
         if credential_id:
+            # 安全审计 100-be-core-2：指定 credential_id 时必须提供当前操作人 lawyer_id，
+            # 且凭证归属必须一致；不得因调用方漏传 lawyer_id 而跳过归属校验。
+            if not lawyer_id:
+                raise TokenError("未指定当前用户,无法使用指定法院凭证")
             credential = await sync_to_async(organization_service.get_credential)(credential_id)
-            if lawyer_id is not None and credential.lawyer_id != lawyer_id:
+            if credential.lawyer_id != lawyer_id:
                 raise TokenError("无权使用该法院凭证")
         else:
             if not lawyer_id:
