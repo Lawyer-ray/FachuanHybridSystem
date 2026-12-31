@@ -336,8 +336,8 @@ async def get_client_co_parties(request: Any, client_id: int) -> Any:  # pragma:
 
     口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；
     ``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期
-    （缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是
-    「这个人的关系网」，不是业务页检索。
+    （缺失回退创建日期）。只聚合当前用户有权访问的合同（合同级 ACL，与
+    ``/related-items`` 同口径）。
     """
     facade = _get_query_facade()
     user = getattr(request, "auth", None) or extract_request_context(request).user

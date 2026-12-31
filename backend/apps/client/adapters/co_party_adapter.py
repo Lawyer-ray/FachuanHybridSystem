@@ -12,18 +12,26 @@ from typing import Any
 class CoPartyAdapter:
     """对手方原始行查询适配器。"""
 
-    def list_co_party_rows(self, *, client_id: int) -> list[dict[str, Any]]:
+    def list_co_party_rows(self, *, client_id: int, user: Any | None = None) -> list[dict[str, Any]]:
         """口径：与本当事人出现在同一个 ``ContractParty.contract`` 里、且身份为 OPPOSING 的人。
 
-        即「同一个项目/合同里站在对面的人」。不做权限过滤（与
-        ``/clients/{id}/relations`` 同口径：回答的是关系网，不是业务页检索）。
+        即「同一个项目/合同里站在对面的人」。传入 ``user`` 时按
+        ``ContractAccessPolicy`` 只保留该用户可见合同下的行（安全审计 061-be-client-2：
+        合同名/日期与对方当事人不得越出合同级 ACL）。
         """
-        from apps.contracts.models import ContractParty, PartyRole
+        from apps.contracts.models import Contract, ContractParty, PartyRole
 
         # 本当事人所在合同 → 这些合同里的对方当事人（排除自己）。
         # 合同 id 用 values 子查询交给 PG 一次执行，不拉进 Python 再拼大 IN 列表
         # （同 RelatedItemsAdapter 的访问范围子查询写法）。
         our_contract_ids = ContractParty.objects.filter(client_id=client_id).values("contract_id")
+        if user is not None:
+            from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+            visible_contract_ids = (
+                ContractAccessPolicy().filter_queryset(Contract.objects.all(), user, None).values("id")
+            )
+            our_contract_ids = our_contract_ids.filter(contract_id__in=visible_contract_ids)
         co_party_rows = (
             ContractParty.objects.filter(contract_id__in=our_contract_ids, role=PartyRole.OPPOSING)
             # 异常数据兜底：同一份合同里自己与自己相对，不构成「跟谁打过官司」。

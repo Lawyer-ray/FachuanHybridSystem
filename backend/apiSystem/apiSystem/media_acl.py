@@ -222,6 +222,10 @@ def _apply_client_media_owner_scope(ctx: _AclContext, decision: MediaAccessDecis
     if not decision.allowed or ctx.parts[0] not in _CLIENT_MEDIA_ROOTS:
         return decision
     owners = _client_media_owners(ctx)
+    if len(owners) > 1:
+        # 安全审计 059-be-client-3：同一路径在 DB 挂到多个客户 → 歧义一律拒绝（fail-closed），
+        # 不再沿用「歧义即放行」跳过负责人行级检查。
+        return _deny("client_media_ambiguous")
     if len(owners) != 1:
         return decision
     client_id = next(iter(owners))

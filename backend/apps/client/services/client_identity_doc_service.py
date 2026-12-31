@@ -290,6 +290,15 @@ class ClientIdentityDocService:
     ) -> dict[str, Any]:
         """绑定已合并 PDF 到证件记录，捕获异常返回含 success 的 dict（供 API 层直接调用）。"""
         try:
+            # 安全审计 059-be-client-3：同一文件路径不得同时挂在多个客户下（否则媒体 ACL
+            # 归属出现歧义），已被其它客户登记的路径直接拒绝。
+            if file_path:
+                from apps.core.services.storage_service import normalize_to_media_rel
+
+                normalized = normalize_to_media_rel(file_path)
+                if ClientIdentityDoc.objects.filter(file_path=normalized).exclude(client_id=client_id).exists():
+                    logger.warning("合并证件绑定被拒：文件路径已归属其它客户", extra={"client_id": client_id})
+                    return {"success": False, "message": "证件文件已被其它客户使用，请重新合并"}
             doc = self.add_identity_doc(client_id=client_id, doc_type=doc_type, file_path=file_path, user=user)
         except Exception:
             logger.exception("合并证件绑定失败", extra={"client_id": client_id})

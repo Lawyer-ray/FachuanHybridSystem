@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -8,6 +9,7 @@ from ninja.files import UploadedFile
 from apps.client.schemas import BindMergedDocIn, IdentityDocDetailOut, IdentityRecognizeOut, MergeIdCardManualIn
 from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.throttling import rate_limit_from_settings
+from apps.core.llm.egress_policy import is_local_provider_for_model
 from apps.core.services.storage_service import validate_upload
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,10 @@ router = Router()
 # 安全审计 b-0081-f1：识别入口上传闸门，扩展名同 admin accept，上限同 save_uploaded_file（20MB）。
 RECOGNIZE_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".pdf"})
 RECOGNIZE_MAX_SIZE_BYTES: int = 20 * 1024 * 1024
+
+# 安全审计 059-be-client-3：合并身份证 PDF 只允许 id_card_merge/pdf.py 生成的
+# ``client_id_cards/merged_<12位hex>.pdf``；其它路径（他人证件、任意 media 文件）一律拒绝。
+_MERGED_ID_CARD_PATH_RE = re.compile(r"^client_id_cards/merged_[0-9a-f]{12}\.pdf$")
 
 
 def _get_identity_doc_service() -> Any:
@@ -52,6 +58,44 @@ def _identity_request_user(request: Any) -> Any:
     return getattr(request, "auth", None) or getattr(request, "user", None)
 
 
+def _is_merged_id_card_path(path: str) -> bool:
+    """是否为身份证合并服务生成的 PDF 路径（``client_id_cards/merged_<12hex>.pdf``）。"""
+    normalized = (path or "").strip().replace("\\", "/").lstrip("/")
+    if normalized.startswith("media/"):
+        normalized = normalized[len("media/") :]
+    parts = [part for part in normalized.split("/") if part]
+    if not parts or ".." in parts or "." in parts:
+        return False
+    return bool(_MERGED_ID_CARD_PATH_RE.match(normalized))
+
+
+def _authorize_and_resolve_model(user: Any, model: str | None) -> str | None:
+    """识别入口同步段：先校验 ``client.view_client``（与异步提交同口径），再过本地平台闸门。"""
+    from apps.client.services.client_access_policy import ClientAccessPolicy
+
+    ClientAccessPolicy().ensure_has_perm(user, "client.view_client", "无权限识别客户证件")
+    return _resolve_recognize_model(model)
+
+
+def _resolve_recognize_model(model: str | None) -> str | None:
+    """识别入口的模型本地平台闸门（059-be-client-4）。
+
+    同步识别端点接受客户端传入的 model，此前原样透传给 LLM，可绕过「自动外发仅限
+    本机/私网平台」（仅 tasks.py 的到期日任务有该闸门）。复用 core egress_policy：
+    非本地/未声明平台一律清空模型，退化为纯 OCR + 规则识别，不把证件文本外发。
+    """
+    candidate = (model or "").strip() or None
+    if candidate is None:
+        return None
+    if is_local_provider_for_model(candidate):
+        return candidate
+    logger.warning(
+        "证件识别外发已跳过（非本地平台模型）",
+        extra={"model": candidate, "reason": "skipped_external"},
+    )
+    return None
+
+
 def _is_temp_media_path(path: str, owner_id: Any) -> bool:
     """只接受当前用户自己的身份证合并临时目录（temp/{user_id}/）下的图片路径。
 
@@ -76,12 +120,15 @@ async def recognize_identity_doc(  # pragma: no cover
     model: str | None = None,
 ) -> IdentityRecognizeOut:
     """识别证件信息"""
+    # 安全审计 059-be-client-4：权限校验与模型本地平台闸门都走 sync_to_async
+    # （has_perm/LLMConfig 会查库，不能在事件循环里直接同步调用），且先于文件读取。
+    user = _identity_request_user(request)
+    normalized_model = await sync_to_async(_authorize_and_resolve_model)(user, model)
     # 安全审计 b-0081-f1：校验必须先于 read() 进内存（validate_upload 只读 name/size）。
     validate_upload(file, allowed_extensions=RECOGNIZE_ALLOWED_EXTENSIONS, max_size_bytes=RECOGNIZE_MAX_SIZE_BYTES)
     image_bytes = await sync_to_async(file.read)()  # 同步磁盘读移出事件循环线程
     service = _get_identity_extraction_service()
     normalized_doc_type = (doc_type or "").strip() or "auto"
-    normalized_model = (model or "").strip() or None
     logger.info(
         "证件识别请求入参: doc_type=%s, model=%s, filename=%s",
         normalized_doc_type,
@@ -186,6 +233,14 @@ def bind_merged_doc(  # pragma: no cover
     # 从而在任意 client 下创建空证件记录——入口直接拒绝。
     if not (data.pdf_path or "").strip():
         raise ValidationException("合并文档路径不能为空", code="INVALID_FILE_PATH", errors={"pdf_path": "不能为空"})
+    # 安全审计 059-be-client-3：只接受本人刚生成的合并 PDF 路径，禁止把他人证件/
+    # 任意 media 路径绑定到自己名下客户（会借媒体 ACL 歧义绕过负责人隔离）。
+    if not _is_merged_id_card_path(data.pdf_path):
+        raise ValidationException(
+            "合并文档路径不合法，仅接受身份证合并生成的 PDF",
+            code="INVALID_FILE_PATH",
+            errors={"pdf_path": "路径不合法"},
+        )
     doc_service = _get_identity_doc_service()
     result: dict[str, Any] = doc_service.bind_merged_doc_safe(
         client_id=data.client_id,

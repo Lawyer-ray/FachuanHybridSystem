@@ -11,8 +11,9 @@
   保证一个 (合同, 当事人) 只有一行，故按人计行数即合同数）。
 - **``last_at``**：取该合同的 ``specified_date``（合同指定日期），缺失时回退合同
   ``created_at`` 的本地日期；两者统一成本地 ``date``，避免 Date 与 DateTime 混型。
-- **不做权限过滤**：与 ``/clients/{id}/relations`` 同口径——本接口回答的是「这个人的
-  关系网」，不是业务页检索；条目落在当前用户无权访问的合同上也如实回出。
+- **合同级 ACL**：安全审计 061-be-client-2——只聚合当前用户有权访问的合同
+  （``ContractAccessPolicy``，与 ``RelatedItemsAdapter`` 同口径）；``user=None``
+  为内部上下文不设防。
 - **排序**：``shared_contract_count`` 降序，同数再按 ``last_at`` 降序（同日取合同 id 大的在前）。
 """
 
@@ -41,12 +42,12 @@ class ClientCoPartyService:
             self._co_party_port = get_co_party_port()
         return self._co_party_port
 
-    def build(self, *, client_id: int) -> dict[str, Any]:
+    def build(self, *, client_id: int, user: Any | None = None) -> dict[str, Any]:
         """按人合并的对手方列表，回 ``{"items": [...]}``（已排序）。"""
         identities: dict[int, dict[str, Any]] = {}
         contract_counts: dict[int, int] = {}
         latest_contracts: dict[int, dict[str, Any]] = {}
-        for row in self.co_party_port.list_co_party_rows(client_id=client_id):
+        for row in self.co_party_port.list_co_party_rows(client_id=client_id, user=user):
             co_party_id = row["id"]
             identities.setdefault(co_party_id, {field: row[field] for field in _IDENTITY_FIELDS})
             contract_counts[co_party_id] = contract_counts.get(co_party_id, 0) + 1
