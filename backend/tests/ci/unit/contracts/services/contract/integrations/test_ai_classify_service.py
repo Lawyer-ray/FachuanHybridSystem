@@ -308,7 +308,10 @@ class TestRunAIClassifyTask:
         assert called == []
         final_kwargs = MockSession.objects.filter.return_value.update.call_args_list[-1].kwargs
         assert final_kwargs["status"] == ContractFolderScanStatus.COMPLETED
-        assert "AI_CLASSIFY_EXTERNAL_BLOCKED" in final_kwargs["error_message"] or "AI 分类失败" in final_kwargs["error_message"]
+        assert (
+            "AI_CLASSIFY_EXTERNAL_BLOCKED" in final_kwargs["error_message"]
+            or "AI 分类失败" in final_kwargs["error_message"]
+        )
 
 
 # ── start_ai_classify 状态守卫 ─────────────────────────────────────
