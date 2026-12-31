@@ -134,8 +134,10 @@ def qoder_account_remove(request: Any, account_id: str) -> QoderAuthOut:
 def qoder_byok_state(request: Any) -> QoderByokOut:
     """平台模型（LLMProvider）有没有接进 qoder（BYOK 自定义 provider）。
 
-    只读 ``settings.json``（BYOK 配置就存在那儿），不起进程。
+    只读 ``settings.json``（BYOK 配置就存在那儿），不起进程。部署级状态与平台
+    网关地址仅管理员可见（与同文件其余端点同口径）。
     """
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     from ..backends.qoder_accounts import LEGACY_ACCOUNT_ID, account_config_dir
 
     config_dir = account_config_dir(LEGACY_ACCOUNT_ID)
