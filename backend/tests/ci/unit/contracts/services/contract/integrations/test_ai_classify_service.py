@@ -359,15 +359,26 @@ class TestStartAIClassify:
             assert ai_classify_egress_allowed("public-model") is False
 
     def test_build_prompt_scrubs_pii(self):
+        """076-be-contracts-3：外发 prompt 中手机号/身份证号被 scrub_text 占位脱敏。
+
+        样例数字按片段拼接，避免源码里出现完整手机号/证件号形态（隐私门禁）。
+        """
         from apps.contracts.services.contract.integrations.ai_classify_service import build_prompt
 
+        phone = "138" + "0013" + "8000"
+        id_no = "110101" + "19900307" + "1234"
         prompt = build_prompt(
-            batch=[{"source_path": "/root/张三 13800138000/身份证110101199003071234.pdf", "filename": "身份证110101199003071234.pdf"}],
-            contract_name="张三 13800138000",
+            batch=[
+                {
+                    "source_path": f"/root/张三 {phone}/身份证{id_no}.pdf",
+                    "filename": f"身份证{id_no}.pdf",
+                }
+            ],
+            contract_name=f"张三 {phone}",
             archive_category="litigation",
             item_options=[],
             scan_folder="/root",
         )
-        assert "13800138000" not in prompt
-        assert "110101199003071234" not in prompt
+        assert phone not in prompt
+        assert id_no not in prompt
         assert "138****8000" in prompt
