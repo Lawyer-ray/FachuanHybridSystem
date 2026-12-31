@@ -151,8 +151,6 @@ export function SearchableSelect({
               e.stopPropagation()
               setOpen(false)
               if (!allowFreeText) setQuery(value)
-            } else if (e.key === 'Backspace' && query === '' && clearable) {
-              onChange('')
             }
           }}
         />
