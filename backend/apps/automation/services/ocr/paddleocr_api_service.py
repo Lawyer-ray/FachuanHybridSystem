@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from apps.core.http.safe_outbound import pinned_request_parts
+from apps.core.llm.egress_policy import local_layout_only_enabled
 from apps.core.services.system_config_service import SystemConfigService
 from apps.core.utils.outbound_guard import (
     ALLOWED_HTTPS_PORTS,
@@ -466,6 +467,11 @@ class PaddleOCRApiEngine:
             PaddleOCRApiResult: 识别结果
         """
         import time
+
+        if local_layout_only_enabled():
+            # 保密开关兜底（029/078/112/146/056）：所有云外发入口都在本类收口，
+            # 即使调用方绕过 OCRService 直接 new PaddleOCRApiEngine() 也不许出站。
+            raise RuntimeError("PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式禁止云端 PaddleOCR 出站")
 
         if not self._is_configured():
             raise RuntimeError("PaddleOCR API 未配置：请先在系统配置中设置 API URL 和 Token")
@@ -1213,6 +1219,9 @@ class PaddleOCRApiEngine:
             PaddleOCRApiResult: 识别结果
         """
         import asyncio
+
+        if local_layout_only_enabled():
+            raise RuntimeError("PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式禁止云端 PaddleOCR 出站")
 
         if not self._is_configured():
             raise RuntimeError("PaddleOCR API 未配置：请先在系统配置中设置 API URL 和 Token")

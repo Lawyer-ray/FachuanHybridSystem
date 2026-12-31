@@ -25,6 +25,7 @@ from typing import Any
 
 from PIL import Image
 
+from apps.core.llm.egress_policy import local_layout_only_enabled
 from apps.core.protocols.ocr_types import OCRRawResult, OCRTextResult
 
 # Vision 千分比 bbox 量纲（0–1000，左上原点）
@@ -354,6 +355,16 @@ def _build_ocr_engine(spec: OcrTierSpec) -> Any:
     return RapidOCR(params=engine_params)
 
 
+def _platform_aware_local_provider() -> str:
+    """平台感知的本地 provider：macOS Vision 可用走 ``mac_vision``，否则 ``local``。
+
+    ``auto`` 解析与保密模式（``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1``）回落共用的唯一判据。
+    """
+    from apps.automation.services.ocr.mac_vision import is_mac_vision_available
+
+    return "mac_vision" if is_mac_vision_available() else "local"
+
+
 def _get_ocr_provider() -> str:  # pragma: no cover
     """从 SystemConfig 获取 OCR 提供者（未配置/空值默认 auto）"""
     from apps.core.services.system_config_service import SystemConfigService
@@ -449,9 +460,13 @@ class OCRService:
                         self._resolved_provider = (raw, generation)
         normalized = str(raw or "").strip().lower()
         if normalized in ("", "auto"):
-            from apps.automation.services.ocr.mac_vision import is_mac_vision_available
-
-            return "mac_vision" if is_mac_vision_available() else "local"
+            return _platform_aware_local_provider()
+        if normalized == "paddleocr_api" and local_layout_only_enabled():
+            # 保密开关（V2-new-6 / 029-be-automation-1）：进程级「一个字都不许出本机」
+            # 必须在统一路由层生效，否则所有经 ServiceLocator.get_ocr_service() 的
+            # 调用方（监督卡检测、快递邮单、聊天记录抽帧……）都会把影像发往云端。
+            logger.warning("PDF_SPLIT_LAYOUT_LOCAL_ONLY=1：保密模式禁止云端 OCR，paddleocr_api 强制回落本机引擎")
+            return _platform_aware_local_provider()
         return normalized
 
     @property
