@@ -179,6 +179,69 @@ class TestClassification:
     def test_sensitive_marker_is_case_insensitive(self) -> None:
         assert classify_risk("mcp__fachuan__update_case", {"Target_Amount": 1}) is RiskLevel.HIGH
 
+
+class TestNestedSensitiveArgs:
+    """171/176/014 安全审查：嵌套 dict/list 里的金额/凭据字段同样要升 HIGH。
+
+    根因：``_has_sensitive_arg`` 此前只扫顶层键；MCP 写工具把业务字段包在
+    ``contract_data`` / ``payment_data`` / ``updates`` / ``agreement_data``
+    一层嵌套下，顶层键名不含任何 marker → 判 MEDIUM 静默执行（不弹审批卡）。
+    """
+
+    def test_update_contract_nested_fixed_amount_is_high(self) -> None:
+        assert (
+            classify_risk("mcp__fachuan__update_contract", {"contract_id": 1, "contract_data": {"fixed_amount": 1}})
+            is RiskLevel.HIGH
+        )
+
+    def test_update_contract_nested_status_and_date_are_high(self) -> None:
+        assert (
+            classify_risk("mcp__fachuan__update_contract", {"contract_id": 1, "contract_data": {"status": "active"}})
+            is RiskLevel.HIGH
+        )
+        assert (
+            classify_risk(
+                "mcp__fachuan__update_contract",
+                {"contract_id": 1, "contract_data": {"specified_date": "2026-01-01"}},
+            )
+            is RiskLevel.HIGH
+        )
+
+    @pytest.mark.parametrize(
+        ("tool_name", "args"),
+        [
+            ("mcp__fachuan__create_payment", {"contract_id": 1, "payment_data": {"amount": 1}}),
+            ("mcp__fachuan__update_payment", {"payment_id": 1, "payment_data": {"amount": 1}}),
+            ("mcp__fachuan__create_supplementary_agreement", {"contract_id": 1, "agreement_data": {"fee": 1}}),
+            ("mcp__fachuan__create_contract_with_cases", {"contract_data": {"fee_mode": "FIXED"}, "cases": []}),
+            ("mcp__fachuan__create_contract", {"name": "x", "payments": [{"amount": 1}]}),
+            ("mcp__fachuan__update_document_template", {"template_id": 1, "fields": {"status": "x"}}),
+            ("mcp__fachuan__update_system_configs", {"category": "ai", "updates": {"OPENAI_API_KEY": "x"}}),
+        ],
+    )
+    def test_nested_sensitive_fields_escalate(self, tool_name: str, args: dict[str, Any]) -> None:
+        assert classify_risk(tool_name, args) is RiskLevel.HIGH
+
+    def test_json_string_payload_is_scanned(self) -> None:
+        """模型可能把 dict 序列化成字符串传参——同样要扫出敏感键。"""
+        assert (
+            classify_risk(
+                "mcp__fachuan__update_contract",
+                {"contract_id": 1, "contract_data": '{"fixed_amount": 1}'},
+            )
+            is RiskLevel.HIGH
+        )
+
+    def test_nested_without_sensitive_keys_stays_medium(self) -> None:
+        """嵌套里没有敏感键时不误抬（避免所有组包写工具都弹卡）。"""
+        assert (
+            classify_risk(
+                "mcp__fachuan__update_contract",
+                {"contract_id": 1, "contract_data": {"name": "新名称", "note": "备注"}},
+            )
+            is RiskLevel.MEDIUM
+        )
+
     def test_short_name_extraction(self) -> None:
         """带前缀与不带前缀的工具名判定一致。"""
         assert classify_risk("delete_case") is RiskLevel.HIGH

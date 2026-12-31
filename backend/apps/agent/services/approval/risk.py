@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from django.db import models
@@ -246,14 +248,49 @@ class RiskLevel(models.TextChoices):
     CRITICAL = "critical", "紧急（需二次确认）"
 
 
+#: 敏感参数扫描的递归深度上限（防病态嵌套 / 自引用结构拖垮判定）。
+#: 与 approval-rules.ts 的 SENSITIVE_ARG_MAX_DEPTH 逐项一致（parity 测试守）。
+SENSITIVE_ARG_MAX_DEPTH = 6
+
+
+def _iter_arg_keys(node: Any, *, depth: int = 0) -> Iterator[str]:
+    """递归产出参数结构里的键名（dict 键 + list/tuple 内的 dict 键）。
+
+    坑（171/176/014 安全审查）：MCP 写工具把业务字段包在嵌套 dict 里
+    （``contract_data.fixed_amount`` / ``payment_data.amount`` /
+    ``updates.OPENAI_API_KEY``），只扫顶层键名会漏掉金额/凭据，把本应 HIGH
+    的调用降成 MEDIUM 静默执行。这里递归扫描嵌套结构，并对形如 JSON 对象的
+    字符串（模型可能把 dict 序列化成字符串传参）尝试解析后再扫。
+    只匹配**键名**、不匹配 value 文本，避免正文里出现 marker 误报。
+    """
+    if depth > SENSITIVE_ARG_MAX_DEPTH:
+        return
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            yield str(key)
+            yield from _iter_arg_keys(value, depth=depth + 1)
+    elif isinstance(node, list | tuple):
+        for item in node:
+            yield from _iter_arg_keys(item, depth=depth + 1)
+    elif isinstance(node, str):
+        stripped = node.strip()
+        if stripped[:1] in {"{", "["}:
+            try:
+                parsed = json.loads(stripped)
+            except (TypeError, ValueError):
+                return
+            if isinstance(parsed, dict | list):
+                yield from _iter_arg_keys(parsed, depth=depth + 1)
+
+
 def _has_sensitive_arg(tool_args: dict[str, Any] | None) -> str:
-    """参数里是否带敏感字段；返回命中的字段名（空串表示没有）。"""
+    """参数里是否带敏感字段（含嵌套 dict/list 与 JSON 字符串）；返回命中的字段名。"""
     if not tool_args:
         return ""
-    for key in tool_args:
-        lowered = str(key).lower()
+    for key in _iter_arg_keys(tool_args):
+        lowered = key.lower()
         if any(marker in lowered for marker in SENSITIVE_ARG_MARKERS):
-            return str(key)
+            return key
     return ""
 
 
