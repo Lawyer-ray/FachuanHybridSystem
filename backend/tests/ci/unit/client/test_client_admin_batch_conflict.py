@@ -41,6 +41,7 @@ class TestBatchConflictHttpCheckAction:
     def test_action_registered(self) -> None:
         admin_obj = _make_admin()
         assert "batch_conflict_http_check" in admin_obj.actions
+        assert admin_obj.batch_conflict_http_check.short_description == "批量 HTTP 利冲预检（最多 20 名当事人）"  # type: ignore[attr-defined]
 
     def test_over_limit_warns_without_truncating(self, monkeypatch: pytest.MonkeyPatch) -> None:
         clients = [Client(name=f"批量利冲测试当事人{i}", client_type="natural") for i in range(BATCH_CONFLICT_MAX_NAMES + 1)]
@@ -77,6 +78,8 @@ class TestBatchConflictHttpCheckAction:
         assert "/admin/client/client/" in content
         assert 'id="batch-conflict-side"' in content
         assert 'value="OPPOSING"' in content
+        assert "批量利益冲突预检" in content
+        assert "🚨" not in content
 
     def test_blank_names_warns_and_does_not_call_api(self, monkeypatch: pytest.MonkeyPatch) -> None:
         Client.objects.create(name="   ", client_type="natural")
