@@ -6,6 +6,40 @@ from typing import Any
 from apps.core.exceptions import ValidationException
 from apps.core.utils.path import Path
 
+# 外层成对引号映射：终端 / Finder 复制路径时常见在路径前后带一层或多层引号。
+# 只剥「首尾互相配对」的引号；未闭合、只在一端出现或位于路径中间的引号一律原样保留，
+# 后续仍交给 validate_folder_path 的原有分支判定（例如中间的双引号仍按非法字符拒绝）。
+_OUTER_QUOTE_PAIRS: dict[str, str] = {
+    "'": "'",
+    '"': '"',
+    "`": "`",
+    "‘": "’",
+    "“": "”",
+    "「": "」",
+    "『": "』",
+    "＂": "＂",
+}
+
+
+def normalize_folder_path(raw: str | None) -> str:
+    """规范化文件夹路径的统一入口：去首尾空白，反复剥掉成对包裹的外层引号。
+
+    支持 ASCII 单引号 / 双引号 / 反引号，以及常见中文成对引号（‘ ’、“ ”、「 」、「 』、全角 ＂）。
+    纯空白（或剥完后为空）返回空串；未闭合引号按原样返回，仍走原有校验。
+    """
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    while len(value) >= 2:
+        closing = _OUTER_QUOTE_PAIRS.get(value[0])
+        if closing is None or value[-1] != closing:
+            break
+        inner = value[1:-1].strip()
+        if not inner:
+            return ""
+        value = inner
+    return value
+
 
 class FolderPathValidator:
     def is_smb_or_unc_path(self, path: str) -> bool:
@@ -16,7 +50,7 @@ class FolderPathValidator:
         浏览根校验（安全审计 093-be-core-1，P0），因此只有 ``smb://`` / UNC
         才享有「可直绑但不支持在线浏览」的语义。
         """
-        value = path.strip() if isinstance(path, str) else ""
+        value = normalize_folder_path(path)
         return value.lower().startswith("smb://") or value.startswith("\\\\")
 
     def is_posix_double_slash_path(self, path: str) -> bool:
@@ -25,7 +59,7 @@ class FolderPathValidator:
         与 Windows UNC（反斜杠）区分开：POSIX 前导 ``//`` 会被 ``Path.resolve()``
         折成单斜杠本地路径，绝不能按网络路径放行。
         """
-        value = path.strip() if isinstance(path, str) else ""
+        value = normalize_folder_path(path)
         return value.startswith("//")
 
     def is_network_path(self, path: str) -> bool:
@@ -50,10 +84,9 @@ class FolderPathValidator:
             )
 
     def validate_folder_path(self, path: str) -> tuple[bool, str | None]:
-        if not path or not path.strip():
+        value = normalize_folder_path(path)
+        if not value:
             return False, "请输入文件夹路径"
-
-        value = path.strip()
 
         if value.startswith("//"):
             # 安全审计 093-be-core-1（P0）：POSIX 前导 `//` 会被 Path.resolve() 折成

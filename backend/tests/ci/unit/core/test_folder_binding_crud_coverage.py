@@ -114,6 +114,16 @@ class TestComputeRelativePath:
         result = svc._compute_relative_path(owner, "/data/contracts/ABC/cases/123")
         assert result == "cases/123"
 
+    def test_relative_path_computed_with_quoted_paths(self):
+        from apps.core.filesystem.folder_binding_crud_service import FolderBindingCrudService
+
+        svc = FolderBindingCrudService()
+        owner = MagicMock()
+        owner.contract = MagicMock()
+        owner.contract.folder_binding.folder_path = "'/data/contracts/ABC'"
+        result = svc._compute_relative_path(owner, '"/data/contracts/ABC/cases/123"')
+        assert result == "cases/123"
+
     def test_not_relative_returns_none(self):
         from apps.core.filesystem.folder_binding_crud_service import FolderBindingCrudService
 
@@ -220,6 +230,33 @@ class TestCreateBinding:
         call_kwargs = svc.binding_model.objects.update_or_create.call_args[1]["defaults"]
         assert call_kwargs["storage_type"] == "webdav"
         assert call_kwargs["storage_account"] == "acc1"
+
+    def test_quoted_path_create_binding_succeeds_and_stores_clean_path(self, tmp_path):
+        """带外层引号的粘贴路径：校验通过，落库 folder_path 为无引号干净值。"""
+        from django.test import override_settings
+
+        from apps.core.filesystem.folder_binding_crud_service import FolderBindingCrudService
+
+        target = tmp_path / "alice_case"
+        target.mkdir()
+        svc = FolderBindingCrudService()
+        svc.binding_model = MagicMock()
+        svc.owner_rel_field = "owner"
+        mock_owner = MagicMock()
+        svc._require_owner = MagicMock(return_value=mock_owner)
+        mock_inode_resolver = MagicMock()
+        mock_inode_resolver.get_inode_info.return_value = None
+        svc._inode_resolver = mock_inode_resolver
+        svc.binding_model.objects.update_or_create.return_value = (MagicMock(), True)
+        svc._compute_relative_path = MagicMock(return_value=None)
+
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
+            svc.create_binding(owner_id=1, folder_path=f"  '{target}'  ")
+
+        defaults = svc.binding_model.objects.update_or_create.call_args[1]["defaults"]
+        assert defaults["folder_path"] == str(target)
+        assert "'" not in defaults["folder_path"]
+        svc._compute_relative_path.assert_called_once_with(mock_owner, str(target))
 
     def test_with_relative_path(self, tmp_path):
         from apps.core.filesystem.folder_binding_crud_service import FolderBindingCrudService

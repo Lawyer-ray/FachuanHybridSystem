@@ -51,6 +51,17 @@ except ImportError:  # pragma: no cover
     pass
 
 
+def _failure_message(exc: BaseException) -> str:
+    """把登录线程的底层异常收敛成固定对外文案（不泄露路径/网关响应/站点清单）。
+
+    080-be-contracts-2：``OaLoginStatus.message`` 经 GET oa-login 原样返回给前端，
+    底层异常文本（Playwright/OSError/RuntimeError）只进服务端日志。
+    """
+    if isinstance(exc, OSError):
+        return "登录失败：浏览器启动失败，请稍后重试"
+    return "登录失败：OA 登录流程失败，请稍后重试"
+
+
 @dataclass
 class OaLoginStatus:
     """一次登录会话的对外状态（原样序列化给 API）。
@@ -221,13 +232,22 @@ class OaLoginManager:
                 )
             )
             self._set("success", f"登录成功（{len(cookies)} 个 cookie），可以重查利冲了")
+        except TimeoutError as exc:
+            # TimeoutError 是 OSError 子类，必须先于 _LOGIN_ERRORS 捕获
+            logger.warning("OA 扫码登录超时: %s", exc)
+            self._set("failed", "登录失败：扫码超时，请重新打开登录窗口")
+        except ValueError as exc:
+            # 080-be-contracts-2：create_adapter 对未登记 OA 站点抛 ValueError，
+            # 原文带站点清单；对外只给固定文案，详情进服务端日志
+            logger.warning("OA 扫码登录站点不支持: %s", exc)
+            self._set("failed", "登录失败：当前 OA 站点不支持，请联系管理员")
         except _LOGIN_ERRORS as exc:  # 任何失败都要落成状态给界面看
             logger.warning("OA 扫码登录失败: %s", exc)
-            self._set("failed", f"登录失败：{exc}")
-        except (ImportError, LookupError, TypeError, ValueError) as exc:
+            self._set("failed", _failure_message(exc))
+        except (ImportError, LookupError, TypeError) as exc:
             # 导入失败 / cookies=None 时 len / 键缺失等：不落状态界面会无限轮询「请扫码」
             logger.warning("OA 扫码登录异常失败: %s", exc)
-            self._set("failed", f"登录失败：{exc}")
+            self._set("failed", "登录失败：OA 登录流程异常，请稍后重试")
         finally:
             # 兜底：任何未预期异常（如 AttributeError）逃出线程也不能让状态停在 running
             with self._lock:

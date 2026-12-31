@@ -5,7 +5,6 @@
  * ═══ 谁在用 ═══
  * - `workbench/components/deal-detail/rail-invoice.tsx`（右栏「收费」节的发票行）
  * - `workbench/components/deal-detail/ProjectOaGroup.tsx`（「办理」抽屉 → 按需办理）
- * - `invoice-intake/components/InvoiceIntakeRow.tsx`（首页「待认领发票」每行的「去开票」）
  * - `payment-intake/components/ConfirmedIntakeRow.tsx`（已认领款项的「申请开票」）
  *
  * 上提到 `lib/` 的原因：入口在多个 feature 里。原地不动就得让 invoice-intake /

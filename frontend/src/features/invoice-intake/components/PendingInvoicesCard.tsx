@@ -180,7 +180,7 @@ export function PendingInvoicesCard({ bare = false }: { bare?: boolean } = {}) {
   if (bare) {
     return (
       <>
-        <div className={`border-l-2 border-l-indigo-400/70 ${count ? 'border-t border-t-border/60' : ''}`}>
+        <div className={`border-l-2 border-l-status-purple/70 ${count ? 'border-t border-t-border/60' : ''}`}>
           {content}
         </div>
         {detail}

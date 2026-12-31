@@ -268,6 +268,7 @@ describe('ReplayStageOverlay & useReplayDirector', () => {
       ] as StageShockwave[],
     }
 
+    const rewindTopRef: { current: number | null } = { current: 120 }
     render(
       <ReplayStageOverlay
         script={MOCK_SCRIPT}
@@ -283,7 +284,7 @@ describe('ReplayStageOverlay & useReplayDirector', () => {
         activeActIdx={3}
         activeDockKeys={['mineru']}
         bootedCount={4}
-        rewindTopPx={120}
+        rewindTopRef={rewindTopRef}
         callout={{ x: 200, y: 200, color: '#f59e0b', tag: '⚡ 分歧', body: '差异说明' }}
         showFinale={true}
         hudOpen={false}
@@ -311,13 +312,17 @@ describe('ReplayStageOverlay & useReplayDirector', () => {
 
     expect(screen.getByTestId('replay-stage-overlay')).toBeTruthy()
     expect(screen.getByText('RECOGNITION PIPELINE COMPLETE')).toBeTruthy()
-    // Execute one animation frame to cover canvas drawing loop
+    // Execute animation frames covering both active and hidden rewind curtain
     expect(scheduledCb).not.toBeNull()
     act(() => {
       scheduledCb?.(1000)
     })
     expect(projectilesRef.current).toHaveLength(1)
     expect(shockwavesRef.current).toHaveLength(2)
+    act(() => {
+      rewindTopRef.current = null
+      scheduledCb?.(1016)
+    })
   })
 
   it('drives full lifecycle in useReplayDirector including controls, seek, wheel yield, and completion', () => {
@@ -357,12 +362,16 @@ describe('ReplayStageOverlay & useReplayDirector', () => {
     act(() => {
       result.current.overlayProps?.onVolumeChange(120)
       result.current.overlayProps?.onToggleFollow()
-      result.current.overlayProps?.onSeek(0.97)
+      result.current.overlayProps?.onSeek(0.6)
     })
 
-    // Step frames through finale and completion (dt is capped at 64ms per frame)
+    // Step frames through disagreement station (callout + engineFocus) and finale to completion
     act(() => {
       rafQueue.shift()?.(100)
+    })
+    act(() => {
+      result.current.overlayProps?.onSeek(0.97)
+      rafQueue.shift()?.(164)
     })
     act(() => {
       result.current.overlayProps?.onSeek(0.99)

@@ -193,7 +193,8 @@ class TestContractMutationFacadeUpdateContractWithFinance:
             user=MagicMock(),
         )
         assert result is expected
-        facade._access_policy.ensure_access.assert_called_once()
+        # 077-be-contracts-1：更新合同走 ensure_mutation_access（管理员或主办律师）
+        facade._access_policy.ensure_mutation_access.assert_called_once()
 
 
 class TestContractMutationFacadeUpdateContractLawyers:

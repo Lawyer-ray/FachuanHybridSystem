@@ -202,10 +202,13 @@ class TestContractAdminCustomViewsRowLevel:
         accessible_ids = set(get_admin_accessible_contract_queryset(request).values_list("id", flat=True))
         assert accessible_ids == {mine.pk}  # 前置断言：行级 queryset 本身正确
 
-        result = ContractBatchFolderBindingService().preview(
-            case_type_roots=[{"case_type": "civil", "root_path": str(tmp_path)}],
-            contract_qs=get_admin_accessible_contract_queryset(request),
-        )
+        from django.test import override_settings
+
+        with override_settings(FOLDER_BROWSE_ROOTS=[str(tmp_path)]):
+            result = ContractBatchFolderBindingService().preview(
+                case_type_roots=[{"case_type": "civil", "root_path": str(tmp_path)}],
+                contract_qs=get_admin_accessible_contract_queryset(request),
+            )
 
         row_contract_ids = {row["contract_id"] for item in result["items"] for row in item["rows"]}
         assert row_contract_ids == {mine.pk}
