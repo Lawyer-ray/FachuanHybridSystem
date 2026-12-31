@@ -57,14 +57,52 @@ class TestListNumbers:
 
         assert list(result.values_list("case_id", flat=True)) == [case.id]
 
-    def test_superuser_sees_all_without_case_id(self) -> None:
+    def test_superuser_without_assignment_is_scoped_by_policy(self) -> None:
+        """安全审计 047-be-cases-2：superuser 不再走全局捷径，同样经 CaseAccessPolicy 收敛。"""
         case = CaseFactory()
         _make_number(case)
         admin = LawyerFactory(is_superuser=True, username=f"lawyer-{uuid4().hex[:8]}")
 
         result = CaseNumberService().list_numbers(user=admin)
 
-        assert list(result.values_list("case_id", flat=True)) == [case.id]
+        assert list(result.values_list("case_id", flat=True)) == []
+
+    def test_firm_admin_cannot_see_other_firm_case_numbers(self) -> None:
+        """安全审计 047-be-cases-2：律所管理员不是全局可见，跨所案件案号不可见。"""
+        from apps.organization.models import LawFirm
+
+        firm_a = LawFirm.objects.create(name="案号甲所")  # privacy-allow 虚构律所
+        firm_b = LawFirm.objects.create(name="案号乙所")  # privacy-allow 虚构律所
+        admin_a = LawyerFactory(is_admin=True, law_firm=firm_a)
+        lawyer_a = LawyerFactory(law_firm=firm_a)
+        lawyer_b = LawyerFactory(law_firm=firm_b)
+        own_case = CaseFactory()
+        other_case = CaseFactory()
+        CaseAssignment.objects.create(case=own_case, lawyer=lawyer_a)
+        CaseAssignment.objects.create(case=other_case, lawyer=lawyer_b)
+        _make_number(own_case)
+        other_number = _make_number(other_case, "（2026）京01民初20号")
+
+        visible = list(CaseNumberService().list_numbers(user=admin_a).values_list("case_id", flat=True))
+
+        assert own_case.id in visible
+        assert other_case.id not in visible
+        assert other_number.case_id not in visible
+
+    def test_platform_admin_without_law_firm_still_sees_all_case_numbers(self) -> None:
+        """未挂律所的平台级管理员仍在策略内全量可见（单所部署行为不变）。"""
+        from apps.organization.models import LawFirm
+
+        firm_b = LawFirm.objects.create(name="案号乙所2")  # privacy-allow 虚构律所
+        platform_admin = LawyerFactory(is_admin=True)
+        lawyer_b = LawyerFactory(law_firm=firm_b)
+        case = CaseFactory()
+        CaseAssignment.objects.create(case=case, lawyer=lawyer_b)
+        _make_number(case)
+
+        visible = list(CaseNumberService().list_numbers(user=platform_admin).values_list("case_id", flat=True))
+
+        assert case.id in visible
 
     def test_normal_user_sees_only_assigned(self) -> None:
         assigned_case = CaseFactory()
