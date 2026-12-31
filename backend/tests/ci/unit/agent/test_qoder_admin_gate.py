@@ -118,3 +118,28 @@ class TestQoderAdminGate:
 
         assert result.state == "success"
         assert result.account == "qoder-account"
+
+
+class TestQoderByokAdminGate:
+    """``GET /agent/qoder/byok`` 是部署级状态（含平台网关地址），仅管理员可见（020-be-agent-1）。"""
+
+    def test_byok_state_non_admin_denied(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        request = _request(_user(admin=False), path="/api/v1/agent/qoder/byok")
+
+        with pytest.raises(PermissionDenied) as excinfo:
+            qoder_auth_api.qoder_byok_state(request)
+
+        assert excinfo.value.code == "PERMISSION_DENIED"
+
+    def test_byok_state_admin_allowed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        from apps.agent.backends import qoder_accounts
+
+        cfg = tmp_path / "config"
+        cfg.mkdir()
+        (cfg / "settings.json").write_text('{"providers": {}}', encoding="utf-8")
+        monkeypatch.setattr(qoder_accounts, "account_config_dir", lambda account_id: cfg)
+        request = _request(_user(admin=True), path="/api/v1/agent/qoder/byok")
+
+        result = qoder_auth_api.qoder_byok_state(request)
+
+        assert result.registered is False
