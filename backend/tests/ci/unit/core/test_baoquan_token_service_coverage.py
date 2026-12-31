@@ -74,6 +74,62 @@ class TestGetValidBaoquanToken:
         assert "test_account" not in caplog.text
         assert "***" in caplog.text
 
+    @pytest.mark.asyncio
+    async def test_credential_id_without_lawyer_id_rejected(self) -> None:
+        """100-be-core-2：指定 credential_id 却未传 lawyer_id 时必须拒绝，且不读取凭证。"""
+        svc = BaoquanTokenService()
+        mock_org = MagicMock()
+        mock_org.get_credential = MagicMock()
+
+        with (
+            patch("apps.core.services.wiring.get_organization_service", return_value=mock_org),
+            patch("apps.core.services.wiring.get_court_token_store_service", return_value=MagicMock()),
+        ):
+            with pytest.raises(TokenError, match="未指定当前用户"):
+                await svc.get_valid_baoquan_token(credential_id=7)
+
+        mock_org.get_credential.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_credential_id_other_lawyer_rejected(self) -> None:
+        """100-be-core-2：凭证归属与 lawyer_id 不一致时拒绝。"""
+        svc = BaoquanTokenService()
+        credential = MagicMock()
+        credential.lawyer_id = 1
+        credential.account = "placeholder-acct"
+        mock_org = MagicMock()
+        mock_org.get_credential = MagicMock(return_value=credential)
+
+        with (
+            patch("apps.core.services.wiring.get_organization_service", return_value=mock_org),
+            patch("apps.core.services.wiring.get_court_token_store_service", return_value=MagicMock()),
+        ):
+            with pytest.raises(TokenError, match="无权使用该法院凭证"):
+                await svc.get_valid_baoquan_token(credential_id=7, lawyer_id=2)
+
+    @pytest.mark.asyncio
+    async def test_credential_id_owner_returns_cached_token(self) -> None:
+        """100-be-core-2：凭证归属一致时正常返回缓存 Token。"""
+        svc = BaoquanTokenService()
+        credential = MagicMock()
+        credential.lawyer_id = 1
+        credential.account = "placeholder-acct"
+        mock_org = MagicMock()
+        mock_org.get_credential = MagicMock(return_value=credential)
+        token_info = MagicMock()
+        token_info.token = "eyJhbGciOiJIUzUxMiJ9.cached_token"
+        token_info.account = "placeholder-acct"
+        mock_token_store = MagicMock()
+        mock_token_store.get_latest_valid_token_internal = MagicMock(return_value=token_info)
+
+        with (
+            patch("apps.core.services.wiring.get_organization_service", return_value=mock_org),
+            patch("apps.core.services.wiring.get_court_token_store_service", return_value=mock_token_store),
+        ):
+            result = await svc.get_valid_baoquan_token(credential_id=7, lawyer_id=1)
+
+        assert result == "eyJhbGciOiJIUzUxMiJ9.cached_token"
+
 
 class TestTryHttpBaoquanToken:
     """测试 _try_http_baoquan_token。"""
