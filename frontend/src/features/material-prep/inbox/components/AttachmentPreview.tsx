@@ -25,8 +25,9 @@ const ZOOM_STEPS = [1, 1.5, 2] as const
  * 页面组件带 OCR、框选、切分）。所以本弹窗刻意只做四件事：看、翻页、缩放、下载。
  *
  * 预览不再走居中弹窗：消息详情里通过 `embedded` 嵌在内容流的卡片中（外层给定
- * 明确高度，查看器内部自己滚动），列表行/卡片墙的独立调用方保持原样。翻页、
- * 缩放、下载与多附件切换逻辑不变。
+ * 明确高度，查看器内部自己滚动）。embedded 时不重复渲染标题栏与左侧附件栏，
+ * 只保留 sr-only 文件名、右上角浮层关闭按钮与底部翻页/缩放工具条（下载与多附件
+ * 切换统一在上方附件清单里）；列表行/卡片墙的独立调用方保持原样。
  *
  * 三条不许违反的约束：
  * 1. **不标已读**。打开预览不等于「我看过这条消息了」——收件箱的未读是按消息
@@ -104,20 +105,35 @@ export function AttachmentPreview({
       aria-label="附件预览"
       className={cn(
         'flex h-full min-h-0 w-full min-w-0 flex-col gap-0 overflow-hidden',
-        embedded && 'bg-card',
+        embedded && 'relative bg-card',
       )}
       onKeyDown={onKeyDown}
     >
-      <PreviewHeader
-        subject={embedded ? '' : target.subject}
-        attachment={attachment}
-        onDownload={() => attachment && void opener.run(attachment.part_index, 'download')}
-        downloading={opener.pending?.kind === 'download'}
-        onClose={onClose}
-      />
+      {embedded ? (
+        <>
+          <h2 className="sr-only">{attachment ? attachmentDisplayName(attachment) : '附件'}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭预览"
+            title="关闭预览"
+            className="absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-ctl border border-border bg-card/90 text-muted-foreground shadow-sm transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <span className="text-lead leading-none">×</span>
+          </button>
+        </>
+      ) : (
+        <PreviewHeader
+          subject={target.subject}
+          attachment={attachment}
+          onDownload={() => attachment && void opener.download(attachment.part_index)}
+          downloading={opener.pending !== null}
+          onClose={onClose}
+        />
+      )}
 
       <div className="flex min-h-0 flex-1">
-        {switchable && (
+        {!embedded && switchable && (
           <PreviewRail
             messageId={target.messageId}
             attachments={target.attachments}

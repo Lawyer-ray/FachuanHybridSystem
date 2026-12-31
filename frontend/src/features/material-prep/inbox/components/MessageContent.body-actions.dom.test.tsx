@@ -400,6 +400,37 @@ describe('MessageContent：附件清单', () => {
     vi.unstubAllGlobals()
   })
 
+  it('附件行控件已融合：无眼睛/新窗口按钮、每份只有一个下载、预览区无重复下载与左栏', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(
+      detail({
+        id: 98,
+        subject: '送达回证',
+        body_text: '正文',
+        attachments: [
+          attachment({ filename: '回证.pdf', original_filename: '回证.pdf', part_index: 0 }),
+          attachment({ filename: '证据清单.pdf', original_filename: '证据清单.pdf', part_index: 1 }),
+        ],
+      }),
+    )
+    renderContent(row({ id: 98 }))
+
+    const root = await screen.findByRole('region', { name: '附件预览' })
+    const list = screen.getByRole('list', { name: '附件清单' })
+
+    expect(screen.queryByRole('button', { name: '预览附件' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '在新窗口打开附件' })).toBeNull()
+    expect(within(list).getAllByRole('button', { name: '下载附件' })).toHaveLength(2)
+    // 预览卡片不再重复 header：没有第二条下载按钮，也没有多附件左侧栏
+    expect(within(root).queryByRole('button', { name: '下载' })).toBeNull()
+    expect(root.querySelector('header')).toBeNull()
+    expect(screen.queryByRole('complementary')).toBeNull()
+    // 读屏/测试仍能拿到当前预览的文件名（sr-only heading）
+    expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    // 当前预览的附件行有语义高亮
+    expect(within(list).getByRole('button', { name: /回证\.pdf/ }).getAttribute('aria-current')).toBe('true')
+    expect(within(list).getByRole('button', { name: /证据清单\.pdf/ }).getAttribute('aria-current')).toBe('false')
+  })
+
   it('多附件：自动预览第一份 PDF（只取第一份字节）；点第二份切过去且页码归零', async () => {
     apiMock.getInboxMessage.mockResolvedValue(
       detail({
@@ -416,6 +447,8 @@ describe('MessageContent：附件清单', () => {
 
     const root = await screen.findByRole('region', { name: '附件预览' })
     expect(within(root).getByRole('heading', { name: '回证.pdf' })).toBeTruthy()
+    // embedded 不渲染左侧预览栏：多附件切换统一靠上方附件清单
+    expect(screen.queryByRole('complementary')).toBeNull()
     await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(92, 0))
     // 只预取当前选中那一份，不预取第二份
     expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledTimes(1)
@@ -431,6 +464,7 @@ describe('MessageContent：附件清单', () => {
     await waitFor(() =>
       expect(within(root).getByRole('heading', { name: '证据清单.pdf' })).toBeTruthy(),
     )
+    expect(within(list).getByRole('button', { name: /证据清单\.pdf/ }).getAttribute('aria-current')).toBe('true')
     await waitFor(() => expect(apiMock.fetchAttachmentBytes).toHaveBeenCalledWith(92, 1))
     expect(await screen.findByText('1 / 3')).toBeTruthy()
   })
