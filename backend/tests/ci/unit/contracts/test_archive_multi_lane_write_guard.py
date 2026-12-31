@@ -114,3 +114,70 @@ class TestSyncCaseMaterials:
 
         assert resp.status_code == 404
         ensure.assert_awaited_once()
+
+
+# ── 073-be-contracts-2：补齐其余归档写端点的多栏拒写覆盖 ─────────────────────
+
+_MORE_WRITE_CASES: list[tuple[str, str, str, Any]] = [
+    ("post", "/archive/confirm", "contracts.archive.confirm", None),
+    ("post", "/archive/scale-to-a4", "contracts.archive.scale_to_a4", None),
+    ("post", "/archive/toggle-compact", "contracts.archive.toggle_compact", None),
+    ("post", "/archive/generate-work-log", "contracts.archive.generate_work_log", None),
+    ("post", "/archive/detect-supervision-card", "contracts.archive.detect_supervision_card", None),
+    ("post", "/archive/reorder", "contracts.archive.reorder", {"orders": {}}),
+    ("post", "/archive/materials/9/move", "contracts.archive.move_material", {"target_code": "x"}),
+    ("delete", "/archive/materials/9", "contracts.archive.delete_material", None),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "endpoint", "payload"), _MORE_WRITE_CASES)
+class TestArchiveWriteEndpointsMultiLane:
+    def test_multi_lane_agent_is_refused_before_access_check(
+        self, client: DjangoTestClient, multi_session: str, method: str, path: str, endpoint: str, payload: Any
+    ) -> None:
+        ensure = _access_check()
+        url = f"/api/v1/contracts/1{path}"
+        kwargs: dict[str, Any] = {"headers": {"x-fachuan-session": multi_session}}
+        if payload is not None:
+            kwargs["data"] = payload
+            kwargs["content_type"] = "application/json"
+        with patch("apps.contracts.api.archive_api._ensure_contract_access", ensure):
+            resp = getattr(client, method)(url, **kwargs)
+
+        assert resp.status_code == 409, resp.content
+        body = resp.json()
+        assert body["code"] == MULTI_LANE_WRITE_CODE
+        assert body["errors"]["endpoint"] == endpoint
+        ensure.assert_not_awaited()
+
+    def test_lawyer_without_header_passes(
+        self, client: DjangoTestClient, multi_session: str, method: str, path: str, endpoint: str, payload: Any
+    ) -> None:
+        ensure = _access_check()
+        url = f"/api/v1/contracts/1{path}"
+        kwargs: dict[str, Any] = {}
+        if payload is not None:
+            kwargs["data"] = payload
+            kwargs["content_type"] = "application/json"
+        with patch("apps.contracts.api.archive_api._ensure_contract_access", ensure):
+            resp = getattr(client, method)(url, **kwargs)
+
+        assert resp.status_code == 404
+        ensure.assert_awaited_once()
+
+
+class TestArchiveUploadMultiLane:
+    def test_upload_refused_before_reading_file(self, client: DjangoTestClient, multi_session: str) -> None:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        ensure = _access_check()
+        upload = SimpleUploadedFile("a.pdf", b"%PDF-1.4", content_type="application/pdf")
+        with patch("apps.contracts.api.archive_api._ensure_contract_access", ensure):
+            resp = client.post(
+                "/api/v1/contracts/1/archive/upload",
+                {"category": "lt_7", "file": upload},
+                headers={"x-fachuan-session": multi_session},
+            )
+        assert resp.status_code == 409, resp.content
+        assert resp.json()["errors"]["endpoint"] == "contracts.archive.upload"
+        ensure.assert_not_awaited()

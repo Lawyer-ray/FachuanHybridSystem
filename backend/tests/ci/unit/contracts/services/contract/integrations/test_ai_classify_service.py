@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from apps.contracts.models import ContractFolderScanStatus
+from apps.core.exceptions import ValidationException
 from apps.contracts.services.contract.integrations.ai_classify_service import (
     apply_suggestion,
     parse_llm_items,
@@ -215,8 +216,9 @@ class TestRunAIClassifyTask:
             },
         ]
 
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=True)
     @patch(f"{_MODULE}.ContractFolderScanSession")
-    def test_classifies_and_writes_back(self, MockSession):
+    def test_classifies_and_writes_back(self, MockSession, _egress):
         session = _make_session(self._candidates())
         MockSession.objects.select_related.return_value.filter.return_value.first.return_value = session
         llm = _fake_llm(
@@ -245,8 +247,9 @@ class TestRunAIClassifyTask:
         assert payload["ai_classify_result"]["classified"] == 1
         assert payload["ai_classify_result"]["targets"] == 1
 
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=True)
     @patch(f"{_MODULE}.ContractFolderScanSession")
-    def test_llm_failure_keeps_candidates_and_returns_completed(self, MockSession):
+    def test_llm_failure_keeps_candidates_and_returns_completed(self, MockSession, _egress):
         session = _make_session(self._candidates())
         MockSession.objects.select_related.return_value.filter.return_value.first.return_value = session
 
@@ -264,8 +267,9 @@ class TestRunAIClassifyTask:
         assert payload["candidates"][0]["archive_item_code"] == ""
         assert payload["candidates"][0]["selected"] is False
 
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=True)
     @patch(f"{_MODULE}.ContractFolderScanSession")
-    def test_invalid_suggestion_counts_as_invalid(self, MockSession):
+    def test_invalid_suggestion_counts_as_invalid(self, MockSession, _egress):
         session = _make_session(self._candidates())
         MockSession.objects.select_related.return_value.filter.return_value.first.return_value = session
         llm = _fake_llm([{"index": 1, "category": "case_material", "archive_item_code": "lt_404"}])
@@ -278,12 +282,33 @@ class TestRunAIClassifyTask:
         assert payload["ai_classify_result"]["invalid"] == 1
         assert payload["candidates"][0]["archive_item_code"] == ""
 
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=True)
     @patch(f"{_MODULE}.ContractFolderScanSession")
-    def test_missing_session_is_noop(self, MockSession):
+    def test_missing_session_is_noop(self, MockSession, _egress):
         MockSession.objects.select_related.return_value.filter.return_value.first.return_value = None
         svc = _make_service()
         svc.run_ai_classify_task(session_id=str(uuid4()))
         MockSession.objects.filter.return_value.update.assert_not_called()
+
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=False)
+    @patch(f"{_MODULE}.ContractFolderScanSession")
+    def test_external_model_rejected_at_task_time(self, MockSession, _egress):
+        """076-be-contracts-3：任务执行时再查外发闸门，非本地平台不调 LLM。"""
+        session = _make_session(self._candidates())
+        MockSession.objects.select_related.return_value.filter.return_value.first.return_value = session
+        called: list[str] = []
+
+        def _llm(*, prompt: str, system_prompt: str, model_id: str) -> str:
+            called.append(model_id)
+            return "[]"
+
+        svc = _make_service(_llm)
+        svc.run_ai_classify_task(session_id=str(session.id), model_id="public-model")
+
+        assert called == []
+        final_kwargs = MockSession.objects.filter.return_value.update.call_args_list[-1].kwargs
+        assert final_kwargs["status"] == ContractFolderScanStatus.COMPLETED
+        assert "AI_CLASSIFY_EXTERNAL_BLOCKED" in final_kwargs["error_message"] or "AI 分类失败" in final_kwargs["error_message"]
 
 
 # ── start_ai_classify 状态守卫 ─────────────────────────────────────
@@ -300,3 +325,49 @@ class TestStartAIClassify:
         svc = _make_service()
         with pytest.raises(ValidationException, match="仅扫描完成"):
             svc.start_ai_classify(contract_id=1, session_id=uuid4())
+
+    @patch(f"{_MODULE}.ai_classify_egress_allowed", return_value=False)
+    @patch(f"{_MODULE}.ContractFolderScanSession")
+    def test_rejects_external_model_before_claiming_session(self, MockSession, _egress):
+        """076-be-contracts-3：任意公网 model_id 在抢占会话/投任务之前即被 400 拒绝。"""
+        session = MagicMock()
+        session.status = ContractFolderScanStatus.COMPLETED
+        session.id = uuid4()
+        MockSession.objects.get.return_value = session
+        svc = _make_service()
+        with pytest.raises(ValidationException) as exc:
+            svc.start_ai_classify(contract_id=1, session_id=uuid4(), model_id="public-model")
+        assert exc.value.code == "AI_CLASSIFY_EXTERNAL_BLOCKED"
+        MockSession.objects.filter.return_value.update.assert_not_called()
+
+    def test_egress_allowed_only_for_local_private_provider(self):
+        from apps.contracts.services.contract.integrations.ai_classify_service import ai_classify_egress_allowed
+
+        base_url_resolved = MagicMock()
+        base_url_resolved.default_model = "local-model"
+        provider = MagicMock()
+        provider.base_url = "http://127.0.0.1:8000/v1"
+        provider.fallback_models = []
+        with (
+            patch("apps.core.llm.config.LLMConfig.get_openai_compatible_provider", return_value=provider),
+        ):
+            assert ai_classify_egress_allowed("local-model") is True
+        provider.base_url = "https://api.example.com/v1"
+        with (
+            patch("apps.core.llm.config.LLMConfig.get_openai_compatible_provider", return_value=provider),
+        ):
+            assert ai_classify_egress_allowed("public-model") is False
+
+    def test_build_prompt_scrubs_pii(self):
+        from apps.contracts.services.contract.integrations.ai_classify_service import build_prompt
+
+        prompt = build_prompt(
+            batch=[{"source_path": "/root/张三 13800138000/身份证110101199003071234.pdf", "filename": "身份证110101199003071234.pdf"}],
+            contract_name="张三 13800138000",
+            archive_category="litigation",
+            item_options=[],
+            scan_folder="/root",
+        )
+        assert "13800138000" not in prompt
+        assert "110101199003071234" not in prompt
+        assert "138****8000" in prompt

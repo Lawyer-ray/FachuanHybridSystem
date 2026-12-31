@@ -417,8 +417,12 @@ class ContractBatchFolderBindingService:
         from apps.cloud_storage.factory import create_provider_from_account
         from apps.cloud_storage.models import CloudStorageAccount
 
+        try:
+            account_id = int(storage_account_id)
+        except (TypeError, ValueError) as exc:
+            raise ValidationException(message="云存储账号ID无效") from exc
         account = CloudStorageAccount.objects.filter(
-            id=int(storage_account_id),
+            id=account_id,
             storage_type=storage_type,
             is_active=True,
         ).first()
@@ -581,9 +585,21 @@ class ContractBatchFolderBindingService:
     # ------------------------------------------------------------------
 
     def _ensure_accessible_directory(self, folder_path: str) -> Path:  # pragma: no cover
-        path = Path(folder_path).expanduser().resolve()
-        if not path.exists() or not path.is_dir():
-            raise ValidationException(message="目录不可访问: %(path)s" % {"path": folder_path})
+        """目录可访问 + 必须落在允许浏览根内（070-be-contracts-1，与 browse_policy 同源）。
+
+        原实现只做 expanduser().resolve()+exists/is_dir，任意 root_path 都能被列举并写入
+        全局预设；现在统一走 ``FolderBrowsePolicy.resolve_under_allowed_roots``（同时覆盖
+        网络路径拒收、符号链接解析、允许根校验）。
+        """
+        from apps.core.filesystem.browse_policy import FolderBrowsePolicy
+
+        try:
+            path = FolderBrowsePolicy().resolve_under_allowed_roots(str(folder_path))
+        except ValidationException as exc:
+            raise ValidationException(
+                message="目录不可访问或不在允许范围内: %(path)s" % {"path": folder_path},
+                code=exc.code or "BROWSE_FORBIDDEN",
+            ) from exc
         return path
 
     def _normalize_text(self, value: str) -> str:
