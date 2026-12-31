@@ -468,6 +468,45 @@ class TestContractConflictCheckService:
 
         assert result.verdict is ConflictVerdict.REVIEW
         assert result.hits[0].manager_is_me is False
+        assert result.hits[0].manager_is_teammate is False
+
+    def test_teammate_open_case_is_not_a_conflict(self) -> None:
+        """同侧在办、负责人是同律师团队成员 → 视同自己经手，无冲突。"""
+        client = _FakeConflictClient(
+            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", manager_name="王律师")]}
+        )
+        service, _ = _service(client)
+
+        result = service.check(
+            lawyer_id=1,
+            names=["北京某某有限公司"],
+            side=_PRINCIPAL,
+            viewer_name="李律师",
+            teammate_names=["王律师"],
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert result.hits[0].manager_is_teammate is True
+        assert result.hits[0].manager_is_me is False
+        assert "律师团队" in result.advice
+
+    def test_non_teammate_names_do_not_exempt(self) -> None:
+        """名单里没有负责人（如仅同业务团队）→ 仍要核（fail-closed）。"""
+        client = _FakeConflictClient(
+            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", manager_name="王律师")]}
+        )
+        service, _ = _service(client)
+
+        result = service.check(
+            lawyer_id=1,
+            names=["北京某某有限公司"],
+            side=_PRINCIPAL,
+            viewer_name="李律师",
+            teammate_names=["赵律师"],
+        )
+
+        assert result.verdict is ConflictVerdict.REVIEW
+        assert result.hits[0].manager_is_teammate is False
 
     def test_multiple_clients_in_one_case_is_not_a_blocking_conflict(self) -> None:
         """一案多客户：客户字段只填了其中一人，另一个人的 OA 标注仍是「客户名称」。
@@ -581,5 +620,6 @@ class TestContractConflictCheckService:
                 "card_no": "",
                 "party_type": "",
                 "manager_is_me": False,
+                "manager_is_teammate": False,
             }
         ]

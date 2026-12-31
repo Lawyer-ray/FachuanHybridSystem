@@ -19,6 +19,7 @@ from apps.contracts.services.contract.conflict.verdict import (
     degraded_result,
     is_natural_person_name,
     is_status_open,
+    manager_is_teammate,
     manager_is_viewer,
     matched_party_type,
     merge_hits,
@@ -38,6 +39,7 @@ def _hit(
     customer_name: str = "北京某某有限公司",
     manager_name: str = "王律师",
     manager_is_me: bool = False,
+    manager_is_teammate: bool = False,
 ) -> ConflictHit:
     return ConflictHit(
         role=role,
@@ -48,6 +50,7 @@ def _hit(
         status_open=status_open,
         manager_name=manager_name,
         manager_is_me=manager_is_me,
+        manager_is_teammate=manager_is_teammate,
         relation="原告",
         apptype="诉讼",
         card_no="",
@@ -199,6 +202,31 @@ class TestManagerIsViewer:
         assert manager_is_viewer("", "") is False
 
 
+class TestManagerIsTeammate:
+    """负责人是不是同律师团队成员：只做归一后的相等，未知 / 空名单一律 False。"""
+
+    def test_same_name_matches(self) -> None:
+        assert manager_is_teammate("王律师", ["王律师", "李律师"]) is True
+
+    def test_ignores_blank_and_bracket_width(self) -> None:
+        assert manager_is_teammate(" 王律师（合伙人） ", ["王律师(合伙人)"]) is True
+        assert manager_is_teammate(" 王 律 师 ", ["王律师"]) is True
+
+    def test_not_in_list_is_false(self) -> None:
+        assert manager_is_teammate("王律师", ["李律师"]) is False
+
+    @pytest.mark.parametrize("manager", ["", "   "])
+    def test_empty_manager_never_matches(self, manager: str) -> None:
+        assert manager_is_teammate(manager, ["王律师", ""]) is False
+
+    @pytest.mark.parametrize("teammates", [[], [""], ["   "]], ids=["empty", "blank", "spaces"])
+    def test_empty_or_blank_names_never_match(self, teammates: list[str]) -> None:
+        assert manager_is_teammate("王律师", teammates) is False
+
+    def test_none_elements_are_ignored(self) -> None:
+        assert manager_is_teammate("王律师", [None, "李律师"]) is False  # type: ignore[list-item]
+
+
 class TestToHit:
     def test_fills_role_and_status_open(self) -> None:
         row = ConflictProjectRow(
@@ -217,6 +245,7 @@ class TestToHit:
         assert hit.role is HitRole.OUR_CLIENT
         assert hit.status_open is True
         assert hit.manager_is_me is True  # 这行案子的负责人就是查看的人
+        assert hit.manager_is_teammate is False
         assert hit.to_dict() == {
             "role": "本所客户",
             "project_name": "某某买卖合同纠纷",
@@ -230,7 +259,25 @@ class TestToHit:
             "card_no": "",
             "party_type": "",
             "manager_is_me": True,
+            "manager_is_teammate": False,
         }
+
+    def test_marks_teammate_manager(self) -> None:
+        row = ConflictProjectRow(
+            project_no="JN2026-0002",
+            project_name="某某买卖合同纠纷",
+            customer_name="张三",
+            status="在办中",
+            manager_name="王律师",
+            apptype="诉讼",
+            relation="原告",
+            card_no="",
+        )
+
+        hit = to_hit(row, query_name="张三", viewer_name="别人", teammate_names=["李律师", "王律师"])
+
+        assert hit.manager_is_me is False
+        assert hit.manager_is_teammate is True
 
 
 class TestDecide:
@@ -304,6 +351,27 @@ class TestDecide:
 
         assert result.verdict is ConflictVerdict.BLOCK
 
+    @pytest.mark.parametrize(("side", "role"), [(_PRINCIPAL, HitRole.OUR_CLIENT), (_OPPOSING, HitRole.ADVERSE_PARTY)])
+    def test_same_side_open_case_handled_by_teammate_is_not_a_conflict(self, side: str, role: HitRole) -> None:
+        """同侧在办 + 负责人是同律师团队成员 = 视同自己经手，不算冲突（不等于本人经手）。"""
+        result = decide(
+            side=side,
+            names=["甲有限公司"],
+            hits=[
+                _hit(
+                    role=role,
+                    status_open=True,
+                    manager_name="王律师",
+                    manager_is_me=False,
+                    manager_is_teammate=True,
+                )
+            ],
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert "律师团队" in result.advice
+        assert "你自己经手" not in result.advice
+
     def test_block_wins_over_approve_and_review(self) -> None:
         hits = [
             _hit(role=HitRole.OUR_CLIENT, status_open=False, project_no="P-1"),
@@ -318,6 +386,54 @@ class TestDecide:
         hits = [_hit(role=HitRole.ADVERSE_PARTY, status_open=True)]
 
         assert decide(side="BENEFICIARY", names=["甲有限公司"], hits=hits).verdict is ConflictVerdict.BLOCK
+
+    @pytest.mark.parametrize(
+        ("side", "role", "status_open", "expected"),
+        [
+            (_PRINCIPAL, HitRole.ADVERSE_PARTY, True, ConflictVerdict.BLOCK),
+            (_PRINCIPAL, HitRole.ADVERSE_PARTY, False, ConflictVerdict.APPROVE),
+            (_OPPOSING, HitRole.OUR_CLIENT, True, ConflictVerdict.BLOCK),
+            (_OPPOSING, HitRole.OUR_CLIENT, False, ConflictVerdict.APPROVE),
+        ],
+    )
+    def test_teammate_manager_never_softens_a_real_conflict(
+        self, side: str, role: HitRole, status_open: bool, expected: ConflictVerdict
+    ) -> None:
+        """对立面不因同团队放宽：同团队经手的对立面在办照样 block，已结仍 approve。"""
+        result = decide(
+            side=side,
+            names=["甲有限公司"],
+            hits=[
+                _hit(
+                    role=role,
+                    status_open=status_open,
+                    manager_name="王律师",
+                    manager_is_me=False,
+                    manager_is_teammate=True,
+                )
+            ],
+        )
+
+        assert result.verdict is expected
+
+    def test_own_case_takes_own_advice_even_when_also_teammate(self) -> None:
+        """本人负责（即使名字也在团队名单里）→ 仍用「你自己经手」文案。"""
+        result = decide(
+            side=_PRINCIPAL,
+            names=["甲有限公司"],
+            hits=[
+                _hit(
+                    role=HitRole.OUR_CLIENT,
+                    status_open=True,
+                    manager_name="李律师",
+                    manager_is_me=True,
+                    manager_is_teammate=True,
+                )
+            ],
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert "你自己经手" in result.advice
 
     def test_natural_person_same_name_multiple_hits_is_at_least_review(self) -> None:
         hits = [
@@ -401,6 +517,7 @@ class TestResultContract:
             "card_no",
             "party_type",
             "manager_is_me",
+            "manager_is_teammate",
         }
         assert payload["hits"][0]["role"] == "案中他方"
 

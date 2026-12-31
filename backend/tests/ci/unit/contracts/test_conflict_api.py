@@ -42,11 +42,12 @@ class _StubResult:
 
 
 class _CapturingService:
-    """替掉服务层：只记录 API 层交来的 ``names`` 与 ``site_name``。"""
+    """替掉服务层：只记录 API 层交来的 ``names`` / ``site_name`` / ``teammate_names``。"""
 
     def __init__(self, captured: list[list[str]], site_names: list[str | None] | None = None) -> None:
         self._captured = captured
         self._site_names = site_names if site_names is not None else []
+        self._teammate_names: list[set[str]] = []
 
     def check(
         self,
@@ -55,10 +56,12 @@ class _CapturingService:
         names: list[str],
         side: str,
         viewer_name: str | None = None,
+        teammate_names: list[str] | set[str] | None = None,
         site_name: str | None = None,
     ) -> _StubResult:
         self._captured.append(list(names))
         self._site_names.append(site_name)
+        self._teammate_names.append(set(teammate_names or ()))
         return _StubResult()
 
 
@@ -83,6 +86,30 @@ def test_site_name_is_forwarded_to_service(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert captured == [[RAW]]
     assert site_names == ["某律所OA"]
+
+
+def test_teammate_names_resolved_from_login_user_are_forwarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """API 层把登录用户的律师团队成员名传给服务层（不接前端传）。"""
+    captured: list[list[str]] = []
+    service = _CapturingService(captured)
+    monkeypatch.setattr(conflict_api, "ContractConflictCheckService", lambda: service)
+    monkeypatch.setattr(conflict_api, "teammate_names_of_lawyer", lambda user: {"王律师"})
+
+    asyncio.run(check_contract_conflicts(_FakeRequest(), ConflictCheckIn(names=[RAW])))
+
+    assert captured == [[RAW]]
+    assert service._teammate_names == [{"王律师"}]
+
+
+def test_no_teams_on_fake_user_yields_empty_teammate_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """轻量用户无 lawyer_teams 属性：真实解析函数返回空集，不碰 DB（fail-closed）。"""
+    captured: list[list[str]] = []
+    service = _CapturingService(captured)
+    monkeypatch.setattr(conflict_api, "ContractConflictCheckService", lambda: service)
+
+    asyncio.run(check_contract_conflicts(_FakeRequest(), ConflictCheckIn(names=[RAW])))
+
+    assert service._teammate_names == [set()]
 
 
 def test_keeps_raw_name_while_dropping_only_blank_entries(monkeypatch: pytest.MonkeyPatch) -> None:
