@@ -37,6 +37,7 @@ class ImageRotationService:
         images: list[dict[str, Any]],
         paper_size: str = "original",
         rename_map: dict[str, str] | None = None,
+        job_id: str | None = None,
     ) -> dict[str, Any]:
         if not images:
             return {"success": False, "message": "没有图片需要导出"}
@@ -47,7 +48,7 @@ class ImageRotationService:
             return {"success": False, "message": "所有图片处理失败", "errors": errors}
 
         try:
-            zip_url = generate_zip(processed_images=processed_images)
+            zip_url = generate_zip(processed_images=processed_images, job_id=job_id)
             result: dict[str, Any] = {"success": True, "zip_url": zip_url}
             if errors:
                 result["warnings"] = errors
@@ -84,7 +85,9 @@ class ImageRotationService:
 
         return processed_images, errors
 
-    def export_as_pdf(self, pages: list[dict[str, Any]], paper_size: str = "original") -> dict[str, Any]:
+    def export_as_pdf(
+        self, pages: list[dict[str, Any]], paper_size: str = "original", job_id: str | None = None
+    ) -> dict[str, Any]:
         if not pages:
             return {"success": False, "message": "没有页面需要导出"}
 
@@ -106,7 +109,7 @@ class ImageRotationService:
             return {"success": False, "message": "所有页面处理失败", "errors": errors}
 
         try:
-            pdf_url = generate_pdf(processed_images=processed_images)
+            pdf_url = generate_pdf(processed_images=processed_images, job_id=job_id)
             result = {"success": True, "pdf_url": pdf_url}
             if errors:
                 result["warnings"] = errors

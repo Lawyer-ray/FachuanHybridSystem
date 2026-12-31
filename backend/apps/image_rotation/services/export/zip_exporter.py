@@ -17,7 +17,9 @@ from apps.image_rotation.services import storage
 logger = logging.getLogger("apps.image_rotation")
 
 
-def generate_zip(*, processed_images: list[tuple[str, bytes, str]]) -> str:  # pragma: no cover
+def generate_zip(
+    *, processed_images: list[tuple[str, bytes, str]], job_id: str | None = None
+) -> str:  # pragma: no cover
     zip_filename = storage.build_zip_filename()
 
     buffer = io.BytesIO()
@@ -31,7 +33,7 @@ def generate_zip(*, processed_images: list[tuple[str, bytes, str]]) -> str:  # p
             unique_filename = _get_unique_filename(safe_filename, used_names)
             zf.writestr(unique_filename, image_bytes)
 
-    rel_path = storage.export_rel_path(zip_filename)
+    rel_path = storage.job_export_rel_path(job_id, zip_filename) if job_id else storage.export_rel_path(zip_filename)
     default_storage.save(rel_path, ContentFile(buffer.getvalue()))
 
     logger.info(
@@ -41,6 +43,8 @@ def generate_zip(*, processed_images: list[tuple[str, bytes, str]]) -> str:  # p
             "file_count": len(processed_images),
         },
     )
+    if job_id:
+        return f"{storage.settings.MEDIA_URL}{rel_path}"
     return storage.to_media_url(zip_filename)
 
 

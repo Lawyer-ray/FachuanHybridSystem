@@ -69,6 +69,7 @@ window.ImageRotationExport = (function () {
 
             var formData = new FormData();
             formData.append('paper_size', this.paperSize);
+            if (this.currentJobId) { formData.append('job_id', this.currentJobId); }
 
             for (var j = 0; j < pagesData.length; j++) {
                 var pageData = pagesData[j];
@@ -168,6 +169,7 @@ window.ImageRotationExport = (function () {
 
             var formData = new FormData();
             formData.append('paper_size', this.paperSize);
+            if (this.currentJobId) { formData.append('job_id', this.currentJobId); }
             if (Object.keys(renameMap).length > 0) {
                 formData.append('rename_map', JSON.stringify(renameMap));
             }
