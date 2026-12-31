@@ -10,8 +10,8 @@ from django.utils import timezone
 
 from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
 from apps.core.interfaces import ServiceLocator
-from apps.core.tasking.submission import long_cluster_name
 from apps.core.llm.config import LLMConfig
+from apps.core.tasking.submission import long_cluster_name
 from apps.legal_research.models import (
     LegalResearchResult,
     LegalResearchSearchMode,
@@ -52,8 +52,10 @@ class LegalResearchTaskService:  # pragma: no cover
         if user is None:
             raise PermissionDenied(message="请先登录", code="PERMISSION_DENIED")
 
-        if not user.is_superuser and credential.lawyer.law_firm_id != user.law_firm_id:
-            raise PermissionDenied(message="无权限使用该账号凭证", code="PERMISSION_DENIED")
+        # fail-closed 归属校验（双方 law_firm_id 同为 None 也不得放行，见 credential_resolver）
+        from apps.legal_research.services.credential_resolver import ensure_credential_firm_access
+
+        ensure_credential_firm_access(user=user, credential=credential)
 
         if not self._is_weike_credential(credential):
             raise ValidationException("当前仅支持wkxx账号，请选择wkxx凭证")
@@ -272,7 +274,15 @@ def _check_permission(*, task: LegalResearchTask, user: Any | None) -> None:  # 
     # 元典任务的 credential 为空（Key 在 SystemConfig，律所级），不能靠账号归属判全。
     # 先用 credential_id 判空再取关联对象：null 时不多打一次查询，且 mypy 能收窄类型。
     credential = task.credential if task.credential_id else None
-    if credential is not None and credential.lawyer.law_firm_id == user.law_firm_id:
+    if credential is not None:
+        from apps.legal_research.services.credential_resolver import ensure_credential_firm_access
+
+        ensure_credential_firm_access(
+            user=user,
+            credential=credential,
+            forbidden_message="无权限访问该任务",
+            forbidden_code="PERMISSION_DENIED",
+        )
         return
 
     raise PermissionDenied(message="无权限访问该任务", code="PERMISSION_DENIED")

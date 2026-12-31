@@ -34,6 +34,8 @@ from typing import Any
 
 from django.db.models import Q
 
+from apps.core.exceptions import PermissionDenied
+
 #: 判"这是威科先行凭证"的唯一口径。
 #:
 #: 同时看 `site_name` 与 `url`：现有数据两者都不完全可靠（有的站点名写 "wkxx"、
@@ -76,4 +78,38 @@ def resolve_weike_credential_id(*, user: Any, explicit: int | None = None) -> in
     return int(row) if row else None
 
 
-__all__ = ["WEIKE_FILTER", "resolve_weike_credential_id"]
+def ensure_credential_firm_access(
+    *,
+    user: Any,
+    credential: Any,
+    forbidden_message: str = "无权限使用该账号凭证",
+    forbidden_code: str = "PERMISSION_DENIED",
+) -> None:
+    """凭证归属校验的唯一口径（fail-closed，安全审计 A-07 / 159-be-legal_research-1）。
+
+    非超管必须同时满足：
+
+    - 用户与凭证属主都挂了律所（``law_firm_id`` 非 ``None``）；
+    - 两者 ``law_firm_id`` 相等。
+
+    为什么必须显式拒 ``None``：``Lawyer.law_firm`` 可空，直接写
+    ``credential.lawyer.law_firm_id != user.law_firm_id`` 时两个未挂律所的账号
+    比较结果是 ``None == None → False``（不触发拒绝），等于允许任意无律所账号
+    借用他人的威科/BARLC 凭证（跨人 NULL 绕过）。
+
+    Raises:
+        PermissionDenied: 未登录、跨律所、或任一侧未挂律所（超管除外）。
+    """
+    if user is None:
+        raise PermissionDenied(message="请先登录", code="PERMISSION_DENIED")
+    if getattr(user, "is_superuser", False):
+        return
+
+    lawyer = getattr(credential, "lawyer", None)
+    credential_firm_id = getattr(lawyer, "law_firm_id", None)
+    user_firm_id = getattr(user, "law_firm_id", None)
+    if credential_firm_id is None or user_firm_id is None or credential_firm_id != user_firm_id:
+        raise PermissionDenied(message=forbidden_message, code=forbidden_code)
+
+
+__all__ = ["WEIKE_FILTER", "ensure_credential_firm_access", "resolve_weike_credential_id"]
