@@ -165,12 +165,15 @@ def scan_message(message: InboxMessage) -> PaymentIntake | None:
         if existing is not None:
             return existing
         candidate.save()
+    # 079-be-contracts-1：付款人姓名是银行到账邮件正文解析出的 PII，
+    # 只记「是否解析到」这一个布尔位，不把姓名写进日志（SensitiveDataFilter
+    # 的键名白名单不含 payer/payer_name，原样输出会明文落盘）。
     logger.info(
-        "生成待认领款项: intake=%s message=%s amount=%s payer=%s",
+        "生成待认领款项: intake=%s message=%s amount=%s payer_present=%s",
         candidate.pk,
         message.pk,
         candidate.amount,
-        candidate.payer_name or "-",
+        bool(candidate.payer_name),
     )
     return candidate
 

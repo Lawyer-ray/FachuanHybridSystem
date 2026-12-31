@@ -89,6 +89,11 @@ class ContractFinanceMutationService(DjangoPermsMixin):
             raise ValidationException("关键财务操作需二次确认")
         if new_payments and not confirm_finance:
             raise ValidationException("关键财务操作需二次确认")
+        if supplementary_agreements_data is not None:
+            # 077-be-contracts-1：补充协议全量 delete+create 属关键变更：需二次确认 + 管理员
+            if not confirm_finance:
+                raise ValidationException("关键财务操作需二次确认")
+            self.ensure_admin(user, message="修改补充协议需要管理员权限")
 
         user_id = getattr(user, "id", None)
 
@@ -101,11 +106,18 @@ class ContractFinanceMutationService(DjangoPermsMixin):
         if supplementary_agreements_data is not None:
             from apps.contracts.models import SupplementaryAgreement
 
+            old_count = SupplementaryAgreement.objects.filter(contract_id=contract_id).count()
             SupplementaryAgreement.objects.filter(contract_id=contract_id).delete()
             for sa_data in supplementary_agreements_data:
                 self.supplementary_agreement_service.create_supplementary_agreement(
                     contract_id=contract.id, name=sa_data.get("name"), party_ids=sa_data.get("party_ids")
                 )
+            self._log_finance_change(
+                contract_id=contract.id,
+                user_id=user_id,
+                action="update_supplementary_agreements",
+                changes={"old_count": old_count, "new_count": len(supplementary_agreements_data)},
+            )
 
         if new_payments:
             self.add_payments(contract_id=contract_id, payments_data=new_payments, user=user, confirm=True)

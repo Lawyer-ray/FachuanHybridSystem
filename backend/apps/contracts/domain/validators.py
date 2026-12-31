@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from datetime import date
 
@@ -178,6 +179,10 @@ def normalize_representation_stages(
 
 # 阶段树最多 3 级（1 / 1.1 / 1.1.2），与原型的拖动升降级上限一致
 STAGE_MAX_DEPTH = 3
+#: 18-be-contracts-3：节点总数上限，超限在展开/查重前即 400，防大 JSON 拖死 worker
+STAGE_MAX_NODES = 500
+#: 每个节点 deliverables / templates 数组上限（前端 UI 实际远小于此）
+STAGE_MAX_LIST_ITEMS = 500
 
 
 def _stage_depth(nodes: Iterable[object]) -> int:
@@ -224,6 +229,23 @@ def validate_stages(stages: object) -> list[dict]:
     if any(not isinstance(node, dict) for node in stages):
         raise ValidationException("阶段节点必须是对象", code="INVALID_STAGES_TREE")
 
+    nodes = _stage_nodes(stages)
+    if len(nodes) > STAGE_MAX_NODES:
+        raise ValidationException(
+            "阶段节点总数超过上限 %(max)d" % {"max": STAGE_MAX_NODES},
+            code="STAGES_TOO_LARGE",
+            errors={"nodes": len(nodes), "max_nodes": STAGE_MAX_NODES},
+        )
+    for node in nodes:
+        for field_name in ("deliverables", "templates"):
+            value = node.get(field_name)
+            if isinstance(value, list) and len(value) > STAGE_MAX_LIST_ITEMS:
+                raise ValidationException(
+                    "阶段数组长度超过上限 %(max)d" % {"max": STAGE_MAX_LIST_ITEMS},
+                    code="STAGES_TOO_LARGE",
+                    errors={"field": field_name, "max_items": STAGE_MAX_LIST_ITEMS},
+                )
+
     depth = _stage_depth(stages)
     if depth > STAGE_MAX_DEPTH:
         raise ValidationException(
@@ -232,12 +254,13 @@ def validate_stages(stages: object) -> list[dict]:
             errors={"depth": depth, "max_depth": STAGE_MAX_DEPTH},
         )
 
-    nodes = _stage_nodes(stages)
     # 先收窄成 str：空 key 已在上一步抛错，后续判重/取值不再面对 Any | None
     keys = [str(node.get("key") or "") for node in nodes]
     if not all(keys):
         raise ValidationException("阶段 key 不能为空", code="INVALID_STAGE_KEY")
-    duplicates = sorted({k for k in keys if keys.count(k) > 1})
+    # 18-be-contracts-3：Counter O(n)，原 keys.count(k) 为 O(n²)
+    counts = Counter(keys)
+    duplicates = sorted(k for k, n in counts.items() if n > 1)
     if duplicates:
         raise ValidationException(
             "阶段 key 重复",
