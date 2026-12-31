@@ -78,6 +78,7 @@ async def create_payment(request: HttpRequest, payload: ContractPaymentIn) -> An
         note=payload.note,
         user=ctx.user,
         confirm=payload.confirm,
+        org_access=ctx.org_access,
     )
 
 
@@ -101,6 +102,7 @@ async def update_payment(
         data=data,
         user=ctx.user,
         confirm=confirm,
+        org_access=ctx.org_access,
     )
 
 
@@ -114,4 +116,5 @@ async def delete_payment(request: HttpRequest, payment_id: int, confirm: bool = 
         payment_id=payment_id,
         user=ctx.user,
         confirm=confirm,
+        org_access=ctx.org_access,
     )

@@ -130,6 +130,31 @@ class ContractPaymentService(DjangoPermsMixin):
         except ContractPayment.DoesNotExist:
             raise NotFoundError("收款记录 %(id)s 不存在" % {"id": payment_id}) from None
 
+    def _ensure_contract_finance_access(
+        self,
+        contract_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool,
+    ) -> None:
+        """收款写操作的管理员律所收敛（安全审计 083-be-contracts-1）。
+
+        ``ensure_admin`` 只判全局 is_admin/is_superuser；挂律所的管理员可见范围
+        必须与 ``ContractAccessPolicy`` 同口径（本所指派合同 + 无主合同），否则
+        可跨律所增/改/删收款。``perm_open_access`` 内部调用保持放行。
+        """
+        if perm_open_access:
+            return
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        ContractAccessPolicy().ensure_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+            message="无权限操作该合同的收款",
+        )
+
     @transaction.atomic
     def create_payment(
         self,
@@ -142,6 +167,7 @@ class ContractPaymentService(DjangoPermsMixin):
         user: Any | None = None,
         perm_open_access: bool = False,
         confirm: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> ContractPayment:  # pragma: no cover
         """
         创建收款记录
@@ -166,6 +192,7 @@ class ContractPaymentService(DjangoPermsMixin):
             NotFoundError: 合同不存在
         """
         self.ensure_admin(user, perm_open_access=perm_open_access, message="无权限")
+        self._ensure_contract_finance_access(contract_id, user, org_access, perm_open_access)
 
         # 二次确认检查
         if not confirm:
@@ -234,6 +261,7 @@ class ContractPaymentService(DjangoPermsMixin):
         user: Any | None = None,
         perm_open_access: bool = False,
         confirm: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> ContractPayment:  # pragma: no cover
         """
         更新收款记录
@@ -261,6 +289,7 @@ class ContractPaymentService(DjangoPermsMixin):
 
         # 获取收款记录
         obj = self.get_payment(payment_id)
+        self._ensure_contract_finance_access(obj.contract_id, user, org_access, perm_open_access)
 
         # 记录旧值
         old = {
@@ -352,6 +381,7 @@ class ContractPaymentService(DjangoPermsMixin):
         user: Any | None = None,
         perm_open_access: bool = False,
         confirm: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> dict[str, bool]:
         """
         删除收款记录
@@ -378,6 +408,7 @@ class ContractPaymentService(DjangoPermsMixin):
 
         # 获取收款记录
         obj = self.get_payment(payment_id)
+        self._ensure_contract_finance_access(obj.contract_id, user, org_access, perm_open_access)
         cid = obj.contract_id
         pid = obj.id
 
