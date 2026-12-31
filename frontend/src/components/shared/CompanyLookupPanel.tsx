@@ -104,7 +104,41 @@ export function CompanyLookupPanel({
   const [picked, setPicked] = useState<{
     prefill: ClientPrefill
     existing: { id: number; name: string } | null
+    autoFilled: boolean
   } | null>(null)
+  // 自动回填只对「同一 query + 同一数据源 + 同一结果」触发一次；手动改 query / 切源后重新计算
+  const autoPickedKeyRef = useRef('')
+
+  /**
+   * 取企业资料并立刻回填（不再经过「填入表单」按钮）：点击结果卡片即调用。
+   * `auto` = 唯一搜索结果自动触发；命中 `existing_client` 且 `library` 时只展示
+   * 「打开已有档案」链接，不调用 onPick（保留既有契约）。
+   */
+  const pick = useCallback(
+    async (candidate: CompanyCandidate, opts: { auto?: boolean } = {}) => {
+      const seq = ++requestSeqRef.current
+      const pickedProvider = provider
+      autoPickedKeyRef.current = `${provider}\u0000${keyword}\u0000${candidate.company_id}\u0000${candidate.company_name}`
+      setBusyId(candidate.company_id)
+      setError('')
+      try {
+        const res = await prefillCompany(candidate.company_id, { provider: pickedProvider })
+        if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
+        const existing = res.existing_client ?? null
+        setPicked({ prefill: res.prefill, existing, autoFilled: opts.auto === true })
+        // 库内已有档案的 library 入口只给链接，不自动回填（也不给手动回填按钮）
+        if (!(existing && context === 'library')) {
+          onPick({ prefill: res.prefill, existingClientId: existing?.id ?? null, companyName: res.prefill.name })
+        }
+      } catch (e) {
+        if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
+        setError(errMessage(e, '取企业资料没查成'))
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [context, keyword, onPick, provider],
+  )
 
   const search = useCallback(
     async (signal: { cancelled: boolean }, requestSignal?: AbortSignal) => {
@@ -156,22 +190,21 @@ export function CompanyLookupPanel({
     }
   }, [search, keyword])
 
-  const pick = async (candidate: CompanyCandidate) => {
-    const seq = ++requestSeqRef.current
-    const pickedProvider = provider
-    setBusyId(candidate.company_id)
-    setError('')
-    try {
-      const res = await prefillCompany(candidate.company_id, { provider: pickedProvider })
-      if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
-      setPicked({ prefill: res.prefill, existing: res.existing_client ?? null })
-    } catch (e) {
-      if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
-      setError(errMessage(e, '取企业资料没查成'))
-    } finally {
-      setBusyId(null)
+  // 唯一结果：结果从非单条变为单条且尚无选择时，自动选中并回填一次。
+  // 同一 query / 数据源 / 结果只触发一次（key 拦住「换一个」后重复触发）；手动点选会在
+  // pick() 里先写下 key，因此不会被自动回填抢跑或覆盖。
+  useEffect(() => {
+    if (phase !== 'list' || picked != null || disabled) return
+    if (items.length !== 1) {
+      autoPickedKeyRef.current = ''
+      return
     }
-  }
+    const only = items[0]!
+    const key = `${provider}\u0000${keyword}\u0000${only.company_id}\u0000${only.company_name}`
+    if (autoPickedKeyRef.current === key) return
+    autoPickedKeyRef.current = key
+    void pick(only, { auto: true })
+  }, [disabled, items, keyword, phase, pick, picked, provider])
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -244,7 +277,8 @@ export function CompanyLookupPanel({
                   type="button"
                   disabled={disabled || busyId != null}
                   onClick={() => void pick(c)}
-                  className="flex items-start gap-2 border-b border-border-light px-1 py-1.5 text-left last:border-0 enabled:hover:bg-secondary disabled:opacity-60"
+                  aria-label={`${c.company_name || '（无名称）'}：点击即回填`}
+                  className="flex items-start gap-2 border-b border-border-light px-1 py-1.5 text-left last:border-0 enabled:hover:bg-secondary enabled:active:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
                 >
                   <span className="mt-0.5 grid size-5 flex-none place-items-center rounded bg-secondary">
                     {busyId === c.company_id ? (
@@ -272,7 +306,10 @@ export function CompanyLookupPanel({
 
       {picked && phase !== 'loading' && (
         <div className="flex flex-col gap-1.5">
-          <div className="rounded-card border border-border-light bg-secondary/40 px-2 py-1.5">
+          <div
+            aria-current="true"
+            className="rounded-card border border-primary bg-secondary/40 px-2 py-1.5"
+          >
             <p className="text-small font-[560] text-foreground">{picked.prefill.name}</p>
             <p className="text-micro leading-[1.6] break-all text-muted-foreground">
               {[
@@ -290,6 +327,11 @@ export function CompanyLookupPanel({
           )}
 
           <div className="flex items-center gap-2">
+            {picked.autoFilled && (
+              <span className="rounded-tag bg-status-green-bg px-1.5 py-[1px] text-micro text-status-green-fg">
+                已自动填入
+              </span>
+            )}
             {picked.existing && context === 'library' ? (
               // 库里已有同一信用代码的档案：这里只负责把人送到那份档案，不再建第二条
               <Button asChild type="button" size="sm" variant="outline" className="h-7 px-2 text-small">
@@ -298,27 +340,15 @@ export function CompanyLookupPanel({
                 </a>
               </Button>
             ) : (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 px-2 text-small"
-                disabled={disabled}
-                onClick={() =>
-                  onPick({
-                    prefill: picked.prefill,
-                    existingClientId: picked.existing?.id ?? null,
-                    companyName: picked.prefill.name,
-                  })
-                }
-              >
-                {picked.existing ? copy.pickExisting : copy.pick}
-              </Button>
+              <span className="text-micro text-muted-foreground">已选中</span>
             )}
             <button
               type="button"
               className="text-micro underline underline-offset-2 text-muted-foreground"
-              onClick={() => setPicked(null)}
+              onClick={() => {
+                setPicked(null)
+                setError('')
+              }}
             >
               换一个
             </button>
