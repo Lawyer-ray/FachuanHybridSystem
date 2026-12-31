@@ -199,7 +199,25 @@ class ExpressQueryTaskAdmin(admin.ModelAdmin):  # pragma: no cover
     def has_delete_permission(
         self, request: HttpRequest, obj: ExpressQueryTask | None = None
     ) -> bool:  # pragma: no cover
-        return True
+        """删除必须同时满足：Django 模型 delete 权限 + 对象行级归属（管理员或创建人）。
+
+        安全审计 146-be-express_query-1：原实现恒 return True，任何 is_staff 账号
+        （即使对 express_query 无任何模型权限）都能直连 delete URL 删除他人快递任务，
+        触发 post_delete 信号物理删除邮单影像与结果 PDF（不可逆）。
+        """
+        if not super().has_delete_permission(request, obj):
+            return False
+        if obj is None:
+            return True
+        return self._can_access_task(request.user, obj)
+
+    def _can_access_task(self, user: Any, obj: ExpressQueryTask) -> bool:  # pragma: no cover
+        from apps.core.security.admin_access import is_admin_user
+
+        if is_admin_user(user):
+            return True
+        user_id = getattr(user, "id", None)
+        return bool(user_id is not None and obj.created_by_id == user_id)
 
     def get_actions(self, request: HttpRequest, action_location: Any = ...) -> dict[str, Any]:  # pragma: no cover
         actions = super().get_actions(request)
@@ -250,4 +268,13 @@ class ExpressQueryTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         return format_html('<a href="{}" target="_blank">{}</a>', obj.result_pdf.url, obj.result_pdf.name)
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[ExpressQueryTask]:  # pragma: no cover
-        return super().get_queryset(request).select_related("created_by")
+        """与 API `list_visible_tasks` 同口径：管理员看全量，其余只看自己创建的任务。"""
+        from apps.core.security.admin_access import is_admin_user
+
+        qs = super().get_queryset(request).select_related("created_by")
+        user = getattr(request, "user", None)
+        if user is None or not getattr(user, "is_authenticated", False):
+            return qs.none()
+        if is_admin_user(user):
+            return qs
+        return qs.filter(created_by=user)
