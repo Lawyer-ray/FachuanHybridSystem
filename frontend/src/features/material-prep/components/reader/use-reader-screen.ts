@@ -202,6 +202,7 @@ export function useReaderScreen() {
       onRedetectParties: redetect.redetect,
       redetectBusy: redetect.busy,
       replayEngineFocus: replay.replayEngineFocus,
+      replayCompact: replay.active,
     }
 
   return {

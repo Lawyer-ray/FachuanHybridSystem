@@ -93,8 +93,11 @@ export function projectDraftAt(
       }))
     }
   } else if (m.cutCount <= 0) {
-    segs = initialSegments(realDraft.mats).map((s) => ({
+    // 使用固定 id（'replay-rem'），保证后续逐刀切出时，未切余卷里的页卡始终复用同一 section、
+    // 绝不因 key 变化而整批卸载重载导致页面闪烁。
+    segs = initialSegments(realDraft.mats).map((s, idx) => ({
       ...s,
+      id: idx === 0 ? 'replay-rem' : `replay-rem-mat-${idx}`,
       blocks: collectBlocksForRefs(s.refs),
       md: collectMdForRefs(s.refs),
     }))
@@ -110,7 +113,7 @@ export function projectDraftAt(
       segs = [
         ...confirmed,
         {
-          id: `replay-rem-${m.cutCount}`,
+          id: 'replay-rem',
           t: '',
           fn: `${srcName.replace(/\.[^.]+$/, '')}-P${first.p}（待切余卷）`,
           fnAuto: `${srcName.replace(/\.[^.]+$/, '')}-P${first.p}（待切余卷）`,
