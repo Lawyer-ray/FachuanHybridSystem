@@ -26,6 +26,34 @@ import {
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { FolderBrowseTree } from './FolderBrowseTree'
 
+/** 外层成对引号映射：与后端 `normalize_folder_path` 同一口径，只剥首尾配对引号 */
+const OUTER_QUOTE_PAIRS: Record<string, string> = {
+  "'": "'",
+  '"': '"',
+  '`': '`',
+  '‘': '’',
+  '“': '”',
+  '「': '」',
+  '『': '』',
+  '＂': '＂',
+}
+
+/**
+ * 清理粘贴路径：去首尾空白，反复剥掉成对包裹的外层引号（终端 / Finder 复制常见）。
+ * 未闭合引号或位于路径中间的引号原样保留，仍交给后端校验。
+ */
+function normalizeFolderPathInput(raw: string): string {
+  let value = raw.trim()
+  while (value.length >= 2) {
+    const closing = OUTER_QUOTE_PAIRS[value.charAt(0)]
+    if (!closing || value.charAt(value.length - 1) !== closing) break
+    const inner = value.slice(1, -1).trim()
+    if (!inner) return ''
+    value = inner
+  }
+  return value
+}
+
 /**
  * 绑定 / 改绑**绑定文件夹**（项目=合同 / 子项目=案件）：Finder 式的目录选择。
  *
@@ -100,7 +128,7 @@ export function FolderBindDialog({
   const [navigating, setNavigating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const target = draft.trim()
+  const target = normalizeFolderPathInput(draft)
 
   /**
    * 换根的唯一入口：先取数据，再一次性提交三个 state。
@@ -129,6 +157,8 @@ export function FolderBindDialog({
 
   /** 把框里的路径当新的根：树跳过去，选中也跟过去（转到的就是选中的） */
   function jumpToDraft() {
+    if (!target) return
+    if (target !== draft) setDraft(target)
     void switchRoot(target)
   }
 
@@ -144,6 +174,7 @@ export function FolderBindDialog({
 
   async function submit() {
     if (!target || busy) return
+    if (target !== draft) setDraft(target)
     setBusy(true)
     setError(null)
     try {

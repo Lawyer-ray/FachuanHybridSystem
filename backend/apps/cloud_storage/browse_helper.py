@@ -8,6 +8,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 
+from apps.core.filesystem.path_validator import normalize_folder_path
 from apps.core.infrastructure.db_workers import parallel_db
 
 from .exceptions import CloudStorageRateLimitError
@@ -53,7 +54,7 @@ def browse_cloud_folder(
         return _error_result("云存储账号不存在", path, storage_type)
 
     provider = create_provider_from_account(account)
-    browse_path = (path or "").strip().rstrip("/") or "/"
+    browse_path = normalize_folder_path(path).rstrip("/") or "/"
 
     try:
         children = provider.list_directory(browse_path)
@@ -127,7 +128,7 @@ async def abrowse_cloud_folder(
     # 凭证刷新路径（OAuthTokenManager.get_valid_token → httpx.post → Model.save()）在
     # OneDrive/Dropbox token 过期时会抛 SynchronousOnlyOperation。现在摆渡到线程执行。
     provider = await sync_to_async(create_provider_from_account)(account)
-    browse_path = (path or "").strip().rstrip("/") or "/"
+    browse_path = normalize_folder_path(path).rstrip("/") or "/"
 
     try:
         if hasattr(provider, "alist_directory"):

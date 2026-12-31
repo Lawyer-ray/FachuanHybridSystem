@@ -34,3 +34,23 @@ export function fitPageWidth(width: number, nCols: number, zoom: number): number
 export function rowWidth(pageW: number, nCols: number): number {
   return nCols * pageW + (nCols - 1) * COL_GAP
 }
+
+const REPLAY_COL_MIN_W = 180
+const REPLAY_PAGE_MAX_W = 240
+const REPLAY_SINGLE_MAX_W = 320
+
+/**
+ * 识别回放模式的「小页面网格」布局：突破常规 360px 最小列宽，
+ * 在常规三栏宽度下默认以 2~3 列小页（≤240px）同屏展示，方便观看多机甲跨页扫字与裁切。
+ */
+export function replayGridLayout(width: number, totalPages: number): { nCols: number; pageW: number } {
+  const safeW = width > 0 ? width : 760
+  if (totalPages <= 1) {
+    return { nCols: 1, pageW: Math.min(REPLAY_SINGLE_MAX_W, Math.max(PAGE_MIN_W, Math.floor(safeW * 0.52))) }
+  }
+  const cap = totalPages <= 4 ? 2 : 3
+  const fitCols = Math.max(1, Math.floor((safeW + COL_GAP) / (REPLAY_COL_MIN_W + COL_GAP)))
+  const nCols = Math.min(cap, fitCols)
+  const pageW = Math.min(REPLAY_PAGE_MAX_W, fitPageWidth(safeW, nCols, 1))
+  return { nCols, pageW }
+}

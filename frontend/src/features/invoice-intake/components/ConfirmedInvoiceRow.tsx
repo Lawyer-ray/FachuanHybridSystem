@@ -63,9 +63,12 @@ export function ConfirmedInvoiceRow({ row }: { row: ConfirmedRow }) {
   }
 
   return (
-    <div className="rounded-card border border-status-green/25 bg-status-green-bg/40 px-2.5 py-2">
-      {/* 金额 + 已绑定标记 */}
-      <div className="flex items-baseline gap-2">
+    <div className="rounded-card border border-status-green/25 border-l-2 border-l-status-purple/60 bg-status-green-bg/40 px-2.5 py-2">
+      {/* 类型标签 + 金额 + 已绑定标记 */}
+      <div className="flex items-center gap-1.5">
+        <span className="flex-none rounded-tag border border-status-purple/25 bg-status-purple-bg px-1.5 py-0.5 text-micro leading-none font-semibold text-status-purple">
+          发票
+        </span>
         <span className="text-body leading-none font-semibold tabular-nums text-muted-foreground">
           {row.totalAmount ? formatAmount(row.totalAmount) : '金额未识别'}
         </span>

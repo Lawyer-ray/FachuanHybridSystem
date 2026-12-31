@@ -39,6 +39,7 @@ export function ReaderColumns({
   focusedSeg,
   zoom,
   effCols,
+  replayCompact = false,
   selMode,
   selPages,
   ocrPending,
@@ -95,6 +96,7 @@ export function ReaderColumns({
   focusedSeg: number
   zoom: number
   effCols: number
+  replayCompact?: boolean
   selMode: boolean
   selPages: PageKey[]
   ocrPending: OcrPending | null
@@ -168,6 +170,7 @@ export function ReaderColumns({
           focusedSeg={focusedSeg}
           zoom={zoom}
           cols={effCols}
+          replayCompact={replayCompact}
           selMode={selMode}
           selPages={selPages}
           ocrPending={ocrPending}

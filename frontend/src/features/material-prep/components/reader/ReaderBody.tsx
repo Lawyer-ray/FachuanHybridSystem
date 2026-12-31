@@ -63,6 +63,7 @@ export function ReaderBody({
   onRedetectParties,
   redetectBusy = false,
   replayEngineFocus = null,
+  replayCompact = false,
 }: {
   draft: DraftState
   /** 按源（mi）存的页级质量统计（`summary.page_quality`，旧任务为 null） */
@@ -116,6 +117,8 @@ export function ReaderBody({
   redetectBusy?: boolean
   /** 识别回放分歧幕时临时高亮的多引擎对照框 */
   replayEngineFocus?: EngineDisagreement | null
+  /** 识别回放时中栏默认切为小页面网格展示 */
+  replayCompact?: boolean
 }) {
   // Markdown 面板展开态：右栏自己记，不落草稿（纯阅读偏好）
   const [mdOpen, setMdOpen] = useState(true)
@@ -250,6 +253,7 @@ export function ReaderBody({
         focusedSeg={focusedSeg}
         zoom={zoom}
         effCols={effCols}
+        replayCompact={replayCompact}
         selMode={selMode}
         selPages={selPages}
         ocrPending={ocrPending}

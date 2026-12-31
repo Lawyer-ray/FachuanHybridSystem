@@ -236,4 +236,33 @@ describe('ContractFolderSection', () => {
     // 弹窗仍在（还能改一个路径重试）
     expect(screen.getByLabelText('文件夹路径')).toBeTruthy()
   })
+
+  it('粘贴带外层引号的路径：提交给 API 的是清理后的干净路径', async () => {
+    api.getContractFolderBinding.mockResolvedValueOnce(null).mockResolvedValue(BINDING)
+    api.bindContractFolder.mockResolvedValue(BINDING)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    fireEvent.click(await screen.findByText('＋ 绑定文件夹'))
+    fireEvent.change(await screen.findByLabelText('文件夹路径'), {
+      target: { value: "  '/Users/alice/新工作/200-诉讼/示例案'  " },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '绑定' }))
+
+    await waitFor(() =>
+      expect(api.bindContractFolder).toHaveBeenCalledWith(7, '/Users/alice/新工作/200-诉讼/示例案'),
+    )
+  })
+
+  it('粘贴带中文成对引号的路径：跳到目录树时同样清理引号', async () => {
+    api.getContractFolderBinding.mockResolvedValue(null)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    fireEvent.click(await screen.findByText('＋ 绑定文件夹'))
+    fireEvent.change(await screen.findByLabelText('文件夹路径'), {
+      target: { value: '“/Users/alice/新工作/200-诉讼/示例案”' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '转到' }))
+
+    await waitFor(() => expect(api.browseContractFolders).toHaveBeenCalledWith('/Users/alice/新工作/200-诉讼/示例案'))
+  })
 })

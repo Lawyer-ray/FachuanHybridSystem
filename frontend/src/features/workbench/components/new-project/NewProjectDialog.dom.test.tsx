@@ -557,7 +557,9 @@ describe('主办律师与子项目指派律师', () => {
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某系列案' } })
     fireEvent.click(screen.getByLabelText('子项目'))
     fireEvent.change(screen.getByLabelText('子项目 1 名称'), { target: { value: '诉甲公司' } })
-    fireEvent.change(screen.getByLabelText('子项目 1 指派律师'), { target: { value: '7' } })
+    const subProjectLawyer = screen.getByLabelText('子项目 1 指派律师')
+    fireEvent.change(subProjectLawyer, { target: { value: '张律师' } })
+    fireEvent.keyDown(subProjectLawyer, { key: 'Enter' })
     fireEvent.change(screen.getByLabelText('子项目 1 标的额'), { target: { value: '120000' } })
 
     fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))

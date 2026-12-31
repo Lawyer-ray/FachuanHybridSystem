@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DraftState } from '../../../types'
+import { replayGridLayout } from '../layout'
 import { canReplayAutoSplit, compileReplayScript, projectDraftAt, resolveReplayEngines } from './index'
 
 function makeSampleDraft(overrides?: Partial<DraftState>): DraftState {
@@ -169,7 +170,7 @@ describe('material-prep replay script & projection', () => {
       wholeConfirmed: false,
     })
     expect(mid.segs).toHaveLength(2)
-    expect(mid.segs[1]?.id).toBe('replay-rem-1')
+    expect(mid.segs[1]?.id).toBe('replay-rem')
     expect(mid.engineDisagreements).toHaveLength(1)
     expect(mid.infos.find((f) => f.k === '委托人')?.v).toBe('甲方公司')
 
@@ -237,5 +238,12 @@ describe('material-prep replay script & projection', () => {
     expect(bigScript.totalPages).toBe(40)
     expect(bigScript.disagreeStations.length).toBeLessThanOrEqual(5)
     expect(bigScript.scanSteps.length).toBeLessThan(40)
+  })
+
+  it('computes compact small-page grid layout for replay across single and multi-page packs', () => {
+    expect(replayGridLayout(760, 9)).toEqual({ nCols: 3, pageW: 240 })
+    expect(replayGridLayout(520, 9)).toEqual({ nCols: 2, pageW: 240 })
+    expect(replayGridLayout(760, 3)).toEqual({ nCols: 2, pageW: 240 })
+    expect(replayGridLayout(760, 1)).toEqual({ nCols: 1, pageW: 320 })
   })
 })
