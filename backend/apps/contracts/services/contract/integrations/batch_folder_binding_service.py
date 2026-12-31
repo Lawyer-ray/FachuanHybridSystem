@@ -13,8 +13,8 @@ from django.db.models import Count
 
 from apps.contracts.models import Contract, ContractTypeFolderRootPreset
 from apps.contracts.services.folder.folder_binding_service import FolderBindingService
-from apps.core.exceptions import ValidationException
-from apps.core.filesystem.browse_policy import open_folder_in_os
+from apps.core.exceptions import PermissionDenied, ValidationException
+from apps.core.filesystem.browse_policy import is_open_folder_allowed, open_folder_in_os
 from apps.core.models.enums import CaseType
 
 logger = logging.getLogger(__name__)
@@ -271,6 +271,11 @@ class ContractBatchFolderBindingService:
             return
         target = self._validate_selected_folder(root_path=root_path, selected_folder_path=folder_path)
         assert isinstance(target, Path)  # storage_type == "local" branch guarantees Path
+        # 安全审计（第三波 p2h-06 / 070-be-contracts-2）：root 与 target 都必须落在
+        # 浏览根白名单（FOLDER_BROWSE_ROOTS ∪ home ∪ MEDIA_ROOT）内，否则任意
+        # change_contract staff 都能让服务端 xdg-open 任意目录（目录枚举 oracle）。
+        if not is_open_folder_allowed(root_path) or not is_open_folder_allowed(target.as_posix()):
+            raise PermissionDenied(message="不允许打开该目录", code="OPEN_FOLDER_FORBIDDEN")
         opened, reason = open_folder_in_os(target.as_posix())
         if not opened:
             raise ValidationException(message=reason, code="OPEN_FOLDER_FAILED")

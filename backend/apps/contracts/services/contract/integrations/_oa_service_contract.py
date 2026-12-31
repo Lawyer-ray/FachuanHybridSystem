@@ -99,6 +99,17 @@ class _OAServiceContract(Protocol):
         contract_id: int,
         contract_name: str,
         limit: int,
+        user: Any | None = None,
+    ) -> list[OAListCaseCandidate]: ...
+
+    async def _search_candidates_via_case_guid(
+        self,
+        *,
+        script: CaseImportAdapter,
+        keywords: list[str],
+        contract_name: str,
+        limit: int,
+        contract_id: int = 0,
     ) -> list[OAListCaseCandidate]: ...
 
     def _filter_candidates_by_contract_name(

@@ -311,7 +311,6 @@ class _OASyncTaskMixin(_OAServiceContract):
                         "current": current,
                         "total": total_count,
                         "contract_id": int(contract.id),
-                        "contract_name": contract_name,
                         "status": status,
                         "candidates_count": len(candidates_payload),
                     },
@@ -433,20 +432,17 @@ class _OASyncTaskMixin(_OAServiceContract):
                     timeout=_SEARCH_TIMEOUT,
                 )
             except TimeoutError:
-                logger.warning("contract_oa_sync_search_timeout contract_id=%s keyword=%s", contract_id, keyword)
+                logger.warning("contract_oa_sync_search_timeout contract_id=%s", contract_id)
                 continue
             filtered_candidates = self._filter_candidates_by_contract_name(
                 contract_name=contract_name,
                 candidates=candidates,
             )
-            sample_case_names = [str(item.case_name) for item in candidates[:3]]
             logger.info(
-                "contract_oa_sync_name_search_attempt contract_id=%s keyword=%s candidate_count=%s filtered_candidate_count=%s sample_case_names=%s",
+                "contract_oa_sync_name_search_attempt contract_id=%s candidate_count=%s filtered_candidate_count=%s",
                 contract_id,
-                keyword,
                 len(candidates),
                 len(filtered_candidates),
-                sample_case_names,
             )
             if filtered_candidates:
                 return filtered_candidates[:effective_limit]
@@ -458,22 +454,17 @@ class _OASyncTaskMixin(_OAServiceContract):
                         timeout=_SEARCH_TIMEOUT,
                     )
                 except TimeoutError:
-                    logger.warning(
-                        "contract_oa_sync_expanded_search_timeout contract_id=%s keyword=%s", contract_id, keyword
-                    )
+                    logger.warning("contract_oa_sync_expanded_search_timeout contract_id=%s", contract_id)
                     continue
                 expanded_filtered_candidates = self._filter_candidates_by_contract_name(
                     contract_name=contract_name,
                     candidates=expanded_candidates,
                 )
-                expanded_sample_case_names = [str(item.case_name) for item in expanded_candidates[:3]]
                 logger.info(
-                    "contract_oa_sync_name_search_expanded_attempt contract_id=%s keyword=%s candidate_count=%s filtered_candidate_count=%s sample_case_names=%s",
+                    "contract_oa_sync_name_search_expanded_attempt contract_id=%s candidate_count=%s filtered_candidate_count=%s",
                     contract_id,
-                    keyword,
                     len(expanded_candidates),
                     len(expanded_filtered_candidates),
-                    expanded_sample_case_names,
                 )
                 if expanded_filtered_candidates:
                     return expanded_filtered_candidates[:effective_limit]
@@ -491,6 +482,7 @@ class _OASyncTaskMixin(_OAServiceContract):
                         keywords=keywords,
                         contract_name=contract_name,
                         limit=effective_limit,
+                        contract_id=contract_id,
                     ),
                     timeout=_SEARCH_TIMEOUT,
                 )
@@ -508,6 +500,7 @@ class _OASyncTaskMixin(_OAServiceContract):
         keywords: list[str],
         contract_name: str,
         limit: int,
+        contract_id: int = 0,
     ) -> list[OAListCaseCandidate]:
         """A 路兜底：复用同一 `JtnCaseGuidScript` 实例按名称拿**带案号的候选**。
 
@@ -525,7 +518,7 @@ class _OASyncTaskMixin(_OAServiceContract):
             try:
                 candidates = await script.search_case_candidates_via_case_guid(keyword)
             except Exception:
-                logger.exception("contract_oa_sync_guid_name_lookup_failed", extra={"keyword": keyword})
+                logger.exception("contract_oa_sync_guid_name_lookup_failed", extra={"contract_id": contract_id})
                 continue
             for candidate in candidates:
                 keyid = str(getattr(candidate, "keyid", "") or "").strip().lower()
@@ -543,6 +536,6 @@ class _OASyncTaskMixin(_OAServiceContract):
             return []
         logger.info(
             "contract_oa_sync_guid_fallback_hit",
-            extra={"contract_name": contract_name, "candidates": len(filtered)},
+            extra={"contract_id": contract_id, "candidates": len(filtered)},
         )
         return filtered[:limit]
