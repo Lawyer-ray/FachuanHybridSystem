@@ -305,7 +305,9 @@ class SMSDownloadMixin:
                 config=task_config,
             )
 
-            logger.info("创建下载任务成功: Task ID=%s, URL=%s", task.id, download_url)
+            from apps.core.security.scrub import mask_url_for_log
+
+            logger.info("创建下载任务成功: Task ID=%s, URL=%s", task.id, mask_url_for_log(download_url))
 
             queue_task_id = submit_task(
                 "apps.automation.tasks.execute_scraper_task", task.id, task_name=f"court_document_download_{task.id}"

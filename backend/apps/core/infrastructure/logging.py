@@ -176,6 +176,9 @@ class SensitiveDataFilter(logging.Filter):
             "bank_card",
             "bank_account",
             "name_value",
+            # 040-be-automation-3：token_preview / preview_token 含 Token 前 50 字符
+            "token_preview",
+            "preview_token",
         }
     )
     # `content` / `preview` / `body` 的整段遮蔽在 `_scrub_value` 里走
@@ -190,6 +193,8 @@ class SensitiveDataFilter(logging.Filter):
         "_secret_key",
         "_private_key",
         "_access_key",
+        "_token_preview",
+        "_preview_token",
     )
     _CAMEL_BOUNDARY: ClassVar[re.Pattern[str]] = re.compile(r"([a-z0-9])([A-Z])")
 

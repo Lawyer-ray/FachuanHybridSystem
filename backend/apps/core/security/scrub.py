@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 # 敏感 key 名（大小写不敏感匹配；`access[_-]?token` 同时覆盖 access_token /
 # access-token / accessToken 三种写法）。
@@ -28,6 +29,16 @@ _QUOTED_KEY_PATTERNS = [
     ),
     re.compile(rf'(?i)((?:\\?[\"\'])(?:{_SENSITIVE_KEY_NAMES})(?:\\?[\"\'])\s*[:=]\s*\\?")([^"\\\r\n]+)(\\?")'),
 ]
+
+#: URL 查询串里的送达/存储凭据参数（大小写不敏感）：法院送达链接的
+#: sdbh/qdbh/sdsin/key/msg 就是访问文书的免登录取凭据，OSS 预签名直链的
+#: OSSAccessKeyId/Expires/Signature（含 S3 的 X-Amz-*）同理，日志中一律整段掩码。
+_URL_QUERY_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)([?&](?:sdbh|qdbh|sdsin|key|msg|signature|ossaccesskeyid|expires|"
+    r"x-amz-signature|x-amz-credential|x-amz-security-token|security-token|"
+    r"accesskeyid|appsecret|corpsecret|token|password|secret|api_key)=)"
+    r"([^&\s\"'#]+)"
+)
 
 _PATTERNS = [
     re.compile(r"(sk-[A-Za-z0-9]{12,})"),
@@ -250,10 +261,34 @@ def mask_account(account: str) -> str:
     return s[:2] + "***" + s[-2:]
 
 
+def mask_url_for_log(url: str) -> str:
+    """日志里的 URL 打码：只留 scheme://host/目录前缀，查询串/fragment 整段丢弃。
+
+    法院送达链接的 sdbh/qdbh/sdsin/key/msg 与 OSS 预签名直链的 Signature 都在查询串，
+    路径末段也可能是短链码/令牌（如 /v3/dzsd/<code>），因此末段同样丢弃。
+    口径与 ``document_entry_resolver._mask`` 一致。
+    """
+    try:
+        parsed = urlparse(url or "")
+        hostname = parsed.hostname
+    except ValueError:
+        return "<invalid-url>"
+    if not hostname:
+        return "<invalid-url>"
+    path = parsed.path or "/"
+    head, _, last = path.rpartition("/")
+    prefix = f"{head}/" if last else path
+    if len(prefix) > 24:
+        prefix = prefix[:24] + "…"
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{hostname}{port}{prefix}"
+
+
 def scrub_text(text: str) -> str:
     value = text
     for pattern in _PATTERNS:
         value = pattern.sub(_mask_match, value)
+    value = _URL_QUERY_CREDENTIAL_PATTERN.sub(lambda m: m.group(1) + "***", value)
     for pattern, replacement in _PII_PATTERNS:
         value = pattern.sub(replacement, value)
     for pattern in _PATH_PATTERNS:

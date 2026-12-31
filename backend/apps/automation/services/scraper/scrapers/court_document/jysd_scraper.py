@@ -51,7 +51,9 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
     def run(self) -> dict[str, Any]:  # pragma: no cover
         """执行文书下载任务"""
-        logger.info("开始处理简易送达链接: %s", self.task.url)
+        from apps.core.security.scrub import mask_url_for_log
+
+        logger.info("开始处理简易送达链接: %s", mask_url_for_log(self.task.url))
 
         # 获取律师手机号列表
         lawyer_phones = self._get_lawyer_phones()
@@ -90,7 +92,9 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
             # 检查是否已经登录（可能是之前的 session）
             if "checkLoginPc" not in (iframe.url or ""):
-                logger.info("简易送达: iframe 不在登录页（URL=%s），视为已登录", iframe.url[:80])
+                from apps.core.security.scrub import mask_url_for_log
+
+                logger.info("简易送达: iframe 不在登录页（URL=%s），视为已登录", mask_url_for_log(iframe.url))
                 login_success = True
                 break
 
@@ -228,7 +232,9 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             return False
 
         # 其他 URL，可能是已登录状态
-        logger.info("简易送达: iframe URL=%s，可能已登录", iframe_url[:80])
+        from apps.core.security.scrub import mask_url_for_log
+
+        logger.info("简易送达: iframe URL=%s，可能已登录", mask_url_for_log(iframe_url))
         return "home" in iframe_url or "middlePage" in iframe_url
 
     # ==================== 中间页面 → 文书详情 ====================
@@ -264,7 +270,9 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 # 重新获取 iframe
                 iframe = self._get_sifayun_iframe()
                 if iframe is not None:
-                    logger.info("简易送达: 已进入文书详情页面, URL=%s", iframe.url[:80])
+                    from apps.core.security.scrub import mask_url_for_log
+
+                    logger.info("简易送达: 已进入文书详情页面, URL=%s", mask_url_for_log(iframe.url))
                     return iframe
 
             logger.warning("简易送达: 中间页面未找到'查看文书详情'按钮")
@@ -273,7 +281,9 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             return iframe  # 返回当前 iframe 尝试继续
 
         # 还在登录页或其他页面
-        logger.warning("简易送达: iframe 不在预期的页面, URL=%s", iframe_url[:80])
+        from apps.core.security.scrub import mask_url_for_log
+
+        logger.warning("简易送达: iframe 不在预期的页面, URL=%s", mask_url_for_log(iframe_url))
         return iframe
 
     # ==================== 文书下载 ====================

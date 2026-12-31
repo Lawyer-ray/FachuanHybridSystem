@@ -227,7 +227,9 @@ class SMSParserService:
             if self._is_valid_download_link(link):
                 valid_links.append(link)
                 seen.add(link)
-                logger.info("提取到有效下载链接: %s", link)
+                from apps.core.security.scrub import mask_url_for_log
+
+                logger.info("提取到有效下载链接: %s", mask_url_for_log(link))
 
         if valid_links:
             logger.info("提取到 %s 个有效下载链接", len(valid_links))
@@ -318,7 +320,7 @@ class SMSParserService:
         case_numbers = extracted
 
         if case_numbers:
-            logger.info("提取到案号: %s", case_numbers)
+            logger.info("提取到 %s 个案号", len(case_numbers))
 
         return case_numbers
 
@@ -338,7 +340,7 @@ class SMSParserService:
         existing_parties = self._find_existing_clients_in_sms(content)
 
         if existing_parties:
-            logger.info("在短信中找到现有客户: %s", existing_parties)
+            logger.info("在短信中找到 %s 个现有客户", len(existing_parties))
             return existing_parties
 
         logger.info("在短信中未找到现有客户，尝试候选提取与匹配")
@@ -376,7 +378,7 @@ class SMSParserService:
             names.append(name)
 
         if names:
-            logger.info("通过候选匹配找到当事人: %s", names)
+            logger.info("通过候选匹配找到 %s 个当事人", len(names))
             return names
 
         logger.info("候选匹配未找到当事人，返回空列表")
@@ -410,10 +412,10 @@ class SMSParserService:
                 # 检查客户名称是否在短信内容中出现
                 if client_name in content:
                     found_parties.append(client_name)
-                    logger.info("在短信中找到现有客户: %s", client_name)
+                    logger.info("在短信中找到现有客户 (client_id=%s)", getattr(client, "id", None))
 
             if found_parties:
-                logger.info("总共在短信中找到 %s 个现有客户: %s", len(found_parties), found_parties)
+                logger.info("总共在短信中找到 %s 个现有客户", len(found_parties))
             else:
                 logger.info("在短信中未找到任何现有客户")
 

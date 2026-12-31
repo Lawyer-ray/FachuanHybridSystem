@@ -344,8 +344,8 @@ class BaseCourtDocumentScraper(BaseScraper):
                 extra={
                     "operation_type": "save_document_to_db_error",
                     "timestamp": time.time(),
-                    "document_data": document_data,
-                    "download_result": download_result,
+                    "error_type": type(e).__name__,
+                    "download_success": bool(download_result[0]) if download_result else False,
                     "error": str(e),
                 },
             )
