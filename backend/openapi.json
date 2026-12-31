@@ -2752,7 +2752,7 @@
             }
           }
         },
-        "description": "对手方列表：这人跟谁打过官司（同项目里的对方当事人，按合作次数降序）。\n\n口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；\n``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期\n（缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是\n「这个人的关系网」，不是业务页检索。",
+        "description": "对手方列表：这人跟谁打过官司（同项目里的对方当事人，按合作次数降序）。\n\n口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；\n``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期\n（缺失回退创建日期）。只聚合当前用户有权访问的合同（合同级 ACL，与\n``/related-items`` 同口径）。",
         "tags": [
           "客户管理"
         ],
@@ -15431,7 +15431,7 @@
             "description": "OK"
           }
         },
-        "description": "保存导出文件 URL 到任务",
+        "description": "保存导出文件 URL 到任务（只接受绑定本任务的导出路径）",
         "tags": [
           "图片旋转"
         ],
@@ -15471,7 +15471,7 @@
             "description": "OK"
           }
         },
-        "description": "下载任务导出文件",
+        "description": "下载任务导出文件（仅限本任务专属导出目录，旧 flat 导出仅管理员可读）",
         "tags": [
           "图片旋转"
         ],
@@ -77467,7 +77467,8 @@
           },
           "selected_excerpt": {
             "default": "",
-            "description": "用户选中文本",
+            "description": "用户选中文本（上限 50KB 字符）",
+            "maxLength": 50000,
             "title": "Selected Excerpt",
             "type": "string"
           },

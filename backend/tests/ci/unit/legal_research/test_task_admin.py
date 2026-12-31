@@ -119,3 +119,38 @@ class TestLegalResearchTaskAdminHelpers:
         # Passing non-serializable object
         result = LegalResearchTaskAdmin._render_json_preview(object())
         assert isinstance(result, str)
+
+
+class TestCancelTaskRequiresPost:
+    """安全审计 156-be-legal_research-1：admin 取消视图必须限定 POST，GET 不得触发状态变更。"""
+
+    def _make_admin(self):
+        from apps.legal_research.admin.task_admin import LegalResearchTaskAdmin
+        from apps.legal_research.models import LegalResearchTask
+
+        return LegalResearchTaskAdmin(LegalResearchTask, MagicMock())
+
+    def test_cancel_route_rejects_get(self) -> None:
+        from django.test import RequestFactory
+
+        admin = self._make_admin()
+        cancel_urls = [p for p in admin.get_urls() if (p.name or "").endswith("_cancel")]
+        assert cancel_urls
+        # 路由回调外层包了 require_POST：GET 直接被 405 拦下，不会进入 cancel_task_view
+        callback = cancel_urls[0].callback
+        req = RequestFactory().get("/admin/legal_research/legalresearchtask/1/cancel/")
+        resp = callback(req, object_id="1")
+        assert resp.status_code == 405
+
+    def test_cancel_button_is_post_form_with_csrf_field(self) -> None:
+        from apps.legal_research.models.task import LegalResearchTaskStatus
+
+        admin = self._make_admin()
+        obj = MagicMock()
+        obj.status = LegalResearchTaskStatus.RUNNING
+        obj.pk = 7
+        with patch("apps.legal_research.admin.task_admin.reverse", return_value="/admin/cancel/7/"):
+            html = admin.cancel_task_button(obj)
+        assert 'method="post"' in html
+        assert "csrfmiddlewaretoken" in html
+        assert "取消任务" in html

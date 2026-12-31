@@ -18,6 +18,8 @@ from apps.core.utils.outbound_guard import is_public_ip, parse_ip
 
 #: 清洗正文上限（字符数；约 200KB 的中文/英文混合文本）；
 MAX_CONTENT_MARKDOWN_CHARS = 200_000
+#: 用户选中文本上限（安全审计 153-be-insight-2：原无上限，70MB 级文本可落库/归档/回显）
+MAX_SELECTED_EXCERPT_CHARS = 50_000
 #: 原始链接上限（与模型字段长度一致）
 MAX_CANONICAL_URL_CHARS = 2048
 #: 固证状态取值
@@ -106,6 +108,8 @@ def validate_capture_payload(
         raise CaptureValidationError("status 仅支持 complete 或 degraded")
     if len(content_markdown) > MAX_CONTENT_MARKDOWN_CHARS:
         raise CaptureValidationError(f"content_markdown 超过 {MAX_CONTENT_MARKDOWN_CHARS} 字符上限")
+    if len(selected_excerpt) > MAX_SELECTED_EXCERPT_CHARS:
+        raise CaptureValidationError(f"selected_excerpt 超过 {MAX_SELECTED_EXCERPT_CHARS} 字符上限")
     if not canonical_url.strip():
         raise CaptureValidationError("canonical_url 不能为空")
 

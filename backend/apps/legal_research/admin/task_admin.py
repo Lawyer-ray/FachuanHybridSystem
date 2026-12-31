@@ -13,6 +13,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
+from django.views.decorators.http import require_POST
 
 from apps.core.admin.filters import date_filter
 from apps.core.interfaces import ServiceLocator
@@ -219,7 +220,9 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         custom_urls = [
             path(
                 "<path:object_id>/cancel/",
-                self.admin_site.admin_view(self.cancel_task_view),
+                # 安全审计 156-be-legal_research-1：取消是状态变更动作，必须限定 POST
+                # （Django CsrfViewMiddleware 不拦 GET，<img src> 即可借 staff 会话触发取消）。
+                require_POST(self.admin_site.admin_view(self.cancel_task_view)),
                 name=f"{opts.app_label}_{opts.model_name}_cancel",
             )
         ]
@@ -700,10 +703,16 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return "—"
 
         cancel_url = reverse("admin:legal_research_legalresearchtask_cancel", args=[obj.pk])
+        # 安全审计 156-be-legal_research-1：取消按钮改为带 CSRF token 的 POST 表单
+        # （admin change_form 顶层已有 csrfmiddlewaretoken 隐藏域，提交前同步到本表单）。
         return format_html(
-            '<a class="button" href="{}" '
-            "onclick=\"return confirm('确定取消这个任务吗？已执行部分将保留，后续扫描会停止。')\">"
-            "取消任务</a>",
+            '<form method="post" action="{}" style="display:inline" '
+            "onsubmit=\"this.querySelector('[name=csrfmiddlewaretoken]').value="
+            "(document.querySelector('[name=csrfmiddlewaretoken]')||{{}}).value||'';"
+            "return confirm('确定取消这个任务吗？已执行部分将保留，后续扫描会停止。')\">"
+            '<input type="hidden" name="csrfmiddlewaretoken" value="">'
+            '<button type="submit" class="button">取消任务</button>'
+            "</form>",
             cancel_url,
         )
 

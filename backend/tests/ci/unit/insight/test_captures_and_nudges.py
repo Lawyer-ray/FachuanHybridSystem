@@ -496,3 +496,57 @@ def test_get_nudges_empty_and_lawyer_scoped_rules() -> None:
     assert resp_b.status_code == 200
     assert resp_b.json() == {"items": [], "count": 0}
     assert nudge_service.list_lawyer_nudges(lawyer_id=lawyer_b.pk) == []
+
+
+def test_selected_excerpt_has_hard_length_limit() -> None:
+    """安全审计 153-be-insight-2：selected_excerpt 必须有长度上限（domain + schema 双层）。"""
+    from apps.insight.domain.captures import MAX_SELECTED_EXCERPT_CHARS
+    from apps.insight.schemas import CapturedSourceIn
+
+    over = "选" * (MAX_SELECTED_EXCERPT_CHARS + 1)
+    with pytest.raises(CaptureValidationError):
+        validate_capture_payload(
+            status=STATUS_DEGRADED,
+            canonical_url="https://www.example.com/canvas/1",
+            page_title="示例甲公司公告",
+            selected_excerpt=over,
+            content_markdown="",
+        )
+
+    # schema 层：Pydantic 校验直接 422/ValidationError，不进入服务层
+    with pytest.raises(Exception):
+        CapturedSourceIn(
+            canonical_url="https://www.example.com/canvas/1",
+            page_title="示例甲公司公告",
+            selected_excerpt=over,
+            status="degraded",
+        )
+
+    # 恰好等于上限允许通过
+    validate_capture_payload(
+        status=STATUS_DEGRADED,
+        canonical_url="https://www.example.com/canvas/1",
+        page_title="示例甲公司公告",
+        selected_excerpt="选" * MAX_SELECTED_EXCERPT_CHARS,
+        content_markdown="",
+    )
+
+
+@pytest.mark.django_db
+def test_post_capture_rejects_oversized_selected_excerpt(tmp_path, settings) -> None:
+    """70MB 级 selected_excerpt 在 API 边界即被拒（不再入库/归档/回显）。"""
+    from apps.insight.domain.captures import MAX_SELECTED_EXCERPT_CHARS
+
+    settings.MEDIA_ROOT = tmp_path
+    lawyer = LawyerFactory()
+    client = Client()
+    headers = _auth_headers(lawyer)
+
+    body = _capture_payload(
+        selected_excerpt="选" * (MAX_SELECTED_EXCERPT_CHARS + 1),
+        content_markdown="",
+        status="degraded",
+    )
+    resp = client.post(CAPTURE_URL, data=body, content_type="application/json", headers=headers)
+    assert resp.status_code in (400, 422)
+    assert CapturedSource.objects.filter(lawyer_id=lawyer.pk).count() == 0

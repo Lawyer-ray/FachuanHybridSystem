@@ -144,3 +144,30 @@ class TestGetSyncStatus:
             assert result["total_records"] == 10
             assert result["auto_synced_records"] == 8
             assert result["manual_records"] == 2
+
+
+class TestLprDebugScreenshotPath:
+    def test_debug_screenshot_uses_mkstemp_not_fixed_path(self) -> None:
+        """安全审计 149-be-finance-1：无数据时的调试图不得写固定 /tmp/lpr_sync_debug.png。"""
+        svc = LPRSyncService()
+        page = MagicMock()
+        page.query_selector_all.return_value = []
+        ctx = MagicMock()
+        ctx.__enter__.return_value = (page, MagicMock())
+        ctx.__exit__.return_value = False
+
+        with (
+            patch("apps.core.services.browser.create_browser", return_value=ctx),
+            patch.object(svc, "_parse_lpr_table_from_page", return_value=[]),
+        ):
+            result = svc._fetch_with_playwright()
+
+        assert result == []
+        assert page.screenshot.call_count == 1
+        called_path = page.screenshot.call_args.kwargs.get("path")
+        assert called_path
+        assert called_path != "/tmp/lpr_sync_debug.png"
+        import os
+
+        assert os.path.basename(called_path).startswith("lpr_sync_")
+        assert called_path.endswith(".png")
