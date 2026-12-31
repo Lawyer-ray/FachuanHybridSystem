@@ -238,7 +238,11 @@ def local_layout_only_enabled() -> bool:
     · 分歧裁定：不调第三方裁定端点（``dual_engine_runner`` 与 ``disagreement_judge``）；
     · 表格几何：不把整页图送云端 PP-Structure（``pipeline.table_geometry_skip_summary``，
       分析 / 确认重建两条入口共用）；
-    · 本地 OCR 兜底：强制本机引擎，不用会被配置成云端的 provider（``ocr_handler._recognize_page``）。
+    · 本地 OCR 兜底：强制本机引擎，不用会被配置成云端的 provider（``ocr_handler._recognize_page``）；
+    · LLM 语义分段（分批摘要 / 整本全文 / 边界二审）：不调 ``get_llm_service().chat`` 出网，
+      直接降级本地规则引擎并在 summary 写 ``segment_llm_fallback_reason=local_only``
+      （``pipeline.detect_segments_with_fallback`` 入口 + ``llm_segment_detector`` /
+      ``wholebook_segment_detector`` 的每处 LLM 入口各自再查，见 200/203 复审）。
 
     旧实现叫 ``_local_layout_only`` 且自述「只挡整本解析」——那个边界是错的：双引擎 VL
     与第三方裁定同样把卷宗发到外部。现在统一走本函数，旧名保留为兼容别名。

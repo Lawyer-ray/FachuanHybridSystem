@@ -193,12 +193,17 @@ class CaseAccessService(DjangoPermsMixin):
                 raise ForbiddenError("无权限为该案件修改授权")
         from apps.cases.schemas.access_schemas import CaseAccessGrantUpdate
 
+        # 安全审计（048-be-cases-4）：记录换绑前的被授权人，保存后同时失效旧/新两人的
+        # 访问上下文缓存（否则原 grantee 的 extra_cases 缓存最长残留 5 分钟）。
+        old_grantee_id = grant.grantee_id
         updatable_fields = CaseAccessGrantUpdate.model_fields.keys()
         for key, value in data.items():
             if key in updatable_fields:
                 setattr(grant, key, value)
         grant.save()
-        invalidate_user_access_context(grant.grantee_id)
+        invalidate_user_access_context(old_grantee_id)
+        if grant.grantee_id != old_grantee_id:
+            invalidate_user_access_context(grant.grantee_id)
         return grant
 
     def delete_grant(
