@@ -64,6 +64,9 @@ def test_ingest_creates_attachment_material_and_parsing_task(
     assert material.parsing_task is not None
     assert material.parsing_task.status == DocumentParsingTask.Status.COMPLETED
     assert "384277" in (material.parsing_task.text or "")
+    # 安全审计 121-be-document_parsing-1：归案产出的解析记录必须有归属人（actor），
+    # 不得再写 created_by=NULL（NULL 行普通用户在 /records 里不可见）。
+    assert material.parsing_task.created_by_id == actor.pk
     assert CaseLog.objects.filter(case=case).count() == 1
 
 

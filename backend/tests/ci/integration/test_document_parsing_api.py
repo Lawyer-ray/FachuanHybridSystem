@@ -51,21 +51,25 @@ def _make_task(owner: Lawyer | None, *, status: str = "completed", name: str = "
 
 @pytest.mark.django_db
 class TestRecordsListOwnership:
-    def test_normal_user_sees_own_and_legacy_only(self):
+    def test_normal_user_sees_own_only_legacy_null_hidden(self):
+        """回归（119/121-be-document_parsing-1）：NULL 归属记录不再对普通用户放行。"""
         owner = _make_user("owner1")
         other = _make_user("other1")
-        own = _make_task(owner, name="我的解析.pdf")
+        _make_task(owner, name="我的解析.pdf")
         _make_task(other, name="别人的解析.pdf")
-        legacy = _make_task(None, name="存量旧记录.pdf")  # created_by NULL 兼容口径
+        legacy = _make_task(None, name="存量旧记录.pdf")  # created_by NULL → 仅管理员可见
 
         resp = _client_for(owner).get("/api/v1/document-parsing/records")
         assert resp.status_code == 200
         data: dict[str, Any] = resp.json()
         names = [item["file_name"] for item in data["items"]]
         assert "我的解析.pdf" in names
-        assert "存量旧记录.pdf" in names
+        assert "存量旧记录.pdf" not in names
         assert "别人的解析.pdf" not in names
-        assert data["count"] == 2
+        assert data["count"] == 1
+        # 详情接口对 NULL 记录同样 404，不泄露全文
+        detail = _client_for(owner).get(f"/api/v1/document-parsing/records/{legacy.id}")
+        assert detail.status_code == 404
 
     def test_admin_sees_all(self):
         owner = _make_user("owner2")
@@ -77,6 +81,14 @@ class TestRecordsListOwnership:
         assert resp.status_code == 200
         names = [i["file_name"] for i in resp.json()["items"]]
         assert set(names) == {"普通用户的.pdf", "管理员的.pdf"}
+
+    def test_admin_sees_legacy_null_record(self):
+        admin = _make_user("admin3", superuser=True)
+        legacy = _make_task(None, name="存量旧记录.pdf")
+
+        resp = _client_for(admin).get(f"/api/v1/document-parsing/records/{legacy.id}")
+        assert resp.status_code == 200
+        assert resp.json()["file_name"] == "存量旧记录.pdf"
 
     def test_status_filter_and_pagination_fields(self):
         owner = _make_user("owner3")
