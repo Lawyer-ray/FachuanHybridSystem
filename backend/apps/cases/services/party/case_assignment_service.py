@@ -9,7 +9,7 @@ from django.db import transaction
 
 from apps.cases.models import Case, CaseAssignment, CaseAssignmentSource
 from apps.cases.schemas.assignment_schemas import CaseAssignmentUpdate
-from apps.core.exceptions import ConflictError, NotFoundError
+from apps.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from apps.core.interfaces import ICaseService
 from apps.core.protocols import IContractAssignmentQueryService
 from apps.core.security import DjangoPermsMixin
@@ -32,6 +32,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         self,
         case_service: ICaseService | None = None,
         contract_assignment_query_service: IContractAssignmentQueryService | None = None,
+        access_policy: Any | None = None,
     ) -> None:
         """
         初始化服务(依赖注入)
@@ -40,6 +41,56 @@ class CaseAssignmentService(DjangoPermsMixin):
         """
         self._case_service = case_service
         self._contract_assignment_query_service = contract_assignment_query_service
+        self._access_policy = access_policy
+
+    @property
+    def access_policy(self) -> Any:
+        if self._access_policy is None:
+            from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+            self._access_policy = CaseAccessPolicy()
+        return self._access_policy
+
+    def _ensure_case_access(
+        self,
+        *,
+        case_id: int,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool,
+    ) -> None:
+        """安全修复（047/052-be-cases-1）：指派服务接入 CaseAccessPolicy。
+
+        ``ensure_admin`` 仅看角色（is_admin 含律所管理员）；这里补案件级行级
+        校验，律所管理员按 ``law_firm_id`` 收敛（只见本所指派覆盖的案件及
+        无主案件），未挂律所的平台级管理员保持全量可见。
+        """
+        self.access_policy.ensure_access(
+            case_id=case_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+
+    def _ensure_target_lawyer_allowed(self, *, lawyer_id: int, user: Any | None, perm_open_access: bool) -> None:
+        """校验目标律师存在且与操作者同所（平台级 law_firm_id=None 不限）。"""
+        from apps.organization.models import Lawyer
+
+        lawyer = Lawyer.objects.filter(id=lawyer_id).only("id", "law_firm_id").first()
+        if lawyer is None:
+            raise NotFoundError(
+                message="律师不存在",
+                code="LAWYER_NOT_FOUND",
+                errors={"lawyer_id": f"ID 为 {lawyer_id} 的律师不存在"},
+            )
+        if perm_open_access:
+            return
+        operator_firm_id = getattr(user, "law_firm_id", None)
+        if operator_firm_id is None:
+            return
+        target_firm_id = getattr(lawyer, "law_firm_id", None)
+        if target_firm_id is not None and target_firm_id != operator_firm_id:
+            raise ForbiddenError("不能指派其他律所的律师")
 
     @property
     def case_service(self) -> ICaseService:
@@ -60,6 +111,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         lawyer_id: int | None = None,
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> list[CaseAssignment]:
         """
         获取指派列表
@@ -74,9 +126,20 @@ class CaseAssignmentService(DjangoPermsMixin):
 
         qs = CaseAssignment.objects.select_related("case", "lawyer").order_by("-id")
 
-        # 应用过滤条件
+        # 安全修复（047/052-be-cases-1）：按可访问案件收敛（管理员也按律所口径）
         if case_id:
+            self._ensure_case_access(
+                case_id=case_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+            )
             qs = qs.filter(case_id=case_id)
+        elif not perm_open_access:
+            accessible_case_ids = self.access_policy.filter_queryset(
+                Case.objects.all(),
+                user=user,
+                org_access=org_access,
+                perm_open_access=perm_open_access,
+            ).values("pk")
+            qs = qs.filter(case_id__in=accessible_case_ids)
         if lawyer_id:
             qs = qs.filter(lawyer_id=lawyer_id)
 
@@ -98,6 +161,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         assignment_id: int,
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> CaseAssignment:
         """
         获取单个指派
@@ -113,6 +177,9 @@ class CaseAssignmentService(DjangoPermsMixin):
 
         try:
             assignment = CaseAssignment.objects.select_related("case", "lawyer").get(id=assignment_id)
+            self._ensure_case_access(
+                case_id=assignment.case_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+            )
 
             logger.debug(
                 "获取指派成功",
@@ -148,6 +215,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         lawyer_id: int,
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> CaseAssignment:  # pragma: no cover
         """
         创建指派
@@ -163,6 +231,9 @@ class CaseAssignmentService(DjangoPermsMixin):
             ValidationException: 数据验证失败
         """
         self.ensure_admin(user, perm_open_access=perm_open_access)
+        # 安全修复（047/052-be-cases-1）：先校验案件级访问（律所收敛），再校验目标律师同所
+        self._ensure_case_access(case_id=case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
+        self._ensure_target_lawyer_allowed(lawyer_id=lawyer_id, user=user, perm_open_access=perm_open_access)
 
         # 验证案件是否存在
         try:
@@ -221,6 +292,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         data: dict[str, Any],
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> CaseAssignment:  # pragma: no cover
         """
         更新指派
@@ -252,17 +324,27 @@ class CaseAssignmentService(DjangoPermsMixin):
                 code="ASSIGNMENT_NOT_FOUND",
                 errors={"assignment_id": f"ID 为 {assignment_id} 的指派不存在"},
             ) from None
+        # 安全修复（047/052-be-cases-1）：原案件必须可访问（律所收敛）
+        self._ensure_case_access(
+            case_id=assignment.case_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+        )
         original_lawyer_id = assignment.lawyer_id
 
         # 验证案件是否存在(如果更新了 case_id)
         case_id = data.get("case_id")
         if case_id and case_id != assignment.case_id:
+            self._ensure_case_access(
+                case_id=case_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+            )
             try:
                 Case.objects.get(id=case_id)
             except Case.DoesNotExist:
                 raise NotFoundError(
                     message="案件不存在", code="CASE_NOT_FOUND", errors={"case_id": f"ID 为 {case_id} 的案件不存在"}
                 ) from None
+        target_lawyer_id = data.get("lawyer_id")
+        if target_lawyer_id and target_lawyer_id != assignment.lawyer_id:
+            self._ensure_target_lawyer_allowed(lawyer_id=target_lawyer_id, user=user, perm_open_access=perm_open_access)
 
         # 检查重复指派(如果更新了 case_id 或 lawyer_id)
         new_case_id = data.get("case_id", assignment.case_id)
@@ -310,6 +392,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         assignment_id: int,
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> dict[str, bool]:
         """
         删除指派
@@ -325,6 +408,9 @@ class CaseAssignmentService(DjangoPermsMixin):
 
         try:
             assignment = CaseAssignment.objects.get(id=assignment_id)
+            self._ensure_case_access(
+                case_id=assignment.case_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+            )
         except CaseAssignment.DoesNotExist:
             logger.warning(
                 "删除指派失败:指派不存在",
@@ -364,6 +450,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         case_id: int,
         user: Any | None = None,
         perm_open_access: bool = False,
+        org_access: dict[str, Any] | None = None,
     ) -> dict[str, int]:  # pragma: no cover
         """按合同指派 diff 同步案件指派。
 
@@ -373,6 +460,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         source=manual 的行（案件级手动添加/改派）任何情况下不删除、不覆盖。
         """
         self.ensure_admin(user, perm_open_access=perm_open_access)
+        self._ensure_case_access(case_id=case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
 
         try:
             case = Case.objects.select_related("contract").get(id=case_id)

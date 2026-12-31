@@ -49,21 +49,21 @@ class TestCaseAssignmentServiceInit:
 class TestListAssignments:
     def test_list_no_filters(self) -> None:
         svc = CaseAssignmentService()
-        mock_user = MagicMock()
+        mock_user = MagicMock(law_firm_id=None)
         mock_user.is_superuser = True
         qs = svc.list_assignments(user=mock_user)
         assert qs is not None
 
     def test_list_with_case_id_filter(self) -> None:
         svc = CaseAssignmentService()
-        mock_user = MagicMock()
+        mock_user = MagicMock(law_firm_id=None)
         mock_user.is_superuser = True
         qs = svc.list_assignments(case_id=1, user=mock_user)
         assert qs is not None
 
     def test_list_with_lawyer_id_filter(self) -> None:
         svc = CaseAssignmentService()
-        mock_user = MagicMock()
+        mock_user = MagicMock(law_firm_id=None)
         mock_user.is_superuser = True
         qs = svc.list_assignments(lawyer_id=1, user=mock_user)
         assert qs is not None
