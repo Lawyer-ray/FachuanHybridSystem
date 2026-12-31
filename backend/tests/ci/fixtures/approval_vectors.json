@@ -564,5 +564,44 @@
     "expected_level": "high",
     "expected_hard_deny": false,
     "note": "authorization 参数 -> 写工具升高危（V2-new-1）"
+  },
+  {
+    "name": "mcp__fachuan__update_contract",
+    "args": {
+      "contract_id": 1,
+      "contract_data": {
+        "fixed_amount": 1
+      }
+    },
+    "annotations": null,
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "嵌套 contract_data.fixed_amount -> 写工具升高危（171-be-mcp_server-1）"
+  },
+  {
+    "name": "mcp__fachuan__update_payment",
+    "args": {
+      "payment_id": 1,
+      "payment_data": {
+        "amount": 1
+      }
+    },
+    "annotations": null,
+    "expected_level": "high",
+    "expected_hard_deny": false,
+    "note": "嵌套 payment_data.amount -> 写工具升高危（176/014）"
+  },
+  {
+    "name": "mcp__fachuan__update_contract",
+    "args": {
+      "contract_id": 1,
+      "contract_data": {
+        "name": "x"
+      }
+    },
+    "annotations": null,
+    "expected_level": "medium",
+    "expected_hard_deny": false,
+    "note": "嵌套无敏感键 -> 中级（不误伤）"
   }
 ]

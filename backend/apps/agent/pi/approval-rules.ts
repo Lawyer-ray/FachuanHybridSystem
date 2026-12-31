@@ -241,15 +241,61 @@ export function shortName(toolName: string): string {
   return separator === -1 ? toolName : toolName.slice(separator + 2);
 }
 
-/** 参数里是否带敏感字段（键名不区分大小写；与 Python `_has_sensitive_arg` 同义）。 */
+/**
+ * 敏感参数扫描的递归深度上限（与 Python `SENSITIVE_ARG_MAX_DEPTH` 一致，parity 测试守）。
+ * 防病态嵌套 / 自引用结构拖垮判定。
+ */
+const SENSITIVE_ARG_MAX_DEPTH = 6;
+
+/**
+ * 递归检查一个值里的键名是否命中敏感 marker。
+ *
+ * 坑（171/176/014 安全审查）：MCP 写工具把业务字段包在嵌套 dict 里
+ * （`contract_data.fixed_amount` / `payment_data.amount` / `updates.OPENAI_API_KEY`），
+ * 只扫顶层键名会把本应 high 的调用降成 medium 静默执行。只匹配**键名**、
+ * 不匹配 value 文本；形如 JSON 对象/数组的字符串也会解析后再扫。
+ */
+function hasSensitiveKey(value: unknown, depth: number): boolean {
+  if (depth > SENSITIVE_ARG_MAX_DEPTH) {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasSensitiveKey(item, depth + 1));
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      const lowered = key.toLowerCase();
+      if (SENSITIVE_ARG_MARKERS.some((marker) => lowered.includes(marker))) {
+        return true;
+      }
+      if (hasSensitiveKey(child, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (typeof value === "string") {
+    const stripped = value.trim();
+    if (stripped.startsWith("{") || stripped.startsWith("[")) {
+      try {
+        const parsed: unknown = JSON.parse(stripped);
+        if (parsed !== null && typeof parsed === "object") {
+          return hasSensitiveKey(parsed, depth + 1);
+        }
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+/** 参数里是否带敏感字段（含嵌套 dict/list 与 JSON 字符串；与 Python `_has_sensitive_arg` 同义）。 */
 function hasSensitiveArg(input?: Record<string, unknown>): boolean {
   if (!input) {
     return false;
   }
-  return Object.keys(input).some((key) => {
-    const lowered = key.toLowerCase();
-    return SENSITIVE_ARG_MARKERS.some((marker) => lowered.includes(marker));
-  });
+  return hasSensitiveKey(input, 0);
 }
 
 /**
