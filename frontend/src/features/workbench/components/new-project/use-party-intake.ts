@@ -78,9 +78,11 @@ function entityTypeOf(kind: IntakePartyKind, name: string): PartyEntityType {
   return ORG_MARKERS.some((m) => name.includes(m)) ? 'legal' : 'natural'
 }
 
-function sideOf(suggested: string): PartyIntakeSide {
-  // 默认取 suggested_side：opposing → 对方，principal / unknown → 我方（unknown 不替律师断言对方）
-  return suggested === 'opposing' ? 'OPPOSING' : 'PRINCIPAL'
+export function sideOf(suggested: string): PartyIntakeSide {
+  if (suggested === 'opposing') return 'OPPOSING'
+  if (suggested === 'principal') return 'PRINCIPAL'
+  // API 没有给出身份时保留可编辑的我方占位；调用方会把它标成「手选」提醒律师确认
+  return 'PRINCIPAL'
 }
 
 /** 后端识别结果 → 可编辑预览行（去重、默认身份、库内已有档案标记）。 */
@@ -97,6 +99,7 @@ export function buildPartyIntakeRows(result: IntakePartyAnalyzeResult): PartyInt
     const entityType = entityTypeOf(kind, name)
     const matched = party.match_kind !== 'none' && party.client_id != null
     const isNatural = kind === 'natural' || entityType === 'natural'
+    const suggestedSide = party.suggested_side ?? 'unknown'
     rows.push({
       id: `row-${rows.length}`,
       name,
@@ -108,8 +111,8 @@ export function buildPartyIntakeRows(result: IntakePartyAnalyzeResult): PartyInt
         firm: a.firm ?? '',
         isLawyer: a.is_lawyer === true,
       })),
-      side: sideOf(party.suggested_side ?? 'unknown'),
-      sideManual: false,
+      side: sideOf(suggestedSide),
+      sideManual: suggestedSide !== 'principal' && suggestedSide !== 'opposing',
       included: true,
       entityType,
       idNumber: party.credit_code ?? '',

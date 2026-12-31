@@ -147,6 +147,16 @@ describe('PartyPicker 搜客户库', () => {
     expect(onPick).toHaveBeenCalledWith(OTHER_SIDE, 'OPPOSING')
   })
 
+  it('身份下拉可覆盖命中客户档案的默认身份', async () => {
+    const { onPick } = renderPicker()
+    await typeKeyword('乙')
+
+    fireEvent.change(screen.getByLabelText('新当事人身份'), { target: { value: 'PRINCIPAL' } })
+    fireEvent.click(screen.getByRole('option', { name: /乙实业/ }))
+
+    expect(onPick).toHaveBeenCalledWith(OTHER_SIDE, 'PRINCIPAL')
+  })
+
   it('客户库里一条都没命中：提示「可以查企业，或点右边新增当事人」', async () => {
     api.searchPartyClients.mockResolvedValue([])
     renderPicker()
@@ -158,7 +168,7 @@ describe('PartyPicker 搜客户库', () => {
 })
 
 describe('PartyPicker 回车与收起', () => {
-  it('回车不提交外层表单，而是挂上第一个未添加的候选', async () => {
+  it('回车不提交外层表单，而是按命中档案的我方标记选择第一个候选', async () => {
     const onSubmit = vi.fn((e: React.FormEvent) => e.preventDefault())
     const onPick = vi.fn()
     renderWithClient(
@@ -177,7 +187,7 @@ describe('PartyPicker 回车与收起', () => {
 
     expect(onSubmit).not.toHaveBeenCalled()
     // 第一个候选（甲商贸）已挂在项目上，回车应挂下一个可选候选
-    expect(onPick).toHaveBeenCalledWith(OTHER_SIDE, 'PRINCIPAL')
+    expect(onPick).toHaveBeenCalledWith(OTHER_SIDE, 'OPPOSING')
   })
 
   it('回车在没有可选候选时什么都不做（也不会把表单提交掉）', async () => {

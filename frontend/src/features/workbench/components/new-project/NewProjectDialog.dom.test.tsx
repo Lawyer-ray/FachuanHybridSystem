@@ -74,17 +74,40 @@ beforeEach(() => {
 })
 
 describe('NewProjectDialog', () => {
-  it('输入项目名后出现「我方 / 对方」当事人 chip 与案由 chip', async () => {
+  it('无档案提示时不按项目名位置猜身份，默认我方清晰可见且可改', async () => {
     wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
 
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
 
-    expect(await screen.findByText('我方')).toBeTruthy()
+    const claimantRole = (await screen.findByLabelText('甲商贸 的身份')) as HTMLSelectElement
+    const defendantRole = screen.getByLabelText('乙实业 的身份') as HTMLSelectElement
+    expect(claimantRole.value).toBe('PRINCIPAL')
+    expect(defendantRole.value).toBe('PRINCIPAL')
+    expect(screen.getAllByText('我方')).toHaveLength(1)
+    expect(screen.queryByText('对方')).toBeNull()
+
+    fireEvent.change(defendantRole, { target: { value: 'OPPOSING' } })
+    expect(defendantRole.value).toBe('OPPOSING')
     expect(screen.getByText('对方')).toBeTruthy()
-    // 行标签是「我方 / 对方」；名字本身在项目名输入框的解析标签里也有一份，所以只数条数
-    await waitFor(() => expect(screen.getAllByText('乙实业').length).toBeGreaterThan(0))
+    expect(screen.getAllByText('乙实业').length).toBeGreaterThan(0)
     expect(screen.getAllByText('甲商贸').length).toBeGreaterThan(0)
     expect(screen.getAllByText('买卖合同纠纷').length).toBeGreaterThan(0)
+  })
+
+  it('客户档案提示决定双方身份，甲为对方、乙为我方', async () => {
+    api.searchClientSuggestions.mockImplementation(async (name: string) =>
+      name === '甲商贸'
+        ? [{ kind: 'client', id: 101, label: '甲商贸', hint: '对方' }]
+        : [{ kind: 'client', id: 102, label: '乙实业', hint: '我方' }],
+    )
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('甲商贸 的身份') as HTMLSelectElement).value).toBe('OPPOSING')
+      expect((screen.getByLabelText('乙实业 的身份') as HTMLSelectElement).value).toBe('PRINCIPAL')
+    })
   })
 
   it('点类型 chip 改变选中态', () => {
@@ -151,12 +174,13 @@ describe('NewProjectDialog', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(200)
       })
-      // 两个名字分属两侧 → 两个批次；同一批里只能有一侧的名字
+      // 无档案提示时两名主体都保持可编辑的默认我方，预查不按案名位置拆出对方
       expect(api.onCheckConflicts).toHaveBeenCalledTimes(2)
       const calls = api.onCheckConflicts.mock.calls as unknown as [string[], string][]
-      const bySide = new Map(calls.map(([names, side]) => [side, names]))
-      expect(bySide.get('PRINCIPAL')).toEqual(['甲商贸'])
-      expect(bySide.get('OPPOSING')).toEqual(['乙实业'])
+      expect(calls.map(([names, side]) => [side, names])).toEqual([
+        ['PRINCIPAL', ['甲商贸']],
+        ['PRINCIPAL', ['乙实业']],
+      ])
 
       // 再走一个窗口：查过的名字不再重查
       await act(async () => {

@@ -143,6 +143,6 @@ describe('chip 上建档成功后立刻变成已建档', () => {
     fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
     await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
     const [payload] = api.onSubmit.mock.calls[0] ?? []
-    expect(payload?.parties).toContainEqual({ name: '某乙公司', clientId: 33, role: 'OPPOSING' })
+    expect(payload?.parties).toContainEqual({ name: '某乙公司', clientId: 33, role: 'PRINCIPAL' })
   })
 })

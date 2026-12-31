@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { EnrichPartiesResult, EnrichPartyInput } from '@/lib/enterprise-lookup'
 
 import type { IntakePartyAnalyzeResult } from '../../api/intake'
-import { buildPartyIntakeRows, usePartyIntake } from './use-party-intake'
+import { buildPartyIntakeRows, sideOf, usePartyIntake } from './use-party-intake'
 
 const party = (over: Record<string, unknown> = {}) => ({
   name: '某甲公司',
@@ -58,7 +58,20 @@ function resultWith(parties: ReturnType<typeof party>[]): IntakePartyAnalyzeResu
 const file = () => new File(['x'], '判决书.png', { type: 'image/png' })
 
 describe('buildPartyIntakeRows', () => {
-  it('批内同名（trim+去空白）只保留首行，默认身份 unknown→我方', () => {
+  it('unknown 作为 PRINCIPAL 占位并明确标「手选」，opposing/principal 按明确建议映射', () => {
+    expect(sideOf('unknown')).toBe('PRINCIPAL')
+    expect(sideOf('opposing')).toBe('OPPOSING')
+    expect(sideOf('principal')).toBe('PRINCIPAL')
+
+    const rows = buildPartyIntakeRows(
+      resultWith([
+        party({ name: '测试自然人', kind: 'natural', suggested_side: 'unknown' }),
+      ]),
+    )
+    expect(rows[0]).toMatchObject({ side: 'PRINCIPAL', sideManual: true })
+  })
+
+  it('批内同名（trim+去空白）只保留首行，已知建议按映射落身份', () => {
     const rows = buildPartyIntakeRows(
       resultWith([
         party({ name: ' 某甲公司 ' }),
@@ -67,7 +80,7 @@ describe('buildPartyIntakeRows', () => {
       ]),
     )
     expect(rows.map((r) => r.name)).toEqual(['某甲公司', '测试自然人'])
-    expect(rows[1]).toMatchObject({ side: 'PRINCIPAL', archiveKind: 'natural' })
+    expect(rows[1]).toMatchObject({ side: 'PRINCIPAL', archiveKind: 'natural', sideManual: true })
   })
 })
 

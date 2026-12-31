@@ -16,6 +16,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { IntakeAnalyzeResult } from '../../api/intake'
+import { mapIntakeDraft } from './use-contract-intake'
 
 const api = vi.hoisted(() => ({
   listCauseDictionary: vi.fn(),
@@ -126,6 +127,18 @@ beforeEach(() => {
 })
 
 describe('新建项目：从合同文件识别', () => {
+  it('未知 suggested_role 不产生角色覆盖，保留名册当前身份供律师确认', () => {
+    const unknownRole = {
+      ...DRAFT,
+      draft: {
+        ...DRAFT.draft,
+        parties: [{ ...DRAFT.draft.parties[0]!, suggested_role: 'UNKNOWN' }],
+      },
+    }
+
+    expect(mapIntakeDraft(unknownRole).parties).toEqual([{ name: '甲商贸', clientId: 61 }])
+  })
+
   it('选一份合同 → 名称/类型/收费/当事人回填，并原样进提交载荷', async () => {
     wrap(
       <NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} onAnalyzeContract={api.analyze} />,

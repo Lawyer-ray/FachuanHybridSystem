@@ -44,7 +44,7 @@ export interface ContractIntakeApply {
   startDate: string
   endDate: string
   specifiedDate: string
-  parties: { name: string; role: PartyRole; clientId: number | null }[]
+  parties: { name: string; role?: PartyRole; clientId: number | null }[]
 }
 
 /** 解析成功后的摘要行（文件名 / 字数 / 模型 / 待复核 / 警示） */
@@ -213,11 +213,19 @@ export function mapIntakeDraft(result: IntakeAnalyzeResult): ContractIntakeApply
     // role_in_contract 与 client_name 判定，不是「首当事人之外全是对方」），
     // 受益人这类细身份由律师在 chip 上改；`client_id` 非空 = 后端已按证照号/全称匹配到本地客户档案
     parties: (result.draft.parties ?? [])
-      .map((party) => ({
-        name: String(party.name ?? '').trim(),
-        role: party.suggested_role === 'OPPOSING' ? ('OPPOSING' as const) : ('PRINCIPAL' as const),
-        clientId: party.client_id ?? null,
-      }))
+      .map((party) => {
+        const role =
+          party.suggested_role === 'OPPOSING'
+            ? ('OPPOSING' as const)
+            : party.suggested_role === 'PRINCIPAL'
+              ? ('PRINCIPAL' as const)
+              : undefined
+        return {
+          name: String(party.name ?? '').trim(),
+          ...(role ? { role } : {}),
+          clientId: party.client_id ?? null,
+        }
+      })
       .filter((party) => party.name.length > 0),
   }
 }
