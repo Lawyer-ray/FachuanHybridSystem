@@ -264,8 +264,8 @@ describe('PartyPicker 查企业与新增当事人', () => {
     // 身份在搜索态里选好（企业面板里没有那个下拉）
     fireEvent.change(screen.getByLabelText('新当事人身份'), { target: { value: 'OPPOSING' } })
     fireEvent.click(screen.getByRole('button', { name: /查企业/ }))
-    fireEvent.click(await screen.findByText('某丙建设有限公司'))
-    fireEvent.click(await screen.findByRole('button', { name: '建档并添加' }))
+    // 唯一结果自动选中并回填（不再需要点卡片 + 点「建档并添加」）
+    await waitFor(() => expect(onAddFromCompany).toHaveBeenCalled())
 
     expect(onAddFromCompany).toHaveBeenCalledWith({
       prefill: expect.objectContaining({ name: '某丙建设有限公司' }),

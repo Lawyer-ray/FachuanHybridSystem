@@ -290,8 +290,7 @@ describe('ProjectEditPage · 当事人（即时生效）', () => {
 
     await searchAndWait('某某塑料制品厂')
     fireEvent.click(await screen.findByRole('button', { name: /查企业/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /某某塑料制品厂/ }))
-    fireEvent.click(await screen.findByRole('button', { name: '建档并添加' }))
+    // 唯一结果自动选中并回填（不再需要点卡片 + 点「建档并添加」）
 
     await waitFor(() =>
       expect(api.createPartyClient).toHaveBeenCalledWith({
@@ -341,8 +340,7 @@ describe('ProjectEditPage · 当事人（即时生效）', () => {
     await searchAndWait('某某灯饰')
     fireEvent.change(screen.getByLabelText('新当事人身份'), { target: { value: 'OPPOSING' } })
     fireEvent.click(await screen.findByRole('button', { name: /查企业/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /某某灯饰配件有限公司/ }))
-    fireEvent.click(await screen.findByRole('button', { name: '挂到本项目' }))
+    // 唯一结果自动选中并回填（不再需要点卡片 + 点「挂到本项目」）
 
     await waitFor(() => expect(api.addContractParty).toHaveBeenCalledWith(7, 31, 'OPPOSING'))
     expect(api.createPartyClient).not.toHaveBeenCalled()
