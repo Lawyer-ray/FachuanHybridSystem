@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 
 import { errMessage } from '@/lib/errors'
@@ -44,7 +44,7 @@ export function useNewProjectParties({
   onSearchPartyClients?: (keyword: string) => Promise<PartyClientHit[]>
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
 }) {
-  const { parties: roster, addParty, removeParty, changeRole } = usePartyRoster(parsedSlots)
+  const { parties: roster, addParty, removeParty, changeRole, setAutoRole } = usePartyRoster(parsedSlots)
   /** 建档失败不抛给气泡外面的调用方（`PartyPicker` 的回调是同步签名），就地展示 */
   const [error, setError] = useState<string | null>(null)
 
@@ -68,6 +68,14 @@ export function useNewProjectParties({
     })
     return map
   }, [parsedSlots, clientLookups])
+
+  useEffect(() => {
+    parsedSlots.forEach((slot, i) => {
+      const hit = (clientLookups[i]?.data ?? []).find((row) => row.label === slot.name)
+      const role = hit?.hint === '对方' ? 'OPPOSING' : hit?.hint === '我方' ? 'PRINCIPAL' : null
+      if (role) setAutoRole(slot.name, role)
+    })
+  }, [parsedSlots, clientLookups, setAutoRole])
 
   /** 渲染 + 提交用的当事人：手动行自带 id，自动行的 id 由回查/建档结果补齐 */
   const parties = useMemo<ProjectPartyDraft[]>(
@@ -113,7 +121,7 @@ export function useNewProjectParties({
     (
       list: ReadonlyArray<{
         name: string
-        role: PartyRole
+        role?: PartyRole
         clientId: number | null
         entityType?: 'natural' | 'legal' | 'non_legal_org'
         idNumber?: string
@@ -128,8 +136,14 @@ export function useNewProjectParties({
 
   /** 客户库点选：已有档案，直接把 id 挂进名册 */
   const addExisting = useCallback(
-    (hit: PartyClientHit, role: string) => {
-      addParty({ name: hit.name, clientId: hit.id, role: role as PartyRole })
+    (hit: PartyClientHit, selectedRole?: string) => {
+      const archiveRole: PartyRole = hit.is_our_client ? 'PRINCIPAL' : 'OPPOSING'
+      addParty({
+        name: hit.name,
+        clientId: hit.id,
+        role: (selectedRole as PartyRole | undefined) ?? archiveRole,
+        roleManual: true,
+      })
     },
     [addParty],
   )
@@ -140,7 +154,7 @@ export function useNewProjectParties({
       const role = input.role as PartyRole
       setError(null)
       if (input.existingClientId != null) {
-        addParty({ name: input.companyName, clientId: input.existingClientId, role })
+        addParty({ name: input.companyName, clientId: input.existingClientId, role, roleManual: true })
         return
       }
       if (!onCreateClient) return
@@ -157,7 +171,7 @@ export function useNewProjectParties({
           ...(input.prefill.address ? { address: input.prefill.address } : {}),
           role,
         })
-        addParty({ name: created.name, clientId: created.id, role })
+        addParty({ name: created.name, clientId: created.id, role, roleManual: true })
       } catch (e) {
         setError(errMessage(e, '建档失败，可稍后在项目页补'))
       }
@@ -192,7 +206,7 @@ export function useNewProjectParties({
           ...(input.address ? { address: input.address } : {}),
           role: input.role as PartyRole,
         })
-        addParty({ name: created.name, clientId: created.id, role: input.role as PartyRole })
+        addParty({ name: created.name, clientId: created.id, role: input.role as PartyRole, roleManual: true })
       } catch (e) {
         setError(errMessage(e, '建档失败，可稍后在项目页补'))
       }
@@ -218,6 +232,7 @@ export function useNewProjectParties({
     applyParsed,
     markClientCreated,
     changeRole,
+    setAutoRole,
     removeParty,
     canAdd,
     searchPartyClients: onSearchPartyClients,

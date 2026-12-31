@@ -41,7 +41,7 @@ import type { NewProjectPayload, NewProjectPrefill } from './new-project-types'
 import { SubProjectList, type SubProjectPayload } from './SubProjectList'
 import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
-import { PartyChips, type CompanyHit, type CreateClientInput, type PartyRole } from './PartyChips'
+import { PartyChips, type CompanyHit, type CreateClientInput } from './PartyChips'
 import { NewProjectSidebar } from './NewProjectSidebar'
 import { useNewProjectParties } from './use-new-project-parties'
 import { TypePicker, type CaseType } from './TypePicker'
@@ -172,10 +172,10 @@ function NewProjectDialogForm({
 
   const partySlots = useMemo(() => {
     if (oaOwnsParties) return []
-    const slots: Array<{ name: string; role: PartyRole }> = []
-    // 「诉」左边是起诉方（绝大多数情况就是委托人），右边去掉案由是他方
-    for (const n of parsed.claimants) slots.push({ name: n, role: 'PRINCIPAL' })
-    for (const n of parsed.defendants) slots.push({ name: n, role: 'OPPOSING' })
+    const slots: Array<{ name: string }> = []
+    // 案名只提供主体名称；我方 / 对方由客户档案提示决定，律师仍可在 chip 上改选
+    for (const n of parsed.claimants) slots.push({ name: n })
+    for (const n of parsed.defendants) slots.push({ name: n })
     return slots
   }, [parsed, oaOwnsParties])
 

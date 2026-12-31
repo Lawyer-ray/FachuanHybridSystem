@@ -28,6 +28,7 @@ import type { ClientPrefill, PartyClientHit } from '../../api'
 import type { ConflictSide } from '../../api/conflict'
 import type { ConflictResultLike } from '../ConflictPanel'
 import type { CreateClientInput } from './PartyChips'
+import { parseProjectName } from '../../project-name-parse'
 import { useNewProjectParties } from './use-new-project-parties'
 import type { PartySlot } from './use-party-roster'
 
@@ -70,6 +71,26 @@ afterEach(() => {
 })
 
 describe('客户库回查：只有完全同名才自动绑定', () => {
+  it('事故回归：按甲公司/乙公司档案提示定身份，不按「诉」左右位置定', async () => {
+    api.searchClientSuggestions.mockImplementation(async (name: string) =>
+      name === '甲公司'
+        ? [{ kind: 'client', id: 101, label: '甲公司', hint: '对方' }]
+        : [{ kind: 'client', id: 102, label: '乙公司', hint: '我方' }],
+    )
+    const projectName = ['甲公司', '诉', '乙公司', '买卖合同纠纷一案'].join('')
+    const parsed = parseProjectName(projectName, ['买卖合同纠纷'])
+    const { result } = setup({ parsedSlots: [...parsed.claimants, ...parsed.defendants].map((name) => ({ name })) })
+
+    await waitFor(() => expect(result.current.parties.map((party) => party.role)).toEqual(['OPPOSING', 'PRINCIPAL']))
+    expect(result.current.parties.map((party) => party.clientId)).toEqual([101, 102])
+
+    act(() => result.current.changeRole('甲公司', 'BENEFICIARY'))
+    expect(result.current.parties.map((party) => ({ name: party.name, role: party.role }))).toEqual([
+      { name: '甲公司', role: 'BENEFICIARY' },
+      { name: '乙公司', role: 'PRINCIPAL' },
+    ])
+  })
+
   it('回查命中完全同名的档案 → 自动补上 clientId（提交时能挂上已有客户）', async () => {
     api.searchClientSuggestions.mockResolvedValue([{ kind: 'client', id: 5, label: '甲商贸', hint: '我方' }])
     const { result } = setup({ parsedSlots: [slot('甲商贸')] })  // privacy-allow：虚构占位公司名（甲/乙）
@@ -116,6 +137,18 @@ describe('建档回来的 id 记在 chip 那个名字下面', () => {
 })
 
 describe('三种添加方式落到同一张名册', () => {
+  it('客户库点选默认身份直接取档案 is_our_client，手动指定仍可覆盖', () => {
+    const { result } = setup({ parsedSlots: [] })
+
+    act(() => result.current.addExisting({ id: 31, name: '甲公司', is_our_client: true }))
+    act(() => result.current.addExisting({ id: 32, name: '乙公司', is_our_client: false }))
+
+    expect(result.current.parties.map((party) => ({ name: party.name, role: party.role }))).toEqual([
+      { name: '甲公司', role: 'PRINCIPAL' },
+      { name: '乙公司', role: 'OPPOSING' },
+    ])
+  })
+
   it('客户库点选：直接把命中行的 id 与身份挂进名册，并按该立场预查利冲', async () => {
     vi.useFakeTimers()
     const check = vi.fn().mockResolvedValue(NONE)

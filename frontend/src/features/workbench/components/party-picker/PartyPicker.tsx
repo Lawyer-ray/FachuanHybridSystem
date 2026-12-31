@@ -69,8 +69,8 @@ export function PartyPicker({
   const [mode, setMode] = useState<'search' | 'company'>('search')
   /** 新增走弹窗（要能接住 Ctrl+V 的证件照片）；打开那一刻的名字取自输入框 */
   const [manual, setManual] = useState<{ name: string } | null>(null)
-  /** 新当事人的身份：默认委托人（绝大多数项目的第一方就是委托人） */
-  const [role, setRole] = useState('PRINCIPAL')
+  /** 默认按命中客户的我方标记选身份；律师可在下拉里手动指定 */
+  const [role, setRole] = useState('AUTO')
   const wrapRef = useRef<HTMLDivElement>(null)
   const listId = useId()
 
@@ -90,6 +90,9 @@ export function PartyPicker({
   })
   const kw = keyword.trim()
   const expanded = open && kw !== ''
+  const roleForHit = (hit: PartyClientHit) =>
+    role === 'AUTO' ? (hit.is_our_client ? 'PRINCIPAL' : 'OPPOSING') : role
+  const newPartyRole = role === 'AUTO' ? 'PRINCIPAL' : role
   // 本地库「查完了且一条没命中」才提「查企业」：检索中就把按钮亮出来会诱导误点；
   // 检索失败要说「失败」而不是说「没有」，否则会诱导律师重复建档
   const noLocalHit = expanded && mode === 'search' && !isSearching && !error && hits.length === 0
@@ -140,7 +143,7 @@ export function PartyPicker({
                 if (debounced !== kw || isPlaceholderData || isSearching || error) return
                 const first = hits.find((h) => !excludeIds.has(h.id))
                 if (first) {
-                  onPick(first, role)
+                  onPick(first, roleForHit(first))
                   close()
                 }
               } else if (e.key === 'Escape') {
@@ -177,7 +180,7 @@ export function PartyPicker({
                           disabled={added || disabled}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
-                            onPick(hit, role)
+                            onPick(hit, roleForHit(hit))
                             close()
                           }}
                           className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-body enabled:hover:bg-secondary disabled:opacity-55"
@@ -213,6 +216,7 @@ export function PartyPicker({
                       onChange={(e) => setRole(e.target.value)}
                       className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
                     >
+                      <option value="AUTO">按客户档案</option>
                       {PARTY_ROLE_OPTIONS.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
@@ -241,7 +245,7 @@ export function PartyPicker({
                     disabled={disabled}
                     onBack={() => setMode('search')}
                     onPick={(input) => {
-                      onAddFromCompany({ ...input, role })
+                      onAddFromCompany({ ...input, role: newPartyRole })
                       close()
                     }}
                   />
@@ -270,7 +274,7 @@ export function PartyPicker({
         <NewPartyForm
           key={manual.name}
           defaultName={manual.name}
-          defaultRole={role}
+          defaultRole={newPartyRole}
           onClose={() => setManual(null)}
           onSubmit={(input) => {
             onCreateManual(input)

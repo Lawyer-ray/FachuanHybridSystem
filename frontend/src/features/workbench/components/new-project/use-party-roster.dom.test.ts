@@ -30,8 +30,8 @@ describe('usePartyRoster 解析出来的当事人', () => {
     const { result } = renderHook(() => usePartyRoster([slot('甲商贸'), slot('乙实业', 'OPPOSING')]))
 
     expect(result.current.parties).toEqual([
-      { name: '甲商贸', clientId: null, role: 'PRINCIPAL', auto: true },
-      { name: '乙实业', clientId: null, role: 'OPPOSING', auto: true },
+      { name: '甲商贸', clientId: null, role: 'PRINCIPAL', auto: true, roleManual: false },
+      { name: '乙实业', clientId: null, role: 'OPPOSING', auto: true, roleManual: false },
     ])
   })
 
@@ -65,23 +65,29 @@ describe('usePartyRoster 解析出来的当事人', () => {
 })
 
 describe('usePartyRoster 手动增改', () => {
-  it('同名已在表里：补 clientId、改身份，不再多挂一行', () => {
+  it('同名已在表里：补 clientId，但保留律师手动选过的身份', () => {
     const { result } = renderHook(() => usePartyRoster([slot('甲商贸')]))
 
+    act(() => result.current.changeRole('甲商贸', 'BENEFICIARY'))
     act(() => result.current.addParty({ name: '甲商贸', clientId: 7, role: 'OPPOSING' }))
 
     expect(result.current.parties).toHaveLength(1)
-    expect(result.current.parties[0]).toMatchObject({ name: '甲商贸', clientId: 7, role: 'OPPOSING' })
+    expect(result.current.parties[0]).toMatchObject({
+      name: '甲商贸',
+      clientId: 7,
+      role: 'BENEFICIARY',
+      roleManual: true,
+    })
   })
 
-  it('同名已在表里且这次没带 id：保留原来那个 clientId，不把它清空成未建档', () => {
+  it('同名手动行只补 clientId，不覆盖原身份', () => {
     const { result } = renderHook(() => usePartyRoster([]))
 
     act(() => result.current.addParty({ name: '甲商贸', clientId: 7, role: 'PRINCIPAL' }))
     act(() => result.current.addParty({ name: '甲商贸', clientId: null, role: 'BENEFICIARY' }))
 
     expect(result.current.parties).toHaveLength(1)
-    expect(result.current.parties[0]).toMatchObject({ clientId: 7, role: 'BENEFICIARY' })
+    expect(result.current.parties[0]).toMatchObject({ clientId: 7, role: 'PRINCIPAL' })
   })
 
   it('空白名字不新增任何行（客户库命中行偶尔给空名，别在名册里留一个空格 chip）', () => {

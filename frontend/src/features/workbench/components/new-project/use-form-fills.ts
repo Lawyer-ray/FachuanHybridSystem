@@ -45,7 +45,7 @@ export function useFormFills({
   /** 当前生效的案型（手选优先，否则推断值）：判断 OA 给的阶段是否可用时要它 */
   activeCaseType: CaseType
   /** 当事人整批进名册（同名行只补 id / 改身份，见 `usePartyRoster.addParty`） */
-  applyParsedParties: (list: ReadonlyArray<{ name: string; role: PartyRole; clientId: number | null }>) => void
+  applyParsedParties: (list: ReadonlyArray<{ name: string; role?: PartyRole; clientId: number | null }>) => void
   /** OA 给了当事人清单后，名册就归 OA 管，不再从案名里猜一遍 */
   setOaOwnsParties: (owned: boolean) => void
   setName: Dispatch<SetStateAction<string>>

@@ -33,13 +33,16 @@ export interface RosterParty extends PartyExtraFields {
   /** 手动加的行必然有；自动行恒 null，展示前由上层的客户库回查结果补齐 */
   clientId: number | null
   role: PartyRole
-  /** true = 从项目名里认出来的（跟着名字走）；false = 律师手动加的 */
+  /** true = 律师手动加的行；自动行由项目名增删 */
   auto: boolean
+  /** 律师改过身份后，客户档案回查不能再覆盖 */
+  roleManual: boolean
 }
 
 export interface PartySlot {
   name: string
-  role: PartyRole
+  /** 已有调用方显式给出身份时使用；仅从项目名解析的行不带 role */
+  role?: PartyRole
 }
 
 export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
@@ -53,7 +56,7 @@ export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
       const have = new Set(prev.map((p) => p.name))
       const added: RosterParty[] = parsedSlots
         .filter((slot) => !have.has(slot.name) && !dismissed.current.has(slot.name))
-        .map((slot) => ({ name: slot.name, clientId: null, role: slot.role, auto: true }))
+        .map((slot) => ({ name: slot.name, clientId: null, role: slot.role ?? 'PRINCIPAL', auto: true, roleManual: false }))
       return added.length > 0 ? [...prev, ...added] : prev
     })
   }, [parsedSlots])
@@ -68,7 +71,7 @@ export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
   }, [parsedSlots])
 
   const addParty = useCallback(
-    (input: { name: string; clientId: number | null; role: PartyRole } & PartyExtraFields) => {
+    (input: { name: string; clientId: number | null; role?: PartyRole; roleManual?: boolean } & PartyExtraFields) => {
       const name = input.name.trim()
       if (!name) return
       // 律师亲手指定的这一方，删过一次也要能再加回来
@@ -81,12 +84,22 @@ export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
       setParties((prev) => {
         const index = prev.findIndex((p) => p.name === name)
         if (index < 0) {
-          return [...prev, { name, clientId: input.clientId, role: input.role, auto: false, ...extra }]
+          return [
+            ...prev,
+            { name, clientId: input.clientId, role: input.role ?? 'PRINCIPAL', auto: false, roleManual: input.roleManual ?? false, ...extra },
+          ]
         }
-        // 同名已在表里（项目名也认出来了）：补 id、改身份，不再多挂一行
         const next = [...prev]
         const current = next[index]!
-        next[index] = { ...current, ...extra, clientId: input.clientId ?? current.clientId, role: input.role }
+        const mayUpdateRole =
+          input.role != null && (input.roleManual === true || (current.auto && !current.roleManual))
+        next[index] = {
+          ...current,
+          ...extra,
+          clientId: input.clientId ?? current.clientId,
+          ...(mayUpdateRole ? { role: input.role } : {}),
+          ...(input.roleManual === true ? { roleManual: true } : {}),
+        }
         return next
       })
     },
@@ -98,9 +111,21 @@ export function usePartyRoster(parsedSlots: readonly PartySlot[]) {
     setParties((prev) => prev.filter((p) => p.name !== name))
   }, [])
 
-  const changeRole = useCallback((name: string, role: PartyRole) => {
-    setParties((prev) => prev.map((p) => (p.name === name ? { ...p, role } : p)))
+  const setAutoRole = useCallback((name: string, role: PartyRole) => {
+    setParties((prev) => {
+      let changed = false
+      const next = prev.map((party) => {
+        if (party.name !== name || !party.auto || party.roleManual || party.role === role) return party
+        changed = true
+        return { ...party, role }
+      })
+      return changed ? next : prev
+    })
   }, [])
 
-  return { parties, addParty, removeParty, changeRole }
+  const changeRole = useCallback((name: string, role: PartyRole) => {
+    setParties((prev) => prev.map((p) => (p.name === name ? { ...p, role, roleManual: true } : p)))
+  }, [])
+
+  return { parties, addParty, removeParty, changeRole, setAutoRole }
 }
