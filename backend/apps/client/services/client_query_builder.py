@@ -27,14 +27,30 @@ PARTY_LIST_DEFAULT_SORT: PartyListSort = "updated_desc"
 
 
 class ClientQueryBuilder:
+    def _apply_owner_scope(self, queryset: QuerySet[Client, Client], user: Any | None) -> QuerySet[Client, Client]:
+        """按 Client.owner 收敛可见范围（059-be-client-2）：与 ClientAccessPolicy.can_view_client 同口径。
+
+        - user=None（内部上下文）不限制；
+        - 管理员可见全部；
+        - 其他用户仅见本人负责 + 存量无负责人（owner 为空保持原功能权限行为）。
+        """
+        if user is None:
+            return queryset
+        from .client_access_policy import ClientAccessPolicy
+
+        if ClientAccessPolicy().is_admin(user):
+            return queryset
+        return queryset.filter(Q(owner_id=getattr(user, "id", None)) | Q(owner__isnull=True))
+
     def build_queryset(
         self,
         *,
         client_type: str | None = None,
         is_our_client: bool | None = None,
         search: str | None = None,
+        user: Any | None = None,
     ) -> QuerySet[Client, Client]:
-        queryset = Client.objects.prefetch_related("identity_docs").order_by("-id")
+        queryset = self._apply_owner_scope(Client.objects.prefetch_related("identity_docs").order_by("-id"), user)
 
         if client_type:
             queryset = queryset.filter(client_type=client_type)
@@ -54,12 +70,14 @@ class ClientQueryBuilder:
 
     # ── 当事人库（分页列表 / 360 详情）────────────────────────────────────
 
-    def build_party_queryset(self) -> QuerySet[Client, Client]:
-        """当事人库的可见范围：归档是软下架，默认从检索里消失。"""
-        queryset = Client.objects.all()
+    def build_party_queryset(self, *, user: Any | None = None) -> QuerySet[Client, Client]:
+        """当事人库的可见范围：按负责人收敛（059-be-client-2）；归档是软下架，默认从检索里消失。"""
+        queryset = self._apply_owner_scope(Client.objects.all(), user)
         return queryset
 
-    def annotate_party_fields(self, queryset: QuerySet[Client, Client]) -> QuerySet[Client, Client]:
+    def annotate_party_fields(
+        self, queryset: QuerySet[Client, Client], *, user: Any | None = None
+    ) -> QuerySet[Client, Client]:
         """一次性标注列表/详情所需的派生列，列表页不再按行回查（无 N+1）。
 
         - case_count / contract_count：两条多值关联同时 Count，必须 distinct，
@@ -78,7 +96,7 @@ class ClientQueryBuilder:
         has_ready_doc = Exists(ready_docs)
         has_missing_doc = Exists(docs.filter(Q(file_path__isnull=True) | Q(file_path="") | Q(expiry_date__isnull=True)))
         has_expiring_doc = Exists(ready_docs.filter(expiry_date__lte=cutoff))
-        duplicate_peers = Client.objects.all()
+        duplicate_peers = self._apply_owner_scope(Client.objects.all(), user)
         duplicate_peer = (
             duplicate_peers.annotate(name_key=Lower(Trim("name")))
             .filter(name_key=OuterRef("duplicate_key"))
@@ -159,6 +177,7 @@ class ClientQueryBuilder:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
+        user: Any | None = None,
     ) -> QuerySet[Client, Client]:
         """**不带派生列**的筛选查询：只做分页取 Id 与计数用。
 
@@ -168,7 +187,7 @@ class ClientQueryBuilder:
         而这一页只显示 20 行。所以：先在最便宜的查询上分页，再只对**这一页的 20 行**
         补派生列（见 `ClientListQueryService`）。
         """
-        queryset = self.build_party_queryset()
+        queryset = self.build_party_queryset(user=user)
         keyword = (keyword or "").strip()
         if keyword:
             queryset = queryset.filter(
@@ -187,13 +206,15 @@ class ClientQueryBuilder:
             # 不借 case_count 注解：EXISTS 语义用 JOIN + DISTINCT 表达，代价小得多
             queryset = queryset.filter(case_parties__isnull=False).distinct()
         if duplicates:
-            queryset = queryset.annotate(name_key=Lower(Trim("name"))).filter(name_key__in=self.duplicate_name_keys())
+            queryset = queryset.annotate(name_key=Lower(Trim("name"))).filter(
+                name_key__in=self.duplicate_name_keys(user=user)
+            )
         return queryset
 
-    def duplicate_name_keys(self) -> list[str]:
+    def duplicate_name_keys(self, *, user: Any | None = None) -> list[str]:
         """同名（归一化后）且不止一条的姓名键。一次 GROUP BY，供筛选与 facets 复用。"""
         rows = (
-            self.build_party_queryset()
+            self.build_party_queryset(user=user)
             .annotate(name_key=Lower(Trim("name")))
             .values("name_key")
             .annotate(n=Count("id"))
@@ -201,14 +222,14 @@ class ClientQueryBuilder:
         )
         return [row["name_key"] for row in rows]
 
-    def annotate_display_fields(self, ids: list[int]) -> list[Client]:
+    def annotate_display_fields(self, ids: list[int], *, user: Any | None = None) -> list[Client]:
         """只给「这一页」的若干行补派生列，并保持传入顺序。"""
         if not ids:
             return []
-        rows = {c.pk: c for c in self.annotate_party_fields(Client.objects.filter(pk__in=ids))}
+        rows = {c.pk: c for c in self.annotate_party_fields(Client.objects.filter(pk__in=ids), user=user)}
         return [rows[i] for i in ids if i in rows]
 
-    def build_party_facets(self) -> dict[str, Any]:
+    def build_party_facets(self, *, user: Any | None = None) -> dict[str, Any]:
         """chips 计数：全库口径，与合同列表一致。
 
         **不要复用 `annotate_party_fields`**：那一套带两个相关子查询（证件状态、
@@ -217,15 +238,17 @@ class ClientQueryBuilder:
         四个数各自走最便宜的那条路：阵营用一次聚合，有子项目用一次 DISTINCT 计数，
         重复组用一次 GROUP BY。
         """
-        scope = self.build_party_queryset()
+        scope = self.build_party_queryset(user=user)
         counts = scope.aggregate(
             total=Count("id"),
             ours=Count("id", filter=Q(is_our_client=True)),
             theirs=Count("id", filter=Q(is_our_client=False)),
         )
-        with_cases = self.build_party_queryset().filter(case_parties__isnull=False).values("id").distinct().count()
+        with_cases = (
+            self.build_party_queryset(user=user).filter(case_parties__isnull=False).values("id").distinct().count()
+        )
         duplicate_rows = (
-            self.build_party_queryset()
+            self.build_party_queryset(user=user)
             .annotate(name_key=Lower(Trim("name")))
             .values("name_key")
             .annotate(n=Count("id"))
@@ -240,9 +263,9 @@ class ClientQueryBuilder:
             "duplicates": duplicates,
         }
 
-    def build_party_detail_queryset(self) -> QuerySet[Client, Client]:
+    def build_party_detail_queryset(self, *, user: Any | None = None) -> QuerySet[Client, Client]:
         """360 详情：同一套标注 + 证件预取（详情只读一条，不属于列表 N+1 范围）。"""
-        queryset = self.annotate_party_fields(Client.objects.all())
+        queryset = self.annotate_party_fields(Client.objects.all(), user=user)
         return queryset.prefetch_related("identity_docs")
 
 

@@ -76,6 +76,7 @@ class ClientQueryService:
         sort: PartyListSort | None = None,
         page: int = 1,
         page_size: int = 20,
+        user: User | None = None,
     ) -> dict[str, Any]:
         return self.list_query.list_parties_paged(
             keyword=keyword,
@@ -86,6 +87,7 @@ class ClientQueryService:
             sort=sort,
             page=page,
             page_size=page_size,
+            user=user,
         )
 
     def get_client(self, *, client_id: int, user: User | None = None) -> Client:

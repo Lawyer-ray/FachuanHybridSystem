@@ -104,7 +104,17 @@ class ClientMutationService:
 
         self._validate_create_data(data)
 
-        client = Client(**data)
+        # 安全修复（059-be-client-1）：API 新建客户必须落负责人，否则 owner 为 NULL 时
+        # ClientAccessPolicy.can_view_client 对任何有 client.view_client 的用户放行，
+        # 行级 ACL 对新对象失效。仅对真实 Lawyer 实例赋值（内部/测试传 mock 时跳过）。
+        create_data = dict(data)
+        if "owner" not in create_data:
+            from apps.organization.models import Lawyer
+
+            if isinstance(user, Lawyer):
+                create_data["owner"] = user
+
+        client = Client(**create_data)
         try:
             client.full_clean()
         except ValidationError as e:
@@ -132,6 +142,7 @@ class ClientMutationService:
             raise
 
         client = self.query_service.get_client(client_id=client_id, user=user)
+        self._ensure_client_row_access(user, client, "无权限更新该客户")
 
         self._validate_update_data(client, data)
 
@@ -171,6 +182,7 @@ class ClientMutationService:
             raise
 
         client = self.query_service.get_client(client_id=client_id, user=user)
+        self._ensure_client_row_access(user, client, "无权限删除该客户")
         self._ensure_client_deletable(client)
         file_paths = self.deletion_workflow.collect_client_file_paths(client_id=client.pk)
         client_id_value = client.pk
@@ -182,6 +194,12 @@ class ClientMutationService:
             "客户删除成功",
             extra={"client_id": client_id, "user_id": getattr(user, "id", None), "action": "delete_client"},
         )
+
+    def _ensure_client_row_access(self, user: Any | None, client: Client, message: str) -> None:
+        """按 Client.owner 做行级校验（059-be-client-1）；user=None 为内部上下文跳过。"""
+        if user is None:
+            return
+        self.access_policy.ensure_can_view_client(user, client, message)
 
     def _purge_client_history(self, client_id: int) -> None:
         """删除客户时同步清掉 simple-history 快照（安全审计）。

@@ -120,6 +120,7 @@ class ClientQueryFacade:
             sort=sort,
             page=page,
             page_size=page_size,
+            user=user,
         )
 
     def _ensure_client_row_access(self, user: User | None, client: Any) -> None:
@@ -170,7 +171,10 @@ class ClientQueryFacade:
     def get_clients_by_ids(self, *, client_ids: list[int], user: User | None = None) -> list[Client]:
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
-        return self.query_service.get_clients_by_ids(client_ids=client_ids)
+        clients = self.query_service.get_clients_by_ids(client_ids=client_ids)
+        if user is None:
+            return clients
+        return [c for c in clients if self.access_policy.can_view_client(user, c)]
 
     def get_related_items(self, *, client_id: int, user: User | None = None) -> dict[str, list[dict[str, Any]]]:
         """获取客户关联的案件和合同（安全审计：按查询用户过滤越权条目）。

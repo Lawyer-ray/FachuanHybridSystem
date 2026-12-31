@@ -63,6 +63,14 @@ class PropertyClueService:
 
         ClientAccessPolicy().ensure_has_perm(user, "client.delete_client", "无权限删除客户财产线索")
 
+    def _ensure_client_row_access(self, user: Any, client: Any, message: str = "无权限访问该当事人的财产线索") -> None:
+        """按 Client.owner 做行级校验（060-be-client-1 / 058-be-client-2）；user=None 跳过。"""
+        if user is None:
+            return
+        from apps.client.services.client_access_policy import ClientAccessPolicy
+
+        ClientAccessPolicy().ensure_can_view_client(user, client, message)
+
     def __init__(
         self,
         internal_query_service: ClientInternalQueryService | None = None,
@@ -123,6 +131,7 @@ class PropertyClueService:
         self._ensure_change(user)
 
         client = self._get_client_or_404(client_id)
+        self._ensure_client_row_access(user, client, "无权限修改该当事人的财产线索")
 
         clue_type = data.get("clue_type", PropertyClue.BANK)
         self._validate_clue_type(clue_type)
@@ -159,6 +168,7 @@ class PropertyClueService:
                 errors={"clue_id": "ID 为 %(id)s 的财产线索不存在" % {"id": clue_id}},
             )
 
+        self._ensure_client_row_access(user, clue.client)
         return clue
 
     def list_clues_by_client(
@@ -173,7 +183,8 @@ class PropertyClueService:
         """
         self._ensure_view(user)
 
-        self._get_client_or_404(client_id)
+        client = self._get_client_or_404(client_id)
+        self._ensure_client_row_access(user, client)
 
         clues = (
             PropertyClue.objects.prefetch_related("attachments")
@@ -345,6 +356,7 @@ class PropertyClueService:
                 errors={"attachment_id": "ID 为 %(id)s 的附件不存在" % {"id": attachment_id}},
             ) from e
 
+        self._ensure_client_row_access(user, attachment.property_clue.client, "无权限删除该当事人的财产线索附件")
         file_path = attachment.file_path
         attachment.delete()
 
