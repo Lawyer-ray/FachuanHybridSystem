@@ -618,6 +618,12 @@ describe('「⋯」里的批量动作：每颗按钮打到自己的接口', () =
       fireEvent.click(screen.getByRole('menuitem', { name }))
       // run() 里 ``await fn()`` 之前就是同步调用接口的，所以点完当场就能断言
       check()
+      // 菜单关闭后 Radix 在下一个宏任务才把焦点还给触发器（FocusScope 的
+      // unmount 焦点还原）。菜单现在是 non-modal（见 dropdown-menu.tsx：不再锁
+      // body 滚动），「焦点回到触发器」会被 DismissableLayer 当成 focusOutside
+      // 而收起菜单；同步紧接着重开会先弹出菜单、再被这一下焦点还原关掉。
+      // 等一拍再重开，与真实点击节奏一致（同一个事件循环里点两次不是真人操作）。
+      await new Promise((r) => setTimeout(r, 0))
     }
   })
 

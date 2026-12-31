@@ -306,10 +306,23 @@
   html {
     /* 顶栏为 fixed，锚点跳转与键盘聚焦滚动时自动避开导航栏高度 */
     scroll-padding-top: var(--app-navbar-h);
+    /* 为纵向滚动条永久预留槽位。弹窗 / 旧版模态菜单打开时 react-remove-scroll
+       会把 body 设 overflow:hidden 并给 margin-right 补滚动条宽度；若滚动条槽位
+       未预留，滚动条消失会让视口内容区瞬间变宽 15px，fixed 顶栏和整页一起横移。
+       Safari 不认该属性，但其桌面滚动条是 overlay，本身不占布局宽度。 */
+    scrollbar-gutter: stable;
   }
   body {
     @apply bg-background text-foreground;
   }
+}
+
+/* scrollbar-gutter: stable 已为滚动条预留槽位，react-remove-scroll 再给
+   body 加 margin-right（补偿消失的滚动条宽度）就成了双重留白：弹窗打开时
+   内容区反而向左缩 15px。只把它的 margin 补偿归零；overflow: hidden 的
+   滚动锁保留，模态弹窗仍能挡住背景页滚动。 */
+:root body[data-scroll-locked] {
+  margin-right: 0 !important;
 }
 
 /* 触摸屏输入控件字号保底 16px：iOS Safari 聚焦 font-size < 16px 的输入框会自动放大
