@@ -19,6 +19,18 @@ def _upload(name: str, content_type: str, size: int) -> SimpleNamespace:
     return SimpleNamespace(name=name, content_type=content_type, size=size, read=Mock(return_value=b"payload"))
 
 
+def _authorized_request() -> SimpleNamespace:
+    """带 client.view_client 权限的请求用户替身（059-be-client-4：识别入口要求该权限）。"""
+    user = SimpleNamespace(
+        id=1,
+        is_authenticated=True,
+        is_admin=False,
+        is_superuser=False,
+        has_perm=lambda _perm: True,
+    )
+    return SimpleNamespace(auth=user, user=user)
+
+
 def _run_view(monkeypatch: pytest.MonkeyPatch, uploaded: SimpleNamespace) -> None:
     """调用 @rate_limit_from_settings 包装前的视图体，OCR 服务替身返回固定失败结果。"""
     import apps.client.api.clientidentitydoc_api as api
@@ -26,7 +38,7 @@ def _run_view(monkeypatch: pytest.MonkeyPatch, uploaded: SimpleNamespace) -> Non
     stub = SimpleNamespace(safe_extract=lambda *a, **kw: _STUB_RESULT)
     monkeypatch.setattr(api, "_get_identity_extraction_service", lambda: stub)
     view = getattr(api.recognize_identity_doc, "__wrapped__", api.recognize_identity_doc)
-    asyncio.run(view(request=object(), file=uploaded, doc_type="auto", model=None))
+    asyncio.run(view(request=_authorized_request(), file=uploaded, doc_type="auto", model=None))
 
 
 @pytest.mark.parametrize(

@@ -152,12 +152,12 @@ class ClientQueryFacade:
         return self.relation_service.build(client)
 
     def get_party_co_parties(self, *, client_id: int, user: User | None = None) -> dict[str, Any]:
-        """对手方聚合：与本当事人同合同的 OPPOSING 当事人（与 /relations 同口径，不做权限过滤）。"""
+        """对手方聚合：与本当事人同合同的 OPPOSING 当事人（合同级 ACL 经 CoPartyPort 过滤）。"""
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
         client = self.query_service.get_client(client_id=client_id)
         self._ensure_client_row_access(user, client)
-        return self.co_party_service.build(client_id=client_id)
+        return self.co_party_service.build(client_id=client_id, user=user)
 
     def get_party_history(
         self, *, client_id: int, page: int = 1, page_size: int = 20, user: User | None = None
