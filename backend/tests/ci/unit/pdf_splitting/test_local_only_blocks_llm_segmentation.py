@@ -22,10 +22,7 @@ from typing import Any
 import pytest
 
 from apps.pdf_splitting.services.split import pipeline
-from apps.pdf_splitting.services.split.llm_segment_detector import (
-    LLMSegmentationError,
-    LLMSegmentDetector,
-)
+from apps.pdf_splitting.services.split.llm_segment_detector import LLMSegmentationError, LLMSegmentDetector
 from apps.pdf_splitting.services.split.pipeline import detect_segments_with_fallback
 from apps.pdf_splitting.services.split.split_models import PageDescriptor
 from apps.pdf_splitting.services.split.wholebook_segment_detector import WholeBookSegmentDetector
