@@ -248,10 +248,12 @@ class CaseContactService(DjangoPermsMixin):
             [Q(name=r["name"], role=r["role"], authority__name=r["authority__name"]) for r in grouped],
         )
 
+        # 安全审计 065-be-contacts-1：两条补充查询必须复用同一 _scope_contacts 收敛口径，
+        # 否则单所管理员按同名分组会取回他所案件 ID 与全库最新电话/地址。
+        scoped_combo_qs = self._scope_contacts(CaseContact.objects.all(), user, perm_open_access).filter(combo_q)
+
         # Batch query 1: collect all case_ids per group
-        all_contacts = (
-            CaseContact.objects.filter(combo_q).values("name", "role", "authority__name", "case_id").distinct()
-        )
+        all_contacts = scoped_combo_qs.values("name", "role", "authority__name", "case_id").distinct()
         case_id_map: dict[tuple[str, str, str], list[int]] = {}
         for cc in all_contacts:
             key: tuple[str, str, str] = (
@@ -261,18 +263,22 @@ class CaseContactService(DjangoPermsMixin):
             )
             case_id_map.setdefault(key, []).append(cc["case_id"])
 
-        # Batch query 2: fetch latest contact per group (one query, keep first per group)
-        latest_qs = (
-            CaseContact.objects.filter(combo_q)
-            .select_related("authority")
-            .order_by("name", "role", "authority__name", "-updated_at")
+        # Batch query 2: fetch latest contact per group (keep first per group; stop once all groups resolved)
+        latest_qs = scoped_combo_qs.select_related("authority").order_by(
+            "name", "role", "authority__name", "-updated_at"
         )
         latest_map: dict[tuple[str, str, str], CaseContact] = {}
+        remaining: set[tuple[str, str, str]] = {
+            (row["name"], row["role"], row["authority__name"] or "") for row in grouped
+        }
         for contact in latest_qs:
             auth_name: str = (contact.authority.name or "") if contact.authority else ""
             key = (contact.name, contact.role, auth_name)
-            if key not in latest_map:
+            if key in remaining and key not in latest_map:
                 latest_map[key] = contact
+                remaining.discard(key)
+                if not remaining:
+                    break
 
         # Assemble final results
         results: list[dict[str, Any]] = []
