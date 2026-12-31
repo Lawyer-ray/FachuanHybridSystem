@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react'
-import { Download, Eye, ExternalLink, Loader2 } from 'lucide-react'
+import { Download, Loader2 } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { errMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 import { getInboxMessage } from '../api'
 import { attachmentDisplayName, attachmentMetaLabel, firstPreviewableAttachmentIndex } from '../domain'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
@@ -152,7 +153,7 @@ function MessageBody({
   const attachments = detail.attachments ?? []
   const open = useAttachmentOpener(detail.id)
   const activePreview = previewTarget?.messageId === detail.id ? previewTarget : null
-  // 附件名 / 眼睛按钮统一语义：预览已在该消息上就切换当前附件，否则重新展开。
+  // 附件名是唯一的预览入口：预览已在该消息上就切换当前附件，否则重新展开。
   // 关闭按钮只收起预览块；点任一份附件可从收起态再打开。
   const selectOrOpenPreview = (index: number) => {
     if (activePreview) onSwitchPreview(index)
@@ -165,63 +166,47 @@ function MessageBody({
         <section>
           <h3 className="mb-1.5 text-meta font-semibold text-muted-foreground">附件</h3>
           <ul className="space-y-1" aria-label="附件清单">
-            {attachments.map((att, index) => (
-              <li
-                key={att.part_index}
-                className="flex items-center gap-2 rounded-card border border-border bg-secondary/30 px-2 py-1.5"
-              >
-                {/* 左侧小样：与行内附件条同源（服务端渲染的首页缩略图） */}
-                <AttachmentThumb messageId={detail.id} attachment={att} className="h-9 w-7" />
-                <button
-                  type="button"
-                  onClick={() => selectOrOpenPreview(index)}
-                  className="min-w-0 flex-1 text-left"
-                  title={`预览 ${attachmentDisplayName(att)}`}
-                >
-                  <span className="block truncate text-small">{attachmentDisplayName(att)}</span>
-                  <span className="block text-micro text-muted-foreground">
-                    {attachmentMetaLabel(att)}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectOrOpenPreview(index)}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-11"
-                  aria-label="预览附件"
-                  title="预览（应用内）"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void open.run(att.part_index, 'preview')}
-                  disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:w-11"
-                  aria-label="在新窗口打开附件"
-                  title="新窗口打开（可打印/批注）"
-                >
-                  {open.pending?.partIndex === att.part_index && open.pending.kind === 'preview' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ExternalLink className="h-3.5 w-3.5" />
+            {attachments.map((att, index) => {
+              const isActive = activePreview?.index === index
+              return (
+                <li
+                  key={att.part_index}
+                  className={cn(
+                    'flex items-center gap-2 rounded-card border px-2 py-1.5 transition-colors',
+                    isActive ? 'border-foreground/25 bg-card' : 'border-border bg-secondary/30',
                   )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void open.run(att.part_index, 'download')}
-                  disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:w-11"
-                  aria-label="下载附件"
-                  title="下载"
                 >
-                  {open.pending?.partIndex === att.part_index && open.pending.kind === 'download' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </li>
-            ))}
+                  {/* 左侧小样：与行内附件条同源（服务端渲染的首页缩略图） */}
+                  <AttachmentThumb messageId={detail.id} attachment={att} className="h-9 w-7" />
+                  <button
+                    type="button"
+                    onClick={() => selectOrOpenPreview(index)}
+                    aria-current={isActive}
+                    className="min-w-0 flex-1 text-left"
+                    title={`预览 ${attachmentDisplayName(att)}`}
+                  >
+                    <span className="block truncate text-small">{attachmentDisplayName(att)}</span>
+                    <span className="block text-micro text-muted-foreground">
+                      {attachmentMetaLabel(att)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void open.download(att.part_index)}
+                    disabled={open.pending?.partIndex === att.part_index}
+                    className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50 pointer-coarse:h-11 pointer-coarse:w-11"
+                    aria-label="下载附件"
+                    title="下载"
+                  >
+                    {open.pending?.partIndex === att.part_index ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         </section>
       )}
