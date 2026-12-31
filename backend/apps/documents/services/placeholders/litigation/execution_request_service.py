@@ -213,7 +213,8 @@ class ExecutionRequestService(BasePlaceholderService):
                 *priority_execution_texts,
             ],
         )
-        llm_fallback_enabled = True if enable_llm_fallback is None else bool(enable_llm_fallback)
+        # 安全：LLM 兜底（会把执行依据主文外发）默认关闭，仅显式开启才调用。
+        llm_fallback_enabled = False if enable_llm_fallback is None else bool(enable_llm_fallback)
         llm_fallback_used = False
         if llm_fallback_enabled and llm_mod.should_try_llm_fallback(
             text=normalized_text,

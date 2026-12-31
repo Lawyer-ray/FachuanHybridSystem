@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 from apps.core.exceptions import BusinessException
 from apps.core.infrastructure.db_workers import parallel_db
+from apps.core.llm.egress_policy import model_egress_block_reason
+from apps.core.security.scrub import scrub_text
 
 logger = logging.getLogger(__name__)
 
@@ -277,10 +279,18 @@ class JudgmentPdfExtractor:
         Returns:
             ExtractionResult 或 None（LLM不可用或失败）
         """
+        # 外发闸门：本地模式或非本机/私网平台（含降级链）一律不发裁判文书原文。
+        block_reason = model_egress_block_reason()
+        if block_reason:
+            logger.warning("裁判文书 LLM 兜底已跳过，仅保留本地正则结果", extra={"reason": block_reason})
+            return None
+
         try:
             from apps.core.services.wiring import get_llm_service
 
-            messages = [{"role": "user", "content": self.LLM_EXTRACTION_PROMPT + text[:15000]}]
+            # 外发前脱敏：证件号/手机号/银行卡/本机路径等 PII 不得原文送 LLM。
+            safe_text = scrub_text(text[:15000])
+            messages = [{"role": "user", "content": self.LLM_EXTRACTION_PROMPT + safe_text}]
 
             logger.info("开始调用 LLM 进行信息提取...")
             response = get_llm_service().chat(
@@ -288,6 +298,8 @@ class JudgmentPdfExtractor:
                 temperature=0.3,
                 max_tokens=4000,
                 timeout_seconds=60.0,
+                fallback=False,
+                caller="documents.judgment_pdf_extractor",
             )
 
             content = (response.content or "").strip()

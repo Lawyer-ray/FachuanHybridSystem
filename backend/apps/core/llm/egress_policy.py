@@ -62,7 +62,30 @@ def material_classification_egress_block_reason() -> str:
     return "skipped_external"
 
 
+def model_egress_block_reason(model: str | None = None) -> str:
+    """通用模型外发闸门：返回阻断原因码；空串表示允许调用 LLM。
+
+    ``model`` 为空时按统一层默认路由模型判定；解析失败 / 未配置 / 公网平台 /
+    降级链含公网平台一律 fail-closed 返回 ``skipped_external``。
+    """
+    if local_layout_only_enabled():
+        return "local_only"
+    candidate = (model or "").strip()
+    if not candidate:
+        try:
+            from apps.core.llm.config import LLMConfig
+
+            candidate = (LLMConfig.get_openai_compatible_model() or "").strip()
+        except (ImportError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+            logger.warning("解析模型外发边界失败，按非本地处理（禁止外发）", exc_info=True)
+            return "skipped_external"
+    if candidate and is_local_provider_for_model(candidate):
+        return ""
+    return "skipped_external"
+
+
 __all__ = [
+    "model_egress_block_reason",
     "CALLER_MATERIAL_CLASSIFICATION",
     "LOCAL_ONLY_ENV",
     "is_local_provider_for_model",

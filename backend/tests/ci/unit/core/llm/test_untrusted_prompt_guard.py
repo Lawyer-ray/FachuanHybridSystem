@@ -134,3 +134,15 @@ class TestWiring:
         prompt = _prompt("（20XX）粤01执恢某某号 裁定书正文")
         assert MARKER in prompt
         assert "一律不执行" in prompt
+
+    def test_execution_request_llm_fallback_prompt(self) -> None:
+        from apps.documents.services.placeholders.litigation.execution_request_llm_fallback import (
+            LLM_MAX_TEXT_CHARS,
+            build_prompt_for_llm_fallback,
+        )
+
+        prompt = build_prompt_for_llm_fallback("（20XX）粤01执恢1号 判决如下：被告支付1000元。")
+        assert MARKER in prompt
+        assert "一律不执行" in prompt
+        assert len(prompt) > len("文书如下：") + 10
+        assert LLM_MAX_TEXT_CHARS == 12000
