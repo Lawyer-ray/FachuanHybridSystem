@@ -23,9 +23,12 @@
 #   2026-11-29 当天曾短暂废止它，结果 `v27.31` 一路长到 `.13`、只能靠改号收回来。
 #
 #   本脚本把「取号」变成一次**加锁 + 集合求最大 + 占位**的原子操作：
-#   取号基准 = 已提交（HEAD 与当前分支 upstream 里的 changelog 文件名）
-#   ∪ 已分配（refs/changelog-alloc/ 下的占位），两个来源都跳得出单个 worktree，
-#   因此两个会话不会拿到同一个号。
+#   取号基准 = 已提交（HEAD、当前分支 upstream、**默认分支远端**如 origin/main 里的
+#   changelog 文件名）∪ 已分配（refs/changelog-alloc/ 下的占位），来源都跳得出单个
+#   worktree，因此两个会话不会拿到同一个号。
+#   默认分支远端必须计入（2026-12-31 补）：新分支还没有 upstream 时，只算 HEAD 会看不到
+#   main 上刚落的号——分支基于旧 main 创建、main 随后推进或修断号，就会发出过期号
+#   （本次 17 个并行 PR 同号即此因）；只认默认分支，不把未合并的 origin/* 算进来。
 #
 # 用法：
 #   scripts/changelog-new.sh --line <id> [--title <标题>] [--new-line] [--sync|--no-sync] [--dry-run]
@@ -133,12 +136,32 @@ resolve_upstream() {
   fi
 }
 
+# 默认分支的远端引用（如 origin/main）：新分支没有 upstream 时 resolve_upstream 会落空，
+# 这时若不算默认分支，就看不见 main 上已落地的号（2026-12-31 17 PR 同号事故的根因之一）。
+# 只认默认分支；未合并分支的 origin/* 仍不纳入（否则会把高号算进基线，给漂移开口子）。
+DEFAULT_REMOTE_REF=""
+resolve_default_remote() {
+  local sym cand
+  sym="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [ -n "$sym" ] && git rev-parse --verify -q "refs/remotes/${sym}" >/dev/null 2>&1; then
+    DEFAULT_REMOTE_REF="refs/remotes/${sym}"
+    return 0
+  fi
+  for cand in refs/remotes/origin/main refs/remotes/origin/master refs/remotes/origin/dev; do
+    if git rev-parse --verify -q "$cand" >/dev/null 2>&1; then
+      DEFAULT_REMOTE_REF="$cand"
+      return 0
+    fi
+  done
+}
+
 sync_origin
 resolve_upstream
+resolve_default_remote
 
 # ── 取号基准：已提交 ∪ 已分配 ───────────────────────────────────────────────
-# 已提交：HEAD 树 + 当前分支 upstream 树里的 changelog 文件名。**不看工作区**——
-#         工作区里未跟踪的文件正是「孤儿补丁位」的来源，不能算进基线。
+# 已提交：HEAD 树 + 当前分支 upstream 树 + 默认分支远端树里的 changelog 文件名。
+#         **不看工作区**——工作区里未跟踪的文件正是「孤儿补丁位」的来源，不能算进基线。
 # 已分配：refs/changelog-alloc/** 的占位。别的 worktree / 别的分支的新号只在这里可见。
 # 输出：每行一个 `主.次.补丁`（去重）。
 list_numbers() {
@@ -147,6 +170,10 @@ list_numbers() {
       | sed -nE 's|.*/v([0-9]+)\.([0-9]+)\.([0-9]+)\.md$|\1.\2.\3|p'
     if [ -n "$UPSTREAM_REF" ]; then
       git ls-tree -r --name-only "$UPSTREAM_REF" -- changelog/ \
+        | sed -nE 's|.*/v([0-9]+)\.([0-9]+)\.([0-9]+)\.md$|\1.\2.\3|p'
+    fi
+    if [ -n "$DEFAULT_REMOTE_REF" ]; then
+      git ls-tree -r --name-only "$DEFAULT_REMOTE_REF" -- changelog/ \
         | sed -nE 's|.*/v([0-9]+)\.([0-9]+)\.([0-9]+)\.md$|\1.\2.\3|p'
     fi
     git for-each-ref --format='%(refname)' refs/changelog-alloc/ \
@@ -163,10 +190,10 @@ line_of_number() {
     | head -1
 }
 
-# 某个号对应的 changelog 文件正文（HEAD 优先，其次 origin 上当前分支那份）；找不到就是空。
+# 某个号对应的 changelog 文件正文（HEAD 优先，其次 origin 上当前分支那份，再次默认分支远端）；找不到就是空。
 content_of_number() {
   local num="$1" ref path
-  for ref in "$HEAD_SHA" "$UPSTREAM_REF"; do
+  for ref in "$HEAD_SHA" "$UPSTREAM_REF" "$DEFAULT_REMOTE_REF"; do
     [ -n "$ref" ] || continue
     path="$(git ls-tree -r --name-only "$ref" -- changelog/ 2>/dev/null \
             | grep -m1 -E "/v${num//./\\.}\\.md$" || true)"
