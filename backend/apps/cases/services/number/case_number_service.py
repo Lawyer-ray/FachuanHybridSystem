@@ -90,15 +90,17 @@ class CaseNumberService(DjangoPermsMixin):
         else:
             if not perm_open_access:
                 self.ensure_authenticated(user)
-                if not self.is_superuser(user):
-                    # 不 list() 物化：保留 queryset 让 PG 生成子查询，避免大 IN 列表
-                    allowed_case_ids = self.access_policy.filter_queryset(
-                        Case.objects.all(),
-                        user=user,
-                        org_access=org_access,
-                        perm_open_access=perm_open_access,
-                    ).values_list("id", flat=True)
-                    qs = qs.filter(case_id__in=allowed_case_ids)
+                # 安全审计（047-be-cases-2）：不再走 is_superuser（实为 is_admin 或 superuser）
+                # 全局捷径，律所管理员同样经 CaseAccessPolicy 按律所收敛；未挂律所的平台级
+                # 管理员仍在策略内全量可见。
+                # 不 list() 物化：保留 queryset 让 PG 生成子查询，避免大 IN 列表
+                allowed_case_ids = self.access_policy.filter_queryset(
+                    Case.objects.all(),
+                    user=user,
+                    org_access=org_access,
+                    perm_open_access=perm_open_access,
+                ).values_list("id", flat=True)
+                qs = qs.filter(case_id__in=allowed_case_ids)
 
         logger.debug(
             "获取案号列表",
