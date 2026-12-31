@@ -296,7 +296,10 @@ function NewProjectDialogForm({
           拖放提示层用的是 `fixed`，不需要定位祖先，见 `ContractDropOverlay`。 */}
       <DialogContent
         className={cn(
-          'max-h-[calc(var(--app-vh)*100-2rem)] overflow-y-auto',
+          // 桌面端（sm+）整张弹窗不滚动：header / 两栏主体 / footer 用 flex 纵向排，
+          // 左列表单在主体内滚、右侧利冲卡片列表自己滚 → 不出现「整窗 + 列表」双滚动条。
+          // 窄屏（<sm）退回整窗滚动（只有一列，右栏也在表单下方）。
+          'max-h-[calc(var(--app-vh)*100-2rem)] overflow-y-auto sm:flex sm:flex-col sm:overflow-hidden',
           // 登录态失效时右栏多一列扫码：窄窗塞两列会把项目名压成一条缝，所以整窗拉宽，
           // 表单那列宽度不变（`sm:max-w-[620px]` 减去内边距 ≈ 左列宽）。
           // `min(…, calc(100% - 2rem))` 是为了 640–960px 的窄屏也留出边距，
@@ -306,7 +309,7 @@ function NewProjectDialogForm({
         onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
       >
         {intake.dragging && <ContractDropOverlay />}
-        <DialogHeader>
+        <DialogHeader className="flex-none">
           <DialogTitle>新建项目</DialogTitle>
           {/* Radix 缺 Description 会在控制台告警，且读屏少一段上下文：留着但不上屏 */}
           <DialogDescription className="sr-only">新建项目表单</DialogDescription>
@@ -316,10 +319,11 @@ function NewProjectDialogForm({
         <div
           className={cn(
             'grid grid-cols-1 gap-4 pt-1',
-            sideOpen && 'sm:grid-cols-[minmax(0,1fr)_20rem] sm:items-start sm:gap-5',
+            'sm:min-h-0 sm:flex-1',
+            sideOpen && 'sm:grid-cols-[minmax(0,1fr)_20rem] sm:items-stretch sm:gap-5',
           )}
         >
-          <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex min-w-0 flex-col gap-4 sm:min-h-0 sm:overflow-y-auto">
             {/* 项目名这一格兼作 OA 案号入口；右侧图标是「从合同文件识别」 */}
             <ProjectNameRow name={name} onNameChange={setName} intake={intake} fileInputRef={contractFileRef} oa={oa} />
             {partyPreview.rows && (
@@ -420,7 +424,7 @@ function NewProjectDialogForm({
           )}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="flex-none">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             取消
           </Button>

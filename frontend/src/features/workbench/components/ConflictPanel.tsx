@@ -1,5 +1,6 @@
-import { Loader2, X } from 'lucide-react'
+import { Loader2, ShieldCheck, X } from 'lucide-react'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 
 import { humanizeConflictReason } from '../conflict-domain'
@@ -247,31 +248,50 @@ export function ConflictSidePanel({
         )}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 px-3 py-2.5">
         {loading ? (
-          <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
+          <p className="flex flex-none items-center gap-1.5 text-meta text-muted-foreground">
             <Loader2 className="size-3 animate-spin" aria-hidden /> 正在查…
           </p>
         ) : (
           <>
-            <p className="text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
-            {showReason && <p className="text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>}
+            <p className="flex-none text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
+            {showReason && (
+              <p className="flex-none text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>
+            )}
           </>
         )}
 
-        {result && result.hits.length > 0 && (
+        {!loading && result && result.hits.length > 0 && (
           <>
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-none items-center justify-between text-micro text-muted-foreground">
+              <span>共 {hitCount(result)} 条命中</span>
+            </div>
+            {/* 唯一滚动源：卡片列表自己滚，结论 / 统计 / 底部提示固定，不出现外层双滚动条 */}
+            <div
+              data-testid="conflict-hit-list"
+              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-0.5"
+            >
               {result.hits.map((hit, i) => (
                 <ConflictHitRow key={`${hit.project_no}-${hit.customer_name}-${i}`} hit={hit} />
               ))}
             </div>
             {/* 两个身份标签反复出现在这个栏里，就地给一行解释：不带这句，「案中他方」在律师眼里
                 就是「是我们自己的案子却被判成对方」，而这恰恰是判定依据最该被看懂的地方。 */}
-            <p className="text-micro leading-[1.55] text-muted-foreground">
+            <p className="flex-none text-micro leading-[1.55] text-muted-foreground">
               「本所客户」= 那件案子里我们代理的就是这个人；「案中他方」= 我们代理的是别人。
             </p>
           </>
+        )}
+
+        {!loading && result && result.hits.length === 0 && verdict === 'none' && !lookup.error && (
+          <div
+            role="status"
+            className="flex flex-none items-center gap-2 rounded-card border border-dashed border-border bg-secondary/40 px-3 py-2.5"
+          >
+            <ShieldCheck className="size-4 flex-none text-status-green-fg" aria-hidden />
+            <span className="text-small font-medium text-secondary-foreground">无利冲命中</span>
+          </div>
         )}
       </div>
 
@@ -299,12 +319,24 @@ export function ConflictSidePanel({
  */
 function ConflictHitRow({ hit }: { hit: ConflictHit }) {
   const caseSide = hit.party_type?.trim() || hit.relation?.trim() || ''
+  const title = hit.project_name || '（案件名为空）'
   return (
-    <div className="flex flex-col gap-1 rounded-card border border-border-light px-2 py-1.5">
-      <div className="flex items-baseline gap-1.5">
+    <div className="flex flex-none flex-col gap-1 rounded-card border border-border-light bg-card px-2.5 py-2">
+      <div className="flex items-start gap-2">
+        <span
+          className="min-w-0 flex-1 line-clamp-2 text-body font-medium leading-snug text-foreground"
+          title={title}
+        >
+          {title}
+        </span>
+        <StatusBadge tone={hit.status_open ? 'red' : 'neutral'} size="xs" className="mt-0.5">
+          {hit.status || '状态未知'}
+        </StatusBadge>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-muted-foreground">
         <span
           className={cn(
-            'flex-none rounded-tag px-1 text-micro',
+            'flex-none rounded-tag px-1 text-micro leading-[1.5]',
             hit.role === '本所客户'
               ? 'bg-status-purple-bg text-status-purple'
               : 'bg-secondary text-secondary-foreground',
@@ -312,25 +344,20 @@ function ConflictHitRow({ hit }: { hit: ConflictHit }) {
         >
           {hit.role}
         </span>
-        <span className="min-w-0 flex-1 text-meta font-[560] leading-snug text-foreground">
-          {hit.project_name || '（案件名为空）'}
-        </span>
-      </div>
-      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-micro text-muted-foreground">
-        {hit.project_no && <span>{hit.project_no}</span>}
-        <span className={hit.status_open ? 'text-status-red-fg' : undefined}>
-          {hit.status || '状态未知'}
-          {hit.status_open ? '（在办）' : ''}
-        </span>
+        {hit.project_no && <span className="tabular-nums">{hit.project_no}</span>}
         {caseSide && <span>本案地位 {caseSide}</span>}
-        {hit.customer_name && <span>OA 客户 {hit.customer_name}</span>}
-        {hit.manager_name && (
-          <span>
-            负责人 {hit.manager_name}
-            {hit.manager_is_me ? '（你负责）' : ''}
-          </span>
-        )}
       </div>
+      {(hit.customer_name || hit.manager_name) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-meta text-muted-foreground">
+          {hit.customer_name && <span>OA 客户 {hit.customer_name}</span>}
+          {hit.manager_name && (
+            <span>
+              负责人 {hit.manager_name}
+              {hit.manager_is_me ? '（你负责）' : ''}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   )
 }
