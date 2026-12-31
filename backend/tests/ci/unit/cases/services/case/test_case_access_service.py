@@ -386,3 +386,32 @@ class TestCaseAccessServiceCreateGrantFirmScope:
         assert grant.case_id == case_a.id
         updated = svc.update_grant(grant.id, {"grantee_id": grantee.id}, user=admin_a)
         assert updated.id == grant.id
+
+
+@pytest.mark.django_db
+class TestCaseAccessServiceUpdateGrantCacheInvalidation:
+    """安全审计 048-be-cases-4：换绑 grantee 时需失效旧被授权人缓存。"""
+
+    def test_update_grant_invalidates_old_and_new_grantee_caches(self) -> None:
+        from unittest.mock import patch
+
+        from apps.cases.models import CaseAccessGrant, CaseAssignment
+        from apps.cases.services.case.case_access_service import CaseAccessService
+        from apps.organization.models import LawFirm
+        from apps.testing.factories import CaseFactory, LawyerFactory
+
+        firm = LawFirm.objects.create(name="示例缓存所")
+        admin = LawyerFactory(is_admin=True, law_firm=firm)
+        member = LawyerFactory(law_firm=firm)
+        old_grantee = LawyerFactory(law_firm=firm)
+        new_grantee = LawyerFactory(law_firm=firm)
+        case = CaseFactory()
+        CaseAssignment.objects.create(case=case, lawyer=member)
+        grant = CaseAccessGrant.objects.create(case=case, grantee=old_grantee)
+
+        with patch("apps.cases.services.case.case_access_service.invalidate_user_access_context") as mock_invalidate:
+            updated = CaseAccessService().update_grant(grant.id, {"grantee_id": new_grantee.id}, user=admin)
+
+        assert updated.grantee_id == new_grantee.id
+        invalidated = {call.args[0] for call in mock_invalidate.call_args_list}
+        assert invalidated == {old_grantee.id, new_grantee.id}

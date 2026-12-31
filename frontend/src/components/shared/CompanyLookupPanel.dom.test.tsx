@@ -3,8 +3,9 @@
  * 「查企业」面板（`CompanyLookupPanel`）：法人建档的唯一数据来源。
  *
  * 钉住四条不能破的规矩：
- * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），自动取
- *    第一条等于替律师认错了主体。所以下面每个用例都是「点哪一条就取哪一条」。
+ * 1. **单结果自动回填、多结果必须人工点选**：只有搜索结果恰好 1 条时才自动选中并回填
+ *    （同一 query/结果只触发一次）；同名不同分公司极常见（「某某公司」vs「…第一分公司」），
+ *    多条结果时绝不能自动取第一条，必须点哪条取哪条。
  * 2. **`existing_client` 不是错误**：命中的是库里同一个信用代码，此时按钮应当是「挂到本项目」，
  *    而不是再建一条重复客户档案（多出来的是一条假客户，后面查利冲会把它当老客户）。
  * 3. **不吞错误**：企业接口没配 / 网络不通时要原样透出原因，并给「重试」这条下一步；
@@ -55,20 +56,30 @@ function renderPanel(over: { keyword?: string; disabled?: boolean } = {}) {
   return { onPick, onBack }
 }
 
+const CANDIDATE_A = {
+  company_id: 'c1',
+  company_name: '某乙贸易有限公司',
+  legal_person: '周某某',
+  status: '在营',
+  establish_date: '',
+  registered_capital: '',
+  phone: '',
+}
+const CANDIDATE_B = {
+  company_id: 'c2',
+  company_name: '某乙第一分公司',
+  legal_person: '',
+  status: '在营',
+  establish_date: '',
+  registered_capital: '',
+  phone: '',
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  api.searchCompanies.mockResolvedValue([
-    {
-      company_id: 'c1',
-      company_name: '某乙贸易有限公司',
-      legal_person: '周某某',
-      status: '在营',
-      establish_date: '',
-      registered_capital: '',
-      phone: '',
-    },
-  ])
+  api.searchCompanies.mockResolvedValue([CANDIDATE_A, CANDIDATE_B])
+  api.prefillCompany.mockResolvedValue(prefillResult(null))
 })
 
 describe('CompanyLookupPanel 查询', () => {
@@ -81,6 +92,8 @@ describe('CompanyLookupPanel 查询', () => {
     expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'qichacha' })
     expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
     expect(screen.getByText('查企业 · 某乙')).toBeTruthy()
+    // 两条结果不自动回填
+    expect(api.prefillCompany).not.toHaveBeenCalled()
   })
 
   it('记住上次选的数据源：localStorage 里是天眼查就直接用天眼查查', async () => {
@@ -134,6 +147,7 @@ describe('CompanyLookupPanel 查询', () => {
           registered_capital: '',
           phone: '',
         },
+        CANDIDATE_B,
       ] as never[])
     })
     expect(screen.getByText('天眼查回来的某丁厂')).toBeTruthy()
@@ -177,6 +191,7 @@ describe('CompanyLookupPanel 查询', () => {
           registered_capital: '',
           phone: '',
         },
+        CANDIDATE_B,
       ] as never[])
     })
 
@@ -228,6 +243,7 @@ describe('CompanyLookupPanel 查询', () => {
         registered_capital: '',
         phone: '',
       },
+      CANDIDATE_A,
     ])
     renderPanel()
 
@@ -283,7 +299,7 @@ describe('CompanyLookupPanel 查询', () => {
 })
 
 describe('CompanyLookupPanel 取企业资料', () => {
-  it('库里已有同一法人：说清「直接挂上」，按钮是「挂到本项目」，不再建重复档案', async () => {
+  it('多条结果点卡片即回填：库里已有同一法人 → 直接挂上（不再有「挂到本项目」按钮）', async () => {
     api.prefillCompany.mockResolvedValue(prefillResult({ id: 12, name: '某乙贸易有限公司' }))
     const { onPick } = renderPanel()
 
@@ -292,28 +308,30 @@ describe('CompanyLookupPanel 取企业资料', () => {
     expect(api.prefillCompany).toHaveBeenCalledWith('c1', { provider: 'qichacha' })
     expect(await screen.findByText('库里已有该法人，直接挂上')).toBeTruthy()
     expect(screen.getByText(/法人 周某某/)).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: '挂到本项目' }))
-
     expect(onPick).toHaveBeenCalledWith({
       prefill: PREFILL,
       existingClientId: 12,
       companyName: '某乙贸易有限公司',
     })
+    expect(screen.queryByRole('button', { name: '挂到本项目' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
   })
 
-  it('库里没有：按钮是「建档并添加」，existingClientId 传 null', async () => {
+  it('多条结果点卡片即回填：库里没有 → onPick existingClientId 传 null，且不渲染「填入表单」', async () => {
     api.prefillCompany.mockResolvedValue(prefillResult(null))
     const { onPick } = renderPanel()
 
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))
-    fireEvent.click(await screen.findByRole('button', { name: '建档并添加' }))
 
-    expect(onPick).toHaveBeenCalledWith({
-      prefill: PREFILL,
-      existingClientId: null,
-      companyName: '某乙贸易有限公司',
-    })
+    await waitFor(() =>
+      expect(onPick).toHaveBeenCalledWith({
+        prefill: PREFILL,
+        existingClientId: null,
+        companyName: '某乙贸易有限公司',
+      }),
+    )
+    expect(screen.queryByRole('button', { name: '填入表单' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
   })
 
   it('预填回来是空资料：明说「企业资料为空」，不亮一行空白', async () => {
@@ -338,9 +356,9 @@ describe('CompanyLookupPanel 取企业资料', () => {
 
     // 失败原因必须看得见：只在 `phase === 'error'` 分支渲染的话，这里只会「转圈停掉、什么都不说」
     expect(await screen.findByText('没查成：企查查返回异常')).toBeTruthy()
-    // 不许假装取到了资料
-    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
+    // 不许假装取到了资料（没有预填卡片）
     expect(screen.queryByText('库里已有该法人，直接挂上')).toBeNull()
+    expect(screen.queryByText('已选中')).toBeNull()
     // 错误不许把候选列表顶掉：重试就是再点一次同一条
     expect(screen.getByText('某乙贸易有限公司')).toBeTruthy()
     await waitFor(() => expect(row().disabled).toBe(false))
@@ -348,7 +366,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
     api.prefillCompany.mockResolvedValueOnce(prefillResult(null))
     fireEvent.click(row())
 
-    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+    expect(await screen.findByText(/法人 周某某/)).toBeTruthy()
     expect(screen.queryByText('没查成：企查查返回异常')).toBeNull()
     expect(api.prefillCompany).toHaveBeenCalledTimes(2)
   })
@@ -386,7 +404,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
     await act(async () => {
       resolve(prefillResult(null))
     })
-    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+    expect(await screen.findByText(/法人 周某某/)).toBeTruthy()
 
     // 「换一个」回来之后 busy 已复位，不会把候选列表永久锁死
     fireEvent.click(screen.getByText('换一个'))
@@ -398,10 +416,10 @@ describe('CompanyLookupPanel 取企业资料', () => {
     const { onBack } = renderPanel()
 
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))
-    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+    expect(await screen.findByText(/法人 周某某/)).toBeTruthy()
 
     fireEvent.click(screen.getByText('换一个'))
-    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
+    expect(screen.queryByText('法人 周某某')).toBeNull()
     expect(screen.getByText('某乙贸易有限公司')).toBeTruthy()
 
     fireEvent.click(screen.getByText('返回检索'))
@@ -414,5 +432,65 @@ describe('CompanyLookupPanel 取企业资料', () => {
     expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).disabled).toBe(true)
     const candidate = (await screen.findByText('某乙贸易有限公司')).closest('button') as HTMLButtonElement
     expect(candidate.disabled).toBe(true)
+  })
+
+  it('单结果自动回填：搜索只返回 1 条 → 自动调用 onPick 且不渲染「填入表单」，只触发一次', async () => {
+    api.searchCompanies.mockResolvedValue([CANDIDATE_A])
+    api.prefillCompany.mockResolvedValue(prefillResult(null))
+    const { onPick } = renderPanel()
+
+    await waitFor(() =>
+      expect(onPick).toHaveBeenCalledWith({
+        prefill: PREFILL,
+        existingClientId: null,
+        companyName: '某乙贸易有限公司',
+      }),
+    )
+    expect(api.prefillCompany).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('已自动填入')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '填入表单' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
+    // 不重复触发：再等一拍仍然只有一次
+    await new Promise((r) => setTimeout(r, 30))
+    expect(onPick).toHaveBeenCalledTimes(1)
+  })
+
+  it('多结果：渲染多张可点卡片，点卡片才回填，不自动调用 onPick', async () => {
+    const { onPick } = renderPanel()
+    expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
+    expect(screen.getByText('某乙第一分公司')).toBeTruthy()
+    expect(api.prefillCompany).not.toHaveBeenCalled()
+    expect(onPick).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('某乙第一分公司'))
+    await waitFor(() => expect(api.prefillCompany).toHaveBeenCalledWith('c2', { provider: 'qichacha' }))
+    expect(onPick).toHaveBeenCalledTimes(1)
+  })
+
+  it('结果卡可键盘聚焦（原生 button）且有 aria-label', async () => {
+    renderPanel()
+    const card = (await screen.findByText('某乙贸易有限公司')).closest('button') as HTMLButtonElement
+    expect(card.tagName).toBe('BUTTON')
+    expect(card.getAttribute('aria-label')).toContain('点击即回填')
+  })
+
+  it('library context 命中 existing_client：单结果自动取资料后只给「打开已有档案」链接，不调用 onPick', async () => {
+    api.searchCompanies.mockResolvedValue([CANDIDATE_A])
+    api.prefillCompany.mockResolvedValue(prefillResult({ id: 42, name: '某乙贸易有限公司' }))
+    const onPick = vi.fn()
+    render(<CompanyLookupPanel keyword="某乙" context="library" onPick={onPick} onBack={vi.fn()} />)
+
+    const link = await screen.findByRole('link', { name: '打开已有档案' })
+    expect(link.getAttribute('href')).toBe('/clients/42')
+    expect(onPick).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '填入表单' })).toBeNull()
+  })
+
+  it('disabled 时单结果不自动回填', async () => {
+    api.searchCompanies.mockResolvedValue([CANDIDATE_A])
+    const { onPick } = renderPanel({ disabled: true })
+    expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
+    expect(api.prefillCompany).not.toHaveBeenCalled()
+    expect(onPick).not.toHaveBeenCalled()
   })
 })
