@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
 
-from apps.contracts.models import Contract
+from apps.cases.domain.party_side_mapping import default_legal_status_for
+from apps.cases.models import CaseAssignment, CaseAssignmentSource, SupervisingAuthority
+from apps.contracts.models import Contract, ContractParty
 from apps.core.exceptions import ValidationException
 
 if TYPE_CHECKING:
@@ -54,29 +56,32 @@ class ContractWorkflowService:
             contract_data["lawyer_ids"] = lawyer_ids
 
         contract = self.mutation_service.create_contract(contract_data)
+        contract_id = getattr(contract, "pk", None)
+        if contract_id is None:
+            contract_id = contract.id
 
         if supplementary_agreements_data:
             for sa_data in supplementary_agreements_data:
                 self.supplementary_agreement_service.create_supplementary_agreement(
-                    contract_id=contract.id, name=sa_data.get("name"), party_ids=sa_data.get("party_ids")
+                    contract_id=contract_id, name=sa_data.get("name"), party_ids=sa_data.get("party_ids")
                 )
 
         if payments_data:
             self.finance_mutation_service.add_payments(
-                contract_id=contract.id,
+                contract_id=contract_id,
                 payments_data=payments_data,
                 user=user,
                 confirm=True,
             )
 
         if cases_data:
-            all_lawyers = self.lawyer_assignment_service.get_all_lawyers(contract.id)
+            all_lawyers = self.lawyer_assignment_service.get_all_lawyers(contract_id)
             all_lawyer_ids = [lawyer.id for lawyer in all_lawyers]
 
             for case_data in cases_data:
                 case_create_data = {
                     "name": case_data.get("name"),
-                    "contract_id": contract.id,
+                    "contract_id": contract_id,
                     "is_filed": case_data.get("is_filed", False),
                     "case_type": case_data.get("case_type"),
                     "target_amount": case_data.get("target_amount"),
@@ -92,13 +97,44 @@ class ContractWorkflowService:
 
                 for lawyer_id in all_lawyer_ids:
                     self.case_service.create_case_assignment(case_dto.id, lawyer_id)
+                CaseAssignment.objects.filter(case_id=case_dto.id).update(source=CaseAssignmentSource.CONTRACT)
 
-                parties = case_data.get("parties", [])
-                for party_data in parties:
+                explicit_parties: list[dict[str, Any]] = []
+                explicit_client_ids: set[int | None] = set()
+                for party_data in case_data.get("parties") or []:
+                    client_id = party_data.get("client_id")
+                    if client_id in explicit_client_ids:
+                        continue
+                    explicit_client_ids.add(client_id)
+                    explicit_parties.append(party_data)
+
+                copied_client_ids = set(explicit_client_ids)
+                for contract_party in ContractParty.objects.filter(contract_id=contract_id):
+                    if contract_party.client_id in copied_client_ids:
+                        continue
+                    copied_client_ids.add(contract_party.client_id)
                     self.case_service.create_case_party(
                         case_id=case_dto.id,
-                        client_id=party_data.get("client_id"),
+                        client_id=contract_party.client_id,
+                        legal_status=default_legal_status_for(case_data.get("case_type"), contract_party.role),
+                    )
+                for party_data in explicit_parties:
+                    client_id = party_data.get("client_id")
+                    if client_id is None:
+                        continue
+                    self.case_service.create_case_party(
+                        case_id=case_dto.id,
+                        client_id=client_id,
                         legal_status=party_data.get("legal_status"),
                     )
+
+                for authority in case_data.get("supervising_authorities") or []:
+                    authority_kwargs: dict[str, Any] = {
+                        "case_id": case_dto.id,
+                        "name": authority.get("name") or "",
+                    }
+                    if authority.get("authority_type"):
+                        authority_kwargs["authority_type"] = authority["authority_type"]
+                    SupervisingAuthority.objects.create(**authority_kwargs)
 
         return contract

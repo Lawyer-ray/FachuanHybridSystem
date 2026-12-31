@@ -31,7 +31,18 @@ class CaseFullCreateWorkflow:
     ) -> dict[str, Any]:
         case_data = data.get("case", {})
         parties_data = data.get("parties", [])
+        if not parties_data and case_data.get("contract_id"):
+            get_contract_parties = getattr(self.repo, "contract_parties_for_case", None)
+            if get_contract_parties is not None:
+                parties_data = get_contract_parties(
+                    contract_id=case_data["contract_id"],
+                    case_type=case_data.get("case_type"),
+                )
         assignments_data = data.get("assignments", [])
+        if assignments_data and case_data.get("contract_id"):
+            assignments_data = [
+                {**assignment, "source": assignment.get("source") or "contract"} for assignment in assignments_data
+            ]
         logs_data = data.get("logs", [])
         supervising_authorities_data = data.get("supervising_authorities", [])
         case_numbers_data = data.get("case_numbers", [])

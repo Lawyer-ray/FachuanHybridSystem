@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from apps.cases.domain.party_side_mapping import default_legal_status_for
 from apps.cases.models import Case, CaseAssignment, CaseLog, CaseNumber, CaseParty, SupervisingAuthority
+from apps.contracts.models import ContractParty
 from apps.core.models.enums import AuthorityType
 
 
@@ -16,8 +18,25 @@ class CaseFullCreateRepo:
         # legal_status 字段非空（blank=True，空串表示未指定），None 统一收敛为空串
         return CaseParty.objects.create(case=case, client_id=client_id, legal_status=legal_status or "")
 
-    def create_case_assignment(self, *, case: Case, lawyer_id: int) -> CaseAssignment:  # pragma: no cover
-        return CaseAssignment.objects.create(case=case, lawyer_id=lawyer_id)
+    def create_case_assignment(
+        self, *, case: Case, lawyer_id: int, source: str = "manual"
+    ) -> CaseAssignment:  # pragma: no cover
+        return CaseAssignment.objects.create(case=case, lawyer_id=lawyer_id, source=source)
+
+    def contract_parties_for_case(self, *, contract_id: int, case_type: str | None) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        seen_client_ids: set[int] = set()
+        for party in ContractParty.objects.filter(contract_id=contract_id):
+            if party.client_id in seen_client_ids:
+                continue
+            seen_client_ids.add(party.client_id)
+            results.append(
+                {
+                    "client_id": party.client_id,
+                    "legal_status": default_legal_status_for(case_type, party.role),
+                }
+            )
+        return results
 
     def create_case_log(
         self, *, case: Case, content: str, actor_id: int, event_date: str | None = None
@@ -73,6 +92,7 @@ class CaseFullCreateRepo:
                 self.create_case_assignment(
                     case=case,
                     lawyer_id=assignment["lawyer_id"],
+                    source=assignment.get("source") or "manual",
                 )
             )
         return results
