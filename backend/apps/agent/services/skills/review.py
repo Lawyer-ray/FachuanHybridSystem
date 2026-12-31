@@ -91,6 +91,12 @@ def submit(
     with transaction.atomic():
         skill = _locked_skill(user_id, key)
         if skill.scope == AgentSkill.Scope.LAWYER:
+            # 归属校验必须在任何写操作之前（011-be-agent-1）：_resolve_skill_row 的 UUID
+            # 分支不做可见性过滤，不先确认是本人的技能，任何律师凭他人技能 UUID 就能把
+            # 它提升到自己团队/所内并读到正文。与 delete_skill / can_edit 同口径，
+            # 不存在与无权一律 SkillNotFound（不泄露存在性）。
+            if getattr(skill, "lawyer_id", None) != lawyer.pk:
+                raise SkillNotFound("技能不存在")
             if not target_scope:
                 raise SkillInvalid([{"field": "target_scope", "message": "个人技能提审需要指定目标作用域"}])
             if skill.status == AgentSkill.Status.ARCHIVED:
@@ -359,6 +365,11 @@ def _promote_scope(
     ``team``/``law_firm`` 缓存成了 ``None``，只改 ``team_id`` 不会刷新那份缓存，随后
     ``permissions.can_submit`` 读 ``skill.team`` 会看到 ``None`` 而误判 403。
     """
+    # 归属兜底（011-be-agent-1）：提升会把 lawyer 置空并改挂到目标层，一旦调用方漏校验
+    # 就是跨用户接管。本函数自己再钉一次「只接受本人的个人技能」，不依赖调用方。
+    if skill.scope != AgentSkill.Scope.LAWYER or getattr(skill, "lawyer_id", None) != getattr(lawyer, "pk", None):
+        raise SkillNotFound("技能不存在")
+
     owner: dict[str, Any]
     if target_scope == AgentSkill.Scope.LAW_FIRM:
         if not permissions.can_create_firm(lawyer):
