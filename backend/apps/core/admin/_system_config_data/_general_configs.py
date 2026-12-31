@@ -22,4 +22,16 @@ def get_general_configs() -> list[dict[str, Any]]:
             "value": "",
             "is_secret": False,
         },
+        {
+            "key": "PROJECT_FOLDER_ROOTS",
+            "category": "general",
+            "description": (
+                "全局项目文件夹根目录（管理员统一配置，用户不可单独设置）。JSON："
+                '{"litigation":"<诉讼根>","advisor":"<常法根>","special":"<非诉根>"}；'
+                '留空=未配置。示例：{"litigation":"/data/200-诉讼","advisor":"/data/300-常法",'
+                '"special":"/data/400-非诉"}'
+            ),
+            "value": "",
+            "is_secret": False,
+        },
     ]
