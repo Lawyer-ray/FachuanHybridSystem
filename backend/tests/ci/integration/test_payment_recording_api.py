@@ -133,6 +133,29 @@ def test_upload_invoice_fills_fields_and_invoiced_amount(
 
 @pytest.mark.django_db
 @patch("apps.invoice_recognition.services.wiring.get_quick_recognition_service")
+def test_upload_invoice_forbidden_does_not_leak_status(
+    mock_svc_factory: Any, authenticated_client, payment: ContractPayment
+) -> None:
+    """071-be-contracts-1：逐文件 save_invoice 鉴权失败时不得吞进 failed[] 后继续回状态。"""
+    mock_svc_factory.return_value = _mock_recognizer(_parsed())
+
+    from apps.core.exceptions import PermissionDenied
+
+    with patch(
+        "apps.contracts.services.payment.invoice_file_service.InvoiceFileService._load_payment",
+        side_effect=PermissionDenied(message="无权限访问该合同"),
+    ):
+        resp = authenticated_client.post(
+            f"/api/v1/contracts/finance/payments/{payment.id}/invoices",
+            {"files": _upload()},
+        )
+
+    assert resp.status_code == 403, resp.content
+    assert not Invoice.objects.filter(payment=payment).exists()
+
+
+@pytest.mark.django_db
+@patch("apps.invoice_recognition.services.wiring.get_quick_recognition_service")
 def test_duplicate_invoice_number_does_not_double_count(
     mock_svc_factory: Any, authenticated_client, payment: ContractPayment
 ) -> None:
@@ -148,6 +171,30 @@ def test_duplicate_invoice_number_does_not_double_count(
     assert Invoice.objects.filter(payment=payment).count() == 2
     payment.refresh_from_db()
     assert payment.invoiced_amount == Decimal("30000")
+
+
+@pytest.mark.django_db
+def test_upload_invoice_to_other_contract_payment_denied(
+    contract: Contract, payment: ContractPayment, api_client: Any
+) -> None:
+    """071-be-contracts-1：无权用户上传发票不得回显他合同收款的已开票状态/金额。"""
+    from apps.organization.models import Lawyer
+
+    # 未挂律所的普通律师：对测试合同无任何指派/案件授权
+    outsider = Lawyer.objects.create_user(username="invoice_outsider", password="x")
+    assert outsider.is_authenticated
+    client = api_client
+    client.force_login(outsider)
+
+    resp = client.post(
+        f"/api/v1/contracts/finance/payments/{payment.id}/invoices",
+        {"files": _upload("not-an-invoice.txt")},
+    )
+    assert resp.status_code == 403, resp.content
+    body = resp.json()
+    assert "invoice_status" not in body
+    assert "invoiced_amount" not in body
+    assert not Invoice.objects.filter(payment=payment).exists()
 
 
 @pytest.mark.django_db
@@ -252,7 +299,10 @@ def test_display_filename_follows_firm_convention() -> None:
         "发票（佛山市某酒店）_20260917开具.pdf"
     )
     assert svc.display_filename(contract_name="", inv_date=date(2026, 9, 17), ext=".pdf") == "发票_20260917开具.pdf"
-    assert svc.display_filename(contract_name="", seller="佛山市某酒店", inv_date=None, ext=".pdf") == "发票（佛山市某酒店）.pdf"
+    assert (
+        svc.display_filename(contract_name="", seller="佛山市某酒店", inv_date=None, ext=".pdf")
+        == "发票（佛山市某酒店）.pdf"
+    )
     assert svc.display_filename(contract_name="", inv_date=None, ext=".jpg") == "发票.jpg"
     # 文件名里的非法字符被清掉（名称带冒号/斜杠的极端脏数据）
     assert "：" not in svc.display_filename(contract_name="a:b*c?", inv_date=date(2026, 9, 17), ext=".pdf")
