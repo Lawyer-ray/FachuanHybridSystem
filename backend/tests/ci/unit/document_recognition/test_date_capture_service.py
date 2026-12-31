@@ -120,6 +120,42 @@ class TestCaptureIdempotency:
         assert forced[0].task_id != first[0].task_id
         assert DocumentRecognitionTask.objects.count() == 2
 
+    def test_other_user_does_not_reuse_or_reset_owner_task(self, doc_file: str) -> None:
+        """124-be-document_recognition-1：幂等键必须带归属，不能复用/重置他人任务。"""
+        owner = LawyerFactory()
+        other = LawyerFactory()
+        with patch("apps.core.tasking.submit_task"):
+            first = date_capture_service.capture_dates_for_source(_source([doc_file]), user=owner)
+        owner_task_id = first[0].task_id
+        DocumentRecognitionTask.objects.filter(id=owner_task_id).update(
+            status=DocumentRecognitionStatus.FAILED, error_message="owner boom"
+        )
+
+        with patch("apps.core.tasking.submit_task") as submit:
+            second = date_capture_service.capture_dates_for_source(_source([doc_file]), user=other)
+
+        assert second[0].action == "created"
+        assert second[0].task_id != owner_task_id
+        assert submit.call_count == 1
+        owner_row = DocumentRecognitionTask.objects.get(id=owner_task_id)
+        assert owner_row.status == DocumentRecognitionStatus.FAILED
+        assert owner_row.error_message == "owner boom"
+        assert owner_row.created_by_id == owner.id
+
+    def test_other_user_reuse_does_not_leak_owner_task_id(self, doc_file: str) -> None:
+        """他人已有成功任务时，新用户新建自己的任务而不是复用他人 task_id。"""
+        owner = LawyerFactory()
+        other = LawyerFactory()
+        with patch("apps.core.tasking.submit_task"):
+            first = date_capture_service.capture_dates_for_source(_source([doc_file]), user=owner)
+
+        with patch("apps.core.tasking.submit_task"):
+            second = date_capture_service.capture_dates_for_source(_source([doc_file]), user=other)
+
+        assert second[0].action == "created"
+        assert second[0].task_id != first[0].task_id
+        assert DocumentRecognitionTask.objects.count() == 2
+
     def test_one_bad_document_does_not_block_others(self, doc_file: str, tmp_path: Path) -> None:
         paths = [doc_file, str(tmp_path / "missing.pdf")]
         with patch("apps.core.tasking.submit_task"):

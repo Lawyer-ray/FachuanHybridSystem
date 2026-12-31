@@ -286,7 +286,12 @@ class CourtSMSAdminActions:  # pragma: no cover
         try:
             from apps.automation.services.sms.court_sms_recommendation_service import CourtSMSRecommendationService
 
-            results = CourtSMSRecommendationService().get_recommendations(sms)
+            results = CourtSMSRecommendationService().get_recommendations(
+                sms,
+                user=request.user,
+                org_access=getattr(request, "org_access", None),
+                perm_open_access=bool(getattr(request, "perm_open_access", False)),
+            )
 
             return JsonResponse(
                 {

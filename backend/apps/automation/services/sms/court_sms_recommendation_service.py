@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Any
 
 from django.db.models import Q
 
@@ -48,12 +49,22 @@ class RecommendationResult:
 class CourtSMSRecommendationService:
     """法院短信推荐关联案件服务"""
 
-    def get_recommendations(self, sms: CourtSMS) -> list[RecommendationResult]:
+    def get_recommendations(
+        self,
+        sms: CourtSMS,
+        *,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> list[RecommendationResult]:
         """获取推荐关联案件列表"""
         return self.get_recommendations_for_signals(
             case_numbers=list(sms.case_numbers or []),
             party_names=list(sms.party_names or []),
             court_name=self._extract_court_name(sms),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
         )
 
     def get_recommendations_for_signals(
@@ -62,11 +73,18 @@ class CourtSMSRecommendationService:
         case_numbers: list[str],
         party_names: list[str],
         court_name: str | None,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
     ) -> list[RecommendationResult]:
         """按信号（案号/当事人/法院名）推荐关联案件。
 
         供法院短信与其他文书类入口（文书识别）共用，评分权重与
         ``get_recommendations`` 完全一致。
+
+        行级 ACL（122/125-be-document_recognition）：候选案件必须经
+        ``CaseAccessPolicy.filter_queryset`` 收敛到调用者可见范围，默认 fail-closed
+        （未传 user/org_access 且非 perm_open_access 时返回空）。
         """
         normalized_numbers = [TextUtils.normalize_case_number(n) for n in case_numbers if n.strip()]
         year_court_prefixes = _collect_year_court_prefixes(normalized_numbers)
@@ -80,6 +98,12 @@ class CourtSMSRecommendationService:
             Case.objects.filter(q, status=CaseStatus.ACTIVE)
             .distinct()
             .prefetch_related("case_numbers", "parties__client", "supervising_authorities")
+        )
+        # 行级 ACL：候选必须先收敛到当前用户可见范围（与 search_cases_for_binding 同口径）
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        candidates = CaseAccessPolicy().filter_queryset(
+            candidates, user=user, org_access=org_access, perm_open_access=perm_open_access
         )
         # 一次 list() 同时完成求值与 prefetch 触发，供下方迭代与日志计数复用，
         # 避免完整迭代后再为日志重跑一遍昂贵的 COUNT。

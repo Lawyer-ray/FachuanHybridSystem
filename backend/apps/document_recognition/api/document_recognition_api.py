@@ -98,19 +98,36 @@ def _file_media_url(path: str | None) -> str | None:
     return settings.MEDIA_URL + quote(rel.as_posix())
 
 
-def _recommendation_rows(task: Any) -> list[dict[str, Any]]:
-    """未绑定任务的推荐候选（带短 TTL 缓存）。"""
+def _recommendation_rows(
+    task: Any,
+    *,
+    user: Any | None = None,
+    org_access: dict[str, Any] | None = None,
+    perm_open_access: bool = False,
+) -> list[dict[str, Any]]:
+    """未绑定任务的推荐候选（带短 TTL 缓存）。
+
+    缓存键按调用者隔离（用户 id + org_access 摘要 + perm_open_access）：
+    推荐结果已经按案件 ACL 过滤，不能把 A 用户可见的结果缓存给 B 用户
+    （122/123/125-be-document_recognition）。
+    """
     from django.core.cache import cache
 
     from apps.document_recognition.services.case_matching_service import DocumentCaseMatchingService
 
-    cache_key = f"docrec:reco:{task.id}"
+    uid = getattr(user, "id", None) if user is not None else None
+    lawyers = sorted(int(x) for x in (org_access or {}).get("lawyers", set()) or set())
+    extra_cases = sorted(int(x) for x in (org_access or {}).get("extra_cases", set()) or set())
+    cache_key = f"docrec:reco:{task.id}:u{uid}:p{int(bool(perm_open_access))}:l{lawyers}:e{extra_cases}"
     rows = cache.get(cache_key)
     if rows is None:
         rows = DocumentCaseMatchingService().get_recommendations(
             case_number=task.case_number,
             party_names=list(task.party_names or []),
             raw_text=task.raw_text or "",
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
         )
         cache.set(cache_key, rows, RECOMMENDATION_CACHE_TTL)
     return rows
@@ -592,13 +609,17 @@ async def get_task_status(request: Any, task_id: int) -> TaskStatusResponseSchem
 
     响应含日期候选（date_candidates）、日期确认进度（date_confirmation_status）；
     任务识别成功且未绑定时附案件绑定推荐（recommendations）。
-    归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+    归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
     """
 
     def _do() -> Any:
+        from apps.core.dependencies.business import resolve_request_org_access
         from apps.document_recognition.services import date_candidate_service
 
-        task = _get_task_service().get_task(task_id, select_case=True, user=get_request_user(request))
+        user = get_request_user(request)
+        task = _get_task_service().get_task(task_id, select_case=True, user=user)
+        # 推荐候选按调用者的案件 ACL 过滤（与 search_cases_for_binding 同口径）
+        org_access = resolve_request_org_access(request, user)
 
         # 构建响应
         recognition = None
@@ -643,7 +664,12 @@ async def get_task_status(request: Any, task_id: int) -> TaskStatusResponseSchem
             date_candidates = [DateCandidateOutSchema(**row) for row in date_candidate_service.list_candidates(task)]
             suppressed_items = _suppressed_candidate_rows(task)
             if not task.case_log_id:
-                reco_rows = _recommendation_rows(task)
+                reco_rows = _recommendation_rows(
+                    task,
+                    user=user,
+                    org_access=org_access,
+                    perm_open_access=bool(getattr(request, "perm_open_access", False)),
+                )
                 recommendations = [CaseRecommendationOutSchema(**row) for row in reco_rows]
 
         return TaskStatusResponseSchema(
@@ -686,7 +712,7 @@ async def confirm_date_candidates(
 
     只有确认过的候选才会写入重要日期提醒；任务已绑定时提醒挂案件日志，
     未绑定时创建独立提醒（记一笔快捕获场景）。已确认项幂等返回原提醒。
-    归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+    归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
     """
     from apps.document_recognition.services import date_candidate_service
 
@@ -698,7 +724,7 @@ async def confirm_date_candidates(
             user=user,
         )
         # 确认会刷新任务级状态，重新读取避免返回旧值。重读必须带同一 user：
-        # get_task 对 user=None 按普通用户口径只放行存量 NULL 归属的任务，
+        # get_task 对 user=None 按普通用户口径只放行本人创建的任务，
         # 自己创建的任务会在提醒已写入后被 404 掉
         task = _get_task_service().get_task(task_id, user=user)
         return DateConfirmResponseSchema(
@@ -719,7 +745,7 @@ async def revoke_date_candidate(
 
     删除由文书识别创建的提醒（metadata.source=document_recognition），
     候选回到待确认状态；非本功能创建的提醒拒绝撤销。
-    归属过滤：普通用户仅可见自己创建的与存量 NULL 的任务，否则 404。
+    归属过滤：普通用户仅可见自己创建的任务（存量 NULL 任务仅管理员可见），否则 404。
     """
     from apps.document_recognition.services import date_candidate_service
 
@@ -738,7 +764,7 @@ async def revoke_date_candidate(
 
 @router.get("/court-document/tasks/pending", response=list[PendingTaskOutSchema])
 async def list_pending_tasks(request: Any, limit: int = 10) -> list[PendingTaskOutSchema]:  # pragma: no cover
-    """待确认日期的识别任务（工作台侧栏，按归属过滤：自己的 + 存量 NULL；管理员全量）"""
+    """待确认日期的识别任务（工作台侧栏，按归属过滤：仅自己的；管理员全量）"""
     limit = min(limit, 50)
 
     def _do() -> list[dict[str, Any]]:
@@ -946,7 +972,7 @@ async def manual_bind_case(
 
     将识别任务手动绑定到指定案件，触发后续流程（创建日志、设置提醒、通知）。
 
-    归属过滤：普通用户仅可绑定自己创建的与存量 NULL 的任务，否则 404。
+    归属过滤：普通用户仅可绑定自己创建的任务（存量 NULL 仅管理员），否则 404。
 
     Args:
         task_id: 识别任务ID
@@ -1002,7 +1028,7 @@ async def update_task_info(
 
     用户发现识别结果不正确时，可手动修改案号和关键时间。
 
-    归属过滤：普通用户仅可改写自己创建的与存量 NULL 的任务，否则 404。
+    归属过滤：普通用户仅可改写自己创建的任务（存量 NULL 仅管理员），否则 404。
 
     Args:
         task_id: 识别任务ID
