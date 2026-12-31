@@ -445,6 +445,12 @@ class InvoiceFileService:
         recognize 为可选的单文件识别 callable（失败抛异常，由此处降级）；返回原始
         payload（saved/failed/duplicated_count/开票状态），Schema 装配留给 API 层。
         """
+        # 安全审计（071-be-contracts-1）：逐文件 save_invoice 里的 PermissionDenied 会被
+        # 下面的 `except BusinessException` 吃进 failed[]，循环后若再无鉴权地读
+        # payment_invoice_state 就会把任意收款的已开票状态/金额回给无权用户（IDOR）。
+        # 因此在循环前先做一次行级鉴权，无权直接 403。
+        if payment_id is not None:
+            self._load_payment(payment_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
         saved: list[SavedInvoice] = []
         failed: list[dict[str, str]] = []
         duplicated = 0
@@ -478,7 +484,11 @@ class InvoiceFileService:
             duplicated += 1 if result.duplicated else 0
             saved.append(result)
 
-        status = self.payment_invoice_state(payment_id) if payment_id else {"": ""}
+        status = (
+            self.payment_invoice_state(payment_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
+            if payment_id
+            else {"": ""}
+        )
         return {
             "saved": saved,
             "failed": failed,
@@ -507,18 +517,20 @@ class InvoiceFileService:
             qs = qs.filter(payment__isnull=True)
         return list(qs.order_by("-uploaded_at", "-id"))
 
-    def payment_invoice_state(self, payment_id: int) -> dict[str, str]:
+    def payment_invoice_state(
+        self,
+        payment_id: int,
+        *,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> dict[str, str]:
         """某笔收款当前的开票状态与金额（上传响应就地刷新收款行用）。
 
         ORM 查询留在 Service 层——API 层出现 Model.objects 会撞四层架构门禁。
+        内部走 ``_load_payment`` 做合同行级 ACL：状态/金额不是公开信息（071-be-contracts-1）。
         """
-        from apps.contracts.models import ContractPayment
-        from apps.core.exceptions import NotFoundError
-
-        try:
-            payment = ContractPayment.objects.get(pk=payment_id)
-        except ContractPayment.DoesNotExist:
-            raise NotFoundError(message="收款记录不存在", code="PAYMENT_NOT_FOUND") from None
+        payment = self._load_payment(payment_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
         return {
             "invoice_status": payment.invoice_status,
             "invoice_status_label": payment.get_invoice_status_display(),
