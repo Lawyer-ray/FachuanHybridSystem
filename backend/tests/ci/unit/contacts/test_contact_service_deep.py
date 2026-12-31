@@ -6,6 +6,7 @@ search_contacts_public 的完整装配逻辑与 get_contact/list 的成功分支
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -44,7 +45,7 @@ class TestSearchContactsPublicDeep:
         )
         # 把「张法官·案A·旧电话」的 updated_at 压到更早，验证「每组取最新」取到新电话
         # （auto_now 会在 save() 时覆盖回拨值，必须走 queryset.update 绕过）
-        CaseContact.objects.filter(pk=self.judge.pk).update(updated_at=timezone.now() - timezone.timedelta(days=30))
+        CaseContact.objects.filter(pk=self.judge.pk).update(updated_at=timezone.now() - timedelta(days=30))
 
     def test_grouping_occurrence_and_latest_selection(self) -> None:
         self._setup_data()
@@ -115,3 +116,50 @@ class TestReadPaths:
         with patch.object(service, "ensure_admin"):
             qs = service.list_contacts(case_id=case.id, stage="first_instance", user=_admin_user())
         assert [c.name for c in qs] == ["一审员"]
+
+
+@pytest.mark.django_db
+class TestSearchContactsPublicFirmScope:
+    """安全审计 065-be-contacts-1：补充查询漏 _scope_contacts 导致单所管理员跨所泄露。"""
+
+    def _firm_admin_case(self, firm_name: str, case_name: str, phone: str, address: str) -> tuple[Any, Any, Any]:
+        from apps.cases.models import CaseAssignment
+        from apps.organization.models import LawFirm, Lawyer
+
+        firm = LawFirm.objects.create(name=firm_name)
+        admin = Lawyer.objects.create_user(username=f"admin_{firm_name}", password="x", law_firm=firm, is_admin=True)
+        case = Case.objects.create(name=case_name)
+        CaseAssignment.objects.create(case=case, lawyer=admin)
+        contact = CaseContact.objects.create(
+            case=case,
+            name="同名人",
+            role=ContactRole.JUDGE,
+            phone=phone,
+            address=address,
+        )
+        return admin, case, contact
+
+    def test_law_firm_admin_never_sees_other_firm_case_ids_or_latest_contact(self) -> None:
+        from types import SimpleNamespace
+
+        admin_a, case_a, _ = self._firm_admin_case("占位律所甲", "甲案", "占位电话A", "占位地址A")
+        _, case_b, contact_b = self._firm_admin_case("占位律所乙", "乙案", "占位电话B", "占位地址B")
+        # 他所联系人更新（updated_at 更晚），若 latest 查询未收敛会被选中
+        from django.utils import timezone
+
+        CaseContact.objects.filter(pk=contact_b.pk).update(updated_at=timezone.now() + timedelta(days=1))
+
+        # 模拟 API 层传下来的挂律所管理员（ensure_admin 仅放行 superuser，真实入口是 platform admin）
+        user = SimpleNamespace(
+            is_authenticated=True, is_admin=True, is_superuser=False, law_firm_id=admin_a.law_firm_id
+        )
+        service = CaseContactService()
+        with patch.object(service, "ensure_admin"):
+            results = service.search_contacts_public(q="同名", user=user)
+
+        assert len(results) == 1
+        row = results[0]
+        assert row["case_ids"] == [case_a.id]
+        assert row["phone"] == "占位电话A"
+        assert row["address"] == "占位地址A"
+        assert case_b.id not in row["case_ids"]

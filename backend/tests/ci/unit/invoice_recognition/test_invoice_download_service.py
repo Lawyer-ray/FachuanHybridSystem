@@ -281,3 +281,48 @@ class TestBuildPreview:
 
         with pytest.raises(InvoiceRecord.DoesNotExist):
             svc.build_preview(record.id, task.id, user=other_user)
+
+
+@pytest.mark.django_db
+class TestZipEntrySanitization:
+    """安全审计 154-be-invoice_recognition-1：ZIP 条目名反斜杠/盘符/Zip Slip 清洗。"""
+
+    def test_sanitize_zip_entry_name_rejects_traversal_and_drive(self) -> None:
+        from apps.invoice_recognition.services.invoice_download_service import _sanitize_zip_entry_name
+
+        evil = "..\\..\\evil.pdf"
+        clean = _sanitize_zip_entry_name(evil, fallback_stem="42")
+        assert "/" not in clean and "\\" not in clean
+        assert ".." not in clean
+        assert clean.endswith(".pdf")
+
+        drive = "C:\\Windows\\placeholder.pdf"
+        clean_drive = _sanitize_zip_entry_name(drive, fallback_stem="42")
+        assert not clean_drive.startswith("C:")
+        assert "\\" not in clean_drive
+
+        empty = _sanitize_zip_entry_name("..\\..\\", fallback_stem="42")
+        assert empty.startswith("42")
+
+    def test_pack_to_zip_entry_names_are_rebased(self, svc, task, settings, tmp_path) -> None:
+        import io
+        import zipfile
+
+        settings.MEDIA_ROOT = tmp_path
+        invoices_dir = tmp_path / "invoices"
+        invoices_dir.mkdir(parents=True)
+        (invoices_dir / "evil.pdf").write_bytes(b"%PDF-1.4 demo")
+        record = InvoiceRecord.objects.create(
+            task=task,
+            file_path="invoices/evil.pdf",
+            original_filename="..\\..\\evil.pdf",
+        )
+
+        payload = svc._pack_to_zip([record])
+        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+            names = zf.namelist()
+
+        assert names, "zip 应包含条目"
+        for name in names:
+            assert ".." not in name and "\\" not in name and "/" not in name
+            assert name.endswith(".pdf")

@@ -20,6 +20,23 @@ logger = logging.getLogger(__name__)
 
 _ILLEGAL_CHARS_RE = re.compile(r'[\\/:*?"<>|]')
 
+
+def _sanitize_zip_entry_name(raw_name: str, *, fallback_stem: str) -> str:
+    """ZIP 条目名清洗（安全审计 154-be-invoice_recognition-1）。
+
+    ``UploadedFile.name`` 经 ``os.path.basename`` 只处理 POSIX 分隔符，反斜杠与盘符会原样
+    带入 ``zf.write(arcname=...)``；统一分隔符后只取最后一段，并去盘符、``..`` 与非法字符，
+    空名回退为 ``fallback_stem`` + 原扩展名，杜绝 Zip Slip。
+    """
+    name = (raw_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"^[A-Za-z]:", "", name)
+    name = _ILLEGAL_CHARS_RE.sub("_", name).replace("..", "_").strip().strip(".")
+    suffix = Path(name).suffix if name else Path((raw_name or "").replace("\\", "/")).suffix
+    if not name:
+        return f"{fallback_stem}{suffix}"
+    return name
+
+
 # 允许在浏览器里 inline 预览的扩展名 —— 只收「渲染不出来也执行不了脚本」的类型。
 # 不在此表里的（html/svg/xml/js 等）一律 application/octet-stream + 附件下载，
 # 否则同源返回会被浏览器当页面执行（存储型 XSS）。
@@ -173,7 +190,7 @@ class InvoiceDownloadService:
                 if not abs_path.is_file():
                     logger.warning("打包 ZIP 时文件不存在或不是常规文件，跳过: %s", abs_path)
                     continue
-                arcname = record.original_filename
+                arcname = _sanitize_zip_entry_name(record.original_filename, fallback_stem=str(record.id))
                 if arcname in seen_names:
                     seen_names[arcname] += 1
                     stem = Path(arcname).stem
