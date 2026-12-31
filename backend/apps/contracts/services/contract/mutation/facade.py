@@ -147,11 +147,14 @@ class ContractMutationFacade:
         confirm_finance: bool = False,
         new_payments: list[dict[str, Any]] | None = None,
     ) -> Contract:
-        self._ensure_contract_write_access(
+        # 077-be-contracts-1：非财务字段与补充协议全量替换同属写操作，仅管理员或主办律师
+        self.access_policy.ensure_mutation_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,
             perm_open_access=perm_open_access,
+            allow_primary=True,
+            message="仅合同主办律师或管理员可修改合同",
         )
         return self.finance_mutation_service.update_contract_with_finance(
             contract_id=contract_id,
@@ -247,11 +250,14 @@ class ContractMutationFacade:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> Contract:
-        self._ensure_contract_write_access(
+        # A-11（078-be-contracts-3）：复制合同会克隆财务条款/关联数据，仅管理员或主办律师
+        self.access_policy.ensure_mutation_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,
             perm_open_access=perm_open_access,
+            allow_primary=True,
+            message="仅合同主办律师或管理员可复制合同",
         )
         return self.admin_mutation_service.duplicate_contract(contract_id)
 
@@ -271,11 +277,14 @@ class ContractMutationFacade:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> Contract:
-        self._ensure_contract_write_access(
+        # A-11（078-be-contracts-3）：续签会新建合同并继承财务条款，仅管理员或主办律师
+        self.access_policy.ensure_mutation_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,
             perm_open_access=perm_open_access,
+            allow_primary=True,
+            message="仅合同主办律师或管理员可续签合同",
         )
         return self.admin_mutation_service.renew_advisor_contract(contract_id)
 
@@ -295,11 +304,14 @@ class ContractMutationFacade:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> CaseDTO:
-        self._ensure_contract_write_access(
+        # A-11（078-be-contracts-3）：从合同建案会新建案件，仅管理员或主办律师
+        self.access_policy.ensure_mutation_access(
             contract_id=contract_id,
             user=user,
             org_access=org_access,
             perm_open_access=perm_open_access,
+            allow_primary=True,
+            message="仅合同主办律师或管理员可从合同创建案件",
         )
         return self.admin_mutation_service.create_case_from_contract(
             contract_id=contract_id,

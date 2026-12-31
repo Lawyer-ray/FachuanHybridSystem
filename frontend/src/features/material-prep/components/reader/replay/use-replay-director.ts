@@ -61,7 +61,6 @@ export function useReplayDirector(params: {
   const [activeActIdx, setActiveActIdx] = useState(0)
   const [activeDockKeys, setActiveDockKeys] = useState<string[]>([])
   const [bootedCount, setBootedCount] = useState(0)
-  const [rewindTopPx, setRewindTopPx] = useState<number | null>(null)
   const [callout, setCallout] = useState<StageCalloutState | null>(null)
   const [showFinale, setShowFinale] = useState(false)
   const [engineFocus, setEngineFocus] = useState<EngineDisagreement | null>(null)
@@ -79,6 +78,19 @@ export function useReplayDirector(params: {
   const botTargetsRef = useRef<Map<string, ActiveBotTarget>>(new Map())
   const projectilesRef = useRef<StageProjectile[]>([])
   const shockwavesRef = useRef<StageShockwave[]>([])
+  const rewindTopRef = useRef<number | null>(null)
+  // 缓存上次提交到 React 的轻量 UI 快照：仅在真正变化时触发 setState，
+  // 彻底消除 60fps 全树重渲染引发的闪烁与卡顿。
+  const uiCacheRef = useRef({
+    pct: -1,
+    stepTag: '',
+    stepDesc: '',
+    activeActIdx: -1,
+    dockKeySig: '',
+    bootedCount: -1,
+    calloutSig: '',
+    engineFocus: null as EngineDisagreement | null,
+  })
 
   const runtimeRef = useRef<ReplayRuntimeState>({
     t: 0,
@@ -149,7 +161,7 @@ export function useReplayDirector(params: {
       setEngineFocus(null)
       setCallout(null)
       setShowFinale(false)
-      setRewindTopPx(null)
+      rewindTopRef.current = null
       botTargetsRef.current.clear()
       projectilesRef.current.length = 0
       shockwavesRef.current.length = 0
@@ -187,6 +199,17 @@ export function useReplayDirector(params: {
     botTargetsRef.current.clear()
     projectilesRef.current.length = 0
     shockwavesRef.current.length = 0
+    rewindTopRef.current = null
+    uiCacheRef.current = {
+      pct: -1,
+      stepTag: '',
+      stepDesc: '',
+      activeActIdx: -1,
+      dockKeySig: '',
+      bootedCount: -1,
+      calloutSig: '',
+      engineFocus: null,
+    }
 
     setFrozenDraft(draft)
     setScript(compiled)
@@ -227,15 +250,46 @@ export function useReplayDirector(params: {
       const ev = evaluateReplayFrame({ t: rt.t, now, script, slotCount: slots.length, flowWrapEl, rt, sound })
       sound.setBgmIntensity(ev.bgmIntensity)
       botTargetsRef.current = ev.targets
-      setProgress(rt.t)
-      setStepTag(ev.stepTag)
-      setStepDesc(ev.stepDesc)
-      setActiveActIdx(ev.activeActIdx)
-      setActiveDockKeys(ev.activeDockKeys)
-      setBootedCount(ev.bootedCount)
-      setRewindTopPx(ev.rewindTopPx)
-      setCallout(ev.callout)
-      setEngineFocus(ev.engineFocus)
+      rewindTopRef.current = ev.rewindTopPx
+
+      const cache = uiCacheRef.current
+      const pct = Math.min(100, Math.floor(rt.t * 100))
+      if (pct !== cache.pct) {
+        cache.pct = pct
+        setProgress(rt.t)
+      }
+      if (ev.stepTag !== cache.stepTag) {
+        cache.stepTag = ev.stepTag
+        setStepTag(ev.stepTag)
+      }
+      if (ev.stepDesc !== cache.stepDesc) {
+        cache.stepDesc = ev.stepDesc
+        setStepDesc(ev.stepDesc)
+      }
+      if (ev.activeActIdx !== cache.activeActIdx) {
+        cache.activeActIdx = ev.activeActIdx
+        setActiveActIdx(ev.activeActIdx)
+      }
+      const dockKeySig = ev.activeDockKeys.join(',')
+      if (dockKeySig !== cache.dockKeySig) {
+        cache.dockKeySig = dockKeySig
+        setActiveDockKeys(ev.activeDockKeys)
+      }
+      if (ev.bootedCount !== cache.bootedCount) {
+        cache.bootedCount = ev.bootedCount
+        setBootedCount(ev.bootedCount)
+      }
+      const calloutSig = ev.callout
+        ? `${ev.callout.tag}|${ev.callout.body}|${Math.round(ev.callout.x / 6)}|${Math.round(ev.callout.y / 6)}`
+        : ''
+      if (calloutSig !== cache.calloutSig) {
+        cache.calloutSig = calloutSig
+        setCallout(ev.callout)
+      }
+      if (ev.engineFocus !== cache.engineFocus) {
+        cache.engineFocus = ev.engineFocus
+        setEngineFocus(ev.engineFocus)
+      }
 
       if (rt.t >= 0.962 && !rt.finalePlayed) {
         rt.finalePlayed = true
@@ -344,7 +398,7 @@ export function useReplayDirector(params: {
           activeActIdx,
           activeDockKeys,
           bootedCount,
-          rewindTopPx,
+          rewindTopRef,
           callout,
           showFinale,
           hudOpen,

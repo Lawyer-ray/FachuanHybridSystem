@@ -172,6 +172,16 @@ _PATCH_HOLE_EXEMPT = {
     #   .8/.9/.10 —— 在开放 PR #1051 / #1057 / #1061 分支上，尚未合并。
     #   本分支起步时 main 上已缺 .3/.5/.6，backend-lint 的 structure tests 在 main 上即为红。
     ("27", "108"),
+    # 临时缺口（2026-12-31，并行 sec2/sec3 PR 在途持有，合入后补齐，由 follow-up 删除本格）：
+    #   v27.142 缺 .1–.9 —— 多辆并行 PR 各自持号（如 origin/Lawyer-ray/sec2-contracts-acl 的 142.1、
+    #     sec3-p2h-01-automation 的 142.8、sec2-agent-backends-env 的 142.5 等），main 上只先落了
+    #     .0 与 .10；
+    #   v27.144 缺 .0/.2/.3/.4/.5 —— 同理（.1/.6 已合，.7+ 在途：sec2-automation-ssrf 144.7 等）。
+    #   本分支起步时 main 上 structure tests 即为红（main backend-ci run 52899086598 backend-lint 实测），
+    #   按仓库惯例（d09800e9c / b897a8f49）登记临时豁免解锁本 PR，并行 PR 合入后删格恢复真守。
+    #   说明：本 PR 只补 v27.143.0（把被跳过的整段次版本填上），不占有编号的 142/144 补丁位。
+    ("27", "142"),
+    ("27", "144"),
 }
 
 

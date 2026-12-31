@@ -118,6 +118,8 @@ async def save_contract_folder_file(
     `DocumentVersion`，不靠磁盘上的 `_历史/`。
     """
     await _ensure_not_multi_lane(request, "contracts.folder_save")
+    # 18-be-contracts-2：先做合同行级 ACL + 文件存在性（resolve_file），再读上传字节
+    await _call_service("resolve_file", request, contract_id, subpath=subpath)
     data = await _read_single_upload(request)
     return await _call_service(
         "save_file_content",
@@ -142,6 +144,8 @@ async def save_contract_folder_file_as(
     `原名[修订版]V1_日期.docx`）。
     """
     await _ensure_not_multi_lane(request, "contracts.folder_save_as")
+    # 18-be-contracts-2：读取字节前先过合同行级 ACL（resolve_file 内含 ContractAccessPolicy）
+    await _call_service("resolve_file", request, contract_id, subpath=subpath)
     data = await _read_single_upload(request)
     return await _call_service("save_new_file", request, contract_id, subpath=subpath, name=name, data=data)
 
@@ -224,6 +228,17 @@ async def _read_single_upload(request: HttpRequest) -> bytes:
     if not files:
         raise ValidationException(message="未收到文件内容", errors={"file": "空"})
     f = files[0]
+
+    # 18-be-contracts-2：先读 f.size 做上限预检，超限立即拒，绝不 f.read() 整包进内存
+    from apps.core.filesystem.bound_folder_browse import BoundFolderBrowseService
+
+    max_bytes = BoundFolderBrowseService.MAX_UPLOAD_BYTES
+    size = int(getattr(f, "size", 0) or 0)
+    if size > max_bytes:
+        raise ValidationException(
+            message=f"文件超过上限 {max_bytes // (1024 * 1024)}MB",
+            errors={"file": size},
+        )
 
     def _read() -> bytes:
         f.seek(0)

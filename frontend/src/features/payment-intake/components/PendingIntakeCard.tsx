@@ -157,11 +157,10 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
   // bare：只给内容区，由调用方（首页合并卡）提供外壳与标题。
   // 默认：自带外壳——单独使用时与改造前完全一致。
   //
-  // 合成卡里**不写「款项」文字标题**：两类待办并列在同一个卡里，靠左侧色条
-  // （款项=emerald、发票=indigo）与分隔线区分即可；再加两个文字标签只是重复噪声。
+  // 合成卡里靠左侧色条（款项=status-blue、发票=status-purple）与行内小标签区分两类待办。
   if (bare) {
     return (
-      <div className="border-l-2 border-l-emerald-400/70">
+      <div className="border-l-2 border-l-status-blue/70">
         {body}
       </div>
     )

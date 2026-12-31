@@ -47,9 +47,12 @@ export function IntakeRow({
   const canConfirm = hasUsableSuggestion(intake)
 
   return (
-    <div className="rounded-card border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
-      {/* 第一行：金额 + 日期 + 判定徽标 */}
-      <div className="flex items-baseline gap-2">
+    <div className="rounded-card border border-border border-l-2 border-l-status-blue/60 bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
+      {/* 第一行：类型标签 + 金额 + 日期 + 判定徽标 */}
+      <div className="flex items-center gap-1.5">
+        <span className="flex-none rounded-tag border border-status-blue/25 bg-status-blue-bg px-1.5 py-0.5 text-micro leading-none font-semibold text-status-blue">
+          收款
+        </span>
         <span className="text-body leading-none font-semibold tabular-nums">{amountText(intake)}</span>
         <span className="text-micro text-muted-foreground">{intake.received_at}</span>
         {style && (

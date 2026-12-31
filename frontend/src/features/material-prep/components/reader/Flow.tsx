@@ -5,7 +5,7 @@ import { useElementWidth } from '@/hooks/use-element-width'
 import type { RotDeg } from '../../types'
 import type { DraftState, EngineBlockRect, EngineDisagreement, OcrPending, PageKey } from '../../types'
 import { engineBlocksOfPage, midPageCutsOf, selKeyOf } from '../../draft'
-import { COL_GAP, effectiveCols, fitPageWidth, rowWidth } from './layout'
+import { COL_GAP, effectiveCols, fitPageWidth, replayGridLayout, rowWidth } from './layout'
 import { isAutoSegName } from '../../draft'
 import { PageCell } from './PageCell'
 import type { EngineBoxGroup } from './EngineBoxOverlay'
@@ -23,6 +23,7 @@ export function Flow({
   focusedSeg,
   zoom,
   cols,
+  replayCompact = false,
   selMode,
   selPages,
   ocrPending,
@@ -40,6 +41,8 @@ export function Flow({
   focusedSeg: number
   zoom: number
   cols: number
+  /** 识别过程回放时启用小页面多列缩略网格，退出回放即自动恢复用户原缩放与列数 */
+  replayCompact?: boolean
   selMode: boolean
   selPages: PageKey[]
   ocrPending: OcrPending | null
@@ -63,11 +66,13 @@ export function Flow({
   const [menu, setMenu] = useState<{ x: number; y: number; mi: number; p: number } | null>(null)
 
   // —— 列数 / 页宽：原型 sgrid 模型（固定页宽，窄窗保护，缩放联动） ——
-  // 列数口径与 Reader 统一走 layout.ts 的 effectiveCols，两处同一套数学
-  const nCols = effectiveCols(cols, flowWidth)
-  const pageW = fitPageWidth(flowWidth, nCols, zoom)
+  // 回放态自动切至小页面多列网格；常态与 Reader 统一走 layout.ts 的 effectiveCols
+  const totalPages = mats.reduce((sum, m) => sum + Math.max(1, m.pages), 0)
+  const replayGrid = replayCompact ? replayGridLayout(flowWidth, totalPages) : null
+  const nCols = replayGrid ? replayGrid.nCols : effectiveCols(cols, flowWidth)
+  const pageW = replayGrid ? replayGrid.pageW : fitPageWidth(flowWidth, nCols, zoom)
   const rowW = rowWidth(pageW, nCols)
-  const zwide = rowW > flowWidth
+  const zwide = !replayCompact && rowW > flowWidth
 
   // 每页的来源绿框：一次性预算成 "mi:p" → marks[]，避免每格每渲染重复 O(N×M)，
   // 也让 PageCell 的 marks prop 在 infos 未变时保持引用稳定（memo 才命中得了）

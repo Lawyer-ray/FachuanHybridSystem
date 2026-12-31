@@ -17,6 +17,7 @@ from typing import Any
 from apps.contracts.services.contract.intake.document_snapshot import DocumentSnapshot
 from apps.contracts.services.contract.intake.extract_schema import ContractExtraction, trim_quotes
 from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,11 @@ _SYSTEM_PROMPT = """\
    必须把起止日期分别抄进 `start_date_text` / `end_date_text`（即使期限另写在「合同期限」条款而不是开头）；\
    落款处的签约日期才填 `sign_date_text`，两类日期不要混用。"""
 
+# 080-be-contracts-1：上传合同正文是不可信文档（OWASP LLM06 间接提示注入）。
+# 与同目录 party_extract / contract_review 同一口径：system 段加规则本体，
+# user 段用 wrap_untrusted_document 包住正文。
+_SYSTEM_PROMPT = f"{_SYSTEM_PROMPT}\n\n{UNTRUSTED_DOCUMENT_RULE}"
+
 
 def build_user_prompt(snapshot: DocumentSnapshot, *, our_law_firm: str = "") -> str:
     """拼装用户消息：我方律所身份 + 文件名 + 正文 + 输出格式约束。
@@ -72,13 +78,14 @@ def build_user_prompt(snapshot: DocumentSnapshot, *, our_law_firm: str = "") -> 
         if our_law_firm
         else ""
     )
+    # 文件名会进 prompt 与包裹头：压成单行并限长，避免换行/长串伪造指令段。
+    safe_filename = " ".join(str(snapshot.filename or "").split())[:120]
+    wrapped_text = wrap_untrusted_document(snapshot.text, kind="待录入合同", source=safe_filename)
     return (
-        f"文件名：{snapshot.filename}\n"
+        f"文件名：{safe_filename}\n"
         f"（文档共 {snapshot.paragraph_count} 段、{snapshot.table_count} 个表格）\n\n"
         f"{firm_line}"
-        "===== 合同正文开始 =====\n"
-        f"{snapshot.text}\n"
-        "===== 合同正文结束 =====\n\n"
+        f"{wrapped_text}\n\n"
         "请按要求抽取字段。\n"
         f"{json_schema_instructions(ContractExtraction)}"
     )

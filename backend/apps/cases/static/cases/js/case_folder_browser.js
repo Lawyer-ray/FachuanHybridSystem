@@ -3,6 +3,32 @@
  * 用于在合同编辑页绑定文件夹
  */
 
+/**
+ * 去掉粘贴路径的外层成对引号与首尾空白（与后端 normalize_folder_path 同一口径）。
+ * 支持 ASCII 单引号 / 双引号 / 反引号与常见中文成对引号；未闭合或位于路径中间的引号原样保留。
+ */
+function normalizeFolderPathInput(raw) {
+    let value = (raw == null ? '' : String(raw)).trim();
+    const pairs = {
+        "'": "'",
+        '"': '"',
+        '`': '`',
+        '‘': '’',
+        '“': '”',
+        '「': '」',
+        '『': '』',
+        '＂': '＂',
+    };
+    while (value.length >= 2) {
+        const closing = pairs[value.charAt(0)];
+        if (!closing || value.charAt(value.length - 1) !== closing) break;
+        const inner = value.slice(1, -1).trim();
+        if (!inner) return '';
+        value = inner;
+    }
+    return value;
+}
+
 document.addEventListener('alpine:init', () => {
     Alpine.data('caseFolderBrowser', (caseId) => ({
         caseId: caseId,
@@ -251,15 +277,22 @@ document.addEventListener('alpine:init', () => {
         },
 
         async bindManualPath() {
-            if (!this.manualPath || !this.manualPath.trim()) {
+            const cleanPath = normalizeFolderPathInput(this.manualPath);
+            if (!cleanPath) {
                 this.error = '请输入文件夹路径';
                 return;
             }
-
-            await this.selectFolderPath(this.manualPath.trim());
+            this.manualPath = cleanPath;
+            await this.selectFolderPath(cleanPath);
         },
 
         async selectFolderPath(path) {
+            const cleanPath = normalizeFolderPathInput(path);
+            if (!cleanPath) {
+                this.error = '请输入文件夹路径';
+                return;
+            }
+            path = cleanPath;
             this.loading = true;
             this.error = null;
             try {

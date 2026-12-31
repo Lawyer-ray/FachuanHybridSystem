@@ -214,6 +214,12 @@ async def browse_folders(  # pragma: no cover
     ctx = get_request_access_context(request)
     await sync_to_async(service.require_admin)(ctx)
 
+    from apps.core.filesystem.path_validator import normalize_folder_path
+
+    # 粘贴路径常见外层成对引号：入口先统一规范化，后续浏览逻辑保持裸路径行为不变。
+    if path is not None:
+        path = normalize_folder_path(path)
+
     # ── Cloud storage browse ──
     if storage_type and storage_type != "local" and storage_account_id:
         _require_admin(request)
