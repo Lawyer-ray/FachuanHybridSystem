@@ -49,6 +49,8 @@ _PATTERNS = [
     re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+)"),
     re.compile(r"(?i)(password\s*[:=]\s*)(\S+)"),
     re.compile(r"(?i)(secret\s*[:=]\s*)(\S+)"),
+    # 039-be-automation-1：法院送达链接/核验参数（sdbh / sdsin / qdbh）不得明文落日志
+    re.compile(r"(?i)((?:sdbh|sdsin|qdbh)\s*[:=]\s*)([^\s,&;\"'）)]+)"),
 ]
 
 #: 本地绝对路径占位符（与原生端 ``%Path%`` 同口径，文案用中文便于日志阅读）。

@@ -68,6 +68,14 @@ _CLICK_CONFIRM_JS = """
 """
 
 
+def mask_delivery_no(value: str) -> str:
+    """送达编号脱敏：仅保留末 4 位，短串整段遮蔽（039-be-automation-1）。"""
+    text = str(value or "")
+    if len(text) <= 4:
+        return "***"
+    return f"***{text[-4:]}"
+
+
 def _build_url(key: DeliveryKey) -> str:
     """送达页地址（与短信里的链接同构：三个参数缺一个都打不开）。"""
     query = urlencode({"qdbh": key.qdbh, "sdbh": key.sdbh, "sdsin": key.sdsin})
@@ -118,7 +126,8 @@ def _fill_digits(page: Any, digits: str) -> bool:
         if element is not None:
             element.click()
             element.type(digits, delay=80)
-            logger.info("送达页已填入后四位（输入框值=%s）", element.input_value())
+            # 039-be-automation-1：不把核验码写进日志，只记长度
+            logger.info("送达页已填入后四位（长度=%s）", len(digits))
             return True
         if page.is_closed():
             return False
@@ -138,7 +147,7 @@ def fetch_documents_via_browser(key: DeliveryKey, digits: str) -> list[DocumentR
     from apps.core.services.browser import create_browser
 
     captured: dict[str, Any] = {}
-    logger.info("一张网送达页: 用浏览器核验后四位 sdbh=%s", key.sdbh)
+    logger.info("一张网送达页: 用浏览器核验后四位 sdbh_tail=%s", mask_delivery_no(key.sdbh))
     try:
         with create_browser("court_zxfw") as (page, context):
             context.set_default_timeout(30_000)
