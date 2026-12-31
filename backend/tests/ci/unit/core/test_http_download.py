@@ -72,6 +72,13 @@ class TestBuildDownloadResponse:
         assert response["Content-Disposition"].startswith("inline; ")
         assert quote("评估报告.pdf") in response["Content-Disposition"]
 
+    def test_private_cache_headers_set(self) -> None:
+        """安全（140-be-documents-1）：下载响应必须禁缓存并带私有文件头。"""
+        response = build_download_response(b"docx-bytes", "起诉状.docx", "application/vnd.ms-word")
+        assert response["Cache-Control"] == "private, no-store"
+        assert response["Referrer-Policy"] == "no-referrer"
+        assert response["X-Content-Type-Options"] == "nosniff"
+
 
 class TestExistingImplementationsDelegateToCore:
     """解耦（2026-10-19）回归：三份既有 RFC 5987 实现统一委托 core，语义不变。"""
@@ -81,6 +88,7 @@ class TestExistingImplementationsDelegateToCore:
 
         response = docs_build(content=b"x", filename="合同.docx", content_type="application/octet-stream")
         assert response["Content-Disposition"] == content_disposition("合同.docx")
+        assert response["Cache-Control"] == "private, no-store"
 
     def test_media_protected_disposition_delegates(self) -> None:
         from apps.core.api.media_protected import _attachment_disposition
