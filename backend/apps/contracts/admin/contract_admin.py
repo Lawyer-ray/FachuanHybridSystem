@@ -866,6 +866,8 @@ class ContractAdmin(
         if not root_path or not folder_path:
             return JsonResponse({"success": False, "message": "缺少路径参数"}, status=400)
 
+        from apps.core.exceptions import PermissionDenied as CorePermissionDenied
+
         try:
             get_contract_batch_folder_binding_service().open_folder(
                 root_path=root_path,
@@ -873,6 +875,10 @@ class ContractAdmin(
                 storage_type=storage_type,
             )
             return JsonResponse({"success": True, "message": "已打开文件夹"})
+        except CorePermissionDenied as exc:
+            # 安全审计（第三波 p2h-06 / 070-be-contracts-2）：越界路径 403
+            logger.warning("contract_batch_folder_binding_open_folder_forbidden")
+            return JsonResponse({"success": False, "message": str(exc.message)}, status=403)
         except Exception as exc:
             logger.exception("contract_batch_folder_binding_open_folder_failed")
             return JsonResponse({"success": False, "message": str(exc)}, status=400)

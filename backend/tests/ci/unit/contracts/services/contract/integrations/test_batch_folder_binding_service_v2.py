@@ -525,6 +525,9 @@ class TestSave:
 # ---------------------------------------------------------------------------
 
 
+_ALLOW_ROOTS_PATH = "apps.contracts.services.contract.integrations.batch_folder_binding_service.is_open_folder_allowed"
+
+
 class TestOpenFolder:
     def test_calls_open_folder_in_os(self, tmp_path):
         svc = _make_service()
@@ -534,6 +537,7 @@ class TestOpenFolder:
                 "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os",
                 return_value=(True, ""),
             ) as mock_open,
+            patch(_ALLOW_ROOTS_PATH, return_value=True),
             patch.object(svc, "_validate_selected_folder", return_value=target),
         ):
             svc.open_folder(root_path="/root", folder_path="/root/sub")
@@ -550,10 +554,48 @@ class TestOpenFolder:
                 "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os",
                 return_value=(False, reason),
             ),
+            patch(_ALLOW_ROOTS_PATH, return_value=True),
             patch.object(svc, "_validate_selected_folder", return_value=tmp_path / "target"),
             pytest.raises(ValidationException, match=reason),
         ):
             svc.open_folder(root_path="/root", folder_path="/root/sub")
+
+    def test_forbidden_target_raises_permission_denied_without_opening(self, tmp_path):
+        """070-be-contracts-2 回归：target 越出浏览根白名单 → PermissionDenied 且不调用 xdg-open。"""
+        from apps.core.exceptions import PermissionDenied
+
+        svc = _make_service()
+        root = tmp_path / "root"
+        target = root / "sub"
+        with (
+            patch(
+                "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os"
+            ) as mock_open,
+            patch(_ALLOW_ROOTS_PATH, side_effect=lambda p: Path(p) == root),
+            patch.object(svc, "_validate_selected_folder", return_value=target),
+            pytest.raises(PermissionDenied) as exc_info,
+        ):
+            svc.open_folder(root_path=str(root), folder_path=str(target))
+        assert exc_info.value.code == "OPEN_FOLDER_FORBIDDEN"
+        mock_open.assert_not_called()
+
+    def test_forbidden_root_raises_permission_denied_without_opening(self, tmp_path):
+        """070-be-contracts-2 回归：root_path 不在浏览根内同样 403（即使 target 在）。"""
+        from apps.core.exceptions import PermissionDenied
+
+        svc = _make_service()
+        root = tmp_path / "root"
+        target = root / "sub"
+        with (
+            patch(
+                "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os"
+            ) as mock_open,
+            patch(_ALLOW_ROOTS_PATH, side_effect=lambda p: Path(p) == target),
+            patch.object(svc, "_validate_selected_folder", return_value=target),
+            pytest.raises(PermissionDenied),
+        ):
+            svc.open_folder(root_path=str(root), folder_path=str(target))
+        mock_open.assert_not_called()
 
     def test_cloud_skips_open(self):
         svc = _make_service()
