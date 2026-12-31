@@ -9,11 +9,13 @@ import { attachmentUrl } from '../api'
 /** 正在换票的附件（用于按钮转圈 + 防重复点击） */
 export interface PendingAttachment {
   partIndex: number
-  kind: 'preview' | 'download'
 }
 
 /**
- * 附件预览 / 下载。
+ * 附件下载（消息详情附件行与独立预览共用）。
+ *
+ * 消息详情的预览已经改为当前窗口内联渲染、不再新开窗口，因此这里只保留下载；
+ * 后端 preview 端点仍在，但前端不再经由 `window.open` 请求它。
  *
  * **为什么不能直接用 `<a href>`**（这曾是一个真实 bug）：
  *
@@ -36,26 +38,20 @@ export interface PendingAttachment {
  */
 export function useAttachmentOpener(messageId: number): {
   pending: PendingAttachment | null
-  run: (partIndex: number, kind: 'preview' | 'download') => Promise<void>
+  download: (partIndex: number) => Promise<void>
 } {
   const [pending, setPending] = useState<PendingAttachment | null>(null)
 
-  const run = useCallback(
-    async (partIndex: number, kind: 'preview' | 'download') => {
-      setPending({ partIndex, kind })
+  const download = useCallback(
+    async (partIndex: number) => {
+      setPending({ partIndex })
       try {
-        const url = attachmentUrl(messageId, partIndex, kind === 'preview')
+        const url = attachmentUrl(messageId, partIndex, false)
         const signed = await withDownloadTicket(url)
-        if (kind === 'preview') {
-          // 预览开新标签：后端 preview 端点响应是 inline，浏览器直接渲染 PDF/图片。
-          // noopener 必须给——否则新页能拿 window.opener 反控本页。
-          window.open(signed, '_blank', 'noopener,noreferrer')
-        } else {
-          // 下载交给 Content-Disposition 决定文件名（后端已按原名/自定义名重命名好）
-          downloadUrl(signed)
-        }
+        // 下载交给 Content-Disposition 决定文件名（后端已按原名/自定义名重命名好）
+        downloadUrl(signed)
       } catch (e) {
-        toast.error(errMessage(e, kind === 'preview' ? '预览失败' : '下载失败'))
+        toast.error(errMessage(e, '下载失败'))
       } finally {
         setPending(null)
       }
@@ -63,5 +59,5 @@ export function useAttachmentOpener(messageId: number): {
     [messageId],
   )
 
-  return { pending, run }
+  return { pending, download }
 }

@@ -14,6 +14,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ConflictSidePanel, type ConflictLookup } from '../ConflictPanel'
+import { NewProjectSidebar } from './NewProjectSidebar'
 import { PartyChips } from './PartyChips'
 
 const NOT_CHECKED: ConflictLookup = {
@@ -186,5 +187,83 @@ describe('PartyChips 建档浮层的开合', () => {
 
     fireEvent.click(screen.getByLabelText('给「张三」建档'))
     expect(screen.queryByText('给「张三」建档')).toBeNull()
+  })
+})
+
+describe('NewProjectSidebar 右列铺满与空状态', () => {
+  it('多条命中：卡片列表是唯一的滚动节点（flex-1 min-h-0 overflow-y-auto），面板不设死高度上限', () => {
+    const hits = Array.from({ length: 13 }, (_, i) => ({
+      ...CO_CLIENT.result!.hits[0]!,
+      project_no: `OA${String(i + 1).padStart(4, '0')}`,
+      project_name: `测试案件 ${i + 1}`,
+    }))
+    const many: ConflictLookup = {
+      ...CO_CLIENT,
+      result: { ...CO_CLIENT.result!, total: hits.length, hits },
+    }
+    render(
+      <NewProjectSidebar
+        conflictName="乙实业"
+        conflictLookup={many}
+        parties={PARTIES}
+        onCloseConflict={vi.fn()}
+        onRetryConflict={vi.fn()}
+        loginOpen={false}
+        onLoginSuccess={vi.fn()}
+      />,
+    )
+
+    const list = screen.getByTestId('conflict-hit-list')
+    expect(list.className).toContain('flex-1')
+    expect(list.className).toContain('min-h-0')
+    expect(list.className).toContain('overflow-y-auto')
+    expect(list.children).toHaveLength(13)
+    expect(screen.getByText('共 13 条命中')).toBeTruthy()
+    expect(screen.queryByText(/max-h-/)).toBeNull()
+  })
+
+  it('查过但 0 命中：显示紧凑的「无利冲命中」空状态，不拉长面板', () => {
+    const empty: ConflictLookup = {
+      loading: false,
+      error: null,
+      result: {
+        verdict: 'none',
+        advice: '没命中任何相关案件，可以接。',
+        total: 0,
+        hits: [],
+        degraded_reason: null,
+      },
+    }
+    render(
+      <NewProjectSidebar
+        conflictName="乙实业"
+        conflictLookup={empty}
+        parties={PARTIES}
+        onCloseConflict={vi.fn()}
+        onRetryConflict={vi.fn()}
+        loginOpen={false}
+        onLoginSuccess={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('status').textContent).toContain('无利冲命中')
+    expect(screen.queryByTestId('conflict-hit-list')).toBeNull()
+    expect(document.querySelector('aside')?.className).toContain('sm:self-start')
+  })
+
+  it('没有当事人可查、也没有扫码登录：整列不渲染', () => {
+    const { container } = render(
+      <NewProjectSidebar
+        conflictName={null}
+        conflictLookup={undefined}
+        parties={PARTIES}
+        onCloseConflict={vi.fn()}
+        onRetryConflict={vi.fn()}
+        loginOpen={false}
+        onLoginSuccess={vi.fn()}
+      />,
+    )
+
+    expect(container.firstChild).toBeNull()
   })
 })

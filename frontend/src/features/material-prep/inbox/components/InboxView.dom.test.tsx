@@ -344,23 +344,20 @@ describe('InboxView', () => {
     expect(await screen.findByText('材料预处理页')).toBeTruthy()
   })
 
-  // 回归：附件预览/下载曾用裸 <a href> 打开后端端点，浏览器带不上 JWT、
-  // 后端又刻意不收 ?token=，导致任何账号都是 401（「用自己的账号下载自己的
-  // 一张网材料也失败」，与权限无关）。必须经一次性下载票据换 ?ticket=。
-  it('新窗口预览：先换下载票据，再带 ticket 开新标签', async () => {
+  it('消息详情不提供新窗口预览：没有预览/新窗口按钮，window.open 不被调用', async () => {
     const openSpy = vi.fn()
     vi.stubGlobal('open', openSpy)
     apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: true })])
     wrap()
     await clickRow(/执保XXXX号/)
-    fireEvent.click(await screen.findByRole('button', { name: '在新窗口打开附件' }))
+    const drawer = await screen.findByRole('dialog', { name: '消息详情' })
+    await within(drawer).findByRole('region', { name: '附件预览' })
 
-    await waitFor(() => expect(dlMock.withDownloadTicket).toHaveBeenCalled())
-    // 换票的入参必须是 preview 端点，且不含任何 JWT
-    const arg = dlMock.withDownloadTicket.mock.calls[0]?.[0] as string
-    expect(arg).toBe('/api/v1/inbox/messages/1/attachments/0/preview')
-    await waitFor(() => expect(openSpy).toHaveBeenCalled())
-    expect(String(openSpy.mock.calls[0]?.[0])).toContain('ticket=TICKET123')
+    expect(within(drawer).queryByRole('button', { name: '预览附件' })).toBeNull()
+    expect(within(drawer).queryByRole('button', { name: '在新窗口打开附件' })).toBeNull()
+    // 内联预览不换票、不开新标签
+    expect(dlMock.withDownloadTicket).not.toHaveBeenCalled()
+    expect(openSpy).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 
@@ -372,7 +369,7 @@ describe('InboxView', () => {
     await clickRow(/执保XXXX号/)
     const drawer = await screen.findByRole('dialog', { name: '消息详情' })
 
-    // 不点眼睛：消息详情加载完自动在侧栏（消息详情 aside）内原位渲染，不额外弹居中 Dialog
+    // 消息详情加载完自动在侧栏（消息详情 aside）内原位渲染，不额外弹居中 Dialog
     const region = await within(drawer).findByRole('region', { name: '附件预览' })
     expect(within(region).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
@@ -403,7 +400,7 @@ describe('InboxView', () => {
     await clickRow(/执保XXXX号/)
     const drawer = await screen.findByRole('dialog', { name: '消息详情' })
 
-    // 不再需要先点「预览附件」：自动预览直接出现在抽屉里
+    // 自动预览直接出现在抽屉里
     expect(await within(drawer).findByText('1 / 24')).toBeTruthy()
     fireEvent.click(within(drawer).getByRole('button', { name: '下一页' }))
     expect(await within(drawer).findByText('2 / 24')).toBeTruthy()
@@ -430,6 +427,8 @@ describe('InboxView', () => {
     const drawer = await screen.findByRole('dialog', { name: '消息详情' })
     const region = await within(drawer).findByRole('region', { name: '附件预览' })
     expect(within(region).getByRole('heading', { name: '裁定书.pdf' })).toBeTruthy()
+    // 多附件 embedded 不再渲染左侧附件栏，切换统一靠上方清单
+    expect(within(drawer).queryByRole('complementary')).toBeNull()
 
     const list = await within(drawer).findByRole('list', { name: '附件清单' })
     fireEvent.click(within(list).getByRole('button', { name: /证据清单\.pdf/ }))
@@ -459,7 +458,7 @@ describe('InboxView', () => {
     apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: true })])
     wrap()
     await clickRow(/执保XXXX号/)
-    await screen.findByRole('button', { name: '预览附件' })
+    await screen.findByRole('button', { name: '下载附件' })
     const links = Array.from(document.querySelectorAll('a[href*="/attachments/"]'))
     expect(links).toHaveLength(0)
   })
