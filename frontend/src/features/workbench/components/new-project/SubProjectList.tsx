@@ -5,7 +5,9 @@ import { isLitigationType } from '@/lib/case-type'
 import { Input } from '@/components/ui/input'
 
 import { stageOptionsFor } from '../../contract-enums'
-import { LawyerSelect } from './LawyerSelect'
+import { fetchCauses, fetchCourts } from '../../api/dictionaries'
+import { LawyerMultiCombobox } from './LawyerMultiCombobox'
+import { SearchableSelect } from './SearchableSelect'
 import { useLawyerChoices, type LawyerSource } from './use-lawyer-choices'
 
 /**
@@ -67,7 +69,6 @@ function SubProjectCard({
 }) {
   const patch = (key: keyof SubProjectDraft, value: string) => onChange({ ...draft, [key]: value })
   const choices = useLawyerChoices(lawyers, draft.lawyerIds)
-  const { nameOf } = choices
 
   return (
     <div className="flex flex-col gap-2 rounded-ctl border border-border-subtle bg-surface px-2.5 py-2">
@@ -92,11 +93,15 @@ function SubProjectCard({
       />
 
       <div className="grid grid-cols-2 gap-2">
-        <Input
-          aria-label={`子项目 ${index + 1} 案由`}
+        <SearchableSelect
+          label={`子项目 ${index + 1} 案由`}
           placeholder="案由（可空，跟随项目）"
           value={draft.cause}
-          onChange={(e) => patch('cause', e.target.value)}
+          onChange={(v) => patch('cause', v)}
+          fetcher={fetchCauses}
+          cacheKey="causes"
+          allowFreeText
+          clearable
         />
         {stageOptions.length > 0 ? (
           <select
@@ -112,22 +117,17 @@ function SubProjectCard({
               </option>
             ))}
           </select>
-        ) : (
-          <Input
-            aria-label={`子项目 ${index + 1} 法院`}
-            placeholder="法院 / 仲裁委（可空）"
-            value={draft.court}
-            onChange={(e) => patch('court', e.target.value)}
-          />
-        )}
-        {stageOptions.length > 0 ? (
-          <Input
-            aria-label={`子项目 ${index + 1} 法院`}
-            placeholder="法院 / 仲裁委（可空）"
-            value={draft.court}
-            onChange={(e) => patch('court', e.target.value)}
-          />
         ) : null}
+        <SearchableSelect
+          label={`子项目 ${index + 1} 法院`}
+          placeholder="法院 / 仲裁委（可空）"
+          value={draft.court}
+          onChange={(v) => patch('court', v)}
+          fetcher={fetchCourts}
+          cacheKey="courts"
+          allowFreeText
+          clearable
+        />
         <Input
           aria-label={`子项目 ${index + 1} 标的额`}
           placeholder="标的额（可空）"
@@ -138,33 +138,12 @@ function SubProjectCard({
       </div>
 
       {choices.remote || choices.options.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {draft.lawyerIds.map((id) => (
-            <span
-              key={id}
-              className="flex items-center gap-1 rounded-tag bg-surface-sunken px-1.5 py-0.5 text-meta"
-            >
-              {nameOf(id)}
-              <button
-                type="button"
-                aria-label={`移除 ${nameOf(id)}`}
-                className="text-tertiary-foreground hover:text-foreground"
-                onClick={() => onChange({ ...draft, lawyerIds: draft.lawyerIds.filter((x) => x !== id) })}
-              >
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
-          <LawyerSelect
-            label={`子项目 ${index + 1} 指派律师`}
-            choices={choices}
-            value={null}
-            exclude={draft.lawyerIds}
-            onChange={(id) => {
-              if (!draft.lawyerIds.includes(id)) onChange({ ...draft, lawyerIds: [...draft.lawyerIds, id] })
-            }}
-          />
-        </div>
+        <LawyerMultiCombobox
+          label={`子项目 ${index + 1} 指派律师`}
+          choices={choices}
+          selected={draft.lawyerIds}
+          onChange={(ids) => onChange({ ...draft, lawyerIds: ids })}
+        />
       ) : null}
     </div>
   )
