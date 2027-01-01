@@ -177,6 +177,25 @@ preflight() {
     pg_isready -h 127.0.0.1 >/dev/null 2>&1 || die "PostgreSQL 仍不可用"
   fi
   ok "PostgreSQL 可连接"
+  if [ "${MIGRATE:-0}" != "1" ]; then
+    # 迁移文件已合入但开发库没 migrate 时，后端仍能起、单测/CI 也全绿，只有真实请求会
+    # 报「column ... does not exist」500。启动前把待应用迁移显式喊出来（只读检查，不自动迁移）。
+    local migrations_plan pending_migrations
+    if ! migrations_plan="$( cd "${BACKEND}/apiSystem" && "${PY}" manage.py showmigrations --plan 2>/dev/null )"; then
+      warn "无法读取数据库迁移状态（跳过检查）"
+    else
+      pending_migrations="$(printf '%s\n' "${migrations_plan}" | grep -E '^ ?\[ \]' || true)"
+      if [ -n "${pending_migrations}" ]; then
+        warn "数据库有未应用的迁移（后端能起，但相关接口会 500：column ... does not exist）"
+        printf '%s\n' "${pending_migrations}" | while IFS= read -r line; do
+          warn "${line}"
+        done
+        warn "确认后运行：MIGRATE=1 make fachuan（或 cd backend/apiSystem && DB_NAME=fachuan_dev ../.venv/bin/python manage.py migrate）"
+      else
+        ok "数据库迁移已是最新"
+      fi
+    fi
+  fi
   # Playwright Chromium 预检 + 自愈：浏览器固定装在仓库内 backend/.playwright-browsers
   # （默认用户缓存目录会被 CleanMyMac 等清缓存工具清掉，playwright 升级后旧 revision 也会失效）。
   # 缺浏览器只影响浏览器类爬虫（纯 API 文书下载不依赖），所以安装失败只 warn、不阻断启动。
