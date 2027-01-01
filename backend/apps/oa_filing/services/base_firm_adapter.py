@@ -256,11 +256,11 @@ class CaseGuidLookupAdapter(Protocol):
 class SessionRefreshAdapter(Protocol):
     """OA 会话健康检查与无感刷新协议（可选，纯 HTTP，不弹浏览器）。"""
 
-    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
-        """只读检查当前账号 cookie 健康（绝不启动浏览器）；probe=True 时额外探测本机飞连（≤2s）。
+    def check_oa_session_health(self) -> dict[str, Any]:
+        """只读检查当前账号 cookie 健康（绝不启动浏览器、不探测飞连）。
 
         返回 ``cookie_status``（valid / missing / expired）、``cookie_updated_at``
-        （cookie 文件 mtime，epoch 秒或 None）、``feilian_local_ready``（bool 或 None）。
+        （cookie 文件 mtime，epoch 秒或 None）。
         """
         ...
 
