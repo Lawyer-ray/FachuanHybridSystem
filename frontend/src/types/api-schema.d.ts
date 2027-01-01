@@ -12643,31 +12643,11 @@ export interface paths {
         };
         /**
          * Get Session Health
-         * @description 只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。
+         * @description 只读查询当前系统管理员的 OA 会话健康（不启动浏览器、不探测飞连）。
          */
         get: operations["apps_oa_filing_api_filing_api_get_session_health"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/oa-filing/session-refresh": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Refresh Session
-         * @description 无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。
-         */
-        post: operations["apps_oa_filing_api_filing_api_refresh_session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -53418,31 +53398,6 @@ export interface operations {
         parameters: {
             query?: {
                 site_name?: string;
-                probe?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    apps_oa_filing_api_filing_api_refresh_session: {
-        parameters: {
-            query?: {
-                site_name?: string;
             };
             header?: never;
             path?: never;
@@ -58263,4 +58218,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: e1146f179bd3a2cb94fd102b046daf00c80a58b9a74af9e3211750e325b3da7b
+// openapi-json-sha256: ea0d1e6a6b7e635cd477c56e15a2de6f85fc8e03cf5262db741a5496a6abce8b

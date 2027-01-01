@@ -106,24 +106,6 @@ def _inspect_cookie_file_health(account: str) -> tuple[str, float | None]:
     return "expired", updated_at
 
 
-def _probe_feilian_local_ready() -> bool:
-    """探测本机飞连客户端一键登录端点是否可用（短超时、绕过系统代理）。"""
-    from apps.oa_filing.services.oa_scripts.jtn.session_manager import _LOCAL_QUICK_LOGIN_ORIGIN, _LOCAL_QUICK_LOGIN_URL
-
-    try:
-        with httpx.Client(trust_env=False, timeout=2.0) as client:
-            resp = client.get(
-                _LOCAL_QUICK_LOGIN_URL,
-                headers={"Origin": _LOCAL_QUICK_LOGIN_ORIGIN, "Referer": _LOCAL_QUICK_LOGIN_ORIGIN + "/"},
-            )
-        if resp.status_code >= 400:
-            return False
-        payload = resp.json()
-        return isinstance(payload, dict) and bool(payload.get("data"))
-    except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return False
-
-
 async def _cleanup_stale_sessions() -> None:
     """剔除断连或窗口已被用户关闭的浏览器会话，并回收残留进程。
 
@@ -1656,13 +1638,12 @@ class JTNAdapter(
     # 会话健康 / 刷新协议（跨 app 经 ScriptExecutorService 调用）
     # ==================================================================
 
-    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
-        """只读检查当前账号 OA cookie 健康（绝不启动浏览器）；probe=True 时探测本机飞连（≤2s）。"""
+    def check_oa_session_health(self) -> dict[str, Any]:
+        """只读检查当前账号 OA cookie 健康（绝不启动浏览器、不探测飞连）。"""
         cookie_status, cookie_updated_at = _inspect_cookie_file_health(self._account)
         return {
             "cookie_status": cookie_status,
             "cookie_updated_at": cookie_updated_at,
-            "feilian_local_ready": _probe_feilian_local_ready() if probe else None,
         }
 
     async def refresh_oa_cookies(self) -> bool:

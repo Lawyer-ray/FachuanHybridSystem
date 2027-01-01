@@ -29,6 +29,16 @@ def _get_organization_service() -> Any:
     return build_organization_service()
 
 
+def _ensure_superuser(request: HttpRequest) -> Any:
+    """OA 会话状态仅对系统管理员开放（is_staff 不算）。"""
+    from apps.core.exceptions import PermissionDenied
+
+    user = get_request_user(request)
+    if not bool(getattr(user, "is_superuser", False)):
+        raise PermissionDenied(message="仅系统管理员可查看 OA 会话状态", code="PERMISSION_DENIED")
+    return user
+
+
 @router.get("/configs", response=list[OAConfigOut])
 async def list_configs(request: HttpRequest) -> Any:  # pragma: no cover
     """返回当前用户有凭证且系统支持的 OA 站点列表。"""
@@ -46,29 +56,11 @@ async def list_configs(request: HttpRequest) -> Any:  # pragma: no cover
 async def get_session_health(
     request: HttpRequest,
     site_name: str = DEFAULT_SITE_NAME,
-    probe: bool = False,
 ) -> Any:
-    """只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。"""
-    user = get_request_user(request)
-    if user is None:
-        return {
-            "has_credential": False,
-            "cookie_status": "missing",
-            "cookie_updated_at": None,
-            "feilian_local_ready": None,
-        }
+    """只读查询当前系统管理员的 OA 会话健康（不启动浏览器、不探测飞连）。"""
+    user = _ensure_superuser(request)
     service = _get_executor_service()
-    return await sync_to_async(service.check_oa_session_health)(user, site_name, probe=probe)
-
-
-@router.post("/session-refresh", response=dict[str, Any])
-async def refresh_session(request: HttpRequest, site_name: str = DEFAULT_SITE_NAME) -> Any:
-    """无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。"""
-    user = get_request_user(request)
-    if user is None:
-        return {"ok": False, "need_qr": True, "message": "请先登录后再刷新 OA 会话"}
-    service = _get_executor_service()
-    return await sync_to_async(service.refresh_oa_session)(user, site_name)
+    return await sync_to_async(service.check_oa_session_health)(user, site_name)
 
 
 @router.post("/execute", response=FilingSessionOut)

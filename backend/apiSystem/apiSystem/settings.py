@@ -257,6 +257,13 @@ try:
         _TEMPLATE_DIRS.append(os.path.join(BASE_DIR, "..", "plugins", "doc_convert", "templates"))
 except ImportError:
     pass
+try:
+    from plugins import has_oa_session_status_plugin  # type: ignore[attr-defined]
+
+    if has_oa_session_status_plugin():
+        _TEMPLATE_DIRS.append(os.path.join(BASE_DIR, "..", "plugins", "oa_session_status", "templates"))
+except ImportError:
+    pass
 
 TEMPLATES = [
     {

@@ -638,6 +638,15 @@ try:
 except ImportError:
     pass
 
+_has_oa_session_status_plugin = False
+try:
+    from plugins import has_oa_session_status_plugin as _check_oa_status  # type: ignore[attr-defined]
+
+    if _check_oa_status():
+        _has_oa_session_status_plugin = True
+except ImportError:
+    pass
+
 
 # ============================================================
 # each_context monkey-patch — 注入 plugin 状态到模板上下文
@@ -649,6 +658,7 @@ _original_each_context = admin.site.__class__.each_context
 def _each_context_with_plugins(self: admin.AdminSite, request: HttpRequest) -> dict[str, Any]:
     context = _original_each_context(self, request)
     context["has_court_login_plugin"] = _has_court_token_admin
+    context["has_oa_session_status_plugin"] = _has_oa_session_status_plugin
     return context
 
 
