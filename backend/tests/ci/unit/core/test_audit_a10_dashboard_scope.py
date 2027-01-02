@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.utils import timezone
 
 from apps.core.security.access_context import AccessContext
 from apps.core.services.dashboard_service import (
@@ -140,8 +141,11 @@ class TestDashboardStatsScopeDb:
         ContractAssignment.objects.create(contract=contract_a, lawyer=lawyer_a, is_primary=True)
         ContractAssignment.objects.create(contract=contract_b, lawyer=lawyer_b, is_primary=True)
 
-        ContractPayment.objects.create(contract=contract_a, amount=Decimal("1000"), received_at="2026-12-10")
-        ContractPayment.objects.create(contract=contract_b, amount=Decimal("5000"), received_at="2026-12-10")
+        # 用「今天」而非固定日期：DashboardService 的本月费用按 timezone.localdate() 起算，
+        # 写死 2026-12-10 会在跨月/跨年后让 monthly_fee 变成 0（时间炸弹）。
+        today = timezone.localdate().isoformat()
+        ContractPayment.objects.create(contract=contract_a, amount=Decimal("1000"), received_at=today)
+        ContractPayment.objects.create(contract=contract_b, amount=Decimal("5000"), received_at=today)
 
         case_a = CaseFactory(contract=contract_a)
         case_b = CaseFactory(contract=contract_b)
