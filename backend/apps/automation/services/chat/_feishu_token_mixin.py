@@ -108,7 +108,7 @@ class FeishuTokenMixin:  # pragma: no cover
             logger.debug("已获取飞书访问令牌")
             if self._access_token is None:
                 raise ChatProviderException("飞书访问令牌为空")
-            return self._access_token
+            return str(self._access_token)
 
         except httpx.HTTPError as e:
             logger.error("请求飞书访问令牌失败: %s", e)
@@ -180,7 +180,7 @@ class FeishuTokenMixin:  # pragma: no cover
                 logger.debug("已获取飞书访问令牌")
                 if self._access_token is None:
                     raise ChatProviderException("飞书访问令牌为空")
-                return self._access_token
+                return str(self._access_token)
 
             except httpx.HTTPError as e:
                 logger.error("请求飞书访问令牌失败: %s", e)

@@ -167,7 +167,7 @@ class ExecutorScoringMixin:  # pragma: no cover
         baseline = max(1, int(max_candidates))
         extra = max(0, int(skipped))
         hard_cap = max(baseline, baseline * cls.DETAIL_FAILURE_BACKFILL_MULTIPLIER)  # type: ignore[attr-defined]
-        return min(hard_cap, baseline + extra)  # type: ignore[no-any-return]
+        return int(min(hard_cap, baseline + extra))
 
     @classmethod
     def _coarse_threshold(cls, min_similarity: float) -> float:  # pragma: no cover

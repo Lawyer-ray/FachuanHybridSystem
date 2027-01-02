@@ -125,7 +125,7 @@ class WeChatWorkTokenMixin:  # pragma: no cover
             logger.debug("已获取企业微信 access_token")
             if self._access_token is None:
                 raise ChatProviderException("企业微信 access_token 为空")
-            return self._access_token
+            return str(self._access_token)
 
         except httpx.HTTPError as e:
             logger.error("请求企业微信 access_token 失败: %s", e)
@@ -197,7 +197,7 @@ class WeChatWorkTokenMixin:  # pragma: no cover
                 logger.debug("已获取企业微信 access_token")
                 if self._access_token is None:
                     raise ChatProviderException("企业微信 access_token 为空")
-                return self._access_token
+                return str(self._access_token)
 
             except httpx.HTTPError as e:
                 logger.error("请求企业微信 access_token 失败: %s", e)
