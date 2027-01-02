@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 案件概览左主列测试：只展示本案自身的案件就绪度与材料齐备度，
+ * 案件概览左主列工作台测试：就绪度、材料齐备度、卷宗文件夹与办案日志同屏呈现，
  * 不再混入利冲预检或项目级案件清单宽表。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -10,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   getCaseReadiness: vi.fn(),
   getCaseMaterialStatus: vi.fn(),
+  getCaseFolderBinding: vi.fn(),
+  listFolderEntries: vi.fn(),
 }))
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -40,7 +42,16 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
     group_name: '',
     parties: [],
     assignments: [],
-    logs: [],
+    logs: [
+      {
+        id: 101,
+        content: '收到法院送达的开庭传票',
+        created_at: '2025-04-10T09:00:00Z',
+        attachments: [],
+        reminders: [],
+        actor_detail: { id: 9, username: 'hs', real_name: '某律师' },
+      } as never,
+    ],
     case_numbers: [],
     supervising_authorities: [],
     chats: [],
@@ -52,7 +63,7 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
 beforeEach(() => {
   vi.clearAllMocks()
   api.getCaseReadiness.mockResolvedValue({
-    case_id: 1,
+    case_id: 11,
     stage: '一审',
     mode: 'filing',
     passed: 1,
@@ -61,7 +72,7 @@ beforeEach(() => {
     checks: [{ key: 'party', label: '主体适格', ok: true, detail: '', field: '' }],
   })
   api.getCaseMaterialStatus.mockResolvedValue({
-    case_id: 1,
+    case_id: 11,
     profile_key: 'sale',
     profile_label: '买卖合同',
     ok_count: 1,
@@ -71,21 +82,31 @@ beforeEach(() => {
     ready: true,
     slots: [{ key: 'contract', label: '买卖合同或订单', status: 'ok', file_names: [], reason: '' }],
   })
+  api.getCaseFolderBinding.mockResolvedValue(null)
+  api.listFolderEntries.mockResolvedValue({ path: '', entries: [] })
 })
 
-describe('CaseOverviewTab 概览左主列', () => {
-  it('只展示本案就绪度与材料齐备度，不展示利冲预检或项目级案件清单', async () => {
+describe('CaseOverviewTab 概览工作台', () => {
+  it('同屏呈现就绪度、材料齐备度、卷宗文件夹与办案日志（不含利冲预检或案件清单）', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={qc}>
-        <CaseOverviewTab raw={makeCase()} caseId={1} />
+        <CaseOverviewTab
+          raw={makeCase()}
+          caseId={11}
+          onChanged={vi.fn()}
+          onOpenAttachment={vi.fn()}
+          onOpenFile={vi.fn()}
+          selectedSubpath={null}
+          onFolderMutated={vi.fn()}
+        />
       </QueryClientProvider>,
     )
     await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
-
+    expect(await screen.findByText('卷宗文件夹')).toBeTruthy()
+    expect(screen.getByText('＋ 绑定文件夹')).toBeTruthy()
+    expect(screen.getAllByText('收到法院送达的开庭传票').length).toBeGreaterThan(0)
     expect(screen.queryByText('利益冲突预检')).toBeNull()
     expect(screen.queryByTestId('ledger-table')).toBeNull()
-    const titles = screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent ?? '')
-    expect(titles).toEqual(['案件就绪度', '材料齐备度'])
   })
 })
