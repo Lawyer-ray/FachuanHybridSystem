@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:9-alpine
     # 安全审计 E-02：设置 REDIS_PASSWORD 时启用 requirepass（生产必须设置）；
     # 未设置时保持无密码，避免破坏既有本地开发流程（端口已绑定 127.0.0.1）。
     command: >-
