@@ -345,10 +345,16 @@ def test_dependabot_covers_backend_docker_compose_alongside_onlyoffice() -> None
     )
     assert backend_entry["schedule"]["interval"] == "weekly", "与 /deploy/onlyoffice 同口径 weekly"
     assert backend_entry.get("open-pull-requests-limit") == 5
-    # 真实文件在 /backend 下确实存在，且含两个无 digest 的镜像
+    # 真实文件在 /backend 下确实存在，且含两个无 digest 的镜像。
+    # 只约束「镜像名 + 版本 tag、未钉 digest」，不写死具体版本号——否则 Dependabot
+    # 升级 postgres / valkey 大版本时，这条依赖覆盖测试会把升级 PR 必然打红。
     assert COMPOSE.is_file()
-    compose_text = COMPOSE.read_text(encoding="utf-8")
-    assert "postgres:16" in compose_text and "valkey/valkey:8-alpine" in compose_text
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    postgres_image = services["postgres"]["image"]
+    valkey_image = services["redis"]["image"]
+    assert re.fullmatch(r"postgres:\d+(?:\.\d+)*", postgres_image), postgres_image
+    assert re.fullmatch(r"valkey/valkey:\d+(?:-alpine)?", valkey_image), valkey_image
+    assert "@sha256:" not in postgres_image and "@sha256:" not in valkey_image, "应为可被 Dependabot 跟进的 tag，不得钉 digest"
 
 
 # ── 4. 周期扫描 + 冷却配置（V4-新-7b / V4-新-6）─────────────────────────────

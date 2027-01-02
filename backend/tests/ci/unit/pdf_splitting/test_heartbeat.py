@@ -116,11 +116,16 @@ class TestPeriodicHeartbeat:
         """
         job = _make_job()
         with patch.object(heartbeat_module, "touch_heartbeat", side_effect=RuntimeError("db hiccup")) as touch:
-            with heartbeat_module.periodic_heartbeat(job.id, interval=0.05):
-                time.sleep(0.25)
+            with heartbeat_module.periodic_heartbeat(job.id, interval=0.02):
+                # 不用固定 sleep 卡次数：CI 满载（xdist 并行 4 万条用例）时线程调度会
+                # 拖慢，固定窗口可能只跑到 1 拍而误报 flake。改为轮询等第 2 次调用，
+                # 超时上限放宽到 5s，既证明在重试又不依赖机器负载。
+                deadline = time.monotonic() + 5.0
+                while touch.call_count < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
 
         # 异常没有从 with 块逃出去（否则这条用例根本到不了这里）
-        # 且线程确实坚持重试（0.25s / 0.05s ≈ 5 次，留余量取 >=2）
+        # 且线程确实坚持重试（错了就记日志继续，而不是错一次就放弃）
         assert touch.call_count >= 2
 
 
