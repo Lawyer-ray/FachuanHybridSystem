@@ -11,7 +11,6 @@ type Schemas = components['schemas']
 
 export type CaseReadiness = Schemas['CaseReadinessOut']
 export type CaseMaterialStatus = Schemas['MaterialStatusOut']
-export type CaseConflictCheck = Schemas['ConflictCheckOut']
 export type CaseTemplateBinding = Schemas['TemplateBindingSchema']
 export type CaseBindingsResponse = Schemas['BindingsResponseSchema']
 export type AvailableCaseTemplate = Schemas['AvailableTemplateSchema']
@@ -43,14 +42,9 @@ export async function getCaseReadiness(caseId: number): Promise<CaseReadiness> {
   return casesApi.get(`${caseId}/readiness`).json<CaseReadiness>()
 }
 
-/** 案件材料齐备度（按阶段自动选槽位：一审 / 二审两套） */
+/** 案件材料齐备度（按阶段与案由分流规则核对） */
 export async function getCaseMaterialStatus(caseId: number): Promise<CaseMaterialStatus> {
   return casesApi.get(`${caseId}/material-status`).json<CaseMaterialStatus>()
-}
-
-/** 案件利冲预检（POST，只读判断） */
-export async function checkCaseConflict(caseId: number): Promise<CaseConflictCheck> {
-  return casesApi.post(`${caseId}/conflict-check`).json<CaseConflictCheck>()
 }
 
 /* ---- 案号 ---- */

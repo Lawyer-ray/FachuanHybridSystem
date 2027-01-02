@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
- * 案件概览页签：块顺序自定义（上移/下移、首块钉死、恢复默认、localStorage 持久化）。
- *
- * 只验交互与顺序契约，不重复测各卡片内部（见 CaseReadinessCards / CaseInfoCards 各自单测）。
+ * 案件概览页签：块顺序自定义（显式进入「调整顺序」模式、上移/下移、首块钉死、恢复默认、localStorage 持久化）。
+ * 利冲预检属于项目（合同）层面，不再出现在案件概览里。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -11,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   getCaseReadiness: vi.fn(),
   getCaseMaterialStatus: vi.fn(),
-  checkCaseConflict: vi.fn(),
   listCasesByContract: vi.fn(),
 }))
 vi.mock('../../api', async (importOriginal) => ({
@@ -31,7 +29,7 @@ import { OVERVIEW_ORDER_STORAGE_KEY } from './overview-block-order'
 function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
   return {
     id: 11,
-    name: '某银行诉某公司金融借款合同纠纷', // privacy-allow 虚构案由
+    name: '示例买卖合同纠纷',
     status: '在办',
     is_filed: true,
     filing_number: null,
@@ -41,7 +39,7 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
     specified_date: null,
     target_amount: '3200000',
     preservation_amount: null,
-    cause_of_action: '金融借款合同纠纷',
+    cause_of_action: '买卖合同纠纷',
     current_stage: '一审',
     contract_id: 7,
     previous_case_id: null,
@@ -55,7 +53,7 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
         legal_status: '原告',
         client_detail: {
           id: 1,
-          name: '某银行',
+          name: '某公司',
           is_our_client: true,
           phone: null,
           address: null,
@@ -70,7 +68,7 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
         legal_status: '被告',
         client_detail: {
           id: 2,
-          name: '某公司',
+          name: '乙公司',
           is_our_client: false,
           phone: null,
           address: null,
@@ -159,42 +157,43 @@ beforeEach(() => {
   })
   api.getCaseMaterialStatus.mockResolvedValue({
     case_id: 1,
+    profile_key: 'sale',
+    profile_label: '买卖合同',
     ok_count: 1,
-    need_count: 0,
+    need_count: 1,
     missing_count: 0,
     stale_count: 0,
     ready: true,
-    slots: [{ key: 'contract', label: '借款/主合同', status: 'ok', file_names: [], reason: '' }],
+    slots: [{ key: 'contract', label: '买卖合同或订单', status: 'ok', file_names: [], reason: '' }],
   })
-  api.checkCaseConflict.mockResolvedValue({ case_id: 1, checked_parties: 2, hits: [], blocked: false })
   api.listCasesByContract.mockResolvedValue([
     makeCase(),
     makeCase({ id: 12, name: '示例乙公司买卖合同纠纷', current_stage: '二审' }), // privacy-allow 虚构案由
   ])
 })
 
-describe('CaseOverviewTab 块顺序', () => {
-  it('默认渲染 7 块（就绪与材料 → 利冲 → 基本信息 → 案号 → 当事人 → 办案律师 → 案件清单）', async () => {
+describe('CaseOverviewTab 块顺序与边界', () => {
+  it('默认渲染 6 块（不含利冲预检），且默认态不出现悬浮排序箭头', async () => {
     renderTab()
     await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
 
     expect(blockIds()).toEqual([
       'readiness-material',
-      'conflict',
       'basic',
       'numbers',
       'parties',
       'lawyers',
       'ledger',
     ])
-    // 标题顺序：就绪度/材料在首块内，之后依次利冲、基本信息、案号、当事人、办案律师、案件清单
+    expect(screen.queryByText('利益冲突预检')).toBeNull()
+    expect(screen.queryByRole('button', { name: /上移/ })).toBeNull()
+
     const titles = screen
       .getAllByRole('heading', { level: 4 })
       .map((h) => h.textContent ?? '')
     expect(titles).toEqual([
       '案件就绪度',
       '材料齐备度',
-      '利益冲突预检',
       '基本信息',
       '案号 · 1',
       '当事人 · 2',
@@ -203,69 +202,41 @@ describe('CaseOverviewTab 块顺序', () => {
     ])
   })
 
-  it('点「下移 利冲预检」→ 利冲跑到基本信息之后', async () => {
+  it('点「调整顺序」进入排序模式：首块不给排序条，可下移基本信息并持久化、恢复默认', async () => {
     renderTab()
     await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
 
-    fireEvent.click(screen.getByRole('button', { name: '下移 利冲预检' }))
+    fireEvent.click(screen.getByRole('button', { name: /调整顺序/ }))
+    // 首块钉死，不显示无效的上下箭头
+    expect(screen.queryByRole('button', { name: '上移 就绪与材料' })).toBeNull()
+    expect((screen.getByRole('button', { name: '上移 基本信息' }) as HTMLButtonElement).disabled).toBe(true)
 
+    fireEvent.click(screen.getByRole('button', { name: '下移 基本信息' }))
     expect(blockIds()).toEqual([
       'readiness-material',
-      'basic',
-      'conflict',
       'numbers',
+      'basic',
       'parties',
       'lawyers',
       'ledger',
     ])
-    const titles = screen
-      .getAllByRole('heading', { level: 4 })
-      .map((h) => h.textContent ?? '')
-    expect(titles.indexOf('利益冲突预检')).toBeGreaterThan(titles.indexOf('基本信息'))
-  })
-
-  it('「上移 就绪与材料」按钮始终 disabled（首块钉死）', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
-
-    const up = screen.getByRole('button', { name: '上移 就绪与材料' }) as HTMLButtonElement
-    expect(up.disabled).toBe(true)
-    // 下移首块同样 disabled（首块不可移）
-    const down = screen.getByRole('button', { name: '下移 就绪与材料' }) as HTMLButtonElement
-    expect(down.disabled).toBe(true)
-  })
-
-  it('点「恢复默认顺序」→ 回到默认顺序', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
-
-    fireEvent.click(screen.getByRole('button', { name: '下移 利冲预检' }))
-    expect(blockIds()[1]).toBe('basic')
-
-    fireEvent.click(screen.getByRole('button', { name: '恢复默认顺序' }))
-    expect(blockIds()).toEqual([
-      'readiness-material',
-      'conflict',
-      'basic',
-      'numbers',
-      'parties',
-      'lawyers',
-      'ledger',
-    ])
-  })
-
-  it('顺序持久化到 localStorage（schemaVersion=1）', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
-
-    fireEvent.click(screen.getByRole('button', { name: '下移 利冲预检' }))
 
     const raw = window.localStorage.getItem(OVERVIEW_ORDER_STORAGE_KEY)
     expect(raw).toBeTruthy()
     expect(JSON.parse(raw!)).toEqual({
       schemaVersion: 1,
-      order: ['readiness-material', 'basic', 'conflict', 'numbers', 'parties', 'lawyers', 'ledger'],
+      order: ['readiness-material', 'numbers', 'basic', 'parties', 'lawyers', 'ledger'],
     })
+
+    fireEvent.click(screen.getByRole('button', { name: /恢复默认顺序/ }))
+    expect(blockIds()).toEqual([
+      'readiness-material',
+      'basic',
+      'numbers',
+      'parties',
+      'lawyers',
+      'ledger',
+    ])
   })
 
   it('案件清单块用 LedgerTable 渲染同项目案件：列头、行数、列设置持久化到 v2 键', async () => {
@@ -283,12 +254,10 @@ describe('CaseOverviewTab 块顺序', () => {
       '标的额',
       '状态',
     ])
-    // 同项目两案都在表里（含本案一条 + 同项目另一案）
-    expect(within(ledger).getByText('某银行诉某公司金融借款合同纠纷')).toBeTruthy()
+    expect(within(ledger).getByText('示例买卖合同纠纷')).toBeTruthy()
     expect(within(ledger).getByText('示例乙公司买卖合同纠纷')).toBeTruthy()
     expect(within(ledger).getAllByText('（2025）粤0605民初1234号').length).toBe(2) // privacy-allow 虚构案号
 
-    // 列设置（勾选隐藏列「案由」）写进 fc.caseLedger.columns.v2
     fireEvent.click(within(ledger).getByRole('button', { name: '列设置' }))
     const dialog = screen.getByRole('dialog', { name: '列设置' })
     fireEvent.click(within(dialog).getByLabelText('案由'))

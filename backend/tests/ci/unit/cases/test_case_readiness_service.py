@@ -1,13 +1,10 @@
 """案件就绪度服务单元测试.
 
-覆盖三个能力的关键判定分支——**尤其是「不该报冲突时不能报」**：
-  ① MaterialStatusService  缺件 / 不适用（无保证人）/ 齐备
-  ② CaseReadinessService   起诉条件 vs 答辩条件按 current_stage 分流
-  ③ ConflictCheckService   red / yellow / neutral 三档不能混
+覆盖两个能力的关键判定分支：
+  ① MaterialStatusService  按阶段 + 案由分流槽位（买卖 / 借款 / 租赁 / 劳动 / 通用 / 二审）
+  ② CaseReadinessService   起诉条件 vs 答辩条件按 current_stage 分流、中英文混存兼容
 
-为什么重点测反例：
-  这三块都是「机器给律师下判断」。误报（把正常说成冲突）比漏报更伤——
-  律师会对告警脱敏，之后真的冲突也不看了。
+说明：利益冲突审查属于项目（合同）层面，对应单测在 `tests/ci/unit/contracts/test_conflict_*.py`。
 """
 
 from __future__ import annotations
@@ -16,7 +13,7 @@ import pytest
 
 from apps.cases.models.material import CaseMaterial
 from apps.cases.models.party import CaseParty
-from apps.cases.services.case_readiness_service import CaseReadinessService, ConflictCheckService, MaterialStatusService
+from apps.cases.services.case_readiness_service import CaseReadinessService, MaterialStatusService
 from apps.testing.factories import CaseFactory, ClientFactory
 
 pytestmark = pytest.mark.django_db
@@ -26,46 +23,85 @@ pytestmark = pytest.mark.django_db
 
 
 class TestMaterialStatus:
-    def test_empty_case_all_missing(self):
-        """空案件：除「担保合同」外全部 miss，ready=False。"""
-        case = CaseFactory()
+    def test_sale_contract_uses_sale_slots_not_loan_slots(self):
+        """买卖合同纠纷命中买卖模板，不得错报「借据或放款凭证」「还款明细」。"""
+        case = CaseFactory(cause_of_action="买卖合同纠纷", name="示例买卖合同纠纷案")
         result = MaterialStatusService().status_of(case.id)
 
+        assert result["profile_key"] == "sale"
+        assert result["profile_label"] == "买卖合同"
         by_key = {s["key"]: s for s in result["slots"]}
-        assert by_key["contract"]["status"] == "miss"
-        assert by_key["iou"]["status"] == "miss"
-        # 无保证人 → 担保合同不适用，不算缺件
+        assert set(by_key) == {"contract", "delivery", "settlement", "demand", "id", "guarantee"}
+        assert "iou" not in by_key
+        assert by_key["contract"]["label"] == "买卖合同或订单"
+        assert by_key["delivery"]["label"] == "交付/验收凭证"
         assert by_key["guarantee"]["status"] == "na"
         assert result["ready"] is False
-        assert result["missing_count"] == 5  # 6 项里扣掉不适用那 1 项
+        assert result["missing_count"] == 5
 
-    def test_material_matched_by_keyword(self):
-        """材料类型名/文件名含关键词即归入对应槽位。
+    def test_sale_contract_matches_delivery_and_invoice(self):
+        """买卖合同材料按送货单、发票等关键词归入对应槽位。"""
+        case = CaseFactory(cause_of_action="买卖合同纠纷")
+        CaseMaterial.objects.create(case=case, category="party", type_name="购销合同")
+        CaseMaterial.objects.create(case=case, category="party", type_name="送货单及签收单")
+        CaseMaterial.objects.create(case=case, category="party", type_name="增值税发票")
 
-        ⚠️ CaseMaterial 没有 file_path 字段——文件名在 source_attachment 里，
-        没有附件时退回用 type_name 匹配。这里用 type_name 验证归位逻辑。
-        """
-        case = CaseFactory()
-        CaseMaterial.objects.create(
-            case=case,
-            category="party",
-            type_name="借款合同",
-        )
         result = MaterialStatusService().status_of(case.id)
         by_key = {s["key"]: s for s in result["slots"]}
         assert by_key["contract"]["status"] == "ok"
-        # 没有附件时 file_names 退回 "材料#<id>"，不空即可
-        assert by_key["contract"]["file_names"], "命中槽位必须给出可读标识"
+        assert by_key["delivery"]["status"] == "ok"
+        assert by_key["settlement"]["status"] == "ok"
+        assert by_key["demand"]["status"] == "miss"
+        assert by_key["id"]["status"] == "miss"
 
-    def test_guarantee_required_when_guarantor_exists(self):
-        """有担保人当事人时，担保合同不再是 na 而是 miss。"""
-        case = CaseFactory()
+    def test_loan_case_uses_loan_slots_and_guarantor_rule(self):
+        """金融借款案命中借贷模板；无保证人时担保合同为 na，有保证人时为 miss。"""
+        case = CaseFactory(cause_of_action="金融借款合同纠纷")
+        result = MaterialStatusService().status_of(case.id)
+
+        assert result["profile_key"] == "loan"
+        by_key = {s["key"]: s for s in result["slots"]}
+        assert by_key["contract"]["label"] == "借款/主合同"
+        assert by_key["iou"]["status"] == "miss"
+        assert by_key["guarantee"]["status"] == "na"
+        assert result["missing_count"] == 5
+
         CaseParty.objects.create(case=case, client=_client("担保人甲"), legal_status="guarantor")
+        result_with_guarantor = MaterialStatusService().status_of(case.id)
+        by_key2 = {s["key"]: s for s in result_with_guarantor["slots"]}
+        assert by_key2["guarantee"]["status"] == "miss"
+        assert result_with_guarantor["missing_count"] == 6
+
+    def test_material_matched_by_keyword_on_loan_case(self):
+        """材料类型名/文件名含关键词即归入对应槽位。"""
+        case = CaseFactory(cause_of_action="民间借贷纠纷")
+        CaseMaterial.objects.create(case=case, category="party", type_name="借款合同")
 
         result = MaterialStatusService().status_of(case.id)
         by_key = {s["key"]: s for s in result["slots"]}
-        assert by_key["guarantee"]["status"] == "miss"
-        assert result["ready"] is False
+        assert by_key["contract"]["status"] == "ok"
+        assert by_key["contract"]["file_names"], "命中槽位必须给出可读标识"
+
+    def test_labor_and_general_fallback_profiles(self):
+        """劳动争议命中劳动模板；未填案由或未识别案由落通用一审模板（不强套借贷）。"""
+        labor_case = CaseFactory(cause_of_action="劳动争议", name="张某诉甲公司劳动争议")
+        labor_res = MaterialStatusService().status_of(labor_case.id)
+        assert labor_res["profile_key"] == "labor"
+        assert {s["key"] for s in labor_res["slots"]} == {"employment", "wage", "dispute", "id"}
+
+        generic_case = CaseFactory(cause_of_action="", name="普通民事纠纷案")
+        generic_res = MaterialStatusService().status_of(generic_case.id)
+        assert generic_res["profile_key"] == "general_civil"
+        assert "iou" not in {s["key"] for s in generic_res["slots"]}
+
+    def test_appeal_mode_uses_appeal_profile(self):
+        """二审阶段统一使用二审答辩槽位，不受一审案由干扰。"""
+        case = CaseFactory(current_stage="二审", cause_of_action="买卖合同纠纷")
+        mode = MaterialStatusService().mode_of(case.id)
+        assert mode == "appeal"
+        res = MaterialStatusService().status_of(case.id, mode=mode)
+        assert res["profile_key"] == "appeal"
+        assert {s["key"] for s in res["slots"]} == {"judgment", "appeal_petition", "defense", "first_instance_file"}
 
     def test_missing_case_raises(self):
         with pytest.raises(ValueError, match="案件不存在"):
@@ -78,29 +114,27 @@ class TestMaterialStatus:
 class TestCaseReadiness:
     def test_first_trial_uses_filing_checks(self):
         """一审（含未填阶段）走起诉条件，不问答辩的事。"""
-        case = CaseFactory(current_stage="first_trial")
+        case = CaseFactory(current_stage="first_trial", cause_of_action="买卖合同纠纷")
         result = CaseReadinessService().readiness_of(case.id)
 
         assert result["mode"] == "filing"
-        keys = {c["key"] for c in result["checks"]}
-        assert "parties" in keys and "jurisdiction" in keys and "materials" in keys
-        # 二审特有的校验不该出现在一审
-        assert "previous" not in keys and "judgment" not in keys
+        by_key = {c["key"]: c for c in result["checks"]}
+        assert "parties" in by_key and "jurisdiction" in by_key and "materials" in by_key
+        assert "买卖合同规则" in by_key["materials"]["detail"]
+        assert "previous" not in by_key and "judgment" not in by_key
 
     def test_second_trial_uses_appeal_checks(self):
         """二审走答辩条件：必须挂前序案件、要有判决书。"""
         first = CaseFactory(current_stage="first_trial")
-        del first  # 回归点:二审未挂前序时必须判不通过，不靠前序案件
+        del first
         appeal = CaseFactory(current_stage="second_trial", previous_case=None)
         result = CaseReadinessService().readiness_of(appeal.id)
 
         assert result["mode"] == "appeal"
         by_key = {c["key"]: c for c in result["checks"]}
-        # 未挂前序 → 不通过，且 detail 要说明原因
         assert by_key["previous"]["ok"] is False
         assert "前序" in by_key["previous"]["detail"]
         assert result["ready"] is False
-        # 起诉条件那套不该出现
         assert "jurisdiction" not in by_key
 
     def test_appeal_with_previous_case_passes_that_check(self):
@@ -127,83 +161,15 @@ class TestCaseReadiness:
             assert c["detail"], f"{c['key']} 缺 detail"
 
 
-# ───────────────────────── 利益冲突三档 ─────────────────────────
-
-
-class TestConflictCheck:
-    def test_no_hit_when_single_case(self):
-        """只有本案时不该报任何冲突。"""
-        case = CaseFactory()
-        CaseParty.objects.create(case=case, client=_client("张三", "440101199001011234"), legal_status="defendant")
-        result = ConflictCheckService().check(case.id)
-        assert result["hits"] == []
-        assert result["blocked"] is False
-
-    def test_red_when_same_name_and_id(self):
-        """同名且证件号相同 → red，必须阻断。"""
-        c1 = CaseFactory()
-        c2 = CaseFactory()
-        shared = _client("李四", "440101199001015678")
-        CaseParty.objects.create(case=c1, client=shared, legal_status="defendant")
-        CaseParty.objects.create(case=c2, client=shared, legal_status="plaintiff")
-
-        result = ConflictCheckService().check(c1.id)
-        assert len(result["hits"]) == 1
-        assert result["hits"][0]["level"] == "red"
-        assert result["hits"][0]["id_matched"] is True
-        assert result["blocked"] is True
-
-    def test_yellow_when_same_name_different_id(self):
-        """同名但证件号不同 → yellow（疑似重名），不能阻断。"""
-        c1 = CaseFactory()
-        c2 = CaseFactory()
-        CaseParty.objects.create(case=c1, client=_client("王五", "440101199001011111"), legal_status="defendant")
-        CaseParty.objects.create(case=c2, client=_client("王五", "440101199001012222"), legal_status="plaintiff")
-
-        result = ConflictCheckService().check(c1.id)
-        assert len(result["hits"]) == 1
-        assert result["hits"][0]["level"] == "yellow"
-        assert result["hits"][0]["id_matched"] is False
-        # 关键：疑似不等于冲突，不该阻断
-        assert result["blocked"] is False
-
-    def test_neutral_when_id_missing(self):
-        """缺证件号 → neutral（提示补全资料），也不是冲突。"""
-        c1 = CaseFactory()
-        c2 = CaseFactory()
-        CaseParty.objects.create(case=c1, client=_client("赵六", ""), legal_status="defendant")
-        CaseParty.objects.create(case=c2, client=_client("赵六", ""), legal_status="plaintiff")
-
-        result = ConflictCheckService().check(c1.id)
-        assert len(result["hits"]) == 1
-        assert result["hits"][0]["level"] == "neutral"
-        assert result["blocked"] is False
-
-    def test_no_parties_returns_clean(self):
-        result = ConflictCheckService().check(CaseFactory().id)
-        assert result["checked_parties"] == 0
-        assert result["hits"] == []
-
-
 class TestStageAndStatusEncodingCompat:
-    """`current_stage` / `legal_status` 的中英文混存兼容。
-
-    ═══ 这组测试守的是一个**已上线的真实缺陷** ═══
-    生产库 `cases_case.current_stage` 是混存的：
-        first_trial 48 件 / enforcement 18 件 / 一审 13 件 / second_trial 7 件 / 二审 1 件
-    `cases_caseparty.legal_status` 同样：defendant 73 / plaintiff 45 / 被告 3 …
-    早期实现只认英文枚举，后果是：
-      · 那 13 件「一审」全落进 mode="other"，checks 为空、**ready 恒为 True**
-        —— 律师看到「全部通过」，实际一条都没校验过。静默假通过比报错更危险。
-      · 那 3 个「被告」不被算作被告 → 误判「主体不适格」。
-    """
+    """`current_stage` / `legal_status` 的中英文混存兼容。"""
 
     def test_chinese_first_trial_uses_filing_checks(self):
         """存「一审」的一律走起诉条件，不能掉进 other。"""
         case = CaseFactory(current_stage="一审")
         result = CaseReadinessService().readiness_of(case.id)
         assert result["mode"] == "filing"
-        assert result["total"] > 0, "空 checks + ready=True 就是静默假通过"
+        assert result["total"] > 0
 
     def test_chinese_second_trial_uses_appeal_checks(self):
         """存「二审」的走答辩条件。"""

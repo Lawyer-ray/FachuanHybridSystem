@@ -1,24 +1,26 @@
 // @vitest-environment jsdom
 /**
- * 案件概览里三块只读判断卡的交互测试：就绪度、材料齐备度、利冲预检。
- * 只验交互与状态（开始检查 → 结果 → blocked 警告），数据口径在 notices.test.ts。
+ * 案件概览里两块只读判断卡的交互测试：就绪度、材料齐备度。
+ * 利冲审查属于项目（合同）层面，见 deal-detail/RailArchive.dom.test.tsx。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getCaseReadiness: vi.fn(),
   getCaseMaterialStatus: vi.fn(),
-  checkCaseConflict: vi.fn(),
+}))
+const copilotLaunch = vi.hoisted(() => ({
+  prefillCopilot: vi.fn(),
 }))
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
   ...api,
 }))
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+vi.mock('@/features/copilot/launch', () => copilotLaunch)
 
-import { ConflictCard, MaterialStatusCard, ReadinessCard } from './CaseReadinessCards'
+import { MaterialStatusCard, ReadinessCard } from './CaseReadinessCards'
 
 function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -35,38 +37,47 @@ beforeEach(() => {
     total: 2,
     ready: false,
     checks: [
-      { key: 'party', label: '主体适格', ok: true, detail: '已填当事人', field: 'parties' },
-      { key: 'jurisdiction', label: '管辖条件', ok: false, detail: '需确认管辖法院', field: 'supervising_authorities' },
+      { key: 'party', label: '主体适格', ok: true, detail: '已填当事人', field: 'Case.parties[].legal_status' },
+      { key: 'jurisdiction', label: '管辖条件', ok: false, detail: '需确认管辖法院', field: 'Case.supervising_authorities[]' },
     ],
   })
   api.getCaseMaterialStatus.mockResolvedValue({
     case_id: 11,
+    profile_key: 'sale',
+    profile_label: '买卖合同',
     ok_count: 1,
     need_count: 2,
     missing_count: 1,
     stale_count: 0,
     ready: false,
     slots: [
-      { key: 'contract', label: '借款/主合同', status: 'ok', file_names: ['借款合同.pdf'], reason: '' },
-      { key: 'iou', label: '借据或放款凭证', status: 'miss', file_names: [], reason: '未找到含「借据/放款凭证」字样的材料' },
+      { key: 'contract', label: '买卖合同或订单', status: 'ok', file_names: ['购销合同.pdf'], reason: '' },
+      { key: 'delivery', label: '交付/验收凭证', status: 'miss', file_names: [], reason: '未找到含「送货单/发货单」字样的材料' },
       { key: 'guarantee', label: '担保合同', status: 'na', file_names: [], reason: '本案无保证人' },
     ],
   })
 })
 
 describe('ReadinessCard', () => {
-  it('展示就绪度校验项、通过数与依据字段', async () => {
+  it('展示就绪度校验项、通过数与中文数据源名（不裸露代码路径）', async () => {
     wrap(<ReadinessCard caseId={11} />)
     expect(await screen.findByText('有缺口')).toBeTruthy()
     expect(screen.getByText('主体适格')).toBeTruthy()
     expect(screen.getByText('管辖条件')).toBeTruthy()
     expect(screen.getByText('需确认管辖法院')).toBeTruthy()
-    expect(screen.getByText(/依据 parties/)).toBeTruthy()
+    expect(screen.getByText('· 当事人登记')).toBeTruthy()
+    expect(screen.getByText('· 管辖法院')).toBeTruthy()
+    expect(screen.queryByText(/Case\.supervising_authorities/)).toBeNull()
   })
 
   it('就绪时显示「就绪」徽标', async () => {
     api.getCaseReadiness.mockResolvedValueOnce({
-      case_id: 11, stage: '一审', mode: 'filing', passed: 1, total: 1, ready: true,
+      case_id: 11,
+      stage: '一审',
+      mode: 'filing',
+      passed: 1,
+      total: 1,
+      ready: true,
       checks: [{ key: 'party', label: '主体适格', ok: true, detail: '', field: '' }],
     })
     wrap(<ReadinessCard caseId={11} />)
@@ -75,45 +86,22 @@ describe('ReadinessCard', () => {
 })
 
 describe('MaterialStatusCard', () => {
-  it('展示槽位状态与文件名', async () => {
-    wrap(<MaterialStatusCard caseId={11} />)
+  it('展示命中的案由规则标签、槽位状态与文件名', async () => {
+    wrap(<MaterialStatusCard caseId={11} caseName="甲诉乙买卖合同纠纷" />)
     expect(await screen.findByText('缺 1 项')).toBeTruthy()
-    expect(screen.getByText('借款/主合同')).toBeTruthy()
-    expect(screen.getByText('借款合同.pdf')).toBeTruthy()
+    expect(screen.getByText('买卖合同规则')).toBeTruthy()
+    expect(screen.getByText('买卖合同或订单')).toBeTruthy()
+    expect(screen.getByText('购销合同.pdf')).toBeTruthy()
     expect(screen.getByText('不适用')).toBeTruthy()
   })
-})
 
-describe('ConflictCard', () => {
-  it('未检查时给说明；点「开始检查」后出结论（无冲突）', async () => {
-    api.checkCaseConflict.mockResolvedValueOnce({ case_id: 11, checked_parties: 2, hits: [], blocked: false })
-    wrap(<ConflictCard caseId={11} />)
-    expect(screen.getByText(/点右上角「开始检查」/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /开始检查/ }))
-    await waitFor(() => expect(api.checkCaseConflict).toHaveBeenCalledWith(11))
-    expect(await screen.findByText(/未发现同名冲突/)).toBeTruthy()
-  })
-
-  it('有 red 命中时给阻断警告与命中明细', async () => {
-    api.checkCaseConflict.mockResolvedValueOnce({
-      case_id: 11,
-      checked_parties: 2,
-      blocked: true,
-      hits: [
-        {
-          level: 'red',
-          party_name: '某公司',
-          legal_status: '被告',
-          reason: '同名且证件号相同——同一人出现在对方阵营',
-          matched_case_name: '另一案',
-        },
-      ],
-    })
-    wrap(<ConflictCard caseId={11} />)
-    fireEvent.click(screen.getByRole('button', { name: /开始检查/ }))
-    expect(await screen.findByText(/存在确定冲突/)).toBeTruthy()
-    expect(screen.getByText('确定冲突')).toBeTruthy()
-    expect(screen.getByText('某公司')).toBeTruthy()
-    expect(screen.getByText(/命中案件：另一案/)).toBeTruthy()
+  it('点「Agent 核查」通过全局 Bot 预填本案核查指令', async () => {
+    wrap(<MaterialStatusCard caseId={11} caseName="甲诉乙买卖合同纠纷" />)
+    await screen.findByText('缺 1 项')
+    fireEvent.click(screen.getByRole('button', { name: /Agent 核查/ }))
+    expect(copilotLaunch.prefillCopilot).toHaveBeenCalledWith(
+      expect.stringContaining('核心证据与缺口材料清单'),
+      { origin: 'case', refId: 11, title: '甲诉乙买卖合同纠纷' },
+    )
   })
 })

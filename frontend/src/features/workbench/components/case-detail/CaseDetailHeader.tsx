@@ -1,4 +1,4 @@
-import { ChevronLeft, MoreHorizontal } from 'lucide-react'
+import { ChevronLeft, MoreHorizontal, Sparkles } from 'lucide-react'
 import { Link, useNavigate } from 'react-router'
 
 import { caseDetail, projectDetail, projectEdit } from '@/app/paths'
@@ -42,6 +42,7 @@ export function CaseDetailHeader({
   deadlines,
   today,
   onDraft,
+  onAskBot,
   onOpenActions,
   onLinkPrevious,
 }: {
@@ -56,6 +57,8 @@ export function CaseDetailHeader({
   /** 今天（本地零点）；与 `deadlines` 成对传 */
   today?: Date
   onDraft: () => void
+  /** 打开全局真实 Bot 面板（携带本案上下文） */
+  onAskBot?: () => void
   onOpenActions?: () => void
   onLinkPrevious: () => void
 }) {
@@ -126,6 +129,17 @@ export function CaseDetailHeader({
         </div>
 
         <div className="ml-auto flex flex-none flex-wrap items-center gap-2 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full">
+          {onAskBot && (
+            <button
+              type="button"
+              onClick={onAskBot}
+              title="打开右侧全局 Bot，结合本案卷宗与上下文提问（⌘J）"
+              className="flex h-[30px] cursor-pointer items-center gap-1.5 rounded-card border border-border bg-card px-3 text-small font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary pointer-coarse:h-11"
+            >
+              <Sparkles className="size-3.5" aria-hidden />
+              问 Bot
+            </button>
+          )}
           {onOpenActions && (
             <button
               type="button"

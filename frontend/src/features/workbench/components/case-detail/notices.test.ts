@@ -2,26 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import {
   caseNumberValid,
-  conflictLevelMeta,
   materialSlotMeta,
   normalizeCaseNumber,
+  readinessFieldLabel,
   readinessModeLabel,
   readinessSummary,
 } from './notices'
-
-describe('conflictLevelMeta：后端三档 → 档位', () => {
-  it('red / yellow / neutral 各映射到对应 tone 与文案', () => {
-    expect(conflictLevelMeta('red')).toMatchObject({ tone: 'red', label: '确定冲突' })
-    expect(conflictLevelMeta('yellow')).toMatchObject({ tone: 'yellow', label: '疑似冲突' })
-    expect(conflictLevelMeta('neutral')).toMatchObject({ tone: 'neutral', label: '无法自动判定' })
-  })
-
-  it('未登记档位按需人工复核（绝不回落成绿色/无冲突）', () => {
-    const meta = conflictLevelMeta('weird')
-    expect(meta.tone).toBe('neutral')
-    expect(meta.label).toBe('weird')
-  })
-})
 
 describe('materialSlotMeta：材料槽位四档', () => {
   it('ok/stale/miss/na 映射到绿/黄/红/灰', () => {
@@ -32,7 +18,7 @@ describe('materialSlotMeta：材料槽位四档', () => {
   })
 })
 
-describe('readinessModeLabel / readinessSummary', () => {
+describe('readinessModeLabel / readinessSummary / readinessFieldLabel', () => {
   it('三种模式的中文名', () => {
     expect(readinessModeLabel('filing')).toBe('起诉条件')
     expect(readinessModeLabel('appeal')).toBe('答辩条件')
@@ -44,6 +30,13 @@ describe('readinessModeLabel / readinessSummary', () => {
     expect(readinessSummary(3, 3)).toBe('全部通过（3/3）')
     expect(readinessSummary(1, 3)).toBe('2 项未通过（已过 1/3）')
     expect(readinessSummary(0, 0)).toBe('本阶段暂无专项校验')
+  })
+
+  it('把后端模型字段翻成中文数据源名', () => {
+    expect(readinessFieldLabel('Case.parties[].legal_status')).toBe('当事人登记')
+    expect(readinessFieldLabel('Case.supervising_authorities[]')).toBe('管辖法院')
+    expect(readinessFieldLabel('CaseMaterial')).toBe('已归案材料')
+    expect(readinessFieldLabel('')).toBe('')
   })
 })
 
