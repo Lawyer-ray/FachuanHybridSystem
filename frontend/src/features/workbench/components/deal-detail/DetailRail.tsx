@@ -107,7 +107,7 @@ export function DetailRail({
               className="justify-start px-0 py-0 text-left text-small text-muted-foreground"
               action={<RailAction onClick={onAddDue}>＋ 新增期限</RailAction>}
             >
-              暂无未来期限
+              暂无期限
             </EmptyBlock>
           ) : (
             deadlines.map((d) => {

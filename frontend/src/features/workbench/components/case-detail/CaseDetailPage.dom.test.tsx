@@ -469,7 +469,7 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
   it('期限空态（无任何提醒）带「＋ 新增期限」入口，点开新增期限弹窗；页头不渲染期限 chip', async () => {
     setupUi()
     await screen.findByRole('heading', { level: 1 })
-    expect(await screen.findByText('暂无未来期限')).toBeTruthy()
+    expect(await screen.findByText('暂无期限')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /到期/ })).toBeNull()
     expect(screen.queryByRole('button', { name: '＋ 新增' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
