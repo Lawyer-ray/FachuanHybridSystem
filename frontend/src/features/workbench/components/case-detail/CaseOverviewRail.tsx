@@ -52,7 +52,7 @@ export function CaseOverviewRail({
       />
       <BasicInfoCard raw={raw} contract={contract} caseId={caseId} onChanged={onChanged} />
       <CaseNumbersCard raw={raw} caseId={caseId} onChanged={onChanged} />
-      <PartiesCard raw={raw} caseId={caseId} onChanged={onChanged} />
+      <PartiesCard raw={raw} contract={contract} caseId={caseId} onChanged={onChanged} />
       <LawyersCard raw={raw} onChanged={onChanged} />
     </div>
   )
