@@ -48,7 +48,7 @@ export function CaseDetailRail({
     <div id="rail-deadlines" className="rounded-panel border border-border bg-card">
       <RailSection
         title="期限"
-        action={onAddDue ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined}
+        action={onAddDue && deadlines.length > 0 ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined}
       >
         {deadlines.length === 0 ? (
           <EmptyBlock

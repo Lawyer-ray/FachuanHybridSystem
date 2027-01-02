@@ -98,7 +98,7 @@ export function DetailRail({
         <RailSection
           title="期限"
           action={
-            <RailAction onClick={onAddDue}>＋ 新增</RailAction>
+            deadlines.length > 0 ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined
           }
         >
           {deadlines.length === 0 ? (
