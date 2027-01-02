@@ -40,7 +40,7 @@ async def create_cross_critique(
     payload: CrossCritiqueIn,
 ) -> CrossCritiqueOut:
     uid = _user_id(request)
-    session = await get_session_record(session_id, user_id=uid)
+    session = await get_session_record(session_id=session_id, user_id=uid)
     if session is None:
         raise NotFoundError(message="会话不存在", errors={"session_id": session_id})
     record = await run_cross_critique(
@@ -60,7 +60,7 @@ async def get_cross_critique(
     turn: int | None = None,
 ) -> CrossCritiqueOut | None:
     uid = _user_id(request)
-    session = await get_session_record(session_id, user_id=uid)
+    session = await get_session_record(session_id=session_id, user_id=uid)
     if session is None:
         raise NotFoundError(message="会话不存在", errors={"session_id": session_id})
     record = await latest_cross_critique(session, turn=turn)

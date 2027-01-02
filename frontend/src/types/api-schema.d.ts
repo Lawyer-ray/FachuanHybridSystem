@@ -5389,174 +5389,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/automation/preservation-quotes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Preservation Quotes
-         * @description 列表查询询价任务
-         *
-         *     分页查询询价任务列表，支持按状态筛选。
-         *
-         *     **查询参数：**
-         *     - page: 页码（从 1 开始，默认 1）
-         *     - page_size: 每页数量（默认 20，最大 100）
-         *     - status: 状态筛选（可选）
-         *       - pending: 等待中
-         *       - running: 执行中
-         *       - success: 成功
-         *       - partial_success: 部分成功
-         *       - failed: 失败
-         *
-         *     **响应：**
-         *     返回分页的任务列表，包含总数、页码等信息
-         */
-        get: operations["plugins_court_automation_preservation_quote_api_endpoint_list_preservation_quotes"];
-        put?: never;
-        /**
-         * Create Preservation Quote
-         * @description 创建询价任务
-         *
-         *     创建一个新的财产保全担保费询价任务。任务创建后状态为 PENDING，
-         *     需要调用执行接口来实际执行询价。
-         *
-         *     **请求参数：**
-         *     - preserve_amount: 保全金额（必须为正数）
-         *     - corp_id: 企业/法院ID
-         *     - category_id: 分类ID (cPid)
-         *     - credential_id: 账号凭证ID
-         *
-         *     **响应：**
-         *     返回创建的询价任务详情
-         *
-         *     **错误码：**
-         *     - VALIDATION_ERROR: 数据验证失败
-         */
-        post: operations["plugins_court_automation_preservation_quote_api_endpoint_create_preservation_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/automation/preservation-quotes/{quote_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Preservation Quote
-         * @description 获取询价任务详情
-         *
-         *     获取指定询价任务的详细信息，包括所有保险公司的报价记录。
-         *
-         *     **路径参数：**
-         *     - quote_id: 询价任务ID
-         *
-         *     **响应：**
-         *     返回询价任务详情，包含所有保险公司报价列表
-         *
-         *     **错误码：**
-         *     - NOT_FOUND: 任务不存在
-         */
-        get: operations["plugins_court_automation_preservation_quote_api_endpoint_get_preservation_quote"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/automation/preservation-quotes/{quote_id}/execute": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Execute Preservation Quote
-         * @description 执行询价任务
-         *
-         *     执行指定的询价任务，系统会：
-         *     1. 检查 Token 是否有效
-         *     2. 获取保险公司列表
-         *     3. 并发查询所有保险公司报价
-         *     4. 保存报价结果
-         *
-         *     **注意：**
-         *     - 如果 Token 不存在或已过期，会返回错误提示，需要先到 /admin/automation/testcourt/ 获取 Token
-         *     - 执行过程是异步的，可能需要几秒到几十秒
-         *     - 单个保险公司查询失败不会影响其他查询
-         *
-         *     **路径参数：**
-         *     - quote_id: 询价任务ID
-         *
-         *     **响应：**
-         *     返回执行结果，包含成功/失败统计
-         *
-         *     **错误码：**
-         *     - NOT_FOUND: 任务不存在
-         *     - TOKEN_ERROR: Token 相关错误
-         *     - FETCH_COMPANIES_FAILED: 获取保险公司列表失败
-         */
-        post: operations["plugins_court_automation_preservation_quote_api_endpoint_execute_preservation_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/automation/preservation-quotes/{quote_id}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Retry Preservation Quote
-         * @description 重试询价任务
-         *
-         *     重新执行失败或部分成功的询价任务。系统会：
-         *     1. 检查任务状态是否允许重试
-         *     2. 重置任务状态
-         *     3. 重新执行完整的询价流程
-         *
-         *     **注意：**
-         *     - 只有失败或部分成功的任务可以重试
-         *     - 重试会使用最新的Token和账号策略
-         *     - 之前的报价记录会被保留
-         *
-         *     **路径参数：**
-         *     - quote_id: 询价任务ID
-         *
-         *     **响应：**
-         *     返回重试执行结果
-         *
-         *     **错误码：**
-         *     - NOT_FOUND: 任务不存在
-         *     - VALIDATION_ERROR: 任务状态不允许重试
-         *     - TOKEN_ERROR: Token 相关错误
-         */
-        post: operations["plugins_court_automation_preservation_quote_api_endpoint_retry_preservation_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/automation/court-sms/collect/capability": {
         parameters: {
             query?: never;
@@ -13878,6 +13710,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/bots/scope-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Bot Scope Options
+         * @description 搜索当前律师有权访问的案件或项目，供 Bot 向导下拉选择。
+         */
+        get: operations["apps_agent_api_bot_api_list_bot_scope_options"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/bots": {
         parameters: {
             query?: never;
@@ -13927,6 +13779,147 @@ export interface paths {
          *     审批档位；所内共享的（``owner`` 为空）只读（见 ``services/bot_service`` 的表）。
          */
         patch: operations["apps_agent_api_bot_api_patch_bot"];
+        trace?: never;
+    };
+    "/api/v1/agent/bot-teams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Bot Teams */
+        get: operations["apps_agent_api_bot_team_api_list_bot_teams"];
+        put?: never;
+        /** Create Bot Team */
+        post: operations["apps_agent_api_bot_team_api_create_bot_team"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/bot-teams/{team_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Bot Team */
+        delete: operations["apps_agent_api_bot_team_api_delete_bot_team"];
+        options?: never;
+        head?: never;
+        /** Patch Bot Team */
+        patch: operations["apps_agent_api_bot_team_api_patch_bot_team"];
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Knowledge Bases */
+        get: operations["apps_agent_api_kb_api_list_knowledge_bases"];
+        put?: never;
+        /** Create Knowledge Base */
+        post: operations["apps_agent_api_kb_api_create_knowledge_base"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases/{kb_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Knowledge Base */
+        delete: operations["apps_agent_api_kb_api_delete_knowledge_base"];
+        options?: never;
+        head?: never;
+        /** Patch Knowledge Base */
+        patch: operations["apps_agent_api_kb_api_patch_knowledge_base"];
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases/{kb_id}/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Knowledge Documents */
+        get: operations["apps_agent_api_kb_api_list_knowledge_documents"];
+        put?: never;
+        /** Add Knowledge Document */
+        post: operations["apps_agent_api_kb_api_add_knowledge_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases/{kb_id}/documents/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Knowledge Document */
+        post: operations["apps_agent_api_kb_api_upload_knowledge_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases/{kb_id}/documents/{doc_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Knowledge Document */
+        delete: operations["apps_agent_api_kb_api_delete_knowledge_document"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/knowledge-bases/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search Knowledge */
+        post: operations["apps_agent_api_kb_api_search_knowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/agent/sessions/{session_id}/messages": {
@@ -14122,6 +14115,24 @@ export interface paths {
          *     「这条消息存在」，是无成本的存在性探测。
          */
         post: operations["apps_agent_api_chat_api_rate_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/cross-critique": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cross Critique */
+        get: operations["apps_agent_api_critique_api_get_cross_critique"];
+        put?: never;
+        /** Create Cross Critique */
+        post: operations["apps_agent_api_critique_api_create_cross_critique"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16025,202 +16036,6 @@ export interface paths {
         put?: never;
         /** 保存到指定目录 */
         post: operations["apps_doc_converter_api_doc_converter_api_save_to_directory"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-filing/case-info/{case_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Case Filing Info
-         * @description 获取案件立案所需信息
-         */
-        get: operations["plugins_court_automation_filing_api_endpoint_get_case_filing_info"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-filing/execute": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Execute Court Filing
-         * @description 执行一张网在线立案（后台线程）
-         */
-        post: operations["plugins_court_automation_filing_api_endpoint_execute_court_filing"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-filing/session/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Court Filing Session Status
-         * @description 查询一张网立案会话状态
-         */
-        get: operations["plugins_court_automation_filing_api_endpoint_get_court_filing_session_status"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/case-info/{case_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Case Guarantee Info */
-        get: operations["plugins_court_automation_guarantee_api_endpoint_get_case_guarantee_info"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/quote/ensure": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Ensure Case Quote */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_ensure_case_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/quote/{quote_id}/bind": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bind Case Quote */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_bind_case_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/quote/{quote_id}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Retry Case Quote */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_retry_case_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/quote/{quote_id}/delete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Delete Case Quote */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_delete_case_quote"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/quote-binding/{binding_id}/delete": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Delete Case Quote Binding */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_delete_case_quote_binding"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/execute": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Execute Court Guarantee */
-        post: operations["plugins_court_automation_guarantee_api_endpoint_execute_court_guarantee"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/court-guarantee/session/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Court Guarantee Session Status */
-        get: operations["plugins_court_automation_guarantee_api_endpoint_get_court_guarantee_session_status"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -23444,298 +23259,6 @@ export interface components {
         CaptchaAnswerIn: {
             /** Answer */
             answer: string;
-        };
-        /**
-         * InsuranceQuoteSchema
-         * @description 保险公司报价输出 Schema
-         */
-        InsuranceQuoteSchema: {
-            /**
-             * Id
-             * @description 报价记录ID
-             */
-            id: number;
-            /**
-             * Preservation Quote Id
-             * @description 询价任务ID
-             */
-            preservation_quote_id: number;
-            /**
-             * Company Id
-             * @description 保险公司ID
-             */
-            company_id: string;
-            /**
-             * Company Code
-             * @description 保险公司编码
-             */
-            company_code: string;
-            /**
-             * Company Name
-             * @description 保险公司名称
-             */
-            company_name: string;
-            /**
-             * Premium
-             * @description 报价金额
-             */
-            premium?: string | null;
-            /**
-             * Min Rate
-             * @description 最低费率
-             */
-            min_rate?: string | null;
-            /**
-             * Max Rate
-             * @description 最高费率
-             */
-            max_rate?: string | null;
-            /**
-             * Status
-             * @description 查询状态 (success/failed)
-             */
-            status: string;
-            /**
-             * Error Message
-             * @description 错误信息
-             */
-            error_message?: string | null;
-            /**
-             * Response Data
-             * @description 完整响应数据
-             */
-            response_data?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Created At
-             * Format: date-time
-             * @description 创建时间
-             */
-            created_at: string;
-        };
-        /**
-         * PreservationQuoteSchema
-         * @description 询价任务输出 Schema
-         */
-        PreservationQuoteSchema: {
-            /**
-             * Id
-             * @description 任务ID
-             */
-            id: number;
-            /**
-             * Preserve Amount
-             * @description 保全金额
-             */
-            preserve_amount: string;
-            /**
-             * Corp Id
-             * @description 企业/法院ID
-             */
-            corp_id: string;
-            /**
-             * Category Id
-             * @description 分类ID
-             */
-            category_id: string;
-            /**
-             * Credential Id
-             * @description 凭证ID
-             */
-            credential_id?: number | null;
-            /**
-             * Status
-             * @description 任务状态
-             */
-            status: string;
-            /**
-             * Total Companies
-             * @description 保险公司总数
-             */
-            total_companies: number;
-            /**
-             * Success Count
-             * @description 成功查询数
-             */
-            success_count: number;
-            /**
-             * Failed Count
-             * @description 失败查询数
-             */
-            failed_count: number;
-            /**
-             * Error Message
-             * @description 错误信息
-             */
-            error_message?: string | null;
-            /**
-             * Created At
-             * Format: date-time
-             * @description 创建时间
-             */
-            created_at: string;
-            /**
-             * Started At
-             * @description 开始时间
-             */
-            started_at?: string | null;
-            /**
-             * Finished At
-             * @description 完成时间
-             */
-            finished_at?: string | null;
-            /**
-             * Quotes
-             * @description 保险公司报价列表
-             */
-            quotes?: components["schemas"]["InsuranceQuoteSchema"][];
-        };
-        /**
-         * PreservationQuoteCreateSchema
-         * @description 创建询价任务的输入 Schema
-         */
-        PreservationQuoteCreateSchema: {
-            /**
-             * Preserve Amount
-             * @description 保全金额,必须为正数
-             * @example 100000
-             */
-            preserve_amount: number | string;
-            /**
-             * Corp Id
-             * @description 企业/法院ID
-             * @example 440100
-             */
-            corp_id: string;
-            /**
-             * Category Id
-             * @description 分类ID (cPid)
-             * @example 1
-             */
-            category_id: string;
-            /**
-             * Credential Id
-             * @description 账号凭证ID
-             * @example 1
-             */
-            credential_id: number;
-        };
-        /**
-         * QuoteListItemSchema
-         * @description 询价任务列表项 Schema(不包含详细报价)
-         */
-        QuoteListItemSchema: {
-            /**
-             * Id
-             * @description 任务ID
-             */
-            id: number;
-            /**
-             * Preserve Amount
-             * @description 保全金额
-             */
-            preserve_amount: string;
-            /**
-             * Corp Id
-             * @description 企业/法院ID
-             */
-            corp_id: string;
-            /**
-             * Category Id
-             * @description 分类ID
-             */
-            category_id: string;
-            /**
-             * Status
-             * @description 任务状态
-             */
-            status: string;
-            /**
-             * Total Companies
-             * @description 保险公司总数
-             */
-            total_companies: number;
-            /**
-             * Success Count
-             * @description 成功查询数
-             */
-            success_count: number;
-            /**
-             * Failed Count
-             * @description 失败查询数
-             */
-            failed_count: number;
-            /**
-             * Success Rate
-             * @description 成功率(百分比)
-             */
-            success_rate: number;
-            /**
-             * Created At
-             * Format: date-time
-             * @description 创建时间
-             */
-            created_at: string;
-            /**
-             * Started At
-             * @description 开始时间
-             */
-            started_at?: string | null;
-            /**
-             * Finished At
-             * @description 完成时间
-             */
-            finished_at?: string | null;
-        };
-        /**
-         * QuoteListSchema
-         * @description 询价任务分页列表响应 Schema
-         */
-        QuoteListSchema: {
-            /**
-             * Total
-             * @description 总记录数
-             */
-            total: number;
-            /**
-             * Page
-             * @description 当前页码
-             */
-            page: number;
-            /**
-             * Page Size
-             * @description 每页记录数
-             */
-            page_size: number;
-            /**
-             * Total Pages
-             * @description 总页数
-             */
-            total_pages: number;
-            /**
-             * Items
-             * @description 任务列表
-             */
-            items: components["schemas"]["QuoteListItemSchema"][];
-        };
-        /**
-         * QuoteExecuteResponseSchema
-         * @description 执行询价任务响应 Schema
-         */
-        QuoteExecuteResponseSchema: {
-            /**
-             * Success
-             * @description 是否成功
-             */
-            success: boolean;
-            /**
-             * Message
-             * @description 响应消息
-             */
-            message: string;
-            /** @description 询价结果 */
-            data?: components["schemas"]["PreservationQuoteSchema"] | null;
         };
         /**
          * CourtSmsCollectCapabilityOut
@@ -34230,6 +33753,21 @@ export interface components {
             context_total_tokens?: number | null;
         };
         /**
+         * ScopeOptionOut
+         * @description 案件/项目选择器候选项（供 Bot 向导下拉选择，替代手工输 ID）。
+         */
+        ScopeOptionOut: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /**
+             * Subtitle
+             * @default
+             */
+            subtitle: string;
+        };
+        /**
          * BotOut
          * @description 一条 Bot 的完整形状（清单项与单条回执共用）。
          */
@@ -34238,6 +33776,11 @@ export interface components {
             bot_id: string;
             /** Name */
             name: string;
+            /**
+             * Stage Role
+             * @default producer
+             */
+            stage_role: string;
             /** Agent Kind */
             agent_kind: string;
             /** Model */
@@ -34253,6 +33796,21 @@ export interface components {
             scope_title: string;
             /** Approval Tier */
             approval_tier: string;
+            /**
+             * Knowledge Scope
+             * @default
+             */
+            knowledge_scope: string;
+            /**
+             * Knowledge Base Ids
+             * @default []
+             */
+            knowledge_base_ids: string[];
+            /**
+             * Default Rubric Id
+             * @default
+             */
+            default_rubric_id: string;
             /**
              * Skills
              * @default []
@@ -34280,6 +33838,11 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Stage Role
+             * @default producer
+             */
+            stage_role: string;
+            /**
              * Agent Kind
              * @default pi
              */
@@ -34302,6 +33865,21 @@ export interface components {
              */
             approval_tier: string;
             /**
+             * Knowledge Scope
+             * @default
+             */
+            knowledge_scope: string;
+            /**
+             * Knowledge Base Ids
+             * @default []
+             */
+            knowledge_base_ids: string[];
+            /**
+             * Default Rubric Id
+             * @default
+             */
+            default_rubric_id: string;
+            /**
              * Skills
              * @default []
              */
@@ -34319,6 +33897,8 @@ export interface components {
         BotPatchIn: {
             /** Name */
             name?: string | null;
+            /** Stage Role */
+            stage_role?: string | null;
             /** Agent Kind */
             agent_kind?: string | null;
             /** Model */
@@ -34329,6 +33909,12 @@ export interface components {
             scope_ref_id?: number | null;
             /** Approval Tier */
             approval_tier?: string | null;
+            /** Knowledge Scope */
+            knowledge_scope?: string | null;
+            /** Knowledge Base Ids */
+            knowledge_base_ids?: string[] | null;
+            /** Default Rubric Id */
+            default_rubric_id?: string | null;
             /** Skills */
             skills?: string[] | null;
             /** Instructions */
@@ -34347,6 +33933,289 @@ export interface components {
              * @default true
              */
             ok: boolean;
+        };
+        /** BotTeamOut */
+        BotTeamOut: {
+            /** Team Id */
+            team_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Producer Bot Ids
+             * @default []
+             */
+            producer_bot_ids: string[];
+            /**
+             * Enable Cross Critique
+             * @default true
+             */
+            enable_cross_critique: boolean;
+            /**
+             * Reviewer Bot Ids
+             * @default []
+             */
+            reviewer_bot_ids: string[];
+            /**
+             * Synthesizer Bot Id
+             * @default
+             */
+            synthesizer_bot_id: string;
+            /**
+             * Rubric Id
+             * @default
+             */
+            rubric_id: string;
+            /** Is Builtin */
+            is_builtin: boolean;
+            /** Owner Id */
+            owner_id?: number | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** BotTeamIn */
+        BotTeamIn: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Producer Bot Ids */
+            producer_bot_ids: string[];
+            /**
+             * Enable Cross Critique
+             * @default true
+             */
+            enable_cross_critique: boolean;
+            /**
+             * Reviewer Bot Ids
+             * @default []
+             */
+            reviewer_bot_ids: string[];
+            /**
+             * Synthesizer Bot Id
+             * @default
+             */
+            synthesizer_bot_id: string;
+            /**
+             * Rubric Id
+             * @default
+             */
+            rubric_id: string;
+        };
+        /** BotTeamPatchIn */
+        BotTeamPatchIn: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Producer Bot Ids */
+            producer_bot_ids?: string[] | null;
+            /** Enable Cross Critique */
+            enable_cross_critique?: boolean | null;
+            /** Reviewer Bot Ids */
+            reviewer_bot_ids?: string[] | null;
+            /** Synthesizer Bot Id */
+            synthesizer_bot_id?: string | null;
+            /** Rubric Id */
+            rubric_id?: string | null;
+        };
+        /** BotTeamDeleteOut */
+        BotTeamDeleteOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /** KnowledgeBaseOut */
+        KnowledgeBaseOut: {
+            /** Kb Id */
+            kb_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Kb Type */
+            kb_type: string;
+            /** Scope */
+            scope: string;
+            /**
+             * Tool Patterns
+             * @default []
+             */
+            tool_patterns: string[];
+            /** Mcp Server Id */
+            mcp_server_id?: string | null;
+            /**
+             * Mcp Server Title
+             * @default
+             */
+            mcp_server_title: string;
+            /**
+             * Provider Hint
+             * @default
+             */
+            provider_hint: string;
+            /**
+             * Source Instructions
+             * @default
+             */
+            source_instructions: string;
+            /** Is Builtin */
+            is_builtin: boolean;
+            /**
+             * Builtin Key
+             * @default
+             */
+            builtin_key: string;
+            /** Owner Id */
+            owner_id?: number | null;
+            /**
+             * Document Count
+             * @default 0
+             */
+            document_count: number;
+            /**
+             * Chunk Count
+             * @default 0
+             */
+            chunk_count: number;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** KnowledgeBaseIn */
+        KnowledgeBaseIn: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Kb Type
+             * @default documents
+             */
+            kb_type: string;
+            /**
+             * Scope
+             * @default lawyer
+             */
+            scope: string;
+            /**
+             * Tool Patterns
+             * @default []
+             */
+            tool_patterns: string[];
+            /** Mcp Server Id */
+            mcp_server_id?: string | null;
+            /**
+             * Provider Hint
+             * @default
+             */
+            provider_hint: string;
+            /**
+             * Source Instructions
+             * @default
+             */
+            source_instructions: string;
+        };
+        /** KnowledgeBasePatchIn */
+        KnowledgeBasePatchIn: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Tool Patterns */
+            tool_patterns?: string[] | null;
+            /** Mcp Server Id */
+            mcp_server_id?: string | null;
+            /** Provider Hint */
+            provider_hint?: string | null;
+            /** Source Instructions */
+            source_instructions?: string | null;
+        };
+        /** KnowledgeDeleteOut */
+        KnowledgeDeleteOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /** KnowledgeDocumentOut */
+        KnowledgeDocumentOut: {
+            /** Doc Id */
+            doc_id: string;
+            /** Kb Id */
+            kb_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Source Filename
+             * @default
+             */
+            source_filename: string;
+            /** Char Count */
+            char_count: number;
+            /** Chunk Count */
+            chunk_count: number;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** KnowledgeDocumentIn */
+        KnowledgeDocumentIn: {
+            /** Title */
+            title: string;
+            /** Content */
+            content: string;
+        };
+        /** KnowledgeSnippetOut */
+        KnowledgeSnippetOut: {
+            /** Kb Id */
+            kb_id: string;
+            /** Kb Name */
+            kb_name: string;
+            /** Doc Id */
+            doc_id: string;
+            /** Doc Title */
+            doc_title: string;
+            /** Chunk Index */
+            chunk_index: number;
+            /** Content */
+            content: string;
+            /** Score */
+            score: number;
+        };
+        /** KnowledgeSearchIn */
+        KnowledgeSearchIn: {
+            /** Kb Ids */
+            kb_ids: string[];
+            /** Query */
+            query: string;
+            /**
+             * Top K
+             * @default 5
+             */
+            top_k: number;
         };
         /**
          * MessageOut
@@ -34383,11 +34252,20 @@ export interface components {
         };
         /**
          * AgentSpecIn
-         * @description 本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。
+         * @description 本轮一个参与方：后端 / Bot + 模型 + 思考档位 + 角色 + 知识域 + 专属知识库。
          */
         AgentSpecIn: {
-            /** Kind */
+            /**
+             * Kind
+             * @default
+             */
             kind: string;
+            /** Bot Id */
+            bot_id?: string | null;
+            /** Lane Id */
+            lane_id?: string | null;
+            /** Label */
+            label?: string | null;
             /** Model */
             model?: string | null;
             /** Thinking Level */
@@ -34396,6 +34274,8 @@ export interface components {
             role?: string | null;
             /** Knowledge Scope */
             knowledge_scope?: string | null;
+            /** Knowledge Base Ids */
+            knowledge_base_ids?: string[] | null;
         };
         /**
          * MessageIn
@@ -34501,6 +34381,70 @@ export interface components {
              * @enum {string}
              */
             rating: "up" | "down" | "none";
+        };
+        /** CritiqueEntryOut */
+        CritiqueEntryOut: {
+            /** Lane */
+            lane: string;
+            /** Label */
+            label: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Consensus
+             * @default
+             */
+            consensus: string;
+            /**
+             * Objections
+             * @default
+             */
+            objections: string;
+            /**
+             * Revision
+             * @default
+             */
+            revision: string;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+        };
+        /** CrossCritiqueOut */
+        CrossCritiqueOut: {
+            /** Critique Id */
+            critique_id: string;
+            /** Session Id */
+            session_id: string;
+            /** Turn */
+            turn: number;
+            /** Lanes */
+            lanes: string[];
+            /** Entries */
+            entries: components["schemas"]["CritiqueEntryOut"][];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** CrossCritiqueIn */
+        CrossCritiqueIn: {
+            /** Turn */
+            turn: number;
+            /** Agents */
+            agents: string[];
+            /**
+             * Round Focus
+             * @default
+             */
+            round_focus: string;
         };
         /**
          * TaskIn
@@ -36835,204 +36779,6 @@ export interface components {
         SaveToDirIn: {
             /** Target Dir */
             target_dir: string;
-        };
-        /**
-         * CaseFilingInfoOut
-         * @description 案件立案信息
-         */
-        CaseFilingInfoOut: {
-            /** Case Id */
-            case_id: number;
-            /** Case Name */
-            case_name: string;
-            /** Cause Of Action */
-            cause_of_action: string;
-            /** Court Name */
-            court_name: string | null;
-            /** Target Amount */
-            target_amount: string | null;
-            /** Plaintiff Name */
-            plaintiff_name: string | null;
-            /** Defendant Name */
-            defendant_name: string | null;
-            /**
-             * Our Party Is Plaintiff Side
-             * @default false
-             */
-            our_party_is_plaintiff_side: boolean;
-            /**
-             * Has Court Credential
-             * @default false
-             */
-            has_court_credential: boolean;
-            /**
-             * Has Http Plugin
-             * @default false
-             */
-            has_http_plugin: boolean;
-            /**
-             * Suggested Filing Type
-             * @default civil
-             */
-            suggested_filing_type: string;
-            /**
-             * Default Filing Engine
-             * @default api
-             */
-            default_filing_engine: string;
-            /**
-             * Plugin Available
-             * @default true
-             */
-            plugin_available: boolean;
-        };
-        /**
-         * ExecuteCourtFilingOut
-         * @description 执行立案响应
-         */
-        ExecuteCourtFilingOut: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Session Id */
-            session_id?: number | null;
-            /** Status */
-            status?: string | null;
-            /** Timing */
-            timing?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /**
-         * ExecuteCourtFilingIn
-         * @description 执行立案请求
-         */
-        ExecuteCourtFilingIn: {
-            /** Case Id */
-            case_id: number;
-            /** Filing Type */
-            filing_type?: string | null;
-            /** Filing Engine */
-            filing_engine?: string | null;
-        };
-        /** CaseGuaranteeInfoOut */
-        CaseGuaranteeInfoOut: {
-            /** Case Id */
-            case_id: number;
-            /** Case Name */
-            case_name: string;
-            /** Court Name */
-            court_name: string | null;
-            /** Cause Of Action */
-            cause_of_action: string;
-            /** Preserve Amount */
-            preserve_amount: string | null;
-            /** Preserve Category */
-            preserve_category: string;
-            /** Has Case Number */
-            has_case_number: boolean;
-            /**
-             * Has Court Credential
-             * @default false
-             */
-            has_court_credential: boolean;
-            /**
-             * Our Party Is Plaintiff Side
-             * @default false
-             */
-            our_party_is_plaintiff_side: boolean;
-            /**
-             * Insurance Company Name
-             * @default 阳光财产保险股份有限公司
-             */
-            insurance_company_name: string;
-            /**
-             * Insurance Company Options
-             * @default [
-             *       "中国平安财产保险股份有限公司",
-             *       "中国人民财产保险股份有限公司",
-             *       "中国太平洋财产保险股份有限公司",
-             *       "中国人寿财产保险股份有限公司",
-             *       "中华联合财产保险股份有限公司",
-             *       "阳光财产保险股份有限公司",
-             *       "大地财产保险股份有限公司",
-             *       "太平财产保险有限公司",
-             *       "永安财产保险股份有限公司",
-             *       "安盛天平财产保险有限公司"
-             *     ]
-             */
-            insurance_company_options: string[];
-            /**
-             * Consultant Code
-             * @default
-             */
-            consultant_code: string;
-            /** Quote Context */
-            quote_context?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Reusable Quotes
-             * @default []
-             */
-            reusable_quotes: {
-                [key: string]: unknown;
-            }[];
-            /**
-             * Respondent Options
-             * @default []
-             */
-            respondent_options: {
-                [key: string]: unknown;
-            }[];
-            /**
-             * Plugin Available
-             * @default true
-             */
-            plugin_available: boolean;
-        };
-        /** CaseQuoteOperationOut */
-        CaseQuoteOperationOut: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Quote Context */
-            quote_context?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** CaseQuoteOperationIn */
-        CaseQuoteOperationIn: {
-            /** Case Id */
-            case_id: number;
-        };
-        /** ExecuteCourtGuaranteeOut */
-        ExecuteCourtGuaranteeOut: {
-            /** Success */
-            success: boolean;
-            /** Message */
-            message: string;
-            /** Session Id */
-            session_id?: number | null;
-            /** Status */
-            status?: string | null;
-            /** Timing */
-            timing?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** ExecuteCourtGuaranteeIn */
-        ExecuteCourtGuaranteeIn: {
-            /** Case Id */
-            case_id: number;
-            /** Insurance Company Name */
-            insurance_company_name?: string | null;
-            /** Consultant Code */
-            consultant_code?: string | null;
-            /** Selected Respondent Ids */
-            selected_respondent_ids?: number[] | null;
         };
         /** ProviderOut */
         ProviderOut: {
@@ -44717,120 +44463,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaptchaAnswerOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_preservation_quote_api_endpoint_list_preservation_quotes: {
-        parameters: {
-            query?: {
-                page?: number;
-                page_size?: number | null;
-                status?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuoteListSchema"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_preservation_quote_api_endpoint_create_preservation_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PreservationQuoteCreateSchema"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PreservationQuoteSchema"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_preservation_quote_api_endpoint_get_preservation_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PreservationQuoteSchema"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_preservation_quote_api_endpoint_execute_preservation_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuoteExecuteResponseSchema"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_preservation_quote_api_endpoint_retry_preservation_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuoteExecuteResponseSchema"];
                 };
             };
         };
@@ -54991,6 +54623,29 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_bot_api_list_bot_scope_options: {
+        parameters: {
+            query?: {
+                origin?: string;
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScopeOptionOut"][];
+                };
+            };
+        };
+    };
     apps_agent_api_bot_api_list_bots: {
         parameters: {
             query?: never;
@@ -55079,6 +54734,322 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_team_api_list_bot_teams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTeamOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_team_api_create_bot_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotTeamIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTeamOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_team_api_delete_bot_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTeamDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_team_api_patch_bot_team: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotTeamPatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTeamOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_list_knowledge_bases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBaseOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_create_knowledge_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeBaseIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBaseOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_delete_knowledge_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_patch_knowledge_base: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeBasePatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBaseOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_list_knowledge_documents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDocumentOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_add_knowledge_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeDocumentIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDocumentOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_upload_knowledge_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * File
+                     * Format: binary
+                     */
+                    file: string;
+                    /**
+                     * Title
+                     * @default
+                     */
+                    title?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDocumentOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_delete_knowledge_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kb_id: string;
+                doc_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_kb_api_search_knowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeSearchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSnippetOut"][];
                 };
             };
         };
@@ -55296,6 +55267,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessageRatingOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_critique_api_get_cross_critique: {
+        parameters: {
+            query?: {
+                turn?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossCritiqueOut"] | null;
+                };
+            };
+        };
+    };
+    apps_agent_api_critique_api_create_cross_critique: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CrossCritiqueIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossCritiqueOut"];
                 };
             };
         };
@@ -57554,270 +57575,6 @@ export interface operations {
             };
         };
     };
-    plugins_court_automation_filing_api_endpoint_get_case_filing_info: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseFilingInfoOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_filing_api_endpoint_execute_court_filing: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExecuteCourtFilingIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecuteCourtFilingOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_filing_api_endpoint_get_court_filing_session_status: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecuteCourtFilingOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_get_case_guarantee_info: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseGuaranteeInfoOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_ensure_case_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseQuoteOperationIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseQuoteOperationOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_bind_case_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseQuoteOperationIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseQuoteOperationOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_retry_case_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseQuoteOperationIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseQuoteOperationOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_delete_case_quote: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                quote_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseQuoteOperationIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseQuoteOperationOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_delete_case_quote_binding: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                binding_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CaseQuoteOperationIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseQuoteOperationOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_execute_court_guarantee: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ExecuteCourtGuaranteeIn"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecuteCourtGuaranteeOut"];
-                };
-            };
-        };
-    };
-    plugins_court_automation_guarantee_api_endpoint_get_court_guarantee_session_status: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExecuteCourtGuaranteeOut"];
-                };
-            };
-        };
-    };
     apps_social_auth_api_social_auth_api_list_providers: {
         parameters: {
             query?: never;
@@ -58653,4 +58410,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: cc2355cb2cf32d29676e97504b0936d24489760ec79972345bca6ce9f4bfc91d
+// openapi-json-sha256: 2627f74dfe11879e44c2c141dc125224e1d4e91ee156bd3594034324ba86421b
