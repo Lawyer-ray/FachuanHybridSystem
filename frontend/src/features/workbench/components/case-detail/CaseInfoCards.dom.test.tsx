@@ -5,6 +5,7 @@
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -130,7 +131,11 @@ function makeContract(over: Partial<ContractListItem> = {}): ContractListItem {
 
 function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+    </MemoryRouter>,
+  )
 }
 
 beforeEach(() => {
@@ -257,9 +262,73 @@ describe('PartiesCard', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })
 
-  it('PartyPicker 选客户后按默认「被告」添加；「查企业 / 新建」给提示不写接口', async () => {
+  it('有合同时仅允许从合同/补充协议当事人中选择并指定诉讼地位（不出现全局 PartyPicker）', async () => {
+    const onChanged = vi.fn()
     api.createCaseParty.mockResolvedValue({})
-    wrap(<PartiesCard raw={makeCase()} caseId={11} onChanged={vi.fn()} />)
+    const contractWithParties = makeContract({
+      contract_parties: [
+        {
+          id: 101,
+          contract_id: 7,
+          client_id: 1,
+          role: 'PRINCIPAL',
+          role_label: '委托人',
+          relation: null,
+          client_detail: { id: 1, name: '某银行', is_our_client: true } as never,
+        },
+        {
+          id: 102,
+          contract_id: 7,
+          client_id: 30,
+          role: 'OPPOSING',
+          role_label: '对方当事人',
+          relation: null,
+          client_detail: { id: 30, name: '丙方公司', is_our_client: false } as never,
+        },
+      ],
+      supplementary_agreements: [
+        {
+          id: 201,
+          contract: 7,
+          name: '补充协议一',
+          created_at: '2025-04-01T00:00:00Z',
+          updated_at: '2025-04-01T00:00:00Z',
+          parties: [
+            {
+              id: 301,
+              client: 31,
+              role: 'PRINCIPAL',
+              role_label: '委托人',
+              client_name: '丁方公司',
+              is_our_client: true,
+              client_detail: { id: 31, name: '丁方公司', is_our_client: true } as never,
+            },
+          ],
+        },
+      ],
+    })
+    wrap(<PartiesCard raw={makeCase()} contract={contractWithParties} caseId={11} onChanged={onChanged} />)
+    expect(screen.queryByTestId('party-picker')).toBeNull()
+
+    // 某银行(id=1) 已在案中，下拉只剩未加入的 丙方公司(30) 与 补充协议的 丁方公司(31)
+    const partySelect = screen.getByLabelText('选择合同当事人') as HTMLSelectElement
+    expect(Array.from(partySelect.options).map((o) => o.value)).toEqual(['30', '31'])
+
+    fireEvent.change(partySelect, { target: { value: '31' } })
+    const statusSelect = screen.getByLabelText('选择诉讼地位') as HTMLSelectElement
+    // 选到我方委托人自动默认「原告」，且支持手动改为其他地位
+    expect(statusSelect.value).toBe('plaintiff')
+    fireEvent.change(statusSelect, { target: { value: 'third' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加到本案' }))
+
+    await waitFor(() => expect(api.createCaseParty).toHaveBeenCalledWith(11, 31, 'third'))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(screen.getByRole('link', { name: '编辑项目' }).getAttribute('href')).toBe('/projects/7/edit')
+  })
+
+  it('孤案（无合同）回落到 PartyPicker 选客户', async () => {
+    api.createCaseParty.mockResolvedValue({})
+    wrap(<PartiesCard raw={makeCase()} contract={null} caseId={11} onChanged={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: '选客户' }))
     await waitFor(() => expect(api.createCaseParty).toHaveBeenCalledWith(11, 99, 'defendant'))
     fireEvent.click(screen.getByRole('button', { name: '查企业' }))
@@ -269,6 +338,6 @@ describe('PartiesCard', () => {
 
   it('没有当事人时给空态提示', () => {
     wrap(<PartiesCard raw={makeCase({ parties: [] })} caseId={11} onChanged={vi.fn()} />)
-    expect(screen.getByText('还没有当事人。')).toBeTruthy()
+    expect(screen.getByText('还没有在本案中指定当事人。')).toBeTruthy()
   })
 })
