@@ -20,6 +20,7 @@ import type {
   ConfigFilterKind,
   SystemConfigCategoryMeta,
   SystemConfigGroup,
+  SystemConfigPatchPayload,
 } from '../../types'
 import { CategoryIcon } from '../category-icons'
 import { ConfigCommandBar } from './ConfigCommandBar'
@@ -56,6 +57,7 @@ export function SystemConfigWorkspace({
   const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({})
   const [editingKey, setEditingKey] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
+  const [savingKeys, setSavingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const patchMutation = usePatchSystemConfig()
@@ -110,7 +112,24 @@ export function SystemConfigWorkspace({
       g.category in expandedCategories ? Boolean(expandedCategories[g.category]) : idx < 2,
     )
 
-  const savingKey = patchMutation.isPending ? (patchMutation.variables?.key ?? null) : null
+  const runPatch = async (key: string, payload: SystemConfigPatchPayload) => {
+    setSavingKeys((prev) => {
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+    try {
+      await patchMutation.mutateAsync({ key, payload })
+    } finally {
+      setSavingKeys((prev) => {
+        if (!prev.has(key)) return prev
+        const next = new Set(prev)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+
   const singleProgress = currentSingleGroup ? groupProgress(currentSingleGroup) : null
 
   return (
@@ -265,9 +284,11 @@ export function SystemConfigWorkspace({
               collapsible={collapsibleMode}
               expanded={isGroupExpanded(group.category, idx)}
               onToggleExpand={() => toggleGroup(group.category, idx)}
-              savingKey={savingKey}
+              savingKeys={savingKeys}
               onEdit={(it) => setEditingKey(it.key)}
-              onQuickPatch={(key, val) => patchMutation.mutate({ key, payload: { value: val } })}
+              onQuickPatch={(key, val) => {
+                void runPatch(key, { value: val }).catch(() => undefined)
+              }}
             />
           ))}
         </div>
@@ -277,12 +298,10 @@ export function SystemConfigWorkspace({
         item={editingEntry?.item ?? null}
         categoryLabel={editingEntry?.label ?? ''}
         categories={categories}
-        saving={patchMutation.isPending}
+        saving={editingKey !== null && savingKeys.has(editingKey)}
         deleting={deleteMutation.isPending}
         onClose={() => setEditingKey(null)}
-        onSave={async (key, payload) => {
-          await patchMutation.mutateAsync({ key, payload })
-        }}
+        onSave={runPatch}
         onDelete={async (key) => {
           await deleteMutation.mutateAsync(key)
         }}

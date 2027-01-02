@@ -14,7 +14,7 @@ interface ConfigGroupCardProps {
   collapsible: boolean
   expanded: boolean
   onToggleExpand?: () => void
-  savingKey: string | null
+  savingKeys: ReadonlySet<string>
   onEdit: (item: SystemConfigItem) => void
   onQuickPatch: (key: string, value: string) => void
 }
@@ -24,7 +24,7 @@ export function ConfigGroupCard({
   collapsible,
   expanded,
   onToggleExpand,
-  savingKey,
+  savingKeys,
   onEdit,
   onQuickPatch,
 }: ConfigGroupCardProps) {
@@ -85,7 +85,7 @@ export function ConfigGroupCard({
             <ConfigRow
               key={item.key}
               item={item}
-              savingKey={savingKey}
+              savingKeys={savingKeys}
               onEdit={onEdit}
               onQuickPatch={onQuickPatch}
             />

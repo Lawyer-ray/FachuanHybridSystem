@@ -7,11 +7,14 @@ import {
   countMultiKeyEntries,
   extractTemplatePlaceholders,
   filterConfigGroups,
+  hasSystemConfigServerChanged,
   isBooleanConfigEnabled,
+  isSystemConfigDraftDirty,
   nextBooleanConfigValue,
   organizeSidebarDomains,
+  replaceSystemConfigInList,
 } from './domain'
-import type { SystemConfigGroup, SystemConfigItem } from './types'
+import type { SystemConfigGroup, SystemConfigItem, SystemConfigListResponse } from './types'
 
 function makeItem(overrides: Partial<SystemConfigItem> = {}): SystemConfigItem {
   return {
@@ -150,5 +153,65 @@ describe('boolean & multi-key & template helpers', () => {
     expect(
       extractTemplatePlaceholders('可用占位符：{title}=标题, {case_name}=案件名, 示例：{title}（{case_name}）_{date}'),
     ).toEqual(['{title}', '{case_name}', '{date}'])
+  })
+})
+
+describe('replaceSystemConfigInList & draft helpers', () => {
+  const listData: SystemConfigListResponse = {
+    groups: GROUPS,
+    categories: [
+      { value: 'feishu', label: '飞书配置' },
+      { value: 'ocr', label: 'OCR 服务配置' },
+    ],
+  }
+
+  it('同分类 PATCH 原地替换条目且不修改原数组；跨分类或缺失键返回 null 交由外部重拉', () => {
+    const updated = makeItem({
+      key: 'OCR_JUDGE_ENABLED',
+      category: 'ocr',
+      value: '0',
+      value_kind: 'boolean',
+      boolean_values: ['1', '0'],
+    })
+    const next = replaceSystemConfigInList(listData, updated)
+    expect(next).not.toBeNull()
+    expect(next?.groups[1]?.items[0]?.value).toBe('0')
+    expect(listData.groups[1]?.items[0]?.value).toBe('1')
+    // 未受影响的分组保持原引用
+    expect(next?.groups[0]).toBe(listData.groups[0])
+
+    // 跨分类返回 null
+    const moved = makeItem({ key: 'OCR_JUDGE_ENABLED', category: 'feishu', value: '0' })
+    expect(replaceSystemConfigInList(listData, moved)).toBeNull()
+
+    // 缺失键返回 null
+    const unknown = makeItem({ key: 'NON_EXISTENT_KEY', category: 'ocr', value: 'x' })
+    expect(replaceSystemConfigInList(listData, unknown)).toBeNull()
+  })
+
+  it('准确识别服务端配置变化与草稿脏状态', () => {
+    const base = makeItem({ key: 'K', value: 'v1', description: 'd1', updated_at: '2026-12-28T08:00:00Z' })
+    const sameClone = { ...base }
+    expect(hasSystemConfigServerChanged(base, sameClone)).toBe(false)
+    expect(hasSystemConfigServerChanged(base, { ...base, value: 'v2' })).toBe(true)
+
+    expect(
+      isSystemConfigDraftDirty(base, {
+        value: 'v1',
+        description: 'd1',
+        category: 'general',
+        is_active: true,
+        is_secret: false,
+      }),
+    ).toBe(false)
+    expect(
+      isSystemConfigDraftDirty(base, {
+        value: 'v2',
+        description: 'd1',
+        category: 'general',
+        is_active: true,
+        is_secret: false,
+      }),
+    ).toBe(true)
   })
 })

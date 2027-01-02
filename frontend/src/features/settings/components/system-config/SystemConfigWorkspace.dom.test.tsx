@@ -314,4 +314,48 @@ describe('SystemConfigWorkspace', () => {
       }),
     )
   })
+
+  it('连续并发修改多个行内配置时独立锁定各自控件，互不提前解锁', async () => {
+    let resolveFirst!: (val: unknown) => void
+    let resolveSecond!: (val: unknown) => void
+    stubs.patchSystemConfig
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFirst = res
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveSecond = res
+          }),
+      )
+
+    renderWorkspace()
+    const judgeSwitch = screen.getByRole('switch', { name: '切换 OCR_JUDGE_ENABLED' }) as HTMLButtonElement
+    const providerSelect = screen.getByLabelText('选择 OCR_PROVIDER') as HTMLSelectElement
+
+    fireEvent.click(judgeSwitch)
+    fireEvent.change(providerSelect, { target: { value: 'paddleocr_api' } })
+
+    // 两个请求同时在途：两个控件均应处于 disabled
+    await waitFor(() => {
+      expect(judgeSwitch.disabled).toBe(true)
+      expect(providerSelect.disabled).toBe(true)
+    })
+
+    // 仅完成第一个请求：第一个解锁，第二个仍保持 disabled
+    resolveFirst({ ...MOCK_GROUPS[0]!.items[0], value: '1' })
+    await waitFor(() => {
+      expect(judgeSwitch.disabled).toBe(false)
+      expect(providerSelect.disabled).toBe(true)
+    })
+
+    // 完成第二个请求：第二个也解锁
+    resolveSecond({ ...MOCK_GROUPS[0]!.items[1], value: 'paddleocr_api' })
+    await waitFor(() => {
+      expect(providerSelect.disabled).toBe(false)
+    })
+  })
 })

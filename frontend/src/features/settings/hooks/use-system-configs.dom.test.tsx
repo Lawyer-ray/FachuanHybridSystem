@@ -27,6 +27,8 @@ vi.mock('../api', () => ({
 }))
 vi.mock('sonner', () => ({ toast: stubs.toast }))
 
+import { settingsKeys } from '../constants'
+import type { SystemConfigItem, SystemConfigListResponse } from '../types'
 import {
   useClearSystemConfigCache,
   useCreateSystemConfig,
@@ -34,6 +36,31 @@ import {
   useInitDefaultSystemConfigs,
   usePatchSystemConfig,
 } from './use-system-configs'
+
+function makeItem(overrides: Partial<SystemConfigItem> = {}): SystemConfigItem {
+  return {
+    key: 'K1',
+    value: 'old',
+    category: 'general',
+    description: 'desc',
+    is_secret: false,
+    is_active: true,
+    has_value: true,
+    value_kind: 'text',
+    options: [],
+    boolean_values: [],
+    is_multi_key: false,
+    description_locked: false,
+    masked_display: '',
+    masked_segments: [],
+    value_summary: '',
+    segment_count: 0,
+    decrypt_failed: false,
+    decrypt_error: '',
+    updated_at: '2026-12-28T08:00:00Z',
+    ...overrides,
+  }
+}
 
 function makeWrapper() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -123,5 +150,40 @@ describe('use-system-configs mutations', () => {
       await cacheHook.result.current.mutateAsync().catch(() => undefined)
     })
     expect(stubs.toast.error).toHaveBeenCalledWith('cache err')
+  })
+
+  it('同分类 patch 直接原地回写缓存且不触发全表 invalidate；跨分类则回退 invalidate', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const initial: SystemConfigListResponse = {
+      groups: [{ category: 'general', label: '通用配置', items: [makeItem({ key: 'K1', value: 'old' })] }],
+      categories: [
+        { value: 'general', label: '通用配置' },
+        { value: 'email', label: '邮件配置' },
+      ],
+    }
+    qc.setQueryData(settingsKeys.systemConfigs, initial)
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    )
+
+    // 1. 同分类修改：原地更新缓存，不触发 invalidateQueries
+    const updatedSameCat = makeItem({ key: 'K1', value: 'new', updated_at: '2026-12-28T09:00:00Z' })
+    stubs.patchSystemConfig.mockResolvedValueOnce(updatedSameCat)
+    const patchHook = renderHook(() => usePatchSystemConfig(), { wrapper })
+    await act(async () => {
+      await patchHook.result.current.mutateAsync({ key: 'K1', payload: { value: 'new' } })
+    })
+    const cached = qc.getQueryData<SystemConfigListResponse>(settingsKeys.systemConfigs)
+    expect(cached?.groups[0]?.items[0]?.value).toBe('new')
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    // 2. 跨分类修改：回退 invalidateQueries 由后端重排分组
+    const movedCat = makeItem({ key: 'K1', category: 'email', value: 'new' })
+    stubs.patchSystemConfig.mockResolvedValueOnce(movedCat)
+    await act(async () => {
+      await patchHook.result.current.mutateAsync({ key: 'K1', payload: { category: 'email' } })
+    })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: settingsKeys.systemConfigs })
   })
 })
