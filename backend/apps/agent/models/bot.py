@@ -49,6 +49,13 @@ class AgentBot(models.Model):
         ASK_RISKY = "ask_risky", "只问有风险的"
         OBSERVE_ONLY = "observe_only", "只观察不动手"
 
+    class StageRole(models.TextChoices):
+        """前店后厂岗位定位：生产车间 / 评审质控 / 综合定稿。"""
+
+        PRODUCER = "producer", "生产车间"
+        REVIEWER = "reviewer", "评审质控"
+        SYNTHESIZER = "synthesizer", "综合定稿"
+
     bot_id = models.UUIDField(
         default=uuid.uuid4,
         primary_key=True,
@@ -60,6 +67,13 @@ class AgentBot(models.Model):
     #: ``AgentSession.scope_name`` 同构）
     scope_title: str = ""
     name = models.CharField(max_length=60, verbose_name="名称")
+    #: 前店后厂岗位：生产 / 评审 / 综合
+    stage_role = models.CharField(
+        max_length=16,
+        choices=StageRole.choices,
+        default=StageRole.PRODUCER,
+        verbose_name="岗位定位",
+    )
     #: 与 ``AgentSession.agent_kind`` 同词汇（``apps.agent.backends`` 注册表里的 kind）
     agent_kind = models.CharField(max_length=32, blank=True, default="pi", verbose_name="Agent 后端")
     #: 空串 = 用平台默认模型（与 ``SessionIn`` 不接受模型参数同口径：模型由服务端解析）
@@ -78,6 +92,12 @@ class AgentBot(models.Model):
         default=ApprovalTier.ASK_RISKY,
         verbose_name="审批档位",
     )
+    #: 知识域收窄（``cases`` / ``contracts`` / ``legal_research`` / ``web`` / ``documents``；空串 = 不限）
+    knowledge_scope = models.CharField(max_length=32, blank=True, default="", verbose_name="知识域")
+    #: 绑定的知识库 UUID 字符串列表（支持私有文档库与威科/法宝/企查查/天眼查等 MCP 数据源）
+    knowledge_base_ids = models.JSONField(default=list, blank=True, verbose_name="绑定知识库")
+    #: 评审型 Bot 的默认 Rubric 标识（空串 = 使用系统默认）
+    default_rubric_id = models.CharField(max_length=64, blank=True, default="", verbose_name="默认评审标准")
     #: 技能名清单（``builtin:<name>`` / ``skill:<uuid>``，与 ``AgentSkillPreference.skill_key`` 同形）
     skills = models.JSONField(default=list, blank=True, verbose_name="技能清单")
     #: 固定附加到系统提示的指令（律师自己的口径要求）

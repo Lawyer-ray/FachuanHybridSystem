@@ -147,11 +147,19 @@ export interface QoderLoginState {
  */
 export interface AgentSpec {
   kind: string
+  /** 绑定命名 Bot 的 UUID；传了则允许同引擎多栏独立运行 */
+  bot_id?: string
+  /** 显式栏位 ID（空时后端按 bot_id 或 kind 派生） */
+  lane_id?: string
+  /** 栏头展示名称（Bot 名等） */
+  label?: string
   model?: string
   /** 每栏角色说明（注入该栏系统提示；缺省 = 不注入） */
   role?: string
   /** 每栏知识域（缺省 = 不限制；空 = 不下发） */
   knowledge_scope?: string
+  /** 每栏绑定的知识库 UUID 清单（可配置不同或相同的私有库 / 威科 / 法宝 / 企查查 / 天眼查） */
+  knowledge_base_ids?: string[]
 }
 
 /**

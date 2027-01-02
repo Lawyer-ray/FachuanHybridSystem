@@ -75,6 +75,12 @@ class RegenTarget:
     #: 被重放的那条消息 id（``continue`` 时就是被截断的那条回答）
     from_message_id: int
     mode: ReplayMode
+    #: Bot 栏（``lane="bot:..."``）对应的真实运行时 kind；空串 = 直接用 ``lane``。
+    backend_kind: str = ""
+    #: 该栏原绑定的知识库 UUID 列表与标签元数据（供打回重写保留原知识库与栏头）
+    kb_ids: tuple[str, ...] = ()
+    lane_label: str = ""
+    bot_id: str = ""
 
     @property
     def is_continuation(self) -> bool:
@@ -137,14 +143,21 @@ async def resolve_target(
         prefix = message.content
 
     metadata = message.metadata or {}
+    resolved_lane = lane or (message.agent_kind or "")
+    raw_kb_ids = metadata.get("kb_ids")
+    kb_ids = tuple(str(x).strip() for x in raw_kb_ids if str(x).strip()) if isinstance(raw_kb_ids, list) else ()
     return RegenTarget(
         prompt=prompt_row.content,
         turn_no=prompt_row.turn_no or message.turn_no,
-        lane=lane or (message.agent_kind or ""),
+        lane=resolved_lane,
         model=model or str(metadata.get("model") or ""),
         prefix=prefix,
         from_message_id=message.pk,
         mode="continue" if mode == MODE_CONTINUE else "regenerate",
+        backend_kind=str(metadata.get("backend_kind") or "").strip(),
+        kb_ids=kb_ids,
+        lane_label=str(metadata.get("lane_label") or "").strip(),
+        bot_id=str(metadata.get("bot_id") or "").strip(),
     )
 
 

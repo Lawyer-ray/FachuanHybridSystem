@@ -45,9 +45,16 @@ export type {
   MemoryStatus,
   PromoteCandidate,
 } from './memory-types'
-/** Bot 契约与它的两个枚举：类型之外还有**运行期**的中文名表，故值也一并 re-export */
-export type { ApprovalTier, BotIn, BotOut, BotScopeOrigin } from './bot-types'
-export { APPROVAL_TIERS, APPROVAL_TIER_LABEL, SCOPE_ORIGINS, SCOPE_ORIGIN_LABEL } from './bot-types'
+/** Bot 契约与它的枚举：类型之外还有**运行期**的中文名表，故值也一并 re-export */
+export type { ApprovalTier, BotIn, BotOut, BotScopeOrigin, BotStageRole, ScopeOptionOut } from './bot-types'
+export {
+  APPROVAL_TIERS,
+  APPROVAL_TIER_LABEL,
+  SCOPE_ORIGINS,
+  SCOPE_ORIGIN_LABEL,
+  STAGE_ROLES,
+  STAGE_ROLE_LABEL,
+} from './bot-types'
 
 /** 会话（GET/POST /agent/sessions） */
 export interface AgentSession {
@@ -254,13 +261,17 @@ export interface ChatMessage extends ToolRunState {
   /** 思考已完成（收到首个正文 delta 后置位，用于折叠/收起样式） */
   thinkingDone?: boolean
   /**
-   * 这条回答/工具行由哪个 agent 产出（`pi` / `dsh`）。
+   * 这条回答/工具行由哪个 agent/栏位产出（`pi` / `dsh` / `bot:<short>`）。
    *
-   * 多答时一轮里有 2~4 条 assistant 消息，各带自己的 agent；单后端轮次只有
+   * 多答时一轮里有 2~5 条 assistant 消息，各带自己的栏位标识；单后端轮次只有
    * 一条。**空串/undefined 表示旧数据 / 未标注**，渲染时当 `pi` 处理——引入
    * 多答之前本系统只有 pi 在跑（见后端 AgentMessage.agent_kind 注释）。
    */
   agentKind?: string
+  /** 栏头展示名（多 Bot 并答时显示 Bot 名称；缺失回落 agentLabel(agentKind)） */
+  laneLabel?: string
+  /** 本栏绑定的知识库名称列表（威科先行 / 北大法宝 / 企查查 / 天眼查 / 私有文档库等） */
+  kbNames?: string[]
   /**
    * 这条回答用的模型名（栏头显示「agent · 模型」的数据源）。
    *

@@ -37,7 +37,7 @@ class AgentMessage(models.Model):
     #: 本轮轮次号（会话内 1 起递增，与 ``AgentRun.turn_no`` / ``run_id`` 同源）。
     #: 前端转录分组、成本按轮聚合、评审定位都靠它；0 = 引入本字段前的旧数据。
     turn_no = models.IntegerField(default=0, db_index=True, verbose_name="轮次号")
-    agent_kind = models.CharField(max_length=32, blank=True, default="", db_index=True, verbose_name="Agent 后端")
+    agent_kind = models.CharField(max_length=64, blank=True, default="", db_index=True, verbose_name="Agent 后端/栏位")
     content = models.TextField(blank=True, default="", verbose_name="内容")
     tool_name = models.CharField(max_length=200, blank=True, default="", verbose_name="工具名")
     tool_call_id = models.CharField(max_length=200, blank=True, default="", verbose_name="工具调用标识")

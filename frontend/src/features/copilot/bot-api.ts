@@ -14,10 +14,14 @@
 
 import { api } from '@/lib/api'
 
-import type { BotIn, BotOut } from './bot-types'
+import type { BotIn, BotOut, ScopeOptionOut } from './bot-types'
 
 export function fetchBots(): Promise<BotOut[]> {
   return api.get('agent/bots').json<BotOut[]>()
+}
+
+export function fetchBotScopeOptions(origin: 'case' | 'contract', q = ''): Promise<ScopeOptionOut[]> {
+  return api.get('agent/bots/scope-options', { searchParams: { origin, q } }).json<ScopeOptionOut[]>()
 }
 
 export function createBot(input: BotIn): Promise<BotOut> {

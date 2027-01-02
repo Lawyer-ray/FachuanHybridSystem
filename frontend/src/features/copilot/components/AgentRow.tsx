@@ -36,6 +36,7 @@ import { useState } from 'react'
 import { Check } from 'lucide-react'
 
 import { MAX_ANSWERS } from '../domain'
+import type { KnowledgeBaseOut } from '../kb-types'
 import type { AgentBackendOption } from '../types'
 import { noApprovalWarn } from '../store/backends'
 import { AgentModelPicker } from './AgentModelPicker'
@@ -162,10 +163,13 @@ export function AgentRow({
   model,
   role = '',
   scope = '',
+  kbIds = [],
+  knowledgeBases = [],
   onToggle,
   onSelectModel,
   onSelectRole,
   onSelectScope,
+  onSelectKbIds,
   onLogin,
   onRegisterPlatform,
 }: {
@@ -182,12 +186,18 @@ export function AgentRow({
   role?: string
   /** 这一行已指定的知识域（空串 = 不限制） */
   scope?: string
+  /** 这一行已绑定的知识库 UUID 列表 */
+  kbIds?: string[]
+  /** 可选知识库清单（私有文档库 + 外部数据库 MCP 源） */
+  knowledgeBases?: KnowledgeBaseOut[]
   onToggle: (kind: string) => void
   onSelectModel: (kind: string, model: string) => void
   /** 给这一栏指定角色（空串 = 取消指定）；缺省不渲染角色选择（兼容只读/旧调用方） */
   onSelectRole?: (kind: string, role: string) => void
   /** 给这一栏指定知识域（空串 = 不限制）；缺省不渲染知识域选择 */
   onSelectScope?: (kind: string, scope: string) => void
+  /** 给这一栏设置知识库列表 */
+  onSelectKbIds?: (kind: string, kbIds: string[]) => void
   /** 这一行需要登录时（`option.action === 'login'`）点「登录」的回调 */
   onLogin?: (kind: string) => void
   /** 模型列表底部的「接入我的模型」（目前只有 qoder 用得到） */
@@ -300,6 +310,24 @@ export function AgentRow({
           {ANSWER_SCOPE_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>
               {preset.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {picked && onSelectKbIds && knowledgeBases.length > 0 && (
+        <select
+          aria-label={`${option.label} 的知识库`}
+          className={`${SCOPE_TRIGGER_CLASS} ${!option.available ? 'cursor-not-allowed opacity-55' : ''}`}
+          disabled={!option.available}
+          title="为本栏指定专属知识库或法律数据库（如威科/聚法/企查查/天眼查/私有库）"
+          data-testid={`agent-kb-${option.kind}`}
+          value={kbIds[0] ?? ''}
+          onChange={(e) => onSelectKbIds(option.kind, e.target.value ? [e.target.value] : [])}
+        >
+          <option value="">知识库</option>
+          {knowledgeBases.map((kb) => (
+            <option key={kb.kb_id} value={kb.kb_id}>
+              {kb.name}
             </option>
           ))}
         </select>

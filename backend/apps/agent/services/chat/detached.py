@@ -219,11 +219,15 @@ class DetachedTurn:
         model: str | None = None,
         persist_assistant: bool = True,
         memo: Any | None = None,
+        lane_id: str | None = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         self.session = session
         self.session_id = str(session.session_id)
         self.backend = backend
-        self.agent_kind = str(getattr(backend, "kind", "") or "")
+        self.backend_kind = str(getattr(backend, "kind", "") or "")
+        self.agent_kind = (lane_id or self.backend_kind).strip()
+        self.extra_metadata = dict(extra_metadata or {})
         self.run_id = run_id
         self.turn_no = turn_no
         self.started = started
@@ -311,9 +315,9 @@ class DetachedTurn:
             # 自动压缩完成：Django 消息表是回放权威，必须留痕；否则律师重开会话
             # 只看到 AI「失忆」，没有任何解释。
             await persist._persist_compaction_message(self.session, "自动压缩上下文")
-        elif kind == "activity" and event.get("status") == "work" and self.agent_kind == "pydantic-ai":
+        elif kind == "activity" and event.get("status") == "work" and self.backend_kind == "pydantic-ai":
             self.work = event.get("work")
-        elif kind == "citations" and self.agent_kind == "pydantic-ai":
+        elif kind == "citations" and self.backend_kind == "pydantic-ai":
             self.citations.accept(event["citations"])
         elif kind == "tool_result":
             # 工具结果也带 agent_kind：双答时两栏的证据必须能对回各自的栏
@@ -321,7 +325,7 @@ class DetachedTurn:
             # 检索类工具结果 → 本轮新增引用（一次工具调用一帧，只带新增）。
             # ``is_error`` 的结果不产引用：失败调用的 result 是错误文案，里面不会
             # 有命中，强行解析只会造出没有来源的角标。
-            if not event.get("is_error") and self.agent_kind != "pydantic-ai":
+            if not event.get("is_error") and self.backend_kind != "pydantic-ai":
                 new_refs = self.citations.ingest(
                     tool_name=str(event.get("name") or ""),
                     result=event.get("result"),
@@ -552,7 +556,7 @@ class DetachedTurn:
         if not assistant_text and self.work and (self.work.get("artifacts") or self.work.get("renewal")):
             assistant_text = "已保留本轮工作记录，请查看下方详情。"
         if assistant_text:
-            assistant_metadata = {"model": used_model or ""}
+            assistant_metadata = {"model": used_model or "", **self.extra_metadata}
             if self.work:
                 assistant_metadata["work"] = self.work
             if self.output_tokens > 0:

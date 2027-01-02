@@ -69,7 +69,7 @@ class AgentRun(models.Model):
     #: 本轮轮次号（与助手消息的 ``turn_no`` 同值）：多答一轮 N 条记录靠它聚合成
     #: 「这一轮三栏一共花了多少」，不再靠 created_at 时间窗猜。
     turn_no = models.IntegerField(default=0, db_index=True, verbose_name="轮次号")
-    agent_kind = models.CharField(max_length=32, blank=True, default="", verbose_name="agent 后端")
+    agent_kind = models.CharField(max_length=64, blank=True, default="", verbose_name="agent 后端/栏位")
     status = models.CharField(
         max_length=16,
         choices=Status.choices,

@@ -493,13 +493,23 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
         if target.mode == MODE_REGENERATE and feedback:
             prompt = f"{target.prompt}\n\n[评审意见·请按此重写本栏回答]\n{feedback[:REVIEW_FEEDBACK_LIMIT]}"
         completed = False
+        regen_extra_meta: dict[str, Any] = {}
+        if target.lane_label:
+            regen_extra_meta["lane_label"] = target.lane_label
+        if target.bot_id:
+            regen_extra_meta["bot_id"] = target.bot_id
+        if target.backend_kind:
+            regen_extra_meta["backend_kind"] = target.backend_kind
         try:
             async for event in stream_chat(
                 session=current,
                 user_message=prompt,
                 user_id=user_id,
-                agent_kind=target.lane,
+                agent_kind=target.backend_kind or target.lane,
+                lane_id=target.lane or None,
                 model=target.model or None,
+                knowledge_base_ids=target.kb_ids or None,
+                extra_metadata=regen_extra_meta or None,
                 # 复用原提问：不落用户消息、不重算标题
                 user_message_recorded=True,
                 # 同轮：新回答挂在原来的轮次下，不制造新的一轮

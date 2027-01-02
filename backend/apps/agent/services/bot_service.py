@@ -51,7 +51,17 @@ _BUILTIN_EDITABLE: frozenset[str] = frozenset({"agent_kind", "model", "approval_
 
 #: 自建 Bot 可以通过 API 改的字段。``is_builtin`` / ``owner`` 不在其中：它们由服务端定。
 _EDITABLE: frozenset[str] = _BUILTIN_EDITABLE | frozenset(
-    {"name", "scope_origin", "scope_ref_id", "skills", "instructions"}
+    {
+        "name",
+        "stage_role",
+        "scope_origin",
+        "scope_ref_id",
+        "knowledge_scope",
+        "knowledge_base_ids",
+        "default_rubric_id",
+        "skills",
+        "instructions",
+    }
 )
 
 
@@ -189,6 +199,24 @@ def _validated_approval_tier(value: Any) -> str:
     if tier not in AgentBot.ApprovalTier.values:
         raise ValidationException(message=f"未知的审批档位：{tier}", errors={"approval_tier": tier})
     return tier
+
+
+def _validated_stage_role(value: Any) -> str:
+    role = _clean_text(value) or AgentBot.StageRole.PRODUCER
+    if role not in AgentBot.StageRole.values:
+        raise ValidationException(message=f"未知的岗位定位：{role}", errors={"stage_role": role})
+    return role
+
+
+def _validated_knowledge_scope(value: Any) -> str:
+    from .chat.knowledge_scope import SCOPES
+
+    scope = _clean_text(value)
+    if not scope:
+        return ""
+    if scope not in SCOPES:
+        raise ValidationException(message=f"未知的知识域：{scope}", errors={"knowledge_scope": scope})
+    return scope
 
 
 def _validated_skills(value: Any) -> list[str]:
@@ -343,13 +371,27 @@ async def create_bot(payload: dict[str, Any], *, user: Any) -> AgentBot:
         await _ensure_scope_accessible(scope_origin, scope_ref_id, user=user)
     await _ensure_name_free(scope_origin=scope_origin, scope_ref_id=scope_ref_id, name=name)
 
+    from .kb import validate_kb_ids_exist_sync
+
+    kb_ids = await sync_to_async(validate_kb_ids_exist_sync, thread_sensitive=True)(
+        payload.get("knowledge_base_ids") or [], user_id
+    )
+    stage_role = _validated_stage_role(payload.get("stage_role"))
+    approval_tier = _validated_approval_tier(payload.get("approval_tier"))
+    if stage_role == AgentBot.StageRole.REVIEWER and not payload.get("approval_tier"):
+        approval_tier = AgentBot.ApprovalTier.OBSERVE_ONLY
+
     bot = await AgentBot.objects.acreate(
         name=name,
+        stage_role=stage_role,
         agent_kind=_clean_text(payload.get("agent_kind")) or "pi",
         model=_clean_text(payload.get("model")),
         scope_origin=scope_origin,
         scope_ref_id=scope_ref_id,
-        approval_tier=_validated_approval_tier(payload.get("approval_tier")),
+        approval_tier=approval_tier,
+        knowledge_scope=_validated_knowledge_scope(payload.get("knowledge_scope")),
+        knowledge_base_ids=kb_ids,
+        default_rubric_id=_clean_text(payload.get("default_rubric_id"))[:64],
         skills=_validated_skills(payload.get("skills") or []),
         instructions=str(payload.get("instructions") or ""),
         is_builtin=False,
@@ -398,12 +440,24 @@ async def update_bot(bot_id: str, payload: dict[str, Any], *, user: Any) -> Agen
 
     if "name" in changes:
         changes["name"] = _validated_name(changes["name"])
+    if "stage_role" in changes:
+        changes["stage_role"] = _validated_stage_role(changes["stage_role"])
     if "agent_kind" in changes:
         changes["agent_kind"] = _clean_text(changes["agent_kind"]) or "pi"
     if "model" in changes:
         changes["model"] = _clean_text(changes["model"])
     if "approval_tier" in changes:
         changes["approval_tier"] = _validated_approval_tier(changes["approval_tier"])
+    if "knowledge_scope" in changes:
+        changes["knowledge_scope"] = _validated_knowledge_scope(changes["knowledge_scope"])
+    if "knowledge_base_ids" in changes:
+        from .kb import validate_kb_ids_exist_sync
+
+        changes["knowledge_base_ids"] = await sync_to_async(validate_kb_ids_exist_sync, thread_sensitive=True)(
+            changes["knowledge_base_ids"] or [], user_id
+        )
+    if "default_rubric_id" in changes:
+        changes["default_rubric_id"] = _clean_text(changes["default_rubric_id"])[:64]
     if "skills" in changes:
         changes["skills"] = _validated_skills(changes["skills"])
     if "instructions" in changes:
@@ -514,6 +568,12 @@ class BotProfile:
     model: str = ""
     instructions: str = ""
     skills: tuple[str, ...] = ()
+    knowledge_scope: str = ""
+    knowledge_base_ids: tuple[str, ...] = ()
+    name: str = ""
+    stage_role: str = AgentBot.StageRole.PRODUCER
+    agent_kind: str = ""
+    default_rubric_id: str = ""
 
 
 def profile_for_turn(session: Any, user_id: int | None) -> BotProfile:
@@ -538,4 +598,89 @@ def profile_for_turn(session: Any, user_id: int | None) -> BotProfile:
         model=bot.model.strip() if bot.agent_kind in ("", session.agent_kind) else "",
         instructions=bot.instructions.strip()[:4000],
         skills=tuple(dict.fromkeys(_validated_skills(bot.skills or [])))[:12],
+        knowledge_scope=(bot.knowledge_scope or "").strip(),
+        knowledge_base_ids=tuple(str(x).strip() for x in (bot.knowledge_base_ids or []) if str(x).strip()),
+        name=bot.name,
+        stage_role=bot.stage_role,
+        agent_kind=bot.agent_kind.strip(),
+        default_rubric_id=(bot.default_rubric_id or "").strip(),
     )
+
+
+def resolve_bots_for_lanes_sync(bot_ids: list[str], user_id: int | None) -> dict[str, BotProfile]:
+    """批量加载多栏参与的 Bot 配置（只返回当前用户可见的 Bot）。"""
+    parsed: list[uuid.UUID] = []
+    for raw in bot_ids:
+        try:
+            parsed.append(uuid.UUID(str(raw).strip()))
+        except (TypeError, ValueError):
+            continue
+    if not parsed:
+        return {}
+    qs = AgentBot.objects.filter(is_builtin=True) if user_id is None else _visible_query(user_id)
+    out: dict[str, BotProfile] = {}
+    for bot in qs.filter(bot_id__in=parsed):
+        out[str(bot.bot_id)] = BotProfile(
+            tier=bot.approval_tier,
+            model=bot.model.strip(),
+            instructions=bot.instructions.strip()[:4000],
+            skills=tuple(dict.fromkeys(_validated_skills(bot.skills or [])))[:12],
+            knowledge_scope=(bot.knowledge_scope or "").strip(),
+            knowledge_base_ids=tuple(str(x).strip() for x in (bot.knowledge_base_ids or []) if str(x).strip()),
+            name=bot.name,
+            stage_role=bot.stage_role,
+            agent_kind=bot.agent_kind.strip() or "pi",
+            default_rubric_id=(bot.default_rubric_id or "").strip(),
+        )
+    return out
+
+
+async def resolve_bots_for_lanes(bot_ids: list[str], user_id: int | None) -> dict[str, BotProfile]:
+    return await sync_to_async(resolve_bots_for_lanes_sync, thread_sensitive=True)(bot_ids, user_id)
+
+
+def _list_scope_options_sync(origin: str, query: str, user: Any, limit: int = 30) -> list[dict[str, Any]]:
+    """列出当前用户有权访问的案件或项目，供 Bot 向导搜索下拉。"""
+    if _user_id(user) is None:
+        return []
+    scope = _clean_text(origin)
+    q = _clean_text(query)
+    org_access = _org_access_for(user)
+    perm_open_access = bool(getattr(settings, "PERM_OPEN_ACCESS", False))
+    if scope == AgentBot.ScopeOrigin.CASE:
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        Case = django_apps.get_model("cases", "Case")
+        qs = CaseAccessPolicy().filter_queryset(
+            Case.objects.all(),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+        if q:
+            qs = qs.filter(name__icontains=q)
+        rows = qs.order_by("-id").values_list("id", "name")[:limit]
+        return [
+            {"id": int(cid), "title": str(name or f"案件 #{cid}"), "subtitle": f"案件 #{cid}"} for cid, name in rows
+        ]
+    if scope == AgentBot.ScopeOrigin.CONTRACT:
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        Contract = django_apps.get_model("contracts", "Contract")
+        qs = ContractAccessPolicy().filter_queryset(
+            Contract.objects.all(),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+        if q:
+            qs = qs.filter(name__icontains=q)
+        rows = qs.order_by("-id").values_list("id", "name")[:limit]
+        return [
+            {"id": int(cid), "title": str(name or f"项目 #{cid}"), "subtitle": f"项目 #{cid}"} for cid, name in rows
+        ]
+    return []
+
+
+async def list_scope_options(origin: str, *, query: str = "", user: Any, limit: int = 30) -> list[dict[str, Any]]:
+    return await sync_to_async(_list_scope_options_sync, thread_sensitive=True)(origin, query, user, limit)

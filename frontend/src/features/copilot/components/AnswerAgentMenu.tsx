@@ -72,6 +72,8 @@ import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
 import { DEFAULT_AGENT_KIND, MAX_ANSWERS } from '../domain'
+import { fetchKnowledgeBases } from '../kb-api'
+import type { KnowledgeBaseOut } from '../kb-types'
 import type { AgentBackendOption } from '../types'
 import { findBackend } from '../store/backends'
 import { registerQoderByok } from '../api'
@@ -94,6 +96,7 @@ export function AnswerAgentMenu({
   models,
   roles = {},
   scopes = {},
+  kbIdsByKind = {},
   defaultKind,
   disabled,
   hint,
@@ -102,6 +105,7 @@ export function AnswerAgentMenu({
   onSelectModel,
   onSelectRole,
   onSelectScope,
+  onSelectKbIds,
   onRefreshBackends,
 }: {
   /** 可选后端清单（`GET /agent/backends`；没拉到时为空数组） */
@@ -114,6 +118,8 @@ export function AnswerAgentMenu({
   roles?: Record<string, string>
   /** 各栏指定的知识域（`kind → scope`；没有键 = 不发送 knowledge_scope 字段） */
   scopes?: Record<string, string>
+  /** 各栏绑定的知识库 UUID 清单（`kind → kb_id[]`） */
+  kbIdsByKind?: Record<string, string[]>
   /** 会话默认后端（清单第一项；空串表示清单未到） */
   defaultKind: string
   /** 流式中 / 发送中 / 清单为空：不能改本轮参与方 */
@@ -136,10 +142,25 @@ export function AnswerAgentMenu({
   onSelectRole?: (kind: string, role: string) => void
   /** 给某一栏指定知识域（空串 = 不限制）；缺省不渲染知识域选择 */
   onSelectScope?: (kind: string, scope: string) => void
+  /** 给某一栏指定知识库列表（空数组 = 不绑定） */
+  onSelectKbIds?: (kind: string, kbIds: string[]) => void
   /** 登录成功后重新拉一次清单（那一行从置灰变可选）；缺省 = 不刷新 */
   onRefreshBackends?: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBaseOut[]>([])
+  useEffect(() => {
+    if (!open || !onSelectKbIds) return
+    let cancelled = false
+    void fetchKnowledgeBases()
+      .then((list) => {
+        if (!cancelled) setKnowledgeBases(list)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, onSelectKbIds])
   /** 正在登录的后端 kind（null = 没有弹窗）。登录入口在行内，弹窗挂在本组件末尾。 */
   const [loginKind, setLoginKind] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -268,10 +289,13 @@ export function AnswerAgentMenu({
               model={models[option.kind] ?? ''}
               role={roles[option.kind] ?? ''}
               scope={scopes[option.kind] ?? ''}
+              kbIds={kbIdsByKind[option.kind] ?? []}
+              knowledgeBases={knowledgeBases}
               onToggle={onToggle}
               onSelectModel={onSelectModel}
               onSelectRole={onSelectRole}
               onSelectScope={onSelectScope}
+              onSelectKbIds={onSelectKbIds}
               onLogin={(kind) => {
                 // 先收起菜单：弹窗要占屏，菜单还浮在上面会盖住授权按钮
                 setOpen(false)

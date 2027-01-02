@@ -188,7 +188,10 @@ export function beginAnswerTurn(args: {
   // 各栏点名的模型：气泡先带上（后端事件不带 model，不在这里记就永远丢了）。
   // 单栏不记——单栏不显示「· 模型」（见 MultiAnswers）。
   const modelByAgent: Record<string, string> = multiColumn
-    ? Object.fromEntries(turnSpecs.flatMap((spec) => (spec.model ? [[spec.kind, spec.model]] : [])))
+    ? Object.fromEntries(turnSpecs.flatMap((spec) => (spec.model ? [[spec.lane_id ?? spec.kind, spec.model]] : [])))
+    : {}
+  const labelByAgent: Record<string, string> = multiColumn
+    ? Object.fromEntries(turnSpecs.flatMap((spec) => (spec.label ? [[spec.lane_id ?? spec.kind, spec.label]] : [])))
     : {}
   // 与历史回放同一解析：本地即时渲染也把页面/业务锚点、引用块还原成 chip，两侧不漂移
   const { pageHint, body: noHint } = splitPageHintLine(composed)
@@ -213,14 +216,15 @@ export function beginAnswerTurn(args: {
       },
       // 单后端：一条不带 agentKind 的气泡（与历史渲染口径一致：空串 = 旧行为）
       ...(multiColumn
-        ? turnAgents.map((kind) => ({
-            id: assistantByAgent[kind]!,
+        ? turnAgents.map((lane) => ({
+            id: assistantByAgent[lane]!,
             role: 'assistant' as const,
             content: '',
             createdAt: sentAt,
             streaming: true,
-            agentKind: kind,
-            ...(modelByAgent[kind] ? { model: modelByAgent[kind] } : {}),
+            agentKind: lane,
+            ...(modelByAgent[lane] ? { model: modelByAgent[lane] } : {}),
+            ...(labelByAgent[lane] ? { laneLabel: labelByAgent[lane] } : {}),
           }))
         : [{ id: assistantId, role: 'assistant' as const, content: '', createdAt: sentAt, streaming: true }]),
     ],

@@ -14,7 +14,7 @@ MCP 前缀）。
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from ...backends.toolface import tool_prefix
 
@@ -66,4 +66,33 @@ def scope_tool_selection(base: str | None, scope: str | None) -> str | None:
     return ",".join([*patterns, TOOL_SEARCH])
 
 
-__all__ = ["SCOPES", "TOOL_SEARCH", "scope_tool_selection"]
+def combine_tool_selection(
+    base: str | None,
+    scope: str | None,
+    kb_tool_patterns: Sequence[str] = (),
+) -> str | None:
+    """合并「知识域 scope」与「绑定 MCP 知识库工具模式」的收窄白名单。
+
+    - 两者都为空 → 原样返回 ``base``（保持全量工具面，与旧路径逐字一致）；
+    - 任一非空 → 合并去重并附带 ``tool_search``（确保 deferred 工具可达）。
+    """
+    merged: list[str] = []
+    seen: set[str] = set()
+    key = (scope or "").strip()
+    for pat in SCOPES.get(key, ()):
+        if pat not in seen:
+            seen.add(pat)
+            merged.append(pat)
+    for pat in kb_tool_patterns or ():
+        cleaned = str(pat or "").strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            merged.append(cleaned)
+    if not merged:
+        return base
+    if TOOL_SEARCH not in seen:
+        merged.append(TOOL_SEARCH)
+    return ",".join(merged)
+
+
+__all__ = ["SCOPES", "TOOL_SEARCH", "combine_tool_selection", "scope_tool_selection"]

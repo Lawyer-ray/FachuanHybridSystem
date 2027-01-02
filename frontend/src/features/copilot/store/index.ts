@@ -183,11 +183,16 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
       answerModels: {},
       answerRoles: {},
       answerScopes: {},
+      answerKbIds: {},
       // 后端清单是部署级信息（不随账号变），保留；只把当前选择交回默认
       selectedAgentKind: '',
       // 收件人同理：上一个账号的 Bot 不能带进下一个账号的新会话（那个 id 在新账号
       // 名下不可见，建会话会被后端 404）
       selectedBotId: null,
+      roundtableBots: [],
+      activeTeamId: null,
+      activeTeamReviewerIds: [],
+      activeTeamRubricId: '',
     })
     storeAgentKind('')
     // 「新对话」那对键也得清：sessionId 置 null 后 hydrate 会读它们，不清就是

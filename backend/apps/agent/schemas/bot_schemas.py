@@ -20,6 +20,8 @@ class BotIn(Schema):
     """新建请求体（``is_builtin`` / ``owner`` 不在契约里：由服务端定）。"""
 
     name: str
+    #: ``producer``（生产车间）/ ``reviewer``（评审质控）/ ``synthesizer``（综合定稿）
+    stage_role: str = "producer"
     #: 与 ``SessionIn.agent_kind`` 同词汇；空 = 部署默认后端
     agent_kind: str = "pi"
     #: 空 = 平台默认模型（模型最终由服务端在对话时解析）
@@ -30,6 +32,12 @@ class BotIn(Schema):
     scope_ref_id: int | None = None
     #: ``ask_all`` / ``ask_risky`` / ``observe_only``
     approval_tier: str = "ask_risky"
+    #: 知识域收窄（``cases`` / ``contracts`` / ``legal_research`` / ``web`` / ``documents``；空 = 不限）
+    knowledge_scope: str = ""
+    #: 绑定的知识库 UUID 字符串列表（支持私有文档库与威科/法宝/企查查/天眼查等 MCP 数据源）
+    knowledge_base_ids: list[str] = []
+    #: 评审型 Bot 的默认 Rubric 标识
+    default_rubric_id: str = ""
     skills: list[str] = []
     instructions: str = ""
 
@@ -48,11 +56,15 @@ class BotPatchIn(Schema):
     """``PATCH`` 请求体：只传要改的字段（服务层按「出现了的键」处理）。"""
 
     name: str | None = None
+    stage_role: str | None = None
     agent_kind: str | None = None
     model: str | None = None
     scope_origin: str | None = None
     scope_ref_id: int | None = None
     approval_tier: str | None = None
+    knowledge_scope: str | None = None
+    knowledge_base_ids: list[str] | None = None
+    default_rubric_id: str | None = None
     skills: list[str] | None = None
     instructions: str | None = None
 
@@ -62,6 +74,7 @@ class BotOut(Schema):
 
     bot_id: str
     name: str
+    stage_role: str = "producer"
     agent_kind: str
     model: str
     scope_origin: str
@@ -71,6 +84,9 @@ class BotOut(Schema):
     #: 取不到（实体已删）时是「案件 #123」这类占位，前端不需要自己拼。
     scope_title: str = ""
     approval_tier: str
+    knowledge_scope: str = ""
+    knowledge_base_ids: list[str] = []
+    default_rubric_id: str = ""
     skills: list[str] = []
     instructions: str = ""
     #: 全所默认、不可删（前端据此不显示删除按钮）
@@ -79,3 +95,11 @@ class BotOut(Schema):
     owner_id: int | None = None
     created_at: str
     updated_at: str
+
+
+class ScopeOptionOut(Schema):
+    """案件/项目选择器候选项（供 Bot 向导下拉选择，替代手工输 ID）。"""
+
+    id: int
+    title: str
+    subtitle: str = ""

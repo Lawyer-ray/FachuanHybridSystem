@@ -30,14 +30,30 @@
  * 另一个业务范围里莫名其妙地继承上一个案子的跑法。
  */
 
+import { MAX_ANSWERS } from '../domain'
 import { storeAnswerAgents, storeAnswerModels, storeAnswerRoles, storeAnswerScopes } from '../persistence'
 import type { CopilotState } from '../types'
 import type { Slice } from './slice'
 
-export type BotSlice = Pick<CopilotState, 'selectedBotId' | 'selectBot'>
+export type BotSlice = Pick<
+  CopilotState,
+  | 'selectedBotId'
+  | 'selectBot'
+  | 'roundtableBots'
+  | 'activeTeamId'
+  | 'activeTeamReviewerIds'
+  | 'activeTeamRubricId'
+  | 'toggleRoundtableBot'
+  | 'applyBotTeam'
+  | 'clearRoundtable'
+>
 
 export const createBotSlice: Slice<BotSlice> = (set, get) => ({
   selectedBotId: null,
+  roundtableBots: [],
+  activeTeamId: null,
+  activeTeamReviewerIds: [],
+  activeTeamRubricId: '',
 
   selectBot: (id) => {
     // 同一个值不写：这个槽同时被「用户点选」与「按会话回填」两条路径写，
@@ -49,9 +65,60 @@ export const createBotSlice: Slice<BotSlice> = (set, get) => ({
       storeAnswerModels(null, {})
       storeAnswerRoles(null, {})
       storeAnswerScopes(null, {})
-      set({ selectedBotId: id, answerAgents: [], answerModels: {}, answerRoles: {}, answerScopes: {} })
+      set({
+        selectedBotId: id,
+        roundtableBots: [],
+        activeTeamId: null,
+        activeTeamReviewerIds: [],
+        activeTeamRubricId: '',
+        answerAgents: [],
+        answerModels: {},
+        answerRoles: {},
+        answerScopes: {},
+        answerKbIds: {},
+      })
       return
     }
     set({ selectedBotId: id })
+  },
+
+  toggleRoundtableBot: (bot) => {
+    const current = get().roundtableBots
+    const exists = current.some((item) => item.bot_id === bot.bot_id)
+    if (exists) {
+      set({
+        roundtableBots: current.filter((item) => item.bot_id !== bot.bot_id),
+        activeTeamId: null,
+      })
+      return
+    }
+    if (current.length >= MAX_ANSWERS) return
+    set({
+      roundtableBots: [...current, bot],
+      activeTeamId: null,
+    })
+  },
+
+  applyBotTeam: (team, allBots) => {
+    const byId = new Map(allBots.map((b) => [b.bot_id, b]))
+    const producers = team.producer_bot_ids
+      .map((id) => byId.get(id))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .slice(0, MAX_ANSWERS)
+    set({
+      roundtableBots: producers,
+      activeTeamId: team.team_id,
+      activeTeamReviewerIds: [...team.reviewer_bot_ids],
+      activeTeamRubricId: team.rubric_id || '',
+    })
+  },
+
+  clearRoundtable: () => {
+    set({
+      roundtableBots: [],
+      activeTeamId: null,
+      activeTeamReviewerIds: [],
+      activeTeamRubricId: '',
+    })
   },
 })

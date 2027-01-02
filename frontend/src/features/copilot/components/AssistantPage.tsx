@@ -139,7 +139,7 @@ export function AssistantPage() {
           <UiToolHost />
           <UiActionBanner />
           <MessageList wide compactionEnabled={currentCapabilities.compaction !== false} />
-          {!context && <ProfessionalBots recipient={recipient} />}
+          <ProfessionalBots recipient={recipient} />
           <Composer
             steerEnabled={currentCapabilities.steer !== false}
             compactionEnabled={currentCapabilities.compaction !== false}

@@ -28,6 +28,7 @@
 import type { SynthesisJob } from '../../adjudication-types'
 
 import { useReviewActions } from './use-review-actions'
+import { CrossCritiquePanel } from './CrossCritiquePanel'
 import { ReviewSummaryCard } from './ReviewSummaryCard'
 import { SynthesisCard } from './SynthesisCard'
 import { SynthesisControls } from './SynthesisControls'
@@ -95,6 +96,36 @@ export function ReviewPanel({
 
   return (
     <div className="mt-2 min-w-0 space-y-2" data-testid="review-panel">
+      {/* 前店后厂四段状态轨：生产并答 → 交叉质证 → 评审质控 → 综合核验定稿 */}
+      <div className="flex flex-wrap items-center gap-1.5 text-micro text-muted-foreground" data-testid="factory-stage-rail">
+        <span className="rounded-tag border border-foreground/30 bg-secondary/60 px-1.5 py-0.5 font-medium text-foreground">
+          ① 生产并答（{agents.length} 栏）
+        </span>
+        <span aria-hidden>→</span>
+        <span className="rounded-tag border border-border bg-background px-1.5 py-0.5">
+          ② 交叉质证（1 轮讨论）
+        </span>
+        <span aria-hidden>→</span>
+        <span
+          className={`rounded-tag border px-1.5 py-0.5 ${
+            actions.review ? 'border-foreground/30 bg-secondary/60 font-medium text-foreground' : 'border-border bg-background'
+          }`}
+        >
+          ③ 评审质控（Rubric）
+        </span>
+        <span aria-hidden>→</span>
+        <span
+          className={`rounded-tag border px-1.5 py-0.5 ${
+            actions.synthesis ? 'border-foreground/30 bg-secondary/60 font-medium text-foreground' : 'border-border bg-background'
+          }`}
+        >
+          ④ 综合与法源核验
+        </span>
+      </div>
+
+      {/* 受控 1 轮交叉质证（匿名互评：共识 / 异议 / 修正） */}
+      <CrossCritiquePanel sessionId={target.sessionId} turn={target.turn} agents={agents} />
+
       {/* 只有一个入口：「生成综合结论」。评审是它的**第一步**（默认勾选），
           不是需要人先点一次的独立动作——业务方口径：打分只是综合的一个步骤。
           评审卡有就展示（历史轮次 / 综合后回读），没有也不影响点按钮。 */}
