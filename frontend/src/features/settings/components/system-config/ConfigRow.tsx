@@ -18,14 +18,14 @@ import { SwitchControl } from '../SwitchControl'
 
 interface ConfigRowProps {
   item: SystemConfigItem
-  savingKey: string | null
+  savingKeys: ReadonlySet<string>
   onEdit: (item: SystemConfigItem) => void
   onQuickPatch: (key: string, value: string) => void
 }
 
-export function ConfigRow({ item, savingKey, onEdit, onQuickPatch }: ConfigRowProps) {
+export function ConfigRow({ item, savingKeys, onEdit, onQuickPatch }: ConfigRowProps) {
   const [copied, setCopied] = useState(false)
-  const isSaving = savingKey === item.key
+  const isSaving = savingKeys.has(item.key)
 
   const handleCopyKey = (e: React.MouseEvent) => {
     e.stopPropagation()

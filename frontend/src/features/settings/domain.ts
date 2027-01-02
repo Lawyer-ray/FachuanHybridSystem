@@ -5,12 +5,14 @@
  */
 
 import { parseISO } from 'date-fns'
-import { CATEGORY_SHORT_LABELS, CONFIG_DOMAIN_GROUPS } from './constants'
+import { CATEGORY_SHORT_LABELS, CONFIG_DOMAIN_GROUPS, SECRET_MASK_LITERAL } from './constants'
 import type {
   ConfigDomainKey,
   ConfigFilterKind,
   SystemConfigGroup,
   SystemConfigItem,
+  SystemConfigListResponse,
+  SystemConfigPatchPayload,
 } from './types'
 
 export interface SystemConfigStats {
@@ -218,4 +220,116 @@ export function findConfigEntry(
     if (found) return { item: found, label: group.label }
   }
   return null
+}
+
+/** 抽屉编辑器草稿快照 */
+export interface SystemConfigDraftSnapshot {
+  value: string
+  description: string
+  category: string
+  is_active: boolean
+  is_secret: boolean
+}
+
+/** 判断抽屉草稿相对某份服务端配置是否存在未保存改动 */
+export function isSystemConfigDraftDirty(
+  base: SystemConfigItem,
+  draft: SystemConfigDraftSnapshot,
+): boolean {
+  const valueChanged = base.is_secret ? draft.value.length > 0 : draft.value !== base.value
+  const descChanged = !base.description_locked && draft.description !== base.description
+  const catChanged = draft.category !== base.category
+  const activeChanged = draft.is_active !== base.is_active
+  const secretChanged = !base.is_secret && draft.is_secret !== base.is_secret
+  return valueChanged || descChanged || catChanged || activeChanged || secretChanged
+}
+
+/** 判断同一 key 的服务端配置是否发生实质变更（用于区分「同值刷新」与「外部改动」） */
+export function hasSystemConfigServerChanged(
+  prev: SystemConfigItem,
+  next: SystemConfigItem,
+): boolean {
+  return (
+    prev.value !== next.value ||
+    prev.description !== next.description ||
+    prev.category !== next.category ||
+    prev.is_active !== next.is_active ||
+    prev.is_secret !== next.is_secret ||
+    prev.updated_at !== next.updated_at ||
+    prev.has_value !== next.has_value ||
+    prev.masked_display !== next.masked_display ||
+    prev.decrypt_failed !== next.decrypt_failed
+  )
+}
+
+/**
+ * 原地替换缓存列表中的单条系统配置：
+ * - 同分类命中时返回新对象，省掉一次全表 GET；
+ * - 分类变更或目标 key 不在缓存中时返回 null，交由调用方 invalidateQueries 由后端重排。
+ */
+export function replaceSystemConfigInList(
+  data: SystemConfigListResponse,
+  updated: SystemConfigItem,
+): SystemConfigListResponse | null {
+  let matched = false
+  let categoryChanged = false
+
+  const nextGroups = data.groups.map((group) => {
+    const idx = group.items.findIndex((it) => it.key === updated.key)
+    if (idx < 0) return group
+    matched = true
+    if (group.category !== updated.category) {
+      categoryChanged = true
+      return group
+    }
+    const nextItems = group.items.slice()
+    nextItems[idx] = updated
+    return { ...group, items: nextItems }
+  })
+
+  if (!matched || categoryChanged) return null
+  return { ...data, groups: nextGroups }
+}
+
+/** 校验抽屉中的配置值输入（掩码拦截、数字格式、HTTP(S) URL） */
+export function validateConfigFieldValue(item: SystemConfigItem, val: string): string {
+  if (val === SECRET_MASK_LITERAL) {
+    return '不能把掩码 ****** 作为真实值保存，请填写新值或留空不改。'
+  }
+  if (item.value_kind === 'number' && val.trim() !== '') {
+    if (!/^-?\d+(\.\d+)?$/.test(val.trim())) {
+      return '请输入合法数字（例如 465 或 180）。'
+    }
+  }
+  if (item.value_kind === 'url' && val.trim() !== '') {
+    try {
+      const parsed = new URL(val.trim())
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return '请输入以 http:// 或 https:// 开头的完整地址。'
+      }
+    } catch {
+      return 'URL 格式不正确，请输入如 https://example.com 的完整地址。'
+    }
+  }
+  return ''
+}
+
+/** 计算抽屉草稿相对当前配置的增量 PATCH 载荷 */
+export function buildConfigPatchPayload(
+  item: SystemConfigItem,
+  draft: SystemConfigDraftSnapshot,
+): SystemConfigPatchPayload {
+  const payload: SystemConfigPatchPayload = {}
+  if (item.is_secret) {
+    if (draft.value.length > 0) payload.value = draft.value
+  } else if (draft.value !== item.value) {
+    payload.value = draft.value
+  }
+  if (!item.description_locked && draft.description !== item.description) {
+    payload.description = draft.description
+  }
+  if (draft.category !== item.category) payload.category = draft.category
+  if (draft.is_active !== item.is_active) payload.is_active = draft.is_active
+  if (!item.is_secret && draft.is_secret) payload.is_secret = true
+  return payload
 }

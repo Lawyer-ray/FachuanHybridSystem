@@ -16,7 +16,12 @@ import {
   patchSystemConfig,
 } from '../api'
 import { settingsKeys } from '../constants'
-import type { SystemConfigCreatePayload, SystemConfigPatchPayload } from '../types'
+import { replaceSystemConfigInList } from '../domain'
+import type {
+  SystemConfigCreatePayload,
+  SystemConfigListResponse,
+  SystemConfigPatchPayload,
+} from '../types'
 
 export function useSystemConfigs(enabled: boolean) {
   return useQuery({
@@ -34,7 +39,19 @@ export function usePatchSystemConfig() {
     mutationFn: ({ key, payload }: { key: string; payload: SystemConfigPatchPayload }) =>
       patchSystemConfig(key, payload),
     onSuccess: (updated) => {
-      void queryClient.invalidateQueries({ queryKey: settingsKeys.systemConfigs })
+      // 同分类原地回写 PATCH 返回值，省掉一次全表 GET + 全量敏感项解密脱敏；
+      // 若分类变更、本地缓存为空或目标键不在缓存内，则回退 invalidate 由后端重排。
+      let patchedInPlace = false
+      queryClient.setQueryData<SystemConfigListResponse>(settingsKeys.systemConfigs, (prev) => {
+        if (!prev) return prev
+        const next = replaceSystemConfigInList(prev, updated)
+        if (!next) return prev
+        patchedInPlace = true
+        return next
+      })
+      if (!patchedInPlace) {
+        void queryClient.invalidateQueries({ queryKey: settingsKeys.systemConfigs })
+      }
       toast.success(`已保存 ${updated.key}`)
     },
     onError: (err) => toast.error(errMessage(err, '保存配置失败')),

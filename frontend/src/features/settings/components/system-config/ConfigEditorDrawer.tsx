@@ -1,7 +1,7 @@
 /**
  * 单项系统配置编辑抽屉（右侧滑入 DetailDrawer）。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, Copy, Info, Lock } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
@@ -9,8 +9,14 @@ import { DetailDrawer } from '@/components/shared/DetailDrawer'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { SECRET_MASK_LITERAL } from '../../constants'
-import { formatConfigUpdatedAt } from '../../domain'
+import {
+  buildConfigPatchPayload,
+  formatConfigUpdatedAt,
+  hasSystemConfigServerChanged,
+  isSystemConfigDraftDirty,
+  validateConfigFieldValue,
+  type SystemConfigDraftSnapshot,
+} from '../../domain'
 import type {
   SystemConfigCategoryMeta,
   SystemConfigItem,
@@ -28,28 +34,6 @@ interface ConfigEditorDrawerProps {
   onClose: () => void
   onSave: (key: string, payload: SystemConfigPatchPayload) => Promise<void>
   onDelete: (key: string) => Promise<void>
-}
-
-function validateFieldValue(item: SystemConfigItem, val: string): string {
-  if (val === SECRET_MASK_LITERAL) {
-    return '不能把掩码 ****** 作为真实值保存，请填写新值或留空不改。'
-  }
-  if (item.value_kind === 'number' && val.trim() !== '') {
-    if (!/^-?\d+(\.\d+)?$/.test(val.trim())) {
-      return '请输入合法数字（例如 465 或 180）。'
-    }
-  }
-  if (item.value_kind === 'url' && val.trim() !== '') {
-    try {
-      const parsed = new URL(val.trim())
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return '请输入以 http:// 或 https:// 开头的完整地址。'
-      }
-    } catch {
-      return 'URL 格式不正确，请输入如 https://example.com 的完整地址。'
-    }
-  }
-  return ''
 }
 
 export function ConfigEditorDrawer({
@@ -71,48 +55,80 @@ export function ConfigEditorDrawer({
   const [copiedKey, setCopiedKey] = useState(false)
   const [confirmClearOpen, setConfirmClearOpen] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [externalUpdated, setExternalUpdated] = useState(false)
+  const syncedItemRef = useRef<SystemConfigItem | null>(null)
+  const draftRef = useRef<SystemConfigDraftSnapshot>({
+    value: '',
+    description: '',
+    category: '',
+    is_active: true,
+    is_secret: false,
+  })
 
   useEffect(() => {
-    if (!item) return
+    draftRef.current = {
+      value: draftValue,
+      description: draftDescription,
+      category: draftCategory,
+      is_active: draftActive,
+      is_secret: draftSecret,
+    }
+  }, [draftValue, draftDescription, draftCategory, draftActive, draftSecret])
+
+  useEffect(() => {
+    if (!item) {
+      syncedItemRef.current = null
+      setExternalUpdated(false)
+      return
+    }
+    const prev = syncedItemRef.current
+    const sameKey = prev !== null && prev.key === item.key
+    if (sameKey) {
+      if (!hasSystemConfigServerChanged(prev, item)) return
+      if (isSystemConfigDraftDirty(prev, draftRef.current)) {
+        setExternalUpdated(true)
+        return
+      }
+    }
+    syncedItemRef.current = item
     setDraftValue(item.is_secret ? '' : item.value)
     setDraftDescription(item.description)
     setDraftCategory(item.category)
     setDraftActive(item.is_active)
     setDraftSecret(item.is_secret)
     setValueError('')
-    setConfirmClearOpen(false)
-    setConfirmDeleteOpen(false)
+    setExternalUpdated(false)
+    if (!sameKey) {
+      setConfirmClearOpen(false)
+      setConfirmDeleteOpen(false)
+    }
   }, [item])
 
   const isDirty = useMemo(() => {
     if (!item) return false
-    const valueChanged = item.is_secret ? draftValue.length > 0 : draftValue !== item.value
-    const descChanged = !item.description_locked && draftDescription !== item.description
-    const catChanged = draftCategory !== item.category
-    const activeChanged = draftActive !== item.is_active
-    const secretChanged = !item.is_secret && draftSecret !== item.is_secret
-    return valueChanged || descChanged || catChanged || activeChanged || secretChanged
+    return isSystemConfigDraftDirty(item, {
+      value: draftValue,
+      description: draftDescription,
+      category: draftCategory,
+      is_active: draftActive,
+      is_secret: draftSecret,
+    })
   }, [item, draftValue, draftDescription, draftCategory, draftActive, draftSecret])
 
   const handleSubmit = async () => {
     if (!item || !isDirty || saving) return
-    const err = validateFieldValue(item, draftValue)
+    const err = validateConfigFieldValue(item, draftValue)
     if (err) {
       setValueError(err)
       return
     }
-    const payload: SystemConfigPatchPayload = {}
-    if (item.is_secret) {
-      if (draftValue.length > 0) payload.value = draftValue
-    } else if (draftValue !== item.value) {
-      payload.value = draftValue
-    }
-    if (!item.description_locked && draftDescription !== item.description) {
-      payload.description = draftDescription
-    }
-    if (draftCategory !== item.category) payload.category = draftCategory
-    if (draftActive !== item.is_active) payload.is_active = draftActive
-    if (!item.is_secret && draftSecret) payload.is_secret = true
+    const payload = buildConfigPatchPayload(item, {
+      value: draftValue,
+      description: draftDescription,
+      category: draftCategory,
+      is_active: draftActive,
+      is_secret: draftSecret,
+    })
 
     await onSave(item.key, payload)
     onClose()
@@ -167,7 +183,11 @@ export function ConfigEditorDrawer({
         footer={
           <div className="flex w-full items-center justify-between gap-3">
             <span className="text-meta text-muted-foreground">
-              {isDirty ? '有未保存更改（⌘S 保存）' : '当前无未保存更改'}
+              {externalUpdated && isDirty
+                ? '配置已在别处更新，保存将覆盖最新值（⌘S 保存）'
+                : isDirty
+                  ? '有未保存更改（⌘S 保存）'
+                  : '当前无未保存更改'}
             </span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={saving}>
@@ -271,9 +291,9 @@ export function ConfigEditorDrawer({
             error={valueError}
             onChange={(next) => {
               setDraftValue(next)
-              if (valueError) setValueError(validateFieldValue(item, next))
+              if (valueError) setValueError(validateConfigFieldValue(item, next))
             }}
-            onBlurValidate={(current) => setValueError(validateFieldValue(item, current))}
+            onBlurValidate={(current) => setValueError(validateConfigFieldValue(item, current))}
           />
 
           <ConfigAdvancedDetails

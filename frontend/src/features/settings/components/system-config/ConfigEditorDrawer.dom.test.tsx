@@ -284,4 +284,68 @@ describe('ConfigEditorDrawer', () => {
     fireEvent.click(await screen.findByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith('BROKEN_SECRET'))
   })
+
+  it('同 key 列表刷新时不冲掉未保存草稿；无未保存修改时自动同步最新服务端值', () => {
+    const initial = makeItem({ key: 'SYNC_KEY', value: 'v1', updated_at: '2026-12-28T08:00:00Z' })
+    const { rerender } = render(
+      <ConfigEditorDrawer
+        item={initial}
+        categoryLabel="通用配置"
+        categories={CATEGORIES}
+        saving={false}
+        deleting={false}
+        onClose={vi.fn()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onDelete={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    // 1. 用户未改内容，服务端更新到 v2 → 自动同步最新值
+    rerender(
+      <ConfigEditorDrawer
+        item={makeItem({ key: 'SYNC_KEY', value: 'v2', updated_at: '2026-12-28T08:05:00Z' })}
+        categoryLabel="通用配置"
+        categories={CATEGORIES}
+        saving={false}
+        deleting={false}
+        onClose={vi.fn()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onDelete={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+    expect((screen.getByLabelText('配置值') as HTMLInputElement).value).toBe('v2')
+
+    // 2. 用户编辑草稿为 draft-local，此时收到同值新引用刷新 → 草稿保留且不误报外部更新
+    fireEvent.change(screen.getByLabelText('配置值'), { target: { value: 'draft-local' } })
+    rerender(
+      <ConfigEditorDrawer
+        item={makeItem({ key: 'SYNC_KEY', value: 'v2', updated_at: '2026-12-28T08:05:00Z' })}
+        categoryLabel="通用配置"
+        categories={CATEGORIES}
+        saving={false}
+        deleting={false}
+        onClose={vi.fn()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onDelete={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+    expect((screen.getByLabelText('配置值') as HTMLInputElement).value).toBe('draft-local')
+    expect(screen.getByText('有未保存更改（⌘S 保存）')).toBeTruthy()
+
+    // 3. 此时服务端被别处改为 v3 → 保留 draft-local 并在底栏提示覆盖风险
+    rerender(
+      <ConfigEditorDrawer
+        item={makeItem({ key: 'SYNC_KEY', value: 'v3', updated_at: '2026-12-28T08:10:00Z' })}
+        categoryLabel="通用配置"
+        categories={CATEGORIES}
+        saving={false}
+        deleting={false}
+        onClose={vi.fn()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onDelete={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+    expect((screen.getByLabelText('配置值') as HTMLInputElement).value).toBe('draft-local')
+    expect(screen.getByText('配置已在别处更新，保存将覆盖最新值（⌘S 保存）')).toBeTruthy()
+  })
 })
