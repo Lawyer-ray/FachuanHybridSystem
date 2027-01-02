@@ -316,6 +316,15 @@ _VERSION_FILE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\.md$")
 _GIT = shutil.which("git")
 
 
+def _clean_git_env() -> dict[str, str]:
+    """剥掉父进程（git pre-push hook）注入的 GIT_* 变量。
+
+    不剥掉的话，临时仓库里的 git 命令会作用到真实 worktree 的索引上（实测会把
+    真实索引替换成临时仓库的 10 个 changelog 文件），进而让后面的结构测试误报。
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _patch_ceiling_problems(versions: list[tuple[int, int, int]]) -> list[str]:
     """「逢十进一」：同一条线里第三位最大 10（`.11` 起就是没进位）。
 
@@ -731,8 +740,10 @@ def test_changelog_new_and_pack_end_to_end(tmp_path: Path) -> None:
     pack_script = REPO_ROOT / "scripts" / "changelog-pack.sh"
     assert new_script.is_file() and pack_script.is_file()
 
+    env = _clean_git_env()
+
     def git(*args: str, cwd: Path) -> str:
-        proc = subprocess.run([_GIT, *args], cwd=cwd, capture_output=True, text=True)
+        proc = subprocess.run([_GIT, *args], cwd=cwd, capture_output=True, text=True, env=env)
         assert proc.returncode == 0, f"git {' '.join(args)} 失败：{proc.stderr}"
         return proc.stdout
 
@@ -767,12 +778,14 @@ def test_changelog_new_and_pack_end_to_end(tmp_path: Path) -> None:
         cwd=repo,
         capture_output=True,
         text=True,
+        env=env,
     )
     p2 = subprocess.run(
         [bash, str(new_script), "--line", "docs", "--slug", "fix-gap", "--title", "碎片二"],
         cwd=repo,
         capture_output=True,
         text=True,
+        env=env,
     )
     assert p1.returncode == 0, p1.stderr
     assert p2.returncode == 0, p2.stderr
@@ -790,6 +803,7 @@ def test_changelog_new_and_pack_end_to_end(tmp_path: Path) -> None:
         cwd=repo,
         capture_output=True,
         text=True,
+        env=env,
     )
     assert pack.returncode == 0, pack.stderr
     assigned = [line.strip() for line in pack.stdout.splitlines() if line.strip()]
