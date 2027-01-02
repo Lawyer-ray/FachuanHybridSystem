@@ -75,14 +75,7 @@ from .material_schemas import (
 )
 from .number_schemas import CaseNumberIn, CaseNumberOut, CaseNumberUpdate
 from .party_schemas import CasePartyCreate, CasePartyIn, CasePartyOut, CasePartyUpdate
-from .readiness_schemas import (
-    CaseReadinessOut,
-    ConflictCheckOut,
-    ConflictHitOut,
-    MaterialSlotOut,
-    MaterialStatusOut,
-    ReadinessCheckOut,
-)
+from .readiness_schemas import CaseReadinessOut, MaterialSlotOut, MaterialStatusOut, ReadinessCheckOut
 from .supervising_authority_schemas import SupervisingAuthorityIn, SupervisingAuthorityOut, SupervisingAuthorityUpdate
 from .template_binding_schemas import (
     AvailableTemplateSchema,
@@ -181,10 +174,8 @@ __all__ = [
     "SuccessResponseSchema",
     "TemplateCategorySchema",
     "TemplateBindingSchema",
-    # 案件就绪度（材料齐备度 / 起诉答辩条件 / 利冲预检）
+    # 案件就绪度（材料齐备度 / 起诉答辩条件）
     "CaseReadinessOut",
-    "ConflictCheckOut",
-    "ConflictHitOut",
     "MaterialSlotOut",
     "MaterialStatusOut",
     "ReadinessCheckOut",

@@ -275,10 +275,23 @@ export function SegBtn({
   )
 }
 
-/** 右栏文字小动作（＋ 新增） */
-export function RailAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+/** 右栏文字小动作（＋ 新增 / 利冲复核） */
+export function RailAction({
+  onClick,
+  disabled,
+  children,
+}: {
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+}) {
   return (
-    <button type="button" className="rounded-tag text-meta text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:px-2" onClick={onClick}>
+    <button
+      type="button"
+      disabled={disabled}
+      className="cursor-pointer rounded-tag text-meta text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:px-2"
+      onClick={onClick}
+    >
       {children}
     </button>
   )

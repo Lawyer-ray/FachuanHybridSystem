@@ -25,7 +25,6 @@ vi.mock('@/lib/api', () => ({
 
 import {
   bindCaseTemplate,
-  checkCaseConflict,
   completeCaseReminder,
   createCaseNumber,
   createCaseParty,
@@ -71,7 +70,7 @@ describe('updateCase：PUT cases/{id} 裸 CaseUpdate', () => {
   })
 })
 
-describe('就绪度 / 材料齐备度 / 利冲预检', () => {
+describe('就绪度 / 材料齐备度', () => {
   it('GET {id}/readiness', async () => {
     const api = client('/api/v1/cases')
     const data = { case_id: 11, stage: '一审', mode: 'filing', checks: [], passed: 0, total: 0, ready: true }
@@ -82,18 +81,20 @@ describe('就绪度 / 材料齐备度 / 利冲预检', () => {
 
   it('GET {id}/material-status', async () => {
     const api = client('/api/v1/cases')
-    const data = { case_id: 11, slots: [], ok_count: 0, need_count: 0, missing_count: 0, stale_count: 0, ready: true }
+    const data = {
+      case_id: 11,
+      profile_key: 'sale',
+      profile_label: '买卖合同',
+      slots: [],
+      ok_count: 0,
+      need_count: 0,
+      missing_count: 0,
+      stale_count: 0,
+      ready: true,
+    }
     api.get.mockReturnValueOnce(respond(data))
     await expect(getCaseMaterialStatus(11)).resolves.toBe(data)
     expect(api.get).toHaveBeenCalledWith('11/material-status')
-  })
-
-  it('POST {id}/conflict-check', async () => {
-    const api = client('/api/v1/cases')
-    const data = { case_id: 11, checked_parties: 2, hits: [], blocked: false }
-    api.post.mockReturnValueOnce(respond(data))
-    await expect(checkCaseConflict(11)).resolves.toBe(data)
-    expect(api.post).toHaveBeenCalledWith('11/conflict-check')
   })
 })
 

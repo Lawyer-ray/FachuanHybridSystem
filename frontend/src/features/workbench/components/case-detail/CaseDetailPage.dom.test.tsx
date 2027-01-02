@@ -26,7 +26,6 @@ const api = vi.hoisted(() => ({
   listCaseRuns: vi.fn(),
   getCaseReadiness: vi.fn(),
   getCaseMaterialStatus: vi.fn(),
-  checkCaseConflict: vi.fn(),
   listCaseTemplateBindings: vi.fn(),
   listAvailableCaseTemplates: vi.fn(),
   bindCaseTemplate: vi.fn(),
@@ -50,6 +49,13 @@ vi.mock('../../api', async (importOriginal) => ({
 const copilot = vi.hoisted(() => ({
   context: null as { origin: string; refId: number; title: string } | null,
   pageHint: '',
+  openCopilot: vi.fn(),
+  prefillCopilot: vi.fn(),
+}))
+vi.mock('@/features/copilot/launch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/copilot/launch')>()),
+  openCopilot: copilot.openCopilot,
+  prefillCopilot: copilot.prefillCopilot,
 }))
 vi.mock('@/features/copilot/store', () => ({
   useCopilot: {
@@ -261,6 +267,8 @@ beforeEach(() => {
   })
   api.getCaseMaterialStatus.mockResolvedValue({
     case_id: 11,
+    profile_key: 'loan',
+    profile_label: '借款/金融借贷',
     ok_count: 1,
     need_count: 2,
     missing_count: 1,
@@ -273,7 +281,6 @@ beforeEach(() => {
   })
   api.listCaseTemplateBindings.mockResolvedValue({ categories: [], total_count: 0 })
   api.listAvailableCaseTemplates.mockResolvedValue([])
-  api.checkCaseConflict.mockResolvedValue({ case_id: 11, checked_parties: 2, hits: [], blocked: false })
 })
 
 afterEach(() => {
@@ -343,11 +350,12 @@ describe('CaseDetailPage 概览与页签', () => {
     expect(screen.queryByRole('link', { name: /回到项目/ })).toBeNull()
   })
 
-  it('默认展示概览页签：就绪度 / 材料齐备度 / 利冲 / 基本信息 / 案号 / 当事人 / 律师都在，页签条有六个页签', async () => {
+  it('默认展示概览页签：就绪度 / 材料齐备度 / 基本信息 / 案号 / 当事人 / 律师都在，不含利冲与假 Agent 面板，页签条有六个页签', async () => {
     setupUi()
     expect(await screen.findByText('案件就绪度')).toBeTruthy()
     expect(screen.getByText('材料齐备度')).toBeTruthy()
-    expect(screen.getByText('利益冲突预检')).toBeTruthy()
+    expect(screen.queryByText('利益冲突预检')).toBeNull()
+    expect(screen.queryByTestId('case-agent-panel')).toBeNull()
     expect(screen.getByText('基本信息')).toBeTruthy()
     expect(screen.getByText(/案号 · 1/)).toBeTruthy()
     expect(screen.getAllByText(/当事人 · 2/).length).toBeGreaterThan(0)
@@ -355,6 +363,13 @@ describe('CaseDetailPage 概览与页签', () => {
     for (const label of ['概览', '日志', '卷宗', '证据', '回传核对', '文书模板']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
+    // 页头「问 Bot」走全局真实 Bot（携带本案上下文）
+    fireEvent.click(screen.getByRole('button', { name: /问 Bot/ }))
+    expect(copilot.openCopilot).toHaveBeenCalledWith({
+      origin: 'case',
+      refId: 11,
+      title: '某银行诉某公司金融借款合同纠纷',
+    })
   })
 
   it('就绪度卡展示校验项与「有缺口 / 就绪」徽标；材料齐备度卡展示槽位状态', async () => {
@@ -410,13 +425,19 @@ describe('CaseDetailPage 概览与页签', () => {
 })
 
 describe('CaseDetailPage 右栏与同项目导航', () => {
-  it('右栏列出当事人（我方/对方）、办案律师与同项目其他案件链接', async () => {
+  it('概览页右栏精简去重（不重复展示案件事实/办案律师），切到「日志」等其他页签后右栏完整展示当事人、办案律师与同项目其他案件', async () => {
     setupUi()
     await screen.findByRole('heading', { level: 1 })
     const siblingLinks = screen.getAllByRole('link', { name: /二审案/ })
     expect(siblingLinks.length).toBeGreaterThan(0)
     expect(siblingLinks[0]!.getAttribute('href')).toBe('/projects/7/cases/12')
-    expect(screen.getByText('办案律师')).toBeTruthy()
+    // 概览页右栏不重复渲染「案件事实」（基本信息卡已有）
+    expect(screen.queryByText('案件事实')).toBeNull()
+
+    // 切到「日志」页签后，右栏恢复完整速查（当事人 / 办案律师 / 案件事实）
+    fireEvent.click(screen.getByRole('tab', { name: '日志' }))
+    expect(await screen.findByText('办案律师')).toBeTruthy()
+    expect(screen.getByText('案件事实')).toBeTruthy()
     expect(screen.getAllByText('某银行').length).toBeGreaterThan(0)
     expect(screen.getAllByText('我方').length).toBeGreaterThan(0)
     expect(screen.getAllByText('对方').length).toBeGreaterThan(0)

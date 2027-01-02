@@ -26,6 +26,7 @@ export function CaseDetailRail({
   deadlines,
   reminders,
   today,
+  compact = false,
   onAddDue,
 }: {
   raw: CaseListItem
@@ -34,6 +35,12 @@ export function CaseDetailRail({
   deadlines: Deadline[]
   reminders: ReminderOut[]
   today: Date
+  /**
+   * 概览页签已渲染可编辑的「基本信息 / 当事人 / 办案律师」卡时传 true，
+   * 右栏只保留「期限 / 日志提醒 / 法院联系人」，避免同屏左右重复展示同一份信息；
+   * 切到日志 / 卷宗 / 证据等其他页签时传 false，右栏完整提供速查信息。
+   */
+  compact?: boolean
   /** 新增期限入口；孤案（无合同）不传——提醒归属二选一里没有可用合同可选 */
   onAddDue?: () => void
 }) {
@@ -105,7 +112,7 @@ export function CaseDetailRail({
         )}
       </RailSection>
 
-      {partyGroups.length > 0 && (
+      {!compact && partyGroups.length > 0 && (
         <RailSection title={`当事人 · ${partyGroups.reduce((n, g) => n + g.people.length, 0)}`}>
           {partyGroups.map((g) => (
             <div key={g.status} className="border-b border-border-light py-1.5 last:border-b-0">
@@ -172,7 +179,7 @@ export function CaseDetailRail({
         </RailSection>
       )}
 
-      {lawyers.length > 0 && (
+      {!compact && lawyers.length > 0 && (
         <RailSection title="办案律师">
           {lawyers.map((l) => (
             <div key={l.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1 text-body">
@@ -188,7 +195,7 @@ export function CaseDetailRail({
         </RailSection>
       )}
 
-      {facts.length > 0 && (
+      {!compact && facts.length > 0 && (
         <RailSection title="案件事实">
           <div className="grid grid-cols-1">
             {facts.map(([k, v]) => (

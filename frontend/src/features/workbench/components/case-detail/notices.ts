@@ -1,35 +1,10 @@
 /**
- * 案件独立页「就绪度 / 利冲 / 模板 / 案号」四块纯展示逻辑的文案与档位映射。
+ * 案件独立页「就绪度 / 材料齐备度 / 案号」纯展示逻辑的文案与档位映射。
  *
- * 与 `conflict-domain.ts` 同一纪律：把「后端枚举 → 界面档位」收敛在一处，组件只读。
- * 特别是**利冲三档**（red / yellow / neutral）与**材料槽位四档**（ok / stale / miss / na），
- * 文案写错就会诱导律师把「没查成 / 疑似」当成「无冲突」或「不缺件」。
+ * 利益冲突审查属于项目（合同）层面，其档位映射统一在 `workbench/conflict-domain.ts`。
  */
 
 import type { Tone } from '@/lib/tone'
-
-/* ---- 利冲预检（POST /cases/{id}/conflict-check 的 ConflictHitOut.level） ---- */
-export interface ConflictLevelMeta {
-  tone: Tone
-  label: string
-  hint: string
-}
-
-export const CONFLICT_LEVEL_META: Record<string, ConflictLevelMeta> = {
-  red: { tone: 'red', label: '确定冲突', hint: '同名且证件号相同 —— 同一人出现在对方阵营，必须停' },
-  yellow: { tone: 'yellow', label: '疑似冲突', hint: '同名但证件号不同 —— 疑似重名，需律师复核' },
-  neutral: { tone: 'neutral', label: '无法自动判定', hint: '同名但缺少证件号，提示补全资料，不是冲突' },
-}
-
-export function conflictLevelMeta(level: string): ConflictLevelMeta {
-  return (
-    CONFLICT_LEVEL_META[level] ?? {
-      tone: 'neutral',
-      label: level || '未知档位',
-      hint: '后端返回了未登记的档位，按需人工复核处理',
-    }
-  )
-}
 
 /* ---- 材料齐备度（MaterialSlotOut.status） ---- */
 export interface MaterialSlotMeta {
@@ -59,7 +34,26 @@ export function readinessModeLabel(mode: string): string {
   return READINESS_MODE_LABEL[mode] ?? mode
 }
 
-/** 一条就绪度校验项：`ok=false` 的才需要显眼，`field` 非空时展示「依据字段」作为回溯源 */
+/** 把后端模型字段路径翻成律师可读的中文数据源名称，避免在界面裸露代码路径 */
+const READINESS_FIELD_LABELS: Record<string, string> = {
+  'Case.parties[].legal_status': '当事人登记',
+  'Case.supervising_authorities[]': '管辖法院',
+  'Case.start_date': '收案日期',
+  CaseMaterial: '已归案材料',
+  'Case.target_amount': '涉案金额',
+  'Case.previous_case': '前序案件',
+  'Case.case_numbers[]': '案号登记',
+  'CaseNumber.document_name': '裁判文书',
+  parties: '当事人登记',
+  supervising_authorities: '管辖法院',
+}
+
+export function readinessFieldLabel(field: string): string {
+  const key = field.trim()
+  if (!key) return ''
+  return READINESS_FIELD_LABELS[key] ?? key
+}
+
 export function readinessSummary(passed: number, total: number): string {
   if (total === 0) return '本阶段暂无专项校验'
   if (passed === total) return `全部通过（${passed}/${total}）`

@@ -1,9 +1,12 @@
-"""案件就绪度 / 材料齐备度 / 利益冲突预检的 schema.
+"""案件就绪度 / 材料齐备度的 schema.
 
-三个能力都是「律师在决定下一步动作前必须看到的判断依据」，
+两个能力都是「律师在决定下一步动作前必须看到的判断依据」，
 共同点是：**机器只给结论与出处，不代替人做决定**。
-所以每个结果都带 `why`（依据）与 `source`（字段/表名），
+所以每个结果都带 `reason` / `detail` 与 `field`，
 让律师能核对「你凭什么这么说」，而不是只看到一个红绿灯。
+
+说明：利益冲突审查属于项目（合同）立项层面的风控能力，统一归口
+`POST /api/v1/contracts/conflicts/check`（律所 OA 利冲预检），不再混入案件就绪度。
 """
 
 from __future__ import annotations
@@ -33,13 +36,17 @@ class MaterialSlotOut(Schema):
 
 
 class MaterialStatusOut(Schema):
-    """案件材料齐备度总览（对应原型「本案材料齐备」那一行）。
+    """案件材料齐备度总览（按案件阶段 + 案由分流规则核对）。
 
     为什么 single 值要单独给：律师最常问的是「这件能不能递」，
-    一个布尔判断比 6 个槽位更好用；槽位则回答「还差哪一项」。
+    一个布尔判断比多个槽位更好用；槽位则回答「还差哪一项」。
+    `profile_key` / `profile_label` 明确标出命中的规则模板，避免律师误以为是 AI
+    动态推理或被套错案由模板。
     """
 
     case_id: int
+    profile_key: str = ""
+    profile_label: str = ""
     slots: list[MaterialSlotOut]
     ok_count: int
     need_count: int
@@ -70,9 +77,9 @@ class ReadinessCheckOut(Schema):
 class CaseReadinessOut(Schema):
     """案件就绪度（起诉条件 / 答辩条件）。
 
-    **按 current_stage 给不同的一组**，这是原型 case-draft 页的核心：
-      一审未立案 → 起诉条件（主体/管辖/时效/材料/金额/利冲）
-      二审        → 答辩条件（上诉理由/一审判决支撑/答辩期限）
+    **按 current_stage 给不同的一组**：
+      一审未立案 → 起诉条件（主体/管辖/时效/材料/金额）
+      二审        → 答辩条件（前序案件/二审案号/一审判决书/材料）
     两组问的问题完全不同，混在一张表里律师不知道该看哪几行。
     """
 
@@ -86,36 +93,3 @@ class CaseReadinessOut(Schema):
     total: int
     ready: bool
     """ready = 全部通过（缺件类为硬阻塞；提醒类不计入阻塞）"""
-
-
-# ───────────────────────── 利益冲突预检 ─────────────────────────
-
-
-class ConflictHitOut(Schema):
-    """一条潜在冲突。
-
-    level 三档与原型一致：
-      red       同名 + 证件号相同 → 确定冲突，必须停
-      yellow    同名但证件号不同 → 疑似，需人工复核
-      neutral   无证件号可比对 → 提示，通常是历史数据不全
-    """
-
-    level: Literal["red", "yellow", "neutral"]
-    party_name: str
-    legal_status: str
-    matched_client_id: int | None = None
-    matched_client_name: str = ""
-    matched_case_id: int | None = None
-    matched_case_name: str = ""
-    #: 命中项指向的案件对提问者是否可见。不可见时上面两个字段被涤空（2026-11-23 G9 脱敏）。
-    matched_case_visible: bool = True
-    reason: str = ""
-    id_matched: bool = False
-
-
-class ConflictCheckOut(Schema):
-    case_id: int
-    checked_parties: int
-    hits: list[ConflictHitOut]
-    blocked: bool
-    """blocked = 存在 red 级命中，后续动作应被阻断（由前端执行）"""

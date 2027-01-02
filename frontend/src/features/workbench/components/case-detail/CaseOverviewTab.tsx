@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, RotateCcw } from 'lucide-react'
 
 import { caseDetail } from '@/app/paths'
 
@@ -12,7 +12,7 @@ import { BasicInfoCard } from './CaseBasicInfoCard'
 import { LawyersCard } from './CaseLawyersCard'
 import { CaseNumbersCard } from './CaseNumbersCard'
 import { PartiesCard } from './CasePartiesCard'
-import { ConflictCard, MaterialStatusCard, ReadinessCard } from './CaseReadinessCards'
+import { MaterialStatusCard, ReadinessCard } from './CaseReadinessCards'
 import { LedgerTable, type LedgerColumnSpec, type LedgerSort } from './LedgerTable'
 import {
   LEDGER_COLUMN_SPECS,
@@ -34,7 +34,6 @@ import {
 
 const BLOCK_LABELS: Record<OverviewBlockId, string> = {
   'readiness-material': '就绪与材料',
-  conflict: '利冲预检',
   basic: '基本信息',
   numbers: '案号',
   parties: '当事人',
@@ -119,15 +118,15 @@ function sortCases(rows: CaseListItem[], sort: LedgerSort | null): CaseListItem[
 }
 
 /**
- * 案件独立页「概览」页签：就绪度（起诉/答辩条件）· 材料齐备度 · 利冲预检 ·
+ * 案件独立页「概览」页签：就绪度（起诉/答辩条件）· 材料齐备度 ·
  * 基本信息（可编辑）· 案号 · 当事人 · 办案律师 · 案件清单（同项目案件宽表）。
  *
- * 这几块在项目页里没有位置（案件卡要在一屏里塞日志/文件夹/证据），但「这个案子现在
- * 能不能递、还缺什么、有没有冲突」是律师最先要看的答案——后端 `cases` 域早已提供
- * 三个只读判断端点，这里第一次把结论摆到律师面前。
- *
- * 块顺序可自定义（上移 / 下移，首块「就绪与材料」钉死不可移动），按律师习惯持久化到
- * localStorage；「恢复默认顺序」一键回到默认布局。
+ * 说明：
+ * - 利益冲突审查属于项目（合同）层面，已归位到项目立项/编辑/项目详情页，不再混入案件页。
+ * - 根容器自带 `@container`：首块两栏（`@min-[680px]:grid-cols-2`）按概览列自身净宽判断，
+ *   不再误用 `<main>` 宽度导致窄列下把就绪度与材料卡挤成细条。
+ * - 块顺序支持显式进入「调整顺序」模式编辑（不常驻悬浮 `↑ ↓` 胶囊遮挡卡片顶边），
+ *   默认状态下顶部与右栏 `CaseDetailRail` 齐平。
  */
 export function CaseOverviewTab({
   raw,
@@ -142,6 +141,7 @@ export function CaseOverviewTab({
   onChanged: () => void
 }) {
   const [order, setOrder] = useState<OverviewBlockId[]>(() => loadOrder())
+  const [sorting, setSorting] = useState(false)
   const [ledgerState, setLedgerState] = useState<LedgerColumnState>(() => loadColumnState())
   const [ledgerSort, setLedgerSort] = useState<LedgerSort | null>(null)
 
@@ -153,8 +153,6 @@ export function CaseOverviewTab({
     saveColumnState(ledgerState)
   }, [ledgerState])
 
-  // 同项目案件：与 `useCaseDetail.siblingsQ` 共用 cache key，不额外发请求；
-  // 无项目（孤案）或请求失败/为空时回落成单条本案。
   const contractId = raw.contract_id ?? null
   const casesQ = useQuery({
     queryKey: workbenchKeys.contractCases(contractId ?? 0),
@@ -167,17 +165,20 @@ export function CaseOverviewTab({
     return sortCases(list, ledgerSort)
   }, [casesQ.data, raw, ledgerSort])
 
+  const isCustomOrder = useMemo(() => {
+    const def = defaultOrder()
+    return order.length !== def.length || order.some((id, i) => id !== def[i])
+  }, [order])
+
   function renderBlock(id: OverviewBlockId) {
     switch (id) {
       case 'readiness-material':
         return (
-          <div className="grid gap-[18px] @min-[980px]:grid-cols-2">
+          <div className="grid gap-[18px] @min-[680px]:grid-cols-2">
             <ReadinessCard caseId={caseId} />
-            <MaterialStatusCard caseId={caseId} />
+            <MaterialStatusCard caseId={caseId} caseName={raw.name} />
           </div>
         )
-      case 'conflict':
-        return <ConflictCard caseId={caseId} />
       case 'basic':
         return <BasicInfoCard raw={raw} contract={contract} caseId={caseId} onChanged={onChanged} />
       case 'numbers':
@@ -210,53 +211,70 @@ export function CaseOverviewTab({
     const idx = order.indexOf(id)
     if (idx < 0) return false
     const target = idx + delta
-    // 不低于 1：首格永远留给钉住的块
     return target >= 1 && target < order.length
   }
 
   return (
-    <div className="space-y-[18px]">
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={() => setOrder(defaultOrder())}
-          className="cursor-pointer rounded-tag px-1 py-0.5 text-small text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-2"
-        >
-          恢复默认顺序
-        </button>
-      </div>
+    <div className="@container space-y-[18px]">
       {order.map((id) => {
         const label = BLOCK_LABELS[id]
+        const movable = id !== PINNED_FIRST
         const upDisabled = !canMove(id, -1)
         const downDisabled = !canMove(id, 1)
         return (
-          <div key={id} className="relative" data-overview-block={id}>
-            <div className="absolute -top-3 right-2 z-10 flex items-center gap-0.5 rounded-ctl border border-border bg-card px-0.5">
-              <button
-                type="button"
-                aria-label={`上移 ${label}`}
-                title={`上移 ${label}`}
-                disabled={upDisabled}
-                onClick={() => setOrder((prev) => moveBlock(prev, id, -1))}
-                className="grid size-6 cursor-pointer place-items-center rounded-tag text-muted-foreground outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground pointer-coarse:size-11"
-              >
-                <ArrowUp className="size-3" aria-hidden />
-              </button>
-              <button
-                type="button"
-                aria-label={`下移 ${label}`}
-                title={`下移 ${label}`}
-                disabled={downDisabled}
-                onClick={() => setOrder((prev) => moveBlock(prev, id, 1))}
-                className="grid size-6 cursor-pointer place-items-center rounded-tag text-muted-foreground outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground pointer-coarse:size-11"
-              >
-                <ArrowDown className="size-3" aria-hidden />
-              </button>
-            </div>
+          <div key={id} className="space-y-1.5" data-overview-block={id}>
+            {sorting && movable && (
+              <div className="flex items-center justify-between rounded-ctl border border-border-light bg-secondary px-3 py-1 text-meta text-muted-foreground">
+                <span>{label}</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`上移 ${label}`}
+                    title={`上移 ${label}`}
+                    disabled={upDisabled}
+                    onClick={() => setOrder((prev) => moveBlock(prev, id, -1))}
+                    className="grid size-6 cursor-pointer place-items-center rounded-tag text-muted-foreground outline-none transition-colors hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-30 pointer-coarse:size-11"
+                  >
+                    <ArrowUp className="size-3" aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`下移 ${label}`}
+                    title={`下移 ${label}`}
+                    disabled={downDisabled}
+                    onClick={() => setOrder((prev) => moveBlock(prev, id, 1))}
+                    className="grid size-6 cursor-pointer place-items-center rounded-tag text-muted-foreground outline-none transition-colors hover:bg-card hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-30 pointer-coarse:size-11"
+                  >
+                    <ArrowDown className="size-3" aria-hidden />
+                  </button>
+                </div>
+              </div>
+            )}
             {renderBlock(id)}
           </div>
         )
       })}
+
+      <div className="flex items-center justify-end gap-3 pt-1">
+        {(sorting || isCustomOrder) && (
+          <button
+            type="button"
+            onClick={() => setOrder(defaultOrder())}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-tag px-1.5 py-0.5 text-meta text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-2"
+          >
+            <RotateCcw className="size-3" aria-hidden />
+            恢复默认顺序
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setSorting((v) => !v)}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-tag px-1.5 py-0.5 text-meta text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:px-2"
+        >
+          <ArrowUpDown className="size-3" aria-hidden />
+          {sorting ? '完成排序' : '调整顺序'}
+        </button>
+      </div>
     </div>
   )
 }

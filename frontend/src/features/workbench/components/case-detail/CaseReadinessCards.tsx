@@ -1,13 +1,18 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
-import { toast } from 'sonner'
+import { useQuery } from '@tanstack/react-query'
+import { RefreshCw, Sparkles } from 'lucide-react'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
 import { StatusBadge } from '@/components/shared/StatusBadge'
+import { prefillCopilot } from '@/features/copilot/launch'
 import { errMessage } from '@/lib/errors'
 
-import { checkCaseConflict, getCaseMaterialStatus, getCaseReadiness } from '../../api'
-import { conflictLevelMeta, materialSlotMeta, readinessModeLabel, readinessSummary } from './notices'
+import { getCaseMaterialStatus, getCaseReadiness } from '../../api'
+import {
+  materialSlotMeta,
+  readinessFieldLabel,
+  readinessModeLabel,
+  readinessSummary,
+} from './notices'
 import { SectionCard } from './SectionCard'
 
 /* ───────────────────────── 就绪度 ───────────────────────── */
@@ -25,7 +30,7 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
         <button
           type="button"
           onClick={() => void q.refetch()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
+          className="flex cursor-pointer items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
         >
           <RefreshCw className={q.isFetching ? 'size-3 animate-spin' : 'size-3'} aria-hidden /> 刷新
         </button>
@@ -36,13 +41,17 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
       ) : q.isError ? (
         <div className="text-small text-muted-foreground">
           就绪度读取失败：{errMessage(q.error, '请稍后重试')}
-          <button type="button" className="ml-2 underline pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={() => void q.refetch()}>
+          <button
+            type="button"
+            className="ml-2 cursor-pointer underline pointer-coarse:min-h-11 pointer-coarse:px-2"
+            onClick={() => void q.refetch()}
+          >
             重试
           </button>
         </div>
       ) : (
         <>
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-small">
+          <div className="mb-2.5 flex flex-wrap items-center gap-2 text-small">
             <StatusBadge tone={q.data.ready ? 'green' : 'yellow'}>
               {q.data.ready ? '就绪' : '有缺口'}
             </StatusBadge>
@@ -56,24 +65,34 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
             </p>
           ) : (
             <ul className="space-y-1.5">
-              {q.data.checks.map((c) => (
-                <li key={c.key} className="flex items-start gap-2 text-small leading-[1.6]">
-                  <span
-                    aria-hidden
-                    className={
-                      'mt-[6px] size-[6px] flex-none rounded-full ' +
-                      (c.ok ? 'bg-status-green' : 'bg-status-yellow')
-                    }
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className={c.ok ? 'text-secondary-foreground' : 'font-[600] text-foreground'}>
-                      {c.label}
+              {q.data.checks.map((c) => {
+                const sourceLabel = c.field ? readinessFieldLabel(c.field) : ''
+                return (
+                  <li key={c.key} className="flex items-start gap-2 text-small leading-[1.6]">
+                    <span
+                      aria-hidden
+                      className={
+                        'mt-[7px] size-[6px] flex-none rounded-full ' +
+                        (c.ok ? 'bg-status-green' : 'bg-status-yellow')
+                      }
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className={c.ok ? 'text-secondary-foreground' : 'font-[600] text-foreground'}>
+                        {c.label}
+                      </span>
+                      {c.detail && <span className="ml-1.5 text-meta text-muted-foreground">{c.detail}</span>}
+                      {sourceLabel && (
+                        <span
+                          className="ml-1.5 text-micro text-muted-foreground"
+                          title={c.field ? `数据字段：${c.field}` : undefined}
+                        >
+                          · {sourceLabel}
+                        </span>
+                      )}
                     </span>
-                    {c.detail && <span className="ml-1.5 text-meta text-muted-foreground">{c.detail}</span>}
-                    {c.field && <span className="ml-1.5 text-micro text-muted-foreground">依据 {c.field}</span>}
-                  </span>
-                </li>
-              ))}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </>
@@ -84,23 +103,43 @@ export function ReadinessCard({ caseId }: { caseId: number }) {
 
 /* ───────────────────────── 材料齐备度 ───────────────────────── */
 
-export function MaterialStatusCard({ caseId }: { caseId: number }) {
+const AGENT_MATERIAL_AUDIT_PROMPT =
+  '请结合本案案由、卷宗文件与已上传材料，逐项梳理起诉/抗辩所需核心证据与缺口材料清单，并说明每项缺失对立案或举证的影响。'
+
+export function MaterialStatusCard({ caseId, caseName }: { caseId: number; caseName?: string }) {
   const q = useQuery({
     queryKey: ['workbench', 'case-material-status', caseId],
     queryFn: () => getCaseMaterialStatus(caseId),
     staleTime: 60_000,
   })
+  const askAgentAudit = () => {
+    prefillCopilot(AGENT_MATERIAL_AUDIT_PROMPT, {
+      origin: 'case',
+      refId: caseId,
+      title: caseName || `案件 #${caseId}`,
+    })
+  }
   return (
     <SectionCard
       title="材料齐备度"
       action={
-        <button
-          type="button"
-          onClick={() => void q.refetch()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
-        >
-          <RefreshCw className={q.isFetching ? 'size-3 animate-spin' : 'size-3'} aria-hidden /> 刷新
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={askAgentAudit}
+            title="打开右侧全局 Bot，结合本案卷宗做 AI 深度材料核查"
+            className="flex cursor-pointer items-center gap-1 text-meta font-[550] text-secondary-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
+          >
+            <Sparkles className="size-3" aria-hidden /> Agent 核查
+          </button>
+          <button
+            type="button"
+            onClick={() => void q.refetch()}
+            className="flex cursor-pointer items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2"
+          >
+            <RefreshCw className={q.isFetching ? 'size-3 animate-spin' : 'size-3'} aria-hidden /> 刷新
+          </button>
+        </div>
       }
     >
       {q.isPending ? (
@@ -108,13 +147,17 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
       ) : q.isError ? (
         <div className="text-small text-muted-foreground">
           材料齐备度读取失败：{errMessage(q.error, '请稍后重试')}
-          <button type="button" className="ml-2 underline pointer-coarse:min-h-11 pointer-coarse:px-2" onClick={() => void q.refetch()}>
+          <button
+            type="button"
+            className="ml-2 cursor-pointer underline pointer-coarse:min-h-11 pointer-coarse:px-2"
+            onClick={() => void q.refetch()}
+          >
             重试
           </button>
         </div>
       ) : (
         <>
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-small">
+          <div className="mb-2.5 flex flex-wrap items-center gap-2 text-small">
             <StatusBadge tone={q.data.ready ? 'green' : 'red'}>
               {q.data.ready ? '可递立案' : `缺 ${q.data.missing_count} 项`}
             </StatusBadge>
@@ -122,8 +165,13 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
               齐 {q.data.ok_count} / 需 {q.data.need_count}
               {q.data.stale_count > 0 ? ` · 待更新 ${q.data.stale_count}` : ''}
             </span>
+            {q.data.profile_label && (
+              <span className="rounded-tag border border-border-light bg-secondary px-1.5 py-px text-micro text-muted-foreground">
+                {q.data.profile_label}规则
+              </span>
+            )}
           </div>
-          <ul className="space-y-1">
+          <ul className="space-y-1.5">
             {q.data.slots.map((s) => {
               const meta = materialSlotMeta(s.status)
               return (
@@ -144,74 +192,10 @@ export function MaterialStatusCard({ caseId }: { caseId: number }) {
               )
             })}
           </ul>
+          <p className="mt-2.5 border-t border-border-light pt-2 text-micro text-muted-foreground">
+            基于已归案材料名称按案由规则快速匹配；需结合卷宗全文研判请点右上角「Agent 核查」。
+          </p>
         </>
-      )}
-    </SectionCard>
-  )
-}
-
-/* ───────────────────────── 利冲预检 ───────────────────────── */
-
-export function ConflictCard({ caseId }: { caseId: number }) {
-  const m = useMutation({
-    mutationFn: () => checkCaseConflict(caseId),
-    onError: (e) => toast.error(errMessage(e, '利冲预检失败，请重试')),
-  })
-  const data = m.data
-  return (
-    <SectionCard
-      title="利益冲突预检"
-      action={
-        <button
-          type="button"
-          disabled={m.isPending}
-          onClick={() => m.mutate()}
-          className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2"
-        >
-          {m.isPending && <Loader2 className="size-3 animate-spin" aria-hidden />}
-          {m.isPending ? '正在比对…' : data ? '重新检查' : '开始检查'}
-        </button>
-      }
-    >
-      {!data ? (
-        <p className="text-small text-muted-foreground">
-          把本案当事人与既有客户 / 在办案件比对（同名+证件号同 → 确定冲突；同名不同证件号 → 疑似，需人工复核）。
-          点右上角「开始检查」。
-        </p>
-      ) : data.blocked ? (
-        <div className="mb-2 flex items-center gap-2 rounded-card border border-destructive/30 bg-destructive/5 px-3 py-2 text-small text-destructive">
-          <ShieldAlert className="size-4 flex-none" aria-hidden />
-          存在确定冲突（{data.hits.filter((h) => h.level === 'red').length} 条），请先停手并走利冲审批。
-        </div>
-      ) : (
-        <p className="mb-2 text-small text-secondary-foreground">
-          已比对 {data.checked_parties} 位当事人，
-          {data.hits.length === 0 ? '未发现同名冲突。' : `有 ${data.hits.length} 条提示需人工核对。`}
-        </p>
-      )}
-      {data && data.hits.length > 0 && (
-        <ul className="space-y-2">
-          {data.hits.map((h, i) => {
-            const meta = conflictLevelMeta(h.level)
-            return (
-              <li key={i} className="rounded-card border border-border-light px-3 py-2 text-small">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge tone={meta.tone} size="xs">
-                    {meta.label}
-                  </StatusBadge>
-                  <span className="font-[600] text-secondary-foreground">{h.party_name}</span>
-                  <span className="text-meta text-muted-foreground">{h.legal_status}</span>
-                  {h.matched_case_name && (
-                    <span className="ml-auto min-w-0 break-words text-meta text-muted-foreground max-[680px]:ml-0">
-                      命中案件：{h.matched_case_name}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 text-meta leading-[1.55] text-muted-foreground">{h.reason || meta.hint}</div>
-              </li>
-            )
-          })}
-        </ul>
       )}
     </SectionCard>
   )
