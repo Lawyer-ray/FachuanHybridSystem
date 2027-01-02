@@ -5,8 +5,6 @@ import { CaseVerifyCard } from '@/features/material-prep'
 import { caseLogCapture } from '../deal-detail/case-log-capture'
 import type { FolderEntryMutation } from '../deal-detail/folder-tree-types'
 import type { CaseListItem } from '../../types'
-import { CaseDetailFolder } from './CaseDetailFolder'
-import { CaseLogsPanel } from './CaseLogsPanel'
 import { CaseOverviewTab } from './CaseOverviewTab'
 import { CaseTemplatesCard } from './CaseTemplatesCard'
 
@@ -53,7 +51,7 @@ export function CaseDetailTabBar({
           </button>
         ))}
       </div>
-      {(tab === 'overview' || tab === 'logs') && (
+      {tab === 'overview' && (
         <button
           type="button"
           onClick={onToggleLog}
@@ -70,8 +68,8 @@ export function CaseDetailTabBar({
 /**
  * 案件详情页左主列内容区：记日志快捷条 + 当前激活页签内容。
  *
- * 页签顺序按律师办案时的阅读习惯：概览（就绪度/材料/案件清单；档案卡归位右栏）→
- * 日志（大事记）→ 卷宗 → 证据 → 回传核对 → 文书模板。
+ * 页签顺序按律师办案时的阅读习惯：概览（就绪度/材料/卷宗与 OnlyOffice/日志；档案卡归位右栏）
+ * → 证据 → 回传核对 → 文书模板。
  */
 export function CaseDetailTabs({
   tab,
@@ -113,15 +111,12 @@ export function CaseDetailTabs({
         </div>
       )}
 
-      {tab === 'overview' && <CaseOverviewTab raw={raw} caseId={caseId} />}
-      {tab === 'logs' && (
-        <section className="rounded-panel border border-border bg-card">
-          <CaseLogsPanel raw={raw} onOpenAttachment={onOpenAttachment} onChanged={onChanged} />
-        </section>
-      )}
-      {tab === 'folder' && (
-        <CaseDetailFolder
+      {tab === 'overview' && (
+        <CaseOverviewTab
+          raw={raw}
           caseId={caseId}
+          onChanged={onChanged}
+          onOpenAttachment={onOpenAttachment}
           onOpenFile={onOpenFile}
           selectedSubpath={selectedSubpath}
           onFolderMutated={onFolderMutated}

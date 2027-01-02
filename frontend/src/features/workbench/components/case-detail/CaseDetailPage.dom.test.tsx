@@ -324,9 +324,11 @@ describe('CaseDetailPage 加载与页头', () => {
 })
 
 describe('CaseDetailPage 概览与页签', () => {
-  it('深链 ?tab=logs 直接打开日志页签；脏值回落概览', async () => {
-    setupUi('/projects/7/cases/11?tab=logs')
+  it('旧深链 ?tab=logs 与脏值 ?tab=bogus 均回落概览，同时可见日志与就绪度', async () => {
+    const first = setupUi('/projects/7/cases/11?tab=logs')
     expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
+    expect(await screen.findByText('案件就绪度')).toBeTruthy()
+    first.unmount()
     setupUi('/projects/7/cases/11?tab=bogus')
     expect(await screen.findAllByText('案件就绪度')).toBeTruthy()
   })
@@ -350,19 +352,24 @@ describe('CaseDetailPage 概览与页签', () => {
     expect(screen.queryByRole('link', { name: /回到项目/ })).toBeNull()
   })
 
-  it('默认展示概览页签：就绪度 / 材料齐备度 / 基本信息 / 案号 / 当事人 / 律师都在，不含利冲与假 Agent 面板，页签条有六个页签', async () => {
+  it('默认展示概览工作台：就绪度 / 材料齐备度 / 卷宗文件夹 / 日志 / 基本信息 / 案号 / 当事人 / 律师都在，不含利冲与假 Agent 面板，页签条有四个页签', async () => {
     setupUi()
     expect(await screen.findByText('案件就绪度')).toBeTruthy()
     expect(screen.getByText('材料齐备度')).toBeTruthy()
+    expect(await screen.findByText('卷宗文件夹')).toBeTruthy()
+    expect(screen.getAllByText('收到法院送达的开庭传票').length).toBeGreaterThan(0)
     expect(screen.queryByText('利益冲突预检')).toBeNull()
     expect(screen.queryByTestId('case-agent-panel')).toBeNull()
     expect(screen.getByText('基本信息')).toBeTruthy()
     expect(screen.getByText(/案号 · 1/)).toBeTruthy()
     expect(screen.getAllByText(/当事人 · 2/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/办案律师 · 1/).length).toBeGreaterThan(0)
-    for (const label of ['概览', '日志', '卷宗', '证据', '回传核对', '文书模板']) {
-      expect(screen.getByRole('tab', { name: label })).toBeTruthy()
-    }
+    expect(screen.getAllByRole('tab').map((el) => el.textContent)).toEqual([
+      '概览',
+      '证据',
+      '回传核对',
+      '文书模板',
+    ])
     // 页头「问 Bot」走全局真实 Bot（携带本案上下文）
     fireEvent.click(screen.getByRole('button', { name: /问 Bot/ }))
     expect(copilot.openCopilot).toHaveBeenCalledWith({
@@ -382,15 +389,12 @@ describe('CaseDetailPage 概览与页签', () => {
     expect(screen.getByText('缺件')).toBeTruthy()
   })
 
-  it('切到「日志」展示时间轴与日志编辑/删除入口；「卷宗」「证据」「回传核对」「文书模板」各自挂对应面板', async () => {
+  it('概览直接展示日志与卷宗；「证据」「回传核对」「文书模板」各自挂对应面板', async () => {
     setupUi()
     await screen.findByText('案件就绪度')
 
-    fireEvent.click(screen.getByRole('tab', { name: '日志' }))
     expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
     expect(screen.getByTitle('编辑这条日志')).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('tab', { name: '卷宗' }))
     expect(await screen.findByText('起诉状.pdf')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: '证据' }))
@@ -413,10 +417,9 @@ describe('CaseDetailPage 概览与页签', () => {
     expect(screen.queryByTestId('quick-capture')).toBeNull()
   })
 
-  it('点卷宗文件在右栏文档栏打开 OnlyOffice（kind=case 通道，URL 落 /cases/11）', async () => {
+  it('在概览页直接点卷宗文件，在右栏文档栏打开 OnlyOffice（kind=case 通道，URL 落 /cases/11）', async () => {
     setupUi()
     await screen.findByText('案件就绪度')
-    fireEvent.click(screen.getByRole('tab', { name: '卷宗' }))
     fireEvent.click(await screen.findByText('起诉状.pdf'))
     const office = await screen.findByTestId('office-view')
     expect(office.getAttribute('data-mode')).toBe('view')
@@ -425,7 +428,7 @@ describe('CaseDetailPage 概览与页签', () => {
 })
 
 describe('CaseDetailPage 右栏与同项目导航', () => {
-  it('概览页右栏精简去重（不重复展示案件事实/办案律师），切到「日志」等其他页签后右栏完整展示当事人、办案律师与同项目其他案件', async () => {
+  it('概览页右栏精简去重（不重复展示案件事实/办案律师），切到「证据」等其他页签后右栏完整展示当事人、办案律师与同项目其他案件', async () => {
     setupUi()
     await screen.findByRole('heading', { level: 1 })
     const siblingLinks = screen.getAllByRole('link', { name: /二审案/ })
@@ -434,8 +437,8 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     // 概览页右栏不重复渲染「案件事实」（基本信息卡已有）
     expect(screen.queryByText('案件事实')).toBeNull()
 
-    // 切到「日志」页签后，右栏恢复完整速查（当事人 / 办案律师 / 案件事实）
-    fireEvent.click(screen.getByRole('tab', { name: '日志' }))
+    // 切到「证据」页签后，右栏恢复完整速查（当事人 / 办案律师 / 案件事实）
+    fireEvent.click(screen.getByRole('tab', { name: '证据' }))
     expect(await screen.findByText('办案律师')).toBeTruthy()
     expect(screen.getByText('案件事实')).toBeTruthy()
     expect(screen.getAllByText('某银行').length).toBeGreaterThan(0)
