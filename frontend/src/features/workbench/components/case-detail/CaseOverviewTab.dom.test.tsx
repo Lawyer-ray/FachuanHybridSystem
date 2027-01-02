@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * 案件概览页签：块顺序自定义（显式进入「调整顺序」模式、上移/下移、首块钉死、恢复默认、localStorage 持久化）。
- * 利冲预检属于项目（合同）层面，不再出现在案件概览里。
+ * 案件概览左主列测试：案件就绪度 / 材料齐备度 / 同项目案件清单（LedgerTable 列设置持久化）。
+ * 结构化档案卡（基本信息 / 案号 / 当事人 / 办案律师）已归位到右栏 `CaseOverviewRail`，
+ * 完整两栏协同由 `CaseDetailPage.dom.test.tsx` 覆盖。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -17,14 +18,10 @@ vi.mock('../../api', async (importOriginal) => ({
   ...api,
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
-vi.mock('../party-picker/PartyPicker', () => ({
-  PartyPicker: () => <div data-testid="party-picker" />,
-}))
 
-import type { CaseListItem, ContractListItem } from '../../types'
+import type { CaseListItem } from '../../types'
 import { CaseOverviewTab } from './CaseOverviewTab'
 import { LEDGER_COLUMN_STORAGE_KEY } from './ledger-columns'
-import { OVERVIEW_ORDER_STORAGE_KEY } from './overview-block-order'
 
 function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
   return {
@@ -89,57 +86,12 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
   }
 }
 
-function makeContract(over: Partial<ContractListItem> = {}): ContractListItem {
-  return {
-    id: 7,
-    name: '委托合同',
-    case_type: 'civil',
-    case_type_label: '民商事',
-    status: 'active',
-    status_label: '在办',
-    specified_date: null,
-    start_date: '2025-03-12',
-    end_date: null,
-    is_filed: true,
-    filing_number: null,
-    fee_mode: '固定收费',
-    fixed_amount: '50000',
-    risk_rate: null,
-    custom_terms: null,
-    representation_stages: ['一审', '二审'],
-    law_firm_oa_url: null,
-    law_firm_oa_case_number: null,
-    law_firm_oa_guid: null,
-    has_matched_templates: false,
-    can_archive: false,
-    case_count: 1,
-    total_received: 0,
-    total_invoiced: 0,
-    unpaid_amount: null,
-    contract_parties: [],
-    assignments: [],
-    primary_lawyer: null,
-    reminders: [],
-    payments: [],
-    client_payment_records: [],
-    supplementary_agreements: [],
-    ...over,
-  } as ContractListItem
-}
-
 function renderTab() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <CaseOverviewTab raw={makeCase()} contract={makeContract()} caseId={1} onChanged={() => {}} />
+      <CaseOverviewTab raw={makeCase()} caseId={1} />
     </QueryClientProvider>,
-  )
-}
-
-/** 当前渲染出的块 id 顺序（按 DOM 顺序） */
-function blockIds(): string[] {
-  return Array.from(document.querySelectorAll('[data-overview-block]')).map(
-    (el) => el.getAttribute('data-overview-block') ?? '',
   )
 }
 
@@ -172,71 +124,14 @@ beforeEach(() => {
   ])
 })
 
-describe('CaseOverviewTab 块顺序与边界', () => {
-  it('默认渲染 6 块（不含利冲预检），且默认态不出现悬浮排序箭头', async () => {
+describe('CaseOverviewTab 概览左主列', () => {
+  it('展示就绪度、材料齐备度与案件清单（不含利冲预检，结构化档案归位右栏）', async () => {
     renderTab()
     await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
 
-    expect(blockIds()).toEqual([
-      'readiness-material',
-      'basic',
-      'numbers',
-      'parties',
-      'lawyers',
-      'ledger',
-    ])
     expect(screen.queryByText('利益冲突预检')).toBeNull()
-    expect(screen.queryByRole('button', { name: /上移/ })).toBeNull()
-
-    const titles = screen
-      .getAllByRole('heading', { level: 4 })
-      .map((h) => h.textContent ?? '')
-    expect(titles).toEqual([
-      '案件就绪度',
-      '材料齐备度',
-      '基本信息',
-      '案号 · 1',
-      '当事人 · 2',
-      '办案律师 · 1',
-      '案件清单 · 2',
-    ])
-  })
-
-  it('点「调整顺序」进入排序模式：首块不给排序条，可下移基本信息并持久化、恢复默认', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('就绪')).toBeTruthy())
-
-    fireEvent.click(screen.getByRole('button', { name: /调整顺序/ }))
-    // 首块钉死，不显示无效的上下箭头
-    expect(screen.queryByRole('button', { name: '上移 就绪与材料' })).toBeNull()
-    expect((screen.getByRole('button', { name: '上移 基本信息' }) as HTMLButtonElement).disabled).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: '下移 基本信息' }))
-    expect(blockIds()).toEqual([
-      'readiness-material',
-      'numbers',
-      'basic',
-      'parties',
-      'lawyers',
-      'ledger',
-    ])
-
-    const raw = window.localStorage.getItem(OVERVIEW_ORDER_STORAGE_KEY)
-    expect(raw).toBeTruthy()
-    expect(JSON.parse(raw!)).toEqual({
-      schemaVersion: 1,
-      order: ['readiness-material', 'numbers', 'basic', 'parties', 'lawyers', 'ledger'],
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: /恢复默认顺序/ }))
-    expect(blockIds()).toEqual([
-      'readiness-material',
-      'basic',
-      'numbers',
-      'parties',
-      'lawyers',
-      'ledger',
-    ])
+    const titles = screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent ?? '')
+    expect(titles).toEqual(['案件就绪度', '材料齐备度', '案件清单 · 2'])
   })
 
   it('案件清单块用 LedgerTable 渲染同项目案件：列头、行数、列设置持久化到 v2 键', async () => {
@@ -244,16 +139,11 @@ describe('CaseOverviewTab 块顺序与边界', () => {
     await waitFor(() => expect(screen.getByText('案件清单 · 2')).toBeTruthy())
 
     const ledger = screen.getByTestId('ledger-table')
-    expect(within(ledger).getAllByRole('columnheader').map((h) => h.querySelector('span, button')?.textContent)).toEqual([
-      '案件名称',
-      '案号',
-      '程序',
-      '当事人',
-      '承办律师',
-      '收案日',
-      '标的额',
-      '状态',
-    ])
+    expect(
+      within(ledger)
+        .getAllByRole('columnheader')
+        .map((h) => h.querySelector('span, button')?.textContent),
+    ).toEqual(['案件名称', '案号', '程序', '当事人', '承办律师', '收案日', '标的额', '状态'])
     expect(within(ledger).getByText('示例买卖合同纠纷')).toBeTruthy()
     expect(within(ledger).getByText('示例乙公司买卖合同纠纷')).toBeTruthy()
     expect(within(ledger).getAllByText('（2025）粤0605民初1234号').length).toBe(2) // privacy-allow 虚构案号

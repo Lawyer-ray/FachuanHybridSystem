@@ -23,7 +23,8 @@ import { useDraftDialog } from '../deal-detail/use-draft-dialog'
 
 import { CaseDetailHeader } from './CaseDetailHeader'
 import { CaseDetailRail } from './CaseDetailRail'
-import { CaseDetailTabs } from './CaseDetailTabs'
+import { CaseDetailTabBar, CaseDetailTabs } from './CaseDetailTabs'
+import { CaseOverviewRail } from './CaseOverviewRail'
 import { isCaseDetailTab, type CaseDetailTab } from './tabs'
 import { caseLawyers, linkedPartyGroups } from './domain'
 import { useCaseCopilotContext, useCaseDetail } from './use-case-detail'
@@ -199,6 +200,8 @@ export function CaseDetailPage() {
         onLinkPrevious={() => setLinkOpen(true)}
       />
 
+      <CaseDetailTabBar tab={tab} onTab={setTab} onToggleLog={() => setLogOpen((v) => !v)} />
+
       <DealDocLayout
         picked={picked}
         docSideBySide={docSideBySide}
@@ -215,29 +218,40 @@ export function CaseDetailPage() {
         onDirtyChange={markDirty}
         rail={
           <div className="space-y-[18px]">
-            <CaseDetailRail
-              raw={raw}
-              lawyers={lawyers}
-              partyGroups={partyGroups}
-              deadlines={deadlines}
-              reminders={reminders}
-              today={today}
-              compact={tab === 'overview'}
-              onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
-            />
+            {tab === 'overview' ? (
+              <CaseOverviewRail
+                raw={raw}
+                contract={d.contract ?? null}
+                caseId={caseId}
+                lawyers={lawyers}
+                partyGroups={partyGroups}
+                deadlines={deadlines}
+                reminders={reminders}
+                today={today}
+                onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
+                onChanged={onScheduleChanged}
+              />
+            ) : (
+              <CaseDetailRail
+                raw={raw}
+                lawyers={lawyers}
+                partyGroups={partyGroups}
+                deadlines={deadlines}
+                reminders={reminders}
+                today={today}
+                onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
+              />
+            )}
             {siblingCases.length > 0 && <SiblingCasesCard cases={siblingCases} projectId={contractId} />}
           </div>
         }
       >
         <CaseDetailTabs
           tab={tab}
-          onTab={setTab}
           caseId={caseId}
           raw={raw}
-          contract={d.contract ?? null}
           onChanged={onScheduleChanged}
           logOpen={logOpen}
-          onToggleLog={() => setLogOpen((v) => !v)}
           onLogClose={() => setLogOpen(false)}
           onOpenAttachment={openAttachment}
           onOpenFile={openCaseFile}
