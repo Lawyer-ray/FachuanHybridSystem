@@ -64,6 +64,41 @@ def _make_fake_pg_isready(bin_dir: Path) -> None:
     _write_executable(bin_dir / "pg_isready", "#!/usr/bin/env bash\nexit 0\n")
 
 
+def _make_fake_restic(bin_dir: Path) -> None:
+    """fake restic：记录调用参数（$FAKE_RESTIC_LOG），支持 init/backup/forget/check/snapshots/restore。"""
+    _write_executable(
+        bin_dir / "restic",
+        """#!/usr/bin/env bash
+if [ -n "${FAKE_RESTIC_LOG:-}" ]; then printf '%s\\n' "$*" >> "$FAKE_RESTIC_LOG"; fi
+cmd="$1"
+if [ "$cmd" != "snapshots" ] && [ -z "${RESTIC_PASSWORD:-}" ] && [ -z "${RESTIC_PASSWORD_FILE:-}" ]; then
+  echo "Fatal: an empty password is not allowed by default" >&2
+  exit 1
+fi
+case "$cmd" in
+  init) mkdir -p "$RESTIC_REPOSITORY" ;;
+  snapshots) printf '[{"id":"fake-snap-1"}]\\n' ;;
+  restore)
+    shift
+    target=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --target) target="$2"; shift 2 ;;
+        --include) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [ -n "${FAKE_RESTIC_MEDIA_DIR:-}" ] && [ -n "$target" ]; then
+      mkdir -p "$target$FAKE_RESTIC_MEDIA_DIR"
+      printf 'restored-from-restic' > "$target$FAKE_RESTIC_MEDIA_DIR/restored.txt"
+    fi
+    ;;
+esac
+exit 0
+""",
+    )
+
+
 def _make_fake_pg_restore(bin_dir: Path, mode: str) -> None:
     """mode=ok 时 --list 成功、还原成功；mode=fail 时还原打印错误并以 1 退出。"""
     if mode == "fail":
@@ -110,12 +145,20 @@ def _run_backup_script(
         }:
             env.pop(key, None)
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+    # 默认隔离 HOME，避免测试碰到开发机真实的 ~/.fachuan-backups（尤其 restic 仓库）
+    isolated_home = bin_dir.parent / "home"
+    isolated_home.mkdir(exist_ok=True)
+    env["HOME"] = str(isolated_home)
     env["DB_NAME"] = _SAFE_DB_NAME
     env["DB_USER"] = "fakeuser"
     env["DB_HOST"] = "127.0.0.1"
     env["DB_PORT"] = "5432"
     if env_extra:
         env.update(env_extra)
+    # 为 restic 仓库准备临时口令文件（脚本默认读取 $HOME/.fachuan-backups/.restic-password）
+    pw_dir = Path(env["HOME"]) / ".fachuan-backups"
+    pw_dir.mkdir(parents=True, exist_ok=True)
+    (pw_dir / ".restic-password").write_text("unittest-placeholder\n", encoding="utf-8")
     assert _BASH, "找不到 bash（tests/ci/unit/scripts 需要在 POSIX 环境运行）"
     return subprocess.run(
         [_BASH, str(script), *args],
@@ -387,6 +430,7 @@ def _make_fake_repo(tmp_path: Path, env_lines: list[str]) -> tuple[Path, Path]:
     _make_fake_pg_dump(bin_dir)
     _make_fake_pg_isready(bin_dir)
     _make_fake_pg_restore(bin_dir, "ok")
+    _make_fake_restic(bin_dir)
     return script, bin_dir
 
 
@@ -492,7 +536,81 @@ def test_process_env_takes_precedence_over_backend_env(tmp_path: Path) -> None:
 # ── V3-11-4：media 失败非 0 + --verify 校验 media tar ───────────────────────
 
 
-def test_media_archive_failure_exits_nonzero_and_keeps_tar_stderr(tmp_path: Path) -> None:
+def test_media_backup_failure_exits_nonzero_and_keeps_stderr(tmp_path: Path) -> None:
+    backup_dir = tmp_path / "backups"
+    media_root = tmp_path / "media_root"
+    media_root.mkdir()
+    (media_root / "a.txt").write_text("x", encoding="utf-8")
+    repo_dir = tmp_path / "restic-repo"
+    repo_dir.mkdir()
+    script, bin_dir = _make_fake_repo(
+        tmp_path,
+        [
+            f"FACHUAN_DB_BACKUP_DIR={backup_dir}",
+            "FACHUAN_BACKUP_TO_CLOUD=0",
+        ],
+    )
+    _write_executable(
+        bin_dir / "restic",
+        """#!/usr/bin/env bash
+echo "restic: media_root/a.txt: Cannot read: Permission denied" >&2
+exit 2
+""",
+    )
+
+    result = _run_backup_script(
+        script,
+        [],
+        bin_dir=bin_dir,
+        env_extra={
+            "HOME": str(tmp_path / "home"),
+            "MEDIA_ROOT": str(media_root),
+            "FACHUAN_BACKUP_RESTIC_REPO": str(repo_dir),
+        },
+    )
+
+    assert result.returncode != 0, f"media 备份失败仍退出 0：stdout={result.stdout!r}"
+    assert "Cannot read: Permission denied" in result.stderr
+    assert "media 备份失败或缺失" in result.stderr
+    assert not list(backup_dir.glob("media-*.tar.gz"))
+
+
+def test_media_backup_uses_restic_and_skips_daily_tar(tmp_path: Path) -> None:
+    backup_dir = tmp_path / "backups"
+    media_root = tmp_path / "media_root"
+    media_root.mkdir()
+    (media_root / "a.txt").write_text("x", encoding="utf-8")
+    log = tmp_path / "restic.log"
+    script, bin_dir = _make_fake_repo(
+        tmp_path,
+        [
+            f"FACHUAN_DB_BACKUP_DIR={backup_dir}",
+            "FACHUAN_BACKUP_TO_CLOUD=0",
+        ],
+    )
+
+    result = _run_backup_script(
+        script,
+        [],
+        bin_dir=bin_dir,
+        env_extra={
+            "HOME": str(tmp_path / "home"),
+            "MEDIA_ROOT": str(media_root),
+            "FACHUAN_BACKUP_MEDIA_TAR_DAY": "never",
+            "FAKE_RESTIC_LOG": str(log),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8")
+    assert "backup --tag fachuan-media" in calls
+    assert "forget --tag fachuan-media" in calls
+    assert "--keep-daily 7" in calls
+    assert not list(backup_dir.glob("media-*.tar.gz")), "非全量 tar 日不应再打 1.2GB 整包"
+    assert list(backup_dir.glob("*.dump"))
+
+
+def test_weekly_media_tar_generated_when_configured(tmp_path: Path) -> None:
     backup_dir = tmp_path / "backups"
     media_root = tmp_path / "media_root"
     media_root.mkdir()
@@ -504,25 +622,20 @@ def test_media_archive_failure_exits_nonzero_and_keeps_tar_stderr(tmp_path: Path
             "FACHUAN_BACKUP_TO_CLOUD=0",
         ],
     )
-    _write_executable(
-        bin_dir / "tar",
-        """#!/usr/bin/env bash
-echo "tar: media_root/a.txt: Cannot read: Permission denied" >&2
-exit 2
-""",
-    )
 
     result = _run_backup_script(
         script,
         [],
         bin_dir=bin_dir,
-        env_extra={"HOME": str(tmp_path / "home"), "MEDIA_ROOT": str(media_root)},
+        env_extra={
+            "HOME": str(tmp_path / "home"),
+            "MEDIA_ROOT": str(media_root),
+            "FACHUAN_BACKUP_MEDIA_TAR_DAY": "always",
+        },
     )
 
-    assert result.returncode != 0, f"media 归档失败仍退出 0：stdout={result.stdout!r}"
-    assert "Cannot read: Permission denied" in result.stderr
-    assert "media 备份失败或缺失" in result.stderr
-    assert not list(backup_dir.glob("media-*.tar.gz"))
+    assert result.returncode == 0, result.stderr
+    assert list(backup_dir.glob("media-*.tar.gz"))
 
 
 def test_verify_checks_media_tar_readability(tmp_path: Path) -> None:
@@ -563,3 +676,64 @@ def test_verify_passes_with_readable_dump_and_media_tar(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "media 备份" in result.stdout and "可读" in result.stdout
+
+
+def test_restore_media_snapshot_replaces_target_dir(tmp_path: Path) -> None:
+    media_root = tmp_path / "media_root"
+    media_root.mkdir()
+    (media_root / "old.txt").write_text("old", encoding="utf-8")
+    repo_dir = tmp_path / "restic-repo"
+    repo_dir.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _make_fake_restic(bin_dir)
+
+    result = _run_backup_script(
+        _SCRIPT,
+        ["--restore-media-snapshot", "latest", "--yes"],
+        bin_dir=bin_dir,
+        env_extra={
+            "MEDIA_ROOT": str(media_root),
+            "FACHUAN_BACKUP_RESTIC_REPO": str(repo_dir),
+            "FAKE_RESTIC_MEDIA_DIR": str(media_root),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (media_root / "restored.txt").read_text(encoding="utf-8") == "restored-from-restic"
+    assert not (media_root / "old.txt").exists()
+    assert len(list(tmp_path.glob("media_root.before-restore-*"))) == 1
+
+
+def test_verify_checks_restic_repo(tmp_path: Path) -> None:
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    (backup_dir / f"{_SAFE_DB_NAME}-20260101-000000.dump").write_bytes(b"PGDMPfake")
+    repo_dir = tmp_path / "restic-repo"
+    repo_dir.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _make_fake_pg_restore(bin_dir, "ok")
+    _write_executable(
+        bin_dir / "restic",
+        """#!/usr/bin/env bash
+if [ "$1" = "check" ]; then
+  echo "restic: repository corrupted" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+
+    result = _run_backup_script(
+        _SCRIPT,
+        ["--verify"],
+        bin_dir=bin_dir,
+        env_extra={
+            "FACHUAN_DB_BACKUP_DIR": str(backup_dir),
+            "FACHUAN_BACKUP_RESTIC_REPO": str(repo_dir),
+        },
+    )
+
+    assert result.returncode != 0
+    assert "restic 仓库损坏或不可读" in result.stderr
