@@ -373,6 +373,17 @@ class TestDiscoveryMetaTools:
 class TestYuandianSourceUnification:
     @pytest.mark.django_db
     def test_yuandian_seed_migration_is_present_and_disabled_by_default(self) -> None:
+        """0004 种子迁移把 4 条元典源灌入并默认全关。
+
+        不能直接断言「迁移已在库里灌好」：同 worker 里若有 transactional_db
+        用例收尾 flush，数据迁移写入的行会被清空（--reuse-db 时还会跨运行残留），
+        因此像 0003 的 jufa 用例一样，本用例先清表再现场跑一次迁移 forward。
+        """
+        from django.apps import apps as django_apps
+
+        McpSource.objects.all().delete()
+        migration = importlib.import_module("apps.enterprise_data.migrations.0004_seed_yuandian_mcp_sources")
+        migration.seed_yuandian_sources(django_apps, None)
         rows = list(McpSource.objects.filter(family="yuandian").order_by("name"))
         names = [r.name for r in rows]
         assert names == ["yuandian-case", "yuandian-company", "yuandian-law", "yuandian-securities"]
