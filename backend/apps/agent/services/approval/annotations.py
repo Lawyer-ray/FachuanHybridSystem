@@ -30,7 +30,7 @@ def _list_mcp_tools(mcp: Any) -> list[Any]:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro_factory())
+        return list(asyncio.run(coro_factory()))
     # 已在事件循环内：既不能嵌套 asyncio.run，也不能起线程 join 阻塞整个 worker
     # 事件循环（审批在 async 请求路径上，阻塞会让其它请求/SSE 一起停摆）。
     # ToolManager 注册表是进程内活的内存快照，直接同步读即可。

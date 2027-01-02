@@ -127,7 +127,7 @@ class DingtalkTokenMixin:  # pragma: no cover
             logger.debug("已获取钉钉 access_token")
             if self._access_token is None:
                 raise ChatProviderException("钉钉 access_token 为空")
-            return self._access_token
+            return str(self._access_token)
 
         except ChatProviderException:
             raise
@@ -201,7 +201,7 @@ class DingtalkTokenMixin:  # pragma: no cover
                 logger.debug("已获取钉钉 access_token")
                 if self._access_token is None:
                     raise ChatProviderException("钉钉 access_token 为空")
-                return self._access_token
+                return str(self._access_token)
 
             except ChatProviderException:
                 raise
