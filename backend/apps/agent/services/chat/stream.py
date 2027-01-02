@@ -668,7 +668,7 @@ async def stream_chat(
 
     # ── 本栏知识库解析（支持私有文档库召回 + 外部数据库 MCP 工具源收窄） ────
     effective_kb_ids: list[str] = list(knowledge_base_ids or [])
-    if not effective_kb_ids and bot is not None and getattr(bot, "knowledge_base_ids", ()):
+    if not effective_kb_ids and bot is not None and bot.knowledge_base_ids:
         effective_kb_ids = list(bot.knowledge_base_ids)
     lane_kb_prompt = ""
     lane_kb_tool_patterns: tuple[str, ...] = ()
@@ -688,7 +688,7 @@ async def stream_chat(
         if kb_ctx.kb_names:
             lane_meta["kb_names"] = list(kb_ctx.kb_names)
             lane_meta["kb_ids"] = list(kb_ctx.kb_ids)
-    if bot is not None and getattr(bot, "name", "") and "lane_label" not in lane_meta:
+    if bot is not None and bot.name and "lane_label" not in lane_meta:
         lane_meta["lane_label"] = bot.name
 
     follow_ok = True
