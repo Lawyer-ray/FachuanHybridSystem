@@ -110,6 +110,7 @@ vi.mock('./InboxCard', () => ({
 }))
 
 vi.mock('./QuickAdd', () => ({ QuickAdd: () => <div>QUICK_ADD</div> }))
+vi.mock('@/features/triage', () => ({ TriageCenterCard: () => <div>TRIAGE_CENTER</div> }))
 vi.mock('@/features/tools/tool-dock', () => ({ ToolDock: () => <div>TOOL_DOCK</div> }))
 
 const dialogProps = vi.hoisted(() => ({

@@ -475,16 +475,35 @@ _DELIVERY_LINE_NOISE: tuple[str, ...] = (
     "开户",
 )
 
-#: 信封 / 快递面单页的识别信号；命中 >=2 个且没有任何法律文书信号时，整页都不当候选来源。
+#: 信封 / 快递面单页的识别信号；命中 >=2 个且非法律正文时，整页都不当候选来源。
 _ENVELOPE_PAGE_SIGNALS: tuple[str, ...] = (
     "运单",
+    "运单区",
     "快递",
     "制造单位",
+    "生产日期",
     "收件人",
     "寄件人",
     "面单",
     "物流",
     "签收",
+    "95338",
+    "sf-express",
+    "11183",
+    "热敏单粘贴处",
+    "网购退货",
+    "包装编码",
+)
+
+#: 强快递封套指纹：命中任意两项即可判定为快递封套，即使手写备注里写了「合同/律师事务所」也不放行。
+_STRONG_ENVELOPE_MARKERS: tuple[str, ...] = (
+    "95338",
+    "sf-express",
+    "运单区",
+    "热敏单粘贴处",
+    "制造单位",
+    "包装编码",
+    "11183",
 )
 
 #: 法律文书信号：面单页里偶尔会印「合同」等字样，但不会有成段的甲方/委托人条款。
@@ -571,13 +590,17 @@ def _is_envelope_page(text: str) -> bool:
     """这一页像不像快递面单 / 信封（而不是法律文书）。
 
     面单页上的「制造单位」「寄件人」「收件人」是物流信息，不是当事人。
-    只有同时命中至少两个物流信号、且没有任何法律文书信号时才判为面单页，
-    避免把合同正文里偶然出现的「快递」一词误伤。
+    - 命中 ≥2 个强快递封套指纹（95338 / sf-express / 运单区 / 制造单位 / 包装编码 / 热敏单粘贴处）
+      时直接判为封套页，防止手写备注里的「寄合同」或收件人里的「律师事务所」把封套误判成正文；
+    - 其余情况需同时命中至少两个物流信号、且没有任何法律文书信号。
     """
     content = text or ""
+    lower = content.lower()
+    if sum(1 for token in _STRONG_ENVELOPE_MARKERS if token in lower) >= 2:
+        return True
     if any(token in content for token in _LEGAL_DOC_SIGNALS):
         return False
-    signals = sum(1 for token in _ENVELOPE_PAGE_SIGNALS if token in content)
+    signals = sum(1 for token in _ENVELOPE_PAGE_SIGNALS if token in lower)
     return signals >= 2
 
 

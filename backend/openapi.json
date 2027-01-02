@@ -21163,6 +21163,247 @@
         ]
       }
     },
+    "/api/v1/inbox/triage/jobs": {
+      "get": {
+        "operationId": "apps_message_hub_api_triage_api_list_triage_jobs",
+        "summary": "List Triage Jobs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bucket",
+            "schema": {
+              "default": "all",
+              "title": "Bucket",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "include_bypass",
+            "schema": {
+              "default": false,
+              "title": "Include Bypass",
+              "type": "boolean"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 30,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriageJobListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "首页分诊中枢列表 + 4 桶统计计数（默认不含发票/法院直通项，避免与右侧待认领重叠）。",
+        "tags": [
+          "统一分诊中枢"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/triage/jobs/{job_id}": {
+      "get": {
+        "operationId": "apps_message_hub_api_triage_api_get_triage_job",
+        "summary": "Get Triage Job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriageJobOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "单条分诊单完整详情。",
+        "tags": [
+          "统一分诊中枢"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/triage/jobs/{job_id}/decide": {
+      "post": {
+        "operationId": "apps_message_hub_api_triage_api_decide_triage_job",
+        "summary": "Decide Triage Job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriageJobOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "人工拍板或一键改判（立即同步执行对应剧本并返回更新后的分诊单）。",
+        "tags": [
+          "统一分诊中枢"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriageDecideIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/triage/jobs/{job_id}/track-express": {
+      "post": {
+        "operationId": "apps_message_hub_api_triage_api_track_triage_express",
+        "summary": "Track Triage Express",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "schema": {
+              "title": "Job Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriageExpressTrackOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "对寄出留痕任务立即触发顺丰/EMS 查件。",
+        "tags": [
+          "统一分诊中枢"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriageExpressTrackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/triage/messages/{message_id}/run": {
+      "post": {
+        "operationId": "apps_message_hub_api_triage_api_run_triage_for_message",
+        "summary": "Run Triage For Message",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "title": "Message Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "default": false,
+              "title": "Force",
+              "type": "boolean"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriageJobOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "手动对指定收件箱消息执行（或重跑）一次统一分诊。",
+        "tags": [
+          "统一分诊中枢"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/inbox/upload-links": {
       "post": {
         "operationId": "apps_message_hub_api_upload_link_api_create_link",
@@ -60454,6 +60695,416 @@
           }
         },
         "title": "TestConnectionIn",
+        "type": "object"
+      },
+      "TriageCountsOut": {
+        "properties": {
+          "all": {
+            "default": 0,
+            "title": "All",
+            "type": "integer"
+          },
+          "waiting_human": {
+            "default": 0,
+            "title": "Waiting Human",
+            "type": "integer"
+          },
+          "outbound": {
+            "default": 0,
+            "title": "Outbound",
+            "type": "integer"
+          },
+          "stamped": {
+            "default": 0,
+            "title": "Stamped",
+            "type": "integer"
+          },
+          "inbound": {
+            "default": 0,
+            "title": "Inbound",
+            "type": "integer"
+          },
+          "tracking_active": {
+            "default": 0,
+            "title": "Tracking Active",
+            "type": "integer"
+          }
+        },
+        "title": "TriageCountsOut",
+        "type": "object"
+      },
+      "TriageFollowUpOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Payload",
+            "type": "object"
+          },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status"
+        ],
+        "title": "TriageFollowUpOut",
+        "type": "object"
+      },
+      "TriageJobListOut": {
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TriageJobOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/TriageCountsOut"
+          }
+        },
+        "required": [
+          "counts"
+        ],
+        "title": "TriageJobListOut",
+        "type": "object"
+      },
+      "TriageJobOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "inbox_message_id": {
+            "title": "Inbox Message Id",
+            "type": "integer"
+          },
+          "part_index": {
+            "title": "Part Index",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "page_count": {
+            "title": "Page Count",
+            "type": "integer"
+          },
+          "intent": {
+            "title": "Intent",
+            "type": "string"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "confidence": {
+            "title": "Confidence",
+            "type": "number"
+          },
+          "is_conflict": {
+            "title": "Is Conflict",
+            "type": "boolean"
+          },
+          "conflict_flags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Conflict Flags",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TriageReasonOut"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "target_kind": {
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "target_name": {
+            "title": "Target Name",
+            "type": "string"
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "folder_path": {
+            "title": "Folder Path",
+            "type": "string"
+          },
+          "dest_paths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dest Paths",
+            "type": "array"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "sampled_pages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TriageSampledPageOut"
+            },
+            "title": "Sampled Pages",
+            "type": "array"
+          },
+          "tracking_no": {
+            "default": "",
+            "title": "Tracking No",
+            "type": "string"
+          },
+          "carrier": {
+            "default": "",
+            "title": "Carrier",
+            "type": "string"
+          },
+          "follow_ups": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TriageFollowUpOut"
+            },
+            "title": "Follow Ups",
+            "type": "array"
+          },
+          "received_label": {
+            "title": "Received Label",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "inbox_message_id",
+          "part_index",
+          "filename",
+          "page_count",
+          "intent",
+          "bucket",
+          "status",
+          "confidence",
+          "is_conflict",
+          "reason",
+          "target_kind",
+          "target_name",
+          "folder_path",
+          "received_label",
+          "created_at"
+        ],
+        "title": "TriageJobOut",
+        "type": "object"
+      },
+      "TriageReasonOut": {
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "warn": {
+            "default": false,
+            "title": "Warn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "TriageReasonOut",
+        "type": "object"
+      },
+      "TriageSampledPageOut": {
+        "properties": {
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "highlight_box": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Highlight Box"
+          }
+        },
+        "required": [
+          "page",
+          "label"
+        ],
+        "title": "TriageSampledPageOut",
+        "type": "object"
+      },
+      "TriageDecideIn": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "tracking_no": {
+            "default": "",
+            "title": "Tracking No",
+            "type": "string"
+          },
+          "carrier": {
+            "default": "",
+            "title": "Carrier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "TriageDecideIn",
+        "type": "object"
+      },
+      "TriageExpressTrackOut": {
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "express_task_id": {
+            "title": "Express Task Id",
+            "type": "integer"
+          },
+          "carrier": {
+            "title": "Carrier",
+            "type": "string"
+          },
+          "tracking_no": {
+            "title": "Tracking No",
+            "type": "string"
+          }
+        },
+        "required": [
+          "express_task_id",
+          "carrier",
+          "tracking_no"
+        ],
+        "title": "TriageExpressTrackOut",
+        "type": "object"
+      },
+      "TriageExpressTrackIn": {
+        "properties": {
+          "tracking_no": {
+            "default": "",
+            "title": "Tracking No",
+            "type": "string"
+          },
+          "carrier": {
+            "default": "",
+            "title": "Carrier",
+            "type": "string"
+          }
+        },
+        "title": "TriageExpressTrackIn",
         "type": "object"
       },
       "UploadLinkCreatedOut": {

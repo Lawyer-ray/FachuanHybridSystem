@@ -18,6 +18,7 @@ import { QuickAdd } from './QuickAdd'
 import { PendingIntakeCard } from '@/features/payment-intake'
 import { PendingInvoicesCard } from '@/features/invoice-intake'
 import { AutomationReportsCard } from '@/features/automation-report'
+import { TriageCenterCard } from '@/features/triage'
 import { ToolDock } from '@/features/tools/tool-dock'
 import { CardHead } from '@/components/shared/CardHead'
 import { PANEL } from '@/components/shared/panel-styles'
@@ -267,6 +268,10 @@ export function HomePage() {
                 onDaySheetModeChange={setCalendarSheetMode}
               />
             )}
+            {/* 分诊中枢：扫描件自动分流视线面板，位于日历正下方、快捷工具上方 */}
+            <div className="mt-5">
+              <TriageCenterCard />
+            </div>
             {/* 首页快捷工具坞：法院短信 / 文书转换 / 文档解析 / 续封申请书四张卡；
                 标题行右侧「全部工具 →」跳 /tools（企业查询 / 身份证合并 / 利冲检查 / GSXT） */}
             <ToolDock showAllLink />
