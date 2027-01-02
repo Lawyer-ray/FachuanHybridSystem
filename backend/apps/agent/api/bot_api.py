@@ -24,6 +24,7 @@ from apps.core.security.auth import JWTOrSessionAuth
 
 from ..models import AgentBot
 from ..schemas import BotDeleteOut, BotIn, BotOut, BotPatchIn
+from ..schemas.bot_schemas import ScopeOptionOut
 from ..services import bot_service
 from ._helpers import _current_user
 
@@ -35,6 +36,7 @@ def _to_out(bot: AgentBot) -> BotOut:
     return BotOut(
         bot_id=str(bot.bot_id),
         name=bot.name,
+        stage_role=bot.stage_role,
         agent_kind=bot.agent_kind,
         model=bot.model,
         scope_origin=bot.scope_origin,
@@ -42,6 +44,9 @@ def _to_out(bot: AgentBot) -> BotOut:
         # 服务层（bot_service.annotate_scope_titles）注水的透传属性；类级默认空串
         scope_title=bot.scope_title,
         approval_tier=bot.approval_tier,
+        knowledge_scope=bot.knowledge_scope,
+        knowledge_base_ids=list(bot.knowledge_base_ids or []),
+        default_rubric_id=bot.default_rubric_id,
         skills=list(bot.skills or []),
         instructions=bot.instructions,
         is_builtin=bot.is_builtin,
@@ -49,6 +54,13 @@ def _to_out(bot: AgentBot) -> BotOut:
         created_at=bot.created_at.isoformat(),
         updated_at=bot.updated_at.isoformat(),
     )
+
+
+@router.get("/bots/scope-options", response=list[ScopeOptionOut])
+async def list_bot_scope_options(request: Any, origin: str = "case", q: str = "") -> list[ScopeOptionOut]:
+    """搜索当前律师有权访问的案件或项目，供 Bot 向导下拉选择。"""
+    items = await bot_service.list_scope_options(origin, query=q, user=_current_user(request))
+    return [ScopeOptionOut(**item) for item in items]
 
 
 @router.get("/bots", response=list[BotOut])

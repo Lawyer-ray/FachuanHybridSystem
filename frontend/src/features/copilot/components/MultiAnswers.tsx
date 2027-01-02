@@ -152,8 +152,18 @@ export const MultiAnswers = memo(function MultiAnswers({
                   className={`${LABEL_CLASS} ${highlighted ? 'border-foreground/30 font-medium text-foreground' : ''}`}
                   data-default={highlighted ? 'true' : undefined}
                 >
-                  <AgentModelHead label={agentLabel(kind)} model={answer.model} />
+                  <AgentModelHead label={answer.laneLabel || agentLabel(kind)} model={answer.model} />
                 </div>
+                {answer.kbNames?.map((kbName) => (
+                  <span
+                    key={kbName}
+                    className="mb-1 inline-flex max-w-[120px] flex-none items-center truncate rounded-tag border border-border/80 bg-background px-1.5 py-0.5 text-micro text-muted-foreground"
+                    title={`本栏绑定知识库：${kbName}`}
+                    data-testid="column-kb-badge"
+                  >
+                    {kbName}
+                  </span>
+                ))}
                 {/* 这一栏没有人工审批闸门：高危工具不会弹卡（dsh 直接拒绝 / openai-agents 照常执行） */}
                 {noApprovalWarn(findBackend(backends, kind)) && <NoApprovalBadge />}
                 {/* 体检事实：读这条回答自己的引用/工具/截断标记，零数据时不渲染；

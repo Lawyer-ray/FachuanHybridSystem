@@ -179,7 +179,7 @@ export function CopilotPanel({
             <FolderTreeDrawer contractId={context.refId} onClose={() => setTreeDrawerOpen(false)} />
           )}
         </div>
-        {!context && <ProfessionalBots recipient={recipient} />}
+        <ProfessionalBots recipient={recipient} />
         <Composer
           steerEnabled={currentCapabilities.steer !== false}
           compactionEnabled={currentCapabilities.compaction !== false}

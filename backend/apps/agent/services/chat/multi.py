@@ -205,14 +205,15 @@ def multi_lane_tool_exclude() -> frozenset[str]:
 
 @dataclass(frozen=True)
 class AgentSpec:
-    """本轮一个参与方：哪个后端 + 用哪个模型。
+    """本轮一个参与方：哪个后端 / Bot + 用哪个模型 + 角色 + 知识域 + 专属知识库。
 
-    ``model`` 为空 = 用平台默认模型（与引入本字段前行为一致）。多答的核心价值
-    就是「同题不同模型」的对比，所以模型必须跟着参与方走，而不是会话级属性。
+    ``model`` 为空 = 用 Bot 模型或平台默认。多答支持同引擎拉起多个不同 Bot：
+    每个参与方以 :attr:`effective_lane_id` 作为唯一栏位键（传 ``bot_id`` 时自动派生
+    ``bot:<short_hex>``，未传时退回 ``kind``，与历史行为逐字一致）。
     """
 
-    kind: str
-    #: 空/None = 由后端按自身默认策略选（``pi`` 回落 ``_resolve_model()``）。
+    kind: str = ""
+    #: 空/None = 由 Bot 配置或后端按自身默认策略选（``pi`` 回落 ``_resolve_model()``）。
     model: str | None = None
     #: 本轮思考档位（如 ``high`` / ``off``）；空/None = 平台默认。
     thinking_level: str | None = None
@@ -220,38 +221,57 @@ class AgentSpec:
     role: str | None = None
     #: 本栏知识域（收窄该栏工具面）；空/None / 未识别值 = 原样全量工具面。
     knowledge_scope: str | None = None
+    #: 绑定命名 Bot 的 UUID；传了则自动继承该 Bot 的引擎/模型/指令/知识库。
+    bot_id: str | None = None
+    #: 显式栏位 ID（空时自动按 ``bot_id`` 或 ``kind`` 派生）。
+    lane_id: str | None = None
+    #: 栏头可读名称（Bot 名称等）。
+    label: str | None = None
+    #: 本栏绑定的知识库 UUID 元组（私有文档库 + 外部数据库 MCP 源）。
+    knowledge_base_ids: tuple[str, ...] = ()
+
+    @property
+    def effective_lane_id(self) -> str:
+        explicit = (self.lane_id or "").strip()
+        if explicit:
+            return explicit[:64]
+        bot = (self.bot_id or "").strip()
+        if bot:
+            short = bot.replace("-", "")[:12]
+            return f"bot:{short}"
+        return (self.kind or "").strip()
+
+
+def _clean_kb_ids(raw: Any) -> tuple[str, ...]:
+    if not raw or not isinstance(raw, (list, tuple)):
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return tuple(out)
 
 
 def normalize_agents(raw: Sequence[Any] | None) -> list[AgentSpec]:
     """把三种形态的「本轮参与方」输入归一成 ``AgentSpec`` 列表。
 
-    接受的形态（可混用）：
-
-    - 纯字符串 kind —— 老前端的口径，等价于「只有 kind、模型走平台默认」；
-    - 字典 ``{"kind": ..., "model": ...}`` —— JSON 请求体的自然形态（Ninja 把
-      ``AgentSpecIn`` 解析成 dict 还是 schema 对象取决于版本，两种都认）；
-    - ``AgentSpec`` 实例——服务层调用方直接给的对象。
-
-    兼容老客户端的口径与 ``resolve_kinds`` 一致：空 kind 丢弃、空列表视同 ``None``、
-    同一 kind 只跑一次（保留**第一个**，即先出现的那栏的模型）——同一 kind 跑两遍
-    既花双倍钱，又会让两栏共用同一个 ``run_id`` 前缀而串栏。
-
-    未知 kind 不在这里拒绝：交给 ``stream_chat`` 抛 ``LookupError``，由失败矩阵
-    降级成该栏的 ``error``——那样其他栏照常出答案，而这里拒绝会整轮不通。
-
-    Args:
-        raw: 参与方清单；``None`` / 空列表返回空列表（由调用方回落到「主 + 次」）。
-
-    Returns:
-        去重后的 ``AgentSpec`` 列表（顺序按首次出现）。
+    按 :attr:`AgentSpec.effective_lane_id` 去重：
+    - 裸 kind（未传 ``bot_id`` / ``lane_id``）仍按 ``kind`` 去重，与历史行为逐字一致；
+    - 传了不同 ``bot_id`` 的参与方即使共用同一个 ``kind``（如两个都跑 ``pi``）也会保留为独立栏。
     """
     specs: list[AgentSpec] = []
     seen: set[str] = set()
     for item in raw or []:
         spec = _as_agent_spec(item)
-        if spec is None or not spec.kind or spec.kind in seen:
+        if spec is None:
             continue
-        seen.add(spec.kind)
+        lane_key = spec.effective_lane_id
+        if not lane_key or lane_key in seen:
+            continue
+        seen.add(lane_key)
         specs.append(spec)
     return specs
 
@@ -264,17 +284,24 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
         return AgentSpec(kind=item.strip())
     if isinstance(item, Mapping):
         kind = str(item.get("kind") or "").strip()
-        model = item.get("model")
+        bot_id = _clean_model(item.get("bot_id"))
+        if not kind and not bot_id:
+            return None
         return AgentSpec(
             kind=kind,
-            model=_clean_model(model),
+            model=_clean_model(item.get("model")),
             thinking_level=_clean_model(item.get("thinking_level")),
             role=_clean_role(item.get("role")),
             knowledge_scope=_clean_scope(item.get("knowledge_scope")),
+            bot_id=bot_id,
+            lane_id=_clean_model(item.get("lane_id")),
+            label=_clean_role(item.get("label")),
+            knowledge_base_ids=_clean_kb_ids(item.get("knowledge_base_ids")),
         )
     # 其它对象的自然形态（``AgentSpecIn`` 实例 / 带同名属性的 DTO）
     kind = str(getattr(item, "kind", "") or "").strip()
-    if not kind:
+    bot_id = _clean_model(getattr(item, "bot_id", None))
+    if not kind and not bot_id:
         return None
     return AgentSpec(
         kind=kind,
@@ -282,6 +309,10 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
         thinking_level=_clean_model(getattr(item, "thinking_level", None)),
         role=_clean_role(getattr(item, "role", None)),
         knowledge_scope=_clean_scope(getattr(item, "knowledge_scope", None)),
+        bot_id=bot_id,
+        lane_id=_clean_model(getattr(item, "lane_id", None)),
+        label=_clean_role(getattr(item, "label", None)),
+        knowledge_base_ids=_clean_kb_ids(getattr(item, "knowledge_base_ids", None)),
     )
 
 
@@ -388,14 +419,13 @@ def resolve_kinds(session: AgentSession, kinds: Sequence[str] | None) -> list[st
 
 
 def _tag(event: dict[str, Any], agent: str, memo: StreamMemo) -> dict[str, Any]:
-    """确保事件带 ``agent``；缺 ``run_id`` 时用本轮已确定的那个补上。
+    """确保事件带本栏的 ``agent``（即 ``lane_id``）；缺 ``run_id`` 时用本轮已确定的补上。
 
-    两条路径对这两个字段的补齐口径不同（后端在中间事件上补、``stream_chat`` 只在
-    ``meta`` / ``activity`` 上补），前端却要按它们无条件分流——所以在合并边界
-    统一口径，而不是让前端猜「哪种事件可能没有 agent」。
+    同引擎跑多个 Bot 栏时，底层后端吐出的 ``agent`` 是引擎名（如 ``pi``），必须
+    在这里强制改写成该栏的 ``lane_id``（如 ``bot:abc123``），前端才能准确分栏。
     """
     tagged = dict(event)
-    tagged.setdefault("agent", agent)
+    tagged["agent"] = agent
     if memo.run_id and not tagged.get("run_id"):
         tagged["run_id"] = memo.run_id
     return tagged
@@ -526,6 +556,7 @@ async def _pump_lane(
     user_id: int | None,
     tool_selection: str | None,
     agent_kind: str,
+    lane_id: str | None = None,
     model: str | None,
     lease: KeyLease,
     memo: StreamMemo,
@@ -538,6 +569,9 @@ async def _pump_lane(
     subscribe_external: bool = False,
     thinking_level: str | None = None,
     role_prompt: str | None = None,
+    knowledge_base_ids: Sequence[str] | None = None,
+    bot_instructions_override: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> None:
     """**一栏**后端：帧补齐 ``agent`` / ``run_id`` 后进共享队列，结束时放哨兵。
 
@@ -571,6 +605,7 @@ async def _pump_lane(
     # 而关闭生成器需要 ``AsyncGenerator`` 上的 ``aclose``。用 cast 而不是把
     # ``stream_chat`` 的签名改成 ``AsyncGenerator``：那会把「也可以传一个普通
     # 异步迭代器进来」的余地收窄，而本函数只关心「能迭代 + 能关」这两件事。
+    effective_lane = (lane_id or agent_kind).strip()
     agen = cast(
         "AsyncGenerator[dict[str, Any], None]",
         stream_chat(
@@ -583,36 +618,22 @@ async def _pump_lane(
             # 主答由 stream_chat 自己落库（栏级 usage / ttft 都在它手里）；
             # 非主答的正文交回本模块，只有那里知道该带哪个 agent_kind
             persist_assistant=persist_assistant,
-            # 断连能不能交接只对**正文有读者**的栏有意义：次答的正文由 ``_close_round``
-            # 按断连快照补落库（见 ``StreamMemo``），续跑跑完的那一段没人要，
-            # 却照样占一个池槽 + 真实 token（最长 ``DETACHED_TIMEOUT_S``）。
-            # 主栏保持 ``detachable=True`` **不是**「多栏断连也一定续跑」的承诺
-            # （见模块 docstring：取消通常已把转发流打死，交接根本不会发生），
-            # 只是为了那条真能交接的路径上正文与收尾有人接。
             detachable=persist_assistant,
             memo=memo,
-            # 凭证与 prompt 已由 stream_multi 算好：N 栏同一个律师、同一条提问，
-            # 每栏各铸一次只是把同一条 user 查询排队 N 遍（见 ContextPrep）
             context=context,
             # 关键：不能落到会话自己的 agent_kind，否则每次调用都取主后端
             agent_kind=agent_kind,
-            # 这一栏自己的模型（None = 平台默认）。不传的话三栏会全部落到
-            # 平台默认，界面上「三栏三模型」实际是三栏同模型，且没有任何报错。
+            lane_id=effective_lane,
             model=model,
-            # 这一栏自己的思考档位（None = 平台默认）。
             thinking_level=thinking_level,
-            # 这一栏自己的角色说明（None = 不加角色说明，注入该栏系统提示）。
             role_prompt=role_prompt,
-            # 这一栏自己的 key（None = 后端自己轮转）：三栏抢同一把会撞上
-            # 网关每 key 3 并发的限流，表现为「某一栏卡 60 秒」。
+            knowledge_base_ids=knowledge_base_ids,
+            bot_instructions_override=bot_instructions_override,
+            extra_metadata=extra_metadata,
             api_key=_lease_key(lease),
-            # 与主答**同一个**轮次号（本轮只取一次号，见 ``stream.next_run_turn``）
             turn=turn,
-            # 多栏并答的写降级：写类工具已从工具面摘掉（``--exclude-tools``），
-            # 审批层还会再拒一次；单栏两个值保持默认（行为与引入前逐字一致）
             multi_lane=multi_lane,
             tool_exclude=tool_exclude,
-            # 多栏时总线由编排层独占订阅（见 stream.stream_chat 的同名参数）
             subscribe_external=subscribe_external,
         ),
     )
@@ -620,19 +641,16 @@ async def _pump_lane(
         async for event in agen:
             if event.get("type") == "done":
                 continue  # done 由 stream_multi 按栏统一发，见模块 docstring
-            # 进队列前就补齐 ``agent`` / ``run_id``：消费者是哑的（只按到达顺序
-            # 转发），而前端无条件按这两个字段分流——口径必须在这里统一，不能
-            # 让前端猜「哪种事件可能没有 agent」。
-            await queue.put(_tag(event, agent_kind, memo))
+            await queue.put(_tag(event, effective_lane, memo))
     except (GeneratorExit, asyncio.CancelledError):
         raise
     except Exception as exc:
-        logger.exception("多答：agent=%s 这一轮失败 session=%s", agent_kind, session.session_id)
-        # ``agent`` 带上：**每栏各发一条** error，前端靠它把那一栏标成「本轮
-        # 未做」（只发一条会让主栏的失败被次栏占位而静默消失，见模块 docstring）
+        logger.exception(
+            "多答：lane=%s (backend=%s) 这一轮失败 session=%s", effective_lane, agent_kind, session.session_id
+        )
         await queue.put(
             _backend_error(
-                agent_kind,
+                effective_lane,
                 exc,
                 message="该 agent 本轮运行失败，其他回答不受影响（详见服务端日志）",
             )
@@ -804,16 +822,63 @@ async def stream_multi(
     ensure_registered()
 
     session_id = str(session.session_id)
-    resolved = resolve_specs(session, specs, kinds)
-    # 栏目清单（事件里的 ``agent`` / ``agents`` 仍是 kind）：同一轮里 kind 已去重，
-    # 所以 ``specs`` 与 ``agents`` 一一对应，可以直接按下标取模型。
-    agents = [spec.kind for spec in resolved]
-    models = {spec.kind: spec.model for spec in resolved}
-    levels = {spec.kind: spec.thinking_level for spec in resolved}
-    roles = {spec.kind: spec.role for spec in resolved}
-    # 逐栏工具面：有知识域的栏收窄为该域工具 + tool_search；无 scope 的栏仍是
-    # 原样 ``tool_selection``（逐字不变）。
-    selections = {spec.kind: scope_tool_selection(tool_selection, spec.knowledge_scope) for spec in resolved}
+    raw_resolved = resolve_specs(session, specs, kinds)
+
+    # 若有栏位携带 bot_id，批量加载对应 Bot 配置，补齐该栏的引擎/模型/指令/知识域/知识库。
+    bot_ids = [spec.bot_id for spec in raw_resolved if spec.bot_id]
+    bot_profiles: dict[str, Any] = {}
+    if bot_ids:
+        from ..bot_service import resolve_bots_for_lanes
+
+        bot_profiles = await resolve_bots_for_lanes(bot_ids, user_id)
+
+    resolved: list[AgentSpec] = []
+    bot_instructions_by_lane: dict[str, str | None] = {}
+    lane_meta_map: dict[str, dict[str, Any]] = {}
+    for spec in raw_resolved:
+        profile_obj = bot_profiles.get(spec.bot_id or "") if spec.bot_id else None
+        backend_kind = (spec.kind or (profile_obj.agent_kind if profile_obj else "") or primary_kind(session)).strip()
+        eff_model = spec.model or (profile_obj.model if profile_obj and profile_obj.model else None)
+        eff_scope = spec.knowledge_scope or (
+            profile_obj.knowledge_scope if profile_obj and profile_obj.knowledge_scope else None
+        )
+        eff_kbs = spec.knowledge_base_ids or (profile_obj.knowledge_base_ids if profile_obj else ())
+        eff_label = spec.label or (profile_obj.name if profile_obj else None)
+        merged = AgentSpec(
+            kind=backend_kind,
+            model=eff_model,
+            thinking_level=spec.thinking_level,
+            role=spec.role,
+            knowledge_scope=eff_scope,
+            bot_id=spec.bot_id,
+            lane_id=spec.effective_lane_id,
+            label=eff_label,
+            knowledge_base_ids=eff_kbs,
+        )
+        resolved.append(merged)
+        lane_key = merged.effective_lane_id
+        bot_instructions_by_lane[lane_key] = profile_obj.instructions if profile_obj else None
+        meta_entry: dict[str, Any] = {}
+        if eff_label:
+            meta_entry["lane_label"] = eff_label
+        if spec.bot_id:
+            meta_entry["bot_id"] = spec.bot_id
+        if backend_kind != lane_key:
+            meta_entry["backend_kind"] = backend_kind
+        lane_meta_map[lane_key] = meta_entry
+
+    # 栏目清单（事件里的 ``agent`` / ``agents`` 是每栏唯一的 lane_id；裸 kind 时 lane_id == kind）
+    agents = [spec.effective_lane_id for spec in resolved]
+    backend_kinds = {spec.effective_lane_id: spec.kind for spec in resolved}
+    models = {spec.effective_lane_id: spec.model for spec in resolved}
+    levels = {spec.effective_lane_id: spec.thinking_level for spec in resolved}
+    roles = {spec.effective_lane_id: spec.role for spec in resolved}
+    kb_ids_by_lane = {spec.effective_lane_id: spec.knowledge_base_ids for spec in resolved}
+    lane_labels = {spec.effective_lane_id: spec.label for spec in resolved if spec.label}
+    # 逐栏工具面：有知识域的栏收窄为该域工具 + tool_search；知识库 MCP 工具面会在 stream_chat 内进一步合并。
+    selections = {
+        spec.effective_lane_id: scope_tool_selection(tool_selection, spec.knowledge_scope) for spec in resolved
+    }
 
     # 单栏：透传给 stream_chat，不经过合并逻辑。这不是优化，是**语义**——
     # 合并路径会吞掉 stream_chat 自己的 done 再补发，单栏时那样做只是多绕一圈，
@@ -829,10 +894,14 @@ async def stream_multi(
                 user_message=user_message,
                 user_id=user_id,
                 tool_selection=selections[single],
-                agent_kind=single,
+                agent_kind=backend_kinds[single],
+                lane_id=single,
                 model=models[single],
                 thinking_level=levels[single],
                 role_prompt=roles[single],
+                knowledge_base_ids=kb_ids_by_lane[single],
+                bot_instructions_override=bot_instructions_by_lane[single],
+                extra_metadata=lane_meta_map[single],
                 api_key=_lease_key(lease),
                 # 单栏也是一轮真跑：幂等键必须透传到 record_user_message
                 idempotency_key=idempotency_key,
@@ -891,7 +960,10 @@ async def stream_multi(
     multi_lane_marked = False
 
     try:
-        yield {"type": "meta", "session_id": session_id, "agent": primary, "agents": agents}
+        meta_frame: dict[str, Any] = {"type": "meta", "session_id": session_id, "agent": primary, "agents": agents}
+        if lane_labels:
+            meta_frame["lane_labels"] = lane_labels
+        yield meta_frame
         yield {"type": "activity", "status": "thinking", "agent": primary, "agents": agents}
 
         # ── 开流前的事实（律师凭证 + prompt）：N 栏同一个答案，算一次共用 ────
@@ -967,27 +1039,31 @@ async def stream_multi(
         #
         # 主答也在其中：内联迭代会让它独占「实时上线」的位置，别的栏再好也只能
         # 等它跑完（docs/harness/pitfalls.md PIT-020）。谁先产出谁先上线。
-        for kind in agents:
-            tasks[kind] = asyncio.create_task(
+        for lane in agents:
+            tasks[lane] = asyncio.create_task(
                 _pump_lane(
                     session=session,
                     user_message=user_message,
                     user_id=user_id,
-                    tool_selection=selections[kind],
-                    agent_kind=kind,
-                    model=models[kind],
-                    thinking_level=levels[kind],
-                    role_prompt=roles[kind],
+                    tool_selection=selections[lane],
+                    agent_kind=backend_kinds[lane],
+                    lane_id=lane,
+                    model=models[lane],
+                    thinking_level=levels[lane],
+                    role_prompt=roles[lane],
+                    knowledge_base_ids=kb_ids_by_lane[lane],
+                    bot_instructions_override=bot_instructions_by_lane[lane],
+                    extra_metadata=lane_meta_map[lane],
                     # 一栏一把：每栏拿到的 lease 就是它自己那把 key
-                    lease=leases[kind],
-                    memo=memos[kind],
+                    lease=leases[lane],
+                    memo=memos[lane],
                     queue=queue,
                     context=context,
                     # 与主答**同一个**轮次号
                     turn=turn,
                     # 主答由 stream_chat 自己落库（栏级 usage / ttft 在它手里）；
                     # 非主答的正文交回本模块才能带上 agent_kind
-                    persist_assistant=kind == primary,
+                    persist_assistant=lane == primary,
                     # 多栏才摘写类工具；单栏这两个值是默认（False / None）
                     multi_lane=lane_multi,
                     tool_exclude=lane_exclude,
@@ -1098,29 +1174,29 @@ async def stream_multi(
     # 会让水位条停在上一轮的旧值——那比不显示更糟（显示的是错的数）。
     # 收尾事实按 ``run_id`` 存在各后端实例上（与单后端路径同源：
     # ``stream.py`` 也是从 ``backend.result_for(run_id)`` 取）。
-    for kind in agents:
-        run_id = memos[kind].run_id
+    for lane in agents:
+        run_id = memos[lane].run_id
         context_used: int | None = None
         context_total: int | None = None
         if run_id:
             # 取不到就保持 None（前端隐藏水位），**不能**因为水位取不到而
             # 把 done 吞掉：done 是前端收栏的唯一信号，缺一条那一栏就永远转圈。
             try:
-                result_for = getattr(get_backend(kind), "result_for", None)
+                result_for = getattr(get_backend(backend_kinds[lane]), "result_for", None)
                 result = result_for(run_id) if result_for is not None else None
                 if result is not None:
                     context_used, context_total = result.context_used, result.context_total
             except Exception:
-                logger.warning("多答：%s 栏水位获取失败（不影响收栏）", kind, exc_info=True)
+                logger.warning("多答：%s 栏水位获取失败（不影响收栏）", lane, exc_info=True)
         yield {
             "type": "done",
             "session_id": session_id,
-            "agent": kind,
+            "agent": lane,
             "agents": agents,
             "run_id": run_id,
             # 这一栏落库的助手消息主键（主答由 ``stream_chat`` 写、其余栏由
             # ``_persist_answer`` 补写，两边都在这里之前完成）；拿不到为 ``None``。
-            "message_id": memos[kind].message_id,
+            "message_id": memos[lane].message_id,
             "finish_reason": finish_reason,
             "context_used_tokens": context_used,
             "context_total_tokens": context_total,

@@ -21,7 +21,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -494,6 +494,10 @@ async def stream_chat(
     skill_block_override: str | None = None,
     role_prompt: str | None = None,
     background: bool = False,
+    lane_id: str | None = None,
+    knowledge_base_ids: Sequence[str] | None = None,
+    bot_instructions_override: str | None = None,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮对话，产出 SSE 事件。
 
@@ -655,11 +659,37 @@ async def stream_chat(
     # 用整串做字典键。全仓没有按 ``endswith(':1')`` / ``split(':')[2]`` 的匹配，
     # 所以「后缀必须是 1」从来不是契约的一部分——真正的契约是**同一轮各栏共享
     # 一个 turn、不同轮不同 turn**。
-    run_id = f"{session_id}:{backend.kind}:{turn_no}"
+    effective_lane_id = (lane_id or backend.kind).strip()
+    run_id = f"{session_id}:{effective_lane_id}:{turn_no}"
     if memo is not None:
         # 事件里的 run_id 与这里同源：调用方靠它把事件归到正确的栏（见 dual.py
         # 的 StreamMemo 说明），不要在两处各推导一遍。
         memo.run_id = run_id
+
+    # ── 本栏知识库解析（支持私有文档库召回 + 外部数据库 MCP 工具源收窄） ────
+    effective_kb_ids: list[str] = list(knowledge_base_ids or [])
+    if not effective_kb_ids and bot is not None and getattr(bot, "knowledge_base_ids", ()):
+        effective_kb_ids = list(bot.knowledge_base_ids)
+    lane_kb_prompt = ""
+    lane_kb_tool_patterns: tuple[str, ...] = ()
+    lane_meta: dict[str, Any] = dict(extra_metadata or {})
+    if effective_lane_id != backend.kind:
+        lane_meta.setdefault("backend_kind", backend.kind)
+    if effective_kb_ids:
+        from ..kb import resolve_lane_kb_context
+
+        kb_ctx = await resolve_lane_kb_context(
+            kb_ids=effective_kb_ids,
+            query=user_message,
+            user_id=user_id,
+        )
+        lane_kb_prompt = kb_ctx.prompt_block
+        lane_kb_tool_patterns = kb_ctx.tool_patterns
+        if kb_ctx.kb_names:
+            lane_meta["kb_names"] = list(kb_ctx.kb_names)
+            lane_meta["kb_ids"] = list(kb_ctx.kb_ids)
+    if bot is not None and getattr(bot, "name", "") and "lane_label" not in lane_meta:
+        lane_meta["lane_label"] = bot.name
 
     follow_ok = True
     cancelled = False
@@ -680,20 +710,26 @@ async def stream_chat(
         model=model,
         persist_assistant=persist_assistant,
         memo=memo,
+        lane_id=effective_lane_id,
+        extra_metadata=lane_meta,
     )
     try:
-        yield {"type": "meta", "session_id": str(session.session_id), "agent": backend.kind, "run_id": run_id}
+        yield {"type": "meta", "session_id": str(session.session_id), "agent": effective_lane_id, "run_id": run_id}
         # 开流即告知「正在思考」：后台进程启动、排队、建连都要时间，这段时间前端
         # 只有一个静态界面。这是编排层的状态播报（与具体后端无关），所以不走后端事件。
-        yield {"type": "activity", "status": "thinking", "agent": backend.kind, "run_id": run_id}
+        yield {"type": "activity", "status": "thinking", "agent": effective_lane_id, "run_id": run_id}
         # 直接用注册表里那个后端实例：收尾事实按 ``run_id`` 归集在它身上
         # （``result_for(run_id)``），并发会话各取各的，不会互相覆盖。
+        from .knowledge_scope import combine_tool_selection
+
+        bot_scope = getattr(bot, "knowledge_scope", "") if bot is not None else ""
+        scoped_tools = combine_tool_selection(tool_selection, bot_scope or None, lane_kb_tool_patterns)
         if bot is None:
-            effective_tool_selection = await _resolve_effective_tool_selection(session, tool_selection)
+            effective_tool_selection = await _resolve_effective_tool_selection(session, scoped_tools)
         elif bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY:
-            effective_tool_selection = enforce_readonly_tool_selection(tool_selection)
+            effective_tool_selection = enforce_readonly_tool_selection(scoped_tools)
         else:
-            effective_tool_selection = tool_selection
+            effective_tool_selection = scoped_tools
         ask_all = bool(bot and bot.tier == AgentBot.ApprovalTier.ASK_ALL)
         if (
             bot
@@ -704,6 +740,10 @@ async def stream_chat(
             raise BackendError(BackendErrorKind.AUTH, "受限 Bot 不能切换到其他执行后端")
         # 读取授权后可能长时间等待首个模型事件，不能一直占着数据库连接。
         await release_request_slot()
+        combined_role_prompt = "\n\n".join(x for x in (role_prompt or "", lane_kb_prompt) if x)
+        effective_bot_instructions = (
+            bot_instructions_override if bot_instructions_override is not None else (bot.instructions if bot else "")
+        )
         ctx = RunContext(
             run_id=run_id,
             session=session,
@@ -726,14 +766,15 @@ async def stream_chat(
             # 技能索引（本轮每用户事实，见 ``ContextPrep.skill_block``）。隔离与否
             # 不在这里判：后端拿到 ctx 后自己决定（``base.py`` 的不变量）。
             skill_block=context.skill_block,
-            bot_instructions=bot.instructions if bot else "",
+            bot_instructions=effective_bot_instructions,
             ask_all=ask_all,
             observe_only=bool(bot and bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY),
             # 发布前试跑：绕过 isolated 的强制空块（常规路径恒 None）。
             skill_block_override=skill_block_override,
-            # 本栏角色说明（多答逐栏传入；单栏/老路径为 None → 空串不注入）。
-            role_prompt=role_prompt or "",
+            # 本栏角色说明 + 专属知识库检索/数据源指令（空串不注入）。
+            role_prompt=combined_role_prompt,
             background=background,
+            lane_id=effective_lane_id,
         )
         # 记账与逐帧落库交给 ``watch`` 包出来的转发流；SSE 循环只负责转发。
         # 客户端断开时这个生成器会被整体交给后台任务（见下面的 ``hand_off``）。
@@ -876,7 +917,7 @@ async def stream_chat(
         yield {
             "type": "done",
             "session_id": str(session.session_id),
-            "agent": backend.kind,
+            "agent": effective_lane_id,
             "run_id": run_id,
             # 本轮落库的助手消息主键（拿不到 = ``None``，例如后端一字未出）：
             # 前端拿到它才能立刻给实时气泡挂上可评分 / 可续写的库主键。

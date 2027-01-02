@@ -195,9 +195,9 @@ class PiBackend:
             if ctx.skill_block_override is not None
             else (None if ctx.isolated else ctx.skill_block)
         )
-        # 本栏角色说明（多答逐栏传入）与技能索引拼在同一份追加系统提示里；
-        # 无 role 且无技能块时为 None，与引入 role 前逐字一致。
-        append_system_prompt = "\n\n".join(x for x in (ctx.role_prompt, skill_block) if x) or None
+        # 本栏 Bot 指令、角色说明与技能索引拼在同一份追加系统提示里；
+        # 均为空时为 None，与引入前逐字一致。
+        append_system_prompt = "\n\n".join(x for x in (ctx.bot_instructions, ctx.role_prompt, skill_block) if x) or None
         # 池满时先告知前端在排队（否则用户只能盯着转圈不知道发生了什么）。
         # 必须在 acquire 之前看：acquire 里会同步等执行位，事件发不出去。
         # 用 getattr 容错：测试与自定义池实现不一定带这两个属性。
@@ -221,10 +221,15 @@ class PiBackend:
         )
         if ctx.user_id and not ctx.isolated:
             isolation_kwargs["user_id"] = ctx.user_id
+        pi_session_id = (
+            f"{session_id}_{ctx.lane_id.replace(':', '_')}"
+            if (ctx.multi_lane and ctx.lane_id and ctx.lane_id != self.kind)
+            else session_id
+        )
         async with pi_pool.acquire(
             session_env=session_env,
             model=model,
-            session_id=session_id,
+            session_id=pi_session_id,
             tool_selection=ctx.tool_selection,
             # 多栏并答时写类工具已从工具面摘掉（`--exclude-tools`）；单栏为 None，
             # pi 的启动参数与引入该参数前逐字一致。

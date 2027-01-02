@@ -108,10 +108,12 @@ export function Composer({
   const answerModels = useCopilot((s) => s.answerModels)
   const answerRoles = useCopilot((s) => s.answerRoles)
   const answerScopes = useCopilot((s) => s.answerScopes)
+  const answerKbIds = useCopilot((s) => s.answerKbIds)
   const toggleAnswerAgent = useCopilot((s) => s.toggleAnswerAgent)
   const setAnswerModel = useCopilot((s) => s.setAnswerModel)
   const setAnswerRole = useCopilot((s) => s.setAnswerRole)
   const setAnswerScope = useCopilot((s) => s.setAnswerScope)
+  const setAnswerKbIds = useCopilot((s) => s.setAnswerKbIds)
   const defaultKind = useCopilot((s) => defaultAgentKind(s.backends))
   const send = useCopilot((s) => s.send)
   const stop = useCopilot((s) => s.stop)
@@ -286,11 +288,13 @@ export function Composer({
               answerModels={answerModels}
               answerRoles={answerRoles}
               answerScopes={answerScopes}
+              answerKbIds={answerKbIds}
               defaultAgentKind={defaultKind}
               onToggleAnswerAgent={toggleAnswerAgent}
               onSelectAnswerModel={setAnswerModel}
               onSelectAnswerRole={setAnswerRole}
               onSelectAnswerScope={setAnswerScope}
+              onSelectAnswerKbIds={setAnswerKbIds}
               onRefreshBackends={() => void loadBackends()}
               // 流式中不能改：本轮已开流，改了只会让按钮与已发出的那一轮对不上
               answerDisabled={streaming || sending}

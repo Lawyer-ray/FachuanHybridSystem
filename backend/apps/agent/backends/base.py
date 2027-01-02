@@ -531,3 +531,5 @@ class RunContext:
     ask_all: bool = False
     bot_instructions: str = ""
     observe_only: bool = False
+    #: 多栏同引擎运行（如两个 Bot 都跑在 pi 上）时的唯一栏位标识；空串 = 使用后端自身 kind。
+    lane_id: str = ""

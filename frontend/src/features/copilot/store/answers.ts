@@ -48,6 +48,8 @@ export type AnswersSlice = Pick<
   | 'setAnswerRole'
   | 'answerScopes'
   | 'setAnswerScope'
+  | 'answerKbIds'
+  | 'setAnswerKbIds'
   | 'hydrateAnswerSelection'
   | 'seedAnswerModel'
 >
@@ -57,6 +59,7 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
   answerModels: {},
   answerRoles: {},
   answerScopes: {},
+  answerKbIds: {},
 
   toggleAnswerAgent: (kind) => {
     const current = get().answerAgents
@@ -105,6 +108,17 @@ export const createAnswersSlice: Slice<AnswersSlice> = (set, get) => ({
     else delete next[kind]
     set({ answerScopes: next })
     storeAnswerScopes(get().sessionId, next)
+  },
+
+  setAnswerKbIds: (kind, kbIds) => {
+    const cleaned = Array.from(new Set(kbIds.map((x) => x.trim()).filter(Boolean)))
+    const current = get().answerKbIds
+    const prev = current[kind] ?? []
+    if (prev.length === cleaned.length && prev.every((v, i) => v === cleaned[i])) return
+    const next = { ...current }
+    if (cleaned.length > 0) next[kind] = cleaned
+    else delete next[kind]
+    set({ answerKbIds: next })
   },
 
   /**

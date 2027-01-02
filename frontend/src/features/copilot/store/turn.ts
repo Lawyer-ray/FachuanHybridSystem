@@ -42,9 +42,17 @@ export const EMPTY_STATS: TurnStats = emptyTurnStats()
  * 为什么前端必须在**开流前**知道有几栏：事件到了才发现没有对应气泡的话，
  * 那一栏的正文会全部落进第一栏（表现是两栏内容一模一样）。
  */
+export function laneIdForBot(botId: string): string {
+  return `bot:${botId.replace(/-/g, '').slice(0, 12)}`
+}
+
 export function resolveAnswerAgents(
-  state: Partial<Pick<CopilotState, 'backends' | 'answerAgents'>>,
+  state: Partial<Pick<CopilotState, 'backends' | 'answerAgents' | 'roundtableBots'>>,
 ): string[] {
+  const bots = state.roundtableBots ?? []
+  if (bots.length > 0) {
+    return bots.slice(0, MAX_ANSWERS).map((bot) => laneIdForBot(bot.bot_id))
+  }
   const backends = state.backends ?? []
   const picked = state.answerAgents ?? []
   const usable = picked.filter((kind) => {
@@ -57,36 +65,43 @@ export function resolveAnswerAgents(
   return usable.slice(0, MAX_ANSWERS)
 }
 
-/**
- * 本轮下发的参与方清单：`[{kind, model?}]`（顺序 = 栏的左右顺序）。
- *
- * 与 {@link resolveAnswerAgents} 的栏清单**同源**：先按可用性过滤、截到上限，
- * 再逐栏挂上律师指定的模型。两件事分开算，是为了让「这一轮几栏」与「每栏哪个
- * 模型」不会各自跑出不同的栏序。
- *
- * **`model` 只在有值时才出现在元素上**：缺省字段 = 用平台默认模型，与引入本字段
- * 前发纯字符串 `"pi"` 完全等价（后端 `AgentSpecIn.model` 缺省为 None）。存空串
- * 或不发会让同一件事有两种写法——后端口径是 `None`，前端就只表达 None。
- *
- * 显式指定了清单外的模型名也照发：清单可能过期（后端刚上新模型）、也可能拉取
- * 失败，而那时已有选择不该被前端悄悄改掉——真不认的话后端会报错，比静默改模型好。
- */
 export function resolveAnswerSpecs(
   state: Partial<
-    Pick<CopilotState, 'backends' | 'answerAgents' | 'answerModels' | 'answerRoles' | 'answerScopes'>
+    Pick<
+      CopilotState,
+      'backends' | 'answerAgents' | 'answerModels' | 'answerRoles' | 'answerScopes' | 'answerKbIds' | 'roundtableBots'
+    >
   >,
 ): AgentSpec[] {
+  const bots = state.roundtableBots ?? []
+  if (bots.length > 0) {
+    return bots.slice(0, MAX_ANSWERS).map((bot) => {
+      const spec: AgentSpec = {
+        kind: bot.agent_kind || 'pi',
+        bot_id: bot.bot_id,
+        lane_id: laneIdForBot(bot.bot_id),
+        label: bot.name,
+      }
+      if (bot.model) spec.model = bot.model
+      if (bot.knowledge_scope) spec.knowledge_scope = bot.knowledge_scope
+      if (bot.knowledge_base_ids?.length) spec.knowledge_base_ids = bot.knowledge_base_ids
+      return spec
+    })
+  }
   const models = state.answerModels ?? {}
   const roles = state.answerRoles ?? {}
   const scopes = state.answerScopes ?? {}
+  const kbIds = state.answerKbIds ?? {}
   return resolveAnswerAgents(state).map((kind) => {
     const model = models[kind]
     const role = roles[kind]
     const scope = scopes[kind]
+    const kbs = kbIds[kind]
     const spec: AgentSpec = { kind }
     if (model) spec.model = model
     if (role) spec.role = role
     if (scope) spec.knowledge_scope = scope
+    if (kbs?.length) spec.knowledge_base_ids = kbs
     return spec
   })
 }
@@ -133,16 +148,14 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
     // 本轮要几栏：选中的 agent 清单（过滤不可用 / 截到上限后才是真实栏数）。
     // 单栏路径必须与多答前**完全一致**（agentKind 留空、渲染不加标签）。
     const turnAgents = resolveAnswerAgents(pre)
-    // 新会话归属 = 本轮勾选的第一个（顺序 = 栏的左右顺序）；未勾 / 全不可用退回
-    // selectedAgentKind（部署默认）。❗必须用**过滤后**的清单（见 resolveAnswerAgents）：
-    // 直接取 answerAgents[0] 会让「勾了一个缺 SDK 的后端」变成会话归属，而它不在本轮。
-    const ownerKind = turnAgents[0] || pre.selectedAgentKind
+    const turnSpecs = resolveAnswerSpecs(pre)
+    // 新会话归属 = 本轮第一个参与方的真实后端 kind（多 Bot 圆桌时不能拿 `bot:<id>` 当会话后端）；
+    // 未勾 / 全不可用退回 selectedAgentKind（部署默认）。
+    const ownerKind = turnSpecs[0]?.kind || pre.selectedAgentKind
     const sessionId = await ensureSession(ownerKind, pre.context, get, set, onQueued)
     if (!sessionId) return
     const composed = await ensureOutgoing(sessionId, outgoingText, pre.pendingQuote, get, set, onQueued)
     if (composed === null) return
-    // 每栏带模型（缺省不带 = 平台默认）；顺序与 turnAgents 逐一对应
-    const turnSpecs = resolveAnswerSpecs(pre)
     const turn = beginAnswerTurn({
       composed,
       turnAgents,

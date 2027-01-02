@@ -76,11 +76,17 @@ class SessionRenameIn(Schema):
 
 
 class AgentSpecIn(Schema):
-    """本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。"""
+    """本轮一个参与方：后端 / Bot + 模型 + 思考档位 + 角色 + 知识域 + 专属知识库。"""
 
-    #: 后端 kind（``SessionIn.agent_kind`` 的合法取值）。
-    kind: str
-    #: 该栏用的模型；空/``None`` = 用平台默认（与引入本字段前的行为一致）。
+    #: 后端 kind（``SessionIn.agent_kind`` 的合法取值）；传了 ``bot_id`` 时可省略由 Bot 解析。
+    kind: str = ""
+    #: 绑定命名 Bot 的 UUID；传了则以该 Bot 独立成栏（允许同引擎跑多个不同 Bot）。
+    bot_id: str | None = None
+    #: 可选显式栏位 ID；缺省时有 ``bot_id`` 派生 ``bot:<short>``，否则取 ``kind``。
+    lane_id: str | None = None
+    #: 栏头显示名（Bot 名或自定义专家名）。
+    label: str | None = None
+    #: 该栏用的模型；空/``None`` = 用 Bot 模型或平台默认。
     model: str | None = None
     #: 本轮的思考档位（``off`` / ``minimal`` / ``low`` / ``medium`` / ``high`` /
     #: ``xhigh`` / ``max``）；空/``None`` = 平台默认（与引入本字段前的行为一致）。
@@ -91,6 +97,8 @@ class AgentSpecIn(Schema):
     #: 本栏的知识域（收窄该栏可用工具面）；空/``None`` / 未识别值 = 全量工具面。
     #: 合法取值见 ``services/chat/knowledge_scope.SCOPES``。
     knowledge_scope: str | None = None
+    #: 本栏绑定的知识库 UUID 列表（可与其他栏配相同或不同的私有文档库 / 威科 / 法宝 / 企查查 / 天眼查）。
+    knowledge_base_ids: list[str] | None = None
 
 
 class MessageIn(Schema):

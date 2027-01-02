@@ -49,10 +49,28 @@ export const SCOPE_ORIGIN_LABEL: Record<BotScopeOrigin, string> = {
   case: '案件',
 }
 
+/** 前店后厂岗位定位：生产车间 / 评审质控 / 综合定稿 */
+export const STAGE_ROLES = ['producer', 'reviewer', 'synthesizer'] as const
+export type BotStageRole = (typeof STAGE_ROLES)[number]
+
+export const STAGE_ROLE_LABEL: Record<BotStageRole, string> = {
+  producer: '生产车间',
+  reviewer: '评审质控',
+  synthesizer: '综合定稿',
+}
+
+/** 案件/项目选择器候选项 */
+export interface ScopeOptionOut {
+  id: number
+  title: string
+  subtitle: string
+}
+
 /** `GET agent/bots` 的清单项，也是 POST / PATCH 的回执 */
 export interface BotOut {
   bot_id: string
   name: string
+  stage_role?: BotStageRole
   /** 跑在哪个后端上（取值同 `AgentBackendOption.kind`，如 `pi` / `dsh`） */
   agent_kind: string
   model: string
@@ -62,6 +80,12 @@ export interface BotOut {
   /** 范围的展示名（服务端批量注水）；取不到时为空串，界面按「未命名」渲染 */
   scope_title: string
   approval_tier: ApprovalTier
+  /** 知识域收窄（cases/contracts/legal_research/web/documents；空串 = 不限） */
+  knowledge_scope?: string
+  /** 绑定的知识库 UUID 清单（私有文档库 + 外部数据库 MCP 源） */
+  knowledge_base_ids?: string[]
+  /** 评审型 Bot 默认 Rubric */
+  default_rubric_id?: string
   /** 预装技能的 key（`AgentSkill.key`，如 `builtin:web-research`、`skill:<uuid>`） */
   skills: string[]
   /** 附加说明（自由文本，随 Bot 一起生效在系统提示里） */
@@ -79,12 +103,16 @@ export interface BotOut {
  */
 export interface BotIn {
   name: string
+  stage_role?: BotStageRole
   agent_kind: string
   /** 省略 = 该后端的默认模型（服务端解析，前端不猜模型名） */
   model?: string
   scope_origin: BotScopeOrigin
   scope_ref_id?: number | null
   approval_tier: ApprovalTier
+  knowledge_scope?: string
+  knowledge_base_ids?: string[]
+  default_rubric_id?: string
   skills?: string[]
   instructions?: string
 }

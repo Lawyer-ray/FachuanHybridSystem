@@ -13,6 +13,7 @@ import type { CopilotContext } from './scope-types'
 import type { UiActionRequest, UiToolErrorCode } from './ui-tools'
 import type {
   AgentHistoryMessage,
+  BotOut,
   ChatMessage,
   FolderRefDraft,
   PendingApproval,
@@ -21,6 +22,7 @@ import type {
   SelectionQuote,
   TurnStats,
 } from './types'
+import type { BotTeamOut } from './team-api'
 
 /** 一次 UI 动作的运行态；失败码复用 ui-tools 的闭集（前端只认那几档） */
 export interface UiToolRun {
@@ -153,6 +155,20 @@ export interface CopilotState extends AgentBackendSelection {
   selectedBotId: string | null
   /** 写入收件人（选一条 Bot / null = 不指定）；头部的选择器与会话回填共用这一个入口 */
   selectBot: (id: string | null) => void
+  /** 多 Bot 圆桌协作：当前选中的 0~5 个生产 Bot（非空时覆盖 answerAgents 作为同窗多栏参与方） */
+  roundtableBots: BotOut[]
+  /** 当前套用的前店后厂编组 ID（null = 自由勾选或单兵模式） */
+  activeTeamId: string | null
+  /** 当前编组指定的评审车间 Bot ID 列表（供评审环节优先使用） */
+  activeTeamReviewerIds: string[]
+  /** 当前编组指定的评审 Rubric ID */
+  activeTeamRubricId: string
+  /** 勾选/取消一个参与同窗讨论的 Bot */
+  toggleRoundtableBot: (bot: BotOut) => void
+  /** 一键套用前店后厂编组（自动填满生产 Bot 与评审配置） */
+  applyBotTeam: (team: BotTeamOut, allBots: BotOut[]) => void
+  /** 退出圆桌协作组，回到单兵/普通模式 */
+  clearRoundtable: () => void
   /** 待发送附件（拖拽/选择后暂存，随下一条消息上传并引用） */
   pendingFiles: File[]
   /** 待发送的文件夹引用（从合同目录树拖入；随下一条消息落库并引用） */
@@ -216,6 +232,10 @@ export interface CopilotState extends AgentBackendSelection {
   answerScopes: Record<string, string>
   /** 给某一栏指定知识域（空串 = 不限制，不发送字段） */
   setAnswerScope: (kind: string, scope: string) => void
+  /** 本轮各栏绑定的知识库 UUID 清单（`kind → kb_id[]`，允许不同或相同的知识库） */
+  answerKbIds: Record<string, string[]>
+  /** 给某一栏设置绑定的知识库 UUID 清单（空数组 = 不绑定） */
+  setAnswerKbIds: (kind: string, kbIds: string[]) => void
   /** 拖拽/选择加入待发附件（前端预检不过的拒绝并提示） */
   addAttachmentFiles: (files: FileList | File[]) => void
   /** 移除一个待发附件 */
