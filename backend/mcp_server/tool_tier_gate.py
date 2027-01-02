@@ -62,6 +62,16 @@ from typing import Any
 
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 
+from mcp_server.tool_groups import (
+    DISCOVERY_TOOLS,
+    TOOL_GROUPS_HEADER,
+    current_mcp_server_session,
+    current_mcp_session_id,
+    get_session_groups,
+    parse_group_header,
+    resolve_session_id_from_context,
+    tool_matches_groups,
+)
 from mcp_server.tool_tiers import DIRECT_PATTERNS, DIRECT_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -142,7 +152,15 @@ class ToolTierGateMiddleware:
         ctx: ServerRequestContext[Any, Any],
         call_next: CallNext,
     ) -> HandlerResult:
-        result = await call_next(ctx)
+        # 把当前 MCP 会话 id 与 ServerSession 绑定进 ContextVar，供发现类元工具
+        # （select_mcp_groups）按会话存储激活分组并推送 notifications/tools/list_changed。
+        sid_token = current_mcp_session_id.set(resolve_session_id_from_context(ctx))
+        sess_token = current_mcp_server_session.set(getattr(ctx, "session", None))
+        try:
+            result = await call_next(ctx)
+        finally:
+            current_mcp_server_session.reset(sess_token)
+            current_mcp_session_id.reset(sid_token)
         if not gate_enabled() or ctx.method != "tools/list":
             return result
         # ``_serialize`` 之后是 wire dict；pydantic 对象上赋值无效（实测踩过）。
@@ -152,11 +170,33 @@ class ToolTierGateMiddleware:
         if not isinstance(tools, list):
             return result
         request = ctx.request
-        tier = requested_tier(request.headers if request is not None else None)
-        if tier == TIER_FULL:
+        headers = request.headers if request is not None else None
+        # 外部入口（/mcp/external）由外层 ExternalToolPolicyMiddleware 统一按
+        # 「策略过滤 + tier/groups/子路径/会话激活」一次裁剪，避免内层提前把
+        # 外部源或用户通过 select_mcp_groups 激活的工具裁掉。
+        from mcp_server.external_entry import _request_is_external
+
+        if _request_is_external(ctx):
             return result
-        filtered = filter_tools(tools, tier)
-        logger.debug("%s 裁剪 %d → %d 个工具", tier, len(tools), len(filtered))
+        tier = requested_tier(headers)
+        header_groups = parse_group_header(headers.get(TOOL_GROUPS_HEADER) if headers is not None else None)
+        session_groups = get_session_groups(resolve_session_id_from_context(ctx))
+        explicit_groups = tuple(dict.fromkeys((*header_groups, *session_groups)))
+        if tier == TIER_FULL and not header_groups:
+            return result
+        if explicit_groups:
+            filtered = [
+                tool
+                for tool in tools
+                if (
+                    str(tool.get("name", "")) in DISCOVERY_TOOLS
+                    or (tier == TIER_LITE and is_direct_tool(str(tool.get("name", ""))))
+                    or tool_matches_groups(str(tool.get("name", "")), explicit_groups)
+                )
+            ]
+        else:
+            filtered = filter_tools(tools, tier)
+        logger.debug("%s 裁剪 %d → %d 个工具（groups=%s）", tier, len(tools), len(filtered), explicit_groups)
         # 复制一层再改：``call_next`` 的返回值可能仍被别的中间件持有。
         return {**result, "tools": filtered}
 
