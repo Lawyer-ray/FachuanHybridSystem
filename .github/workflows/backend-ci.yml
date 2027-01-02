@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'backend/**'
+      - 'changelog/**'
+      - 'scripts/changelog-*.sh'
       - '.pre-commit-config.yaml'
       - 'scripts/check-openapi-fresh.sh'
       - '.github/workflows/backend-ci.yml'
@@ -14,6 +16,8 @@ on:
       - dev
     paths:
       - 'backend/**'
+      - 'changelog/**'
+      - 'scripts/changelog-*.sh'
       - '.pre-commit-config.yaml'
       - 'scripts/check-openapi-fresh.sh'
       - '.github/workflows/backend-ci.yml'

@@ -63,12 +63,20 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CHANGELOG = REPO_ROOT / "changelog"
+BACKEND_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "backend-ci.yml"
 
-#: 根下允许的目录名：v27、v28……
+#: 根下允许的目录名：v27、v28……以及未归档碎片目录 unreleased/
 _MAJOR_DIR = re.compile(r"^v\d+$")
+_ALLOWED_ROOT_DIRS = frozenset({"unreleased"})
+_UNRELEASED_DIR = CHANGELOG / "unreleased"
+_UNRELEASED_META_FILES = frozenset({"README.md", ".gitkeep"})
+_UNRELEASED_FRAGMENT_FILE = re.compile(r"^\d{8}-\d{6}-[a-z][a-z0-9-]*(?:-[a-z0-9-]+)?-[0-9a-f]{4,8}\.md$")
+_PRENUMBERED_HEADING = re.compile(r"^#\s+v\d+\.\d+\.\d+\b")
+_LINE_DECLARATION = re.compile(r"^>\s*\*\*线\*\*\s*[：:]\s*([a-z][a-z0-9-]*)\s*$")
 #: 次版本目录名：v27.11
 _MINOR_DIR = re.compile(r"^v(\d+)\.(\d+)$")
 
@@ -186,13 +194,17 @@ _PATCH_HOLE_EXEMPT = {
 
 
 def test_changelog_root_only_major_dirs() -> None:
-    """changelog/ 根下只允许主版本目录，不允许出现 v27.11 这类次版本目录。"""
+    """changelog/ 根下只允许主版本目录（v27/）与未归档碎片目录（unreleased/）。"""
     assert CHANGELOG.is_dir(), f"找不到 changelog 目录：{CHANGELOG}"
 
-    offenders = [entry.name for entry in CHANGELOG.iterdir() if entry.is_dir() and not _MAJOR_DIR.match(entry.name)]
+    offenders = [
+        entry.name
+        for entry in CHANGELOG.iterdir()
+        if entry.is_dir() and not _MAJOR_DIR.match(entry.name) and entry.name not in _ALLOWED_ROOT_DIRS
+    ]
     assert not offenders, (
-        "changelog/ 根下出现了非主版本目录：" + ", ".join(sorted(offenders)) + "\n"
-        "次版本目录必须嵌在主版本目录内，例如 changelog/v27/v27.11/（见 CLAUDE.md「Changelog 规则」）。"
+        "changelog/ 根下出现了非法目录：" + ", ".join(sorted(offenders)) + "\n"
+        "根下只允许 v{主版本}/ 或 unreleased/；次版本目录必须嵌在主版本目录内（如 changelog/v27/v27.11/）。"
     )
 
 
@@ -262,6 +274,9 @@ def test_every_version_file_sits_in_its_minor_dir() -> None:
     file_pattern = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\.md$")
 
     for path in sorted(CHANGELOG.rglob("*.md")):
+        # 未归档碎片目录由 test_unreleased_fragments_follow_layout 单独校验
+        if _UNRELEASED_DIR in path.parents:
+            continue
         matched = file_pattern.match(path.name)
         if matched is None:
             # 非版本文件（如手工笔记）不在此规则内，但要能看见
@@ -503,6 +518,8 @@ def _base_ref_for_accounting() -> str | None:
 
 
 def _base_version_numbers(base: str) -> set[tuple[int, int, int]] | None:
+    if _GIT is None:
+        return None
     tree = subprocess.run(
         [_GIT, "ls-tree", "-r", "--name-only", base, "--", "changelog/"],
         cwd=REPO_ROOT,
@@ -521,6 +538,8 @@ def _base_version_numbers(base: str) -> set[tuple[int, int, int]] | None:
 
 def _branch_added_versions(base: str) -> list[tuple[int, int, int, str, str]] | None:
     """本分支相对 base 新增的 changelog：(主, 次, 补, 路径, 提交短号)，按提交顺序。"""
+    if _GIT is None:
+        return None
     log = subprocess.run(
         [
             _GIT,
@@ -623,8 +642,52 @@ def test_new_changelog_numbers_do_not_collide_with_base() -> None:
     )
 
 
+def _unreleased_fragment_problems(unreleased_dir: Path) -> list[str]:
+    """校验 changelog/unreleased/ 下的未归档碎片（命名、无预编号标题、含线声明）。"""
+    if not unreleased_dir.exists():
+        return []
+    problems: list[str] = []
+    for entry in sorted(unreleased_dir.iterdir()):
+        if entry.is_dir():
+            problems.append(f"{entry.name}/：unreleased/ 下不允许建子目录")
+            continue
+        if entry.name in _UNRELEASED_META_FILES:
+            continue
+        if not _UNRELEASED_FRAGMENT_FILE.match(entry.name):
+            problems.append(
+                f"{entry.name}：文件名必须符合 YYYYMMDD-HHMMSS-<line>[-<slug>]-<hex>.md"
+                "（请用 `make changelog-new LINE=<id> TITLE='...'` 生成）"
+            )
+            continue
+        lines = entry.read_text(encoding="utf-8").splitlines()
+        first_non_empty = next((line.strip() for line in lines if line.strip()), "")
+        if not first_non_empty.startswith("# ") or len(first_non_empty[2:].strip()) == 0:
+            problems.append(f"{entry.name}：首行必须是非空一级标题 `# <标题>`")
+        elif _PRENUMBERED_HEADING.match(first_non_empty):
+            problems.append(f"{entry.name}：碎片标题不得预写版本号（编号由 `make changelog-pack` 归档时统一分配）")
+        if not any(_LINE_DECLARATION.match(line.strip()) for line in lines[:12]):
+            problems.append(f"{entry.name}：头部缺少合法的 `> **线**：<line-id>` 声明")
+    return problems
+
+
+def test_unreleased_fragments_follow_layout() -> None:
+    """changelog/unreleased/ 下的碎片必须符合零冲突命名与结构约定。"""
+    problems = _unreleased_fragment_problems(_UNRELEASED_DIR)
+    assert not problems, "changelog/unreleased/ 碎片校验失败：\n" + "\n".join(problems)
+
+
+def test_backend_ci_triggers_on_changelog_changes() -> None:
+    """backend-ci.yml 必须在 changelog/** 与 scripts/changelog-*.sh 变更时触发，禁止被 merge-gate 跳过。"""
+    data = yaml.safe_load(BACKEND_CI_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = data.get("on") or data.get(True) or {}
+    for event in ("pull_request", "push"):
+        paths = (triggers.get(event) or {}).get("paths") or []
+        assert "changelog/**" in paths, f"backend-ci.yml on.{event}.paths 缺少 'changelog/**'"
+        assert "scripts/changelog-*.sh" in paths, f"backend-ci.yml on.{event}.paths 缺少 'scripts/changelog-*.sh'"
+
+
 def test_base_accounting_guard_catches_stale_numbers() -> None:
-    """自证：过期号 / 撞号 / 留洞必须红，正确续号必须绿。"""
+    """自证：过期号 / 撞号 / 留洞 / 跳次版本必须红，正确续号必须绿。"""
     base = {(27, 146, p) for p in range(11)}
     assert _base_accounting_problems(base, [(27, 147, 0, "c1")]) == []
     assert _base_accounting_problems(base, [(27, 147, 0, "c1"), (27, 147, 1, "c2")]) == []
@@ -637,23 +700,41 @@ def test_base_accounting_guard_catches_stale_numbers() -> None:
     # 留洞（147.0 缺位直接写 147.1）
     hole = _base_accounting_problems(base, [(27, 147, 1, "c1")])
     assert hole and "v27.147.0" in hole[0], hole
+    # 跳次版本（149.0 之后直接写 151.0，跳过 150）
+    skipped = _base_accounting_problems({(27, 149, 0)}, [(27, 151, 0, "c1")])
+    assert skipped and any("跳过了 v27.150" in item for item in skipped), skipped
 
 
-def test_changelog_new_counts_default_branch_when_branch_has_no_upstream(tmp_path: Path) -> None:
-    """取号器回归：新分支没有 upstream 时，也必须看见 origin/main 上刚落的号。
+def test_unreleased_fragment_validator_catches_invalid_entries(tmp_path: Path) -> None:
+    """自证：非法文件名、预写版本号、缺线声明的碎片必须被拦下。"""
+    unreleased = tmp_path / "unreleased"
+    unreleased.mkdir()
+    (unreleased / "v27.151.0.md").write_text("# 错放编号文件\n\n> **线**：docs\n", encoding="utf-8")
+    (unreleased / "20270102-133500-docs-a1b2c3.md").write_text(
+        "# v27.151.0 · 预写版本号\n\n> **线**：docs\n",
+        encoding="utf-8",
+    )
+    (unreleased / "20270102-133501-docs-d4e5f6.md").write_text("# 缺少线声明\n\n正文\n", encoding="utf-8")
+    problems = _unreleased_fragment_problems(unreleased)
+    assert len(problems) == 3, problems
+    assert any("v27.151.0.md" in p for p in problems)
+    assert any("不得预写版本号" in p for p in problems)
+    assert any("缺少合法的" in p for p in problems)
 
-    事故根因（2026-12-31）：分支基于旧 main 创建、main 随后推进，`list_numbers()`
-    只算 HEAD + 当前分支 upstream，于是又发出 main 已有的号。
-    """
+
+def test_changelog_new_and_pack_end_to_end(tmp_path: Path) -> None:
+    """端到端自证：并行创建碎片零冲突/无本地 ref，归档时对齐 origin/main 且逢 .10 自动进位。"""
     bash = shutil.which("bash")
     if _GIT is None or bash is None:
         pytest.skip("git/bash 不可用")
-    script = REPO_ROOT / "scripts" / "changelog-new.sh"
-    assert script.is_file()
+    new_script = REPO_ROOT / "scripts" / "changelog-new.sh"
+    pack_script = REPO_ROOT / "scripts" / "changelog-pack.sh"
+    assert new_script.is_file() and pack_script.is_file()
 
-    def git(*args: str, cwd: Path) -> None:
+    def git(*args: str, cwd: Path) -> str:
         proc = subprocess.run([_GIT, *args], cwd=cwd, capture_output=True, text=True)
         assert proc.returncode == 0, f"git {' '.join(args)} 失败：{proc.stderr}"
+        return proc.stdout
 
     origin = tmp_path / "origin.git"
     git("init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
@@ -661,34 +742,68 @@ def test_changelog_new_counts_default_branch_when_branch_has_no_upstream(tmp_pat
     git("clone", str(origin), str(repo), cwd=tmp_path)
     git("config", "user.name", "test", cwd=repo)
     git("config", "user.email", "test@example.com", cwd=repo)
-    first = repo / "changelog" / "v27" / "v27.1"
-    first.mkdir(parents=True)
-    (first / "v27.1.0.md").write_text("# v27.1.0 · base\n", encoding="utf-8")
+    base_dir = repo / "changelog" / "v27" / "v27.1"
+    base_dir.mkdir(parents=True)
+    for p in range(10):
+        (base_dir / f"v27.1.{p}.md").write_text(f"# v27.1.{p} · base\n", encoding="utf-8")
     git("add", "-A", cwd=repo)
     git("commit", "-m", "base", cwd=repo)
     git("push", "-u", "origin", "main", cwd=repo)
 
-    # 另一个 clone 往 main 推进一个号
+    # 另一个 clone 往 origin/main 推了 v27.1.10（刚好到达逢十进一封顶）
     other = tmp_path / "other"
     git("clone", str(origin), str(other), cwd=tmp_path)
     git("config", "user.name", "test", cwd=other)
     git("config", "user.email", "test@example.com", cwd=other)
-    second = other / "changelog" / "v27" / "v27.1" / "v27.1.1.md"
-    second.write_text("# v27.1.1 · newer\n", encoding="utf-8")
+    (other / "changelog" / "v27" / "v27.1" / "v27.1.10.md").write_text("# v27.1.10 · ceiling\n", encoding="utf-8")
     git("add", "-A", cwd=other)
-    git("commit", "-m", "newer", cwd=other)
+    git("commit", "-m", "ceiling", cwd=other)
     git("push", "origin", "main", cwd=other)
 
-    # 本仓库新建无 upstream 的分支后取号：必须跳过 origin/main 已有的 .1，拿到 .2
-    git("checkout", "-b", "feat/no-upstream", cwd=repo)
-    proc = subprocess.run(
-        [bash, str(script), "--line", "workbench", "--dry-run", "--sync"],
+    # 本仓库在旧 main 上连续创建两条碎片（同一秒内也不得撞名，且不写 refs/changelog-alloc/*）
+    git("checkout", "-b", "feat/parallel-fragments", cwd=repo)
+    p1 = subprocess.run(
+        [bash, str(new_script), "--line", "workbench", "--title", "碎片一"],
         cwd=repo,
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "v27.1.2", f"期望 v27.1.2，实际 {proc.stdout.strip()!r}（stderr: {proc.stderr}）"
+    p2 = subprocess.run(
+        [bash, str(new_script), "--line", "docs", "--slug", "fix-gap", "--title", "碎片二"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert p1.returncode == 0, p1.stderr
+    assert p2.returncode == 0, p2.stderr
+    rel1, rel2 = p1.stdout.strip(), p2.stdout.strip()
+    assert rel1 != rel2 and rel1.startswith("changelog/unreleased/") and rel2.startswith("changelog/unreleased/")
+    assert _unreleased_fragment_problems(repo / "changelog" / "unreleased") == []
+    assert git("for-each-ref", "refs/changelog-alloc/", cwd=repo).strip() == ""
+
+    git("add", "-A", cwd=repo)
+    git("commit", "-m", "add fragments", cwd=repo)
+
+    # 单点归档：必须同步到 origin/main 的 v27.1.10，并逢十进一编成 v27.2.0 与 v27.2.1
+    pack = subprocess.run(
+        [bash, str(pack_script), "--sync"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert pack.returncode == 0, pack.stderr
+    assigned = [line.strip() for line in pack.stdout.splitlines() if line.strip()]
+    assert assigned == ["v27.2.0", "v27.2.1"], f"期望 ['v27.2.0', 'v27.2.1']，实际 {assigned}（stderr: {pack.stderr}）"
+    f0 = repo / "changelog" / "v27" / "v27.2" / "v27.2.0.md"
+    f1 = repo / "changelog" / "v27" / "v27.2" / "v27.2.1.md"
+    assert f0.is_file() and f1.is_file()
+    first_headings = {f0.read_text(encoding="utf-8").splitlines()[0], f1.read_text(encoding="utf-8").splitlines()[0]}
+    assert any(h.startswith("# v27.2.0 · ") for h in first_headings)
+    assert any(h.startswith("# v27.2.1 · ") for h in first_headings)
+    remaining = [
+        p.name for p in (repo / "changelog" / "unreleased").iterdir() if p.name not in _UNRELEASED_META_FILES
+    ]
+    assert remaining == []
 
 
 def _patch_contiguity_problems(
@@ -788,13 +903,15 @@ def test_changelog_references_resolve() -> None:
 _STRICT_ENV = "FACHUAN_CHANGELOG_STRICT"
 
 
-def _uncommitted_changelog_files() -> tuple[list[str], list[str]] | None:
-    """工作区里「还没进 HEAD」的 changelog 版本文件 → (未跟踪, 已改未提交)。
+def _is_changelog_entry_path(rel_path: str) -> bool:
+    name = Path(rel_path).name
+    if _VERSION_FILE.match(name):
+        return True
+    return rel_path.startswith("changelog/unreleased/") and name.endswith(".md") and name not in _UNRELEASED_META_FILES
 
-    两类都要看：未跟踪正是孤儿补丁位的成因（号被工作区占住，提交只 add 了一部分）；
-    已改未提交则是同一份文件被拆成两次提交——别人取号时同样会看到一个 HEAD 里不存在的号。
-    git 不可用时返回 None（调用方 skip，不空跑成绿）。
-    """
+
+def _uncommitted_changelog_files() -> tuple[list[str], list[str]] | None:
+    """工作区里「还没进 HEAD」的 changelog 文件（编号版或未归档碎片）→ (未跟踪, 已改未提交)。"""
     if _GIT is None:
         return None
     untracked = subprocess.run(
@@ -811,12 +928,12 @@ def _uncommitted_changelog_files() -> tuple[list[str], list[str]] | None:
     )
     if untracked.returncode != 0 or modified.returncode != 0:
         return None
-    loose = [p for p in untracked.stdout.splitlines() if _VERSION_FILE.match(Path(p).name)]
+    loose = [p for p in untracked.stdout.splitlines() if _is_changelog_entry_path(p)]
     changed = [
         # porcelain 的重命名行是 "R  old -> new"，取新路径
         line[3:].split(" -> ")[-1].strip()
         for line in modified.stdout.splitlines()
-        if _VERSION_FILE.match(Path(line[3:].split(" -> ")[-1].strip()).name)
+        if _is_changelog_entry_path(line[3:].split(" -> ")[-1].strip())
     ]
     return loose, changed
 
