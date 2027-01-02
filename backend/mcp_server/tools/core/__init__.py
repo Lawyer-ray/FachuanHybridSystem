@@ -29,6 +29,7 @@ from mcp_server.tools.core.llm_service import (
     sync_prompt_templates,
     test_model_connection,
 )
+from mcp_server.tools.core.mcp_discovery import list_mcp_capabilities, search_mcp_tools, select_mcp_groups
 from mcp_server.tools.core.search import global_search
 from mcp_server.tools.core.subtask import dispatch_research
 from mcp_server.tools.core.system_config import (
@@ -83,6 +84,10 @@ __all__ = [
     # 身份与时间
     "get_current_user",
     "get_server_time",
+    # MCP 能力发现与会话级分组激活
+    "list_mcp_capabilities",
+    "search_mcp_tools",
+    "select_mcp_groups",
     # 向律师提问（澄清缺失信息，不是审批）
     "ask_user",
     # 子 agent 只读调研

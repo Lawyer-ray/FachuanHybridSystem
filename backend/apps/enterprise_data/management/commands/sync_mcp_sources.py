@@ -37,7 +37,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.enterprise_data.services.clients import McpToolClient
-from apps.enterprise_data.services.mcp_sources import McpSourceSpec, list_sources, source_api_key
+from apps.enterprise_data.services.mcp_sources import McpSourceSpec, list_sources, source_api_keys
 from mcp_server.mcp_sources.snapshot import load_snapshot, save_snapshot, snapshot_path
 
 logger = logging.getLogger(__name__)
@@ -139,7 +139,8 @@ class Command(BaseCommand):
             # 只有 ``--include-disabled`` / ``--source`` 才会把停用源带到这里：上线前先试刷
             # 一次是合法用法，不是错误。
             self.stderr.write(self.style.WARNING(f"源 {spec.name} 未启用，仍按 --include-disabled 刷新"))
-        api_key = source_api_key(spec)
+        api_keys = source_api_keys(spec)
+        api_key = api_keys[0] if api_keys else ""
         if not api_key and (spec.api_key_config_key or "").strip():
             self.stderr.write(self.style.ERROR(f"源 {spec.name} 缺少 API Key（SystemConfig 未配置），跳过"))
             return False
@@ -153,6 +154,7 @@ class Command(BaseCommand):
             base_url=spec.endpoint_url,
             sse_url=spec.endpoint_url if str(spec.transport).strip().lower() == _TRANSPORT_SSE else "",
             api_key=api_key,
+            api_keys=api_keys or None,
             timeout_seconds=spec.timeout_seconds,
         )
         # ``describe_tools()`` 就是远端 ``tools/list``（名字 + 描述 + input_schema）；

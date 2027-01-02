@@ -313,6 +313,7 @@ from mcp_server.tools import (
     list_litigation_sessions,
     list_lpr_rates,
     list_mappings,
+    list_mcp_capabilities,
     list_message_sources,
     list_my_skills,
     list_oa_configs,
@@ -393,6 +394,8 @@ from mcp_server.tools import (
     search_cases,
     search_companies,
     search_contacts,
+    search_mcp_tools,
+    select_mcp_groups,
     start_contract_scan,
     start_folder_scan,
     start_workflow,
@@ -1329,6 +1332,10 @@ _t(_workflow_tool(start_workflow_from_steps))
 # 身份与时间：模型自述「我是谁、现在几点」的唯一来源
 _t(get_current_user)
 _t(get_server_time)
+# MCP 统一入口能力发现与会话级分组激活（只读元工具，不代理调用）
+_t(list_mcp_capabilities)
+_t(search_mcp_tools)
+_t(select_mcp_groups)
 
 # 专项技能指引：场景化操作说明按需供给（AGENTS.md 只保留路由，省上下文）。
 # get_agent_skill / list_my_skills 是只读（LOW，且会被子 agent 的只读白名单

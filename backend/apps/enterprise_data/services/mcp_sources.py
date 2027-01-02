@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from django.db import DatabaseError, ProgrammingError
 
 from apps.core.infrastructure.cache import CACHE_ERRORS
+from apps.core.security.secret_codec import SecretCodec
 from apps.core.services.system_config_service import SystemConfigService
 from apps.enterprise_data.models import McpSource
 
@@ -110,25 +111,55 @@ def get_source(name: str, *, refresh: bool = False) -> McpSourceSpec | None:
     return None
 
 
-def source_api_key(spec: McpSourceSpec) -> str:
-    """取该源的 key；``api_key_config_key`` 为空表示「这个源不需要 key」，返回空串。
+def _split_api_keys(raw_value: str) -> tuple[str, ...]:
+    """多行 key 文本 → 去空行、去重保序的元组（兼容单行 key 与 YUANDIAN_API_KEYS 多行池）。"""
+    if not raw_value:
+        return ()
+    values: list[str] = []
+    seen: set[str] = set()
+    for line in raw_value.splitlines():
+        normalized = line.strip()
+        if not normalized or normalized in seen:
+            continue
+        values.append(normalized)
+        seen.add(normalized)
+    return tuple(values)
 
-    读系统配置失败同样按「没有 key」处理（与 ``yuandian_settings`` 同口径）：缺 key
-    只应让这个源不可用，不该弄死调用方。日志只记源名与异常类型——配置键名本身在
-    CodeQL 眼里也是敏感数据源（``py/clear-text-logging-sensitive-data``，本仓库阈值为 0）。
+
+def source_api_keys(spec: McpSourceSpec) -> tuple[str, ...]:
+    """取该源的 key 池（支持多行配置，先读 SystemConfig 再回落同名环境变量）。
+
+    读系统配置失败或密文解密失败一律按「没有 key」处理，绝不把密文当明文 key 发往远端。
+    日志只记源名与异常类型——配置键名本身不打日志（CodeQL 零阈值约束）。
     """
     config_key = (spec.api_key_config_key or "").strip()
     if not config_key:
-        return ""
+        return ()
+    raw_value = ""
     try:
-        value = SystemConfigService().get_value(config_key) or ""
+        raw_value = str(SystemConfigService().get_value(config_key) or "").strip()
     except _READ_ERRORS as exc:
         logger.warning(
             "读取外部 MCP 数据源的 key 失败，按没有 key 处理",
             extra={"source": spec.name, "error_type": type(exc).__name__},
         )
-        return ""
-    return value.strip()
+        raw_value = ""
+    if raw_value and SecretCodec().is_encrypted(raw_value):
+        logger.warning(
+            "外部 MCP 数据源的 key 解密失败（加密密钥可能已轮换），按没有 key 处理",
+            extra={"source": spec.name, "error_type": "DecryptFailed"},
+        )
+        raw_value = ""
+    keys = _split_api_keys(raw_value)
+    if keys:
+        return keys
+    return _split_api_keys(os.environ.get(config_key, "") or "")
+
+
+def source_api_key(spec: McpSourceSpec) -> str:
+    """取该源的首把可用 key；不需要 key 或缺 key 时返回空串。"""
+    keys = source_api_keys(spec)
+    return keys[0] if keys else ""
 
 
 def source_ready(spec: McpSourceSpec) -> bool:
@@ -137,7 +168,7 @@ def source_ready(spec: McpSourceSpec) -> bool:
         return False
     if not (spec.api_key_config_key or "").strip():
         return True
-    return bool(source_api_key(spec))
+    return bool(source_api_keys(spec))
 
 
 def resolve_tool_name(spec: McpSourceSpec, remote_tool_name: str) -> str:

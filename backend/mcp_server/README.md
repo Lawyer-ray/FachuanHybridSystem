@@ -49,23 +49,24 @@ make mcp-if-stale  # 只有工具面指纹变了才重启(= restart --if-stale)
 是退休实例等在飞请求的上限,对齐单次工具调用上限 200s。未配 side 端口时启动前会探针试绑
 primary,已有实例在监听就**拒绝重复启动**(SO_REUSEPORT 下重复启动会静默分摊流量)。
 
-## 外部统一入口（WorkBuddy / Trae）
+## 外部统一入口（WorkBuddy / Trae / Claude / Cursor）
 
-外部工具没有律师 JWT 会话，也不该拿律师密码换 token。本仓在同一进程、同一工具注册表（460+ 工具零重复注册）上，给外部 MCP 客户端新增一条对外路径：
+> 架构原则：**法穿对外统一暴露一个 MCP 网关（按域/场景支持 Profile、分组头与虚拟子路径），公共下游 MCP（聚法、元典等）由服务端统一聚合转发；通过目录元工具发现能力，按会话或配置解锁真名工具调用，禁止通用分发代理（`call_tool({name,args})`）与客户端直连下游密钥。**
+
+外部工具没有律师 JWT 会话，也不该拿律师密码换 token。本仓在同一进程、同一工具注册表（465+ 工具零重复注册）上，给外部 MCP 客户端提供对外统一入口：
 
 | 项 | 值 |
 |:-|:-|
-| 路径 | `POST /mcp/external`（与内部 `/mcp` 并列，同一 `fachuan-mcp` 进程、同一 `MCPServer` 注册表） |
+| 路径 | `POST /mcp/external`（以及虚拟分组子路径 `POST /mcp/external/<group>`，如 `/mcp/external/cases,jufa`，与内部 `/mcp` 同进程同注册表） |
 | 开关 | `FACHUAN_MCP_EXTERNAL_ENABLED=1`（**默认关闭**；未开时路由不存在） |
-| 鉴权 | `Authorization: Bearer <外部令牌>`（**只允许请求头**，禁止放 URL query） |
-| 令牌表 | `FACHUAN_MCP_EXTERNAL_TOKENS`：`<username|user_id>:<token>[:<expires_at>]`，多条换行/逗号/分号分隔；令牌 ≥24 字符，明文只放 `backend/.env`（不入库、不进日志） |
-| TLS / 反代 | `scripts/ops/nginx/fachuan.conf.example` 的 `location /mcp/external`（`upstream fachuan_mcp 127.0.0.1:8011`，`proxy_buffering off`，脱敏日志 `fachuan_safe`）；Host 白名单 `FACHUAN_MCP_EXTERNAL_ALLOWED_HOSTS=mcp.example.com,127.0.0.1:*`（未配只允许回环） |
-| 工具面 | `X-Fachuan-Tool-Tier: lite` 建议外部客户端配（直连层，~70 工具 / 约 1.9 万 token）；不带头 = 全量（≈12 万 token） |
-| 危险工具 | 外部请求**只放行只读/LOW**；MEDIUM/HIGH/CRITICAL 与 `delete_*`/`clear_all*` 等 `DIRECT_PATTERNS` 命中项**直接 `isError` 拒绝**（不排队等审批、不绕审批/审计） |
+| 鉴权 | `Authorization: Bearer <外部令牌>`（**只允许请求头**，禁止放 URL query）；支持 **env 令牌表**（`FACHUAN_MCP_EXTERNAL_TOKENS`）与 **数据库令牌模型**（`ExternalMcpToken`，Admin 签发、仅存 SHA-256 哈希、支持分组作用域/限流/日配额/在线即时吊销）双轨 |
+| TLS / 反代 | `scripts/ops/nginx/fachuan.conf.example` 的 `location /mcp/external`（前缀匹配同时覆盖虚拟子路径；`proxy_buffering off`，脱敏日志 `fachuan_safe`）；Host 白名单 `FACHUAN_MCP_EXTERNAL_ALLOWED_HOSTS=mcp.example.com,127.0.0.1:*`（未配只允许回环） |
+| 工具面与发现 | **`tools/list` 与 `tools/call` 双侧对齐**：对外列表自动剔除所有高危/破坏性（`delete_*` 等）、未授权写工具与依赖内部 SSE 的工具（`ui_*`、`ask_user`、`dispatch_research`）。默认内置 3 个只读发现元工具（`list_mcp_capabilities` / `search_mcp_tools` / `select_mcp_groups`），支持：① 支持 `notifications/tools/list_changed` 的客户端按会话动态激活分组；② 静态客户端通过 `X-Fachuan-Tool-Groups: core,cases,jufa` 或 `/mcp/external/jufa` 按需裁剪 |
+| 危险工具与配额 | 外部请求默认只放行只读/LOW（数据库令牌最高可放宽到非破坏性 `MEDIUM`）；HIGH/CRITICAL 与 `DIRECT_PATTERNS` 命中项及 `ui_*` **永不暴露且直接 `isError` 拒绝**；支持按令牌配置每分钟限流与每日配额 |
 
 ### 客户端配置示例
 
-WorkBuddy / Trae 里新增一个 Streamable HTTP MCP 服务（字段名以客户端为准，值相同）：
+WorkBuddy / Trae / Cursor 等外部客户端新增一个 Streamable HTTP MCP 服务：
 
 ```json
 {
@@ -75,34 +76,35 @@ WorkBuddy / Trae 里新增一个 Streamable HTTP MCP 服务（字段名以客户
       "url": "https://<你的域名>/mcp/external",
       "headers": {
         "Authorization": "Bearer ${FACHUAN_EXTERNAL_TOKEN}",
-        "X-Fachuan-Tool-Tier": "lite"
+        "X-Fachuan-Tool-Tier": "lite",
+        "X-Fachuan-Tool-Groups": "core,cases,jufa"
       }
     }
   }
 }
 ```
 
-- 令牌：运维在服务器 `backend/.env` 生成并写入（`python3 -c "import secrets; print(secrets.token_urlsafe(32))"`），**只通过客户端的密钥/环境变量引用**，不要明文贴进仓库或文档。
+- 静态客户端也可以直接连场景子路径（例如 `https://<你的域名>/mcp/external/jufa` 或 `/mcp/external/cases,reminders`），免配自定义头即可拿到精准分组工具面。
+- 令牌推荐在 Django Admin → `对外 MCP 令牌` 签发（明文仅创建时展示一次、仅存 SHA-256 哈希，支持设置 `allowed_groups` / `rate_limit_per_minute` / `daily_quota` 并随时一键吊销免重启）；快速接入也兼容 `backend/.env` 的 `FACHUAN_MCP_EXTERNAL_TOKENS`。
 - 本机直连（跳过 nginx）：`url` 用 `http://127.0.0.1:8011/mcp/external`，Host 默认已在回环白名单内。
-- 加/删令牌后执行 `make mcp`（或 `sudo systemctl restart fachuan-mcp`）生效；撤销 = 删掉条目再重启。
 
 ### 安全边界与不变量
 
-- **fail-closed**：缺/坏/过期令牌、账号不存在或 `is_active=False` 一律 **401**（与 `RequestAuthMiddleware` 的 R2-06 同等级查库），HTTP 模式**绝不**回退服务账号；不受 `FACHUAN_MCP_REQUIRE_AUTH=0` 调试开关影响。
-- **常数时间比对 + 不泄漏**：`hmac.compare_digest` 全条目比对；401 响应体、WARNING、access log 都不含令牌原文；令牌不进 URL query。
-- **身份透传**：令牌命中后为本次请求铸 2 分钟内部 access token（`actor=external_mcp`）放进 `request_authorization` ContextVar，工具仍以**该律师**身份调 REST / 直连 ORM（归属过滤、权限、审计与本人一致）；外部令牌原文不进上游请求。
-- **审批不绕过**：`ExternalToolPolicyMiddleware` 挂在 MCP 中间件链最外层、审批闸门之前，只对打标请求生效——写/高危工具**在调用前直接拒绝**（`call_next` 不执行），不需要 `X-Fachuan-Session` 也不会挂起等审批；内部 pi/dsh 请求（无打标）行为不变。
-- **不做通用分发代理**：没有 `tool_call({name,args})`；外部客户端按 `tools/list` 里的真名调用，审批/分级按真名判定（见 `tool_tiers.py` 禁令）。
+- **fail-closed**：缺/坏/过期/已吊销令牌、账号不存在或 `is_active=False` 一律 **401**（与 `RequestAuthMiddleware` 的 R2-06 同等级查库），HTTP 模式**绝不**回退服务账号；不受 `FACHUAN_MCP_REQUIRE_AUTH=0` 调试开关影响。
+- **常数时间比对 + 不泄漏**：env 表走全条目 `hmac.compare_digest`、DB 表按 SHA-256 哈希检索后 `compare_digest`；401 响应体、WARNING、access log 与数据库均不含令牌原文；令牌不进 URL query。
+- **看到的 = 能调的**：`ExternalToolPolicyMiddleware` 同时守护 `tools/list` 与 `tools/call`——高危/破坏性/`ui_*`/超作用域工具在列表层即隐藏、在调用层再次拒绝；外部令牌的 `allowed_groups` 为硬边界，`select_mcp_groups` 无法越权解锁未授权分组。
+- **租户隔离**：平台公共外部 MCP 源（聚法、元典等）走 `McpSource` 聚合进共享注册表；律师/律所级私有自定义 MCP（`AgentMcpServer`）绝不混入全局静态注册表，`list_mcp_capabilities` 仅按当前验签 `user_id` 只读展示本人的私有 MCP 概览。
+- **身份透传**：令牌命中后为本次请求铸 2 分钟内部 access token（`actor=external_mcp`）放进 `request_authorization` ContextVar，工具仍以**该律师**身份调 REST / 直连 ORM；外部令牌原文不进上游请求。
+- **不做通用分发代理**：没有 `tool_call({name,args})`；外部客户端通过 `list_mcp_capabilities` / `search_mcp_tools` / `select_mcp_groups` 发现能力后，始终以**真名**调用，审批/分级/配额按真名判定（见 `tool_tiers.py` 禁令）。
 - **DNS rebinding 保护**：对外路径默认只认回环 Host，经 nginx 暴露时在 `FACHUAN_MCP_EXTERNAL_ALLOWED_HOSTS` 里显式列出域名。
 
 ### 已知限制
 
-- 第一版令牌表是**进程环境变量**（改/撤销需重启 `fachuan-mcp`），尚无 DB 模型与 Admin 管理页；接口（中间件 + `match_external_token`）已隔离，后续可平滑升级为表模型。
-- 外部请求没有 `X-Fachuan-Session`：依赖会话 SSE 的工具（`ask_user`、`ui_*` 写动作）在外部入口按无会话 fail-closed；写/高危工具在策略层即被拒。
-- `lite` 层没有 `tool_search` 动态加载：长尾**只读**工具可按名直接调用（策略放行 LOW），但不会出现在 lite 的 `tools/list` 里；要全量就 HEADERS 里去掉 tier 或填 `full`。
-- 跨进程/多 worker 的撤销是即时（环境变量重启），不存在缓存延迟；但蓝绿切换期间旧实例会短暂继续接受已删令牌，直到退休（与 `make mcp-bluegreen` 同窗口）。
+- 环境变量令牌（`FACHUAN_MCP_EXTERNAL_TOKENS`）增删仍需重启 `fachuan-mcp`；需要在线吊销、按组授权或独立配额请使用数据库令牌（`ExternalMcpToken`）。
+- 外部请求没有 `X-Fachuan-Session`：依赖会话 SSE 的工具（`ask_user`、`dispatch_research`、`ui_*`）对外入口不暴露且直接拒绝。
+- 会话级 `select_mcp_groups` 状态存在进程内 TTL 缓存（2 小时，有界 LRU）；重启或蓝绿切换后客户端重新调用一次 `select_mcp_groups` 即可恢复，静态客户端推荐使用 `X-Fachuan-Tool-Groups` 或 `/mcp/external/<group>`。
 
-实现在 `backend/mcp_server/external_entry.py`；用例 `backend/tests/ci/unit/mcp_server/test_external_entry.py`。
+实现在 `backend/mcp_server/external_entry.py`、`backend/mcp_server/tool_groups.py`、`backend/mcp_server/tools/core/mcp_discovery.py`、`backend/apps/agent/models/external_mcp_token.py`、`backend/apps/agent/services/external_mcp_tokens.py`；用例 `backend/tests/ci/unit/mcp_server/test_external_entry.py` 与 `test_mcp_unified_gateway.py`。
 
 ## 工具注册纪律
 

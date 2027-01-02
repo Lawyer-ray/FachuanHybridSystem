@@ -30,7 +30,7 @@ from typing import Any
 from apps.core.exceptions import AuthenticationError, ExternalServiceError, ValidationException
 from apps.enterprise_data.services import mcp_source_health
 from apps.enterprise_data.services.clients import McpToolClient
-from apps.enterprise_data.services.mcp_sources import McpSourceSpec, source_api_key
+from apps.enterprise_data.services.mcp_sources import McpSourceSpec, source_api_key, source_api_keys
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,8 @@ def forward_call(
         raise ValueError(mcp_source_health.skip_message(spec.display_name, remaining))
 
     normalized = _normalize_arguments(spec, arguments or {}, accepted=accepted_params)
+    api_keys = source_api_keys(spec)
+    primary_key = api_keys[0] if api_keys else source_api_key(spec)
     client = McpToolClient(
         # ``provider_name`` / ``sse_url`` 是 McpToolClient 当前的必填形参：名字用于
         # 限流缓存键与报错文案；外部源只登记一个端点，sse 传输时它就是 SSE URL，
@@ -82,7 +84,8 @@ def forward_call(
         transport=spec.transport,
         base_url=spec.endpoint_url,
         sse_url=spec.endpoint_url if str(spec.transport).strip().lower() == _TRANSPORT_SSE else "",
-        api_key=source_api_key(spec),
+        api_key=primary_key,
+        api_keys=api_keys or None,
         timeout_seconds=spec.timeout_seconds,
     )
     try:

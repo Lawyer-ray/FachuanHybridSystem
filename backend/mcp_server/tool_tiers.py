@@ -91,6 +91,10 @@ DIRECT_TOOLS: frozenset[str] = (
             "get_current_user",
             "get_server_time",
             "get_agent_skill",
+            # --- 能力发现元工具：lite / 外部统一入口发现其他域与下游 MCP 的锚点 ---
+            "list_mcp_capabilities",
+            "search_mcp_tools",
+            "select_mcp_groups",
             # --- 案件：最核心的业务对象 ---
             "list_cases",
             "get_case",

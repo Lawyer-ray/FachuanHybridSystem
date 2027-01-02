@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
@@ -25,6 +25,7 @@ from .models import (
     AgentSkill,
     AgentSkillPreference,
     AgentSkillRevision,
+    ExternalMcpToken,
 )
 
 
@@ -371,3 +372,83 @@ class AgentMcpServerAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[AgentMcpServer]:
         return super().get_queryset(request).select_related("lawyer", "law_firm", "created_by")
+
+
+@admin.register(ExternalMcpToken)
+class ExternalMcpTokenAdmin(admin.ModelAdmin):
+    """对外统一 MCP 入口令牌管理（仅存 SHA-256 哈希；新建时明文一次性提示，支持一键吊销）。"""
+
+    list_display = (
+        "name",
+        "token_prefix",
+        "lawyer",
+        "max_risk_level",
+        "rate_limit_per_minute",
+        "daily_quota",
+        "is_active",
+        "expires_at",
+        "revoked_at",
+        "last_used_at",
+    )
+    list_filter = ("is_active", "max_risk_level", date_filter("created_at"))
+    search_fields = ("name", "token_prefix", "lawyer__username", "note")
+    ordering = ("-created_at",)
+    readonly_fields = (
+        "id",
+        "token_prefix",
+        "token_hash",
+        "revoked_at",
+        "last_used_at",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+    fields = (
+        "name",
+        "lawyer",
+        "allowed_groups",
+        "max_risk_level",
+        "rate_limit_per_minute",
+        "daily_quota",
+        "is_active",
+        "expires_at",
+        "note",
+        "token_prefix",
+        "token_hash",
+        "revoked_at",
+        "last_used_at",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+    actions = ("revoke_selected_tokens",)
+
+    def save_model(self, request: HttpRequest, obj: ExternalMcpToken, form: Any, change: bool) -> None:
+        if not change and not obj.token_hash:
+            from .services.external_mcp_tokens import generate_external_token
+
+            plaintext, prefix, digest = generate_external_token()
+            obj.token_prefix = prefix
+            obj.token_hash = digest
+            if getattr(request, "user", None) and request.user.is_authenticated:
+                obj.created_by = request.user
+            super().save_model(request, obj, form, change)
+            messages.warning(
+                request,
+                f"对外 MCP 令牌「{obj.name}」已签发，请立即复制保存（仅此一次展示，数据库不存明文）：{plaintext}",
+            )
+            return
+        super().save_model(request, obj, form, change)
+
+    @admin.action(description="立即吊销所选对外 MCP 令牌")
+    def revoke_selected_tokens(self, request: HttpRequest, queryset: QuerySet[ExternalMcpToken]) -> None:
+        from .services.external_mcp_tokens import revoke_external_token
+
+        count = 0
+        for token in queryset:
+            revoke_external_token(token)
+            count += 1
+        messages.success(request, f"已吊销 {count} 条对外 MCP 令牌（下次请求即失效，无需重启 MCP）。")
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet[ExternalMcpToken]:
+        return super().get_queryset(request).select_related("lawyer", "created_by")

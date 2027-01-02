@@ -6,6 +6,7 @@ from .adoption import AgentReviewAdoption
 from .approval import AgentApproval, AgentApprovalPolicy
 from .attachment import AgentAttachment
 from .bot import AgentBot
+from .external_mcp_token import ExternalMcpToken
 from .mcp_server import AgentMcpPreference, AgentMcpServer
 from .memory import AgentMemory, content_hash_of
 from .message import AgentMessage
@@ -24,6 +25,7 @@ __all__ = [
     "AgentApprovalPolicy",
     "AgentAttachment",
     "AgentBot",
+    "ExternalMcpToken",
     "AgentMcpPreference",
     "AgentMcpServer",
     "AgentMemory",

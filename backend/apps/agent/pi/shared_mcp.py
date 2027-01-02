@@ -632,6 +632,36 @@ def _write_mcp_json(
     return config_path
 
 
+def _yuandian_served_by_shared_mcp() -> set[str]:
+    """返回已通过统一共享 MCP（``mcp_sources`` 快照）托管的元典子服务短名集合（如 ``{"law", "case"}``）。
+
+    用于去重：当运维在 ``McpSource`` 启用元典并完成 ``make mcp-sources-sync`` 后，
+    pi 已经能经由统一 ``fachuan`` 共享 MCP 发现与调用它们，不再在 ``mcp.json`` 里重复
+    直挂同一份 ``yuandian-*``，避免模型看到两份同名能力。未启用或无快照时返回空集，
+    完全保留原有直连行为。
+    """
+    if not shared_enabled():
+        return set()
+    try:
+        from apps.enterprise_data.services.mcp_sources import list_sources, source_ready
+        from mcp_server.mcp_sources.snapshot import snapshot_path
+    except ImportError:
+        return set()
+
+    served: set[str] = set()
+    for spec in list_sources(only_enabled=True):
+        if (spec.family or "").strip().lower() != "yuandian":
+            continue
+        if not source_ready(spec):
+            continue
+        if not snapshot_path(spec.name).is_file():
+            continue
+        short = spec.name.removeprefix("yuandian-").strip()
+        if short:
+            served.add(short)
+    return served
+
+
 def _build_yuandian_server_entries() -> dict[str, Any]:
     """元典 MCP Server 的 ``mcpServers`` 条目；总开关关闭或没配 key 时返回空字典（不挂）。
 
@@ -639,6 +669,9 @@ def _build_yuandian_server_entries() -> dict[str, Any]:
     pi 仍会把这批工具声明给模型，结果是一堆「知道有但查不了」的工具把模型带进
     反复重试——用户没填 key 就不该有这些工具。总开关（``YUANDIAN_MCP_ENABLED``）
     关闭时同理：律所不允许把案情发给元典，就不该让模型看到这些工具。
+
+    若某个元典子服务已收口到统一共享 MCP（``McpSource`` 已启用且本地有快照），
+    这里自动跳过直挂条目，避免同一服务在 pi 里重复出现两份。
 
     读库失败同样走降级（两个读取函数都不抛）：元典挂不上不该影响法穿自己的工具面。
     判定口径与 ``pool._yuandian_env`` 一致——挂了 server 就有 key 注入，反之亦然。
@@ -655,6 +688,7 @@ def _build_yuandian_server_entries() -> dict[str, Any]:
 
     if not yuandian_mcp_enabled() or not load_yuandian_settings().api_keys:
         return {}
+    served_via_shared = _yuandian_served_by_shared_mcp()
     return {
         f"yuandian-{name}": {
             "type": STREAMABLE_HTTP_TYPE,
@@ -667,6 +701,7 @@ def _build_yuandian_server_entries() -> dict[str, Any]:
             },
         }
         for name in YUANDIAN_MCP_SERVERS
+        if name not in served_via_shared
     }
 
 
