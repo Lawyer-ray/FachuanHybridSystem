@@ -10,13 +10,14 @@
 # 磁盘故障 / 误操作 / 勒索软件 = 全所数据永久灭失，没有任何回退路径。
 #
 # 用法：
-#   scripts/backup-db.sh              # 备份（pg_dump -Fc + media 全量 tar.gz）
+#   scripts/backup-db.sh              # 备份（pg_dump -Fc + media restic 增量；每周日额外全量 tar 供云端）
 #   scripts/backup-db.sh --cloud      # 同上，但云端同步或 media 备份失败即非 0 退出（适合定时任务）
 #   scripts/backup-db.sh --require-media  # 备份并要求 media 必须成功（失败非 0，适合手动严格校验）
 #   scripts/backup-db.sh --list       # 列出已有备份
-#   scripts/backup-db.sh --verify     # 校验最近一份 .dump 与 media-*.tar.gz 可读
+#   scripts/backup-db.sh --verify     # 校验最近一份 .dump、restic 仓库与 media-*.tar.gz 可读
 #   scripts/backup-db.sh --restore-db <file> --yes       # 还原数据库（危险，--exit-on-error，失败非 0）
-#   scripts/backup-db.sh --restore-media <file> --yes    # 还原 media（危险，先预检条目再替换，失败非 0）
+#   scripts/backup-db.sh --restore-media <file> --yes    # 还原 media tar 归档（危险，先预检条目再替换，失败非 0）
+#   scripts/backup-db.sh --restore-media-snapshot [snapshot] --yes  # 从 restic 快照还原 media（默认 latest）
 #   （--restore-db 与 --restore-media 成对使用同一 STAMP 的备份：先 DB 再 media，期间停止写服务）
 #
 # 定时：launchd 任务 com.user.fachuan-backup 每天 02:30 调用；
@@ -24,15 +25,21 @@
 #
 # 环境变量（进程环境优先，缺失时回退读取 backend/.env，见 env_or_get；systemd/launchd/手工同口径）：
 #   FACHUAN_DB_BACKUP_DIR       备份目录（默认 ~/.fachuan-backups/db）
-#   FACHUAN_BACKUP_KEEP         保留份数（默认 14）
+#   FACHUAN_BACKUP_KEEP         数据库 dump 保留份数（默认 14）
 #   FACHUAN_BACKUP_REMOTE       可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
 #   FACHUAN_BACKUP_TO_CLOUD     **默认开启**：不设也上传；设 0 才关闭云端同步
 #                               （无「作为系统备份目标」账号时静默跳过，不报错）
 #   FACHUAN_BACKUP_PASSPHRASE   可选云端备份加密口令（AES-256-GCM 流式加密后再上传）
 #   FACHUAN_BACKUP_SKIP_MEDIA=1 只备份数据库
+#   FACHUAN_BACKUP_RESTIC_REPO  restic 仓库路径（默认 ~/.fachuan-backups/restic）
+#   RESTIC_PASSWORD / RESTIC_PASSWORD_FILE / FACHUAN_BACKUP_RESTIC_PASSWORD
+#                               restic 仓库口令；都未设时读取 ~/.fachuan-backups/.restic-password
+#   FACHUAN_BACKUP_RESTIC_KEEP_DAILY / _WEEKLY / _MONTHLY  快照保留（默认 7 / 4 / 6）
+#   FACHUAN_BACKUP_MEDIA_TAR_DAY  每周全量 media tar 的星期几（默认 0=周日；always / never 可覆盖）
+#   FACHUAN_BACKUP_MEDIA_TAR_KEEP 每周全量 media tar 本地保留份数（默认 2）
 #
 # 退出码：0 成功；非 0 失败（launchd 会记进 ~/Library/Logs/fachuan-backup.log）。
-# 注意：media 归档失败始终退出非 0；media 目录缺失在 --cloud/--require-media 下也退出非 0
+# 注意：media 归档/restic 失败始终退出非 0；media 目录缺失在 --cloud/--require-media 下也退出非 0
 #       （FACHUAN_BACKUP_SKIP_MEDIA=1 是运维显式跳过，不算失败）。
 
 set -euo pipefail
@@ -101,6 +108,20 @@ BACKUP_TO_CLOUD="$(env_or_get FACHUAN_BACKUP_TO_CLOUD)"
 BACKUP_TO_CLOUD="${BACKUP_TO_CLOUD:-1}"
 BACKUP_SKIP_MEDIA="$(env_or_get FACHUAN_BACKUP_SKIP_MEDIA)"
 BACKUP_SKIP_MEDIA="${BACKUP_SKIP_MEDIA:-0}"
+RESTIC_REPO="$(env_or_get FACHUAN_BACKUP_RESTIC_REPO)"
+RESTIC_REPO="${RESTIC_REPO:-$HOME/.fachuan-backups/restic}"
+RESTIC_PW_FILE="${RESTIC_PASSWORD_FILE:-$(env_or_get FACHUAN_BACKUP_RESTIC_PASSWORD_FILE)}"
+RESTIC_PW_FILE="${RESTIC_PW_FILE:-$HOME/.fachuan-backups/.restic-password}"
+RESTIC_KEEP_DAILY="$(env_or_get FACHUAN_BACKUP_RESTIC_KEEP_DAILY)"
+RESTIC_KEEP_DAILY="${RESTIC_KEEP_DAILY:-7}"
+RESTIC_KEEP_WEEKLY="$(env_or_get FACHUAN_BACKUP_RESTIC_KEEP_WEEKLY)"
+RESTIC_KEEP_WEEKLY="${RESTIC_KEEP_WEEKLY:-4}"
+RESTIC_KEEP_MONTHLY="$(env_or_get FACHUAN_BACKUP_RESTIC_KEEP_MONTHLY)"
+RESTIC_KEEP_MONTHLY="${RESTIC_KEEP_MONTHLY:-6}"
+MEDIA_TAR_DAY="$(env_or_get FACHUAN_BACKUP_MEDIA_TAR_DAY)"
+MEDIA_TAR_DAY="${MEDIA_TAR_DAY:-0}"
+MEDIA_TAR_KEEP="$(env_or_get FACHUAN_BACKUP_MEDIA_TAR_KEEP)"
+MEDIA_TAR_KEEP="${MEDIA_TAR_KEEP:-2}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 DB_NAME="${DB_NAME:-$(env_get DB_NAME)}"
@@ -141,13 +162,53 @@ list_backups() {
 
 prune_old() {
   local pattern="$1"
+  local keep="${2:-$KEEP}"
   # 没有匹配文件时 ls 非 0，pipefail 下会把整个脚本带崩（media 失败/第一次备份都会踩）；
   # 用 `|| true` 把「无旧备份可清」视为正常空集。
   # shellcheck disable=SC2012
-  { ls -1t "$BACKUP_DIR"/$pattern 2>/dev/null || true; } | tail -n +$((KEEP + 1)) | while read -r old; do
+  { ls -1t "$BACKUP_DIR"/$pattern 2>/dev/null || true; } | tail -n +$((keep + 1)) | while read -r old; do
     [ -n "$old" ] || continue
     rm -f "$old" && info "  清理旧备份: $(basename "$old")"
   done
+}
+
+setup_restic_env() {
+  export RESTIC_REPOSITORY="$RESTIC_REPO"
+  if [ -z "${RESTIC_PASSWORD:-}" ] && [ -z "${RESTIC_PASSWORD_FILE:-}" ]; then
+    local pw
+    pw="$(env_or_get FACHUAN_BACKUP_RESTIC_PASSWORD)"
+    if [ -n "$pw" ]; then
+      export RESTIC_PASSWORD="$pw"
+    elif [ -f "$RESTIC_PW_FILE" ]; then
+      export RESTIC_PASSWORD_FILE="$RESTIC_PW_FILE"
+    else
+      die "未配置 restic 仓库口令：请设置 RESTIC_PASSWORD，或把口令写入 $RESTIC_PW_FILE（chmod 600）"
+    fi
+  fi
+}
+
+should_make_media_tar() {
+  case "$MEDIA_TAR_DAY" in
+    always) return 0 ;;
+    never) return 1 ;;
+  esac
+  [ "$(date +%w)" = "$MEDIA_TAR_DAY" ]
+}
+
+create_media_tar() {
+  local out="$1"
+  info "▶ 备份 media（全量 tar）$MEDIA_DIR → $(basename "$out")"
+  local tar_rc=0
+  # 保留 tar 的 stderr（不重定向），失败时原样暴露原因
+  tar -czf "$out" -C "$(dirname "$MEDIA_DIR")" "$(basename "$MEDIA_DIR")" || tar_rc=$?
+  if [ "$tar_rc" = "0" ]; then
+    chmod 600 "$out"
+    info "  ✅ media: $(du -h "$out" | cut -f1)"
+    return 0
+  fi
+  rm -f "$out"
+  warn "media 归档失败（tar 退出码 ${tar_rc}；数据库备份已成功）"
+  return 1
 }
 
 verify_dump() {
@@ -186,6 +247,21 @@ do_verify() {
   else
     info "（未找到 media-*.tar.gz，跳过 media 校验）"
   fi
+
+  # restic 仓库校验（如已启用增量 media 备份）
+  if command -v restic >/dev/null 2>&1 && [ -d "$RESTIC_REPO" ]; then
+    setup_restic_env
+    info "校验 restic media 仓库: $RESTIC_REPO"
+    if ! restic check; then
+      die "restic 仓库损坏或不可读: $RESTIC_REPO"
+    fi
+    local snaps
+    snaps="$(restic snapshots --tag fachuan-media --latest 1 --json 2>/dev/null || true)"
+    if ! printf '%s' "$snaps" | grep -q '"id"'; then
+      die "restic 仓库中没有 fachuan-media 快照: $RESTIC_REPO"
+    fi
+    info "  ✅ restic 仓库结构完整，含 media 快照"
+  fi
 }
 
 do_backup() {
@@ -219,29 +295,70 @@ do_backup() {
   chmod 600 "$dump_file"
   info "  ✅ 数据库: $(du -h "$dump_file" | cut -f1)"
 
-  # ── media 归档：每次整包全量 tar -czf（不是增量），文件名带时间戳 ──
-  # 失败时保留 tar 的 stderr（不再 2>/dev/null 掩盖原因），并记 media_failed：
-  # 归档失败一律在结束时非 0 退出（不再只 warn 后假装成功）；media 目录缺失在
+  # ── media 备份：默认 restic 增量去重（每天只存变化块），不再每天打 1.2GB 全量 tar ──
+  # 每周一天（默认周日）额外打一份全量 tar 供云端/异地副本上传；未安装 restic 时回退全量 tar。
+  # 失败时保留 stderr，并记 media_failed：media 失败一律在结束时非 0 退出；media 目录缺失在
   # --cloud / --require-media 下同样非 0，避免定时任务把「没 media」当成功。
   local media_file=""
   local media_failed=0
+  local media_tar_keep="$KEEP"
   if [ "$BACKUP_SKIP_MEDIA" = "1" ]; then
     info "▶ 跳过 media（FACHUAN_BACKUP_SKIP_MEDIA=1，运维显式选择，不视为失败）"
   elif [ ! -d "$MEDIA_DIR" ]; then
     warn "media 目录不存在: ${MEDIA_DIR}，跳过 media"
     [ "${REQUIRE_MEDIA:-0}" = "1" ] && media_failed=1
+  elif command -v restic >/dev/null 2>&1; then
+    media_tar_keep="$MEDIA_TAR_KEEP"
+    setup_restic_env
+    local restic_err restic_rc=0
+    if [ ! -d "$RESTIC_REPO" ]; then
+      info "▶ 初始化 restic 仓库 $RESTIC_REPO"
+      restic_err="$(mktemp)"
+      if restic init 2>"$restic_err"; then
+        :
+      else
+        restic_rc=$?
+        warn "restic 仓库初始化失败（退出码 ${restic_rc}）"
+        if [ -s "$restic_err" ]; then head -n 5 "$restic_err" >&2; fi
+        media_failed=1
+      fi
+      rm -f "$restic_err"
+    fi
+    if [ "$media_failed" = "0" ]; then
+      info "▶ 备份 media（restic 增量去重）$MEDIA_DIR → $RESTIC_REPO"
+      restic_err="$(mktemp)"
+      if (cd "$(dirname "$MEDIA_DIR")" && restic backup --tag fachuan-media --host "$(hostname -s 2>/dev/null || hostname)" "$(basename "$MEDIA_DIR")") 2>"$restic_err"; then
+        :
+      else
+        restic_rc=$?
+        warn "restic media 备份失败（退出码 ${restic_rc}）"
+        if [ -s "$restic_err" ]; then head -n 5 "$restic_err" >&2; fi
+        media_failed=1
+      fi
+      rm -f "$restic_err"
+    fi
+    if [ "$media_failed" = "0" ]; then
+      info "▶ 清理 restic 过期快照（daily=${RESTIC_KEEP_DAILY}, weekly=${RESTIC_KEEP_WEEKLY}, monthly=${RESTIC_KEEP_MONTHLY}）"
+      if ! restic forget --tag fachuan-media \
+          --keep-daily "$RESTIC_KEEP_DAILY" \
+          --keep-weekly "$RESTIC_KEEP_WEEKLY" \
+          --keep-monthly "$RESTIC_KEEP_MONTHLY" --prune; then
+        warn "restic forget/prune 失败（本次备份已完成，不影响恢复）"
+      fi
+    fi
+    if [ "$media_failed" = "0" ] && should_make_media_tar; then
+      media_file="$BACKUP_DIR/media-${STAMP}.tar.gz"
+      if ! create_media_tar "$media_file"; then
+        media_file=""
+        media_failed=1
+      fi
+    fi
   else
+    warn "未找到 restic，回退为全量 tar 备份 media（建议安装 restic 以启用增量去重）"
     media_file="$BACKUP_DIR/media-${STAMP}.tar.gz"
-    info "▶ 备份 media $MEDIA_DIR → $(basename "$media_file")"
-    local tar_rc=0
-    tar -czf "$media_file" -C "$(dirname "$MEDIA_DIR")" "$(basename "$MEDIA_DIR")" || tar_rc=$?
-    if [ "$tar_rc" = "0" ]; then
-      chmod 600 "$media_file"
-      info "  ✅ media: $(du -h "$media_file" | cut -f1)"
-    else
-      rm -f "$media_file"; media_file=""
+    if ! create_media_tar "$media_file"; then
+      media_file=""
       media_failed=1
-      warn "media 归档失败（tar 退出码 ${tar_rc}；数据库备份已成功）"
     fi
   fi
 
@@ -277,7 +394,7 @@ do_backup() {
   fi
 
   prune_old "*.dump"
-  prune_old "*.tar.gz"
+  prune_old "*.tar.gz" "$media_tar_keep"
 
   if [ "$media_failed" = "1" ]; then
     die "media 备份失败或缺失（备份不完整，不能当成功；本地数据库备份已保存于 ${BACKUP_DIR}）"
@@ -414,9 +531,69 @@ do_restore_media() {
   info "还原完成: $MEDIA_DIR"
 }
 
+do_restore_media_snapshot() {
+  local snapshot="${1:-latest}" confirm="${2:-}"
+  [ "$confirm" = "--yes" ] || die "还原 media 会替换当前 media 目录 ${MEDIA_DIR}，确认请追加 --yes"
+  command -v restic >/dev/null 2>&1 || die "未找到 restic"
+  [ -d "$RESTIC_REPO" ] || die "restic 仓库不存在: $RESTIC_REPO"
+  setup_restic_env
+
+  local parent base tmp_dir src old="" count=0 p first=""
+  parent="$(dirname "$MEDIA_DIR")"
+  base="$(basename "$MEDIA_DIR")"
+  mkdir -p "$parent" || die "无法创建 media 父目录: $parent"
+  tmp_dir="$(mktemp -d "$parent/.fachuan-restore-media.XXXXXX")" || die "无法创建临时还原目录"
+
+  info "▶ 从 restic 快照 ${snapshot} 还原 media → ${MEDIA_DIR}（先解到临时目录再替换）"
+  if ! restic restore "$snapshot" --target "$tmp_dir" --include "$MEDIA_DIR"; then
+    rm -rf "$tmp_dir"
+    die "restic 还原失败: ${snapshot}"
+  fi
+
+  src=""
+  if [ -d "$tmp_dir$MEDIA_DIR" ]; then
+    src="$tmp_dir$MEDIA_DIR"
+  elif [ -d "$tmp_dir/$base" ]; then
+    src="$tmp_dir/$base"
+  else
+    for p in "$tmp_dir"/* "$tmp_dir"/.[!.]* "$tmp_dir"/..?*; do
+      [ -e "$p" ] || continue
+      count=$((count + 1))
+      [ -n "$first" ] || first="$p"
+    done
+    if [ "$count" = "1" ] && [ -d "$first" ]; then
+      src="$first"
+    fi
+  fi
+  if [ -z "$src" ]; then
+    rm -rf "$tmp_dir"
+    die "restic 快照中未找到 media 目录（期望 $base/）"
+  fi
+
+  if [ -e "$MEDIA_DIR" ]; then
+    old="${MEDIA_DIR}.before-restore-${STAMP}-$$"
+    if ! mv "$MEDIA_DIR" "$old"; then
+      rm -rf "$tmp_dir"
+      die "无法移开当前 media 目录: $MEDIA_DIR"
+    fi
+  fi
+  if ! mv "$src" "$MEDIA_DIR"; then
+    if [ -n "$old" ]; then
+      mv "$old" "$MEDIA_DIR" 2>/dev/null || true
+    fi
+    rm -rf "$tmp_dir"
+    die "无法放入恢复后的 media 目录: $MEDIA_DIR"
+  fi
+  rm -rf "$tmp_dir"
+  if [ -n "$old" ]; then
+    info "  ℹ 原 media 目录已移到: ${old}（核对无误后自行删除）"
+  fi
+  info "还原完成: $MEDIA_DIR"
+}
+
 main() {
   local mode="backup"
-  local restore_file="" restore_media_file="" yes_flag=""
+  local restore_file="" restore_media_file="" restore_media_snapshot="" yes_flag=""
   CLOUD_UPLOAD="${CLOUD_UPLOAD:-0}"
   REQUIRE_MEDIA=0
   while [ $# -gt 0 ]; do
@@ -427,6 +604,14 @@ main() {
       --verify) mode="verify"; shift; continue ;;
       --restore-db) mode="restore"; restore_file="${2:-}"; shift 2; continue ;;
       --restore-media) mode="restore-media"; restore_media_file="${2:-}"; shift 2; continue ;;
+      --restore-media-snapshot)
+        mode="restore-media-snapshot"
+        shift
+        # 可选快照名（缺省 latest）；下一个参数是 --yes 时不当作快照名
+        if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
+          restore_media_snapshot="$1"; shift
+        fi
+        continue ;;
       --yes) yes_flag="--yes"; shift; continue ;;
       # 打印开头的连续注释块（不再按行号窗口取，避免头部一改就漏行/漏出代码）
       -h|--help) awk 'NR > 1 && /^#/ {print; next} NR > 1 {exit}' "$0"; exit 0 ;;
@@ -440,6 +625,7 @@ main() {
     verify) do_verify ;;
     restore) do_restore "$restore_file" "$yes_flag" ;;
     restore-media) do_restore_media "$restore_media_file" "$yes_flag" ;;
+    restore-media-snapshot) do_restore_media_snapshot "${restore_media_snapshot:-latest}" "$yes_flag" ;;
     backup) do_backup ;;
   esac
 }
