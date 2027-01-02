@@ -8821,6 +8821,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inbox/triage/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Triage Jobs
+         * @description 首页分诊中枢列表 + 4 桶统计计数（默认不含发票/法院直通项，避免与右侧待认领重叠）。
+         */
+        get: operations["apps_message_hub_api_triage_api_list_triage_jobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/triage/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Triage Job
+         * @description 单条分诊单完整详情。
+         */
+        get: operations["apps_message_hub_api_triage_api_get_triage_job"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/triage/jobs/{job_id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide Triage Job
+         * @description 人工拍板或一键改判（立即同步执行对应剧本并返回更新后的分诊单）。
+         */
+        post: operations["apps_message_hub_api_triage_api_decide_triage_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/triage/jobs/{job_id}/track-express": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Track Triage Express
+         * @description 对寄出留痕任务立即触发顺丰/EMS 查件。
+         */
+        post: operations["apps_message_hub_api_triage_api_track_triage_express"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/triage/messages/{message_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Triage For Message
+         * @description 手动对指定收件箱消息执行（或重跑）一次统一分诊。
+         */
+        post: operations["apps_message_hub_api_triage_api_run_triage_for_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inbox/upload-links": {
         parameters: {
             query?: never;
@@ -27557,6 +27657,219 @@ export interface components {
             imap_account?: string | null;
             /** Ews Url */
             ews_url?: string | null;
+        };
+        /** TriageCountsOut */
+        TriageCountsOut: {
+            /**
+             * All
+             * @default 0
+             */
+            all: number;
+            /**
+             * Waiting Human
+             * @default 0
+             */
+            waiting_human: number;
+            /**
+             * Outbound
+             * @default 0
+             */
+            outbound: number;
+            /**
+             * Stamped
+             * @default 0
+             */
+            stamped: number;
+            /**
+             * Inbound
+             * @default 0
+             */
+            inbound: number;
+            /**
+             * Tracking Active
+             * @default 0
+             */
+            tracking_active: number;
+        };
+        /** TriageFollowUpOut */
+        TriageFollowUpOut: {
+            /** Id */
+            id: number;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Payload
+             * @default {}
+             */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Next Run At */
+            next_run_at?: string | null;
+        };
+        /** TriageJobListOut */
+        TriageJobListOut: {
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["TriageJobOut"][];
+            counts: components["schemas"]["TriageCountsOut"];
+        };
+        /** TriageJobOut */
+        TriageJobOut: {
+            /** Id */
+            id: number;
+            /** Inbox Message Id */
+            inbox_message_id: number;
+            /** Part Index */
+            part_index: number;
+            /** Filename */
+            filename: string;
+            /** Page Count */
+            page_count: number;
+            /** Intent */
+            intent: string;
+            /** Bucket */
+            bucket: string;
+            /** Status */
+            status: string;
+            /** Confidence */
+            confidence: number;
+            /** Is Conflict */
+            is_conflict: boolean;
+            /**
+             * Conflict Flags
+             * @default []
+             */
+            conflict_flags: string[];
+            /** Reason */
+            reason: string;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: components["schemas"]["TriageReasonOut"][];
+            /** Target Kind */
+            target_kind: string;
+            /** Case Id */
+            case_id?: number | null;
+            /** Contract Id */
+            contract_id?: number | null;
+            /** Target Name */
+            target_name: string;
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: {
+                [key: string]: unknown;
+            }[];
+            /** Folder Path */
+            folder_path: string;
+            /**
+             * Dest Paths
+             * @default []
+             */
+            dest_paths: string[];
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /**
+             * Sampled Pages
+             * @default []
+             */
+            sampled_pages: components["schemas"]["TriageSampledPageOut"][];
+            /**
+             * Tracking No
+             * @default
+             */
+            tracking_no: string;
+            /**
+             * Carrier
+             * @default
+             */
+            carrier: string;
+            /**
+             * Follow Ups
+             * @default []
+             */
+            follow_ups: components["schemas"]["TriageFollowUpOut"][];
+            /** Received Label */
+            received_label: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** TriageReasonOut */
+        TriageReasonOut: {
+            /** Text */
+            text: string;
+            /**
+             * Warn
+             * @default false
+             */
+            warn: boolean;
+        };
+        /** TriageSampledPageOut */
+        TriageSampledPageOut: {
+            /** Page */
+            page: number;
+            /** Label */
+            label: string;
+            /** Highlight Box */
+            highlight_box?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** TriageDecideIn */
+        TriageDecideIn: {
+            /** Action */
+            action: string;
+            /** Case Id */
+            case_id?: number | null;
+            /** Contract Id */
+            contract_id?: number | null;
+            /**
+             * Tracking No
+             * @default
+             */
+            tracking_no: string;
+            /**
+             * Carrier
+             * @default
+             */
+            carrier: string;
+        };
+        /** TriageExpressTrackOut */
+        TriageExpressTrackOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Express Task Id */
+            express_task_id: number;
+            /** Carrier */
+            carrier: string;
+            /** Tracking No */
+            tracking_no: string;
+        };
+        /** TriageExpressTrackIn */
+        TriageExpressTrackIn: {
+            /**
+             * Tracking No
+             * @default
+             */
+            tracking_no: string;
+            /**
+             * Carrier
+             * @default
+             */
+            carrier: string;
         };
         /**
          * UploadLinkCreatedOut
@@ -48473,6 +48786,128 @@ export interface operations {
             };
         };
     };
+    apps_message_hub_api_triage_api_list_triage_jobs: {
+        parameters: {
+            query?: {
+                bucket?: string;
+                include_bypass?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageJobListOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_triage_api_get_triage_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageJobOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_triage_api_decide_triage_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TriageDecideIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageJobOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_triage_api_track_triage_express: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TriageExpressTrackIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageExpressTrackOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_triage_api_run_triage_for_message: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TriageJobOut"];
+                };
+            };
+        };
+    };
     apps_message_hub_api_upload_link_api_list_links: {
         parameters: {
             query?: never;
@@ -58218,4 +58653,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: ea0d1e6a6b7e635cd477c56e15a2de6f85fc8e03cf5262db741a5496a6abce8b
+// openapi-json-sha256: cc2355cb2cf32d29676e97504b0936d24489760ec79972345bca6ce9f4bfc91d

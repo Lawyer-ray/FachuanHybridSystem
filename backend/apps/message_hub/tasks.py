@@ -145,7 +145,15 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
 
 
 def run_post_sync_automations(source_id: int) -> None:
-    """慢车道：对来源已入库消息执行四条隔离的尾部自动化通道。"""
+    """慢车道：对来源已入库消息执行统一分诊调度与隔离的尾部自动化通道。
+
+    架构演进（统一分诊中枢 P1）：
+    - 法院短信桥接（``inbox_sms_bridge``）独立执行；
+    - IMAP 扫描件/附件不再让 ``inbox_archive_service``（无脑扫描）与
+      ``returned_scan_service``（回传归位）各自扫描同一批邮件互撞，而是统一收口给
+      ``auto_triage_for_source``（L0 发票拦截 → L1 视觉正交特征 → L2 决策矩阵 → L3 唯一剧本）；
+    - ``inbox_convert_service`` 照旧按来源开关执行。
+    """
     from apps.core.exceptions import ValidationException
     from apps.message_hub.models import MessageSource
 
@@ -164,18 +172,11 @@ def run_post_sync_automations(source_id: int) -> None:
         logger.warning("收件箱自动提交短信流程失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
 
     try:
-        from apps.message_hub.services.inbox_archive_service import auto_archive_for_source
+        from apps.message_hub.services.triage import auto_triage_for_source
 
-        auto_archive_for_source(source)
+        auto_triage_for_source(source)
     except err_types as exc:
-        logger.warning("收件箱自动归档失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
-
-    try:
-        from apps.message_hub.services.returned_scan_service import auto_case_file_for_source
-
-        auto_case_file_for_source(source)
-    except err_types as exc:
-        logger.warning("回传件自动归位失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
+        logger.warning("统一分诊调度失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
 
     try:
         from apps.message_hub.services.inbox_convert_service import auto_convert_for_source
