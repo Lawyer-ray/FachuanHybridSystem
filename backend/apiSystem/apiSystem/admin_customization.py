@@ -132,6 +132,7 @@ _HIDDEN_APP_LABELS = {
     "token_blacklist",  # 已收纳到「其他工具」（ninja_jwt.token_blacklist）
     "agent",  # 已收纳到「其他工具」（AI 助手会话/审批/用量）
     "insight",  # 已收纳到「其他工具」（办案洞察 / 活动事件流只读审计）
+    "intake",  # 已收纳到「其他工具」（AI 建项草稿只读排查）
 }
 
 # "其他工具"聚合页应用列表
@@ -178,6 +179,7 @@ _OTHER_TOOLS_APPS = [
     {"app_label": "message_hub", "name": _("信息中转站"), "url": "/admin/message_hub/"},
     {"app_label": "agent", "name": _("AI 助手"), "url": "/admin/agent/"},
     {"app_label": "insight", "name": _("办案洞察"), "url": "/admin/insight/"},
+    {"app_label": "intake", "name": _("建项草稿"), "url": "/admin/intake/"},
 ]
 
 
