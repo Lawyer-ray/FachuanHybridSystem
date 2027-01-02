@@ -37,6 +37,21 @@
 
 set -euo pipefail
 
+# cron / launchd 的默认 PATH 只有 /usr/bin:/bin（launchd 为 /usr/bin:/bin:/usr/sbin:/sbin），
+# 而 Homebrew 的 pg_dump / pg_isready / pg_restore 在 /opt/homebrew/bin，keg-only 版本在
+# /opt/homebrew/opt/postgresql@*/bin——不补 PATH，定时任务会在 command -v pg_dump 处直接
+# die（2026-12 起本机 crontab 每日只写「✗ 未找到 pg_dump」，DB/media 备份实际停了）。
+# 只追加到 PATH 末尾、不前置：不覆盖调用方显式 PATH 或测试注入的 fake 二进制。
+for _pg_bin in /opt/homebrew/bin /usr/local/bin /opt/homebrew/opt/postgresql@*/bin; do
+  if [ -d "$_pg_bin" ]; then
+    case ":${PATH:-}:" in
+      *":$_pg_bin:"*) ;;
+      *) PATH="${PATH:-/usr/bin:/bin}:$_pg_bin" ;;
+    esac
+  fi
+done
+export PATH
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_DIR="$REPO_ROOT/backend"
 ENV_FILE="$BACKEND_DIR/.env"
