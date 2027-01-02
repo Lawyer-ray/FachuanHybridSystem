@@ -245,7 +245,7 @@ describe('CaseNumbersCard', () => {
 })
 
 describe('PartiesCard', () => {
-  it('列出当事人（我方/对方）、切换诉讼地位发 update、移除发 delete', async () => {
+  it('列出当事人（我方/对方）、通过菜单切换诉讼地位发 update、点移除发 delete', async () => {
     const onChanged = vi.fn()
     api.updateCaseParty.mockResolvedValue({})
     api.deleteCaseParty.mockResolvedValue(undefined)
@@ -254,15 +254,21 @@ describe('PartiesCard', () => {
     expect(screen.getByText('某公司')).toBeTruthy()
     expect(screen.getByText('当事人 · 2')).toBeTruthy()
 
-    fireEvent.change(screen.getByLabelText('某公司 的诉讼地位'), { target: { value: 'third' } })
+    // Radix DropdownMenu 通过 pointerDown 打开，点击菜单项触发 updateCaseParty
+    fireEvent.pointerDown(screen.getByRole('button', { name: '某公司 的诉讼地位' }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '第三人' }))
     await waitFor(() => expect(api.updateCaseParty).toHaveBeenCalledWith(2, 'third'))
 
-    fireEvent.click(screen.getAllByRole('button', { name: '移除' })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: '移除 某银行' }))
     await waitFor(() => expect(api.deleteCaseParty).toHaveBeenCalledWith(1))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
   })
 
-  it('有合同时仅允许从合同/补充协议当事人中选择并指定诉讼地位（不出现全局 PartyPicker）', async () => {
+  it('有合同时平铺展示合同/补充协议待加入当事人，一键设为诉讼地位（不出现全局 PartyPicker）', async () => {
     const onChanged = vi.fn()
     api.createCaseParty.mockResolvedValue({})
     const contractWithParties = makeContract({
@@ -310,20 +316,15 @@ describe('PartiesCard', () => {
     wrap(<PartiesCard raw={makeCase()} contract={contractWithParties} caseId={11} onChanged={onChanged} />)
     expect(screen.queryByTestId('party-picker')).toBeNull()
 
-    // 某银行(id=1) 已在案中，下拉只剩未加入的 丙方公司(30) 与 补充协议的 丁方公司(31)
-    const partySelect = screen.getByLabelText('选择合同当事人') as HTMLSelectElement
-    expect(Array.from(partySelect.options).map((o) => o.value)).toEqual(['30', '31'])
+    // 某银行(id=1) 已在案中，待加入列表只出现 丁方公司（我方在前）与 丙方公司
+    expect(screen.getByText('丁方公司')).toBeTruthy()
+    expect(screen.getByText('丙方公司')).toBeTruthy()
 
-    fireEvent.change(partySelect, { target: { value: '31' } })
-    const statusSelect = screen.getByLabelText('选择诉讼地位') as HTMLSelectElement
-    // 选到我方委托人自动默认「原告」，且支持手动改为其他地位
-    expect(statusSelect.value).toBe('plaintiff')
-    fireEvent.change(statusSelect, { target: { value: 'third' } })
-    fireEvent.click(screen.getByRole('button', { name: '添加到本案' }))
-
+    // 一键设为「第三人」直接提交
+    fireEvent.click(screen.getByRole('button', { name: '将 丁方公司 设为第三人' }))
     await waitFor(() => expect(api.createCaseParty).toHaveBeenCalledWith(11, 31, 'third'))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
-    expect(screen.getByRole('link', { name: '编辑项目' }).getAttribute('href')).toBe('/projects/7/edit')
+    expect(screen.getByRole('link', { name: /项目当事人/ }).getAttribute('href')).toBe('/projects/7/edit')
   })
 
   it('孤案（无合同）回落到 PartyPicker 选客户', async () => {
