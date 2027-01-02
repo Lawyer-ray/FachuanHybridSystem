@@ -1,103 +1,16 @@
 import { EmptyBlock } from '@/components/shared/AsyncState'
 
 import type { DealCase } from '../../types'
-import type { Deadline } from './detail-domain'
-import { dueDays, dueLabel, dueTone, dueToneLabel } from './detail-domain'
-import { ActionButton, Card, DueGlyph, HeaderAction, SectionHead } from './ui'
+import { ActionButton, Card, SectionHead } from './ui'
 
 /**
- * 项目工作台的「关键期限 / 待办」与「就绪度 / 材料概况」两张摘要卡。
+ * 项目工作台的「就绪度 / 材料概况」摘要卡。
  *
- * 只做总览：期限取右栏同一份 `buildDeadlines` 结果（合同直挂 + 日志级 + 案件直挂），
+ * 期限统一收敛在右栏 DetailRail 的「期限」节，避免主区与右栏同屏重复展示。
  * 就绪度/材料按案件列表做人工聚合（案号/法院/标的/日志四项是否已录），
  * 更细的起诉/答辩校验与材料齐备度在 `/projects/:projectId/cases/:caseId` 里看。
- * 无案件/无期限时给一句引导 + 动作，不留大白块。
+ * 无案件时给一句引导 + 动作，不留大白块。
  */
-export function ProjectDeadlinesCard({
-  deadlines,
-  today,
-  onAddDue,
-}: {
-  deadlines: Deadline[]
-  today: Date
-  onAddDue: () => void
-}) {
-  const urgent = deadlines.filter((d) => {
-    const tone = dueTone(d.due, today)
-    return tone !== 'later'
-  })
-  return (
-    <Card>
-      <div className="px-5 pt-3.5 pb-3 max-[680px]:px-3.5">
-        <SectionHead
-          title="关键期限"
-          count={deadlines.length > 0 ? `${deadlines.length} 项` : undefined}
-          action={<HeaderAction onClick={onAddDue}>新增</HeaderAction>}
-        />
-        {deadlines.length === 0 ? (
-          <EmptyBlock
-            className="px-0 py-2 text-small text-muted-foreground"
-            action={
-              <ActionButton sm onClick={onAddDue}>
-                新增一条期限
-              </ActionButton>
-            }
-          >
-            未来 7 天暂无到期期限。新增一条开庭、举证或上诉期限，截止前会在这里提示。
-          </EmptyBlock>
-        ) : urgent.length === 0 ? (
-          <p className="text-small text-muted-foreground">
-            未来 7 天无到期期限；其余 {deadlines.length} 项在右栏「期限」里按日期排列。
-          </p>
-        ) : (
-          <ul className="space-y-1.5">
-            {urgent.slice(0, 4).map((d) => {
-              const tone = dueTone(d.due, today)
-              const toneLabel = dueToneLabel(tone, dueDays(d.due, today) ?? d.daysLeft)
-              const urgent = tone === 'today' || tone === 'overdue'
-              return (
-                <li key={d.key} className="grid grid-cols-[14px_minmax(0,1fr)] items-start">
-                  <span className="relative">
-                    <DueGlyph tone={tone} label={toneLabel} className="absolute top-[5px] left-[3px]" />
-                  </span>
-                  <span className="min-w-0 pl-[7px]">
-                    <span
-                      className={
-                        'block text-small leading-[1.5] ' +
-                        (urgent ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')
-                      }
-                    >
-                      {d.typeLabel && (
-                        <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
-                          {d.typeLabel}
-                        </span>
-                      )}
-                      {d.content}
-                    </span>
-                    <span
-                      className={
-                        'block text-meta tabular-nums ' +
-                        (urgent
-                          ? 'text-status-red-fg'
-                          : tone === 'soon3'
-                            ? 'text-status-yellow-fg'
-                            : 'text-muted-foreground')
-                      }
-                    >
-                      {dueLabel(d.due, today)} · {toneLabel}
-                      <b className="ml-2 font-[620] text-muted-foreground">{d.scope}</b>
-                    </span>
-                  </span>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
-    </Card>
-  )
-}
-
 export function ProjectReadinessCard({
   cases,
   onCreateCase,

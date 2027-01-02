@@ -5,7 +5,7 @@
  * 布局契约（PR B 密度升级，2026-12-30）：
  * - 顶部 hero（`aria-label="项目概览"`）：项目名 / 类型状态徽标 / 当事人 / 标的额 / 收案日 / 快捷动作；
  * - 主区：诉讼程序图（multi）或进度条（chain）保留，其下是项下案件紧凑卡清单（点进
- *   `/projects/:projectId/cases/:caseId`）、关键期限摘要、就绪度/材料摘要、下一步建案行；
+ *   `/projects/:projectId/cases/:caseId`）、就绪度/材料摘要、下一步建案行；
  * - 右栏：DetailRail（期限 / 当事人 / 联系人 / 律师 / 收费 / 合同文件夹）；
  * - 空态：无案件 / 无期限都有引导与动作。
  *
@@ -501,16 +501,18 @@ describe('DealDetailPage 项目工作台 hero 与案件清单', () => {
     expect(screen.getByText(/尚无案件可汇总就绪度/)).toBeTruthy()
   })
 
-  it('无期限空态：关键期限卡给引导 + 新增期限入口（点开弹窗）', async () => {
+  it('无期限空态：主区不重复渲染「关键期限」卡，右栏期限节只保留唯一「＋ 新增期限」入口（点开弹窗）', async () => {
     getContractMock.mockResolvedValueOnce(makeContract({ reminders: [] }))
     casesMock.mockResolvedValueOnce([makeCase({ id: 1, logs: [] })])
     remindersMock.mockImplementation(async () => [])
     setupUi()
     await screen.findByRole('heading', { level: 1 })
     expect(await screen.findByText('暂无未来期限')).toBeTruthy()
-    expect(screen.getByText(/未来 7 天暂无到期期限/)).toBeTruthy()
-    // 期限空态按钮（关键期限卡里的「新增一条期限」）打开新增期限弹窗
-    fireEvent.click(screen.getByRole('button', { name: '新增一条期限' }))
+    expect(screen.queryByText('关键期限')).toBeNull()
+    expect(screen.queryByRole('button', { name: '新增一条期限' })).toBeNull()
+    const rail = screen.getByRole('complementary', { name: '项目档案' })
+    expect(within(rail).queryByRole('button', { name: '＋ 新增' })).toBeNull()
+    fireEvent.click(within(rail).getByRole('button', { name: '＋ 新增期限' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
     expect(screen.getByText('新增期限')).toBeTruthy()
   })

@@ -450,6 +450,7 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     await screen.findByRole('heading', { level: 1 })
     expect(await screen.findByText('暂无未来期限')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /到期/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '＋ 新增' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '＋ 新增期限' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
   })

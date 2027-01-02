@@ -27,7 +27,7 @@ import { ContractFileOverlays } from './ContractFileOverlays'
 import { DETAIL_PAGE_CLS, DealDocLayout } from './DealDocLayout'
 import { ProjectWorkbenchHero } from './ProjectWorkbenchHero'
 import { ProjectCaseList } from './ProjectCaseList'
-import { ProjectDeadlinesCard, ProjectReadinessCard } from './ProjectSummaryCards'
+import { ProjectReadinessCard } from './ProjectSummaryCards'
 import { ProjectLogBar } from './ProjectLogBar'
 import { ProjectDraftPicker } from './ProjectDraftPicker'
 import type { FolderEntryMutation } from './folder-tree-types'
@@ -54,7 +54,7 @@ type PickedFile = {
  * 诉讼项目详情页 = 项目工作台（总览与入口）。
  *
  * 布局：顶部 hero（项目名 / 类型状态徽标 / 当事人 / 标的额 / 收案日 / 快捷动作）
- * → 主区（诉讼程序图或进度条 + 项下案件紧凑卡清单 + 关键期限 + 就绪度/材料摘要 + 下一步建案行）
+ * → 主区（诉讼程序图或进度条 + 项下案件紧凑卡清单 + 就绪度/材料摘要 + 下一步建案行）
  * → 右栏 DetailRail（期限 / 当事人 / 联系人 / 律师 / 收费 / 合同文件夹）。
  *
  * 项目页不再内嵌每案的完整操作面板（日志 / 文件夹 / 证据 / 生成文书 / 办理）：
@@ -248,7 +248,6 @@ export function DealDetailPage() {
                 onLinkPrevious={shape === 'multi' ? setLinkFor : undefined}
                 highlightId={hl}
               />
-              <ProjectDeadlinesCard deadlines={deadlines} today={d.today} onAddDue={() => setDeadlineOpen(true)} />
               <ProjectReadinessCard cases={ordered} onCreateCase={canCreateCase ? onCreateCase : undefined} />
             </>
           )}
