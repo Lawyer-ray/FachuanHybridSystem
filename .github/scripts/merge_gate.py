@@ -28,7 +28,7 @@ context 只能由一个 job 报（否则同一提交上会出现两条同名 che
 
 | workflow（paths 过滤） | 建议 required 的 context |
 |:--|:--|
-| `backend-ci.yml`（`backend/**` / `.pre-commit-config.yaml` / `scripts/check-openapi-fresh.sh` / 自身 yml） | `backend-security-guard`、`privacy-review`、`backend-lint (3.12)`、`backend (3.12)` |
+| `backend-ci.yml`（`backend/**` / `changelog/**` / `scripts/changelog-*.sh` / `.pre-commit-config.yaml` / `scripts/check-openapi-fresh.sh` / 自身 yml） | `backend-security-guard`、`privacy-review`、`backend-lint (3.12)`、`backend (3.12)` |
 | `frontend-ci.yml`（`frontend/**` / `scripts/check-guardrails-wired.mjs` / 自身 yml） | `guardrails-wired`、`frontend` |
 | `container-scan.yml`（`backend/Dockerfile` / `.dockerignore` / `pyproject.toml` / `uv.lock` / `backend/docker/**` / `deploy/onlyoffice/compose.yaml` / 自身 yml） | `backend-image`、`onlyoffice-image` |
 

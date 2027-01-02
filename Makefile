@@ -25,8 +25,11 @@ openapi-check: ## 校验 backend/openapi.json 与代码是否一致（漂移则�
 openapi-refresh: ## 刷新 openapi 产物（backend/openapi.json + frontend TS 类型）
 	@bash scripts/check-openapi-fresh.sh --write
 
-changelog-new: ## 原子分配一个 changelog 版本号并落地骨架（LINE=... TITLE=...，换线再加 NEW_LINE=1）
-	@bash scripts/changelog-new.sh $(if $(LINE),--line '$(LINE)') $(if $(TITLE),--title '$(TITLE)') $(if $(NEW_LINE),--new-line)
+changelog-new: ## 在 changelog/unreleased/ 创建零冲突变更碎片（LINE=... TITLE=...，可选 SLUG=...）
+	@bash scripts/changelog-new.sh $(if $(LINE),--line '$(LINE)') $(if $(TITLE),--title '$(TITLE)') $(if $(SLUG),--slug '$(SLUG)') $(if $(NEW_LINE),--new-line)
+
+changelog-pack: ## 将 changelog/unreleased/ 碎片按序归档为连续 vX.Y.Z（DRY_RUN=1 预览，NEW_MINOR=1 翻次版本）
+	@bash scripts/changelog-pack.sh $(if $(DRY_RUN),--dry-run) $(if $(NO_SYNC),--no-sync) $(if $(NEW_MINOR),--new-minor)
 
 changelog-renumber: ## 把本分支新增 changelog 重排为 origin/main 当前最大号之后的连续号（DRY_RUN=1 只预览）
 	@bash scripts/changelog-renumber.sh $(if $(DRY_RUN),--dry-run) $(if $(NO_SYNC),--no-sync)
@@ -303,7 +306,7 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action browsers guardrails approval-parity changelog-new changelog-renumber wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
+.PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action browsers guardrails approval-parity changelog-new changelog-pack changelog-renumber wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
 
 # ── 性能基准（Phase 0；macOS / Linux，见 scripts/perf/README.md）──
 perf-smoke: ## 性能基准冒烟（秒级）
